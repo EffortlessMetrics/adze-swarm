@@ -1473,6 +1473,8 @@ fn test_parse_document_projection_modes_emit_schema_envelopes() {
 
 #[path = "support/streaming_recovery.rs"]
 mod streaming_recovery;
+#[path = "support/tree_diagnostics.rs"]
+mod tree_diagnostics;
 
 #[test]
 fn parse_document_json_modes_emit_recovery_diagnostics() {
@@ -1544,12 +1546,18 @@ fn parse_projection(
         .arg(mode)
         .assert()
         .success()
+        .stderr(predicate::str::contains("Parse failed,").not())
+        .stderr(predicate::str::contains("Parse recovered,").not())
         .get_output()
         .stdout
         .clone();
 
-    serde_json::from_slice(&output)
-        .unwrap_or_else(|err| panic!("{mode} output should be JSON: {err}"))
+    let projection = serde_json::from_slice(&output)
+        .unwrap_or_else(|err| panic!("{mode} output should be JSON: {err}"));
+    if mode == "document-json" {
+        tree_diagnostics::check(project, grammar, input, &projection);
+    }
+    projection
 }
 
 fn assert_bad_input_diagnostic(diagnostic: &serde_json::Value) {

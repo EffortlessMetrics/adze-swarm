@@ -277,6 +277,14 @@ Format map: `tree` renders the document tree; `json` prints the full
 selected tree; `document-json`/`tree-json`/`diagnostics-json`/`ambiguity-json`
 emit the named projection verbatim. `--format` and `--output` are aliases.
 
+With the default `tree` format, the tree goes to stdout. When the document
+reports a problem, stderr includes its outcome, error and diagnostic counts,
+and the retained diagnostics in order. Closing stderr does not suppress
+the tree or change the command status. The displayed line and byte column
+start at one. Byte ranges are zero-based and exclude the end. A successful
+command can report recovered or failed syntax. Use `document-json` for
+structured checks.
+
 Deeply nested trees can produce large amounts of indentation in pretty JSON.
 On Linux and Windows the generated runner checks the response size before
 allocating the formatted output. If a full tree exceeds the limit, use

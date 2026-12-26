@@ -17,6 +17,7 @@ mod grammar_analysis;
 mod grammar_docs;
 mod grammar_output;
 mod grammar_source;
+mod parse_diagnostics;
 mod runner_cache;
 mod runner_cache_io;
 mod runner_cache_store;
@@ -1175,6 +1176,7 @@ fn parse_file_static_tree(grammar: &Path, input: &Path) -> Result<()> {
 
     let mut rendered = String::new();
     render_selected_tree(root, 0, None, &mut rendered);
+    parse_diagnostics::write_tree_diagnostics(&document, std::io::stderr().lock())?;
     print!("{rendered}");
     Ok(())
 }
@@ -1346,7 +1348,11 @@ fn run_static_parse_runner_uncached(
     fs::write(runner.path().join("build.rs"), &spec.build_rs)?;
     fs::write(src_dir.join("main.rs"), &spec.main_rs)?;
 
-    eprintln!("compiling temporary parse runner (first run may take a while)...");
+    use std::io::Write as _;
+    let _ = writeln!(
+        std::io::stderr().lock(),
+        "compiling temporary parse runner (first run may take a while)..."
+    );
     let invocation = runner_invocation::RunnerInvocation {
         program: "cargo".into(),
         args: vec![
