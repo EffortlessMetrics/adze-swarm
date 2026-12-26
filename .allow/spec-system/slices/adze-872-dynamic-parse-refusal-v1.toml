@@ -8,7 +8,7 @@ claim_boundary = "adze parse --dynamic stays a visible flag that is refused befo
 non_goals = ["No dynamic parser, plugin ABI, library validation or new output format. No removal of the --dynamic or --symbol flags or of the dynamic feature name. No support-tier change."]
 return_conditions = ["Replace this slice with an accepted dynamic-loading contract and an end-to-end canary before any text or help describes dynamic parsing as available."]
 owned_seams = ["book/src/guide/dynamic-loading.md"]
-shared_seams = ["cli/Cargo.toml", "cli/tests/cli_test.rs", "cli/src/main.rs", "Cargo.lock"]
+shared_seams = ["cli/Cargo.toml", "cli/tests/cli_test.rs", "cli/tests/readme_quickstart.rs", "cli/src/main.rs", "scripts/check-docs.sh", "Cargo.lock"]
 forbidden_seams = ["runtime", "tool", "tablegen", "glr-core", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
 
 [[requirement_delta]]

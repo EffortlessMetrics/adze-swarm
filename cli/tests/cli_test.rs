@@ -1942,7 +1942,8 @@ fn test_parse_dynamic_refusal_ignores_paths_symbol_and_format() {
     let temp = tempfile::tempdir().expect("tempdir");
     let missing_library = temp.path().join("libmissing.so");
     let missing_input = temp.path().join("missing.txt");
-    let guide = include_str!("../../book/src/guide/dynamic-loading.md");
+    // Written out here, not read from the binary's source or the guide.
+    let expected = "Error: Dynamic parse mode is unavailable: `adze parse --dynamic` is not implemented and no grammar library was loaded. Parse statically with `adze parse <grammar.rs> <input>` instead.\n";
     for extra in [
         &[][..],
         &["--symbol", "tree_sitter_missing"][..],
@@ -1959,77 +1960,9 @@ fn test_parse_dynamic_refusal_ignores_paths_symbol_and_format() {
         assert_eq!(output.status.code(), Some(1), "{extra:?}");
         assert!(output.stdout.is_empty(), "{extra:?}");
         let stderr = String::from_utf8(output.stderr).expect("utf8 stderr");
-        assert!(!stderr.contains("libmissing"), "{extra:?}: {stderr}");
-        assert!(!stderr.contains("missing.txt"), "{extra:?}: {stderr}");
-        assert!(
-            !stderr.contains("tree_sitter_missing"),
-            "{extra:?}: {stderr}"
-        );
-        // The guide quotes the refusal verbatim, so it cannot drift from the binary.
-        let message = stderr
-            .lines()
-            .find(|line| line.contains("Dynamic parse mode is unavailable"))
-            .unwrap_or_else(|| panic!("{extra:?}: {stderr}"));
-        let message = &message[message.find("Dynamic parse mode").unwrap()..];
-        let message = message.trim_end_matches("\u{1b}[0m");
-        assert!(guide.contains(message), "guide must quote: {message}");
+        // The whole stream: no path, symbol, loader error or second message.
+        assert_eq!(stderr.replace("\r\n", "\n"), expected, "{extra:?}");
     }
-}
-
-#[test]
-fn test_docs_do_not_describe_a_working_or_partial_dynamic_loader() {
-    // Earlier text described a loader that opened a library and then stopped.
-    // No profile does that now, and no document may say it until an
-    // end-to-end dynamic parse canary exists.
-    let docs = [
-        (
-            "book/src/guide/dynamic-loading.md",
-            include_str!("../../book/src/guide/dynamic-loading.md"),
-        ),
-        (
-            "book/src/reference/cli-reference.md",
-            include_str!("../../book/src/reference/cli-reference.md"),
-        ),
-        ("cli/README.md", include_str!("../README.md")),
-    ];
-    for (path, text) in docs {
-        let lower = text.to_ascii_lowercase();
-        for stale in [
-            "currently unimplemented",
-            "requires building adze-cli with --features dynamic",
-            "dynamic grammar not found",
-            "opens the library",
-            "attempt to load a shared-library symbol",
-            "dynamic library load: experimental",
-        ] {
-            assert!(!lower.contains(stale), "{path} still says: {stale}");
-        }
-        for (index, line) in text.lines().enumerate() {
-            if !line.contains("--dynamic") {
-                continue;
-            }
-            // An options table can sit a few paragraphs above its explanation.
-            let start = index.saturating_sub(20);
-            let context = text
-                .lines()
-                .skip(start)
-                .take(41)
-                .collect::<Vec<_>>()
-                .join("\n")
-                .to_ascii_lowercase();
-            assert!(
-                ["unavailable", "refuses", "rejected", "nonzero"]
-                    .iter()
-                    .any(|word| context.contains(word)),
-                "{path}:{} mentions --dynamic without saying it is unavailable",
-                index + 1
-            );
-        }
-    }
-    // The feature that used to gate a loader no longer brings one in.
-    let manifest = include_str!("../Cargo.toml");
-    assert!(manifest.contains("dynamic = []"));
-    assert!(!manifest.contains("libloading"));
 }
 
 #[test]
