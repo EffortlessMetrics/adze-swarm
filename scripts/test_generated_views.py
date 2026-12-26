@@ -28,6 +28,8 @@ class GeneratedSelection(unittest.TestCase):
             "generated-glr": cases["generated-engines"] + cases["generated-glr-only"],
             "streaming-depth": cases["streaming-depth"],
             "streaming-failures": cases["streaming-failures"],
+            "document-projections": cases["document-projections"],
+            "generated-compat": cases["generated-compat"],
         }
 
     def test_another_profile_cannot_stand_in(self) -> None:
@@ -35,6 +37,8 @@ class GeneratedSelection(unittest.TestCase):
             ("generated-lr", "generated-glr"),
             ("generated-glr", "generated-lr"),
             ("streaming-failures", "streaming-depth"),
+            ("document-projections", "generated-compat"),
+            ("generated-compat", "document-projections"),
         ]:
             with self.subTest(required=required, observed=observed):
                 result = synthetic(output(self.suites[observed]), suite=required)
@@ -47,6 +51,18 @@ class GeneratedSelection(unittest.TestCase):
             with self.subTest(suite=suite):
                 names = [name for name in self.suites[suite] if name != case]
                 result = synthetic(output(names), suite=suite)
+                self.assertEqual(1, result.returncode, result.stdout)
+                self.assertIn(case.encode(), result.stdout)
+
+    def test_selected_tree_profiles_require_trivia_and_glr(self) -> None:
+        for suite, case in [
+            ("document-projections", "trivia::ordered_fields_across_trivia_match_queries_typed_nodes_and_compat"),
+            ("document-projections", "trivia::recovered_list_refuses_typed_fields_and_retains_the_multibyte_error"),
+            ("generated-compat", "selected_glr_path_matches_the_native_winner_without_exposing_the_forest"),
+        ]:
+            with self.subTest(suite=suite, case=case):
+                names = [name for name in self.suites[suite] if name != case]
+                result = synthetic(output([*names, "replacement"]), suite=suite)
                 self.assertEqual(1, result.returncode, result.stdout)
                 self.assertIn(case.encode(), result.stdout)
 

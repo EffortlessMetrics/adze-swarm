@@ -38,6 +38,8 @@ SUITES = {
     "generated-glr": ("generated-engines", "generated-glr-only"),
     "streaming-depth": ("streaming-depth",),
     "streaming-failures": ("streaming-failures",),
+    "document-projections": ("document-projections",),
+    "generated-compat": ("generated-compat",),
     "linux-doctor-cli": ("doctor-cli",),
     "windows-doctor-cli": ("doctor-cli", "windows-doctor-extra"),
     "doctor-report": ("doctor-report",),

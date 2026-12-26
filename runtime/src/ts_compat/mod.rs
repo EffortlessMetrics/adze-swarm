@@ -7,6 +7,8 @@
 //! allowing existing Tree-sitter code to work with adze with minimal changes.
 
 use crate::document::{AdzeDocument, DocumentPoint, NodeId};
+use crate::generated_identity::NativeLanguageIdentityV1;
+use crate::generated_schema::GeneratedLanguageDescriptorV2;
 use crate::parser_v4::Parser as CoreParser;
 use crate::pure_incremental::Edit as CoreEdit;
 use crate::pure_parser;
@@ -15,6 +17,7 @@ use adze_ir::Grammar;
 use std::num::NonZeroU16;
 use std::sync::Arc;
 
+mod generated;
 mod tree_cursor_nav;
 
 /// A position in a document, identified by row and column.
@@ -90,18 +93,35 @@ impl From<InputEdit> for CoreEdit {
     }
 }
 
+// A raw TSLanguage has no slot for the co-generated field projection or
+// the source owner's identity. Never infer either from a grammar name.
+#[derive(Clone)]
+enum NativeSource {
+    Raw(&'static pure_parser::TSLanguage),
+    Generated {
+        descriptor: &'static GeneratedLanguageDescriptorV2,
+        identity: NativeLanguageIdentityV1,
+        node_types: Arc<str>,
+    },
+}
+
+impl std::fmt::Debug for NativeSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Raw(_) => "Raw",
+            Self::Generated { .. } => "Generated",
+        })
+    }
+}
+
 /// A language definition containing grammar and parse tables.
 #[derive(Clone, Debug)]
 pub struct Language {
     pub name: String,
     pub grammar: Grammar,
     pub table: ParseTable,
-    /// Original generated language, when this compatibility language was
-    /// built from one. `Parser::parse` uses it to route through the same
-    /// native document pipeline as generated `parse_document` functions;
-    /// decoded-only languages (via `new`) cannot, because token patterns
-    /// are not recoverable from the decoded grammar alone.
-    ts_language: Option<&'static pure_parser::TSLanguage>,
+    // Decoded-only languages have no native token patterns.
+    source: Option<NativeSource>,
 }
 
 impl Language {
@@ -110,15 +130,41 @@ impl Language {
             name: name.into(),
             grammar,
             table,
-            ts_language: None,
+            source: None,
         }
     }
 
-    /// Build a compatibility language directly from a generated `TSLanguage`.
+    /// Build a language with the same start identity and field projection
+    /// as the generated `parse_document` entry point. Pass the grammar's
+    /// `GRAMMAR_NAME`, `&LANGUAGE_DESCRIPTOR_V2` and `&START_IDENTITY`.
     ///
-    /// Prefer this over decoding grammar and parse table by hand:
-    /// `Parser::parse` on a language built this way produces the same tree
-    /// as `Tree::from_document` over the generated `parse_document` output.
+    /// Returns an error for inconsistent or unsupported metadata. No raw
+    /// language fallback is attempted.
+    pub fn from_generated(
+        name: impl Into<String>,
+        descriptor: &'static GeneratedLanguageDescriptorV2,
+        identity: &NativeLanguageIdentityV1,
+    ) -> Result<Self, String> {
+        descriptor.validate().map_err(|error| error.to_string())?;
+        let table = identity
+            .decode_for(descriptor.language)
+            .map_err(|error| error.to_string())?;
+        let node_types = generated::node_types(&descriptor.field_schema, &table)?.into();
+        Ok(Self {
+            name: name.into(),
+            grammar: table.grammar.clone(),
+            table,
+            source: Some(NativeSource::Generated {
+                descriptor,
+                identity: *identity,
+                node_types,
+            }),
+        })
+    }
+
+    /// Parse using only a raw `TSLanguage`. This retains native lexing,
+    /// but cannot supply the generated start identity or project fields
+    /// across hidden helpers. Use [`Self::from_generated`] when available.
     #[cfg(feature = "pure-rust")]
     pub fn from_ts_language(
         name: impl Into<String>,
@@ -128,7 +174,7 @@ impl Language {
             name: name.into(),
             grammar: crate::decoder::decode_grammar(language),
             table: crate::decoder::decode_parse_table(language),
-            ts_language: Some(language),
+            source: Some(NativeSource::Raw(language)),
         }
     }
 
@@ -217,12 +263,16 @@ impl Language {
 
     /// Generate advisory Tree-sitter-style `node-types.json` metadata.
     ///
-    /// Fields, children and subtypes use the same grammar analysis as generated
-    /// parsers. A field is required only when every alternative guarantees it.
+    /// [`Self::from_generated`] uses the producer's field, child and subtype
+    /// facts. Raw decoded languages have no source schema and may expose
+    /// placeholder names. A field is required only when every alternative guarantees it.
     /// Its types include every target, including anonymous literals. This API
     /// lists visible named tokens as top-level entries. Alias-visible node
     /// types and query-compatible alias metadata remain outside its scope.
     pub fn node_types_json(&self) -> String {
+        if let Some(NativeSource::Generated { node_types, .. }) = &self.source {
+            return node_types.to_string();
+        }
         adze_tablegen::StaticLanguageGenerator::new(self.grammar.clone(), self.table.clone())
             .generate_node_types()
     }
@@ -248,7 +298,7 @@ impl Parser {
         // Generated languages take the native document path. Building a
         // second parser would clone a table and grammar that are never used.
         self.core = lang
-            .ts_language
+            .source
             .is_none()
             .then(|| CoreParser::new(lang.grammar.clone(), lang.table.clone(), lang.name.clone()));
         self.lang = Some(lang);
@@ -262,15 +312,23 @@ impl Parser {
     pub fn parse(&mut self, source: &str, _old: Option<&Tree>) -> Option<Tree> {
         let lang = self.lang.as_ref()?;
 
-        // Languages built from a generated TSLanguage parse through the same
-        // native document pipeline as generated parse_document functions.
-        // The decoded-grammar CoreParser below cannot lex generated languages
-        // (token patterns are absent after decoding) and would return a
-        // degenerate zero-width "end" root instead.
-        #[cfg(feature = "pure-rust")]
-        if let Some(ts_language) = lang.ts_language {
-            let document =
-                crate::__private::parse_document(source, || ts_language, &lang.name).ok()?;
+        if let Some(native) = &lang.source {
+            let document = match native {
+                NativeSource::Raw(language) => {
+                    crate::__private::parse_document(source, || *language, &lang.name)
+                }
+                NativeSource::Generated {
+                    descriptor,
+                    identity,
+                    ..
+                } => crate::__private::parse_document_with_descriptor_v2_and_identity(
+                    source,
+                    descriptor,
+                    Some(identity),
+                    &lang.name,
+                ),
+            }
+            .ok()?;
             return Some(Tree::from_document(Arc::clone(lang), &document));
         }
 
