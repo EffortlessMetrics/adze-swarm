@@ -519,7 +519,7 @@ fn an_invalid_token_in_a_later_root_keeps_the_previous_parser() {
     fs::write(path.join("a_grammar.rs"), GOOD).unwrap();
     let broken = GOOD
         .replace("choice", "later")
-        .replace("text = \"yes\"", "pattern = \"[0-9a-f]+(-[0-9a-f]+)*\"");
+        .replace("text = \"yes\"", "pattern = \"[0-9a-f]+$\"");
     fs::write(path.join("z_grammar.rs"), broken).unwrap();
     let previous = path.join("generated/grammar_choice/parser_choice.rs");
     fs::create_dir_all(previous.parent().unwrap()).unwrap();

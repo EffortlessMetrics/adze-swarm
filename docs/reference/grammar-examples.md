@@ -40,9 +40,9 @@ conversion can fail. For `api:65536` the digits match, but the conversion
 returns `ConversionFailed` over bytes `4..9`. To show the location to a user,
 format `first.display_with_source(input)` using the same input you parsed.
 
-The generated lexer accepts a subset of regular expressions. If generation
-reports an unsupported pattern, [check the reported token and simplify its
-pattern](diagnostics-and-recovery.md#lexer-errors-during-generation).
+The generated lexer compiles regular expressions that consume input and
+use no anchors or word boundaries. If generation reports an unsupported
+pattern, [check the reported token and its pattern](diagnostics-and-recovery.md#lexer-errors-during-generation).
 For a keyword that can also start an identifier, see
 [fixed tokens and identifiers](parser-cookbook.md#fixed-tokens-and-identifiers).
 

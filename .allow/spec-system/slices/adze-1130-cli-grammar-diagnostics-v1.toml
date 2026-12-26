@@ -12,7 +12,6 @@ owned_seams = [
     "cli/src/grammar_output.rs",
     "cli/src/grammar_analysis.rs",
     "cli/src/grammar_docs.rs",
-    "cli/tests/grammar_diagnostics.rs",
     "cli/tests/grammar_docs.rs",
 ]
 shared_seams = [
@@ -32,6 +31,7 @@ shared_seams = [
     "scripts/required-test-suites.json",
     "scripts/run-required-test.py",
     "scripts/test_evaluate_required_result.py",
+    "cli/tests/grammar_diagnostics.rs",
 ]
 forbidden_seams = ["tool/src", "macro/src", "runtime/src", "docs/status/SUPPORT_TIERS.md", "policy/release-graph.toml"]
 

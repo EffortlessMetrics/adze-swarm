@@ -24,6 +24,7 @@ adze-parsetable-metadata = { version = "0.10.0", path = "../crates/parsetable-me
 proc-macro2 = { workspace = true }
 quote = { workspace = true }
 regex-syntax = { workspace = true }
+regex-automata = { workspace = true, features = ["syntax", "nfa-thompson", "dfa-build", "dfa-search"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
@@ -38,6 +39,7 @@ tree-sitter = { version = "0.25.2", optional = true }
 tree-sitter-c2rust = { version = "0.25.2", optional = true }
 
 [dev-dependencies]
+regex = { workspace = true }
 proptest = { workspace = true }
 insta = { workspace = true }
 rustc-hash = { workspace = true }

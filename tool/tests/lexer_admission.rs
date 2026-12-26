@@ -4,7 +4,7 @@ use serde_json::json;
 use std::fs;
 use std::path::Path;
 
-const BAD: &str = "[0-9a-f]+(-[0-9a-f]+)*";
+const BAD: &str = "[0-9a-f]+$";
 
 fn options(dir: &Path, compress_tables: bool) -> BuildOptions {
     BuildOptions {
@@ -776,12 +776,13 @@ fn lexical_error_is_typed_for_both_native_abi_entry_points() {
         "",
         "a*",
         r"\s*",
-        r"(ab)+",
+        r"(ab)+$",
+        r"\b(ab)+",
         "(",
         "[Z-A]",
         "+",
         "[^,]*",
-        r"(\d+\.?\d*|\.\d+)([eE][+-]?\\d+)?",
+        r"[01]*1[01]{14}",
         "^",
         r"'([^'\]|\.)*'",
     ] {
@@ -811,7 +812,7 @@ fn lexical_error_is_typed_for_both_native_abi_entry_points() {
 
 #[test]
 fn no_whitespace_rewrite_can_hide_an_invalid_extra() -> anyhow::Result<()> {
-    for pattern in [r"\s*", r"\s+or_more", "[", ""] {
+    for pattern in [r"\s*", r"\s+$", "[", ""] {
         let dir = tempfile::tempdir()?;
         let input = json!({"name":"comments",
             "rules":{"root":{"type":"STRING","value":"word"}},
@@ -906,6 +907,64 @@ pub mod operators {
         pub comment: Spanned<String>,
     }
 }
+#[adze::grammar("tokens")]
+pub mod tokens {
+    use adze::Spanned;
+    #[derive(Debug)]
+    #[adze::language]
+    pub struct Row {
+        #[adze::leaf(pattern = r"-?\d+")]
+        pub int: Spanned<String>,
+        #[adze::leaf(text = ";")]
+        _a: (),
+        #[adze::leaf(pattern = r"[a-z]+(-[a-z]+)*")]
+        pub kebab: Spanned<String>,
+        #[adze::leaf(text = ";")]
+        _b: (),
+        #[adze::leaf(pattern = r#""(\\.|[^"\\])*""#)]
+        pub text: Spanned<String>,
+        #[adze::leaf(pattern = r"(?s)/\*.*?\*/")]
+        pub block: Spanned<String>,
+        #[adze::leaf(pattern = r"\d{4}-\d{2}-\d{2}")]
+        pub date: Spanned<String>,
+        #[adze::leaf(pattern = r"(?i)select")]
+        pub keyword: Spanned<String>,
+        #[adze::leaf(pattern = r"\p{Lu}\p{L}*")]
+        pub name: Spanned<String>,
+    }
+}
+// Compound, lazy, counted, case-insensitive and Unicode tokens have no
+// specialized matcher. Each is compiled to an automaton.
+fn tokens_check() {
+    for (int, kebab, text, block, date, keyword, name) in [
+        ("-12", "foo-bar-baz", r#""a\"b""#, "/*x*/", "2026-12-24", "sElEcT", "Élan"),
+        ("7", "x", r#""""#, "/* a\n * b **/", "0000-00-00", "SELECT", "Ωmega"),
+    ] {
+        let input = format!("{int};{kebab};{text}{block}{date}{keyword}{name}");
+        let row = tokens::parse(&input).unwrap();
+        let mut start = 0usize;
+        for (item, expected, skip) in [
+            (row.int, int, 0), (row.kebab, kebab, 1), (row.text, text, 1),
+            (row.block, block, 0), (row.date, date, 0), (row.keyword, keyword, 0),
+            (row.name, name, 0),
+        ] {
+            start += skip;
+            let end = start + expected.len();
+            assert_eq!(item.value, expected);
+            assert_eq!(item.span, (start, end));
+            start = end;
+        }
+        assert_eq!(start, input.len());
+    }
+    for input in [
+        r#"-;a;""/**/2026-12-24selectA"#, r#"1;a-;""/**/2026-12-24selectA"#,
+        r#"1;a;"open/**/2026-12-24selectA"#, r#"1;a;""/**/*/2026-12-24selectA"#,
+        r#"1;a;""/**/2026-12-2selectA"#, r#"1;a;""/**/2026-12-24selecA"#,
+        r#"1;a;""/**/2026-12-24selecta"#, r#"1;A;""/**/2026-12-24selectA"#,
+    ] {
+        assert!(tokens::parse(input).is_err(), "accepted {input:?}");
+    }
+}
 fn operators_check() {
     for (num, block, kind, scalar, comment) in [
         ("9", "/**/", "foo", "é", "//"),
@@ -939,6 +998,7 @@ fn operators_check() {
 }
 pub fn exercise() {
     operators_check();
+    tokens_check();
     let input = "A_:09af";
     let doc = record::parse_document(input).unwrap();
     assert!(doc.diagnostics().is_empty());
@@ -1007,7 +1067,7 @@ fn grammar_js_refusal_names_the_authored_file() -> anyhow::Result<()> {
         name: 'codes',
         rules: {
             source_file: $ => $.identifier,
-            identifier: $ => /[0-9a-f]+(-[0-9a-f]+)*/
+            identifier: $ => /[0-9a-f]+$/
         }
     });"#;
     fs::write(&path, source)?;

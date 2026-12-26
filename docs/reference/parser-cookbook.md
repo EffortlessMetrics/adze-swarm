@@ -433,9 +433,8 @@ proof command.
 - `words::grammar::Words` stores its word in a `String`. The `word()` method
   borrows it as `&str`. For source positions, use a `Spanned<T>` field as
   in the [CSV example](../../example/src/csv_list.rs).
-- The pure Rust lexer supports a subset of regex syntax, including
-  [ASCII classes](../../tablegen/README.md#generated-ascii-character-classes).
-  Patterns such as `[0-9a-f]+(-[0-9a-f]+)*`
+- The pure Rust lexer compiles regex tokens such as `[0-9a-f]+(-[0-9a-f]+)*`.
+  Empty matches, anchors and word boundaries such as `[0-9a-f]+$`
   [fail during generation](diagnostics-and-recovery.md#lexer-errors-during-generation).
 - See the [generated grammar matrix](../product/GENERATED_GRAMMAR_FEATURE_MATRIX.md)
   for the tested shapes and [performance baselines](../perf/baselines.md)

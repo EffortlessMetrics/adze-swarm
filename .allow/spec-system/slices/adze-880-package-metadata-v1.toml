@@ -16,13 +16,13 @@ owned_seams = [
     "glr-core/Cargo.toml",
     "ir/Cargo.toml",
     "macro/Cargo.toml",
-    "tablegen/Cargo.toml",
 ]
 shared_seams = [
     "runtime/Cargo.toml",
     "Cargo.toml",
     "cli/Cargo.toml",
     "tool/Cargo.toml",
+    "tablegen/Cargo.toml",
 ]
 forbidden_seams = [
     "Cargo.lock",
