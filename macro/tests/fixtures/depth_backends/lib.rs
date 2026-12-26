@@ -31,6 +31,16 @@ pub mod number {
     }
 }
 
+#[adze::grammar("json")]
+pub mod ordinary {
+    #[adze::language]
+    #[derive(Debug)]
+    pub struct Root {
+        #[adze::leaf(pattern = r"\d+", transform = |text| text.to_owned())]
+        pub number: String,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -39,6 +49,40 @@ mod tests {
     // Force the real C language symbol to be linked for the generated entrypoints.
     fn json() -> adze::tree_sitter::Language {
         tree_sitter_json::LANGUAGE.into()
+    }
+
+    #[test]
+    fn ordinary_leaf_checks_source_and_transform_before_conversion() {
+        use adze::{Extract, WithLeaf};
+        let language = json();
+        let mut parser = adze::tree_sitter::Parser::new();
+        parser.set_language(&language).unwrap();
+        let bytes = b" 29";
+        let tree = parser.parse(bytes, None).unwrap();
+        let root = tree.root_node();
+        let token = root.named_child(0).unwrap();
+        assert_eq!(token.byte_range(), 1..3);
+        assert_eq!(ordinary::parse(" 29").unwrap().number, "29");
+        let read = |source: &[u8]| ordinary::Root::try_extract(Some(root), source, 0, None);
+        assert_eq!(read(bytes).unwrap().number, "29");
+        for source in [b" \xff!".as_slice(), b" 2"] {
+            for error in [
+                read(source).unwrap_err(),
+                String::try_extract(Some(token), source, 0, None).unwrap_err(),
+                WithLeaf::<usize>::try_extract(Some(token), source, 0, Some(&str::len))
+                    .unwrap_err(),
+            ] {
+                assert_eq!(error.byte_span(), 1..3);
+                assert!(matches!(error.reason, ParseErrorReason::ConversionFailed(_)));
+            }
+        }
+        let missing = WithLeaf::<usize>::try_extract(Some(token), bytes, 0, None).unwrap_err();
+        assert_eq!(missing.byte_span(), 1..3);
+        assert!(matches!(
+            missing.reason,
+            ParseErrorReason::ConversionFailed(message) if message.contains("no transform")
+        ));
+        assert_eq!(read(bytes).unwrap().number, "29");
     }
 
     #[test]
