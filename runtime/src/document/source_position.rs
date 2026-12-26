@@ -63,13 +63,38 @@ pub(crate) struct SourceLineIndex {
     line_starts: Vec<usize>,
 }
 
-#[cfg(test)]
+/// One borrowed input and its byte-to-point index for a document build.
+/// Diagnostic producers and the flat builder share this value. The final
+/// document retains only the source and the computed points.
+pub(crate) struct IndexedSource<'a> {
+    text: &'a str,
+    positions: SourceLineIndex,
+}
+
+impl<'a> IndexedSource<'a> {
+    pub(crate) fn new(text: &'a str) -> Self {
+        Self {
+            text,
+            positions: SourceLineIndex::new(text),
+        }
+    }
+
+    pub(crate) fn text(&self) -> &'a str {
+        self.text
+    }
+
+    pub(crate) fn positions(&self) -> &SourceLineIndex {
+        &self.positions
+    }
+}
+
+#[cfg(any(test, all(feature = "runtime-e2e", feature = "pure-rust")))]
 std::thread_local! {
     static INDEX_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static INDEXED_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(test)]
+#[cfg(any(test, all(feature = "runtime-e2e", feature = "pure-rust")))]
 pub(crate) fn index_build_stats() -> (usize, usize) {
     (
         INDEX_BUILDS.with(|n| n.get()),
@@ -79,11 +104,11 @@ pub(crate) fn index_build_stats() -> (usize, usize) {
 
 impl SourceLineIndex {
     pub(crate) fn new(source: &str) -> Self {
-        #[cfg(test)]
+        #[cfg(any(test, all(feature = "runtime-e2e", feature = "pure-rust")))]
         INDEX_BUILDS.with(|n| n.set(n.get().saturating_add(1)));
 
         let bytes = source.bytes().enumerate();
-        #[cfg(test)]
+        #[cfg(any(test, all(feature = "runtime-e2e", feature = "pure-rust")))]
         let bytes = bytes.inspect(|_| {
             INDEXED_BYTES.with(|n| n.set(n.get().saturating_add(1)));
         });

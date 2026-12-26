@@ -2,6 +2,7 @@
   "generated-engines": [
     "test_conflicted_stack_limit_cannot_trigger_an_lr_retry",
     "test_failure_reuse_and_conversion_do_not_retry",
+    "test_generated_documents_share_one_source_index",
     "test_inverted_hint_cannot_override_decoded_table",
     "test_lr_generated_lexer_success_requires_a_valid_terminal_range",
     "test_nested_shift_reduce_and_reduce_reduce_entry_points",

@@ -29,10 +29,10 @@ use json_projection::{
 };
 pub(crate) use runtime_metadata::{DocumentFieldSchema, DocumentRuntime};
 pub use runtime_metadata::{IncrementalFallbackReason, ParseMetadata};
-pub(crate) use source_position::SourceLineIndex;
-#[cfg(test)]
+#[cfg(any(test, all(feature = "runtime-e2e", feature = "pure-rust")))]
 pub(crate) use source_position::index_build_stats;
 pub use source_position::{DocumentPoint, PointRange};
+pub(crate) use source_position::{IndexedSource, SourceLineIndex};
 use tree_builder::build_flat_tree;
 use typed_ast::TypedAstExtractionTarget;
 pub use typed_ast::{Provenance, SyntheticReason, TypedAst};
@@ -156,7 +156,7 @@ impl AdzeDocument {
     }
 
     pub(crate) fn from_parse_result_with_diagnostics(
-        source: &str,
+        source: &IndexedSource<'_>,
         root: ParseNode,
         error_count: usize,
         runtime: DocumentRuntime<'_>,
@@ -173,7 +173,7 @@ impl AdzeDocument {
     }
 
     pub(crate) fn from_parse_result_with_diagnostics_and_ambiguities(
-        source: &str,
+        source: &IndexedSource<'_>,
         mut root: ParseNode,
         error_count: usize,
         runtime: DocumentRuntime<'_>,
@@ -204,13 +204,13 @@ impl AdzeDocument {
                     && error_count == 0
                     && diagnostics.is_empty() =>
             {
-                tree_builder::build_vector_tree(&mut root, source, &language, program)
+                tree_builder::build_vector_tree(&mut root, source.positions(), &language, program)
             }
-            _ => build_flat_tree(&root, source, &language, error_count),
+            _ => tree_builder::build_from_index(&root, source.positions(), &language, error_count),
         };
         drop(root);
         Self::from_parse_result_with_built_parts(
-            source,
+            source.text(),
             error_count,
             runtime,
             language,
@@ -2866,7 +2866,7 @@ mod tests {
         // Latent state: error_count > 0 alone makes the outcome
         // non-Complete, with empty diagnostics and no error/missing nodes.
         let document = AdzeDocument::from_parse_result_with_diagnostics(
-            source,
+            &IndexedSource::new(source),
             root,
             2,
             DocumentRuntime {

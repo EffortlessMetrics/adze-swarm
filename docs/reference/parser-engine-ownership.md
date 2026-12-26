@@ -227,6 +227,36 @@ count from three to zero. Only the complete input yields a typed function.
 | Decoder and streaming | The decoder rebuilds grammar rules in order, reads field and alias rows by slot, and keeps reductions indexed by syntax rule. The streaming projection follows the driver's rule on each reduction. The rule width alone cannot reconstruct arbitrary RHS symbols. |
 | Synthetic language adapters | A lex-function-free GLR caller without a declared or table start still has a legacy slot-zero start heuristic. It does not choose a generated reduction. #897 owns the remaining adapter. |
 
+## Source positions in generated documents
+
+When a native parse produces a document, its diagnostics and selected tree
+share a temporary index of line starts. LF advances the zero-based row.
+Columns count bytes, including CR and tab. The index clamps offsets at EOF.
+The document retains the resulting points and the immutable source. Reading a
+node or diagnostic does not build a new index.
+
+`bash scripts/check-generated-views.sh` counts index builds and indexed bytes
+for generated LR and streaming GLR documents. It checks every node and
+diagnostic against an independent byte count on complete and failed parses
+and on a recovered streaming parse. These counts cover line indexing only.
+Lexing, copying the source into the snapshot and rendering excerpts do
+separate work.
+
+To inspect construction costs locally, run
+
+```sh
+cargo test --locked -p adze --no-default-features \
+  --features pure-rust,glr,runtime-e2e,serialization --lib \
+  flat_document_phases_preserve_one_index_and_shared_clone_storage -- --nocapture
+```
+
+The test reports nine-sample medians for a wide tree and a chain. Each
+has 4,097 nodes and 12,288 source bytes. Timings separate line indexing,
+flat records, traversal with parent checks, 256 snapshot clones, dropping
+those clones and dropping the last owner. They exclude parsing, fixture
+setup and source snapshot creation. This instrumented test gates counts,
+structure and shared storage. Its timings are advisory.
+
 ## Entry-point inventory
 
 | Entry point | Owner/status | Notes |
