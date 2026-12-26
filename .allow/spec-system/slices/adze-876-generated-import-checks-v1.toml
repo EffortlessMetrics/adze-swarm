@@ -1,0 +1,38 @@
+schema_version = "2.0"
+id = "adze.slice.876.generated-import-checks.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0010#declared-start-identity"
+change_class = "behavior_change"
+claim_boundary = "Expand static unary helpers at each call. Preserve literals, references and alias targets and flags. Refuse unsupported definitions and bound nested rule and list calls in both import paths. Require the authored start to survive conversion. Compare written parser code, node types, identity and counts across fresh build directories."
+non_goals = ["No grammar execution, dynamic JavaScript, lexer extension, general reproducible-build guarantee or support-tier change."]
+return_conditions = ["Rerun helper and build-pipeline tests for importer, generator and lexer changes. Revisit the typed Unicode range refusal if a more general matcher is admitted."]
+owned_seams = [
+    "tool/src/grammar_js/parser_v3/function_block.rs",
+    "tool/tests/build_pipeline_edge_cases.rs",
+    "tool/tests/test_helper_functions.rs",
+]
+shared_seams = [
+    ".allow/spec-system/slices/adze-876-imported-token-identity-v1.toml",
+    "tool/src/grammar_js/parser_v2.rs",
+    "tool/src/grammar_js/parser_v3.rs",
+    "tool/src/pure_rust_builder.rs",
+]
+forbidden_seams = ["tool/src/grammar_js/converter", "runtime", "ir", "tablegen", "glr-core", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#declared-start-identity"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#shared-language-schema"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
