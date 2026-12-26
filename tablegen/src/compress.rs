@@ -10,6 +10,8 @@ use adze_glr_core::{Action, ParseTable};
 use adze_ir::{StateId, SymbolId};
 use std::collections::{BTreeMap, HashMap};
 
+mod validation;
+
 /// Compressed parse table representation
 pub struct CompressedParseTable {
     symbol_count: usize,
@@ -55,14 +57,31 @@ pub struct CompressedTables {
 }
 
 impl CompressedTables {
-    /// Validate compressed tables against original parse table
+    /// Check the compressed rows against the original parse table.
+    ///
+    /// ACTION entries must preserve the compressor's ordered leaf actions,
+    /// including each competing syntax rule. GOTO runs may use different
+    /// segment boundaries but must reproduce every cell, including missing
+    /// transitions. This checks the encoding of the supplied table, without
+    /// deciding whether its grammar accepts the intended language.
     #[must_use = "validation result must be checked"]
     pub fn validate(&self, parse_table: &ParseTable) -> Result<()> {
         let state_count = parse_table.state_count;
         let symbol_count = parse_table.symbol_count;
 
         // Length checks
-        let expected_rows = state_count + 1;
+        let expected_rows = state_count.checked_add(1).ok_or_else(|| {
+            TableGenError::InvalidTable("state count leaves no room for an end offset".into())
+        })?;
+        if parse_table.action_table.len() != state_count
+            || parse_table.goto_table.len() != state_count
+        {
+            return Err(TableGenError::InvalidTable(format!(
+                "source state count {state_count} disagrees with {} action and {} goto rows",
+                parse_table.action_table.len(),
+                parse_table.goto_table.len()
+            )));
+        }
         if self.action_table.row_offsets.len() != expected_rows {
             return Err(TableGenError::InvalidTable(format!(
                 "action row_offsets length {} does not match state_count + 1 ({expected_rows})",
@@ -96,6 +115,11 @@ impl CompressedTables {
                 self.goto_table.data.len(),
             ),
         ] {
+            if row_offsets.first() != Some(&0) {
+                return Err(TableGenError::InvalidTable(format!(
+                    "{name} row offsets must start at zero"
+                )));
+            }
             for i in 1..row_offsets.len() {
                 if row_offsets[i] < row_offsets[i - 1] {
                     return Err(TableGenError::InvalidTable(format!(
@@ -151,6 +175,15 @@ impl CompressedTables {
                 ))
             })?;
 
+        let eof_symbol = u16::try_from(eof_col)
+            .ok()
+            .filter(|_| eof_col < symbol_count)
+            .ok_or_else(|| {
+                TableGenError::InvalidTable(format!(
+                    "EOF column {eof_col} outside the compressed symbol domain of {symbol_count} columns"
+                ))
+            })?;
+
         // Invariant: if a state accepts in the source table, the compressed table must
         // still expose an Accept action at the EOF column for that state.
         for state in 0..parse_table.state_count {
@@ -159,7 +192,7 @@ impl CompressedTables {
                 .is_some_and(|cell| cell.iter().any(|a| matches!(a, Action::Accept)));
 
             if source_accept_on_eof
-                && !state_has_accept_on_symbol(&self.action_table, state, eof_col as u16)
+                && !state_has_accept_on_symbol(&self.action_table, state, eof_symbol)
             {
                 return Err(TableGenError::Compression(format!(
                     "Accept-on-EOF lost in compression at state {} (EOF column {})",
@@ -213,7 +246,7 @@ impl CompressedTables {
             }
         }
 
-        Ok(())
+        self.check_row_contents(parse_table)
     }
 }
 
@@ -777,8 +810,13 @@ mod tests {
                 default_actions: vec![Action::Error],
             },
             goto_table: CompressedGotoTable {
-                data: vec![],
-                row_offsets: vec![0, 0],
+                // make_minimal_table pads through symbol 1. Both columns
+                // encode a missing transition, even in this empty grammar.
+                data: vec![CompressedGotoEntry::RunLength {
+                    state: u16::MAX,
+                    count: 2,
+                }],
+                row_offsets: vec![0, 1],
             },
             small_table_threshold: 32768,
         };

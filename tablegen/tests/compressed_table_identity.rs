@@ -1,0 +1,240 @@
+//! Public compression validation must preserve the original automaton (#1060).
+use adze_glr_core::{Action, FirstFollowSets, ParseTable, build_lr1_automaton};
+use adze_ir::{Grammar, ProductionId, StateId, builder::GrammarBuilder};
+use adze_tablegen::{
+    CompressedTables, TableCompressor, collect_token_indices, compress::CompressedGotoEntry,
+    eof_accepts_or_reduces,
+};
+
+fn compile(grammar: &Grammar) -> (ParseTable, CompressedTables) {
+    let ff = FirstFollowSets::compute(grammar).unwrap();
+    let table = build_lr1_automaton(grammar, &ff).unwrap();
+    let packed = compress(grammar, &table);
+    packed.validate(&table).unwrap();
+    (table, packed)
+}
+
+fn compress(grammar: &Grammar, table: &ParseTable) -> CompressedTables {
+    TableCompressor::new()
+        .compress(
+            table,
+            &collect_token_indices(grammar, table),
+            eof_accepts_or_reduces(table),
+        )
+        .unwrap()
+}
+
+fn pair() -> (ParseTable, CompressedTables) {
+    let g = GrammarBuilder::new("compressed_pair")
+        .token("a", "a")
+        .token("plus", "+")
+        .token("b", "b")
+        .rule("pair", vec!["a", "plus", "b"])
+        .start("pair")
+        .try_build()
+        .unwrap();
+    let (table, packed) = compile(&g);
+    assert!(
+        table
+            .goto(table.initial_state, g.start_symbol().unwrap())
+            .is_some()
+    );
+    (table, packed)
+}
+
+#[test]
+fn an_empty_goto_stream_cannot_replace_the_pair_transition() {
+    let (table, mut packed) = pair();
+    packed.goto_table.data.clear();
+    packed.goto_table.row_offsets.fill(0);
+    let error = packed
+        .validate(&table)
+        .expect_err("GOTO transition disappeared");
+    assert!(error.to_string().contains("goto"), "{error}");
+}
+
+#[test]
+fn a_changed_in_range_destination_is_not_the_same_goto() {
+    let (table, mut packed) = pair();
+    let dest = packed
+        .goto_table
+        .data
+        .iter_mut()
+        .find_map(|e| match e {
+            CompressedGotoEntry::Single(id) if *id != u16::MAX => Some(id),
+            _ => None,
+        })
+        .expect("pair GOTO");
+    *dest = if *dest == 0 { 1 } else { 0 };
+    assert!(packed.validate(&table).is_err());
+}
+
+#[test]
+fn literal_and_run_segments_may_encode_the_same_cells_but_must_preserve_width() {
+    let (table, mut packed) = pair();
+    let mut literals = Vec::new();
+    packed.goto_table.row_offsets.clear();
+    for row in &table.goto_table {
+        packed
+            .goto_table
+            .row_offsets
+            .push(u16::try_from(literals.len()).unwrap());
+        literals.extend(row.iter().map(|id| CompressedGotoEntry::Single(id.0)));
+    }
+    packed
+        .goto_table
+        .row_offsets
+        .push(u16::try_from(literals.len()).unwrap());
+    packed.goto_table.data = literals;
+    packed.validate(&table).unwrap();
+    let CompressedGotoEntry::Single(state) = packed.goto_table.data[0] else {
+        unreachable!()
+    };
+    packed.goto_table.data[0] = CompressedGotoEntry::RunLength {
+        state,
+        count: u16::MAX,
+    };
+    assert!(packed.validate(&table).is_err());
+}
+
+fn shared_rules() -> (Grammar, ParseTable, CompressedTables, usize) {
+    let mut g = GrammarBuilder::new("shared_reductions")
+        .token("x", "x")
+        .rule("root", vec!["left"])
+        .rule("root", vec!["right"])
+        .rule("left", vec!["x"])
+        .rule("right", vec!["x"])
+        .start("root")
+        .try_build()
+        .unwrap();
+    for rule in g.rules.values_mut().flatten() {
+        rule.production_id = ProductionId(7);
+    }
+    g.refresh_production_ids().unwrap();
+    let (table, packed) = compile(&g);
+    let index = packed
+        .action_table
+        .data
+        .windows(2)
+        .position(|entries| {
+            let (Action::Reduce(a), Action::Reduce(b)) = (&entries[0].action, &entries[1].action)
+            else {
+                return false;
+            };
+            a != b && entries[0].symbol == entries[1].symbol
+        })
+        .expect("competing reductions");
+    assert!(
+        packed
+            .action_table
+            .row_offsets
+            .windows(2)
+            .any(|w| usize::from(w[0]) <= index && usize::from(w[1]) > index + 1)
+    );
+    (g, table, packed, index)
+}
+
+#[test]
+fn shared_metadata_does_not_make_competing_reductions_interchangeable() {
+    let (_, table, mut packed, i) = shared_rules();
+    packed.action_table.data.swap(i, i + 1);
+    assert!(packed.validate(&table).is_err(), "reordered reductions");
+    packed.action_table.data[i].action = packed.action_table.data[i + 1].action.clone();
+    assert!(packed.validate(&table).is_err(), "duplicated first rule");
+}
+
+#[test]
+fn losing_one_alternative_fails_even_when_accept_is_unchanged() {
+    let (_, table, mut packed, i) = shared_rules();
+    packed.action_table.data.remove(i);
+    for offset in &mut packed.action_table.row_offsets {
+        if usize::from(*offset) > i {
+            *offset -= 1;
+        }
+    }
+    assert!(packed.validate(&table).is_err());
+}
+
+#[test]
+fn a_fork_and_its_ordered_leaf_stream_are_equivalent() {
+    let (g, mut table, _, _) = shared_rules();
+    let cell = table
+        .action_table
+        .iter_mut()
+        .flatten()
+        .find(|c| c.len() == 2)
+        .expect("two reductions");
+    let leaves = cell.clone();
+    *cell = vec![Action::Fork(leaves.clone())];
+    let packed = compress(&g, &table);
+    packed.validate(&table).unwrap();
+    for cell in table.action_table.iter_mut().flatten() {
+        if matches!(cell.as_slice(), [Action::Fork(_)]) {
+            *cell = vec![Action::Fork(vec![Action::Fork(leaves.clone())])];
+            break;
+        }
+    }
+    assert!(packed.validate(&table).is_err());
+}
+
+#[test]
+fn unreferenced_prefixes_are_refused_even_when_every_row_matches() {
+    let (table, mut packed) = pair();
+    let actions = &mut packed.action_table;
+    actions.data.insert(0, actions.data[0].clone());
+    for offset in &mut actions.row_offsets {
+        *offset += 1;
+    }
+    assert!(packed.validate(&table).is_err(), "unused action prefix");
+
+    let (table, mut packed) = pair();
+    let gotos = &mut packed.goto_table;
+    gotos.data.insert(0, gotos.data[0].clone());
+    for offset in &mut gotos.row_offsets {
+        *offset += 1;
+    }
+    assert!(packed.validate(&table).is_err(), "unused goto prefix");
+}
+
+#[test]
+fn duplicate_action_in_a_complete_row_is_refused() {
+    let (table, mut packed) = pair();
+    let actions = &mut packed.action_table;
+    actions.data.push(actions.data.last().unwrap().clone());
+    *actions.row_offsets.last_mut().unwrap() += 1;
+    let error = packed.validate(&table).expect_err("extra action");
+    assert!(error.to_string().contains("trailing entries"), "{error}");
+}
+
+#[test]
+fn malformed_source_dimensions_are_refused_without_panicking() {
+    let (mut table, packed) = pair();
+    table.action_table.pop();
+    assert!(packed.validate(&table).is_err());
+    let (mut table, packed) = pair();
+    table.goto_table.pop();
+    assert!(packed.validate(&table).is_err());
+}
+
+#[test]
+fn state_count_without_room_for_the_end_offset_is_an_error() {
+    let (mut table, packed) = pair();
+    table.state_count = usize::MAX;
+    assert!(packed.validate(&table).is_err());
+}
+
+#[test]
+fn eof_column_cannot_wrap_onto_an_existing_terminal() {
+    let (mut table, packed) = pair();
+    table
+        .symbol_to_index
+        .insert(table.eof_symbol, usize::from(u16::MAX) + 1);
+    assert!(packed.validate(&table).is_err());
+}
+
+#[test]
+fn a_default_shift_does_not_match_explicit_only_compression() {
+    let (table, mut packed) = pair();
+    packed.action_table.default_actions[0] = Action::Shift(StateId(1));
+    assert!(packed.validate(&table).is_err());
+}
