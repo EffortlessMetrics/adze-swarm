@@ -22,8 +22,11 @@ cargo run --quiet --example parse -- "1 + 2 * 3"
 Add(Number(1), (), Mul(Number(2), (), Number(3)))
 ```
 
-The starter uses the CLI and dependencies from this checkout. For a walkthrough
-of the generated files and a bad-input example, see [Build your first parser](./docs/tutorials/quickstart-10-minutes.md).
+The starter uses the CLI and dependencies from this checkout. Work from a
+source checkout for now: installing Adze 0.10.0 from crates.io has not been
+verified. To keep the checkout clean, [create the project outside it](./docs/tutorials/quickstart-10-minutes.md#put-the-project-outside-the-checkout).
+For a walkthrough of the generated files and a bad-input example, see
+[Build your first parser](./docs/tutorials/quickstart-10-minutes.md).
 
 ## How the grammar is written
 

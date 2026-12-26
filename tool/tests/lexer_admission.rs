@@ -32,6 +32,425 @@ pub mod {name} {{
 }
 
 #[test]
+fn public_capacity_precedes_scanner_width_only_for_exhausted_names() -> anyhow::Result<()> {
+    use adze_ir::{ExternalToken, Grammar, GrammarError, SymbolId};
+    use adze_tool::build_parser;
+
+    let dir = tempfile::tempdir()?;
+    // Grammar is public. Even a valid cache for its previous shape does
+    // not establish the capacity of the current name set.
+    for distinct in [true, false] {
+        let mut grammar = Grammar::new("capacity_and_slots".into());
+        grammar.try_get_or_build_registry()?;
+        grammar.externals = (0..=u16::MAX)
+            .map(|index| ExternalToken {
+                name: if distinct {
+                    format!("external_{index:05}")
+                } else {
+                    "shared".into()
+                },
+                symbol_id: SymbolId(index),
+            })
+            .collect();
+        let error = build_parser(grammar, options(dir.path(), distinct)).unwrap_err();
+        if distinct {
+            assert!(
+                matches!(
+                    error.downcast_ref::<GrammarError>(),
+                    Some(GrammarError::SymbolSpaceExhausted)
+                ),
+                "{error:#}"
+            );
+        } else {
+            assert!(error.downcast_ref::<GrammarError>().is_none(), "{error:#}");
+            let message = format!("{error:#}");
+            assert!(
+                message.contains("capacity_and_slots")
+                    && message.contains("65536 external scanner slots")
+                    && message.contains("at most 16"),
+                "{message}"
+            );
+        }
+        assert_eq!(fs::read_dir(dir.path())?.count(), 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn external_scanner_limit_is_checked_before_constructing_the_automaton() -> anyhow::Result<()> {
+    use adze_ir::builder::GrammarBuilder;
+    use adze_tool::pure_rust_builder::build_parser;
+    let dir = tempfile::tempdir()?;
+    let grammar = |count: usize| {
+        let mut builder = GrammarBuilder::new("scanner_limit").token("a", "a");
+        for index in 0..count {
+            builder = builder.external(&format!("trivia_{index}"));
+        }
+        builder
+            .rule("root", vec!["a"])
+            .start("root")
+            .extra(&format!("trivia_{}", count - 1))
+            .build()
+    };
+    for compressed in [false, true] {
+        let good = build_parser(grammar(16), options(dir.path(), compressed))?;
+        let bytes = fs::read(&good.parser_path)?;
+        let Err(error) = build_parser(grammar(17), options(dir.path(), compressed)) else {
+            panic!("accepted a seventeenth external scanner slot");
+        };
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("scanner_limit")
+                && message.contains("17")
+                && message.contains("16")
+                && message.contains("external"),
+            "{message}"
+        );
+        assert_eq!(fs::read(&good.parser_path)?, bytes);
+    }
+    Ok(())
+}
+
+#[test]
+fn wrapped_external_extras_need_live_scanner_slots() -> anyhow::Result<()> {
+    use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
+    use adze_ir::builder::GrammarBuilder;
+    use adze_tablegen::{AbiLanguageBuilder, TableGenError};
+    let mut grammar = GrammarBuilder::new("wrapped")
+        .token("a", "a")
+        .external("required")
+        .external("trivia")
+        .rule("root", vec!["required", "a"])
+        .rule("comment", vec!["trivia"])
+        .extra("comment")
+        .start("root")
+        .build();
+    let slot = 1;
+    let token = grammar.externals[slot].symbol_id;
+    let stale = build_lr1_automaton(&grammar, &FirstFollowSets::compute(&grammar)?)?;
+    grammar.extras.push(token);
+    let good = build_lr1_automaton(&grammar, &FirstFollowSets::compute(&grammar)?)?;
+    let builder = AbiLanguageBuilder::new(&grammar, &good);
+    builder.try_generate()?;
+    builder.try_generate_for_module()?;
+    let column = good.symbol_to_index[&token];
+    let required = good.symbol_to_index[&grammar.externals[0].symbol_id];
+    let fork = |cell: &[adze_glr_core::Action]| vec![adze_glr_core::Action::Fork(cell.to_vec())];
+    let mut admitted = Vec::new();
+    assert_eq!(good.lex_modes[0].external_lex_state, 3);
+    for source in [
+        "wrapper",
+        "shift",
+        "wrong target",
+        "scanner slot",
+        "lex mode",
+        "required slot",
+        "required mode",
+        "required fork slot",
+        "required fork mode",
+        "fork wrong target",
+    ] {
+        let mut table = good.clone();
+        match source {
+            "wrapper" => table = stale.clone(),
+            "shift" => table.action_table[0][column].clear(),
+            "wrong target" => {
+                table.action_table[0][column] =
+                    vec![adze_glr_core::Action::Shift(adze_ir::StateId(1))]
+            }
+            "scanner slot" => table.external_scanner_states[0][slot] = false,
+            "lex mode" => table.lex_modes[0].external_lex_state = 1,
+            "required slot" => table.external_scanner_states[0][0] = false,
+            "required mode" => table.lex_modes[0].external_lex_state = 2,
+            "required fork slot" => {
+                table.action_table[0][required] = fork(&good.action_table[0][required]);
+                table.external_scanner_states[0][0] = false;
+            }
+            "required fork mode" => {
+                table.action_table[0][required] = fork(&good.action_table[0][required]);
+                table.lex_modes[0].external_lex_state = 2;
+            }
+            "fork wrong target" => {
+                table.action_table[0][column] =
+                    fork(&[adze_glr_core::Action::Shift(adze_ir::StateId(1))]);
+            }
+            _ => unreachable!(),
+        }
+        let (name, position) = if source.starts_with("required") {
+            ("required", "slot 0")
+        } else {
+            ("trivia", "slot 1")
+        };
+        let builder = AbiLanguageBuilder::new(&grammar, &table);
+        for result in [builder.try_generate(), builder.try_generate_for_module()] {
+            match result {
+                Ok(_) => admitted.push(source),
+                Err(TableGenError::InvalidTable(message)) => assert!(
+                    message.contains("wrapped")
+                        && message.contains(name)
+                        && message.contains("state 0")
+                        && message.contains(position),
+                    "{source}: {message}"
+                ),
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+    assert!(
+        admitted.is_empty(),
+        "disabled or inconsistent external token admitted: {admitted:?}"
+    );
+    // A single valid leaf denotes the same shift through a fork wrapper.
+    let mut wrapped = good.clone();
+    for col in [required, column] {
+        wrapped.action_table[0][col] = fork(&good.action_table[0][col]);
+    }
+    let builder = AbiLanguageBuilder::new(&grammar, &wrapped);
+    builder.try_generate()?;
+    builder.try_generate_for_module()?;
+    Ok(())
+}
+
+#[test]
+fn required_terminals_cannot_be_swallowed_as_extras() -> anyhow::Result<()> {
+    use adze_ir::builder::GrammarBuilder;
+    use adze_tool::pure_rust_builder::build_parser;
+    let dir = tempfile::tempdir()?;
+    let grammar = |external: bool, wrapped: bool, conflict: bool| {
+        let builder = GrammarBuilder::new("swallowed").token("a", "a");
+        let builder = if external {
+            builder.external("trivia")
+        } else {
+            builder.token("trivia", "#")
+        };
+        let rhs = if conflict {
+            vec!["trivia", "a"]
+        } else {
+            vec!["a"]
+        };
+        let builder = builder.rule("root", rhs).start("root");
+        if wrapped {
+            builder.rule("comment", vec!["trivia"]).extra("comment")
+        } else {
+            builder.extra("trivia")
+        }
+        .build()
+    };
+    let mut accepted = Vec::new();
+    for compressed in [false, true] {
+        for external in [false, true] {
+            for wrapped in [false, true] {
+                let good = build_parser(
+                    grammar(external, wrapped, false),
+                    options(dir.path(), compressed),
+                )?;
+                let bytes = fs::read(&good.parser_path)?;
+                let result = build_parser(
+                    grammar(external, wrapped, true),
+                    options(dir.path(), compressed),
+                );
+                match result {
+                    Err(error) => {
+                        let message = format!("{error:#}");
+                        assert!(
+                            message.contains("swallowed")
+                                && message.contains("trivia")
+                                && message.contains("extra")
+                                && message.contains("state 0"),
+                            "{message}"
+                        );
+                        assert_eq!(fs::read(&good.parser_path)?, bytes);
+                    }
+                    Ok(_) => accepted.push((
+                        compressed,
+                        external,
+                        wrapped,
+                        fs::read(&good.parser_path)? != bytes,
+                    )),
+                }
+            }
+        }
+    }
+    assert!(
+        accepted.is_empty(),
+        "accepted required extras (compressed, external, wrapped, overwritten): {accepted:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn unproductive_extra_cycle_cannot_disappear_beside_another_extra() -> anyhow::Result<()> {
+    use adze_ir::builder::GrammarBuilder;
+    let dir = tempfile::tempdir()?;
+    let grammar = |productive: bool| {
+        let builder = GrammarBuilder::new("cycle")
+            .token("a", "a")
+            .token("ws", " ")
+            .token("hash", "#")
+            .rule("root", vec!["a"])
+            .rule("comment", vec!["tail"])
+            .rule("tail", vec!["comment"]);
+        let builder = if productive {
+            builder.rule("tail", vec!["hash"])
+        } else {
+            builder
+        };
+        builder.extra("ws").extra("comment").start("root").build()
+    };
+    let mut admitted = Vec::new();
+    for compressed in [false, true] {
+        let options = options(dir.path(), compressed);
+        let good = adze_tool::build_parser(grammar(true), options.clone())?;
+        let original = fs::read(&good.parser_path)?;
+        match adze_tool::build_parser(grammar(false), options) {
+            Ok(_) => admitted.push((compressed, fs::read(&good.parser_path)? != original)),
+            Err(error) => {
+                let message = format!("{error:#}");
+                assert!(
+                    message.contains("cycle") && message.contains("single-token extra"),
+                    "{message}"
+                );
+                assert!(fs::read(&good.parser_path)? == original);
+            }
+        }
+    }
+    assert!(
+        admitted.is_empty(),
+        "accepted extra cycles (compressed, replaced): {admitted:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn required_extra_in_last_module_preserves_every_parser() -> anyhow::Result<()> {
+    use adze_tool::pure_rust_builder::build_parser_from_expanded_file;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("two λ.rs");
+    let out = dir.path().join("generated");
+    let first = source("first", "[A-Z]+");
+    let changed = source("first", "[A-Z_]+");
+    let last = source("hex", "[0-9a-f]+");
+    let invalid = r##"
+#[adze::grammar("hex")]
+pub mod hex {
+    #[adze::language]
+    pub struct Entry {
+        pub required: Comment,
+        #[adze::leaf(text = "a")]
+        pub a: (),
+    }
+    #[adze::extra]
+    pub struct Comment {
+        #[adze::leaf(text = "#")]
+        pub hash: (),
+    }
+}
+"##;
+    let mut replaced = Vec::new();
+    for compressed in [false, true] {
+        for expanded in [false, true] {
+            let build = |text: String| -> anyhow::Result<_> {
+                if expanded {
+                    build_parser_from_expanded_file(
+                        &root,
+                        &syn::parse_file(&text)?,
+                        options(&out, compressed),
+                    )
+                } else {
+                    fs::write(&root, text)?;
+                    build_parser_for_crate(&root, options(&out, compressed))
+                }
+            };
+            let results = build(first.clone() + &last)?;
+            assert_eq!(results.len(), 2);
+            let paths = results
+                .iter()
+                .flat_map(|r| {
+                    let path = Path::new(&r.parser_path);
+                    let mut files = vec![
+                        path.to_path_buf(),
+                        path.with_file_name("NODE_TYPES.json"),
+                        path.with_file_name("grammar.ir.json"),
+                    ];
+                    let table = path.with_file_name(format!("{}.parsetable", r.grammar_name));
+                    if table.is_file() {
+                        files.push(table);
+                    }
+                    files
+                })
+                .collect::<Vec<_>>();
+            let read = || paths.iter().map(fs::read).collect::<Result<Vec<_>, _>>();
+            let original = read()?;
+            let error = build(changed.clone() + invalid).unwrap_err();
+            let message = format!("{error:#}");
+            assert!(
+                message.contains("hex") && message.contains("extra"),
+                "{message}"
+            );
+            for ((bytes, after), path) in original.iter().zip(read()?).zip(&paths) {
+                if bytes != &after {
+                    replaced.push((compressed, expanded, path.file_name().unwrap().to_owned()));
+                }
+            }
+            let recovered = build(changed.clone() + &last)?;
+            assert_ne!(fs::read(&recovered[0].parser_path)?, original[0]);
+        }
+    }
+    assert!(
+        replaced.is_empty(),
+        "replaced before refusal (compressed, expanded, file): {replaced:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn refuses_compound_extra_before_replacing_either_module() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("two λ.rs");
+    let out = dir.path().join("generated");
+    let good = source("first", "[A-Z]+") + &source("hex", "[0-9a-f]+");
+    fs::write(&root, &good)?;
+    let built = build_parser_for_crate(&root, options(&out, true))?;
+    assert_eq!(built.len(), 2);
+    let originals = built
+        .iter()
+        .map(|r| fs::read(&r.parser_path))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut second = source("hex", "[0-9a-f]+");
+    second.truncate(second.rfind('}').unwrap());
+    second.push_str(
+        r#"
+    #[adze::extra]
+    pub struct Comment {
+        #[adze::leaf(text = "/")]
+        slash: (),
+        #[adze::leaf(text = "*")]
+        star: (),
+    }
+}
+"#,
+    );
+    fs::write(&root, source("first", "[A-Z_]+") + &second)?;
+    let error = build_parser_for_crate(&root, options(&out, true)).unwrap_err();
+    let message = format!("{error:#}");
+    assert!(
+        message.contains("hex") && message.contains("single-token extra"),
+        "{message}"
+    );
+    for (module, bytes) in built.iter().zip(&originals) {
+        assert!(
+            fs::read(&module.parser_path)? == *bytes,
+            "overwrote {}",
+            module.grammar_name
+        );
+    }
+    fs::write(&root, good.replace("[A-Z]+", "[A-Z_]+"))?;
+    assert_eq!(build_parser_for_crate(&root, options(&out, true))?.len(), 2);
+    assert!(fs::read(&built[0].parser_path)? != originals[0]);
+    Ok(())
+}
+
+#[test]
 fn refuses_compound_before_overwriting_any_module() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("authored rules é.rs");

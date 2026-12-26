@@ -8,6 +8,10 @@ Proposals are not behavior specs and are not PR queues. A proposal can link to
 many specs, ADRs, and implementation plans, but it should not duplicate their
 contracts or task lists.
 
+Earlier proposals preserve references to the [retired goal model](../reference/SPEC_SYSTEM.md#retired-active-goal-model).
+For current ownership, use the [0.10.0 roadmap](https://github.com/EffortlessMetrics/adze-swarm/issues/853)
+and the [open pull requests](https://github.com/EffortlessMetrics/adze-swarm/pulls).
+
 ## Source Of Truth
 
 Proposals own:

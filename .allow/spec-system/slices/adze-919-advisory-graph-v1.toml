@@ -4,10 +4,14 @@ generation = 1
 source_issue = "issue:919"
 design_reference = "ADZE-SPEC-0003#canonical-parse-product"
 change_class = "spec_or_policy_change"
-claim_boundary = "Record the clean working-tree graph, including the concurrent query and diagnostic slices for the canonical parse product. Compare native and pinned source inventories in the existing advisory policy job."
+claim_boundary = "Record the clean working-tree graph, including the concurrent query and diagnostic slices for the canonical parse product. Compare native and pinned source inventories in the existing advisory policy job. Rehearse each candidate blocking rule on a scratch copy and record whether it is named, fails and clears."
 non_goals = ["No changes to parser behavior, required checks, ceilings, support tiers, compiler profile, evidence promotion or release authority. Leave retirement of the legacy checks to a separate parity decision."]
-return_conditions = ["Replay clean, disagreement, unavailable tool and stale-output cases when the pin, report format, source view or CI job changes."]
-owned_seams = ["scripts/review_spec_system.py"]
+return_conditions = ["Replay clean, disagreement, unavailable tool and stale-output cases and the rule rehearsal when the pin, report format, source view or CI job changes."]
+owned_seams = [
+    "scripts/review_spec_system.py",
+    "scripts/rehearse_spec_system.py",
+    "scripts/test_rehearse_spec_system.py",
+]
 shared_seams = [
     "docs/reference/SPEC_SYSTEM.md",
     "policy/ci-lane-whitelist.toml",

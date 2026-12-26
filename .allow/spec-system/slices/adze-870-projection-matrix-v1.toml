@@ -1,0 +1,30 @@
+schema_version = "2.0"
+id = "adze.slice.870.projection-matrix.v1"
+generation = 1
+source_issue = "issue:870"
+design_reference = "ADZE-SPEC-0003#canonical-parse-product"
+change_class = "behavior_change"
+claim_boundary = "The projection equivalence suite names, per fixture family, its tests, the proof kept in other test files and the projections it does not prove, and adds delimited-field, repeat-after-failure and query-capture rows with independent expected facts."
+non_goals = ["No runtime behavior change, query language expansion, generated alias fixture, external scanner fixture or support-tier promotion."]
+return_conditions = ["Update the manifest when a test is added to or removed from the suite, and move an unsupported cell to a test when its projection gains a generated fixture."]
+owned_seams = [
+    "runtime/tests/projection_equivalence.rs",
+    "runtime/tests/projection_equivalence/facts.rs",
+]
+shared_seams = [
+    "runtime/tests/projection_equivalence/trivia.rs",
+]
+forbidden_seams = ["docs/status/SUPPORT_TIERS.md", "policy/release-graph.toml", "runtime/src"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0003#canonical-parse-product"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

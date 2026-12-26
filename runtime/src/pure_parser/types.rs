@@ -22,6 +22,7 @@ pub(super) struct StackEntry {
 #[derive(Debug)]
 pub(super) struct Lexer {
     pub(super) input: Vec<u8>,
+    pub(super) context: crate::lex::native_callback::LexContext,
     #[allow(dead_code)]
     pub(super) position: usize,
     #[allow(dead_code)]
@@ -40,8 +41,8 @@ pub(crate) struct Subtree {
     pub(crate) is_extra: bool,
     pub(crate) is_error: bool,
     pub(crate) is_missing: bool,
-    #[allow(dead_code)]
-    pub(crate) production_id: u16,
+    /// Nonzero alias column on the selected incoming semantic edge.
+    pub(crate) display_alias: Option<std::num::NonZeroU16>,
     /// Optional field identifier for this node within its parent
     pub(crate) field_id: Option<u16>,
 }
@@ -92,6 +93,8 @@ pub struct ParsedNode {
     pub is_named: bool,
     /// Optional field identifier for this node within its parent.
     pub field_id: Option<u16>,
+    // Display only. Extraction keeps using the original grammar symbol.
+    pub(crate) display_alias: Option<std::num::NonZeroU16>,
     pub(crate) language: Option<*const TSLanguage>,
 }
 
@@ -122,6 +125,7 @@ impl Clone for ParsedNode {
                 is_missing: node.is_missing,
                 is_named: node.is_named,
                 field_id: node.field_id,
+                display_alias: node.display_alias,
                 language: node.language,
             };
             if let Some((_, siblings)) = frames.last_mut() {
@@ -249,6 +253,7 @@ impl ParsedNodeBuilder {
             is_missing: self.is_missing,
             is_named: self.is_named,
             field_id: self.field_id,
+            display_alias: None,
             language: None,
         }
     }

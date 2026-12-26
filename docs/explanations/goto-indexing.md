@@ -4,10 +4,19 @@ This document describes the critical invariants maintained for GOTO table indexi
 
 ## Key Invariants
 
-### 1. EOF Convention
-- **EOF symbol MUST be SymbolId(0)** throughout the runtime
-- All grammar symbols should start at SymbolId(1) or higher
-- EOF normalization happens at table build time via `normalize_eof_to_zero()`
+### 1. EOF and public grammar IDs
+
+**Column zero is reserved for EOF in generated native tables.** The
+automaton initially allocates a distinct public ID for EOF above the
+grammar's highest ID. The pure-Rust builder can normalize EOF to public
+ID zero when that ID is free. A hand-built grammar may already use ID
+zero for a token or its start rule. In that case the builder keeps the
+original EOF ID. Calling `normalize_eof_to_zero()` on that table would
+discard the existing mapping.
+
+Generated documents preserve each public grammar ID. Use
+`node.is_error()` to recognize a recovery node. A valid grammar node
+with `grammar_id() == SymbolId(0)` can be an ordinary terminal or root.
 
 ### 2. GOTO Indexing Modes
 
@@ -16,21 +25,23 @@ The parser supports two GOTO table indexing modes:
 - **NonterminalMap**: Compact mode using `nonterminal_to_index` mapping
 - **DirectSymbolId**: Direct indexing where column = symbol ID
 
-Mode is auto-detected via `with_detected_goto_indexing()` based on table density.
+`with_detected_goto_indexing()` checks the start edge in the initial
+state. It selects a layout when exactly one of the two candidate columns
+has a target. Otherwise it keeps the declared layout.
 
 ### 3. Table Building Pattern
 
-Always build tables using this pattern:
+The generated builder uses the following pattern.
 
 ```rust
-let table = build_lr1_automaton(&grammar, &first_follow)
-    .expect("build")
-    .normalize_eof_to_zero()
-    .with_detected_goto_indexing();
-
-// Verify invariants in debug builds
-debug_assert_eq!(table.eof_symbol, SymbolId(0));
-debug_assert!(table.symbol_to_index.contains_key(&table.eof_symbol));
+let table = build_lr1_automaton(&grammar, &first_follow)?;
+let table = if table.symbol_to_index.contains_key(&SymbolId(0)) {
+    table
+} else {
+    table.normalize_eof_to_zero()
+};
+let table = table.with_detected_goto_indexing();
+debug_assert_eq!(table.symbol_to_index.get(&table.eof_symbol), Some(&0));
 ```
 
 ### 4. GOTO Table Remapping
@@ -65,14 +76,15 @@ if has_accept_on_eof(&table, state) { ... }
 
 ## Symbol Allocation in Tests
 
-Use the test allocator to avoid EOF collision:
+In GLR core unit tests the test allocator starts at one. This leaves
+zero available for fixtures that use the conventional public EOF ID.
 
 ```rust
 use adze_glr_core::test_symbol_alloc::test::SymbolAllocator;
 
 let mut alloc = SymbolAllocator::new();
-let token_a = alloc.next();  // SymbolId(1)
-let token_b = alloc.next();  // SymbolId(2)
+let token_a = alloc.next_id();  // SymbolId(1)
+let token_b = alloc.next_id();  // SymbolId(2)
 // Never produces SymbolId(0)
 ```
 
@@ -84,16 +96,15 @@ Run the check script to verify invariants:
 cargo xtask check-goto-indexing
 ```
 
-This command checks for:
-- Direct `goto_indexing` assignments without remapping
-- SymbolId(0) usage in non-EOF contexts
-- Other indexing invariant violations
+The command flags direct `goto_indexing` assignments and reports
+possible uses of public zero for review. Exercise the compiler and both
+native readers with `cargo test --locked -p adze-tool --test native_dense_actions -- --nocapture`.
 
 ## Debugging Tips
 
 If you encounter GOTO indexing issues:
 
-1. Check that EOF is normalized: `assert_eq!(table.eof_symbol, SymbolId(0))`
+1. Check that `table.symbol_to_index.get(&table.eof_symbol) == Some(&0)`
 2. Verify GOTO indexing mode matches table layout
 3. Use test helpers instead of direct indexing
 4. Run the check script to catch violations

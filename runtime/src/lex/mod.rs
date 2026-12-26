@@ -2,6 +2,7 @@
 
 /// Character-based scanner implementation.
 pub mod char_scanner;
+pub(crate) mod native_callback;
 /// Token source trait and data types.
 pub mod token_source;
 /// Adapter for Tree-sitter lexer functions.

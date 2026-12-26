@@ -5,7 +5,11 @@ Owner: runtime/product
 Recorded: 2026-07-25
 Base commit: `66c2d894` (`#966` merged on main)
 Parent campaign: #853
-Active goal: `../../.adze/goals/active.toml`
+
+The goal file and checker named in this July receipt have since been
+[retired](../reference/SPEC_SYSTEM.md#retired-active-goal-model). Use the
+[candidate receipt plan](../release/candidate-receipt-plan-0.10.0.md) for
+current qualification.
 
 ## Purpose
 

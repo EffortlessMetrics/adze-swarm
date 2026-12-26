@@ -172,7 +172,8 @@ Expected or existing tests include:
 - `runtime/tests/typed_ast_contract.rs`
 - `runtime/tests/typed_cst_generated_document.rs`
 - `runtime/tests/adze_document_json.rs`
-- future `runtime/tests/ts_compat_document_projection.rs`
+- `runtime/tests/projection_equivalence.rs`
+- `runtime/tests/ts_compat_selected_tree.rs`
 
 ## Implementation Mapping
 
@@ -204,7 +205,22 @@ public claim to proof commands.
 
 ## Open Questions
 
-- Exact failed-document semantics for severe parse failures.
-- Whether parent tables and point ranges are eager or lazy.
-- Whether source text is always retained or can be externally referenced.
 - Which ambiguity summaries are collected by default.
+
+### Settled by the implemented store
+
+Issue #901 tracks the retirement of the earlier recursive root and path index.
+The current source answers three earlier questions:
+
+- **Failed documents.** `ParseOutcome` separates `Complete`, `Recovered` and
+  `Failed`. A failure too severe to build a document is the `Err` of
+  `parse_document()`, not a `Failed` document.
+- **Parent links and point ranges are eager.** Construction builds flat
+  preorder node and edge records once, with parent links and point ranges,
+  from one line index over the source.
+- **Source text is always retained.** The document holds its source, the
+  selected tree, diagnostics and ambiguity summaries in one shared immutable
+  snapshot. A clone shares that snapshot and does not copy the tree.
+
+The recursive parser node is construction input only. It is consumed while the
+flat records are built and is not kept for the life of the document.

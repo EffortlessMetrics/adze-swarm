@@ -76,6 +76,28 @@ the grammar. Use `text = "+"` for a literal plus. For whitespace, `\s`
 matches one character and `\s+` matches a run. A token such as `\s*` can
 match the empty string. Express optionality in the grammar instead.
 
+If the message says `cannot be represented as a single-token extra`,
+find the reported symbol in the grammar. The native lexer skips one
+token at a time. For a literal opener such as `/*`, give the extra one
+leaf with `text = "/*"`. Two separate leaves could incorrectly allow a
+lone slash or star. For alternatives, each branch must reach one token.
+A cycle of extra rules with no token exit is an error, even if another
+extra matches whitespace. Keep skipped tokens separate from required
+syntax. A required child that is always skipped cannot fill its field.
+
+The multi-grammar builder generates and formats every module before
+replacing the parsers. A rejected grammar leaves the existing parser
+files and their metadata in place. A filesystem failure during the
+subsequent writes can still leave partial output. Fix the error and
+rebuild the crate before using the results.
+
+An alias sequence length error names the production, its stored entry
+count and the normalized rule width. Rebuild the positional metadata
+along with the rule. For example, when `[Sequence(a, b), c]` flattens,
+an alias on `c` needs two empty positions before it. Increasing the
+storage stride alone leaves the alias on the wrong child. See
+[positional fields and aliases](../explanations/symbol-normalization.md#positional-fields-and-aliases).
+
 Run the build, rejection and recovery controls from the workspace root.
 
 ```sh
@@ -195,15 +217,30 @@ does not expose every GLR forest alternative.
 
 ## JSON And CLI Projection
 
-Document JSON and CLI diagnostic JSON are useful for tooling experiments:
+Run these commands in a starter project. Both arguments to `adze parse`
+are file paths. The first file declares the grammar. The second holds
+the complete input, including any trailing whitespace.
 
 ```bash
-adze parse --format diagnostics-json --grammar src/grammar.rs --input "1 +"
+printf '%s' '1 +' > incomplete.txt
+adze parse src/grammar.rs incomplete.txt --format document-json
+adze parse src/grammar.rs incomplete.txt --format diagnostics-json
 ```
 
-Those projection modes are not Stable schema claims. They are proof-backed
-smoke surfaces that should remain tied to `parse_document()` and support-tier
-rows.
+The CLI can successfully print a document for invalid syntax. Inspect
+`metadata.outcome`, `metadata.error_count` and `diagnostics` before using
+the tree. For this input the starter reports `failed` with one diagnostic.
+The expected number is missing at byte range `3..3`.
+Use `related_nodes` to find the affected nodes by ID within
+the same document. The smaller `diagnostics-json` and `tree-json`
+projections carry the corresponding parts of the document.
+
+The [streaming example](../../cli/tests/fixtures/stream_898.rs) leaves
+a binary expression ambiguous. Its generated parser recovers at EOF in
+`7 +`, with a missing node at `3..3`. It reports `failed` for
+`7 + + 2`, pointing to the second plus at `4..5`. An out-of-range
+integer can still have `complete` syntax. Typed extraction reports the
+conversion failure. These pre-1.0 JSON projections remain experimental.
 
 ## Runnable Example
 

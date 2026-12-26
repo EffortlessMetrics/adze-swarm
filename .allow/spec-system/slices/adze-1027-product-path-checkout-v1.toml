@@ -1,0 +1,35 @@
+schema_version = "2.0"
+id = "adze.slice.1027.product-path-checkout.v1"
+generation = 1
+source_issue = "issue:1027"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "spec_or_policy_change"
+claim_boundary = "Keep both event revisions available to the stable and upgrade path detector without downloading historical file bodies. Exercise the actual selector over isolated commit and tree objects."
+non_goals = ["No changes to product paths, canary commands, time limits, runner selection, required checks, support tiers or release qualification."]
+return_conditions = ["Recheck the checkout filter, event revisions, rename handling and real native selection if the detector needs content or its Git inputs change."]
+owned_seams = ["scripts/fixtures/product-path-history.py"]
+shared_seams = [
+    ".github/workflows/product-proof.yml",
+    "scripts/test_evaluate_required_result.py",
+]
+forbidden_seams = [
+    "scripts/evaluate-required-result.py",
+    ".github/workflows/em-ci-routed-rust.yml",
+    "scripts/ci-product-stable.sh",
+    "docs/status/SUPPORT_TIERS.md",
+    "runtime/src",
+    "cli/src",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

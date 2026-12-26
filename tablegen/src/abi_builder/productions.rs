@@ -3,6 +3,311 @@ use proc_macro2::TokenStream;
 use quote::quote;
 
 impl<'a> AbiLanguageBuilder<'a> {
+    /// Native ACTION columns are dense even for sparse public symbols.
+    /// GOTO storage, in contrast, can be keyed by column or by public ID.
+    fn check_executable_grid(&self) -> crate::Result<()> {
+        use adze_glr_core::{Action, GotoIndexing};
+        let table = self.parse_table;
+        let invalid = |detail: String| {
+            crate::TableGenError::InvalidTable(format!("grammar '{}': {detail}", self.grammar.name))
+        };
+        crate::lexical_abi::check_scanner_slots(self.grammar)?;
+        let mut owners = vec![None; table.symbol_count];
+        if table.symbol_to_index.len() != owners.len()
+            || (!table.index_to_symbol.is_empty() && table.index_to_symbol.len() != owners.len())
+        {
+            return Err(invalid(format!(
+                "expected one symbol per native column ({} columns, {} symbols, {} reverse entries)",
+                table.symbol_count,
+                table.symbol_to_index.len(),
+                table.index_to_symbol.len()
+            )));
+        }
+        let terminals = table.token_count + table.external_token_count;
+        if table.symbol_to_index.get(&table.eof_symbol) != Some(&0) {
+            return Err(invalid(format!(
+                "expected EOF column zero for public symbol {}",
+                table.eof_symbol.0
+            )));
+        }
+        if table.token_count == 0 || terminals > table.symbol_count {
+            return Err(invalid(format!(
+                "invalid terminal domain ({terminals} columns including EOF)"
+            )));
+        }
+        if table.grammar.externals != self.grammar.externals
+            || table.external_token_count != self.grammar.externals.len()
+        {
+            return Err(invalid(
+                "external declarations disagree with the automaton's scanner slots".to_string(),
+            ));
+        }
+        if table.external_token_count != 0
+            && (table.external_scanner_states.len() != table.state_count
+                || table
+                    .external_scanner_states
+                    .iter()
+                    .any(|row| row.len() != table.external_token_count))
+        {
+            return Err(invalid(format!(
+                "external scanner masks must have {} rows of {} slots",
+                table.state_count, table.external_token_count
+            )));
+        }
+        for (&id, &column) in &table.symbol_to_index {
+            let owner = owners.get_mut(column).ok_or_else(|| {
+                invalid(format!(
+                    "symbol {} outside the grid at column {column}",
+                    id.0
+                ))
+            })?;
+            if let Some(other) = owner.replace(id) {
+                return Err(invalid(format!(
+                    "symbol {} and symbol {} share native column {column}",
+                    other.0, id.0
+                )));
+            }
+            if table
+                .index_to_symbol
+                .get(column)
+                .is_some_and(|symbol| *symbol != id)
+            {
+                return Err(invalid(format!(
+                    "reverse symbol map disagrees with symbol {} at column {column}",
+                    id.0
+                )));
+            }
+            let external = self.grammar.externals.iter().any(|e| e.symbol_id == id);
+            if (column < terminals) != crate::abi_limits::is_terminal(self.grammar, table, id)
+                || (table.token_count..terminals).contains(&column) != external
+            {
+                return Err(invalid(format!(
+                    "symbol {} disagrees with terminal partition at column {column}",
+                    id.0
+                )));
+            }
+        }
+        if table.goto_table.len() != table.state_count {
+            return Err(invalid(format!(
+                "{} GOTO rows for {} states",
+                table.goto_table.len(),
+                table.state_count
+            )));
+        }
+        let mut goto_width = 0;
+        for id in self.grammar.rules.keys() {
+            let Some(&column) = table.symbol_to_index.get(id) else {
+                return Err(invalid(format!("no column for nonterminal {}", id.0)));
+            };
+            if column < terminals {
+                return Err(invalid(format!(
+                    "nonterminal {} in terminal column {column}",
+                    id.0
+                )));
+            }
+            let offset = match table.goto_indexing {
+                GotoIndexing::NonterminalMap => *table
+                    .nonterminal_to_index
+                    .get(id)
+                    .ok_or_else(|| invalid(format!("no GOTO column for nonterminal {}", id.0)))?,
+                GotoIndexing::DirectSymbolId => usize::from(id.0),
+            };
+            goto_width = goto_width.max(offset + 1);
+        }
+        for (state, row) in table.goto_table.iter().enumerate() {
+            if row.len() < goto_width {
+                return Err(invalid(format!(
+                    "state {state} has {} GOTO columns, requires at least {goto_width}",
+                    row.len()
+                )));
+            }
+        }
+        for (state, row) in table.action_table.iter().enumerate() {
+            if row.len() != table.symbol_count {
+                return Err(invalid(format!(
+                    "state {state} has {} action columns for {} symbols",
+                    row.len(),
+                    table.symbol_count
+                )));
+            }
+            for (column, cell) in row.iter().enumerate().skip(terminals) {
+                if cell.is_empty() {
+                    continue;
+                }
+                // The automaton gives a nonterminal declared as an extra
+                // a self-loop, even though the lexer shifts only leaves.
+                if !matches!(cell.as_slice(), [Action::Shift(target)] if usize::from(target.0) == state)
+                    || !owners
+                        .get(column)
+                        .and_then(Option::as_ref)
+                        .is_some_and(|id| self.grammar.extras.contains(id))
+                {
+                    return Err(invalid(format!(
+                        "state {state}: action in GOTO column {column}"
+                    )));
+                }
+            }
+        }
+        // The LR lexer skips extras before the parser sees them. A token
+        // with a semantic shift cannot double as an unconditional extra.
+        let extras = crate::lexical_abi::extra_tokens(self.grammar)?;
+        let stays = |cell: &[Action], state| matches!(cell, [Action::Shift(target)] if usize::from(target.0) == state);
+        for id in &extras {
+            if let Some(token) = self.grammar.tokens.get(id)
+                && let Some(&column) = table.symbol_to_index.get(id)
+            {
+                for (state, row) in table.action_table.iter().enumerate() {
+                    let cell = row.get(column).ok_or_else(|| {
+                        invalid(format!("state {state}: missing extra column {column}"))
+                    })?;
+                    crate::conflict_abi::validate_abi_cell(cell)?;
+                    let leaves = crate::conflict_abi::abi_leaf_actions(cell);
+                    if !leaves.is_empty() && !stays(&leaves, state) {
+                        return Err(invalid(format!(
+                            "state {state}: extra '{}' is also used by a syntax rule. Use distinct terminals for skipped and required input",
+                            token.name
+                        )));
+                    }
+                }
+            }
+        }
+        // A supplied automaton can bind the right symbols and widths but
+        // omit a required scanner slot or the loop for a wrapped extra.
+        for (slot, token) in self.grammar.externals.iter().enumerate() {
+            let extra = extras.contains(&token.symbol_id);
+            let Some(&column) = table.symbol_to_index.get(&token.symbol_id) else {
+                return Err(invalid(format!(
+                    "missing column for external '{}' in scanner slot {slot}",
+                    token.name
+                )));
+            };
+            for (state, row) in table.action_table.iter().enumerate() {
+                let cell = row.get(column).ok_or_else(|| {
+                    invalid(format!("state {state}: missing external column {column}"))
+                })?;
+                crate::conflict_abi::validate_abi_cell(cell)?;
+                let leaves = crate::conflict_abi::abi_leaf_actions(cell);
+                if extra && !stays(&leaves, state) {
+                    return Err(invalid(format!(
+                        "state {state}: external extra '{}' in scanner slot {slot} requires a self-loop. Register its token as an extra before constructing the automaton and use a distinct token for required input",
+                        token.name
+                    )));
+                }
+                let shifts = leaves
+                    .iter()
+                    .any(|action| matches!(action, Action::Shift(_)));
+                let enabled = table
+                    .lex_modes
+                    .get(state)
+                    .is_some_and(|mode| mode.external_lex_state & (1u16 << slot) != 0);
+                let valid = table
+                    .external_scanner_states
+                    .get(state)
+                    .and_then(|mask| mask.get(slot))
+                    .copied()
+                    .unwrap_or(false);
+                if shifts && (!enabled || !valid) {
+                    return Err(invalid(format!(
+                        "state {state}: external '{}' can shift but scanner slot {slot} is disabled. Rebuild the scanner masks and lex modes",
+                        token.name
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// RuleId is positional. The syntax snapshot carried by the automaton
+    /// must still describe the alternatives being emitted, even if a
+    /// permutation preserved every LHS and width. Raw metadata-only builders
+    /// can omit a snapshot or a derived map, but cannot supply a partial one.
+    pub(super) fn check_rule_binding(&self) -> crate::Result<()> {
+        let table = self.parse_table;
+        let count = self.grammar.all_rules().count();
+        let invalid = |detail: String| {
+            crate::TableGenError::InvalidTable(format!("grammar '{}': {detail}", self.grammar.name))
+        };
+
+        let snapshot = table.grammar.all_rules().next().is_some();
+        if snapshot && table.action_table.len() != table.state_count {
+            return Err(invalid(format!(
+                "{} action rows for {} states",
+                table.action_table.len(),
+                table.state_count,
+            )));
+        }
+        // A metadata-only builder can carry the grammar alongside a grid
+        // of empty cells. Once an automaton supplies executable actions,
+        // however, its positional reduction array must be complete.
+        let executable = table
+            .action_table
+            .iter()
+            .flatten()
+            .any(|cell| !cell.is_empty())
+            || self
+                .compressed_tables
+                .is_some_and(|tables| !tables.action_table.data.is_empty());
+        if snapshot && executable {
+            self.check_executable_grid()?;
+        }
+        if ((!table.rules.is_empty() || (snapshot && executable)) && table.rules.len() != count)
+            || (snapshot && table.grammar.all_rules().count() != count)
+        {
+            return Err(invalid(format!(
+                "parse table rule count disagrees with {count} grammar rules"
+            )));
+        }
+        for (name, source) in [("grammar", self.grammar), ("parse table", &table.grammar)] {
+            if !source.production_ids.is_empty() && source.production_ids.len() != count {
+                return Err(invalid(format!(
+                    "{name} production map must contain {count} entries"
+                )));
+            }
+        }
+        let mut original = table.grammar.all_rules();
+        for (id, rule) in self.grammar.all_rules_with_ids() {
+            let index = usize::from(id.0);
+            // The physical ABI stride can include padding. The semantic
+            // vector must address precisely the normalized RHS positions,
+            // even for a single owner. Metadata-only builders can exercise
+            // raw ABI rows without any executable reductions.
+            if executable
+                && let Some(row) = self.grammar.alias_sequences.get(&rule.production_id)
+                && row.aliases.len() != rule.rhs.len()
+            {
+                return Err(invalid(format!(
+                    "production {} alias sequence has {} entries but rule {index} has {} RHS symbols",
+                    rule.production_id.0,
+                    row.aliases.len(),
+                    rule.rhs.len()
+                )));
+            }
+            if let Some(row) = table.rules.get(index)
+                && (row.lhs != rule.lhs || row.rhs_len != u16::from(self.checked_rhs_len(rule)?))
+            {
+                return Err(invalid(format!(
+                    "rule {index} disagrees with the reduction row"
+                )));
+            }
+            if snapshot && original.next() != Some(rule) {
+                return Err(invalid(format!(
+                    "rule {index} disagrees with the parse table grammar"
+                )));
+            }
+            for (name, source) in [("grammar", self.grammar), ("parse table", &table.grammar)] {
+                if !source.production_ids.is_empty()
+                    && source.production_id_for_rule(id) != Some(rule.production_id)
+                {
+                    return Err(invalid(format!(
+                        "{name} production map for rule {index} must select slot {}",
+                        rule.production_id.0
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Generate production ID map
     pub(super) fn generate_production_id_map(&self) -> Vec<TokenStream> {
         // Tree-sitter uses 1-based production IDs in the parse table

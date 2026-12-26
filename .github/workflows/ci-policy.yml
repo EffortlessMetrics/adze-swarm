@@ -192,6 +192,37 @@ jobs:
             echo "Spec-system comparison unavailable. Inspect the advisory step log." >> "$GITHUB_STEP_SUMMARY"
           fi
 
+      # #919: evidence for a later promotion decision. The rehearsal edits a
+      # scratch copy in blocking mode and leaves the checked-in profile advisory.
+      - name: Rehearse candidate blocking rules (advisory)
+        id: spec_rehearsal
+        if: always()
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          directory=$(mktemp -d "$RUNNER_TEMP/adze-spec-rehearsal-XXXXXXXX")
+          echo "directory=$directory" >> "$GITHUB_OUTPUT"
+          python3 -B scripts/rehearse_spec_system.py --out "$directory"
+      - name: Upload rule rehearsal
+        continue-on-error: true
+        if: ${{ always() && steps.spec_rehearsal.outputs.directory != '' }}
+        uses: actions/upload-artifact@v7.0.0
+        with:
+          name: spec-system-rehearsal
+          path: ${{ steps.spec_rehearsal.outputs.directory }}
+          if-no-files-found: error
+      - name: Summarize rule rehearsal
+        continue-on-error: true
+        if: always()
+        env:
+          REHEARSAL: ${{ steps.spec_rehearsal.outputs.directory }}
+        run: |
+          if [[ -n "$REHEARSAL" && -s "$REHEARSAL/rehearsal.md" ]]; then
+            cat "$REHEARSAL/rehearsal.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Rule rehearsal unavailable. Inspect the advisory step log." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   glr-invariants:
     name: GLR Invariants
     needs: source-of-truth

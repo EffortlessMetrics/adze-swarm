@@ -3,10 +3,95 @@
 //! Compiler-significant lexical metadata from `adze_ir::Grammar` is encoded into
 //! generated ABI fields here rather than being inferred at matcher generation time.
 
-use adze_ir::{Grammar, SymbolId};
-use std::collections::BTreeMap;
+use adze_ir::{Grammar, Symbol, SymbolId};
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::abi::create_symbol_metadata;
+
+/// The native runtime consumes one u16 bit per external scanner slot.
+pub(crate) fn check_scanner_slots(grammar: &Grammar) -> crate::Result<()> {
+    if grammar.externals.len() > u16::BITS as usize {
+        return Err(crate::TableGenError::InvalidTable(format!(
+            "grammar '{}' declares {} external scanner slots. Native lex modes support at most {}",
+            grammar.name,
+            grammar.externals.len(),
+            u16::BITS
+        )));
+    }
+    Ok(())
+}
+
+/// Native extras are skipped one token at a time. Resolve the same
+/// terminals for lexer eligibility and symbol metadata. A sequence cannot
+/// be flattened into independently skippable tokens without changing the
+/// accepted language.
+pub(crate) fn extra_tokens(grammar: &Grammar) -> crate::Result<BTreeSet<SymbolId>> {
+    let mut terminals = BTreeSet::new();
+    let mut visited = BTreeSet::new();
+    let mut parents = BTreeMap::<SymbolId, Vec<SymbolId>>::new();
+    let mut pending = grammar.extras.clone();
+    while let Some(id) = pending.pop() {
+        if !visited.insert(id) {
+            continue;
+        }
+        if grammar.tokens.contains_key(&id)
+            || grammar
+                .externals
+                .iter()
+                .any(|external| external.symbol_id == id)
+        {
+            terminals.insert(id);
+            continue;
+        }
+        let invalid = || {
+            crate::TableGenError::InvalidTable(format!(
+                "grammar '{}' symbol {} cannot be represented as a single-token extra. Use a token pattern or alternatives with one token each",
+                grammar.name, id.0
+            ))
+        };
+        let Some(rules) = grammar.rules.get(&id).filter(|rules| !rules.is_empty()) else {
+            // Lexer preflight runs before the builder materializes an
+            // explicit wrapper -> token relation. Match that operation
+            // only for an unpopulated bucket with a real token target.
+            let token = grammar
+                .wrapper_token_for(id)
+                .filter(|token| grammar.tokens.contains_key(token))
+                .ok_or_else(invalid)?;
+            parents.entry(token).or_default().push(id);
+            pending.push(token);
+            continue;
+        };
+        for rule in rules {
+            match rule.rhs.as_slice() {
+                [
+                    Symbol::Terminal(child) | Symbol::External(child) | Symbol::NonTerminal(child),
+                ] => {
+                    parents.entry(*child).or_default().push(id);
+                    pending.push(*child);
+                }
+                _ => return Err(invalid()),
+            }
+        }
+    }
+    // Propagate reachability back from each actual terminal. A cycle with
+    // a token exit is productive. An unrelated extra cannot justify a
+    // closed cycle, even if it already populated the candidate set.
+    pending.extend(terminals.iter().copied());
+    while let Some(token) = pending.pop() {
+        if visited.remove(&token)
+            && let Some(wrappers) = parents.get(&token)
+        {
+            pending.extend(wrappers);
+        }
+    }
+    if let Some(id) = visited.first() {
+        return Err(crate::TableGenError::InvalidTable(format!(
+            "grammar '{}' symbol {} cannot be represented as a single-token extra. Its cycle never reaches a token",
+            grammar.name, id.0
+        )));
+    }
+    Ok(terminals)
+}
 
 /// Resolve the ABI `keyword_capture_token` index from explicit `word_token` metadata.
 #[must_use]

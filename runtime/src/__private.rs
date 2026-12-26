@@ -16,6 +16,9 @@ use crate::document::SourceLineIndex;
 #[doc(hidden)]
 pub use crate::document::typed_conversion::selected_vector;
 #[cfg(feature = "pure-rust")]
+#[doc(hidden)]
+pub use crate::pure_parser::dense::dense_action_header_v1;
+#[cfg(feature = "pure-rust")]
 use core::ffi::{CStr, c_char};
 
 #[cfg(feature = "pure-rust")]
@@ -584,10 +587,45 @@ pub fn parse_document_with_descriptor_v2_and_identity(
 }
 
 #[cfg(feature = "pure-rust")]
+struct DocumentStart {
+    id: adze_ir::SymbolId,
+    error_id: adze_ir::SymbolId,
+}
+
+// ParseNode.symbol is the document builder's private discriminator.
+// Keep zero for errors. ParseNode.symbol_id carries the public identity,
+// where a valid terminal or start rule can have ID zero. Tag that node
+// with the public EOF ID. Recovery nodes keep tag zero and use the public
+// EOF ID for metadata so they cannot impersonate the terminal or start.
+#[cfg(feature = "pure-rust")]
+fn document_tag(id: adze_ir::SymbolId, error_id: adze_ir::SymbolId) -> adze_ir::SymbolId {
+    if id.0 == 0 { error_id } else { id }
+}
+
+#[cfg(feature = "pure-rust")]
+fn document_node_ids(
+    language: &crate::pure_parser::TSLanguage,
+    column: u16,
+    is_error: bool,
+) -> (adze_ir::SymbolId, adze_ir::SymbolId) {
+    if is_error {
+        return (
+            adze_ir::SymbolId(0),
+            public_symbol_id_for_index(language, 0),
+        );
+    }
+    let id = public_symbol_id_for_index(language, column);
+    (
+        document_tag(id, public_symbol_id_for_index(language, 0)),
+        id,
+    )
+}
+
+#[cfg(feature = "pure-rust")]
 fn document_start_symbol(
     language: &'static crate::pure_parser::TSLanguage,
     table: &adze_glr_core::ParseTable,
-) -> adze_ir::SymbolId {
+) -> DocumentStart {
     // Checked producers supply both roles. Bare ABI documents historically
     // use source_file when present, even when the parser accepts its child.
     let root = table.grammar.document_start_symbol.unwrap_or_else(|| {
@@ -601,7 +639,10 @@ fn document_start_symbol(
             })
             .map_or(table.start_symbol, |meta| meta.symbol_id)
     });
-    public_table_symbol_id(language, table, root)
+    DocumentStart {
+        id: public_table_symbol_id(language, table, root),
+        error_id: public_symbol_id_for_index(language, 0),
+    }
 }
 
 /// Resolve an ID belonging to either a decoded or an execution-aligned table.
@@ -659,33 +700,15 @@ pub(crate) fn parse_document_with_decoded_table(
         );
     }
 
-    let mut parser = crate::pure_parser::Parser::new();
-    parser.set_language(lang).map_err(|e| {
-        vec![crate::errors::ParseError {
-            reason: crate::errors::ParseErrorReason::UnexpectedToken(e),
-            start: 0,
-            end: 0,
-            expected: vec![],
-        }]
-    })?;
-
+    let mut token_ends = Vec::new();
     let crate::pure_parser::ParseResult {
         root,
         errors: parser_errors,
-    } = parser.parse_string(input);
-
-    // Resource refusal cannot produce a trustworthy syntax document. Preserve
-    // the same native errors/order as typed parsing, including any earlier
-    // syntax errors; never infer this class from token IDs or display text.
-    if parser_errors.iter().any(|error| error.work_limit.is_some()) {
-        return Err(parser_errors
-            .into_iter()
-            .map(|error| map_lr_parse_error(input, lang, error))
-            .collect());
-    }
+    } = generated_lr_result(input, lang, &mut token_ends)?;
 
     let error_count = parser_errors.len();
-    let diagnostics = document_diagnostics_for_parse_errors(input, lang, &parser_errors);
+    let diagnostics =
+        document_diagnostics_for_parse_errors(input, lang, &parser_errors, &token_ends);
     let root = root
         .as_ref()
         .map(|root_node| {
@@ -1741,10 +1764,13 @@ fn lr_diagnostic_facts(
     input: &str,
     lang: &crate::pure_parser::TSLanguage,
     e: &crate::pure_parser::ParseError,
+    token_end: Option<usize>,
 ) -> LrDiagnosticFacts {
     let mut expected = expected_symbol_names_for_diagnostic(lang, &e.expected);
     let mut start = e.position;
-    let mut end = diagnostic_end_for_byte(input.as_bytes(), e.position);
+    let mut end = token_end
+        .filter(|&end| end > start && input.is_char_boundary(end))
+        .unwrap_or_else(|| diagnostic_end_for_byte(input.as_bytes(), start));
     let mut found_name = diagnostic_found_name_for_error(input, lang, e.found, e.position);
     // Preserve the existing public classification, including a non-EOF symbol
     // whose display name is "end of input". Document-to-AST conversion uses the
@@ -1785,6 +1811,7 @@ fn map_lr_parse_error(
     input: &str,
     lang: &crate::pure_parser::TSLanguage,
     error: crate::pure_parser::ParseError,
+    token_end: Option<usize>,
 ) -> crate::errors::ParseError {
     if let Some(work_limit) = error.work_limit {
         let mut checkpoint = error.position.min(input.len());
@@ -1798,7 +1825,7 @@ fn map_lr_parse_error(
             expected: Vec::new(),
         };
     }
-    let facts = lr_diagnostic_facts(input, lang, &error);
+    let facts = lr_diagnostic_facts(input, lang, &error, token_end);
     let reason = if facts.unexpected_eof {
         crate::errors::ParseErrorReason::UnexpectedEof
     } else {
@@ -1814,15 +1841,29 @@ fn map_lr_parse_error(
     }
 }
 
-/// Parse using the simple LR parser (pure_parser).
 #[cfg(feature = "pure-rust")]
-fn parse_with_pure_parser<T: Extract<T>>(
+fn map_lr_errors(
     input: &str,
-    language: impl Fn() -> &'static crate::pure_parser::TSLanguage,
-    legacy_wrapper: bool,
-) -> core::result::Result<T, Vec<crate::errors::ParseError>> {
+    lang: &crate::pure_parser::TSLanguage,
+    errors: Vec<crate::pure_parser::ParseError>,
+    token_ends: &[usize],
+) -> Vec<crate::errors::ParseError> {
+    errors
+        .into_iter()
+        .enumerate()
+        .map(|(i, error)| map_lr_parse_error(input, lang, error, token_ends.get(i).copied()))
+        .collect()
+}
+
+/// Both generated views require a trustworthy syntax result. Preserve
+/// earlier syntax errors in order before reporting the terminal refusal.
+#[cfg(feature = "pure-rust")]
+fn generated_lr_result(
+    input: &str,
+    lang: &'static crate::pure_parser::TSLanguage,
+    token_ends: &mut Vec<usize>,
+) -> Result<crate::pure_parser::ParseResult, Vec<crate::errors::ParseError>> {
     let mut parser = crate::pure_parser::Parser::new();
-    let lang = language();
     parser.set_language(lang).map_err(|e| {
         vec![crate::errors::ParseError {
             reason: crate::errors::ParseErrorReason::UnexpectedToken(e),
@@ -1832,19 +1873,52 @@ fn parse_with_pure_parser<T: Extract<T>>(
         }]
     })?;
 
-    let parse_result = parser.parse_string(input);
+    let mut result = parser.parse_bytes_observing(
+        input.as_bytes(),
+        None,
+        crate::lex::native_callback::LexContext::GeneratedDriver,
+        |end| token_ends.push(end),
+        |_, _, _, _, _, _| {},
+    );
+    if let Some(invalid) = parser.invalid_lexer_result() {
+        // The raw parser appends a final error at this callback. Never
+        // interpret its returned symbol as an index into a language table.
+        let position = result.errors.pop().map_or(0, |e| e.position);
+        let mut checkpoint = position.min(input.len());
+        while !input.is_char_boundary(checkpoint) {
+            checkpoint -= 1;
+        }
+        let mut errors = map_lr_errors(input, lang, result.errors, token_ends);
+        errors.push(crate::errors::ParseError {
+            reason: crate::errors::ParseErrorReason::InvalidLexerResult(invalid.detail()),
+            start: checkpoint,
+            end: checkpoint,
+            expected: Vec::new(),
+        });
+        return Err(errors);
+    }
+    if result.errors.iter().any(|error| error.work_limit.is_some()) {
+        return Err(map_lr_errors(input, lang, result.errors, token_ends));
+    }
+    Ok(result)
+}
 
+/// Parse using the simple LR parser (pure_parser).
+#[cfg(feature = "pure-rust")]
+fn parse_with_pure_parser<T: Extract<T>>(
+    input: &str,
+    language: impl Fn() -> &'static crate::pure_parser::TSLanguage,
+    legacy_wrapper: bool,
+) -> core::result::Result<T, Vec<crate::errors::ParseError>> {
+    let lang = language();
+    let mut token_ends = Vec::new();
     let crate::pure_parser::ParseResult {
         root,
         errors: parser_errors,
-    } = parse_result;
+    } = generated_lr_result(input, lang, &mut token_ends)?;
 
     if !parser_errors.is_empty() {
-        let errors = parser_errors
-            .into_iter()
-            .map(|e| map_lr_parse_error(input, lang, e))
-            .collect();
-        return Err(errors);
+        return Err(map_lr_errors(input, lang, parser_errors, &token_ends));
     }
 
     if let Some(ref root_node) = root
@@ -2302,6 +2376,7 @@ fn convert_subtree_to_pure(
             is_missing,
             is_named,
             field_id: None,
+            display_alias: None,
             language: Some(language as *const _),
         };
         if let Some((parent, siblings)) = frames.last_mut() {
@@ -2382,13 +2457,10 @@ fn convert_subtree_to_document_node(
                 }
             }
         }
-        let symbol_id = if node.node.is_error {
-            adze_ir::SymbolId(0)
-        } else {
-            public_symbol_id_for_index(language, node.node.symbol_id.0)
-        };
+        let (symbol, symbol_id) =
+            document_node_ids(language, node.node.symbol_id.0, node.node.is_error);
         let mut converted = crate::parser_v4::ParseNode {
-            symbol: symbol_id,
+            symbol,
             symbol_id,
             start_byte: node.node.byte_range.start,
             end_byte: node.node.byte_range.end,
@@ -2502,6 +2574,7 @@ fn convert_parse_node_v4_to_pure(
             is_missing: false,
             is_named,
             field_id: node.field_name.as_deref().and_then(resolve_field_id),
+            display_alias: None,
             language: Some(lang as *const _),
         }
     };
@@ -2559,20 +2632,20 @@ fn parsed_node_with_document_children(
     // Preserve error/missing facts (#875): encode them as symbol-0 nodes,
     // the document layer's error-node identity, instead of keeping only
     // the recognised grammar symbol and dropping the flag.
-    let symbol_id = if node.is_error || node.is_missing {
-        adze_ir::SymbolId(0)
-    } else {
-        public_symbol_id_for_index(lang, node.symbol)
-    };
+    let (symbol, symbol_id) =
+        document_node_ids(lang, node.symbol, node.is_error || node.is_missing);
     crate::parser_v4::ParseNode {
-        symbol: symbol_id,
+        symbol,
         symbol_id,
         start_byte: node.start_byte,
         end_byte: node.end_byte,
         field_name: node
             .field_id
             .and_then(|field_id| field_name_by_id(lang, field_id)),
-        alias_symbol_id: None,
+        alias_symbol_id: node
+            .display_alias
+            .filter(|_| !node.is_error && !node.is_missing)
+            .map(|alias| public_symbol_id_for_index(lang, alias.get())),
         children,
     }
 }
@@ -2582,12 +2655,14 @@ fn document_diagnostics_for_parse_errors(
     input: &str,
     lang: &crate::pure_parser::TSLanguage,
     parser_errors: &[crate::pure_parser::ParseError],
+    token_ends: &[usize],
 ) -> Vec<crate::document::ParseDiagnostic> {
     let positions = std::cell::OnceCell::new();
     parser_errors
         .iter()
-        .map(|error| {
-            let facts = lr_diagnostic_facts(input, lang, error);
+        .enumerate()
+        .map(|(i, error)| {
+            let facts = lr_diagnostic_facts(input, lang, error, token_ends.get(i).copied());
             let point_range = positions
                 .get_or_init(|| SourceLineIndex::new(input))
                 .point_range(facts.start_byte..facts.end_byte);
@@ -2616,16 +2691,16 @@ fn document_diagnostics_for_parse_errors(
 #[cfg(feature = "pure-rust")]
 fn wrap_root_in_start_symbol(
     root: crate::parser_v4::ParseNode,
-    start_symbol: adze_ir::SymbolId,
+    start: DocumentStart,
     source_len: usize,
 ) -> crate::parser_v4::ParseNode {
-    if root.symbol == start_symbol {
+    if root.symbol_id == start.id && root.symbol.0 != 0 {
         return root;
     }
 
     crate::parser_v4::ParseNode {
-        symbol: start_symbol,
-        symbol_id: start_symbol,
+        symbol: document_tag(start.id, start.error_id),
+        symbol_id: start.id,
         start_byte: 0,
         end_byte: source_len,
         field_name: None,
@@ -2637,7 +2712,7 @@ fn wrap_root_in_start_symbol(
 #[cfg(feature = "pure-rust")]
 fn synthetic_document_root_for_errors(
     input: &str,
-    start_symbol: adze_ir::SymbolId,
+    start: DocumentStart,
     diagnostics: &[crate::document::ParseDiagnostic],
 ) -> crate::parser_v4::ParseNode {
     let error_span = diagnostics
@@ -2646,7 +2721,7 @@ fn synthetic_document_root_for_errors(
         .unwrap_or(input.len()..input.len());
     let error_node = crate::parser_v4::ParseNode {
         symbol: adze_ir::SymbolId(0),
-        symbol_id: adze_ir::SymbolId(0),
+        symbol_id: start.error_id,
         start_byte: error_span.start,
         end_byte: error_span.end,
         field_name: None,
@@ -2655,8 +2730,8 @@ fn synthetic_document_root_for_errors(
     };
 
     crate::parser_v4::ParseNode {
-        symbol: start_symbol,
-        symbol_id: start_symbol,
+        symbol: document_tag(start.id, start.error_id),
+        symbol_id: start.id,
         start_byte: 0,
         end_byte: input.len(),
         field_name: None,
@@ -2725,15 +2800,9 @@ fn byte_to_point(source: &[u8], byte_pos: usize) -> crate::pure_parser::Point {
 
 #[cfg(feature = "pure-rust")]
 fn diagnostic_end_for_byte(source: &[u8], start: usize) -> usize {
-    if start >= source.len() {
-        return source.len();
-    }
-
-    std::str::from_utf8(&source[start..])
-        .ok()
-        .and_then(|tail| tail.chars().next())
-        .map(|ch| start + ch.len_utf8())
-        .unwrap_or_else(|| (start + 1).min(source.len()))
+    source.get(start..).map_or(source.len(), |tail| {
+        start + crate::lex::native_callback::recovery_width(tail)
+    })
 }
 
 #[cfg(feature = "pure-rust")]
@@ -3069,6 +3138,7 @@ mod tests {
             is_missing: false,
             is_named: true,
             field_id,
+            display_alias: None,
             language: None,
         }
     }
@@ -3334,6 +3404,10 @@ mod tests {
         assert_eq!(diagnostic_end_for_byte(source, 1), 3);
         assert_eq!(diagnostic_end_for_byte(source, 3), 4);
         assert_eq!(diagnostic_end_for_byte(source, 4), 4);
+        assert_eq!(diagnostic_end_for_byte(b"\xce\xbb\xff", 0), 2);
+        assert_eq!(diagnostic_end_for_byte(b"\xce\xbb\xff", 2), 3);
+        assert_eq!(diagnostic_end_for_byte(b"\xe2\x88", 0), 1);
+        assert_eq!(diagnostic_end_for_byte(b"abc", usize::MAX), 3);
     }
 
     #[test]
@@ -3353,7 +3427,7 @@ mod tests {
                 expected: vec![u16::MAX],
                 found: 1,
             };
-            let typed = map_lr_parse_error(input, &FIELD_LANGUAGE, native);
+            let typed = map_lr_parse_error(input, &FIELD_LANGUAGE, native, None);
             assert!(matches!(
                 typed.reason,
                 crate::errors::ParseErrorReason::ParserWorkLimit(actual) if actual == limit
@@ -3402,8 +3476,9 @@ mod tests {
                 expected: native_expected,
                 found: language.eof_symbol,
             };
-            let typed = map_lr_parse_error(source, &language, native.clone());
-            let diagnostics = document_diagnostics_for_parse_errors(source, &language, &[native]);
+            let typed = map_lr_parse_error(source, &language, native.clone(), None);
+            let diagnostics =
+                document_diagnostics_for_parse_errors(source, &language, &[native], &[]);
             assert_eq!(diagnostics.len(), 1);
             let diagnostic = &diagnostics[0];
 
@@ -3448,7 +3523,7 @@ mod tests {
             })
             .collect();
         let before = crate::document::index_build_stats();
-        let diagnostics = document_diagnostics_for_parse_errors(source, &language, &errors);
+        let diagnostics = document_diagnostics_for_parse_errors(source, &language, &errors, &[]);
         let after = crate::document::index_build_stats();
         assert_eq!(diagnostics.len(), errors.len());
         assert_eq!(after.0 - before.0, 1, "one line-index build per batch");
@@ -3494,8 +3569,8 @@ mod tests {
         };
         assert_ne!(native.found, language.eof_symbol);
         assert!(native.position < source.len());
-        let typed = map_lr_parse_error(source, &language, native.clone());
-        let diagnostics = document_diagnostics_for_parse_errors(source, &language, &[native]);
+        let typed = map_lr_parse_error(source, &language, native.clone(), None);
+        let diagnostics = document_diagnostics_for_parse_errors(source, &language, &[native], &[]);
         assert_eq!(diagnostics.len(), 1);
         assert_eq!(diagnostics[0].found.as_deref(), Some("end of input"));
         assert_eq!(diagnostics[0].byte_span(), 0..1);
@@ -3503,7 +3578,14 @@ mod tests {
 
         let grammar = adze_ir::Grammar::new("legacy_eof_name".to_string());
         let table = adze_glr_core::ParseTable::default();
-        let root = synthetic_document_root_for_errors(source, adze_ir::SymbolId(2), &diagnostics);
+        let root = synthetic_document_root_for_errors(
+            source,
+            DocumentStart {
+                id: adze_ir::SymbolId(2),
+                error_id: adze_ir::SymbolId(0),
+            },
+            &diagnostics,
+        );
         let document = crate::document::AdzeDocument::from_parse_result_with_diagnostics(
             source,
             root,

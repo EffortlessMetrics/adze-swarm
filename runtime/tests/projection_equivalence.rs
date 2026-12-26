@@ -9,10 +9,11 @@
 //! arithmetic, object, optional, ambiguity, newline, recovery, comment and conversion cases.
 //! A manual arithmetic table supplies the production alias. The generated
 //! examples do not provide one. Tree-sitter sees only the selected tree.
-//! With `query`, the trivia cases compare repeated fields with checked
-//! captures. Upstream parsing belongs to `upstream_query_independent_matrix`.
-//! The external word example declares scanner tokens but provides no
-//! scanner implementation.
+//! `facts::MATRIX` records this suite's test names, external proof and
+//! unsupported projections by fixture family. `matrix_names_every_test_and_every_gap`
+//! checks both this file and the trivia module even on reduced builds.
+//! Enable `query` to compare captures, including repeated fields across extras.
+//! Independent upstream parsing lives in `upstream_query_independent_matrix`.
 
 #![cfg(all(
     test,
@@ -304,6 +305,296 @@ fn optional_fields_distinguish_outer_and_nested_numbers() {
     let syntax = grammar::syntax::Language::cast(&absent, owner.node_id()).unwrap();
     assert!(syntax.v().is_none() && syntax.t().is_none() && syntax.d().is_none());
     assert_eq!(syntax.s().unwrap().text(), Some("_"));
+}
+
+#[test]
+fn delimited_field_repeats_across_a_line_break() {
+    use adze_example::csv_list::grammar;
+
+    let source = "a,\nb";
+    let document = grammar::parse_document(source).unwrap();
+    facts::DELIMITED.check(
+        source,
+        &document,
+        &document.to_json_value(),
+        grammar::language(),
+    );
+    let list = document.tree().root().child(0).unwrap();
+    let syntax = grammar::syntax::CsvList::cast(&document, list.node_id()).unwrap();
+    let items = syntax.items();
+    assert_eq!(items.len(), 2);
+    for (item, child) in items.into_iter().zip([0, 3]) {
+        assert_same_node(item, list.child(child).unwrap());
+    }
+    for ast in [
+        grammar::parse(source).unwrap(),
+        document.ast::<grammar::CsvList>().unwrap(),
+    ] {
+        assert_eq!(ast.items.span, (0, 4));
+        let items: Vec<_> = ast
+            .items
+            .value
+            .iter()
+            .map(|item| (item.value.as_str(), item.span))
+            .collect();
+        assert_eq!(items, [("a", (0, 1)), ("b", (3, 4))]);
+    }
+}
+
+#[test]
+fn repeated_and_post_failure_parses_project_identically() {
+    use adze_example::csv_list::grammar;
+
+    let source = "a,\nb";
+    let first = grammar::parse_document(source).unwrap().to_json_string();
+    assert_eq!(
+        grammar::parse_document(source).unwrap().to_json_string(),
+        first,
+        "a second parse of the same source"
+    );
+    // A failed parse in between must leave nothing behind.
+    let failed = grammar::parse_document("a,,").unwrap();
+    assert_ne!(failed.outcome(), adze::document::ParseOutcome::Complete);
+    assert!(grammar::parse("a,,").is_err());
+    let after = grammar::parse_document(source).unwrap();
+    assert_eq!(after.to_json_string(), first, "a parse after a failure");
+    facts::DELIMITED.check(source, &after, &after.to_json_value(), grammar::language());
+}
+
+#[cfg(feature = "query")]
+#[test]
+fn query_captures_name_the_same_document_nodes() {
+    use adze::query::compile_query_for_document;
+    use adze_example::fielded_precedence_typed_cst_contract::grammar;
+
+    let source = "1+2*3";
+    let document = grammar::parse_document(source).unwrap();
+    facts::PRECEDENCE.check(
+        source,
+        &document,
+        &document.to_json_value(),
+        grammar::language(),
+    );
+    let ts = Tree::from_document(
+        Arc::new(Language::from_ts_language(
+            "fielded_precedence",
+            grammar::language(),
+        )),
+        &document,
+    );
+    let projected = document.to_json_value();
+    let json_nodes = json_preorder(&projected["tree"]["root"]);
+    let ts_nodes = ts_preorder(ts.root_node());
+    assert_eq!(json_nodes.len(), document.tree().node_count());
+    assert_eq!(ts_nodes.len(), document.tree().node_count());
+
+    // Expected capture, written from the fixture's preorder table and not
+    // read back from the match: capture name, document node id, kind, byte
+    // range and incoming field. `source_file`, `Expr` and `Expr_Add` share
+    // 0..5 and have no field, so only the id and kind tell them apart.
+    type Capture = (
+        &'static str,
+        usize,
+        &'static str,
+        std::ops::Range<usize>,
+        Option<&'static str>,
+    );
+    let rows: [(&str, &[Capture]); 5] = [
+        (
+            "(Expr_Add left: (Expr) @left right: (Expr) @right)",
+            &[
+                ("left", 3, "Expr", 0..1, Some("left")),
+                ("right", 6, "Expr", 2..5, Some("right")),
+            ],
+        ),
+        (
+            "(Expr_Mul left: (Expr) @left right: (Expr) @right)",
+            &[
+                ("left", 8, "Expr", 2..3, Some("left")),
+                ("right", 11, "Expr", 4..5, Some("right")),
+            ],
+        ),
+        ("(Expr_Add) @sum", &[("sum", 2, "Expr_Add", 0..5, None)]),
+        (
+            "(source_file) @root",
+            &[("root", 0, "source_file", 0..5, None)],
+        ),
+        // A quoted literal is supported as a child of a named pattern.
+        (
+            r#"(Expr_Mul "*") @product"#,
+            &[("product", 7, "Expr_Mul", 2..5, None)],
+        ),
+    ];
+    for (pattern, expected) in rows {
+        let query = compile_query_for_document(pattern, &document).unwrap();
+        let names = query.capture_names();
+        let matches = query.matches_document(&document).unwrap();
+        assert_eq!(matches.len(), 1, "{pattern}");
+        assert_eq!(matches[0].captures.len(), expected.len(), "{pattern}");
+        for (capture, (name, id, kind, range, field)) in matches[0].captures.iter().zip(expected) {
+            let at = format!("{pattern} @{name}");
+            assert_eq!(names.get(capture.index as usize), Some(name), "{at}");
+            assert_eq!(capture.node_id.as_usize(), *id, "{at}");
+            // The fixture table independently names this id's kind and range.
+            let (fact_kind, fact_range, _, _, fact_field) = &facts::PRECEDENCE.1[*id];
+            assert_eq!((fact_kind, fact_range), (kind, range), "{at}");
+            assert_eq!(fact_field.map(|(_, name)| name), *field, "{at}");
+
+            let node = document.tree().node(capture.node_id).unwrap();
+            assert_eq!(node.kind_name(), Some(*kind), "{at}");
+            assert_eq!(node.byte_range(), *range, "{at}");
+            assert_eq!(node.field_name(), *field, "{at}");
+
+            let (json_node, json_field) = json_nodes[*id];
+            assert_eq!(json_node["id"].as_u64(), Some(*id as u64), "{at}");
+            assert_eq!(json_node["kind"].as_str(), Some(*kind), "{at}");
+            assert_eq!(
+                json_node["range"]["start_byte"].as_u64(),
+                Some(range.start as u64),
+                "{at}"
+            );
+            assert_eq!(
+                json_node["range"]["end_byte"].as_u64(),
+                Some(range.end as u64),
+                "{at}"
+            );
+            assert_eq!(json_field, *field, "{at}");
+
+            let compat = ts_nodes[*id];
+            assert_eq!(compat.kind(), *kind, "{at}");
+            assert_eq!(compat.byte_range(), *range, "{at}");
+            assert_eq!(compat.field_name(), *field, "{at}");
+        }
+    }
+
+    // The gap recorded in `facts::MATRIX`: these forms do not compile, so no
+    // capture exists to compare. A literal is not a pattern of its own.
+    for pattern in [
+        "(_) @any",
+        "(ERROR) @error",
+        "(MISSING) @missing",
+        r#""+" @operator"#,
+    ] {
+        assert!(
+            compile_query_for_document(pattern, &document).is_err(),
+            "{pattern} now compiles; give it a capture row"
+        );
+    }
+}
+
+/// JSON nodes in preorder, each with the field name on its incoming edge.
+#[cfg(feature = "query")]
+fn json_preorder(root: &Value) -> Vec<(&Value, Option<&str>)> {
+    let mut nodes = Vec::new();
+    let mut pending = vec![(root, None)];
+    while let Some((node, field)) = pending.pop() {
+        nodes.push((node, field));
+        let edges = node["children"].as_array().unwrap();
+        pending.extend(
+            edges
+                .iter()
+                .rev()
+                .map(|edge| (&edge["node"], edge["field_name"].as_str())),
+        );
+    }
+    nodes
+}
+
+/// ts-compat nodes in preorder.
+#[cfg(feature = "query")]
+fn ts_preorder(root: TsNode<'_>) -> Vec<TsNode<'_>> {
+    let mut nodes = Vec::new();
+    let mut pending = vec![root];
+    while let Some(node) = pending.pop() {
+        nodes.push(node);
+        pending.extend(
+            (0..node.child_count())
+                .rev()
+                .map(|i| node.child(i).unwrap()),
+        );
+    }
+    nodes
+}
+
+#[test]
+fn matrix_names_every_test_and_every_gap() {
+    use facts::{Cell, MATRIX};
+    use std::collections::BTreeSet;
+
+    // Scan the source even in feature profiles that omit the query or GLR
+    // tests, qualifying each local name as it appears in libtest output.
+    let mut declared = BTreeSet::new();
+    for (prefix, source) in [
+        ("", include_str!("projection_equivalence.rs")),
+        ("trivia::", include_str!("projection_equivalence/trivia.rs")),
+    ] {
+        let lines: Vec<&str> = source.lines().collect();
+        for (index, line) in lines.iter().enumerate() {
+            if let Some(signature) = line.strip_prefix("fn ")
+                && lines[index.saturating_sub(2)..index].contains(&"#[test]")
+            {
+                let (name, _) = signature.split_once('(').unwrap();
+                assert!(declared.insert(format!("{prefix}{name}")));
+            }
+        }
+    }
+    assert!(declared.len() >= 28, "declared tests: {declared:?}");
+
+    let tests = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut named = BTreeSet::from(["matrix_names_every_test_and_every_gap".to_owned()]);
+    for (family, cells) in MATRIX {
+        assert!(!cells.is_empty(), "{family} has no cell");
+        for cell in *cells {
+            match cell {
+                Cell::Test(name) => {
+                    assert!(declared.contains(*name), "{family}: no test {name}");
+                    named.insert((*name).to_owned());
+                }
+                Cell::Elsewhere(file, adds) => {
+                    assert!(tests.join(file).is_file(), "{family}: no file {file}");
+                    assert!(!adds.is_empty(), "{family}: {file} needs a purpose");
+                }
+                Cell::Unsupported(projection, reason) => {
+                    assert!(
+                        !projection.is_empty() && !reason.is_empty(),
+                        "{family}: an unsupported cell needs a projection and a reason"
+                    );
+                }
+            }
+        }
+    }
+    assert_eq!(declared, named, "tests missing from facts::MATRIX");
+
+    // The #870 families, listed here and not derived from `MATRIX`, so that
+    // deleting a row fails. `true` marks a family with a known gap: it must
+    // keep its unsupported cell. A test that closes the gap is recorded by
+    // changing this list in the same change, not by an existing test.
+    let required = [
+        ("deterministic arithmetic with precedence", false),
+        ("optional, repeated and delimited fields", false),
+        ("object-like named fields", false),
+        ("visible aliases versus grammar identity", true),
+        ("extras, comments and whitespace", false),
+        ("UTF-8 and multiline ranges", false),
+        ("unexpected end of input and missing syntax", false),
+        ("invalid and misplaced tokens", false),
+        ("shift/reduce and reduce/reduce ambiguity", true),
+        ("repeated runs and reuse after a failure", false),
+        ("one conversion per typed projection", false),
+        ("query captures beyond named kinds and fields", true),
+        ("external scanner", true),
+    ];
+    let listed: Vec<&str> = MATRIX.iter().map(|(family, _)| *family).collect();
+    let expected: Vec<&str> = required.iter().map(|(family, _)| *family).collect();
+    assert_eq!(listed, expected, "families in facts::MATRIX");
+    for ((family, cells), (_, has_gap)) in MATRIX.iter().zip(required) {
+        let gap = cells
+            .iter()
+            .any(|cell| matches!(cell, Cell::Unsupported(..)));
+        let test = cells.iter().any(|cell| matches!(cell, Cell::Test(_)));
+        assert_eq!(gap, has_gap, "{family}: unsupported cell");
+        assert!(gap || test, "{family}: needs a test in this file");
+    }
 }
 
 fn fielded_arithmetic_language() -> Arc<Language> {

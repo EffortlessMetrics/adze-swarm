@@ -960,6 +960,7 @@ mod tests {
             is_missing: false,
             is_named: false,
             field_id: None,
+            display_alias: None,
             language: None,
         };
 
@@ -990,6 +991,7 @@ mod tests {
             is_missing: true,
             is_named: false,
             field_id: None,
+            display_alias: None,
             language: None,
         };
 
@@ -1027,6 +1029,7 @@ mod tests {
             is_missing: false,
             is_named: true,
             field_id: None,
+            display_alias: None,
             language: None,
         };
 
@@ -1825,6 +1828,10 @@ pub mod errors {
     pub enum ParseErrorReason {
         /// Parsing stopped at a work limit rather than an unexpected input token.
         ParserWorkLimit(ParserWorkLimit),
+        /// A generated LR callback reported success with an invalid terminal
+        /// or byte range. The zero-width checkpoint marks the invocation.
+        #[cfg(feature = "pure-rust")]
+        InvalidLexerResult(&'static str),
         /// Streaming GLR refused to grow its active stack set. The span
         /// is a zero-width byte checkpoint. The input may be valid.
         #[cfg(all(feature = "pure-rust", feature = "glr"))]
@@ -1998,6 +2005,10 @@ pub mod errors {
                 #[cfg(all(feature = "pure-rust", feature = "glr"))]
                 ParseErrorReason::GlrRuntimeFailure(detail) => {
                     write!(f, "streaming GLR failed: {detail}")
+                }
+                #[cfg(feature = "pure-rust")]
+                ParseErrorReason::InvalidLexerResult(detail) => {
+                    write!(f, "invalid generated lexer result ({detail})")
                 }
                 #[cfg(feature = "pure-rust")]
                 ParseErrorReason::InvalidLanguageIdentity(error) => {

@@ -1,16 +1,20 @@
-# Current Release Candidate Snapshot
+# Release Candidate Snapshot for May 29, 2026
 
 Artifact ID: `plans/release-candidate-bundle/current-candidate-snapshot.md`
-Status: current snapshot
+Status: complete
 Owner: release/product
 Updated: 2026-05-29
 Linked proposal: ../../docs/proposals/ADZE-PROP-0017-release-candidate-bundle.md
-Linked active goal: ../../.adze/goals/active.toml
+Historical campaign: [release candidate bundle](./closeout.md)
 Release authorization tracker: https://github.com/EffortlessMetrics/adze-swarm/issues/325
 
-## Scope
+## Historical scope
 
-This snapshot records the current non-publish release-candidate boundary from
+This record covers the May 29 revision only. The
+[0.10.0 candidate plan](../../docs/release/candidate-receipt-plan-0.10.0.md)
+requires fresh evidence for one exact candidate.
+
+This snapshot records the non-publish release-candidate boundary from
 `EffortlessMetrics/adze-swarm`. It is evidence for a future promotion decision,
 not authorization to promote, tag, publish, sign, use Cargo tokens, or claim
 crates.io installation.
