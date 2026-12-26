@@ -51,7 +51,7 @@ impl GrammarJsParserV3 {
     /// expression bodies, then return one rule. Local calls shadow built-ins.
     /// Terminate declarations with semicolons. Expansion allows 64 nested
     /// calls, 12 nested separated-list items and 1 MiB of expanded syntax
-    /// (including substituted arguments) per block.
+    /// (including argument and built-in list copies) per block.
     pub fn parse(&mut self) -> Result<GrammarJs> {
         // First, extract any JavaScript constants like PREC
         self.extract_js_constants()?;
@@ -221,7 +221,7 @@ impl GrammarJsParserV3 {
         } else if trimmed.starts_with(['$', '\'', '"', '/']) {
             super::parser_v2::leaf(trimmed)
         } else if trimmed.starts_with("{") {
-            self.parse_rule(&function_block::parse(trimmed)?)
+            self.parse_rule(&function_block::parse(trimmed, self)?)
         } else if trimmed == "blank()" {
             Ok(Rule::Blank)
         } else if let Some((name, _)) = trimmed.split_once('(')

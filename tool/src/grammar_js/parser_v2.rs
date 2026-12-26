@@ -68,7 +68,19 @@ pub(super) fn grammar_body(content: &str) -> Result<std::borrow::Cow<'_, str>> {
             body.get(start..span.start)
                 .context("Invalid comment boundary")?,
         );
-        grammar.extend(std::iter::repeat_n(' ', span.len()));
+        // A line terminator inside a block comment also ends a return
+        // statement. Preserve it while blanking all other source bytes.
+        for ch in body
+            .get(span.clone())
+            .context("Invalid comment span")?
+            .chars()
+        {
+            if matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}') {
+                grammar.push(ch);
+            } else {
+                grammar.extend(std::iter::repeat_n(' ', ch.len_utf8()));
+            }
+        }
         start = span.end;
     }
     grammar.push_str(body.get(start..).context("Invalid comment end")?);

@@ -389,6 +389,62 @@ fn emitted(grammar_js: &str) -> (adze_tool::pure_rust_builder::BuildResult, Stri
 }
 
 #[test]
+fn file_builder_and_parser_refuse_unsupported_local_expressions() {
+    use adze_tool::grammar_js::GrammarJsParserV3;
+    let valid = r#"module.exports = grammar({name:'demo',rules:{root:$=>{
+        const h = x => 'ok';
+        return /* still the same line */ h(seq('a', 'b'));
+    }}});"#;
+    let grammar = GrammarJsParserV3::new(valid.to_owned()).parse().unwrap();
+    assert!(matches!(
+        &grammar.rules["root"],
+        adze_tool::grammar_js::Rule::String { value } if value == "ok"
+    ));
+    assert_eq!(build_from_grammar_js(valid).unwrap().grammar_name, "demo");
+    let mut missed = Vec::new();
+    for (block, expected) in [
+        ("return /* first\nsecond */ 'x';", "return line"),
+        ("return /* first\u{2028}second */ 'x';", "return line"),
+        ("const prec = x => x; return prec.left('x');", "prec.left"),
+        (
+            "const h = prec => prec.left('x'); return h('a');",
+            "prec.left",
+        ),
+        (
+            "const token = x => x; return token.immediate('x');",
+            "token.immediate",
+        ),
+        (
+            "const h = x => 'ok'; return h(undeclared('bad'));",
+            "undeclared",
+        ),
+        (
+            "const h = x => 'ok'; return h(repeat('bad', 'arg'));",
+            "repeat",
+        ),
+    ] {
+        let grammar =
+            format!("module.exports = grammar({{name:'demo',rules:{{root:$=>{{{block}}}}}}});");
+        for (path, outcome) in [
+            (
+                "parser",
+                GrammarJsParserV3::new(grammar.clone()).parse().map(drop),
+            ),
+            ("builder", build_from_grammar_js(&grammar).map(drop)),
+        ] {
+            match outcome {
+                Ok(()) => missed.push(format!("{path} accepted {block:?}")),
+                Err(err) if !format!("{err:#}").contains(expected) => {
+                    missed.push(format!("{path} lost {expected} for {block:?} in {err:#}"))
+                }
+                Err(_) => (),
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{}", missed.join("\n"));
+}
+
+#[test]
 fn file_builder_reports_the_inline_call_that_failed() {
     let js = r#"
 module.exports = grammar({

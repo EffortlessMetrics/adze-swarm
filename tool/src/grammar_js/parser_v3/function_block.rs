@@ -1,6 +1,9 @@
 use anyhow::{Context, Result, bail, ensure};
 use indexmap::IndexMap;
 use regex::Regex;
+use std::cell::Cell;
+
+use super::GrammarJsParserV3;
 
 use super::super::parser_v2::{
     IDENTIFIER, MAX_HELPERS, MAX_LIST_ITEMS, arguments, next_entry, next_statement,
@@ -12,13 +15,14 @@ struct InlineHelper<'a> {
 }
 
 struct Expansion<'a> {
+    parser: &'a GrammarJsParserV3,
     helpers: IndexMap<&'a str, InlineHelper<'a>>,
     remaining: usize,
 }
 
 /// Read declarations before expanding calls, so declaration order cannot
 /// change which helper wins. The surrounding grammar scanner blanked comments.
-pub(super) fn parse(block: &str) -> Result<String> {
+pub(super) fn parse(block: &str, parser: &GrammarJsParserV3) -> Result<String> {
     let mut rest = block
         .strip_prefix('{')
         .and_then(|s| s.strip_suffix('}'))
@@ -27,6 +31,7 @@ pub(super) fn parse(block: &str) -> Result<String> {
         r"^const\s+({IDENTIFIER})\s*=\s*(?:\(\s*({IDENTIFIER})\s*\)|({IDENTIFIER}))\s*=>\s*"
     ))?;
     let mut expansion = Expansion {
+        parser,
         helpers: IndexMap::new(),
         remaining: 1 << 20,
     };
@@ -40,7 +45,9 @@ pub(super) fn parse(block: &str) -> Result<String> {
                 rest.trim().is_empty(),
                 "Unexpected statement after grammar return"
             );
-            let value = value.trim_start_matches([' ', '\t']);
+            let value = value.trim_start_matches(|ch: char| {
+                ch.is_whitespace() && !matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}')
+            });
             ensure!(
                 !value.starts_with(['\n', '\r', '\u{2028}', '\u{2029}']),
                 "Expected a grammar expression on the return line"
@@ -86,8 +93,24 @@ pub(super) fn parse(block: &str) -> Result<String> {
 #[derive(Clone, Default)]
 struct Expression {
     text: String,
+    // Built-in list lowering duplicates an item without duplicating its
+    // text. Account for those copies again when a local helper reuses it.
+    copies: usize,
     depth: usize,
     lists: usize,
+}
+
+impl Expression {
+    fn size(&self) -> usize {
+        // Every contribution was already charged against the block budget.
+        self.text.len() + self.copies
+    }
+}
+
+struct Binding<'a> {
+    name: &'a str,
+    value: Expression,
+    used: Cell<bool>,
 }
 
 impl Expansion<'_> {
@@ -102,7 +125,7 @@ impl Expansion<'_> {
     fn expand(
         &mut self,
         source: &str,
-        binding: Option<(&str, &Expression)>,
+        binding: Option<&Binding<'_>>,
         level: usize,
     ) -> Result<Expression> {
         ensure!(
@@ -113,11 +136,12 @@ impl Expansion<'_> {
             !source.is_empty() && !source.starts_with('{'),
             "Expected a grammar expression"
         );
-        if let Some((parameter, value)) = binding
-            && source == parameter
+        if let Some(local) = binding
+            && source == local.name
         {
-            self.charge(value.text.len())?;
-            return Ok(value.clone());
+            self.charge(local.value.size())?;
+            local.used.set(true);
+            return Ok(local.value.clone());
         }
         // Only whole argument expressions can refer to the parameter.
         // Never substitute inside a literal, $.property, call name or pattern.
@@ -132,9 +156,13 @@ impl Expansion<'_> {
             });
         };
         let name = prefix.trim_end();
+        let receiver = name
+            .split_once('.')
+            .map_or(name, |(base, _)| base.trim_end());
         ensure!(
-            binding.is_none_or(|(param, _)| param != name),
-            "Cannot call inline helper parameter {name}"
+            binding.is_none_or(|param| param.name != receiver)
+                && (receiver == name || !self.helpers.contains_key(receiver)),
+            "Cannot call shadowed grammar function {name}"
         );
         let mut rest = arguments(source, prefix)?;
         if let Some(helper) = self.helpers.get(name) {
@@ -144,8 +172,21 @@ impl Expansion<'_> {
                 !argument.is_empty() && tail.trim().is_empty(),
                 "Inline helper {name} expects one argument"
             );
-            let value = self.expand(argument, binding, level + 1)?;
-            return self.expand(body, Some((parameter, &value)), level + 1);
+            let local = Binding {
+                name: parameter,
+                value: self.expand(argument, binding, level + 1)?,
+                used: Cell::new(false),
+            };
+            let result = self.expand(body, Some(&local), level + 1)?;
+            if !local.used.get() {
+                // A used argument is parsed in its destination context
+                // (for example a field label). Validate discarded inputs
+                // here so unsupported calls cannot disappear silently.
+                self.parser.parse_rule(&local.value.text).with_context(|| {
+                    format!("Invalid unused argument to inline helper {name}: {argument:.96}")
+                })?;
+            }
+            return Ok(result);
         }
 
         self.charge(name.len() + 2)?;
@@ -153,6 +194,7 @@ impl Expansion<'_> {
             text: format!("{name}("),
             depth: 1,
             lists: 0,
+            copies: 0,
         };
         let mut first = true;
         while !rest.trim().is_empty() {
@@ -164,6 +206,11 @@ impl Expansion<'_> {
             }
             let child = self.expand(argument, binding, level + 1)?;
             let duplicate = first && matches!(name, "commaSep" | "commaSep1" | "sep" | "sep1");
+            result.copies += child.copies;
+            if duplicate {
+                self.charge(child.size())?;
+                result.copies += child.size();
+            }
             result.lists = result.lists.max(child.lists + usize::from(duplicate));
             result.depth = result.depth.max(child.depth + 1);
             ensure!(
@@ -184,7 +231,9 @@ impl Expansion<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse;
+    fn parse(block: &str) -> anyhow::Result<String> {
+        super::parse(block, &super::GrammarJsParserV3::new(String::new()))
+    }
 
     #[test]
     fn extracts_return_expression_until_top_level_semicolon() {
@@ -253,6 +302,22 @@ mod tests {
                 .to_string()
                 .contains("Expanded rule")
         );
+    }
+
+    #[test]
+    fn charges_built_in_list_copies_through_local_bindings() {
+        for (count, call) in [(12, "id"), (11, "pair")] {
+            let block = format!(
+                "{{ const id = x => x; const pair = x => seq(x, x); return {call}({}'{}'{}); }}",
+                "commaSep1(".repeat(count),
+                "a".repeat(300),
+                ")".repeat(count)
+            );
+            assert!(
+                parse(&block).is_err_and(|error| error.to_string().contains("1 MiB")),
+                "accepted duplicated item bytes in {call}"
+            );
+        }
     }
 
     #[test]

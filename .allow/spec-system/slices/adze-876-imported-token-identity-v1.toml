@@ -9,7 +9,6 @@ non_goals = ["No new lexical priority policy, scanner callbacks, table ABI, gram
 return_conditions = ["Recheck same-spelling and equal-pattern declarations in both visit orders when changing grammar import, symbol lookup or compiler identity."]
 owned_seams = [
     "tool/src/grammar_js/json_converter.rs",
-    "tool/src/grammar_js/parser_v2.rs",
     "tool/src/grammar_js/parser_v2/preamble.rs",
     "tool/src/grammar_js/parser_v3/lexing.rs",
     "tool/src/grammar_js/converter/rule_body.rs",
@@ -20,6 +19,7 @@ shared_seams = [
     ".allow/spec-system/slices/adze-871-api-documentation-v1.toml",
     "tool/src/grammar_js/converter.rs",
     "tool/src/grammar_js/mod.rs",
+    "tool/src/grammar_js/parser_v2.rs",
     "tool/src/grammar_js/parser_v3.rs",
     "tool/tests/fixtures/native_start_identity/build.rs",
     "tool/tests/fixtures/native_start_identity/lib.rs",

@@ -13,6 +13,7 @@ owned_seams = [
     "tool/tests/test_helper_functions.rs",
 ]
 shared_seams = [
+    ".allow/spec-system/slices/adze-876-imported-token-identity-v1.toml",
     "tool/src/grammar_js/parser_v2.rs",
     "tool/src/grammar_js/parser_v3.rs",
     "tool/src/pure_rust_builder.rs",
