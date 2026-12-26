@@ -360,10 +360,86 @@ fn ranked_units(name: &str, ranks: [Option<i32>; 3], nested: bool) -> Grammar {
         };
     }
     source.rules.shift_insert(0, "source_file".into(), body);
+    // Use the same start identity as an import. The nested choice allocates
+    // an auxiliary rule before the first source production is inserted.
+    adze_tool::grammar_js::infer_imported_compiler_identity(&mut source);
+    GrammarJsConverter::new(source).convert().unwrap()
+}
+
+fn competing_units(name: &str, sequence: bool, helper: bool) -> Grammar {
+    use adze_tool::grammar_js::{
+        GrammarJs, GrammarJsConverter, Rule, infer_imported_compiler_identity,
+    };
+
+    let mut source = GrammarJs::new(name.into());
+    let literal = || Rule::String { value: "x".into() };
+    let symbol = |name: &str| Rule::Symbol { name: name.into() };
+    let field = |name: &str, child| Rule::Field {
+        name: name.into(),
+        content: Box::new(child),
+    };
+    let mut members = vec![
+        Rule::Prec {
+            value: 1,
+            content: Box::new(field("low", literal())),
+        },
+        Rule::Prec {
+            value: 2,
+            content: Box::new(field("high", literal())),
+        },
+    ];
+    let pair = ["A", "B"].map(|name| {
+        let arm = field("v", symbol(name));
+        if sequence {
+            Rule::Seq { members: vec![arm] }
+        } else {
+            arm
+        }
+    });
+    if helper {
+        members.push(symbol("pair"));
+        source.rules.insert(
+            "pair".into(),
+            Rule::Choice {
+                members: pair.into(),
+            },
+        );
+    } else {
+        members.extend(pair);
+    }
+    source
+        .rules
+        .shift_insert(0, "source_file".into(), Rule::Choice { members });
+    for name in ["A", "B"] {
+        source
+            .wrapper_token_relations
+            .insert(name.into(), "x".into());
+        source.rules.insert(name.into(), literal());
+    }
+    infer_imported_compiler_identity(&mut source);
     GrammarJsConverter::new(source).convert().unwrap()
 }
 
 fn main() {
+    for (name, compress_tables, sequence, helper) in [
+        ("dense_overloaded", false, true, false),
+        ("paired_overloaded", true, true, false),
+        ("dense_indirect", false, true, true),
+        ("paired_indirect", true, true, true),
+        ("dense_direct", false, false, false),
+        ("paired_direct", true, false, false),
+        ("dense_direct_helper", false, false, true),
+        ("paired_direct_helper", true, false, true),
+    ] {
+        build_parser(
+            competing_units(name, sequence, helper),
+            BuildOptions {
+                compress_tables,
+                ..BuildOptions::default()
+            },
+        )
+        .unwrap();
+    }
     for (name, compress_tables, ranks, nested) in [
         ("dense_unit", false, [Some(1), Some(2), Some(3)], false),
         ("paired_unit", true, [Some(1), Some(2), Some(3)], false),

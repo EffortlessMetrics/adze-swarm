@@ -7,6 +7,20 @@ use std::collections::BTreeMap;
 // physical child position after a top-level sequence is flattened.
 type ChoiceSlots = BTreeMap<usize, BTreeMap<usize, SymbolId>>;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ChoiceSite {
+    Rule,
+    Nested,
+    Field,
+}
+
+#[derive(Default)]
+pub(super) struct WrapperUses {
+    count: usize,
+    first_rank: Option<i32>,
+    overloaded: bool,
+}
+
 /// Only arms with the same complete sequence can collapse. Nested
 /// nonterminals allocated per occurrence already have distinct IDs.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -25,7 +39,7 @@ impl GrammarJsConverter {
     // parser states here. A unit wrapper declaration alone is not a use.
     pub(super) fn wrapper_uses(
         source: &super::GrammarJs,
-    ) -> std::collections::HashMap<String, usize> {
+    ) -> std::collections::HashMap<String, WrapperUses> {
         use super::LexicalLeaf;
         use adze_ir::TokenPattern;
 
@@ -33,27 +47,37 @@ impl GrammarJsConverter {
             .wrapper_token_relations
             .iter()
             .filter(|(name, _)| source.has_explicit_wrapper_relation(name))
-            .map(|(_, key)| (key.clone(), 0))
+            .map(|(_, key)| (key.clone(), WrapperUses::default()))
             .collect();
         if uses.is_empty() {
             return uses;
         }
-        let mut count = |key: &str| {
-            if let Some(n) = uses.get_mut(key) {
-                *n += 1;
-            }
-        };
         let mut work = Vec::new();
         for (name, body) in &source.rules {
             if source.has_explicit_wrapper_relation(name) {
                 continue;
             }
-            work.push(body);
-            while let Some(child) = work.pop() {
+            work.push((body, None));
+            while let Some((child, ranked)) = work.pop() {
+                let mut count = |key: &str| {
+                    if let Some(usage) = uses.get_mut(key) {
+                        usage.count += 1;
+                        if let Some(value) = ranked {
+                            usage.overloaded |= *usage.first_rank.get_or_insert(value) != value;
+                        }
+                    }
+                };
                 match child {
                     JsRule::Symbol { name } => {
                         if let Some(key) = source.wrapper_token_relations.get(name) {
                             count(key);
+                        } else if ranked.is_some()
+                            && let Some(body) = source.rules.get(name)
+                            && let Some((LexicalLeaf::Single(TokenPattern::String(key)), _)) =
+                                Self::leaf_pattern(body, true)
+                        {
+                            // A named lexical rule may inline at a ranked use.
+                            count(&key);
                         }
                     }
                     JsRule::String { value } => count(value),
@@ -69,22 +93,25 @@ impl GrammarJsConverter {
                                 }
                             }
                             Some(LexicalLeaf::Single(TokenPattern::Regex(_))) => {}
-                            None => work.push(content),
+                            None => work.push((content, ranked)),
                         }
                     }
                     JsRule::Seq { members } | JsRule::Choice { members } => {
-                        work.extend(members);
+                        // A rank on a longer sequence is decided after its
+                        // prefix. It cannot by itself rank a unit reduction.
+                        let unit = ranked.filter(|_| members.len() == 1);
+                        work.extend(members.iter().map(|child| (child, unit)));
                     }
+                    JsRule::Prec { value, content }
+                    | JsRule::PrecLeft { value, content }
+                    | JsRule::PrecRight { value, content }
+                    | JsRule::PrecDynamic { value, content } => work.push((content, Some(*value))),
                     JsRule::Optional { value: content }
                     | JsRule::Field { content, .. }
-                    | JsRule::Prec { content, .. }
-                    | JsRule::PrecLeft { content, .. }
-                    | JsRule::PrecRight { content, .. }
-                    | JsRule::PrecDynamic { content, .. }
                     | JsRule::Repeat { content }
                     | JsRule::Repeat1 { content }
                     | JsRule::Alias { content, .. } => {
-                        work.push(content);
+                        work.push((content, ranked));
                     }
                     JsRule::Blank | JsRule::Pattern { .. } => {}
                 }
@@ -135,7 +162,7 @@ impl GrammarJsConverter {
     pub(super) fn choice_wrapper_slots(
         &self,
         members: &[JsRule],
-        nested: bool,
+        site: ChoiceSite,
     ) -> Result<ChoiceSlots> {
         if self.grammar_js.wrapper_token_relations.is_empty() {
             return Ok(ChoiceSlots::new());
@@ -174,7 +201,11 @@ impl GrammarJsConverter {
                         .ok_or_else(|| {
                             anyhow::anyhow!("missing terminal of explicit wrapper '{name}'")
                         })?;
-                    wrappers.push((position, id, token));
+                    let interned = match &key {
+                        ChildKey::Literal(_, immediate, priority) => Some((*immediate, *priority)),
+                        _ => None,
+                    };
+                    wrappers.push((position, id, token, interned));
                     // The generated extractor dispatches a single field by label
                     // and displayed kind. Distinct token IDs (even a literal and
                     // a regex) can display the same kind. Preserve the declared
@@ -190,41 +221,53 @@ impl GrammarJsConverter {
                 // child, moving the decision into A -> x and B -> x would
                 // put unranked reductions ahead of the ranked alternatives.
                 let rank = match member {
+                    // field(name, choice(...)) owns the binding and lowers
+                    // its members as symbols, without an outer rule rank.
+                    _ if site == ChoiceSite::Field => None,
                     JsRule::Prec { value, .. } => Some(("prec", value)),
                     JsRule::PrecLeft { value, .. } => Some(("prec.left", value)),
                     JsRule::PrecRight { value, .. } => Some(("prec.right", value)),
-                    JsRule::PrecDynamic { value, .. } if nested || children.len() > 1 => {
+                    JsRule::PrecDynamic { value, .. } if site == ChoiceSite::Nested => {
                         Some(("prec.dynamic", value))
                     }
                     _ => None,
                 };
-                let positions = groups.entry((rank, shape)).or_insert_with(BTreeMap::new);
-                for (position, id, token) in wrappers {
+                let positions = groups
+                    .entry((sequence, rank, shape))
+                    .or_insert_with(BTreeMap::new);
+                for (position, id, token, interned) in wrappers {
                     positions
                         .entry((position, token))
                         .or_insert_with(Vec::new)
-                        .push((alternative, id));
+                        .push((alternative, id, interned));
                 }
             }
         }
         let mut retain = ChoiceSlots::new();
-        for ((rank, shape), positions) in groups {
+        for ((sequence, rank, _), positions) in groups {
             for ((position, token), occurrences) in positions {
-                // A unit reduction here would compete with a shift in
-                // another arm before LR has seen the rest of the input.
-                // Keep the common terminal and compare the finished rules
-                // (including precedence) only after their suffixes.
-                // A rank on a different use of this spelling cannot remove
-                // a generated singleton's unranked conversion identity.
-                if (shape.len() > 1 || rank.is_some())
-                    && self.wrapper_uses.get(token) != Some(&occurrences.len())
+                let Some(usage) = self.wrapper_uses.get(token) else {
+                    continue;
+                };
+                // A shift can need the suffix of a complete sequence. Two
+                // different static levels also disable rank inheritance on
+                // the shared literal, so two unranked wrapper reductions
+                // would turn a unique winner into a tie. Equal display
+                // names on independent regex terminals cannot cause this.
+                let mut terminals = std::collections::BTreeSet::new();
+                let shared_literal = occurrences
+                    .iter()
+                    .filter_map(|(_, _, key)| *key)
+                    .any(|key| !terminals.insert(key));
+                if (sequence || rank.is_some() || (shared_literal && usage.overloaded))
+                    && usage.count != occurrences.len()
                 {
                     continue;
                 }
-                if let Some((_, first)) = occurrences.first()
-                    && occurrences.iter().any(|(_, id)| id != first)
+                if let Some((_, first, _)) = occurrences.first()
+                    && occurrences.iter().any(|(_, id, _)| id != first)
                 {
-                    for (alternative, id) in occurrences {
+                    for (alternative, id, _) in occurrences {
                         retain.entry(alternative).or_default().insert(position, id);
                     }
                 }
@@ -249,7 +292,12 @@ impl GrammarJsConverter {
         members: &[JsRule],
         nested: bool,
     ) -> Result<()> {
-        let slots = self.choice_wrapper_slots(members, nested)?;
+        let site = if nested {
+            ChoiceSite::Nested
+        } else {
+            ChoiceSite::Rule
+        };
+        let slots = self.choice_wrapper_slots(members, site)?;
         for (index, member) in members.iter().enumerate() {
             let retained = slots.get(&index);
             if nested && retained.is_none() {

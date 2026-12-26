@@ -76,6 +76,14 @@ generated!(dense_stronger);
 generated!(paired_stronger);
 generated!(dense_nested_unit);
 generated!(paired_nested_unit);
+generated!(dense_overloaded);
+generated!(paired_overloaded);
+generated!(dense_indirect);
+generated!(paired_indirect);
+generated!(dense_direct);
+generated!(paired_direct);
+generated!(dense_direct_helper);
+generated!(paired_direct_helper);
 
 #[test]
 fn test_ranked_single_fields_compete_at_the_completed_rule() {
@@ -101,6 +109,14 @@ fn test_ranked_single_fields_compete_at_the_completed_rule() {
         case!(paired_stronger, "other", "x"),
         case!(dense_nested_unit, "v", "[x]"),
         case!(paired_nested_unit, "v", "[x]"),
+        case!(dense_overloaded, "high", "x"),
+        case!(paired_overloaded, "high", "x"),
+        case!(dense_indirect, "high", "x"),
+        case!(paired_indirect, "high", "x"),
+        case!(dense_direct, "high", "x"),
+        case!(paired_direct, "high", "x"),
+        case!(dense_direct_helper, "high", "x"),
+        case!(paired_direct_helper, "high", "x"),
     ] {
         let language = identity.language;
         let table = identity.decode_for(language).unwrap();
@@ -120,15 +136,17 @@ fn test_ranked_single_fields_compete_at_the_completed_rule() {
             "{name}"
         );
         let document = parse(input).unwrap();
-        assert_eq!(document.outcome(), ParseOutcome::Complete, "{name}");
+        assert_eq!(
+            document.outcome(),
+            ParseOutcome::Complete,
+            "{name} {:?}",
+            document.diagnostics()
+        );
         let root = document.tree().root();
         assert_eq!(root.child_count(), input.len());
         let offset = input.find('x').unwrap();
-        let selected = if offset == 0 {
-            root.child(0).unwrap()
-        } else {
-            root.child(offset).unwrap().child(0).unwrap()
-        };
+        let selected = root.child(offset).unwrap();
+        assert_eq!(selected.child_count(), 0, "{name}");
         assert_eq!(selected.field_name(), Some(field), "{name}");
         assert_eq!(selected.byte_range(), offset..offset + 1);
         assert_eq!(selected.utf8_text().unwrap(), "x");

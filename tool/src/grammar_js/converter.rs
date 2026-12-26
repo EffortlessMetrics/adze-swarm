@@ -92,7 +92,7 @@ pub struct GrammarJsConverter {
     rule_count: usize,
     productions: HashMap<Vec<(FieldId, usize)>, ProductionId>,
     plain_vectors: HashSet<String>,
-    wrapper_uses: HashMap<String, usize>,
+    wrapper_uses: HashMap<String, choice_rules::WrapperUses>,
 }
 
 impl GrammarJsConverter {
