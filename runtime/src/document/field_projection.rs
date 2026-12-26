@@ -247,13 +247,25 @@ impl AdzeDocument {
         self.bind_projection_owners(owners, program.projection_revision >= 2, &BTreeSet::new());
     }
 
-    pub(crate) fn bind_complete_ir_projection(&mut self, grammar: &adze_ir::Grammar) {
+    pub(crate) fn bind_complete_ir_projection(
+        &mut self,
+        grammar: &adze_ir::Grammar,
+        table: &adze_glr_core::ParseTable,
+    ) {
         let owners = adze_tablegen::field_projection::for_grammar(grammar);
         let incomplete: BTreeSet<_> =
             adze_tablegen::field_projection::unadmitted_nested_repeat_owners(grammar)
                 .into_iter()
                 .collect();
-        self.bind_projection_owners(owners, true, &incomplete);
+        // An LR analysis table retains its prepared grammar but has no
+        // physical field table at all. The matching IR's selected positions
+        // can then certify direct children. Never bypass a partial field
+        // table or borrow positions from a different grammar.
+        let positional = !grammar.fields.is_empty()
+            && table.field_names.is_empty()
+            && table.field_map.is_empty()
+            && table.grammar == *grammar;
+        self.bind_projection_owners(owners, !positional, &incomplete);
     }
 
     fn bind_projection_owners(
@@ -382,10 +394,11 @@ impl AdzeDocument {
             Some(Err(_)) => return Err(()),
             Some(Ok(fields)) => fields,
         };
-        let Some(slots) = projection.carriers.get(&owner) else {
-            return Ok(None);
-        };
-        if !slots.iter().any(|slot| requested(&slot.name)) {
+        // A positional alternative can omit every requested field. Its
+        // physical siblings still participate in the match, but none of
+        // their incidental labels can bind an absent slot.
+        let slots = projection.carriers.get(&owner).map_or(&[][..], Box::as_ref);
+        if !projection.positional && !slots.iter().any(|slot| requested(&slot.name)) {
             return Ok(None);
         }
         let mut sequence = Vec::new();
@@ -818,7 +831,7 @@ fn project_owner(
             if selected.grammar_id() == transparent.helper {
                 let wrapper_children = rhs_children(*selected).ok_or_else(incomplete)?;
                 if wrapper_children.len() != helper.rhs.len()
-                    || !direct_bindings_match(helper, &wrapper_children)
+                    || (direct_certified && !direct_bindings_match(helper, &wrapper_children))
                     || wrapper_children
                         .iter()
                         .zip(&helper.rhs)
@@ -836,7 +849,11 @@ fn project_owner(
                 // For an outer binding the edge leads to the unfielded
                 // wrapper. A hoisted binding belongs to the inner edge.
                 // Equal token kinds in another slot do not certify either.
-                let binding_matches = if helper.fields.is_empty() {
+                let binding_matches = if !direct_certified {
+                    // A positional program proves the exact wrapper and
+                    // inner slot without requiring a physical label.
+                    selected.field_name().is_none() && inner.field_name().is_none()
+                } else if helper.fields.is_empty() {
                     selected.field_name() == name && inner.field_name().is_none()
                 } else {
                     selected.field_name().is_none() && inner.field_name() == name
@@ -845,7 +862,9 @@ fn project_owner(
                     return Err(incomplete());
                 }
                 targets.push(inner.node_id());
-            } else if selected.grammar_id() == field.target && selected.field_name() == name {
+            } else if selected.grammar_id() == field.target
+                && selected.field_name() == direct_certified.then_some(field.name.as_str())
+            {
                 targets.push(selected.node_id());
             } else {
                 return Err(incomplete());
@@ -1197,6 +1216,38 @@ mod tests {
         let matcher = QueryMatcher::new(&query, "", &[]);
         assert_eq!(matcher.matches_document(&doc).len(), 1);
         assert!(matcher.matches_document_checked(&doc).unwrap().is_empty());
+    }
+
+    #[cfg(feature = "query")]
+    #[test]
+    fn legacy_alternative_without_fields_cannot_recover_a_stale_tag() {
+        use crate::query::{compile_query_for_document, matcher_v2::QueryMatcher};
+        let mut grammar = direct_grammar();
+        let second = &mut grammar.rules.get_mut(&SymbolId(11)).unwrap()[1];
+        second.rhs.insert(0, Symbol::Terminal(SymbolId(1)));
+        second.fields.clear();
+        let owners = adze_tablegen::field_projection::for_grammar(&grammar);
+        let mut table = table();
+        table.symbol_metadata[1].is_named = true;
+        let mut doc = document_with_table(
+            &grammar,
+            "7x",
+            vec![
+                leaf(SymbolId(1), 0, 1, Some("value")),
+                leaf(SymbolId(2), 1, 2, None),
+            ],
+            &table,
+        );
+        doc.bind_projection_owners(owners, false, &BTreeSet::new());
+        let id = node_with_id(&doc, SymbolId(11));
+        let view = doc.field_projection_view(id, &["value"]).unwrap();
+        assert_eq!(view.nodes("value").count(), 0);
+        let query = compile_query_for_document("(Payload value: (num @n))", &doc).unwrap();
+        let matcher = QueryMatcher::new(&query, "", &[]);
+        assert_eq!(matcher.matches_document(&doc).len(), 1);
+        assert!(matcher.matches_document_checked(&doc).unwrap().is_empty());
+        let unfielded = compile_query_for_document("(Payload (num @n))", &doc).unwrap();
+        assert_eq!(unfielded.matches_document(&doc).unwrap().len(), 1);
     }
 
     #[cfg(feature = "query")]

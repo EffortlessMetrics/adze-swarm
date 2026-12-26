@@ -177,6 +177,68 @@ fn assert_case(document: &AdzeDocument, source: &str, expected: &str) {
     assert_eq!(projected_text(document, id), vec![expected.to_string()]);
 }
 
+#[cfg(feature = "query")]
+#[test]
+fn analysis_table_keeps_direct_fields_without_inventing_physical_tags() {
+    let grammar = direct_grammar();
+    let ff = FirstFollowSets::compute(&grammar).unwrap();
+    let table = build_lr1_automaton(&grammar, &ff).unwrap();
+    assert!(table.field_names.is_empty() && table.field_map.is_empty());
+    let mut parser = Parser::new(grammar, table, "analysis_fields".into());
+    for (source, pattern) in [
+        ("7", "(Payload value: (num @n))"),
+        ("word", "(Payload value: (word @n))"),
+    ] {
+        let document = parser.parse_document(source).unwrap();
+        assert_eq!(document.outcome(), ParseOutcome::Complete);
+        let owner = document.tree().node(payload(&document)).unwrap();
+        assert!(owner.child_edges().all(|edge| edge.field_name().is_none()));
+        assert_eq!(checked_text(&document, pattern), [[source]]);
+        assert_case(&document, source, source);
+    }
+}
+
+#[test]
+#[cfg(feature = "query")]
+fn analysis_table_keeps_prepared_hidden_alternatives() {
+    let grammar = hidden_variant_grammar();
+    let ff = FirstFollowSets::compute(&grammar).unwrap();
+    let table = build_lr1_automaton(&grammar, &ff).unwrap();
+    assert!(table.field_names.is_empty() && table.field_map.is_empty());
+    let mut parser = Parser::new(grammar, table, "analysis_fields".into());
+    for (source, pattern) in [
+        ("7", "(Payload value: (num @n))"),
+        ("word", "(Payload value: (word @n))"),
+    ] {
+        let document = parser.parse_document(source).unwrap();
+        assert_eq!(checked_text(&document, pattern), [[source]]);
+        assert_case(&document, source, source);
+    }
+}
+
+#[cfg(feature = "query")]
+#[test]
+fn analysis_positions_cannot_override_another_grammar_or_a_partial_field_table() {
+    let grammar = direct_grammar();
+    let ff = FirstFollowSets::compute(&grammar).unwrap();
+    let table = build_lr1_automaton(&grammar, &ff).unwrap();
+    let mut stale = table.clone();
+    stale.grammar.rules.get_mut(&SymbolId(11)).unwrap()[0]
+        .fields
+        .clear();
+    let mut names_only = table.clone();
+    names_only.field_names = vec![String::new(), "value".to_string()];
+    let mut map_only = with_generated_fields(&grammar, table);
+    map_only.field_names.clear();
+    for incomplete in [stale, names_only, map_only] {
+        let mut parser = Parser::new(grammar.clone(), incomplete, "stale".into());
+        let doc = parser.parse_document("7").unwrap();
+        assert_eq!(doc.outcome(), ParseOutcome::Complete);
+        assert!(doc.validate_fields_strict_at(payload(&doc)).is_err());
+        assert!(checked_text(&doc, "(Payload value: (num @n))").is_empty());
+    }
+}
+
 #[test]
 fn test_direct_multi_alternative_owner_projects_each_declared_target() {
     let grammar = direct_grammar();

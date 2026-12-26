@@ -272,8 +272,11 @@ same slot. Newer programs can share a hidden wrapper when they identify
 distinct inner edges.
 
 Field validation and schema comparison use the canonical facts for the
-owner. Complete IR can record these facts even if the analysis table has
-no physical field IDs. The table remains a separate part of the schema
+owner. A complete IR document can use the selected rule's positions when
+its LR analysis table retains the same grammar and has neither a field name
+table nor a field map. A partial table cannot use that fallback. The
+physical tree stays untagged, and a field omitted by the selected alternative
+stays absent. The table remains a separate part of the schema
 comparison. Inspect the [generated field contract](generated-field-schema-transport.md)
 for the supported production shapes.
 

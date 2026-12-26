@@ -246,7 +246,7 @@ impl AdzeDocument {
             pure_language: runtime.pure_language,
         };
         if matches!(runtime.field_schema, DocumentFieldSchema::CompleteIr) {
-            document.bind_complete_ir_projection(runtime.grammar);
+            document.bind_complete_ir_projection(runtime.grammar, runtime.parse_table);
         }
         document
     }
