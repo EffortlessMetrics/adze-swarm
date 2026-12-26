@@ -1955,6 +1955,15 @@ fn test_parse_dynamic_refusal_ignores_paths_symbol_and_format() {
             .arg(&missing_input)
             .arg("--dynamic")
             .args(extra)
+            // The comparison below is byte-exact, so the child must not
+            // inherit settings that add log lines, a backtrace or color.
+            .env("RUST_LOG", "off")
+            .env("RUST_BACKTRACE", "0")
+            .env("RUST_LIB_BACKTRACE", "0")
+            .env("NO_COLOR", "1")
+            .env("CLICOLOR", "0")
+            .env_remove("CLICOLOR_FORCE")
+            .env_remove("FORCE_COLOR")
             .output()
             .expect("run adze");
         assert_eq!(output.status.code(), Some(1), "{extra:?}");
