@@ -24,9 +24,11 @@ pub(crate) const PLAN: [(&str, &[&str]); 3] = [
         "starter-parse-valid",
         &["run", "--example", "parse", "--", "1 + 2 * 3"],
     ),
+    // Keep Cargo's progress lines out of the parser's diagnostic stream.
+    // The receipt requires the entire stderr of this rejection.
     (
         "starter-parse-invalid",
-        &["run", "--example", "parse", "--", "1 + @"],
+        &["run", "--quiet", "--example", "parse", "--", "1 + @"],
     ),
 ];
 

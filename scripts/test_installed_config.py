@@ -55,7 +55,9 @@ class ConfigExampleTests(unittest.TestCase):
             self.assertEqual(b"retries=3;\n", (snapshot / relative).read_bytes())
 
     def test_syntax_requires_a_policy_with_the_actual_overflow_token(self):
-        source = b"retries=65536;targets=[api];\r\n"
+        source = b"retries=65536;targets=[api, worker];\r\n"
+        name = "_/[a-zA-Z_][a-zA-Z0-9_]*/"
+        space = r"_/[ \t\r\n]+/"
 
         def point(offset):
             if offset == len(source):
@@ -69,22 +71,43 @@ class ConfigExampleTests(unittest.TestCase):
                               "start_point": point(start), "end_point": point(end)},
                     "flags": {"terminal": children is None, "error": False, "missing": False,
                               "extra": extra, "has_error": False},
-                    "children": [{"node": child} for child in children or []]}
+                    "children": [{"node": child, "child_index": i, "field_name": None, "field_id": None}
+                                 for i, child in enumerate(children or [])]}
 
-        targets = node("Policy_targets_vec_contents", 23, 26,
-                       [node("_/[a-zA-Z_][a-zA-Z0-9_]*/", 23, 26)])
         policy = node("Policy", 0, len(source), [
             node("retries", 0, 7), node("=", 7, 8), node("_/[0-9]+/", 8, 13), node(";", 13, 14),
-            node("targets", 14, 21), node("=", 21, 22), node("[", 22, 23), targets,
-            node("]", 26, 27), node(";", 27, 28), node(r"_/[ \t\r\n]+/", 28, 30, extra=True)])
+            node("targets", 14, 21), node("=", 21, 22), node("[", 22, 23), node(name, 23, 26),
+            node(",", 26, 27), node(space, 27, 28, extra=True), node(name, 28, 34),
+            node("]", 34, 35), node(";", 35, 36), node(space, 36, 38, extra=True)])
+        labels = ["_retries", "_retries_equals", "retries", "_retries_end", "_targets",
+                  "_targets_equals", "_targets_open", "targets", None, None, "targets",
+                  "_targets_close", "_targets_end", None]
+        ids = [4, 6, 14, 5, 7, 10, 11, 16, None, None, 16, 8, 9, None]
+        for edge, label, field_id in zip(policy["children"], labels, ids, strict=True):
+            edge.update(field_name=label, field_id=field_id)
         doc = {"schema": "adze.document.v1", "language": {"name": "retry_config"},
                "metadata": {"outcome": "complete", "error_count": 0},
                "source": {"byte_len": len(source)}, "diagnostics": [],
                "tree": {"root": node("source_file", 0, len(source), [policy])}}
         verify = proof["check_document"]
-        verify(source, json.dumps(doc).encode())
+        encoded = json.dumps(doc).encode()
+        previous = verify(source, encoded)
+        self.assertEqual(verify(source, encoded, previous), previous)
+        for changed in ({"targets": 17}, {"seconds": 16}):
+            with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, "inconsistent policy field"):
+                verify(source, encoded, changed)
+        # Field IDs are grammar-local. The entire positive u16 range is valid.
+        boundary = copy.deepcopy(doc)
+        for i in (7, 10):
+            boundary["tree"]["root"]["children"][0]["node"]["children"][i]["field_id"] = 65535
+        verify(source, json.dumps(boundary).encode())
         for mutation in ("no-policy", "range", "point", "extra", "kind", "text",
-                         "grammar-kind", "diagnostic", "missing", "gap", "count"):
+                         "grammar-kind", "diagnostic", "missing", "gap", "count",
+                         "old-container", "field-owner", "missing-label", "wrong-label", "field-id",
+                         "boolean-id", "delimiter", "extra-field", "same-id", "wrong-order",
+                         "wide-id", "zero-id", "swapped-indices", "duplicate-index",
+                         "missing-index", "boolean-index", "numeric-label", "unfielded-number",
+                         "boolean-row", "boolean-column"):
             wrong = copy.deepcopy(doc)
             root = wrong["tree"]["root"]
             policy = root["children"][0]["node"]
@@ -95,6 +118,10 @@ class ConfigExampleTests(unittest.TestCase):
                 policy["range"]["end_byte"] = 0
             elif mutation == "point":
                 value["range"]["start_point"]["column"] = 234
+            elif mutation == "boolean-row":
+                value["range"]["start_point"]["row"] = False
+            elif mutation == "boolean-column":
+                root["range"]["end_point"]["column"] = False
             elif mutation == "extra":
                 value["flags"]["extra"] = True
             elif mutation == "kind":
@@ -109,8 +136,48 @@ class ConfigExampleTests(unittest.TestCase):
                 value["flags"]["missing"] = True
             elif mutation == "gap":
                 del policy["children"][2]
-            else:
+            elif mutation == "count":
                 wrong["metadata"]["error_count"] = False
+            else:
+                fields = policy["children"]
+                if mutation in ("old-container", "field-owner"):
+                    kind = "Policy_targets_vec_contents" if mutation == "old-container" else "_seq_aux_7"
+                    carrier = node(kind, 23, 34, [])
+                    carrier["children"] = fields[7:11]
+                    fields[7:11] = [{"child_index": 7, "node": carrier, "field_name": None, "field_id": None}]
+                    for group in (fields, carrier["children"]):
+                        for index, edge in enumerate(group):
+                            edge["child_index"] = index
+                elif mutation == "duplicate-index":
+                    fields[10]["child_index"] = 7
+                elif mutation == "swapped-indices":
+                    fields[7]["child_index"], fields[10]["child_index"] = 10, 7
+                elif mutation == "boolean-index":
+                    fields[1]["child_index"] = True
+                elif mutation == "missing-index":
+                    del root["children"][0]["child_index"]
+                elif mutation == "numeric-label":
+                    fields[2]["field_name"] = "seconds"
+                elif mutation == "unfielded-number":
+                    fields[2].update(field_name=None, field_id=None)
+                elif mutation == "missing-label":
+                    fields[7]["field_name"] = None
+                elif mutation == "wrong-label":
+                    fields[10]["field_name"] = "retries"
+                elif mutation == "field-id":
+                    fields[10]["field_id"] = 17
+                elif mutation in ("boolean-id", "wide-id", "zero-id"):
+                    for i in (7, 10):
+                        fields[i]["field_id"] = {"boolean-id": True, "wide-id": 65536, "zero-id": 0}[mutation]
+                elif mutation == "delimiter":
+                    fields[8].update(field_name="targets", field_id=16)
+                elif mutation == "extra-field":
+                    fields[9].update(field_name="retries", field_id=14)
+                elif mutation == "same-id":
+                    fields[2].update(field_name="retries", field_id=16)
+                else:
+                    fields[7], fields[10] = fields[10], fields[7]
+                    fields[7]["child_index"], fields[10]["child_index"] = 7, 10
             with self.subTest(mutation=mutation), self.assertRaises(ValueError):
                 verify(source, json.dumps(wrong).encode())
         verify(source, json.dumps(doc).encode())

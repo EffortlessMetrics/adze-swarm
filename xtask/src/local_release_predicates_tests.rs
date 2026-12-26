@@ -112,6 +112,9 @@ enum Journey {
     OtherInput,
     InvalidValue,
     NonUtf8Diagnostic,
+    MissingQuiet,
+    MissingEofDiagnostic,
+    ExtraFailure,
     MissingCompilerDependency,
     UnlockedCompilerPackage,
     MissingCompilerSource,
@@ -922,9 +925,17 @@ fn command_record(
 fn starter_records(root: &Path, project: &str, journey: Journey) -> [RecordedObservation; 3] {
     let mut commands = journal(root);
     let tests = "running 3 tests\ntest test_generated_parser_respects_precedence ... ok\ntest test_parse_document_exposes_recovered_document ... ok\ntest test_bad_input_reports_diagnostics ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s\n";
-    let invalid =
-        "unexpected token \"@\", expected one of: number at 1:5 (bytes 4..5)\n1 + @\n    ^\n";
-    let mut diagnostic = invalid.as_bytes().to_vec();
+    let mut diagnostic =
+        b"unexpected token \"@\", expected one of: number at 1:5 (bytes 4..5)\n1 + @\n    ^\n"
+            .to_vec();
+    if journey != Journey::MissingEofDiagnostic {
+        diagnostic.extend_from_slice(
+            b"unexpected end of input, expected one of: number at 1:6 (bytes 5..5)\n1 + @\n     ^\n",
+        );
+    }
+    if journey == Journey::ExtraFailure {
+        diagnostic.extend_from_slice(b"error: unrelated failure\n");
+    }
     if journey == Journey::NonUtf8Diagnostic {
         diagnostic.splice(..0, [0xff, b'\n']);
     }
@@ -960,7 +971,11 @@ fn starter_records(root: &Path, project: &str, journey: Journey) -> [RecordedObs
             &mut commands,
             "starter-parse-invalid",
             "cargo",
-            &["run", "--example", "parse", "--", "1 + @"],
+            if journey == Journey::MissingQuiet {
+                &["run", "--example", "parse", "--", "1 + @"]
+            } else {
+                &["run", "--quiet", "--example", "parse", "--", "1 + @"]
+            },
             project,
             1,
             [
@@ -1073,6 +1088,9 @@ fn test_whole_run_rejects_a_different_executable_project_or_starter_result() {
         (Journey::OtherInput, "arguments"),
         (Journey::InvalidValue, "exit 1 and no value"),
         (Journey::NonUtf8Diagnostic, "UTF-8"),
+        (Journey::MissingQuiet, "arguments"),
+        (Journey::MissingEofDiagnostic, "both starter diagnostics"),
+        (Journey::ExtraFailure, "both starter diagnostics"),
     ] {
         let fixture = Fixture::journey(journey);
         match fixture.starter_predicate() {

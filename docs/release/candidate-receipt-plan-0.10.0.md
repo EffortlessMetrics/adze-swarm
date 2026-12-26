@@ -282,6 +282,15 @@ the command logs under `check/timing-*/` and the edited sources under
 `check/timing/calc/`. Hosted machines can vary between runs. Keep this
 trial separate from fixed-runner evidence and package qualification.
 
+For the starter's rejected `1 + @`, inspect `commands/00000003/`.
+The request uses `cargo run --quiet --example parse -- "1 + @"` to keep Cargo
+progress out of stderr. Require a natural exit of 1, empty stdout and exactly
+two diagnostics, each with its source line and caret. The bad token spans
+bytes `4..5` and the missing operand at EOF spans `5..5`. The raw stream ends
+in a newline. Only the summary normalizes line endings and omits the last
+newline. An earlier receipt showing only the first diagnostic cannot prove
+this check.
+
 Inspect each Cargo request in `intent.json`. The recorded `CARGO_BUILD_BUILD_DIR`
 and `CARGO_TARGET_DIR` must point to the same temporary directory for that
 request. This keeps intermediate files out of a developer's shared build
