@@ -343,10 +343,49 @@ fn cyrillic_grammar_names_handled() {
 // 7. Deterministic build artifacts (build twice, compare)
 // =========================================================================
 
+fn assert_same_artifact(label: &str, first: &str, next: &str) {
+    if first != next {
+        let offset = first
+            .bytes()
+            .zip(next.bytes())
+            .position(|(a, b)| a != b)
+            .unwrap_or_else(|| first.len().min(next.len()));
+        let excerpt = |s: &str| {
+            let window = &s.as_bytes()[offset.saturating_sub(40)..(offset + 60).min(s.len())];
+            String::from_utf8_lossy(window).into_owned()
+        };
+        panic!(
+            "{label} differs at byte {offset}: {:?} vs {:?}",
+            excerpt(first),
+            excerpt(next)
+        );
+    }
+}
+
+fn check_artifacts(grammar_js: &str, expected: &str) {
+    let first = build_from_grammar_js(grammar_js).unwrap();
+    assert_eq!(first.grammar_name, expected);
+    assert!(!first.parser_code.is_empty());
+    let node_types: Vec<serde_json::Value> = serde_json::from_str(&first.node_types_json).unwrap();
+    assert!(!node_types.is_empty());
+    let counts = |s: &adze_tool::pure_rust_builder::BuildStats| {
+        (s.state_count, s.symbol_count, s.conflict_cells)
+    };
+    assert!(first.build_stats.state_count > 1 && first.build_stats.symbol_count > 1);
+    // Each build starts in a new directory, with fresh map seeds.
+    for _ in 0..3 {
+        let next = build_from_grammar_js(grammar_js).unwrap();
+        assert_eq!(next.grammar_name, expected);
+        assert_eq!(counts(&first.build_stats), counts(&next.build_stats));
+        assert_same_artifact("parser", &first.parser_code, &next.parser_code);
+        assert_same_artifact("node-types", &first.node_types_json, &next.node_types_json);
+    }
+}
+
 #[test]
-#[ignore = "Known non-determinism in code generation due to HashMap ordering — tracked"]
 fn build_artifacts_are_deterministic_simple_grammar() {
-    let grammar_js = r#"
+    check_artifacts(
+        r#"
 module.exports = grammar({
   name: 'deterministic_simple',
   rules: {
@@ -354,35 +393,12 @@ module.exports = grammar({
     item: $ => /[a-z]+/
   }
 });
-"#;
-
-    // Build twice
-    let result1 = build_from_grammar_js(grammar_js).unwrap();
-    let result2 = build_from_grammar_js(grammar_js).unwrap();
-
-    // Parser code should be identical
-    assert_eq!(
-        result1.parser_code, result2.parser_code,
-        "parser code should be deterministic"
-    );
-
-    // Node types JSON should be identical
-    assert_eq!(
-        result1.node_types_json, result2.node_types_json,
-        "node_types_json should be deterministic"
-    );
-
-    // Grammar names should match
-    assert_eq!(
-        result1.grammar_name, result2.grammar_name,
-        "grammar_name should be deterministic"
+"#,
+        "deterministic_simple",
     );
 }
 
-#[test]
-#[ignore = "Known non-determinism in code generation due to HashMap ordering — tracked"]
-fn build_artifacts_deterministic_with_complex_rules() {
-    let grammar_js = r#"
+const COMPLEX: &str = r#"
 module.exports = grammar({
   name: 'deterministic_complex',
   rules: {
@@ -397,21 +413,31 @@ module.exports = grammar({
       seq($.identifier, '(', $.arguments, ')')
     ),
     assign: $ => seq($.identifier, '=', $.expr),
-    arguments: $ => optional_list($.expr, ','),
+    arguments: $ => optional(seq($.expr, repeat(seq(',', $.expr)))),
     number: $ => /\d+/,
     identifier: $ => /[a-zA-Z_][a-zA-Z0-9_]*/
   }
 });
 "#;
 
-    // Build twice
-    let result1 = build_from_grammar_js(grammar_js).unwrap();
-    let result2 = build_from_grammar_js(grammar_js).unwrap();
+#[test]
+fn build_artifacts_deterministic_with_complex_rules() {
+    check_artifacts(COMPLEX, "deterministic_complex");
+}
 
-    // Code should be deterministic
-    assert_eq!(
-        result1.parser_code, result2.parser_code,
-        "parser code should be deterministic with complex rules"
+#[test]
+fn undefined_optional_list_is_a_named_error_before_codegen() {
+    // Retain the previous fixture as a refusal control. An undefined
+    // function cannot establish anything about generated artifacts.
+    let original = COMPLEX.replace(
+        "optional(seq($.expr, repeat(seq(',', $.expr))))",
+        "optional_list($.expr, ',')",
+    );
+    let error = build_from_grammar_js(&original).unwrap_err();
+    let report = format!("{error:#}");
+    assert!(
+        report.contains("arguments") && report.contains("optional_list"),
+        "{report}"
     );
 }
 
@@ -427,22 +453,18 @@ module.exports = grammar({
 });
 "#;
 
-    // Build twice
-    let result1 = build_from_grammar_js(grammar_js);
-    let result2 = build_from_grammar_js(grammar_js);
-
-    // Both should succeed or both should fail
-    match (result1, result2) {
-        (Ok(r1), Ok(r2)) => {
-            assert_eq!(
-                r1.parser_code, r2.parser_code,
-                "parser code should be deterministic with unicode patterns"
-            );
-        }
-        (Err(_), Err(_)) => {
-            // Both failed, which is also deterministic
-        }
-        _ => panic!("builds should have same result (both succeed or both fail)"),
+    let supported = grammar_js.replace("/[あ-ん]+/", "'あい'");
+    check_artifacts(&supported, "unicode_safe");
+    for _ in 0..2 {
+        let error = build_from_grammar_js(grammar_js).unwrap_err();
+        let Some(adze_tablegen::TableGenError::UnsupportedLexerPattern { grammar, source }) =
+            error.downcast_ref::<adze_tablegen::TableGenError>()
+        else {
+            panic!("expected a lexing refusal, got {error:#}");
+        };
+        assert_eq!(grammar, "unicode_safe");
+        assert_eq!(source.pattern, "[あ-ん]+");
+        assert!(!source.owner.is_empty());
     }
 }
 

@@ -1,73 +1,91 @@
+//! Assert the admitted inline-helper expansions before conversion. A
+//! nonempty IR alone cannot distinguish a list from its first item.
 use adze_tool::grammar_js::{GrammarJsConverter, GrammarJsParserV3};
+use serde_json::{Value, json};
+
+fn symbol(name: &str) -> Value {
+    json!({ "type": "SYMBOL", "name": name })
+}
+
+fn literal(value: &str) -> Value {
+    json!({ "type": "STRING", "value": value })
+}
+
+fn comma_list(name: &str) -> Value {
+    json!({ "type": "SEQ", "members": [
+        symbol(name),
+        { "type": "REPEAT", "content": {
+            "type": "SEQ", "members": [literal(","), symbol(name)],
+        } },
+    ] })
+}
+
+fn delimited(left: &str, content: Value, right: &str) -> Value {
+    json!({ "type": "SEQ", "members": [literal(left), content, literal(right)] })
+}
+
+fn check_expansion(grammar: &str, start: &str, expected: Value) {
+    let parsed = GrammarJsParserV3::new(grammar.to_owned()).parse().unwrap();
+    assert_eq!(
+        serde_json::to_value(&parsed.rules[start]).unwrap(),
+        expected
+    );
+    let converted = GrammarJsConverter::new(parsed).convert().unwrap();
+    converted.validate().unwrap();
+    let id = converted.find_symbol_by_name(start).unwrap();
+    assert_eq!(converted.start_symbol(), Some(id));
+    assert!(!converted.rules[&id].is_empty());
+    assert!(converted.rules.len() >= 2);
+}
 
 #[test]
-#[ignore = "helper function expansion coverage is still being stabilized"]
 fn test_comma_sep_helper() {
     let grammar = r#"
 module.exports = grammar({
     name: 'test',
-    
+
     rules: {
         list: $ => {
             const commaSep = (rule) => optional(seq(rule, repeat(seq(',', rule))));
             return commaSep($.expression);
         },
-        
+
         expression: $ => /[a-z]+/
     }
 });
 "#;
-
-    println!("Testing commaSep helper function...");
-    let mut parser = GrammarJsParserV3::new(grammar.to_string());
-    let grammar_js = parser.parse().expect("Failed to parse grammar");
-
-    // Convert to IR
-    let converter = GrammarJsConverter::new(grammar_js);
-    let ir_grammar = converter.convert().expect("Failed to convert to IR");
-
-    // Check that the list rule was properly expanded
-    println!("IR Grammar rules: {:?}", ir_grammar.rules.len());
-    assert!(!ir_grammar.rules.is_empty());
+    check_expansion(
+        grammar,
+        "list",
+        json!({ "type": "OPTIONAL", "value": comma_list("expression") }),
+    );
 }
 
 #[test]
-#[ignore = "helper function expansion coverage is still being stabilized"]
 fn test_comma_sep1_helper() {
     let grammar = r#"
 module.exports = grammar({
     name: 'test',
-    
+
     rules: {
         list: $ => {
             const commaSep1 = (rule) => seq(rule, repeat(seq(',', rule)));
             return commaSep1($.item);
         },
-        
+
         item: $ => /\w+/
     }
 });
 "#;
-
-    println!("Testing commaSep1 helper function...");
-    let mut parser = GrammarJsParserV3::new(grammar.to_string());
-    let grammar_js = parser.parse().expect("Failed to parse grammar");
-
-    // Convert to IR
-    let converter = GrammarJsConverter::new(grammar_js);
-    let ir_grammar = converter.convert().expect("Failed to convert to IR");
-
-    println!("Rules converted: {:?}", ir_grammar.rules.len());
-    assert!(!ir_grammar.rules.is_empty());
+    check_expansion(grammar, "list", comma_list("item"));
 }
 
 #[test]
-#[ignore = "helper function expansion coverage is still being stabilized"]
 fn test_parens_helper() {
     let grammar = r#"
 module.exports = grammar({
     name: 'test',
-    
+
     rules: {
         expression: $ => {
             const parens = (rule) => seq('(', rule, ')');
@@ -76,60 +94,46 @@ module.exports = grammar({
                 parens($.expression)
             );
         },
-        
+
         number: $ => /\d+/
     }
 });
 "#;
-
-    println!("Testing parens helper function...");
-    let mut parser = GrammarJsParserV3::new(grammar.to_string());
-    let grammar_js = parser.parse().expect("Failed to parse grammar");
-
-    // Check the parsed structure
-    if let Some(expr_rule) = grammar_js.rules.get("expression") {
-        println!("Expression rule: {:?}", expr_rule);
-    }
-
-    // Convert to IR
-    let converter = GrammarJsConverter::new(grammar_js);
-    let ir_grammar = converter.convert().expect("Failed to convert to IR");
-
-    println!(
-        "Grammar converted successfully with {} rules",
-        ir_grammar.rules.len()
+    check_expansion(
+        grammar,
+        "expression",
+        json!({
+            "type": "CHOICE",
+            "members": [symbol("number"), delimited("(",symbol("expression"),")")],
+        }),
     );
-    assert!(ir_grammar.rules.len() >= 2);
 }
 
 #[test]
-#[ignore = "helper function expansion coverage is still being stabilized"]
 fn test_multiple_helpers() {
     let grammar = r#"
 module.exports = grammar({
     name: 'test',
-    
+
     rules: {
         program: $ => {
             const commaSep = (rule) => optional(seq(rule, repeat(seq(',', rule))));
             const braces = (rule) => seq('{', rule, '}');
-            
+
             return braces(commaSep($.statement));
         },
-        
+
         statement: $ => /[a-z]+/
     }
 });
 "#;
-
-    println!("Testing multiple helper functions...");
-    let mut parser = GrammarJsParserV3::new(grammar.to_string());
-    let grammar_js = parser.parse().expect("Failed to parse grammar");
-
-    // Convert to IR
-    let converter = GrammarJsConverter::new(grammar_js);
-    let ir_grammar = converter.convert().expect("Failed to convert to IR");
-
-    println!("Grammar converted with {} rules", ir_grammar.rules.len());
-    assert!(ir_grammar.rules.len() >= 2);
+    check_expansion(
+        grammar,
+        "program",
+        delimited(
+            "{",
+            json!({ "type": "OPTIONAL", "value": comma_list("statement") }),
+            "}",
+        ),
+    );
 }
