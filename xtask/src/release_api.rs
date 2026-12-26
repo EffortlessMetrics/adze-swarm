@@ -32,6 +32,17 @@ struct Policy {
     unused: BTreeSet<String>,
 }
 
+// Rustdoc attaches doc(hidden) to the module only. Resolve descendants
+// within the current compiler selection, keeping visible re-exports and
+// similarly named sibling modules separate.
+fn hidden_modules(lines: &[String]) -> Result<BTreeSet<&str>> {
+    lines
+        .iter()
+        .filter(|line| line.starts_with("hidden-module "))
+        .map(|line| api_facade::item_path(line))
+        .collect()
+}
+
 impl Policy {
     fn load(root: &Path) -> Result<Self> {
         let facade =
@@ -87,6 +98,7 @@ impl Policy {
         krate: &str,
         selection: &Selection,
         line: &str,
+        hidden_modules: &BTreeSet<&str>,
     ) -> Result<Option<String>> {
         let path = api_facade::item_path(line)?;
         ensure!(
@@ -122,7 +134,10 @@ impl Policy {
             .and_then(|s| s.split_once(" = "))
             .and_then(|(_, target)| target.split_ascii_whitespace().next())
             .and_then(lookup);
-        let extra = if krate == "adze" && !line.starts_with("hidden-") {
+        let in_hidden_module = path
+            .match_indices("::")
+            .any(|(at, _)| hidden_modules.contains(&path[..at]));
+        let extra = if krate == "adze" && !line.starts_with("hidden-") && !in_hidden_module {
             None
         } else {
             let named = lookup(path);
@@ -262,15 +277,18 @@ impl Inventory {
                         "{name} {} {:?}: {count} public items including hidden",
                         selection.name, result.features
                     );
-                    for line in result.lines {
-                        if let Some(rule) = policy.classify(&target.name, &selection, &line)? {
+                    let hidden = hidden_modules(&result.lines)?;
+                    for line in &result.lines {
+                        if let Some(rule) =
+                            policy.classify(&target.name, &selection, line, &hidden)?
+                        {
                             by_line
                                 .entry(format!("{rule} | {line}"))
                                 .or_default()
                                 .push(selection.name);
                         } else {
                             unclassified.insert(
-                                api_facade::item_path(&line)?
+                                api_facade::item_path(line)?
                                     .split("::")
                                     .take(2)
                                     .collect::<Vec<_>>()

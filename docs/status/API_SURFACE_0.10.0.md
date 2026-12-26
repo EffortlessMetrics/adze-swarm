@@ -337,6 +337,28 @@ The earlier inventory kept these groups visible for the reasons below.
 * **`adze-cli`** — publishing a binary remains correct; only its inventory
   method changes (F4).
 
+### Optimization helper visibility
+
+For 0.10.0, #871 hides [`adze::optimizations`](../../runtime/src/optimizations.rs)
+from generated documentation and preserves the existing Rust paths.
+The module remains an accidental exposure in the
+[release policy](../../policy/release-api.toml). The earlier inventory in
+this section records the starting point for this change.
+
+The [compiler inventory](api-snapshot/README.md#hidden-runtime-helpers)
+retains 34 rows in each of the seven runtime selections, including explicit
+implementations. The module's signatures refer to the pure parser's
+`Parser` and `ParsedNode`. No other recorded signature or re-export in
+the release packages names a path in this module. An audit of generated
+code and the repository's pre-existing Rust consumers found no imports.
+Consumers outside this repository may still use these paths.
+
+The [isolated application](../../xtask/tests/api_consumer/app.rs) calls
+`PerfStats::record_parse` and verifies the resulting counter alongside
+the generated parser and both `Extract` implementations. See the
+[migration note](../how-to/upgrade-a-parser.md#runtime-optimization-helpers).
+Recheck consumers and all affected signatures before any removal.
+
 ## 7. Reproduction
 
 Use the [pinned extractor and six profile commands](api-snapshot/README.md#compare-the-six-profiles)

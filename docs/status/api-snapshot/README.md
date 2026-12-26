@@ -279,7 +279,17 @@ Within each profile, all re-export lines stayed the same. The changes fall into 
 The four pure-Rust profiles later gained two root re-export lines each,
 `adze::ParsedNode` and `adze::ParsedNodeBuilder`. They give handwritten
 `Extract` implementations a [node path outside `pure_parser`](../API_STABILITY.md#feature-gated-re-exports).
-The two backend profiles stayed at 1,254 lines.
+The two backend profiles stayed at 1,254 lines at that point.
+
+### Hidden runtime helpers
+
+The first visibility change under #871 hides `adze::optimizations` from
+rustdoc. Each documented profile loses the same 29 lines. The release
+inventory keeps 34 rows across all seven runtime selections. Only the
+module gains the `hidden-` marker. The classifier looks up the enclosing
+module in each selection so a public re-export elsewhere still needs its
+own facade review. See the [signature review](../API_SURFACE_0.10.0.md#optimization-helper-visibility)
+and [upgrade note](../../how-to/upgrade-a-parser.md#runtime-optimization-helpers).
 
 These files cover the documented runtime API. The
 [package inventory](../API_SURFACE_0.10.0.md) has a separate source and

@@ -328,15 +328,60 @@ fn hidden_macro_entry_points_have_a_separate_disposition() -> Result<()> {
     ] {
         let entry = format!("function {path} {{}}");
         let hidden = policy
-            .classify("adze", &selection, &format!("hidden-{entry}"))?
+            .classify(
+                "adze",
+                &selection,
+                &format!("hidden-{entry}"),
+                &BTreeSet::new(),
+            )?
             .unwrap();
         assert!(hidden.starts_with("macro-only -> macro-only "), "{hidden}");
-        let documented = policy.classify("adze", &selection, &entry)?.unwrap();
+        let documented = policy
+            .classify("adze", &selection, &entry, &BTreeSet::new())?
+            .unwrap();
         assert!(documented.starts_with(visible), "{documented}");
     }
     assert!(
         policy
-            .classify("adze", &selection, "function adze::new_root {}")?
+            .classify(
+                "adze",
+                &selection,
+                "function adze::new_root {}",
+                &BTreeSet::new()
+            )?
+            .is_none()
+    );
+    Ok(())
+}
+
+#[test]
+fn descendants_require_a_hidden_ancestor_in_the_same_selection() -> Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut policy = Policy::load(root)?;
+    let selection = compiler::selections("adze").remove(0);
+    let entry = "function adze::optimizations::PerfStats::new {}";
+    let lines = ["hidden-module adze::optimizations".to_owned()];
+    let hidden = hidden_modules(&lines)?;
+    let class = policy
+        .classify("adze", &selection, entry, &hidden)?
+        .unwrap();
+    assert!(class.starts_with("accidental -> not-public "), "{class}");
+    for lines in [
+        vec![],
+        vec!["module adze::optimizations".to_owned()],
+        vec!["hidden-module adze::optimization".to_owned()],
+    ] {
+        let modules = hidden_modules(&lines)?;
+        assert!(
+            policy
+                .classify("adze", &selection, entry, &modules)?
+                .is_none()
+        );
+    }
+    let alias = "reexport adze::NewVisible -> crate::optimizations::PerfStats = adze::optimizations::PerfStats";
+    assert!(
+        policy
+            .classify("adze", &selection, alias, &hidden)?
             .is_none()
     );
     Ok(())

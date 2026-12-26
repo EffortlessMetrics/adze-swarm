@@ -64,6 +64,17 @@ fn check_error(error: &ParseError, span: std::ops::Range<usize>) {
 }
 
 fn main() {
+    // Existing code can still name these accidental implementation helpers
+    // after the documentation cleanup. There is no stable metrics API.
+    let stats = adze::optimizations::PerfStats::new();
+    stats.record_parse(12, 42);
+    assert_eq!(
+        stats
+            .total_bytes_parsed
+            .load(std::sync::atomic::Ordering::Relaxed),
+        12
+    );
+
     assert_eq!(leaf::<OriginalLeaf>("1 + 42").unwrap(), 42);
     assert_eq!(OriginalLeaf::GRAMMAR_NAME, "unknown");
     assert_eq!(leaf::<CheckedLeaf>("1 + 255").unwrap(), 255);

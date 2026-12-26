@@ -127,6 +127,16 @@ The [API comparison](../status/api-snapshot/README.md#compare-the-six-profiles)
 lists the source revisions. The preserved application below does not
 construct these structs directly.
 
+### Runtime optimization helpers
+
+In 0.10.0, `adze::optimizations` is hidden from generated documentation.
+Existing imports such as `adze::optimizations::PerfStats` still compile.
+No source change is required. This module contains implementation helpers
+with no stability guarantee. For application metrics, time the generated
+`parse` or `parse_document` call and record the input length in your
+own application. Keep the previous dependency pin if a later version
+removes a helper you still use.
+
 ## 3. Reproduce the checked example
 
 The preserved

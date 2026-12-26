@@ -4,6 +4,13 @@
 schema_version = 1
 
 [[surface]]
+path = "adze::optimizations"
+class = "accidental"
+desired = "not-public"
+owner = "#871"
+note = "Hidden implementation helpers remain accessible to existing consumers. Check the complete signature closure before any removal."
+
+[[surface]]
 path = "adze_bdd_governance_core"
 class = "intended"
 desired = "intended"
