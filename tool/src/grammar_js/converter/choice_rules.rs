@@ -92,7 +92,18 @@ impl GrammarJsConverter {
             .collect();
         let mut work = Vec::new();
         for (name, body) in &source.rules {
-            if source.has_explicit_wrapper_relation(name) {
+            // A direct token declaration adds no competing reduction.
+            // An explicitly related *syntax* rule can still own a rank,
+            // e.g. low = prec(1, "x") next to a rank-2 alternative.
+            if source.has_explicit_wrapper_relation(name)
+                && matches!(
+                    body,
+                    JsRule::String { .. }
+                        | JsRule::Pattern { .. }
+                        | JsRule::Token { .. }
+                        | JsRule::ImmediateToken { .. }
+                )
+            {
                 continue;
             }
             work.push((body, Ranks::Unranked));

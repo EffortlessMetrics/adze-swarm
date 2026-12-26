@@ -100,14 +100,17 @@ fn singleton_fields_of_named_types_never_rewrite_their_type_declarations() {
         struct X(#[adze::leaf(text="x")] ());
         struct Y(#[adze::leaf(text="x")] ());
     "#;
-    let variants = "enum Other { A { value: X }, B { value: Y } }";
-    let temp = tempfile::tempdir().unwrap();
-    let source = temp.path().join("lib.rs");
-    for (first, second) in [(types, variants), (variants, types)] {
-        std::fs::write(
-            &source,
-            format!(
-                r#"
+    for variants in [
+        "enum Other { A { value: X }, B { value: Y } }",
+        "enum Other { A { #[adze::leaf(transform = |_| X(()))] value: X }, B { #[adze::leaf(transform = |_| Y(()))] value: Y } }",
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("lib.rs");
+        for (first, second) in [(types, variants), (variants, types)] {
+            std::fs::write(
+                &source,
+                format!(
+                    r#"
             #[adze::grammar("order")]
             mod order {{
                 {first}
@@ -116,25 +119,26 @@ fn singleton_fields_of_named_types_never_rewrite_their_type_declarations() {
                 struct Root {{ head: X }}
             }}
         "#
-            ),
-        )
-        .unwrap();
-        let generated = adze_tool::generate_grammars(&source).unwrap();
-        let json = &generated[0];
-        for ty in ["X", "Y"] {
-            assert_eq!(json["rules"][ty]["type"], "STRING", "{json}");
-        }
-        let grammar = GrammarJsConverter::new(from_json(json).unwrap())
-            .convert()
+                ),
+            )
             .unwrap();
-        let owner = grammar.find_symbol_by_name("Root").unwrap();
-        let x = grammar.find_symbol_by_name("X").unwrap();
-        assert_eq!(
-            grammar.rules[&owner][0].rhs,
-            [adze_ir::Symbol::Terminal(
-                grammar.wrapper_token_for(x).unwrap()
-            )]
-        );
+            let generated = adze_tool::generate_grammars(&source).unwrap();
+            let json = &generated[0];
+            for ty in ["X", "Y"] {
+                assert_eq!(json["rules"][ty]["type"], "STRING", "{json}");
+            }
+            let grammar = GrammarJsConverter::new(from_json(json).unwrap())
+                .convert()
+                .unwrap();
+            let owner = grammar.find_symbol_by_name("Root").unwrap();
+            let x = grammar.find_symbol_by_name("X").unwrap();
+            assert_eq!(
+                grammar.rules[&owner][0].rhs,
+                [adze_ir::Symbol::Terminal(
+                    grammar.wrapper_token_for(x).unwrap()
+                )]
+            );
+        }
     }
 }
 

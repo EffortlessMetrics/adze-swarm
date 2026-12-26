@@ -88,6 +88,8 @@ generated!(dense_whole);
 generated!(paired_whole);
 generated!(dense_outer);
 generated!(paired_outer);
+generated!(dense_related);
+generated!(paired_related);
 
 #[test]
 fn test_ranked_single_fields_compete_at_the_completed_rule() {
@@ -125,6 +127,8 @@ fn test_ranked_single_fields_compete_at_the_completed_rule() {
         case!(paired_whole, "high", "x"),
         case!(dense_outer, "high", "x"),
         case!(paired_outer, "high", "x"),
+        case!(dense_related, "high", "x"),
+        case!(paired_related, "high", "x"),
     ] {
         let language = identity.language;
         let table = identity.decode_for(language).unwrap();
@@ -168,6 +172,8 @@ fn test_ranked_single_fields_compete_at_the_completed_rule() {
         paired_whole::parse_document,
         dense_outer::parse_document,
         paired_outer::parse_document,
+        dense_related::parse_document,
+        paired_related::parse_document,
     ] {
         let document = parse("!x").unwrap();
         assert_eq!(document.outcome(), ParseOutcome::Complete);

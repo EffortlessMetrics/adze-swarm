@@ -28,53 +28,41 @@ fn record_wrapper_token_relation(lexical: &mut LexicalExpansion, wrapper: &str, 
         .insert(wrapper.to_string(), token.to_string());
 }
 
-// Match the macro's named_leaf_binding. A reference to a tuple leaf
-// declared elsewhere is not a leaf owned by this variant.
-fn variant_owns_leaf(variant: &Variant) -> bool {
+// Match the macro's named_leaf_binding at the producer. Only a new
+// matcher emitted by this variant can be its discriminant. A reference
+// to another type, including a transform-only leaf, declares no matcher.
+fn variant_leaf_binding<'a>(
+    variant: &Variant,
+    member: &'a Value,
+    lexical: &'a LexicalExpansion,
+    first_new_wrapper: usize,
+) -> Option<(&'a str, &'a str, &'a str)> {
     let Fields::Named(fields) = &variant.fields else {
-        return false;
+        return None;
     };
-    fields.named.len() == 1
-        && fields.named.first().is_some_and(|field| {
-            !is_skipped_field(field)
-                && field
-                    .attrs
-                    .iter()
-                    .any(|attr| attr.path() == &syn::parse_quote!(adze::leaf))
-                && !try_extract_inner_type(&field.ty, "Vec", &HashSet::from(["Spanned", "Box"])).1
-        })
+    if fields.named.len() != 1 || member.get("type")? != "FIELD" {
+        return None;
+    }
+    let content = member.get("content")?;
+    if content.get("type")? != "SYMBOL" {
+        return None;
+    }
+    let field = member.get("name")?.as_str()?;
+    let wrapper = content.get("name")?.as_str()?;
+    let (index, _, token) = lexical.wrappers.get_full(wrapper)?;
+    (index >= first_new_wrapper).then_some((field, wrapper, token))
 }
 
-// The generated extractor chooses a one-field variant by field and child
-// kind. If both are shared, the wrapper itself is the discriminant. Express
-// that boundary as syntax in the emitted grammar, even when unrelated rules
-// use the same literal at different precedences. Leave common prefixes,
-// tuple operators and ranked alternatives alone.
+// If both field and displayed kind are shared, the generated extractor
+// needs the wrapper as a discriminant. Express that boundary as syntax
+// in the emitted grammar. Leave shared prefixes and ranked arms alone.
 fn preserve_variant_fields(
-    owner: &ItemEnum,
-    members: &[Value],
-    lexical: &LexicalExpansion,
+    bindings: HashMap<(String, String), Vec<String>>,
     rules: &mut Map<String, Value>,
 ) {
-    let mut bindings = HashMap::new();
-    for (variant, member) in owner.variants.iter().zip(members) {
-        if variant_owns_leaf(variant)
-            && member.get("type").and_then(Value::as_str) == Some("FIELD")
-            && let Some(content) = member.get("content")
-            && content.get("type").and_then(Value::as_str) == Some("SYMBOL")
-            && let Some(field) = member.get("name").and_then(Value::as_str)
-            && let Some(wrapper) = content.get("name").and_then(Value::as_str)
-            && let Some(token) = lexical.wrappers.get(wrapper)
-        {
-            bindings
-                .entry((field, token))
-                .or_insert_with(HashSet::new)
-                .insert(wrapper);
-        }
-    }
-    for group in bindings.values().filter(|group| group.len() > 1) {
+    for group in bindings.into_values().filter(|group| group.len() > 1) {
         for wrapper in group {
-            if let Some(body) = rules.get_mut(*wrapper)
+            if let Some(body) = rules.get_mut(&wrapper)
                 && matches!(
                     body.get("type").and_then(Value::as_str),
                     Some("STRING" | "PATTERN")
@@ -1319,6 +1307,7 @@ fn expand_module(
             Item::Enum(e) => {
                 let mut members: Vec<Value> = vec![];
                 let mut wrapper_conflict_set = vec![];
+                let mut variant_leaves = HashMap::new();
 
                 for v in e.variants.iter() {
                     let variant_path = format!("{}_{}", e.ident, v.ident);
@@ -1332,7 +1321,7 @@ fn expand_module(
                         );
                     }
 
-                    // Generate the variant rule
+                    let first_new_wrapper = lexical.wrappers.len();
                     let inline_rule = gen_struct_or_variant(
                         variant_path.clone(),
                         v.attrs.clone(),
@@ -1364,10 +1353,18 @@ fn expand_module(
                         })
                     };
 
+                    if let Some((field, wrapper, token)) =
+                        variant_leaf_binding(v, &variant_member, lexical, first_new_wrapper)
+                    {
+                        variant_leaves
+                            .entry((field.to_owned(), token.to_owned()))
+                            .or_insert_with(Vec::new)
+                            .push(wrapper.to_owned());
+                    }
                     members.push(variant_member);
                 }
 
-                preserve_variant_fields(e, &members, lexical, &mut rules_map);
+                preserve_variant_fields(variant_leaves, &mut rules_map);
                 if wrapper_conflict_set.len() > 1 {
                     conflicts_list.push(json!(wrapper_conflict_set));
                 }

@@ -421,11 +421,18 @@ fn competing_units(name: &str, sequence: bool, helper: bool) -> Grammar {
 }
 
 fn main() {
-    for (name, compress_tables, nested) in [
-        ("dense_whole", false, false),
-        ("paired_whole", true, false),
-        ("dense_outer", false, true),
-        ("paired_outer", true, true),
+    enum RankSite {
+        Whole,
+        Nested,
+        Wrapper,
+    }
+    for (name, compress_tables, site) in [
+        ("dense_whole", false, RankSite::Whole),
+        ("paired_whole", true, RankSite::Whole),
+        ("dense_outer", false, RankSite::Nested),
+        ("paired_outer", true, RankSite::Nested),
+        ("dense_related", false, RankSite::Wrapper),
+        ("paired_related", true, RankSite::Wrapper),
     ] {
         use adze_tool::grammar_js::{
             GrammarJs, GrammarJsConverter, Rule, infer_imported_compiler_identity,
@@ -437,7 +444,7 @@ fn main() {
             name: name.into(),
             content: Box::new(child),
         };
-        let suffix = if nested {
+        let suffix = if matches!(site, RankSite::Nested) {
             Rule::Prec {
                 value: 2,
                 content: Box::new(literal("x")),
@@ -445,16 +452,34 @@ fn main() {
         } else {
             literal("x")
         };
-        source.rules.insert(
+        let first = if matches!(site, RankSite::Wrapper) {
+            source
+                .wrapper_token_relations
+                .insert("low".into(), "x".into());
+            source.rules.insert(
+                "low".into(),
+                Rule::Prec {
+                    value: 1,
+                    content: Box::new(suffix),
+                },
+            );
+            Rule::Seq {
+                members: vec![literal("!"), symbol("low")],
+            }
+        } else {
+            Rule::Prec {
+                value: 1,
+                content: Box::new(Rule::Seq {
+                    members: vec![literal("!"), suffix],
+                }),
+            }
+        };
+        source.rules.shift_insert(
+            0,
             "source_file".into(),
             Rule::Choice {
                 members: vec![
-                    Rule::Prec {
-                        value: 1,
-                        content: Box::new(Rule::Seq {
-                            members: vec![literal("!"), suffix],
-                        }),
-                    },
+                    first,
                     Rule::Prec {
                         value: 2,
                         content: Box::new(field("high", literal("x"))),
