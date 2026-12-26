@@ -119,7 +119,9 @@ fn generated_enum_does_not_lose_its_literal_to_independent_ranked_fields() {
     assert!(document.diagnostics().is_empty());
     let direct = shared_literal::parse("xxx").unwrap();
     assert_eq!(document.ast::<Root>().unwrap(), direct);
-    let wrapper = kind_named(&document, "Choice").child_by_field_name("value").unwrap();
+    let wrapper = kind_named(&document, "Choice")
+        .child_by_field_name("value")
+        .unwrap();
     assert_eq!(wrapper.byte_range(), 0..1);
     assert_eq!(wrapper.child(0).unwrap().utf8_text().unwrap(), "x");
     let kind = match direct.choice {

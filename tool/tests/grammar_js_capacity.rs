@@ -72,6 +72,73 @@ fn precedence_does_not_bypass_field_capacity() {
 }
 
 #[test]
+fn singleton_sequences_keep_their_declared_inline_token_names() {
+    use adze_tool::grammar_js::from_json;
+    for (kind, value, token) in [("STRING", "x", "\"x\""), ("PATTERN", "[0-9]+", "/[0-9]+/")] {
+        let input = serde_json::json!({
+            "name":"legacy",
+            "rules":{"root":{"type":"SEQ","members":[{"type":kind, "value":value}]}},
+            "wrapper_token_relations":{"root":token}
+        });
+        let grammar = GrammarJsConverter::new(from_json(&input).unwrap())
+            .convert()
+            .unwrap();
+        let owner = grammar.find_symbol_by_name("root").unwrap();
+        let id = grammar.wrapper_token_for(owner).unwrap();
+        assert_eq!(grammar.tokens[&id].name, token);
+        assert_eq!(
+            grammar.rules[&owner][0].rhs,
+            [adze_ir::Symbol::Terminal(id)]
+        );
+    }
+}
+
+#[test]
+fn singleton_fields_of_named_types_never_rewrite_their_type_declarations() {
+    use adze_tool::grammar_js::from_json;
+    let types = r#"
+        struct X(#[adze::leaf(text="x")] ());
+        struct Y(#[adze::leaf(text="x")] ());
+    "#;
+    let variants = "enum Other { A { value: X }, B { value: Y } }";
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("lib.rs");
+    for (first, second) in [(types, variants), (variants, types)] {
+        std::fs::write(
+            &source,
+            format!(
+                r#"
+            #[adze::grammar("order")]
+            mod order {{
+                {first}
+                {second}
+                #[adze::language]
+                struct Root {{ head: X }}
+            }}
+        "#
+            ),
+        )
+        .unwrap();
+        let generated = adze_tool::generate_grammars(&source).unwrap();
+        let json = &generated[0];
+        for ty in ["X", "Y"] {
+            assert_eq!(json["rules"][ty]["type"], "STRING", "{json}");
+        }
+        let grammar = GrammarJsConverter::new(from_json(json).unwrap())
+            .convert()
+            .unwrap();
+        let owner = grammar.find_symbol_by_name("Root").unwrap();
+        let x = grammar.find_symbol_by_name("X").unwrap();
+        assert_eq!(
+            grammar.rules[&owner][0].rhs,
+            [adze_ir::Symbol::Terminal(
+                grammar.wrapper_token_for(x).unwrap()
+            )]
+        );
+    }
+}
+
+#[test]
 fn javascript_and_tree_sitter_json_keep_the_precedence_field() {
     use adze_tool::grammar_js::{GrammarJsParserV3, from_json, parse_grammar_js_v2};
     let source = r#"module.exports = grammar({

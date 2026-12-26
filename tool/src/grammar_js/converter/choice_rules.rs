@@ -18,8 +18,27 @@ pub(super) enum ChoiceSite {
 #[derive(Default)]
 struct WrapperUses {
     count: usize,
-    first_rank: Option<i32>,
-    overloaded: bool,
+    ranks: Ranks,
+}
+
+// An inner annotation need not survive sequence lowering. Carry all the
+// enclosing levels, retaining only whether there can be more than one.
+#[derive(Clone, Copy, Default)]
+enum Ranks {
+    #[default]
+    Unranked,
+    Single(i32),
+    Multiple,
+}
+
+impl Ranks {
+    fn union(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Unranked, rank) | (rank, Self::Unranked) => rank,
+            (Self::Single(a), Self::Single(b)) if a == b => self,
+            _ => Self::Multiple,
+        }
+    }
 }
 
 // A single named terminal can occur in many separately labelled arms.
@@ -76,21 +95,19 @@ impl GrammarJsConverter {
             if source.has_explicit_wrapper_relation(name) {
                 continue;
             }
-            work.push((body, None));
+            work.push((body, Ranks::Unranked));
             while let Some((child, ranked)) = work.pop() {
                 let mut count = |key: &str| {
                     if let Some(usage) = uses.get_mut(key) {
                         usage.count += 1;
-                        if let Some(value) = ranked {
-                            usage.overloaded |= *usage.first_rank.get_or_insert(value) != value;
-                        }
+                        usage.ranks = usage.ranks.union(ranked);
                     }
                 };
                 match child {
                     JsRule::Symbol { name } => {
                         if let Some(key) = source.wrapper_token_relations.get(name) {
                             count(key);
-                        } else if ranked.is_some()
+                        } else if !matches!(ranked, Ranks::Unranked)
                             && let Some((key, _)) = literals.get(name)
                         {
                             // A named lexical rule may inline at a ranked use.
@@ -121,7 +138,9 @@ impl GrammarJsConverter {
                     JsRule::Prec { value, content }
                     | JsRule::PrecLeft { value, content }
                     | JsRule::PrecRight { value, content }
-                    | JsRule::PrecDynamic { value, content } => work.push((content, Some(*value))),
+                    | JsRule::PrecDynamic { value, content } => {
+                        work.push((content, ranked.union(Ranks::Single(*value))))
+                    }
                     JsRule::Optional { value: content }
                     | JsRule::Field { content, .. }
                     | JsRule::Repeat { content }
@@ -281,7 +300,9 @@ impl GrammarJsConverter {
                     .iter()
                     .filter_map(|(_, _, key)| *key)
                     .any(|key| !terminals.insert(key));
-                if (sequence || rank.is_some() || (shared_literal && usage.overloaded))
+                if (sequence
+                    || rank.is_some()
+                    || (shared_literal && matches!(usage.ranks, Ranks::Multiple)))
                     && usage.count != occurrences.len()
                 {
                     continue;

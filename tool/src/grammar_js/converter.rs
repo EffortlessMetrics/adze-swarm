@@ -554,10 +554,17 @@ impl GrammarJsConverter {
             // A singleton syntax sequence keeps the variant wrapper visible
             // to its parent. Give its backing leaf the same token identity
             // as a direct declaration, without caching an inline substitution.
+            // An explicit relation to the quoted inline token still uses the
+            // ordinary sequence path.
             if self.grammar_js.has_explicit_wrapper_relation(&rule_name)
                 && let JsRule::Seq { members } = &rule_body
-                && let [leaf @ (JsRule::String { .. } | JsRule::Pattern { .. })] =
-                    members.as_slice()
+                && let [leaf] = members.as_slice()
+                && let Some(declared) = self.grammar_js.wrapper_token_relations.get(&rule_name)
+                && match leaf {
+                    JsRule::String { value } => declared == value,
+                    JsRule::Pattern { value } => *declared == hidden_pattern_token_name(value),
+                    _ => false,
+                }
             {
                 self.convert_rule_body(grammar, leaf, lhs_symbol)?;
                 continue;

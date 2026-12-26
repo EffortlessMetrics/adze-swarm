@@ -28,23 +28,42 @@ fn record_wrapper_token_relation(lexical: &mut LexicalExpansion, wrapper: &str, 
         .insert(wrapper.to_string(), token.to_string());
 }
 
+// Match the macro's named_leaf_binding. A reference to a tuple leaf
+// declared elsewhere is not a leaf owned by this variant.
+fn variant_owns_leaf(variant: &Variant) -> bool {
+    let Fields::Named(fields) = &variant.fields else {
+        return false;
+    };
+    fields.named.len() == 1
+        && fields.named.first().is_some_and(|field| {
+            !is_skipped_field(field)
+                && field
+                    .attrs
+                    .iter()
+                    .any(|attr| attr.path() == &syn::parse_quote!(adze::leaf))
+                && !try_extract_inner_type(&field.ty, "Vec", &HashSet::from(["Spanned", "Box"])).1
+        })
+}
+
 // The generated extractor chooses a one-field variant by field and child
 // kind. If both are shared, the wrapper itself is the discriminant. Express
 // that boundary as syntax in the emitted grammar, even when unrelated rules
 // use the same literal at different precedences. Leave common prefixes,
 // tuple operators and ranked alternatives alone.
 fn preserve_variant_fields(
+    owner: &ItemEnum,
     members: &[Value],
     lexical: &LexicalExpansion,
     rules: &mut Map<String, Value>,
 ) {
     let mut bindings = HashMap::new();
-    for member in members {
-        let content = &member["content"];
-        if member["type"] == "FIELD"
-            && content["type"] == "SYMBOL"
-            && let Some(field) = member["name"].as_str()
-            && let Some(wrapper) = content["name"].as_str()
+    for (variant, member) in owner.variants.iter().zip(members) {
+        if variant_owns_leaf(variant)
+            && member.get("type").and_then(Value::as_str) == Some("FIELD")
+            && let Some(content) = member.get("content")
+            && content.get("type").and_then(Value::as_str) == Some("SYMBOL")
+            && let Some(field) = member.get("name").and_then(Value::as_str)
+            && let Some(wrapper) = content.get("name").and_then(Value::as_str)
             && let Some(token) = lexical.wrappers.get(wrapper)
         {
             bindings
@@ -56,7 +75,10 @@ fn preserve_variant_fields(
     for group in bindings.values().filter(|group| group.len() > 1) {
         for wrapper in group {
             if let Some(body) = rules.get_mut(*wrapper)
-                && (body["type"] == "STRING" || body["type"] == "PATTERN")
+                && matches!(
+                    body.get("type").and_then(Value::as_str),
+                    Some("STRING" | "PATTERN")
+                )
             {
                 let leaf = body.take();
                 *body = json!({"type":"SEQ", "members":[leaf]});
@@ -1345,7 +1367,7 @@ fn expand_module(
                     members.push(variant_member);
                 }
 
-                preserve_variant_fields(&members, lexical, &mut rules_map);
+                preserve_variant_fields(e, &members, lexical, &mut rules_map);
                 if wrapper_conflict_set.len() > 1 {
                     conflicts_list.push(json!(wrapper_conflict_set));
                 }
