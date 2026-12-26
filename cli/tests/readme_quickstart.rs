@@ -856,10 +856,15 @@ fn dynamic_loading_docs_quote_the_refusal_and_never_describe_a_loader() {
 
     // The feature that used to gate a loader no longer brings one in.
     let manifest: toml::Table = include_str!("../Cargo.toml").parse().expect("CLI manifest");
-    assert_eq!(
-        manifest["features"]["dynamic"].as_array().map(Vec::len),
-        Some(0)
-    );
+    // `libloading` was an implicit feature of the removed optional dependency;
+    // the name stays so existing Cargo commands resolve, and it enables nothing.
+    for feature in ["dynamic", "libloading"] {
+        assert_eq!(
+            manifest["features"][feature].as_array().map(Vec::len),
+            Some(0),
+            "feature `{feature}` must exist and enable nothing"
+        );
+    }
     for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
         assert!(
             manifest

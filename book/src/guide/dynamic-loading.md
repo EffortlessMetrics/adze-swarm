@@ -18,9 +18,10 @@ Dynamic parse mode is unavailable: `adze parse --dynamic` is not implemented and
 ```
 
 The result is the same when the paths do not exist, when `--symbol` names
-another symbol and when the CLI is built with `--features dynamic`. That Cargo
-feature enables no loader. It is kept so that an existing build command still
-works and shows the same refusal.
+another symbol and when the CLI is built with `--features dynamic` or
+`--features libloading`. Those Cargo features enable no loader and add no
+dependency. They are kept so that an existing build command still works and
+shows the same refusal.
 
 `--symbol` is reserved. Static parsing ignores it.
 

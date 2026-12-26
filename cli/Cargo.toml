@@ -25,6 +25,10 @@ doc = false
 # Kept so `--features dynamic` still builds and shows the same refusal. It
 # enables no loader: `adze parse --dynamic` is unavailable in every profile.
 dynamic = []
+# The removed optional `libloading` dependency used to create this feature
+# name implicitly. It stays as an empty feature so `--features libloading`
+# still resolves. It adds no dependency and no loader.
+libloading = []
 
 [dependencies]
 clap.workspace = true
