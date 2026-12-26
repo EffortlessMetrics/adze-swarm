@@ -143,3 +143,99 @@ fn test_normalize_matching_and_dual_use_references_are_admitted() {
         .expect("matching references normalize");
     grammar.validate().expect("normalized grammar validates");
 }
+
+/// A bucket key alone does not make a symbol a rule owner: only a rule
+/// whose own `lhs` is the symbol does. These grammars carry a key for the
+/// token or external token with no such rule behind it.
+fn phantom_owner_cases() -> Vec<(&'static str, Grammar, u16, &'static str)> {
+    let mut empty_token_bucket = base(vec![Symbol::NonTerminal(SymbolId(2))]);
+    empty_token_bucket.rules.entry(SymbolId(2)).or_default();
+
+    let mut empty_external_bucket = base(vec![Symbol::NonTerminal(SymbolId(4))]);
+    empty_external_bucket.rules.entry(SymbolId(4)).or_default();
+
+    let mut foreign_bucket = base(vec![Symbol::NonTerminal(SymbolId(2))]);
+    foreign_bucket
+        .rules
+        .entry(SymbolId(2))
+        .or_default()
+        .push(rule(3, vec![Symbol::Terminal(SymbolId(2))], 2));
+
+    vec![
+        ("empty token bucket", empty_token_bucket, 2, "token"),
+        (
+            "empty external bucket",
+            empty_external_bucket,
+            4,
+            "external token",
+        ),
+        ("bucket holding another owner", foreign_bucket, 2, "token"),
+    ]
+}
+
+#[test]
+fn test_normalize_bucket_key_without_owned_rule_is_refused_on_first_call() {
+    for (label, mut grammar, symbol, defined_as) in phantom_owner_cases() {
+        let before = grammar.clone();
+
+        let error = grammar
+            .try_normalize()
+            .expect_err("a key without an owned rule is not a rule owner");
+
+        assert!(
+            matches!(
+                error,
+                GrammarError::SymbolCategoryMismatch {
+                    symbol: found,
+                    referenced_as: "nonterminal",
+                    defined_as: found_definition,
+                    ..
+                } if found == SymbolId(symbol) && found_definition == defined_as
+            ),
+            "{label}: expected SymbolCategoryMismatch, got {error:?}"
+        );
+        assert_eq!(grammar, before, "{label}: refusal must not mutate");
+    }
+}
+
+#[test]
+fn test_first_follow_refuses_bucket_key_without_owned_rule() {
+    for (label, grammar, _, defined_as) in phantom_owner_cases() {
+        let error = FirstFollowSets::compute(&grammar)
+            .expect_err("a key without an owned rule is not a rule owner");
+
+        assert!(
+            error.to_string().contains(defined_as),
+            "{label}: expected the category mismatch, got {error}"
+        );
+    }
+}
+
+#[test]
+fn test_normalize_rule_owner_under_foreign_key_named_as_terminal_is_refused() {
+    // Rule owner 6 lives only under bucket key 7. It is still a rule owner,
+    // so naming it as a terminal is a mismatch on the first call.
+    let mut grammar = base(vec![Symbol::Terminal(SymbolId(6))]);
+    grammar.rules.entry(SymbolId(7)).or_default().push(rule(
+        6,
+        vec![Symbol::Terminal(SymbolId(2))],
+        2,
+    ));
+    let before = grammar.clone();
+
+    let error = grammar.try_normalize().expect_err("mismatch is refused");
+
+    assert!(
+        matches!(
+            error,
+            GrammarError::SymbolCategoryMismatch {
+                symbol: SymbolId(6),
+                referenced_as: "terminal",
+                defined_as: "rule",
+                ..
+            }
+        ),
+        "expected SymbolCategoryMismatch, got {error:?}"
+    );
+    assert_eq!(grammar, before);
+}

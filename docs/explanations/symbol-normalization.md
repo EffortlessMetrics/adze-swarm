@@ -142,7 +142,9 @@ panics if it returns an error.
 named as `Terminal`, or a token or external token named as `NonTerminal`,
 returns `GrammarError::SymbolCategoryMismatch`. Table construction follows
 the reference variant, so either form would otherwise build a parser that
-cannot match the rule. An ID that is both a token and a rule owner may be
+cannot match the rule. A rule owner is the `lhs` of an actual rule; a key
+in `Grammar::rules` with no such rule behind it does not count. An ID that
+is both a token and a rule owner may be
 named either way, and a reference to an undefined ID is left to
 `Grammar::validate`. The
 [category tests](../../ir/tests/normalize_reference_category_1059.rs) cover

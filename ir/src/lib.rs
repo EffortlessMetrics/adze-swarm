@@ -948,14 +948,14 @@ impl Grammar {
     fn validate_reference_categories(&self) -> Result<(), GrammarError> {
         fn mismatch(
             grammar: &Grammar,
+            owners: &std::collections::HashSet<SymbolId>,
             symbol: &Symbol,
         ) -> Option<(SymbolId, &'static str, &'static str)> {
             match symbol {
-                Symbol::Terminal(id) => (!grammar.tokens.contains_key(id)
-                    && grammar.rules.contains_key(id))
-                .then_some((*id, "terminal", "rule")),
+                Symbol::Terminal(id) => (!grammar.tokens.contains_key(id) && owners.contains(id))
+                    .then_some((*id, "terminal", "rule")),
                 Symbol::NonTerminal(id) => {
-                    if grammar.rules.contains_key(id) {
+                    if owners.contains(id) {
                         None
                     } else if grammar.tokens.contains_key(id) {
                         Some((*id, "nonterminal", "token"))
@@ -966,18 +966,25 @@ impl Grammar {
                     }
                 }
                 Symbol::Optional(inner) | Symbol::Repeat(inner) | Symbol::RepeatOne(inner) => {
-                    mismatch(grammar, inner)
+                    mismatch(grammar, owners, inner)
                 }
-                Symbol::Choice(items) | Symbol::Sequence(items) => {
-                    items.iter().find_map(|item| mismatch(grammar, item))
-                }
+                Symbol::Choice(items) | Symbol::Sequence(items) => items
+                    .iter()
+                    .find_map(|item| mismatch(grammar, owners, item)),
                 Symbol::External(_) | Symbol::Epsilon => None,
             }
         }
 
+        // A rule owner is the `lhs` of an actual rule. A bucket key proves
+        // nothing: the bucket can be empty or hold another owner's rule, and
+        // expansion rebuilds the map from each rule's `lhs`.
+        let owners: std::collections::HashSet<SymbolId> =
+            self.all_rules().map(|rule| rule.lhs).collect();
         for rule in self.all_rules() {
-            if let Some((symbol, referenced_as, defined_as)) =
-                rule.rhs.iter().find_map(|item| mismatch(self, item))
+            if let Some((symbol, referenced_as, defined_as)) = rule
+                .rhs
+                .iter()
+                .find_map(|item| mismatch(self, &owners, item))
             {
                 return Err(GrammarError::SymbolCategoryMismatch {
                     symbol,
