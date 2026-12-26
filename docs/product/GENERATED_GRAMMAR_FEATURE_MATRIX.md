@@ -72,6 +72,13 @@ now expose the selected token as a named child such as `Readout_Count` or
 `Readout`. Code that counts raw Tree-sitter children should account for
 this change. The generated typed entry uses the selected identity.
 
+For a C grammar with a different outer node, the extractor receives that
+node directly. For example, a Rust type named `Root` can read Tree-sitter
+JSON's `document` node. The `source_file` wrapper still requires the
+declared visible type as its only non-extra child. Run
+`cargo test --locked -p adze-macro --test extraction_depth_backends`
+to check the JSON conversion and depth limits on both C backends.
+
 Use a visible root for lexical conversions. An inlined hidden root can
 keep visible child fields, but a gap in the visible child spans prevents
 extraction because the tree has omitted bytes. The diagnostic identifies

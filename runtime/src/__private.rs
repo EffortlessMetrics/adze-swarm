@@ -381,43 +381,43 @@ fn parse_tree_sitter<T: Extract<T>>(
     }
 }
 
-/// The grammar producer wraps the declared type in a single source_file
-/// rule. Named extras may precede or follow the one semantic child.
+/// Adze wraps the declared type in a single source_file rule. Named
+/// extras may surround its semantic child. A separately supplied language
+/// can have its own outer node (for example Tree-sitter JSON's document).
+/// That node is itself the input to the Rust extractor.
 #[cfg(not(feature = "pure-rust"))]
 fn generated_entry<'tree>(
     root: tree_sitter::Node<'tree>,
     expected: &str,
 ) -> Result<tree_sitter::Node<'tree>, Vec<crate::errors::ParseError>> {
-    if root.kind() == expected {
+    if root.kind() != "source_file" || root.kind() == expected {
         return Ok(root);
     }
-    if root.kind() == "source_file" {
-        // Tree-sitter inlines hidden rules into their parent. Keep the
-        // parent's fields if all consumed bytes are still visible. A
-        // hidden lexical rule can instead disappear completely. Treating
-        // its bytes as epsilon would invoke a converter on empty text.
-        if expected.starts_with('_') {
-            let mut cursor = root.walk();
-            let mut at = root.start_byte();
-            for child in root.children(&mut cursor) {
-                if child.start_byte() > at {
-                    return Err(hidden_entry_gap(expected, at, child.start_byte()));
-                }
-                at = child.end_byte();
-            }
-            if at < root.end_byte() {
-                return Err(hidden_entry_gap(expected, at, root.end_byte()));
-            }
-            return Ok(root);
-        }
+    // Tree-sitter inlines hidden rules into their parent. Keep the
+    // parent's fields if all consumed bytes are still visible. A
+    // hidden lexical rule can instead disappear completely. Treating
+    // its bytes as epsilon would invoke a converter on empty text.
+    if expected.starts_with('_') {
         let mut cursor = root.walk();
-        let mut children = root.children(&mut cursor).filter(|node| !node.is_extra());
-        if let Some(child) = children.next()
-            && child.kind() == expected
-            && children.next().is_none()
-        {
-            return Ok(child);
+        let mut at = root.start_byte();
+        for child in root.children(&mut cursor) {
+            if child.start_byte() > at {
+                return Err(hidden_entry_gap(expected, at, child.start_byte()));
+            }
+            at = child.end_byte();
         }
+        if at < root.end_byte() {
+            return Err(hidden_entry_gap(expected, at, root.end_byte()));
+        }
+        return Ok(root);
+    }
+    let mut cursor = root.walk();
+    let mut children = root.children(&mut cursor).filter(|node| !node.is_extra());
+    if let Some(child) = children.next()
+        && child.kind() == expected
+        && children.next().is_none()
+    {
+        return Ok(child);
     }
     Err(vec![crate::errors::ParseError {
         reason: crate::errors::ParseErrorReason::UnexpectedToken(format!(
