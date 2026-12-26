@@ -40,8 +40,8 @@ pub(crate) fn validate_input_symbols(grammar: &Grammar) -> Result<InputSymbols, 
         pending.extend(rule.rhs.iter().rev());
         while let Some(symbol) = pending.pop() {
             let (id, kind) = match symbol {
-                Symbol::Terminal(id) => (*id, "terminal"),
-                Symbol::External(id) => (*id, "external token"),
+                Symbol::Terminal(id) => (*id, "a terminal"),
+                Symbol::External(id) => (*id, "an external token"),
                 Symbol::NonTerminal(id) if !owners.contains(id) => {
                     let defined_as = if grammar.tokens.contains_key(id) {
                         "token"
@@ -98,7 +98,7 @@ pub(crate) fn validate_input_symbols(grammar: &Grammar) -> Result<InputSymbols, 
             };
             return Err(GLRError::InvalidSymbolState {
                 operation: format!(
-                    "analysis of grammar '{}', rule {} uses symbol {} as a {kind}, but {reason}. Declare the input with a distinct nonzero symbol ID",
+                    "analysis of grammar '{}', rule {} uses symbol {} as {kind}, but {reason}. Declare the input with a distinct nonzero symbol ID",
                     grammar.name, rule.lhs.0, id.0,
                 ),
             });

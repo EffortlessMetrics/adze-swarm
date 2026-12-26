@@ -205,6 +205,10 @@ mod tests {
     #[test]
     fn partitions_collect_ignores_nonterminal_symbols_in_rhs_terminals() {
         let mut grammar = Grammar::new("g".to_string());
+        grammar.externals.push(ExternalToken {
+            name: "scanner".to_string(),
+            symbol_id: SymbolId(5),
+        });
         grammar.rules.insert(
             SymbolId(2),
             vec![rule_with_rhs(
@@ -220,6 +224,7 @@ mod tests {
         let parts = SymbolPartitions::collect(&grammar).expect("collect should succeed");
         // Only Symbol::Terminal contributions show up in rhs_terminals.
         assert!(parts.rhs_terminals.is_empty());
+        assert_eq!(parts.external_symbols, BTreeSet::from([SymbolId(5)]));
     }
 
     #[test]
