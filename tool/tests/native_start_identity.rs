@@ -20,7 +20,7 @@ edition = "2024"
 default = ["pure-rust"]
 pure-rust = ["adze/pure-rust"]
 glr = ["adze/glr"]
-selected-trees = ["glr", "adze/ts-compat", "dep:tree-sitter", "dep:tree-sitter-language", "dep:tree-sitter-generate", "dep:cc"]
+selected-trees = ["glr", "adze/ts-compat", "adze/query", "dep:tree-sitter", "dep:tree-sitter-language", "dep:tree-sitter-generate", "dep:cc"]
 [dependencies]
 adze = {{ path = {:?}, default-features = false }}
 tree-sitter = {{ version = "0.25.10", optional = true }}
@@ -63,7 +63,7 @@ cc = {{ version = "1", optional = true }}
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| repository.join("target"))
         .join("native-start-identity-consumer");
-    for (features, expected_count) in [(None, 18), (Some("glr"), 26), (Some("selected-trees"), 29)]
+    for (features, expected_count) in [(None, 18), (Some("glr"), 26), (Some("selected-trees"), 30)]
     {
         let mut command = std::process::Command::new(env!("CARGO"));
         command
@@ -128,6 +128,7 @@ cc = {{ version = "1", optional = true }}
             "selected::imported_immediate_token",
             "selected::alias_and_field_identity",
             "selected::selected_sum_grouping",
+            "selected::queries_select_aliased_fields_and_the_chosen_grouping",
         ] {
             let expected = format!("test {name} ... ok");
             assert_eq!(

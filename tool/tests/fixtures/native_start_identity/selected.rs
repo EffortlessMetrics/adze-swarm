@@ -362,3 +362,128 @@ fn selected_sum_grouping() {
         compare_sum(source, true);
     }
 }
+
+// The visible names of the two aliases duplicate real rules. A match
+// against just the kind, or the first child of the parent, is insufficient.
+// Ask each parser about its own tree in its own query syntax.
+#[test]
+fn queries_select_aliased_fields_and_the_chosen_grouping() {
+    use adze::query::{DocumentQueryError, QueryError, compile_query_for_document};
+    use tree_sitter::StreamingIterator;
+
+    for (input, field, visible, original, adze_ranges, upstream_ranges) in [
+        (
+            "x+y+x",
+            "char_x",
+            "sum",
+            "letter_x",
+            vec![0..1, 4..5],
+            vec![0..1, 4..5],
+        ),
+        (
+            "x+y+x",
+            "char_y",
+            "source_file",
+            "letter_y",
+            vec![2..3],
+            vec![2..3],
+        ),
+        ("y+x", "char_x", "sum", "letter_x", vec![2..3], vec![2..3]),
+        (
+            "y+x",
+            "char_y",
+            "source_file",
+            "letter_y",
+            vec![0..1],
+            vec![0..1],
+        ),
+        ("x", "char_y", "source_file", "letter_y", vec![], vec![]),
+        ("x+y+x", "left", "sum", "sum", vec![0..1], vec![0..3]),
+        ("x+y+x", "right", "sum", "sum", vec![2..5], vec![4..5]),
+    ] {
+        let grouping = matches!(field, "left" | "right");
+        let surround = |inner: String| {
+            if grouping {
+                format!("(source_file value: {inner})")
+            } else {
+                inner
+            }
+        };
+
+        let tree = reference(input, Reference::Sum);
+        assert!(!tree.root_node().has_error());
+        let pattern = surround(format!("(sum {field}: ({visible}) @part)"));
+        let query = tree_sitter::Query::new(&tree.language(), &pattern).unwrap();
+        let mut cursor = tree_sitter::QueryCursor::new();
+        let mut matches = cursor.matches(&query, tree.root_node(), input.as_bytes());
+        let mut actual = Vec::new();
+        while let Some(m) = matches.next() {
+            let [capture] = m.captures else {
+                panic!("expected one part per match")
+            };
+            assert_eq!(query.capture_names()[capture.index as usize], "part");
+            assert_eq!(capture.node.kind(), visible);
+            assert_eq!(
+                capture.node.parent().unwrap().child_by_field_name(field),
+                Some(capture.node)
+            );
+            actual.push(capture.node.byte_range());
+        }
+        assert_eq!(actual, upstream_ranges, "upstream {input} {pattern}");
+
+        // A quoted literal can test an anonymous token but cannot bind a
+        // capture in this dialect. Capture its grammar owner and read the
+        // field there. Both engines can capture a named operand directly.
+        let pattern = match field {
+            "char_x" => "(sum @part \"x\")".to_owned(),
+            "char_y" => "(sum @part \"y\")".to_owned(),
+            _ => surround(format!("(sum {field}: ({original} @part))")),
+        };
+        for doc in [
+            branch_xy::parse_document(input).unwrap(),
+            branch_yx::parse_document(input).unwrap(),
+        ] {
+            assert_eq!(doc.outcome(), ParseOutcome::Complete);
+            if !grouping {
+                let display_query = format!("(sum {field}: ({visible} @part))");
+                let terminal_query = format!("(sum {field}: ({original} @part))");
+                assert!(matches!(compile_query_for_document(&display_query, &doc),
+                    Err(DocumentQueryError::Query(QueryError::InvalidChild { owner, child }))
+                    if owner == "sum" && child == visible));
+                assert!(matches!(compile_query_for_document(&terminal_query, &doc),
+                    Err(DocumentQueryError::Query(QueryError::UndefinedNodeType(kind)))
+                    if kind == original));
+            }
+            let query = compile_query_for_document(&pattern, &doc)
+                .unwrap_or_else(|error| panic!("{input} {pattern}: {error:?}"));
+            let mut actual = Vec::new();
+            for m in query.matches_document(&doc).unwrap().iter() {
+                let [capture] = m.captures.as_slice() else {
+                    panic!("expected one part per match")
+                };
+                assert_eq!(query.capture_names()[capture.index as usize], "part");
+                let captured = doc.tree().node(capture.node_id).unwrap();
+                assert_eq!(captured.grammar_name(), Some("sum"));
+                assert!(!captured.identity().has_alias());
+                let node = if grouping {
+                    captured
+                } else {
+                    let token = captured.child_by_field_name(field).unwrap();
+                    assert_eq!(token.byte_range(), captured.byte_range());
+                    token
+                };
+                assert_eq!(node.kind_name(), Some(visible));
+                assert_eq!(node.grammar_name(), Some(original));
+                assert_eq!(node.identity().has_alias(), !grouping);
+                assert_eq!(node.field_name(), Some(field));
+                let parent = node.parent().unwrap();
+                assert_eq!(
+                    parent.child_by_field_name(field).unwrap().node_id(),
+                    node.node_id()
+                );
+                actual.push(node.byte_range());
+            }
+            assert_eq!(actual, adze_ranges, "Adze {input} {pattern}");
+        }
+    }
+}

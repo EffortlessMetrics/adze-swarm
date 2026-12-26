@@ -4,7 +4,7 @@ generation = 1
 source_issue = "issue:878"
 design_reference = "ADZE-SPEC-0006#selected-tree-adapter"
 change_class = "spec_or_policy_change"
-claim_boundary = "Run both generated Adze declaration orders and an imported immediate token against independent upstream parsers. Check alias identity, field labels, ambiguity selection, error flags and byte ranges on these inputs."
+claim_boundary = "Run both generated Adze declaration orders and an imported immediate token against independent upstream parsers. Check alias identity, field labels, ambiguity selection, error flags and byte ranges on these inputs. Compare query results for anonymous letters and named operands in each parser's own dialect."
 non_goals = ["No runtime, generator, public API, support tier, cross-grammar parity or release change."]
 return_conditions = ["Review each expected tree and its identity, ranges and diagnostics if either generator, grammar or selected-tree adapter changes."]
 owned_seams = [
@@ -16,6 +16,7 @@ shared_seams = [
     "tool/tests/fixtures/native_start_identity/lib.rs",
     "tool/tests/native_start_identity.rs",
     "docs/reference/tree-sitter-compatibility.md",
+    "docs/reference/query-compatibility.md",
 ]
 forbidden_seams = ["runtime", "grammars", "tool/src", "tablegen", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
 
@@ -25,6 +26,10 @@ requirement_generation = 1
 
 [[requirement_delta]]
 requirement_id = "ADZE-SPEC-0010#shared-language-schema"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0013#checked-query-matching"
 requirement_generation = 1
 
 [implementation_claim]
