@@ -403,6 +403,31 @@ fn file_builder_and_parser_refuse_unsupported_local_expressions() {
     assert_eq!(build_from_grammar_js(valid).unwrap().grammar_name, "demo");
     let mut missed = Vec::new();
     for (block, expected) in [
+        ("const h = x\n=> x; return h('a');", "line break"),
+        (
+            "const h = (x) /* a\nb */ => x; return h('a');",
+            "line break",
+        ),
+        (
+            "const h = PREC => prec(PREC.rank, 'a'); return h('x');",
+            "PREC.rank",
+        ),
+        (
+            "const PREC = x => x; return prec(PREC.rank, 'a');",
+            "PREC.rank",
+        ),
+        (
+            "const h = x => 'ok'; return h(alias('a','tag',undeclared('bad')));",
+            "alias",
+        ),
+        (
+            "const h = x => 'ok'; return h(alias('a','tag',true,'extra'));",
+            "alias",
+        ),
+        (
+            "const h = x => 'ok'; return h(alias('a',$.tag + f()));",
+            "alias",
+        ),
         ("return /* first\nsecond */ 'x';", "return line"),
         ("return /* first\u{2028}second */ 'x';", "return line"),
         ("const prec = x => x; return prec.left('x');", "prec.left"),
@@ -423,8 +448,9 @@ fn file_builder_and_parser_refuse_unsupported_local_expressions() {
             "repeat",
         ),
     ] {
-        let grammar =
-            format!("module.exports = grammar({{name:'demo',rules:{{root:$=>{{{block}}}}}}});");
+        let grammar = format!(
+            "const PREC = {{ rank: 7 }};\nmodule.exports = grammar({{name:'demo',rules:{{root:$=>{{{block}}}}}}});"
+        );
         for (path, outcome) in [
             (
                 "parser",
@@ -442,6 +468,24 @@ fn file_builder_and_parser_refuse_unsupported_local_expressions() {
         }
     }
     assert!(missed.is_empty(), "{}", missed.join("\n"));
+}
+
+#[test]
+fn file_builder_cannot_retry_past_excessive_direct_nesting() {
+    for (name, limit) in [("optional", 64), ("commaSep1", 12)] {
+        let depth = limit + 1;
+        let grammar = format!(
+            "module.exports = grammar({{name:'demo',rules:{{root:$=>{}'x'{}}}}});",
+            format!("{name}(").repeat(depth),
+            ")".repeat(depth)
+        );
+        let error = build_from_grammar_js(&grammar).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("root") && message.contains(&format!("{limit} nested")),
+            "{message}"
+        );
+    }
 }
 
 #[test]

@@ -5,6 +5,7 @@ use indexmap::IndexMap;
 use regex::Regex;
 
 use super::helpers::HelperFunctions;
+use super::parser_v2::{MAX_HELPERS, MAX_LIST_ITEMS};
 use super::{GrammarJs, Rule};
 use crate::grammar_js::infer_imported_compiler_identity;
 
@@ -49,9 +50,9 @@ impl GrammarJsParserV3 {
     /// This parser recognizes a subset of the grammar DSL without executing
     /// JavaScript. A block may declare unary const arrow helpers with
     /// expression bodies, then return one rule. Local calls shadow built-ins.
-    /// Terminate declarations with semicolons. Expansion allows 64 nested
-    /// calls, 12 nested separated-list items and 1 MiB of expanded syntax
-    /// (including argument and built-in list copies) per block.
+    /// Terminate declarations with semicolons. Rules allow 64 nested
+    /// calls and 12 nested separated-list items. A block may expand up to
+    /// 1 MiB of syntax, including argument and built-in list copies.
     pub fn parse(&mut self) -> Result<GrammarJs> {
         // First, extract any JavaScript constants like PREC
         self.extract_js_constants()?;
@@ -184,7 +185,38 @@ impl GrammarJsParserV3 {
         lexing::extract_balanced_delim(content, open, close)
     }
 
-    fn parse_rule(&self, rule_def: &str) -> Result<Rule> {
+    fn parse_rule(&self, text: &str) -> Result<Rule> {
+        let root = RuleParser {
+            grammar: self,
+            depth: 0,
+            lists: 0,
+        };
+        if text.trim_start().starts_with('{') {
+            return root.parse_rule(&function_block::parse(text.trim(), self)?);
+        }
+        root.parse_rule(text)
+    }
+}
+
+/// Each descent has its own counters. A sibling never inherits the
+/// previous argument's nesting or duplicated-list budget.
+#[derive(Clone, Copy)]
+struct RuleParser<'a> {
+    grammar: &'a GrammarJsParserV3,
+    depth: usize,
+    lists: usize,
+}
+
+fn duplicates_first_argument(name: &str) -> bool {
+    matches!(name, "commaSep" | "commaSep1" | "sep" | "sep1")
+}
+
+impl RuleParser<'_> {
+    fn parse_rule(mut self, rule_def: &str) -> Result<Rule> {
+        if self.depth > MAX_HELPERS {
+            bail!("grammar.js supports at most {MAX_HELPERS} nested rule helpers")
+        }
+        self.depth += 1;
         // The declaration arrow was consumed at the object boundary. A
         // second arrow in a quoted leaf or regex is part of that leaf.
         let trimmed = rule_def.trim();
@@ -220,8 +252,6 @@ impl GrammarJsParserV3 {
             self.parse_token(trimmed)
         } else if trimmed.starts_with(['$', '\'', '"', '/']) {
             super::parser_v2::leaf(trimmed)
-        } else if trimmed.starts_with("{") {
-            self.parse_rule(&function_block::parse(trimmed, self)?)
         } else if trimmed == "blank()" {
             Ok(Rule::Blank)
         } else if let Some((name, _)) = trimmed.split_once('(')
@@ -240,8 +270,19 @@ impl GrammarJsParserV3 {
             let args_with_paren = &call[paren_pos..];
             let args_content = self.extract_function_args(args_with_paren, "")?;
 
-            // Parse arguments
-            let args = self.parse_rule_list(&args_content)?;
+            let mut args = Vec::new();
+            for arg in lexing::split_args(&args_content, -1)? {
+                let mut nested = *self;
+                if args.is_empty() && duplicates_first_argument(func_name) {
+                    if nested.lists >= MAX_LIST_ITEMS {
+                        bail!(
+                            "grammar.js supports at most {MAX_LIST_ITEMS} nested separated-list items"
+                        )
+                    }
+                    nested.lists += 1;
+                }
+                args.push(nested.parse_rule(&arg)?);
+            }
 
             // Evaluate the helper function
             HelperFunctions::evaluate_helper(func_name, args)
@@ -249,12 +290,14 @@ impl GrammarJsParserV3 {
             bail!("Invalid helper function call: {}", call)
         }
     }
+}
 
+impl GrammarJsParserV3 {
     fn parse_rule_array(&self, content: &str) -> Result<Vec<Rule>> {
         let mut rules = vec![];
 
         // Use split_args for proper comma handling
-        let args = self.split_args(content, -1)?;
+        let args = lexing::split_args(content, -1)?;
         for arg in args {
             let trimmed = arg.trim();
             if !trimmed.is_empty() {
@@ -300,19 +343,21 @@ impl GrammarJsParserV3 {
                 .with_context(|| format!("Unknown precedence name: {}", name))
         }
     }
+}
 
+impl RuleParser<'_> {
     // Parse precedence functions
     fn parse_prec(&self, rule_def: &str) -> Result<Rule> {
         // prec(level, rule) OR prec(rule) - level can be numeric or a string name
         let content = self.extract_function_args(rule_def, "prec")?;
-        let parts = self.split_args(&content, -1)?;
+        let parts = lexing::split_args(&content, -1)?;
 
         let (value, rule_idx) = if parts.len() == 1 {
             // No explicit precedence, use default 0
             (0, 0)
         } else if parts.len() == 2 {
             let level_str = parts[0].trim();
-            let value = self.parse_precedence_value(level_str)?;
+            let value = self.grammar.parse_precedence_value(level_str)?;
             (value, 1)
         } else {
             bail!("prec() expects 1 or 2 arguments, got {}", parts.len());
@@ -326,14 +371,14 @@ impl GrammarJsParserV3 {
     fn parse_prec_left(&self, rule_def: &str) -> Result<Rule> {
         // prec.left(level, rule) OR prec.left(rule) - level can be numeric or a string name
         let content = self.extract_function_args(rule_def, "prec.left")?;
-        let parts = self.split_args(&content, -1)?;
+        let parts = lexing::split_args(&content, -1)?;
 
         let (value, rule_idx) = if parts.len() == 1 {
             // No explicit precedence, use default 0
             (0, 0)
         } else if parts.len() == 2 {
             let level_str = parts[0].trim();
-            let value = self.parse_precedence_value(level_str)?;
+            let value = self.grammar.parse_precedence_value(level_str)?;
             (value, 1)
         } else {
             bail!("prec.left() expects 1 or 2 arguments, got {}", parts.len());
@@ -347,14 +392,14 @@ impl GrammarJsParserV3 {
     fn parse_prec_right(&self, rule_def: &str) -> Result<Rule> {
         // prec.right(level, rule) OR prec.right(rule) - level can be numeric or a string name
         let content = self.extract_function_args(rule_def, "prec.right")?;
-        let parts = self.split_args(&content, -1)?;
+        let parts = lexing::split_args(&content, -1)?;
 
         let (value, rule_idx) = if parts.len() == 1 {
             // No explicit precedence, use default 0
             (0, 0)
         } else if parts.len() == 2 {
             let level_str = parts[0].trim();
-            let value = self.parse_precedence_value(level_str)?;
+            let value = self.grammar.parse_precedence_value(level_str)?;
             (value, 1)
         } else {
             bail!("prec.right() expects 1 or 2 arguments, got {}", parts.len());
@@ -368,7 +413,7 @@ impl GrammarJsParserV3 {
     fn parse_prec_dynamic(&self, rule_def: &str) -> Result<Rule> {
         // prec.dynamic(level, rule) - level can be numeric or a string name
         let content = self.extract_function_args(rule_def, "prec.dynamic")?;
-        let parts = self.split_args(&content, -1)?;
+        let parts = lexing::split_args(&content, -1)?;
 
         if parts.len() != 2 {
             bail!(
@@ -378,7 +423,7 @@ impl GrammarJsParserV3 {
         }
 
         let level_str = parts[0].trim();
-        let value = self.parse_precedence_value(level_str)?;
+        let value = self.grammar.parse_precedence_value(level_str)?;
 
         let content = Box::new(self.parse_rule(&parts[1])?);
 
@@ -419,7 +464,7 @@ impl GrammarJsParserV3 {
     fn parse_field(&self, rule_def: &str) -> Result<Rule> {
         // field('name', rule)
         let content = self.extract_function_args(rule_def, "field")?;
-        let parts = self.split_args(&content, 2)?;
+        let parts = lexing::split_args(&content, 2)?;
 
         let name = self.extract_string_literal(&parts[0])?;
         let content = Box::new(self.parse_rule(&parts[1])?);
@@ -430,28 +475,22 @@ impl GrammarJsParserV3 {
     fn parse_alias(&self, rule_def: &str) -> Result<Rule> {
         // alias(rule, 'name') or alias(rule, $.symbol) or alias(rule, 'name', named)
         let content = self.extract_function_args(rule_def, "alias")?;
-        let parts = self.split_args(&content, -1)?; // Variable number of args
+        let parts = lexing::split_args(&content, -1)?; // Variable number of args
 
-        if parts.len() < 2 {
-            bail!("alias() requires at least 2 arguments");
+        if !(2..=3).contains(&parts.len()) {
+            bail!("alias() expects two arguments and an optional boolean")
         }
-
         let content = Box::new(self.parse_rule(&parts[0])?);
-
-        // The second argument can be either a string literal or a symbol reference
-        let value = if parts[1].trim().starts_with("$.") {
-            // It's a symbol reference like $.block - extract the symbol name
-            parts[1].trim()[2..].to_string()
-        } else {
-            // It's a string literal
-            self.extract_string_literal(&parts[1])?
+        let value = match super::parser_v2::leaf(parts[1].trim()).context("Invalid alias target")? {
+            Rule::Symbol { name } => name,
+            Rule::String { value } => value,
+            _ => bail!("Expected an alias symbol or a quoted name"),
         };
-
-        let named = if parts.len() > 2 {
-            parts[2].trim() == "true"
-        } else {
-            // Default to true if the alias starts with a letter
-            value.chars().next().is_some_and(|c| c.is_alphabetic())
+        let named = match parts.get(2).map(|arg| arg.trim()) {
+            Some("true") => true,
+            Some("false") => false,
+            Some(_) => bail!("Expected a boolean alias flag"),
+            None => value.chars().next().is_some_and(|c| c.is_alphabetic()),
         };
 
         Ok(Rule::Alias {
@@ -471,12 +510,8 @@ impl GrammarJsParserV3 {
     fn extract_function_args(&self, rule_def: &str, func_name: &str) -> Result<String> {
         super::parser_v2::arguments(rule_def, func_name).map(str::to_owned)
     }
-    fn split_args(&self, content: &str, expected: i32) -> Result<Vec<String>> {
-        lexing::split_args(content, expected)
-    }
-
     fn parse_rule_list(&self, content: &str) -> Result<Vec<Rule>> {
-        let args = self.split_args(content, -1)?;
+        let args = lexing::split_args(content, -1)?;
         let mut rules = Vec::new();
 
         for arg in args {
@@ -492,6 +527,13 @@ impl GrammarJsParserV3 {
         };
         Ok(value)
     }
+}
+
+impl GrammarJsParserV3 {
+    fn split_args(&self, content: &str, expected: i32) -> Result<Vec<String>> {
+        lexing::split_args(content, expected)
+    }
+
     fn extract_conflicts(&self, content: &str) -> Result<Vec<Vec<String>>> {
         // Look for conflicts: $ => [[...], [...]]
         let conflicts_regex = Regex::new(r#"conflicts:\s*\$\s*=>\s*\["#)?;

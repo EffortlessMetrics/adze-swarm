@@ -293,6 +293,59 @@ fn unsupported_local_definitions_and_calls_are_named_errors() {
 }
 
 #[test]
+fn v3_enforces_the_direct_helper_depths_used_by_the_file_builder() {
+    for (name, count) in [("optional", 64), ("commaSep1", 12)] {
+        for depth in [count, count + 1, 2048] {
+            let grammar = format!(
+                "module.exports = grammar({{name:'demo',rules:{{root:$=>{}'x'{}}}}});",
+                format!("{name}(").repeat(depth),
+                ")".repeat(depth)
+            );
+            let result = GrammarJsParserV3::new(grammar).parse();
+            if depth == count {
+                result.unwrap();
+            } else {
+                let err = result.unwrap_err();
+                assert!(
+                    format!("{err:#}").contains(&format!("{count} nested")),
+                    "{err:#}"
+                );
+            }
+        }
+    }
+    let many = format!(
+        "module.exports = grammar({{name:'demo',rules:{{root:$=>choice({})}}}});",
+        "'雪',".repeat(2048)
+    );
+    let parsed = GrammarJsParserV3::new(many).parse().unwrap();
+    assert!(
+        matches!(&parsed.rules["root"], adze_tool::grammar_js::Rule::Choice { members } if members.len() == 2048)
+    );
+}
+
+#[test]
+fn aliases_in_helper_bodies_keep_their_target_and_boolean_flag() {
+    use adze_tool::grammar_js::Rule;
+    let js = r#"module.exports = grammar({name:'demo',rules:{
+        root:$=>{
+            const label = x => alias(x, 'tag', false);
+            return seq(label('a'), alias('b', $.tag, true));
+        },
+        tag:$=>'t'
+    }});"#;
+    let parsed = GrammarJsParserV3::new(js.to_owned()).parse().unwrap();
+    let Rule::Seq { members } = &parsed.rules["root"] else {
+        panic!("expected sequence")
+    };
+    assert_eq!(members.len(), 2);
+    for (entry, (literal, flag)) in members.iter().zip([("a", false), ("b", true)]) {
+        assert!(matches!(entry, Rule::Alias { content, value, named }
+            if value == "tag" && *named == flag
+                && matches!(&**content, Rule::String {value} if value == literal)));
+    }
+}
+
+#[test]
 fn test_multiple_helpers() {
     let grammar = r#"
 module.exports = grammar({

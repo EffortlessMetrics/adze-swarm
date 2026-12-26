@@ -28,7 +28,7 @@ pub(super) fn parse(block: &str, parser: &GrammarJsParserV3) -> Result<String> {
         .and_then(|s| s.strip_suffix('}'))
         .context("Expected a complete grammar rule block")?;
     let declaration = Regex::new(&format!(
-        r"^const\s+({IDENTIFIER})\s*=\s*(?:\(\s*({IDENTIFIER})\s*\)|({IDENTIFIER}))\s*=>\s*"
+        r"^const\s+({IDENTIFIER})\s*=\s*(?:\(\s*({IDENTIFIER})\s*\)|({IDENTIFIER}))(\s*)=>\s*"
     ))?;
     let mut expansion = Expansion {
         parser,
@@ -61,6 +61,12 @@ pub(super) fn parse(block: &str, parser: &GrammarJsParserV3) -> Result<String> {
             .captures(statement)
             .context("Expected a unary const arrow helper or a return statement")?;
         let name = parts.get(1).context("Missing helper name")?.as_str();
+        ensure!(
+            !parts.get(4).is_some_and(|space| space
+                .as_str()
+                .contains(['\n', '\r', '\u{2028}', '\u{2029}'])),
+            "Unexpected line break before => in inline helper {name}"
+        );
         let parameter = parts
             .get(2)
             .or_else(|| parts.get(3))
@@ -149,6 +155,14 @@ impl Expansion<'_> {
             .split_once('(')
             .filter(|_| !source.starts_with(['\'', '"', '/', '`']))
         else {
+            let receiver = source
+                .split_once('.')
+                .map_or(source, |(head, _)| head.trim_end());
+            ensure!(
+                binding.is_none_or(|param| param.name != receiver)
+                    && !self.helpers.contains_key(receiver),
+                "Cannot read shadowed grammar value {source}"
+            );
             self.charge(source.len())?;
             return Ok(Expression {
                 text: source.to_owned(),
@@ -205,7 +219,7 @@ impl Expansion<'_> {
                 result.text.push_str(", ");
             }
             let child = self.expand(argument, binding, level + 1)?;
-            let duplicate = first && matches!(name, "commaSep" | "commaSep1" | "sep" | "sep1");
+            let duplicate = first && super::duplicates_first_argument(name);
             result.copies += child.copies;
             if duplicate {
                 self.charge(child.size())?;
