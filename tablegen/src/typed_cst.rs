@@ -191,8 +191,11 @@ impl<'a> TypedCstGenerator<'a> {
             .map(|external| (external.symbol_id, external.kind_name(self.grammar)))
             .collect();
         for (symbol_id, label) in &self.grammar.rule_names {
-            let name = scanner_kinds.get(symbol_id).copied().unwrap_or(label);
-            if name.starts_with('_') || self.grammar.rules.get(symbol_id).is_some_and(Vec::is_empty)
+            let scanner = scanner_kinds.get(symbol_id).copied();
+            let name = scanner.unwrap_or(label);
+            if name.starts_with('_')
+                || (scanner.is_none()
+                    && self.grammar.rules.get(symbol_id).is_some_and(Vec::is_empty))
             {
                 continue;
             }

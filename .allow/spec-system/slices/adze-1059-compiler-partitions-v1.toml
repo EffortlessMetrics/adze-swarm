@@ -23,6 +23,7 @@ shared_seams = [
     "ir/src/lib.rs",
     "ir/tests/builder_deferred_symbols.rs",
     "runtime/tests/test_simple_glr.rs",
+    "tablegen/src/abi_builder.rs",
     "tablegen/src/abi_builder/metadata.rs",
     "tablegen/src/abi_builder/productions.rs",
     "tablegen/src/abi_builder/symbols.rs",

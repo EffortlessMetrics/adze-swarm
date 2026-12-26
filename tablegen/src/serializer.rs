@@ -189,11 +189,7 @@ mod symbol_metadata {
     }
 
     fn push_externals(grammar: &Grammar, metadata: &mut Vec<u8>) {
-        for external in &grammar.externals {
-            let visible = !external.kind_name(grammar).starts_with('_');
-            let named = visible;
-            metadata.push(create_symbol_metadata(visible, named, false, false, false));
-        }
+        metadata.extend(crate::lexical_abi::external_metadata(grammar).map(|(_, flags)| flags));
     }
 }
 

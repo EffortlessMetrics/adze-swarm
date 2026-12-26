@@ -40,6 +40,8 @@ generated!(dense_shadow);
 generated!(paired_shadow);
 generated!(dense_shadow_extra);
 generated!(paired_shadow_extra);
+generated!(dense_shadow_reserved);
+generated!(paired_shadow_reserved);
 generated!(dense_slots);
 generated!(paired_slots);
 generated!(dense_zero);
@@ -826,6 +828,8 @@ fn test_lr_stateless_scanner_extra_skips_in_both_layouts() {
         (&paired_wrapped::LANGUAGE, &single),
         (&dense_shadow_extra::LANGUAGE, &sequence),
         (&paired_shadow_extra::LANGUAGE, &sequence),
+        (&dense_shadow_reserved::LANGUAGE, &sequence),
+        (&paired_shadow_reserved::LANGUAGE, &sequence),
     ] {
         assert_eq!(generated.external_token_count, 1);
         let mut language = *generated;

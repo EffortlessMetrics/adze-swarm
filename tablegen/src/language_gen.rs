@@ -277,15 +277,15 @@ impl<'a> LanguageGenerator<'a> {
     }
 
     fn generate_symbol_metadata(&self) -> Vec<u8> {
-        let symbol_count = self.count_symbols();
-        let mut metadata = vec![0u8; symbol_count];
-
-        // Mark visible symbols
-        for item in metadata.iter_mut().take(symbol_count) {
-            // For now, mark all symbols as visible
-            // Bit 0: visible
-            // Bit 1: named
-            *item = 0b11;
+        // Preserve this generator's existing defaults for ordinary symbols.
+        // Scanner declarations use their own visibility and extra flags.
+        let mut metadata = vec![0b11; self.count_symbols()];
+        for (id, flags) in crate::lexical_abi::external_metadata(self.grammar) {
+            if let Some(&column) = self.parse_table.symbol_to_index.get(&id)
+                && let Some(item) = metadata.get_mut(column)
+            {
+                *item = flags;
+            }
         }
 
         metadata

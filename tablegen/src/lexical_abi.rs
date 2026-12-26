@@ -120,6 +120,24 @@ pub(crate) fn symbol_metadata_byte(
     create_symbol_metadata(visible, named, hidden, immediate, supertype)
 }
 
+/// Static and serialized inventories can be inspected on partial grammars.
+/// Preserve direct scanner declarations even then. Only attribute a wrapper
+/// extra when its single-token resolution succeeds. Native bindings require
+/// successful resolution of *all* extras before generating any metadata.
+pub(crate) fn external_metadata(grammar: &Grammar) -> impl Iterator<Item = (SymbolId, u8)> + '_ {
+    let resolved = extra_tokens(grammar);
+    grammar.externals.iter().map(move |external| {
+        let id = external.symbol_id;
+        let visible = !external.kind_name(grammar).starts_with('_');
+        let extra =
+            grammar.extras.contains(&id) || resolved.as_ref().is_ok_and(|ids| ids.contains(&id));
+        (
+            id,
+            symbol_metadata_byte(grammar, id, visible, visible, extra, false),
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

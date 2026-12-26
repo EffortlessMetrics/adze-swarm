@@ -483,6 +483,13 @@ mod tests {
                     .to_string(),
                 declared
             );
+            grammar.rules.entry(scan).or_default();
+            assert_eq!(
+                crate::TypedCstGenerator::new(&grammar)
+                    .generate()
+                    .to_string(),
+                declared
+            );
             let ff = adze_glr_core::FirstFollowSets::compute(&grammar).unwrap();
             let table = adze_glr_core::build_lr1_automaton(&grammar, &ff).unwrap();
             let meta = table
@@ -570,6 +577,10 @@ mod tests {
         let table = adze_glr_core::build_lr1_automaton(&grammar, &ff).unwrap();
         let scanner_column = table.symbol_to_index[&scanner];
         let item_column = table.symbol_to_index[&item];
+        let static_flags = crate::language_gen::LanguageGenerator::new(&grammar, &table)
+            .generate_symbol_metadata_public();
+        assert_eq!(static_flags[scanner_column] & 3, 0);
+        assert_eq!(static_flags[item_column] & 3, 3);
         let builder = LanguageBuilder::new(grammar, table);
         let scanner_name = builder.symbol_name_for_index(scanner_column, scanner).0;
         assert!(scanner_name.starts_with('_'));
