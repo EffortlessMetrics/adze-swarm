@@ -9,11 +9,11 @@ non_goals = ["No stateful scanner or branch isolation claim, runtime selection, 
 return_conditions = ["Run the low-level automaton boundary and emitted parser controls when changing external declarations, lookahead eligibility, scanner masks or lex mode width."]
 owned_seams = [
     "glr-core/src/automaton/lex_modes.rs",
-    "glr-core/src/automaton/metadata.rs",
     "glr-core/tests/external_lookahead_bound.rs",
 ]
 shared_seams = [
     ".allow/spec-system/slices/adze-876-generated-contract-v1.toml",
+    "glr-core/src/automaton/metadata.rs",
     "glr-core/src/automaton/mod.rs",
     "glr-core/src/lib.rs",
     "tablegen/src/abi_builder.rs",

@@ -26,6 +26,9 @@ impl<'a> AbiLanguageBuilder<'a> {
 
         // First, find all terminal tokens that should be marked as extras
         let extra_tokens = crate::lexical_abi::extra_tokens(self.grammar)?;
+        // An empty rule bucket reserves an ID without claiming the column.
+        let rule_owners: std::collections::BTreeSet<_> =
+            self.grammar.all_rules().map(|rule| rule.lhs).collect();
         debug_trace!("  extra_tokens found = {:?}", extra_tokens);
 
         // Debug: Print which symbol corresponds to whitespace
@@ -112,7 +115,7 @@ impl<'a> AbiLanguageBuilder<'a> {
                         meta_byte
                     );
                     metadata.push(quote! { #meta_byte });
-                } else if self.grammar.rules.contains_key(symbol_id) {
+                } else if rule_owners.contains(symbol_id) {
                     // Non-terminal
                     let name = self
                         .grammar
@@ -150,7 +153,8 @@ impl<'a> AbiLanguageBuilder<'a> {
                     .find(|e| e.symbol_id == *symbol_id)
                 {
                     // External token
-                    let visible = !external.name.starts_with('_');
+                    let name = external.kind_name(self.grammar);
+                    let visible = !name.starts_with('_');
                     let named = visible;
                     let meta_byte = symbol_metadata_byte(
                         self.grammar,
@@ -163,7 +167,7 @@ impl<'a> AbiLanguageBuilder<'a> {
                     debug_trace!(
                         "    Index {}: External {} (id={:?}): visible={}, named={}, metadata={:#x}",
                         idx,
-                        external.name,
+                        name,
                         symbol_id,
                         visible,
                         named,

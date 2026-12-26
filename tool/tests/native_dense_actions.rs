@@ -79,6 +79,7 @@ serde_json = "1"
             "test_lr_external_terminals_are_action_columns",
             "test_raw_lr_expected_symbols_exclude_extras_and_gotos",
             "test_declared_external_extra_keeps_its_state_zero_loop",
+            "test_shadowed_scanner_keeps_one_visible_item_rule",
             "test_declared_nonterminal_extra_is_not_a_goto_overwrite",
             "test_real_dense_rule_indexed_actions",
             "test_dense_and_compressed_generated_semantics",

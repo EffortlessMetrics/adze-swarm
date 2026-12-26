@@ -372,7 +372,23 @@ impl Grammar {
         }
 
         // Sort non-terminals deterministically
-        let mut rule_entries: Vec<_> = self.rule_names.iter().collect();
+        // Preserve the registration order for matching labels. An unrelated
+        // rule_names entry on a scanner ID is not a second declaration.
+        let ignored_labels: std::collections::HashSet<_> = self
+            .externals
+            .iter()
+            .filter(|external| {
+                self.rule_names
+                    .get(&external.symbol_id)
+                    .is_some_and(|label| label != external.kind_name(self))
+            })
+            .map(|external| external.symbol_id)
+            .collect();
+        let mut rule_entries: Vec<_> = self
+            .rule_names
+            .iter()
+            .filter(|(id, _)| !ignored_labels.contains(*id))
+            .collect();
         rule_entries.sort_by_key(|(_, name)| *name);
 
         // Register all non-terminals
@@ -390,13 +406,17 @@ impl Grammar {
 
         // Register externals
         for external in &self.externals {
+            // The scanner declaration can be shadowed by a syntax rule.
+            // Register its distinct kind without replacing the rule's facts.
+            let name = external.kind_name(self);
+            let private = name != external.name;
             let metadata = SymbolMetadata {
-                visible: true,
+                visible: !private,
                 named: false,
-                hidden: false,
+                hidden: private,
                 terminal: true,
             };
-            registry.try_register(&external.name, metadata)?;
+            registry.try_register(name, metadata)?;
         }
 
         Ok(registry)
@@ -539,6 +559,32 @@ pub struct ExternalToken {
     pub name: String,
     /// Symbol ID for the external token
     pub symbol_id: SymbolId,
+}
+
+impl ExternalToken {
+    fn private_kind(id: SymbolId) -> String {
+        format!("_adze_external_{}", id.0)
+    }
+
+    /// Return the syntax kind for this scanner declaration in `grammar`.
+    ///
+    /// The declaration name is authoritative. When a syntax rule owns that
+    /// name, the grammar builder records a private kind for the scanner ID.
+    /// Trailing underscores disambiguate it from user names. Require both
+    /// the matching ID and the rule owner, even for deserialized grammars.
+    pub fn kind_name<'a>(&'a self, grammar: &'a Grammar) -> &'a str {
+        if let Some(label) = grammar.rule_names.get(&self.symbol_id)
+            && label != &self.name
+            && label.starts_with("_adze_external_")
+            && label.trim_end_matches('_') == Self::private_kind(self.symbol_id)
+            && grammar.all_rules().any(|rule| {
+                rule.lhs != self.symbol_id && grammar.rule_names.get(&rule.lhs) == Some(&self.name)
+            })
+        {
+            return label;
+        }
+        &self.name
+    }
 }
 
 // Type-safe IDs
@@ -1345,8 +1391,13 @@ impl Grammar {
             // first-rule start keeps that start (#979, #980).
             let mut helper_rules: Vec<Rule> = Vec::new();
 
-            // Collect all current rules
-            for (_lhs, rules) in &self.rules {
+            // An empty bucket reserves its ID but contributes no production.
+            // Keep it across passes without giving it a dense RuleId.
+            let mut reserved_ids = Vec::new();
+            for (lhs, rules) in &self.rules {
+                if rules.is_empty() {
+                    reserved_ids.push(*lhs);
+                }
                 for (alternative, rule) in rules.iter().enumerate() {
                     all_rules.push((alternative, rule.clone()));
                 }
@@ -1655,6 +1706,9 @@ impl Grammar {
             }
             for helper_rule in helper_rules {
                 self.add_rule(helper_rule);
+            }
+            for id in reserved_ids {
+                self.rules.entry(id).or_default();
             }
             // Keep alias entries for productions with no rule in this pass.
             for (production_id, sequence) in alias_snapshot {

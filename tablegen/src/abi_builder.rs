@@ -541,28 +541,72 @@ mod tests {
 
     #[test]
     fn binding_refuses_to_clear_an_external_extras_metadata() {
-        let grammar = adze_ir::builder::GrammarBuilder::new("external_extra")
-            .token("a", "a")
-            .external("trivia")
-            .extra("trivia")
-            .rule("root", vec!["a"])
-            .start("root")
-            .build();
-        let sets = adze_glr_core::FirstFollowSets::compute(&grammar).unwrap();
-        let table = adze_glr_core::build_lr1_automaton(&grammar, &sets).unwrap();
-        let external = grammar.externals[0].symbol_id;
-        assert_eq!(grammar.extras, [external]);
-        let col = table.symbol_to_index[&external];
-        assert_eq!(table.action_table[0][col], [Action::Shift(StateId(0))]);
-        let metadata = AbiLanguageBuilder::new(&grammar, &table)
-            .generate_symbol_metadata()
+        for reserved in [false, true] {
+            let mut grammar = adze_ir::builder::GrammarBuilder::new("external_extra")
+                .token("a", "a")
+                .external("trivia")
+                .extra("trivia")
+                .rule("root", vec!["a"])
+                .start("root")
+                .build();
+            if reserved {
+                grammar
+                    .rules
+                    .entry(grammar.externals[0].symbol_id)
+                    .or_default();
+            }
+            let sets = adze_glr_core::FirstFollowSets::compute(&grammar).unwrap();
+            let table = adze_glr_core::build_lr1_automaton(&grammar, &sets).unwrap();
+            let external = grammar.externals[0].symbol_id;
+            assert_eq!(grammar.extras, [external]);
+            let col = table.symbol_to_index[&external];
+            assert_eq!(table.action_table[0][col], [Action::Shift(StateId(0))]);
+            let metadata = AbiLanguageBuilder::new(&grammar, &table)
+                .generate_symbol_metadata()
+                .unwrap();
+            let flags: u8 = metadata[col]
+                .to_string()
+                .trim_end_matches("u8")
+                .parse()
+                .unwrap();
+            assert_ne!(flags & 4, 0, "dropped external extra at column {col}");
+        }
+    }
+
+    #[test]
+    fn external_extra_retains_its_metadata_in_static_and_serialized_languages() {
+        for wrapped in [false, true] {
+            let builder = adze_ir::builder::GrammarBuilder::new("static_extra")
+                .token("a", "a")
+                .external("trivia")
+                .rule("root", vec!["a"])
+                .start("root");
+            let grammar = if wrapped {
+                builder.rule("comment", vec!["trivia"]).extra("comment")
+            } else {
+                builder.extra("trivia")
+            }
+            .try_build()
             .unwrap();
-        let flags: u8 = metadata[col]
-            .to_string()
-            .trim_end_matches("u8")
-            .parse()
-            .unwrap();
-        assert_ne!(flags & 4, 0, "dropped external extra at column {col}");
+            let sets = adze_glr_core::FirstFollowSets::compute(&grammar).unwrap();
+            let table = adze_glr_core::build_lr1_automaton(&grammar, &sets).unwrap();
+            let external = grammar.externals[0].symbol_id;
+            let col = table.symbol_to_index[&external];
+            let static_flags = crate::language_gen::LanguageGenerator::new(&grammar, &table)
+                .generate_symbol_metadata_public();
+            let json = crate::serializer::serialize_language(&grammar, &table, None).unwrap();
+            let language: crate::serializer::SerializableLanguage =
+                serde_json::from_str(&json).unwrap();
+            let pos = language
+                .symbol_names
+                .iter()
+                .position(|n| n == "trivia")
+                .unwrap();
+            assert_eq!(
+                (static_flags[col] & 7, language.symbol_metadata[pos] & 7),
+                (7, 7)
+            );
+        }
     }
 
     #[test]

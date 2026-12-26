@@ -12,21 +12,21 @@ pub(super) struct SymbolPartitions {
 
 impl SymbolPartitions {
     pub(super) fn collect(grammar: &Grammar) -> Result<Self, GLRError> {
-        let nonterminal_symbols: BTreeSet<SymbolId> = grammar.rules.keys().copied().collect();
-        let external_symbols: BTreeSet<SymbolId> =
-            grammar.externals.iter().map(|e| e.symbol_id).collect();
-        let mut rhs_terminals: BTreeSet<SymbolId> = BTreeSet::new();
-        for rule in grammar.all_rules() {
-            for sym in &rule.rhs {
-                if let Symbol::Terminal(id) = sym {
-                    rhs_terminals.insert(*id);
-                }
-            }
-        }
+        let crate::first_follow::InputSymbols {
+            nonterminal_symbols,
+            external_symbols,
+            rhs_terminals,
+        } = crate::first_follow::validate_input_symbols(
+            grammar,
+            crate::first_follow::SymbolUse::Table,
+        )?;
 
         let max_symbol = grammar
             .tokens
             .keys()
+            // Augmentation appends a new bucket. Reusing even an empty
+            // bucket would insert the seed before existing dense rule IDs.
+            .chain(grammar.rules.keys())
             .chain(grammar.rule_names.keys())
             .chain(nonterminal_symbols.iter())
             .chain(external_symbols.iter())
@@ -105,6 +105,9 @@ pub(super) fn build_symbol_index(
         .keys()
         .cloned()
         .filter(|id| !symbol_to_index.contains_key(id))
+        // An unused empty bucket reserves its identity during augmentation
+        // but supplies no LHS. Start and RHS ownership are checked separately.
+        .filter(|id| !grammar.rules.get(id).is_some_and(Vec::is_empty))
         .collect();
     other_symbols.sort_by_key(|s| s.0);
     if !other_symbols.is_empty() {
@@ -208,6 +211,10 @@ mod tests {
     #[test]
     fn partitions_collect_ignores_nonterminal_symbols_in_rhs_terminals() {
         let mut grammar = Grammar::new("g".to_string());
+        grammar.externals.push(ExternalToken {
+            name: "scanner".to_string(),
+            symbol_id: SymbolId(5),
+        });
         grammar.rules.insert(
             SymbolId(2),
             vec![rule_with_rhs(
@@ -223,6 +230,7 @@ mod tests {
         let parts = SymbolPartitions::collect(&grammar).expect("collect should succeed");
         // Only Symbol::Terminal contributions show up in rhs_terminals.
         assert!(parts.rhs_terminals.is_empty());
+        assert_eq!(parts.external_symbols, BTreeSet::from([SymbolId(5)]));
     }
 
     #[test]

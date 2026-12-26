@@ -771,6 +771,44 @@ fn main() {
         )
         .unwrap();
     }
+    for (name, compress_tables, extra, reserved) in [
+        ("dense_shadow", false, false, false),
+        ("paired_shadow", true, false, false),
+        ("dense_shadow_extra", false, true, false),
+        ("paired_shadow_extra", true, true, false),
+        ("dense_shadow_reserved", false, true, true),
+        ("paired_shadow_reserved", true, true, true),
+    ] {
+        let builder = adze_ir::builder::GrammarBuilder::new(name)
+            .external("item")
+            .rule("root", vec!["item"])
+            .token("value", "a")
+            .start("root");
+        let mut grammar = if extra {
+            builder
+                .extra("item")
+                .rule("item", vec!["value", "end_item"])
+                .token("end_item", "b")
+        } else {
+            builder.rule("item", vec!["value"])
+        }
+        .try_build()
+        .unwrap();
+        if reserved {
+            grammar
+                .rules
+                .entry(grammar.externals[0].symbol_id)
+                .or_default();
+        }
+        build_parser(
+            grammar,
+            BuildOptions {
+                compress_tables,
+                ..BuildOptions::default()
+            },
+        )
+        .unwrap();
+    }
     for (name, compress_tables, wrapped) in [
         ("dense_external", false, false),
         ("paired_external", true, false),

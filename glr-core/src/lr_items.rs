@@ -175,8 +175,17 @@ impl ItemSet {
         let Ok(rules) = RuleIndex::new(grammar) else {
             return next;
         };
+        let alias = match symbol {
+            Symbol::Terminal(id) => Some(Symbol::External(*id)),
+            Symbol::External(id) if grammar.externals.iter().any(|e| e.symbol_id == *id) => {
+                Some(Symbol::Terminal(*id))
+            }
+            _ => None,
+        };
         for item in &self.items {
-            if rules.suffix(item).and_then(|rhs| rhs.first()) == Some(symbol) {
+            if let Some([next_symbol, ..]) = rules.suffix(item)
+                && (next_symbol == symbol || Some(next_symbol) == alias.as_ref())
+            {
                 next.add_item(item.advanced());
             }
         }
@@ -188,12 +197,37 @@ impl ItemSet {
 
     /// Distinct transitions in the same Symbol order as the reference scan.
     /// The source is sorted and the dot always advances by exactly one, so the
-    /// members of each kernel are already sorted and distinct.
+    /// members of each spelling's kernel are already sorted and distinct.
     fn kernels<'g>(&self, rules: &RuleIndex<'g>) -> BTreeMap<&'g Symbol, Vec<LRItem>> {
         let mut kernels: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        let mut has_external = false;
         for item in &self.items {
             if let Some([symbol, ..]) = rules.suffix(item) {
+                has_external |= matches!(symbol, Symbol::External(_));
                 kernels.entry(symbol).or_default().push(item.advanced());
+            }
+        }
+        // A scanner token can also carry ordinary token metadata. When both
+        // spellings occur in one state the table has only one (state, ID)
+        // transition. Combine those kernels before interning the target.
+        // Keep the old discovery order in every state without an overlap.
+        if has_external {
+            let shared: Vec<_> = kernels
+                .keys()
+                .filter_map(|symbol| match symbol {
+                    Symbol::External(id) if kernels.contains_key(&Symbol::Terminal(*id)) => {
+                        Some(*id)
+                    }
+                    _ => None,
+                })
+                .collect();
+            for id in shared {
+                if let Some(external) = kernels.remove(&Symbol::External(id))
+                    && let Some(kernel) = kernels.get_mut(&Symbol::Terminal(id))
+                {
+                    kernel.extend(external);
+                    kernel.sort_unstable();
+                }
             }
         }
         kernels

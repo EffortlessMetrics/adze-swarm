@@ -7,6 +7,144 @@ use indexmap::IndexMap;
 
 const FIRST_FOLLOW_OPERATION: &str = "FIRST/FOLLOW computation";
 
+/// Classify the source before expansion can move references to helper rules.
+/// A token entry can describe a rule or a scanner token. A *reference* must
+/// be executable with distinct input columns, goto columns and FOLLOW EOF.
+/// Both LR builders consume exactly these sets, including RHS-only terminals.
+pub(crate) struct InputSymbols {
+    pub(crate) nonterminal_symbols: std::collections::BTreeSet<SymbolId>,
+    pub(crate) external_symbols: std::collections::BTreeSet<SymbolId>,
+    pub(crate) rhs_terminals: std::collections::BTreeSet<SymbolId>,
+}
+
+pub(crate) enum SymbolUse {
+    FirstFollow,
+    Table,
+}
+
+pub(crate) fn validate_input_symbols(
+    grammar: &Grammar,
+    purpose: SymbolUse,
+) -> Result<InputSymbols, GLRError> {
+    use std::collections::BTreeSet;
+
+    let owners: BTreeSet<_> = grammar.all_rules().map(|rule| rule.lhs).collect();
+    let mut externals = BTreeSet::new();
+    let mut terminals = BTreeSet::new();
+    for external in &grammar.externals {
+        let id = external.symbol_id;
+        if owners.contains(&id) || !externals.insert(id) {
+            return Err(GLRError::InvalidSymbolState {
+                operation: format!(
+                    "analysis of grammar '{}', external token '{}' uses symbol {}. Assign each scanner slot a unique symbol ID distinct from all rule owners",
+                    grammar.name, external.name, id.0,
+                ),
+            });
+        }
+    }
+
+    let mut pending = Vec::new();
+    for rule in grammar.all_rules() {
+        pending.extend(rule.rhs.iter().rev());
+        while let Some(symbol) = pending.pop() {
+            let (id, kind) = match symbol {
+                Symbol::Terminal(id) => (*id, "a terminal"),
+                Symbol::External(id) => (*id, "an external token"),
+                Symbol::NonTerminal(id) if !owners.contains(id) => {
+                    let defined_as = if grammar.tokens.contains_key(id) {
+                        "token"
+                    } else if externals.contains(id) {
+                        "external token"
+                    } else if matches!(purpose, SymbolUse::FirstFollow) {
+                        // Partial grammars can ask for FIRST on a forward
+                        // reference. It contributes no tokens. Executable
+                        // tables still require an actual goto owner.
+                        continue;
+                    } else {
+                        return Err(GLRError::InvalidSymbolState {
+                            operation: format!(
+                                "analysis of grammar '{}', rule {} uses symbol {} as a nonterminal with no rule. Define the symbol before building a table",
+                                grammar.name, rule.lhs.0, id.0,
+                            ),
+                        });
+                    };
+                    return Err(GrammarError::SymbolCategoryMismatch {
+                        symbol: *id,
+                        referencing_rule: rule.lhs,
+                        referenced_as: "nonterminal",
+                        defined_as,
+                    }
+                    .into());
+                }
+                Symbol::Optional(inner) | Symbol::Repeat(inner) | Symbol::RepeatOne(inner) => {
+                    pending.push(inner.as_ref());
+                    continue;
+                }
+                Symbol::Sequence(items) | Symbol::Choice(items) => {
+                    pending.extend(items.iter().rev());
+                    continue;
+                }
+                Symbol::NonTerminal(_) | Symbol::Epsilon => continue,
+            };
+            let reason = if id == SymbolId(0)
+                && !owners.contains(&id)
+                && !grammar.tokens.contains_key(&id)
+                && !externals.contains(&id)
+            {
+                "undeclared symbol 0 denotes EOF"
+            } else if owners.contains(&id) {
+                // Preserve the typed IR error for a reference whose only
+                // declaration is a rule.
+                if matches!(symbol, Symbol::Terminal(_)) && !grammar.tokens.contains_key(&id) {
+                    return Err(GrammarError::SymbolCategoryMismatch {
+                        symbol: id,
+                        referencing_rule: rule.lhs,
+                        referenced_as: "terminal",
+                        defined_as: "rule",
+                    }
+                    .into());
+                }
+                "the same symbol owns a rule and cannot supply a terminal column"
+            } else if matches!(symbol, Symbol::External(_)) && !externals.contains(&id) {
+                "no scanner slot declares that ID"
+            } else {
+                if matches!(symbol, Symbol::Terminal(_)) {
+                    terminals.insert(id);
+                }
+                continue;
+            };
+            return Err(GLRError::InvalidSymbolState {
+                operation: format!(
+                    "analysis of grammar '{}', rule {} uses symbol {} as {kind}, but {reason}. Declare the input with a distinct symbol ID",
+                    grammar.name, rule.lhs.0, id.0,
+                ),
+            });
+        }
+    }
+
+    for id in &grammar.extras {
+        // A lexical wrapper may be a nonterminal. No extra can name a
+        // synthetic EOF or augmented start allocated after this check.
+        if !(grammar.tokens.contains_key(id)
+            || terminals.contains(id)
+            || externals.contains(id)
+            || owners.contains(id))
+        {
+            return Err(GLRError::InvalidSymbolState {
+                operation: format!(
+                    "analysis of grammar '{}', extra symbol {} must identify an existing token or rule",
+                    grammar.name, id.0,
+                ),
+            });
+        }
+    }
+    Ok(InputSymbols {
+        nonterminal_symbols: owners,
+        external_symbols: externals,
+        rhs_terminals: terminals,
+    })
+}
+
 /// FIRST/FOLLOW sets computation for GLR parsing
 #[derive(Debug, Clone)]
 pub struct FirstFollowSets {
@@ -20,6 +158,7 @@ pub struct FirstFollowSets {
 #[derive(Debug)]
 struct FirstFollowBuilder<'grammar> {
     grammar: &'grammar Grammar,
+    external_symbols: std::collections::BTreeSet<SymbolId>,
     first: IndexMap<SymbolId, FixedBitSet>,
     follow: IndexMap<SymbolId, FixedBitSet>,
     nullable: FixedBitSet,
@@ -27,7 +166,10 @@ struct FirstFollowBuilder<'grammar> {
 }
 
 impl<'grammar> FirstFollowBuilder<'grammar> {
-    fn new(grammar: &'grammar Grammar) -> Self {
+    fn new(
+        grammar: &'grammar Grammar,
+        external_symbols: std::collections::BTreeSet<SymbolId>,
+    ) -> Self {
         let symbol_count = symbol_count(grammar);
         let mut first = IndexMap::new();
         let mut follow = IndexMap::new();
@@ -45,6 +187,7 @@ impl<'grammar> FirstFollowBuilder<'grammar> {
 
         Self {
             grammar,
+            external_symbols,
             first,
             follow,
             nullable: FixedBitSet::with_capacity(symbol_count),
@@ -140,7 +283,14 @@ impl<'grammar> FirstFollowBuilder<'grammar> {
         if let Some(start_symbol) = crate::grammar_start::analysis_start_symbol(self.grammar)
             && let Some(follow_set) = self.follow.get_mut(&start_symbol)
         {
-            follow_set.insert(0); // EOF symbol
+            // Public grammar IDs and compact table columns are distinct
+            // domains. Preserve the historical FOLLOW bit unless zero is
+            // declared. symbol_count reserves one spare bit above every
+            // possible input, including when u16::MAX is in use.
+            let zero = SymbolId(0);
+            let declared =
+                self.grammar.tokens.contains_key(&zero) || self.external_symbols.contains(&zero);
+            follow_set.insert(if declared { self.symbol_count - 1 } else { 0 });
         }
     }
 
@@ -161,8 +311,12 @@ impl<'grammar> FirstFollowBuilder<'grammar> {
         let mut changed = false;
 
         for (i, symbol) in rule.rhs.iter().enumerate() {
-            let (Symbol::NonTerminal(id) | Symbol::External(id)) = symbol else {
-                continue;
+            let id = match symbol {
+                Symbol::NonTerminal(id) | Symbol::External(id) => id,
+                // The scanner has a single input column even when a rule
+                // references it as a terminal. Keep both sets of suffixes.
+                Symbol::Terminal(id) if self.external_symbols.contains(id) => id,
+                _ => continue,
             };
 
             let remaining = &rule.rhs[i + 1..];
@@ -185,6 +339,12 @@ impl FirstFollowSets {
     /// Compute FIRST/FOLLOW sets for the given grammar with automatic normalization.
     ///
     /// This method automatically normalizes complex symbols (Repeat, Choice, etc.) before computation.
+    ///
+    /// # Errors
+    ///
+    /// Rejects input symbols that collide with EOF or a rule owner before
+    /// rewriting the grammar. Propagates IR normalization errors, including
+    /// helper exhaustion, through [`GLRError::GrammarError`].
     ///
     /// # Examples
     ///
@@ -212,14 +372,18 @@ impl FirstFollowSets {
     /// ```
     #[must_use = "computation result must be checked"]
     pub fn compute_normalized(grammar: &mut Grammar) -> Result<Self, GLRError> {
+        let inputs = validate_input_symbols(grammar, SymbolUse::FirstFollow)?;
         // Normalize the grammar to convert complex symbols to simple rules
         grammar.try_normalize()?;
 
         // Now compute FIRST/FOLLOW sets on the normalized grammar
-        Self::compute(grammar)
+        FirstFollowBuilder::new(grammar, inputs.external_symbols).compute()
     }
 
     /// Compute FIRST/FOLLOW sets for the given grammar.
+    ///
+    /// Checks the same input symbol constraints as [`Self::compute_normalized`]
+    /// and leaves the caller's grammar unchanged.
     ///
     /// # Examples
     ///
@@ -243,10 +407,11 @@ impl FirstFollowSets {
     /// ```
     #[must_use = "computation result must be checked"]
     pub fn compute(grammar: &Grammar) -> Result<Self, GLRError> {
+        let inputs = validate_input_symbols(grammar, SymbolUse::FirstFollow)?;
         let mut normalized_grammar = grammar.clone();
         normalized_grammar.try_normalize()?;
 
-        FirstFollowBuilder::new(&normalized_grammar).compute()
+        FirstFollowBuilder::new(&normalized_grammar, inputs.external_symbols).compute()
     }
 
     /// Get FIRST set of a sequence of symbols
@@ -270,7 +435,10 @@ impl FirstFollowSets {
         self.first.get(&symbol)
     }
 
-    /// Get FOLLOW set for a symbol
+    /// Get the FOLLOW set for a symbol. Input bits use public grammar IDs.
+    /// EOF is bit zero unless a token or external declares ID zero. In that
+    /// case EOF is the spare bit at `set.len() - 1`. Keep this index as
+    /// `usize` since it can exceed the range of [`SymbolId`].
     pub fn follow(&self, symbol: SymbolId) -> Option<&FixedBitSet> {
         self.follow.get(&symbol)
     }
