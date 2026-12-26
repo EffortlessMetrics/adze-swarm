@@ -21,6 +21,9 @@ impl SymbolPartitions {
         let max_symbol = grammar
             .tokens
             .keys()
+            // Augmentation appends a new bucket. Reusing even an empty
+            // bucket would insert the seed before existing dense rule IDs.
+            .chain(grammar.rules.keys())
             .chain(grammar.rule_names.keys())
             .chain(nonterminal_symbols.iter())
             .chain(external_symbols.iter())

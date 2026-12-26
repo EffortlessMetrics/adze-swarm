@@ -4,8 +4,17 @@ use std::collections::BTreeMap;
 
 pub(super) fn build_symbol_metadata(grammar: &Grammar) -> Vec<SymbolMetadata> {
     let mut symbol_metadata = Vec::new();
+    // The same ID may carry token annotations for a scanner slot or a
+    // rule. Publish one record per owner, in source order within each
+    // partition. Empty buckets and misplaced keys are not declarations.
+    let owners: indexmap::IndexSet<_> = grammar.all_rules().map(|rule| rule.lhs).collect();
+    let scanners: std::collections::BTreeSet<_> =
+        grammar.externals.iter().map(|e| e.symbol_id).collect();
 
     for (symbol_id, token) in &grammar.tokens {
+        if owners.contains(symbol_id) || scanners.contains(symbol_id) {
+            continue;
+        }
         let visible = !token.name.starts_with('_');
         symbol_metadata.push(SymbolMetadata {
             name: token.name.clone(),
@@ -19,7 +28,7 @@ pub(super) fn build_symbol_metadata(grammar: &Grammar) -> Vec<SymbolMetadata> {
         });
     }
 
-    for symbol_id in grammar.rules.keys() {
+    for symbol_id in &owners {
         let name = grammar
             .rule_names
             .get(symbol_id)

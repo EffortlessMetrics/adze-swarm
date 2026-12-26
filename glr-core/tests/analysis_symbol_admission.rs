@@ -283,6 +283,78 @@ fn a_missing_rule_cannot_be_aliased_to_a_synthetic_symbol() {
     }
 }
 
+fn root_and_child(g: &Grammar, child: u16) {
+    let ff = FirstFollowSets::compute(g).unwrap();
+    assert!(ff.follow(SymbolId(1)).unwrap().contains(0));
+    for table in [
+        build_lr1_automaton(g, &ff).unwrap(),
+        build_lr1_automaton_v2(g, &ff).unwrap(),
+    ] {
+        assert_eq!(table.start_symbol, SymbolId(1));
+        assert!(!table.nonterminal_to_index.contains_key(&SymbolId(5)));
+        let parsed = adze_glr_core::Driver::new(&table)
+            .parse_tokens([(3, 0, 1)])
+            .unwrap();
+        let view = parsed.view();
+        let &[root] = view.roots() else {
+            panic!("expected one root")
+        };
+        assert_eq!(view.kind(root), 1);
+        let &[inner] = view.best_children(root) else {
+            panic!("expected one child")
+        };
+        assert_eq!(view.kind(inner), u32::from(child));
+        assert_eq!((view.span(root).start, view.span(root).end), (0, 1));
+    }
+}
+
+#[test]
+fn an_empty_bucket_cannot_reorder_synthetic_start_reductions() {
+    let mut g = grammar(Symbol::Terminal(SymbolId(3)));
+    g.rules.shift_insert(0, SymbolId(5), vec![]);
+    root_and_child(&g, 3);
+}
+
+#[test]
+fn a_misplaced_rule_cannot_be_replaced_by_the_synthetic_start() {
+    let mut g = grammar(Symbol::NonTerminal(SymbolId(2)));
+    let misplaced = g.rules.shift_remove(&SymbolId(2)).unwrap();
+    g.rules.shift_insert(0, SymbolId(5), misplaced);
+    root_and_child(&g, 2);
+}
+
+#[test]
+fn legacy_start_uses_the_first_actual_lhs_after_empty_buckets() {
+    let mut g = grammar(Symbol::Terminal(SymbolId(3)));
+    g.start_symbol = None;
+    g.rules.shift_insert(0, SymbolId(3), vec![]);
+    root_and_child(&g, 3);
+}
+
+#[test]
+fn terminal_and_rule_metadata_follow_actual_owners() {
+    let mut g = grammar(Symbol::NonTerminal(SymbolId(2)));
+    g.rules.entry(SymbolId(3)).or_default();
+    let misplaced = g.rules.shift_remove(&SymbolId(2)).unwrap();
+    g.rules.shift_insert(0, SymbolId(8), misplaced);
+    let ff = FirstFollowSets::compute(&g).unwrap();
+    for table in [
+        build_lr1_automaton(&g, &ff).unwrap(),
+        build_lr1_automaton_v2(&g, &ff).unwrap(),
+    ] {
+        let metadata: Vec<_> = table
+            .symbol_metadata
+            .iter()
+            .filter(|m| m.symbol_id != table.eof_symbol)
+            .map(|m| (m.symbol_id.0, m.name.as_str(), m.is_terminal))
+            .collect();
+        assert_eq!(
+            metadata,
+            [(3, "x", true), (2, "rule_2", false), (1, "rule_1", false)]
+        );
+    }
+}
+
 #[test]
 fn a_disjoint_rule_and_its_external_column_are_required() {
     let mut g = grammar(Symbol::NonTerminal(SymbolId(2)));
