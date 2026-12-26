@@ -8,7 +8,9 @@ use crate::{
 };
 use adze_glr_core::{Action, ParseTable};
 use adze_ir::{StateId, SymbolId};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+
+mod validation;
 
 /// Compressed parse table representation
 pub struct CompressedParseTable {
@@ -55,14 +57,36 @@ pub struct CompressedTables {
 }
 
 impl CompressedTables {
-    /// Validate compressed tables against original parse table
+    /// Check the compressed rows against the original parse table.
+    ///
+    /// ACTION entries must preserve the compressor's ordered leaf actions,
+    /// including each competing syntax rule. GOTO runs may use different
+    /// segment boundaries but must reproduce every cell, including missing
+    /// transitions. This checks the encoding of the supplied table, without
+    /// deciding whether its grammar accepts the intended language.
     #[must_use = "validation result must be checked"]
     pub fn validate(&self, parse_table: &ParseTable) -> Result<()> {
         let state_count = parse_table.state_count;
         let symbol_count = parse_table.symbol_count;
 
         // Length checks
-        let expected_rows = state_count + 1;
+        let expected_rows = state_count.checked_add(1).ok_or_else(|| {
+            TableGenError::InvalidTable("state count leaves no room for an end offset".into())
+        })?;
+        if state_count == 0 {
+            return Err(TableGenError::InvalidTable(
+                "source table has no parse states".into(),
+            ));
+        }
+        if parse_table.action_table.len() != state_count
+            || parse_table.goto_table.len() != state_count
+        {
+            return Err(TableGenError::InvalidTable(format!(
+                "source state count {state_count} disagrees with {} action and {} goto rows",
+                parse_table.action_table.len(),
+                parse_table.goto_table.len()
+            )));
+        }
         if self.action_table.row_offsets.len() != expected_rows {
             return Err(TableGenError::InvalidTable(format!(
                 "action row_offsets length {} does not match state_count + 1 ({expected_rows})",
@@ -96,6 +120,11 @@ impl CompressedTables {
                 self.goto_table.data.len(),
             ),
         ] {
+            if row_offsets.first() != Some(&0) {
+                return Err(TableGenError::InvalidTable(format!(
+                    "{name} row offsets must start at zero"
+                )));
+            }
             for i in 1..row_offsets.len() {
                 if row_offsets[i] < row_offsets[i - 1] {
                     return Err(TableGenError::InvalidTable(format!(
@@ -151,6 +180,15 @@ impl CompressedTables {
                 ))
             })?;
 
+        let eof_symbol = u16::try_from(eof_col)
+            .ok()
+            .filter(|_| eof_col < symbol_count)
+            .ok_or_else(|| {
+                TableGenError::InvalidTable(format!(
+                    "EOF column {eof_col} outside the compressed symbol domain of {symbol_count} columns"
+                ))
+            })?;
+
         // Invariant: if a state accepts in the source table, the compressed table must
         // still expose an Accept action at the EOF column for that state.
         for state in 0..parse_table.state_count {
@@ -159,7 +197,7 @@ impl CompressedTables {
                 .is_some_and(|cell| cell.iter().any(|a| matches!(a, Action::Accept)));
 
             if source_accept_on_eof
-                && !state_has_accept_on_symbol(&self.action_table, state, eof_col as u16)
+                && !state_has_accept_on_symbol(&self.action_table, state, eof_symbol)
             {
                 return Err(TableGenError::Compression(format!(
                     "Accept-on-EOF lost in compression at state {} (EOF column {})",
@@ -213,7 +251,7 @@ impl CompressedTables {
             }
         }
 
-        Ok(())
+        self.check_row_contents(parse_table)
     }
 }
 
@@ -354,10 +392,13 @@ impl TableCompressor {
     /// Compress a parse table into compact ACTION/GOTO forms.
     ///
     /// * `parse_table` — LR(1) automaton from `glr-core`.
-    /// * `token_indices` — column indices including EOF from `collect_token_indices`.
+    /// * `token_indices` — strictly increasing column indices including EOF from `collect_token_indices`.
     /// * `start_can_be_empty` — whether the start symbol is nullable.
     ///
-    /// Returns compressed tables suitable for embedding.
+    /// Returns compressed tables suitable for embedding. With an explicitly
+    /// nullable start, the initial EOF check also sees accept and reduce
+    /// actions in a one-level fork. The direct-action inference helper
+    /// [`crate::eof_accepts_or_reduces`] does not infer this case.
     ///
     /// ```
     /// use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
@@ -387,26 +428,11 @@ impl TableCompressor {
         token_indices: &[usize],
         start_can_be_empty: bool,
     ) -> Result<CompressedTables> {
-        // Convert token_indices to FxHashSet for O(1) membership checks with better performance
-        use rustc_hash::FxHashSet;
-
-        // Debug assertions to verify invariants (zero cost in release builds)
-        debug_assert!(
-            token_indices.windows(2).all(|w| w[0] < w[1]),
-            "token_indices must be strictly increasing (sorted and deduped)"
-        );
-
-        // Only assert EOF presence if the parse table actually exposes an EOF mapping
-        // Don't assume EOF is at column 0 - derive it from symbol_to_index using the actual eof_symbol
-        if let Some(&eof_idx) = parse_table.symbol_to_index.get(&parse_table.eof_symbol) {
-            debug_assert!(
-                token_indices.contains(&eof_idx),
-                "token_indices must contain EOF column (derived from symbol_to_index)"
-            );
+        if !token_indices.is_sorted_by(|a, b| a < b) {
+            return Err(TableGenError::InvalidTable(
+                "token_indices must be strictly increasing (sorted and deduped)".into(),
+            ));
         }
-
-        let token_set: FxHashSet<usize> = token_indices.iter().copied().collect();
-
         // Fetch EOF column index once and reuse it everywhere
         // Use parse_table.eof_symbol instead of hardcoded SymbolId(0) since EOF symbol
         // is computed as max_symbol + 1 in build_lr1_automaton
@@ -417,9 +443,27 @@ impl TableCompressor {
                 format!("EOF (symbol {}) not found in symbol_to_index map - this is a critical invariant violation", parse_table.eof_symbol.0)
             ))?;
 
+        if token_indices.binary_search(&eof_idx).is_err() {
+            return Err(TableGenError::InvalidTable(format!(
+                "token_indices must contain EOF column {eof_idx}"
+            )));
+        }
+        if let Some(&index) = token_indices.last()
+            && (index >= parse_table.symbol_count || u16::try_from(index).is_err())
+        {
+            return Err(TableGenError::InvalidTable(format!(
+                "token_indices column {index} outside the compressed symbol domain"
+            )));
+        }
+
         // Validation: Ensure state 0 has at least one token shift action
         // This catches the "state 0 bug" where no tokens can be shifted from the initial state
         if let Some(state0_actions) = parse_table.action_table.first() {
+            // Both action expansion and the diagnostic formatter inspect
+            // these cells before the normal per-row encoding checks.
+            for cell in state0_actions {
+                validate_abi_cell(cell)?;
+            }
             // Check if any token column has a shift action
             let has_token_shift = token_indices.iter().any(|&idx| {
                 state0_actions.get(idx).is_some_and(|cell| {
@@ -433,7 +477,8 @@ impl TableCompressor {
             let eof_ok = !has_token_shift
                 && start_can_be_empty
                 && state0_actions.get(eof_idx).is_some_and(|cell| {
-                    cell.iter()
+                    abi_leaf_actions(cell)
+                        .iter()
                         .any(|a| matches!(a, Action::Accept | Action::Reduce(_)))
                 });
 
@@ -463,7 +508,7 @@ impl TableCompressor {
                             .unwrap_or_else(|| "unmapped".to_string())
                     };
 
-                    let type_str = if idx == eof_idx || token_set.contains(&idx) {
+                    let type_str = if token_indices.binary_search(&idx).is_ok() {
                         "TOKEN"
                     } else {
                         "NT"
@@ -547,36 +592,11 @@ impl TableCompressor {
         let mut row_offsets = Vec::new();
         let mut default_actions = Vec::new();
 
-        // Create inverse mapping from index to symbol ID
-        let mut index_to_symbol = HashMap::new();
-        for (&symbol_id, &index) in symbol_to_index {
-            index_to_symbol.insert(index, symbol_id);
-        }
-
-        for action_row in action_table.iter() {
-            // Find the most common action across all cells
-            let mut action_counts: HashMap<Action, usize> = HashMap::new();
-            let mut _has_shift = false;
-            let mut _has_accept = false;
-
-            // Collect all actions from all cells in this row
-            for action_cell in action_row {
-                for action in action_cell {
-                    *action_counts.entry(action.clone()).or_insert(0) += 1;
-                    match action {
-                        Action::Shift(_) => _has_shift = true,
-                        Action::Accept => _has_accept = true,
-                        _ => {}
-                    }
-                }
-            }
-
-            let _most_common = action_counts
-                .iter()
-                .max_by_key(|(_, count)| *count)
-                .map(|(action, _)| action.clone())
-                .unwrap_or(Action::Error);
-
+        // Columns already identify their positions. Retain the public map
+        // argument for compatibility. Avoid counting, hashing or cloning
+        // actions before checking the ABI's fork-depth bound.
+        let _ = symbol_to_index;
+        for action_row in action_table {
             // Default action optimization is currently disabled by design.
             // The runtime does not use the default_actions array, so we encode all actions explicitly
             // and populate default_actions with Action::Error as a placeholder.
@@ -777,8 +797,13 @@ mod tests {
                 default_actions: vec![Action::Error],
             },
             goto_table: CompressedGotoTable {
-                data: vec![],
-                row_offsets: vec![0, 0],
+                // make_minimal_table pads through symbol 1. Both columns
+                // encode a missing transition, even in this empty grammar.
+                data: vec![CompressedGotoEntry::RunLength {
+                    state: u16::MAX,
+                    count: 2,
+                }],
+                row_offsets: vec![0, 1],
             },
             small_table_threshold: 32768,
         };
