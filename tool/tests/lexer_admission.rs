@@ -32,6 +32,51 @@ pub mod {name} {{
 }
 
 #[test]
+fn public_capacity_precedes_scanner_width_only_for_exhausted_names() -> anyhow::Result<()> {
+    use adze_ir::{ExternalToken, Grammar, GrammarError, SymbolId};
+    use adze_tool::build_parser;
+
+    let dir = tempfile::tempdir()?;
+    // Grammar is public. Even a valid cache for its previous shape does
+    // not establish the capacity of the current name set.
+    for distinct in [true, false] {
+        let mut grammar = Grammar::new("capacity_and_slots".into());
+        grammar.try_get_or_build_registry()?;
+        grammar.externals = (0..=u16::MAX)
+            .map(|index| ExternalToken {
+                name: if distinct {
+                    format!("external_{index:05}")
+                } else {
+                    "shared".into()
+                },
+                symbol_id: SymbolId(index),
+            })
+            .collect();
+        let error = build_parser(grammar, options(dir.path(), distinct)).unwrap_err();
+        if distinct {
+            assert!(
+                matches!(
+                    error.downcast_ref::<GrammarError>(),
+                    Some(GrammarError::SymbolSpaceExhausted)
+                ),
+                "{error:#}"
+            );
+        } else {
+            assert!(error.downcast_ref::<GrammarError>().is_none(), "{error:#}");
+            let message = format!("{error:#}");
+            assert!(
+                message.contains("capacity_and_slots")
+                    && message.contains("65536 external scanner slots")
+                    && message.contains("at most 16"),
+                "{message}"
+            );
+        }
+        assert_eq!(fs::read_dir(dir.path())?.count(), 0);
+    }
+    Ok(())
+}
+
+#[test]
 fn external_scanner_limit_is_checked_before_constructing_the_automaton() -> anyhow::Result<()> {
     use adze_ir::builder::GrammarBuilder;
     use adze_tool::pure_rust_builder::build_parser;

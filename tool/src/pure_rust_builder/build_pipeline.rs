@@ -53,6 +53,12 @@ impl GeneratedParser {
 
 impl BuildPipeline {
     pub(super) fn new(mut grammar: Grammar, options: BuildOptions) -> Result<Self> {
+        // Imported IR can exceed both the name domain and the native
+        // scanner width. Preserve the builder's typed registry failure
+        // first. Check the current names even if a caller cached a registry
+        // before editing the grammar, but never renumber imported IDs.
+        let registry = grammar.try_build_registry()?;
+        grammar.symbol_registry.get_or_insert(registry);
         adze_tablegen::lexer_gen::prepare_native_lexer(&mut grammar)?;
         let grammar_name = grammar.name.clone();
         Ok(Self {
@@ -133,9 +139,6 @@ impl BuildPipeline {
     }
 
     fn prepare_grammar(&mut self) -> Result<FirstFollowSets> {
-        // Ensure the grammar has a symbol registry.
-        let _ = self.grammar.try_get_or_build_registry()?;
-
         // Desugar pattern wrappers into unit productions before computing sets
         // so the LR items expose terminal lookaheads.
         desugar_pattern_wrappers(&mut self.grammar)?;
