@@ -318,6 +318,10 @@ fn test_init_generates_buildable_project() {
     assert!(project_dir.join("tests/parse.rs").exists());
     assert!(project_dir.join("examples/parse.rs").exists());
 
+    let build = std::fs::read_to_string(project_dir.join("build.rs")).expect("generated build.rs");
+    assert!(build.contains("adze_tool::try_build_parsers("));
+    assert!(!build.contains("adze_tool::build_parsers("));
+
     let status = Command::new("cargo")
         .arg("test")
         .current_dir(&project_dir)

@@ -56,15 +56,13 @@ pure-rust = ["adze/pure-rust"]
     )
     .expect("write manifest");
     fs::write(project.join("src/lib.rs"), grammar).expect("write README grammar");
-    fs::write(
-        project.join("build.rs"),
-        r#"fn main() {
-    println!("cargo::rustc-check-cfg=cfg(adze_unsafe_attrs)");
-    adze_tool::build_parsers(&std::path::PathBuf::from("src/lib.rs"));
-}
-"#,
-    )
-    .expect("write build script");
+    let (_, setup) = readme
+        .split_once("Add a `build.rs`")
+        .expect("README build instructions");
+    let (_, script) = setup.split_once("```rust\n").expect("README build script");
+    let (script, _) = script.split_once("\n```").expect("complete build script");
+    assert!(script.contains("adze_tool::try_build_parsers("));
+    fs::write(project.join("build.rs"), script).expect("write README build script");
     fs::write(
         project.join("tests/conversion_contract.rs"),
         r#"use adze::errors::ParseErrorReason;

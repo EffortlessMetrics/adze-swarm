@@ -2,7 +2,35 @@
 
 use std::path::Path;
 
-pub(crate) fn run_pure_rust_builder(root_file: &Path, strict: bool) {
+use anyhow::Context;
+
+pub(super) fn build_required_or_panic(root_file: &Path) {
+    if let Err(error) = build_required(root_file) {
+        panic!("{error:#}");
+    }
+}
+
+pub(super) fn build_required(root_file: &Path) -> anyhow::Result<()> {
+    // The installed starter and the configuration DSL use this first
+    // diagnostic to identify the offending field in the authored source.
+    run_pure_rust_builder(root_file)
+        .inspect_err(|error| {
+            eprintln!("Failed to build pure-Rust parser: {error}");
+            // The CLI uses these lines to select the deepest grammar
+            // diagnostic instead of Cargo's build-script summary.
+            for cause in error.chain().skip(1) {
+                eprintln!("  Caused by: {cause}");
+            }
+        })
+        .with_context(|| {
+            format!(
+                "adze: failed to generate pure-Rust parsers from {}",
+                root_file.display()
+            )
+        })
+}
+
+pub(super) fn run_pure_rust_builder(root_file: &Path) -> anyhow::Result<()> {
     use crate::pure_rust_builder::{BuildOptions, build_parser_for_crate_with_inputs};
     let options = BuildOptions::default();
     // These are read by BuildParserOptions, BuildOptions, logging, or the
@@ -17,7 +45,7 @@ pub(crate) fn run_pure_rust_builder(root_file: &Path, strict: bool) {
     ] {
         println!("cargo:rerun-if-env-changed={variable}");
     }
-    let built = build_parser_for_crate_with_inputs(root_file, options.clone(), |inputs| {
+    let results = build_parser_for_crate_with_inputs(root_file, options.clone(), |inputs| {
         if let Err(error) = emit_input_watches(inputs, Path::new(&options.out_dir)) {
             // Optional generation may still fall through to C. Never admit an
             // untracked success if a discovered path cannot be represented.
@@ -25,32 +53,13 @@ pub(crate) fn run_pure_rust_builder(root_file: &Path, strict: bool) {
             return Err(error);
         }
         Ok(())
-    });
-    match built {
-        Ok(results) => {
-            for result in results {
-                if std::env::var("RUST_LOG")
-                    .ok()
-                    .unwrap_or_default()
-                    .contains("debug")
-                {
-                    println!("Built pure-Rust parser for {}", result.grammar_name);
-                }
-            }
-        }
-        Err(e) if strict => {
-            eprintln!("Failed to build pure-Rust parser: {}", e);
-            let mut source = e.source();
-            while let Some(err) = source {
-                eprintln!("  Caused by: {}", err);
-                source = err.source();
-            }
-            panic!("FATAL: Pure-Rust parser generation failed: {:#}", e);
-        }
-        Err(e) => {
-            println!("cargo:warning=Failed to build optional pure-Rust parser modules: {e}");
+    })?;
+    if std::env::var("RUST_LOG").is_ok_and(|log| log.contains("debug")) {
+        for result in results {
+            println!("Built pure-Rust parser for {}", result.grammar_name);
         }
     }
+    Ok(())
 }
 
 /// Source-directory watches observe the existing resolver's candidate topology

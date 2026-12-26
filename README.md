@@ -99,10 +99,11 @@ Add a `build.rs` pointing to the file that contains your `#[adze::grammar]` modu
 ```rust
 use std::path::PathBuf;
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo::rustc-check-cfg=cfg(adze_unsafe_attrs)");
     // src/lib.rs for library crates, src/main.rs for binary crates
-    adze_tool::build_parsers(&PathBuf::from("src/lib.rs"));
+    adze_tool::try_build_parsers(&PathBuf::from("src/lib.rs"))?;
+    Ok(())
 }
 ```
 

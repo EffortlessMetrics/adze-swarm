@@ -583,11 +583,12 @@ pure-rust = ["adze/pure-rust"]
     // Create build.rs
     let build_rs = r#"use std::path::PathBuf;
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo::rustc-check-cfg=cfg(adze_unsafe_attrs)");
     println!("cargo:rerun-if-changed=src/lib.rs");
     println!("cargo:rerun-if-changed=src/grammar.rs");
-    adze_tool::build_parsers(&PathBuf::from("src/lib.rs"));
+    adze_tool::try_build_parsers(&PathBuf::from("src/lib.rs"))?;
+    Ok(())
 }
 "#;
 
@@ -1793,11 +1794,12 @@ adze-tool = {tool_dependency}
 fn parse_runner_build_rs(grammar: &Path) -> String {
     let grammar = rust_string_literal(&grammar.display().to_string());
     format!(
-        r#"fn main() {{
+        r#"fn main() -> Result<(), Box<dyn std::error::Error>> {{
     let grammar = std::path::PathBuf::from({grammar});
     println!("cargo::rustc-check-cfg=cfg(adze_unsafe_attrs)");
     println!("cargo:rerun-if-changed={{}}", grammar.display());
-    adze_tool::build_parsers(&grammar);
+    adze_tool::try_build_parsers(&grammar)?;
+    Ok(())
 }}
 "#
     )
@@ -2097,6 +2099,13 @@ mod generated_runner_argv_tests;
 #[cfg(test)]
 mod tests {
     use super::toml_basic_string_literal;
+
+    #[test]
+    fn temporary_runner_propagates_generation_errors_to_cargo() {
+        let script = super::parse_runner_build_rs(std::path::Path::new("grammar é.rs"));
+        assert!(script.contains("adze_tool::try_build_parsers(&grammar)?;"));
+        assert!(!script.contains("adze_tool::build_parsers("));
+    }
 
     #[test]
     fn claim_staging_dir_never_deletes_colliding_paths() {

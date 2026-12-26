@@ -1,0 +1,46 @@
+schema_version = "2.0"
+id = "adze.slice.985.fallible-build-scripts.v1"
+generation = 1
+source_issue = "issue:985"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "Provide a fallible build-script entry for the existing pure Rust and C generators. Propagate required failures to Cargo in initialized projects, temporary CLI runners and the current source guides. Preserve source and cause diagnostics."
+non_goals = ["No removal of the unit-returning adapter, general panic-freedom guarantee, transactional output directory, new support tier or release decision."]
+return_conditions = ["Recheck real build failures and repairs on the public entry, the legacy path and both CLI build scripts when backend selection, compiler flags, Cargo diagnostics or grammar loading changes."]
+owned_seams = [
+    "tool/tests/build_script_error_diagnostic.rs",
+    "tool/src/build_parsers/pure_rust.rs",
+    "tool/src/build_parsers/sysroot.rs",
+]
+shared_seams = [
+    ".allow/spec-system/slices/adze-1128-build-diagnostics-v1.toml",
+    "QUICK_START.md",
+    "README.md",
+    "book/src/getting-started/installation.md",
+    "book/src/getting-started/quickstart.md",
+    "cli/src/main.rs",
+    "cli/tests/cli_test.rs",
+    "docs/how-to/external-scanners.md",
+    "docs/tutorials/getting-started.md",
+    "docs/tutorials/json-tutorial.md",
+    "tool/README.md",
+    "tool/src/build_parsers/artifacts.rs",
+    "tool/src/build_parsers/c_backend.rs",
+    "tool/src/build_parsers/mod.rs",
+    "tool/src/lib.rs",
+    "xtask/tests/readme_numeric_conversion.rs",
+]
+forbidden_seams = ["runtime/src", "macro/src", "ir", "glr-core", "tablegen", ".github/workflows", "policy", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
