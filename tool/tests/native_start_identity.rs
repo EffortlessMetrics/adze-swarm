@@ -20,12 +20,18 @@ edition = "2024"
 default = ["pure-rust"]
 pure-rust = ["adze/pure-rust"]
 glr = ["adze/glr"]
+selected-trees = ["glr", "adze/ts-compat", "dep:tree-sitter", "dep:tree-sitter-language", "dep:tree-sitter-generate", "dep:cc"]
 [dependencies]
 adze = {{ path = {:?}, default-features = false }}
+tree-sitter = {{ version = "0.25.10", optional = true }}
+tree-sitter-language = {{ version = "0.1.7", optional = true }}
 [build-dependencies]
 adze-tool = {{ path = {:?} }}
 adze-ir = {{ path = {:?} }}
 serde_json = "1.0"
+tree-sitter = {{ version = "0.25.10", optional = true }}
+tree-sitter-generate = {{ version = "0.25.10", optional = true }}
+cc = {{ version = "1", optional = true }}
 "#,
         repository.join("runtime"),
         repository.join("tool"),
@@ -43,11 +49,22 @@ serde_json = "1.0"
         include_str!("fixtures/native_start_identity/lib.rs"),
     )
     .unwrap();
+    std::fs::write(
+        path.join("reference.rs"),
+        include_str!("fixtures/native_start_identity/reference.rs"),
+    )
+    .unwrap();
+    std::fs::write(
+        path.join("src/selected.rs"),
+        include_str!("fixtures/native_start_identity/selected.rs"),
+    )
+    .unwrap();
     let target = std::env::var_os("CARGO_TARGET_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| repository.join("target"))
         .join("native-start-identity-consumer");
-    for (features, expected_count) in [(None, 18), (Some("glr"), 26)] {
+    for (features, expected_count) in [(None, 18), (Some("glr"), 26), (Some("selected-trees"), 29)]
+    {
         let mut command = std::process::Command::new(env!("CARGO"));
         command
             .args(["test", "--offline", "--manifest-path"])
@@ -58,6 +75,7 @@ serde_json = "1.0"
         if let Some(features) = features {
             command.args(["--features", features]);
         }
+        command.args(["--", "--format", "pretty", "--color", "never"]);
         let output = command.output().unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
@@ -102,7 +120,19 @@ serde_json = "1.0"
             let expected = format!("test {name} ... ok");
             assert_eq!(
                 stdout.lines().filter(|line| *line == expected).count(),
-                usize::from(features == Some("glr")),
+                usize::from(features.is_some()),
+                "{stdout}"
+            );
+        }
+        for name in [
+            "selected::imported_immediate_token",
+            "selected::alias_and_field_identity",
+            "selected::selected_sum_grouping",
+        ] {
+            let expected = format!("test {name} ... ok");
+            assert_eq!(
+                stdout.lines().filter(|line| *line == expected).count(),
+                usize::from(features == Some("selected-trees")),
                 "{stdout}"
             );
         }

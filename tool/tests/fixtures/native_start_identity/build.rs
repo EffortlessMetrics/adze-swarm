@@ -1,9 +1,13 @@
 use adze_tool::grammar_js::{GrammarJsConverter, from_json};
 use serde_json::json;
+#[cfg(feature = "selected-trees")]
+mod reference;
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(adze_unsafe_attrs)");
     println!("cargo::rustc-cfg=adze_unsafe_attrs");
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    #[cfg(feature = "selected-trees")]
+    reference::compile(&out);
     let file = out.join("grammar.js");
     let source = r#"
         function closes(s) { return /[)]/.test(s); }
