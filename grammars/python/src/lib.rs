@@ -1,5 +1,5 @@
-// Python grammar for adze
-// Simplified version for v0.5.0-beta (without indentation handling)
+//! Advisory Python subset for Adze. The standalone profile enables GLR.
+//! The examples do not implement general Python indentation.
 
 #![allow(
     clippy::manual_non_exhaustive,
@@ -13,57 +13,67 @@ pub mod grammar_python {
     include!(concat!(env!("OUT_DIR"), "/grammar_python/parser_python.rs"));
 }
 
-/// Parse Python source code into a syntax tree
+/// Return the selected syntax tree without converting Python values.
+///
+/// The generated identity chooses the same engine as the grammar's typed
+/// and document entry points. Syntax failures carry the first native
+/// [`adze::errors::ParseError`] through the existing boxed error return.
+/// Streaming GLR skips whitespace extras, so the raw root may exclude
+/// leading and trailing spaces. LR keeps those extras as nodes. For the
+/// whole input use [`grammar::parse_document`] and `source_bytes()`.
 pub fn parse(source: &str) -> Result<adze::pure_parser::ParsedNode, Box<dyn std::error::Error>> {
-    use adze::pure_parser::Parser;
+    use adze::pure_parser::ParsedNode;
 
-    let language = get_language();
-    let mut parser = Parser::new();
-    parser.set_language(language)?;
-    let result = parser.parse_string(source);
-    let root = result.root.ok_or_else(|| "Parsing failed".to_string())?;
-    // A recovered root can still contain error nodes; never report those as Ok.
-    if !result.errors.is_empty() || root.has_error() {
-        let detail = result
-            .errors
-            .first()
-            .map(|e| {
-                format!(
-                    " at byte {} (expected {:?}, found {})",
-                    e.position, e.expected, e.found
-                )
-            })
-            .unwrap_or_default();
-        return Err(format!("Parsing failed{detail}").into());
+    // Keep the selected engine's delimiters and any retained extras.
+    // Projecting a Rust vector from the document would first flatten its
+    // separators. ParsedNode::clone and drop use explicit work stacks.
+    struct Syntax(Option<ParsedNode>);
+    impl adze::Extract<Syntax> for Syntax {
+        type LeafFn = ();
+        fn extract(node: Option<&ParsedNode>, _: &[u8], _: usize, _: Option<&()>) -> Self {
+            Self(node.cloned())
+        }
     }
-    // `_newline` is `Option` only so a final statement may end at EOF.
-    // Without this check the parser splits glued tokens into separate
-    // statements (`x = 1.5.5` -> `x = 1.5` + `.5`), which Python rejects:
-    // every simple statement except the last in source order must carry
-    // its newline terminator.
-    let mut simple_statements: Vec<&adze::pure_parser::ParsedNode> = Vec::new();
+    let Syntax(root) = adze::__private::parse_with_identity::<Syntax>(
+        source,
+        get_language(),
+        Some(&grammar_python::START_IDENTITY),
+    )
+    .map_err(|errors| -> Box<dyn std::error::Error> {
+        match errors.into_iter().next() {
+            Some(error) => Box::new(error),
+            None => "Python parser returned no syntax or diagnostic".into(),
+        }
+    })?;
+    let root = root.ok_or("Python parser returned no root")?;
+
+    // The grammar permits an absent newline for the final statement at
+    // EOF. Check its source boundary here, including when the next item is
+    // a compound statement. Report the missing byte before any separator.
     let mut pending = vec![&root];
     while let Some(node) = pending.pop() {
         if node.kind() == "SimpleStatement" {
-            simple_statements.push(node);
-        }
-        pending.extend(node.children().iter().rev());
-    }
-    simple_statements.sort_by_key(|node| node.start_byte());
-    if let Some((_, rest)) = simple_statements.split_last() {
-        for statement in rest {
-            let has_newline = statement
-                .children()
-                .iter()
-                .any(|child| child.utf8_text(source.as_bytes()) == Ok("\n"));
-            if !has_newline {
-                return Err(format!(
-                    "Parsing failed at byte {} (statement missing newline terminator)",
-                    statement.start_byte()
-                )
-                .into());
+            // LR can attach the separator to this statement while GLR
+            // leaves it in the gap. Locate the same source boundary in both.
+            let (before, after) = source
+                .split_at_checked(node.end_byte())
+                .ok_or("Invalid Python statement range")?;
+            // The grammar's single ASCII whitespace matcher includes
+            // vertical tab and form feed. Only LF ends a statement.
+            let separator = [' ', '\t', '\r', '\x0b', '\x0c'];
+            let before = before.trim_end_matches(separator);
+            let after = after.trim_start_matches(separator);
+            if !after.is_empty() && !after.starts_with('\n') && !before.ends_with('\n') {
+                let at = before.len();
+                return Err(Box::new(adze::errors::ParseError {
+                    reason: adze::errors::ParseErrorReason::MissingToken("newline".into()),
+                    start: at,
+                    end: at,
+                    expected: vec!["newline".into()],
+                }));
             }
         }
+        pending.extend(node.children().iter().rev());
     }
     Ok(root)
 }
@@ -603,7 +613,29 @@ pub mod grammar {
 mod tests {
     #[test]
     fn test_simple_program() {
-        // Grammar builds successfully
-        // Test placeholder - replaced with actual assertion
+        use super::grammar::{self, Expression, Literal, PrimaryExpression, SimpleStmt, Statement};
+
+        let source = "π = 3.14\n";
+        let direct = grammar::parse(source).unwrap();
+        let document = grammar::parse_document(source).unwrap();
+        for module in [direct, document.ast::<grammar::Module>().unwrap()] {
+            let [Statement::Simple(simple)] = module.statements.as_slice() else {
+                panic!("expected one simple statement");
+            };
+            let SimpleStmt::Assignment(assignment) = &simple.statement else {
+                panic!("expected an assignment");
+            };
+            let Expression::Primary(PrimaryExpression::Identifier(target)) = &assignment.target
+            else {
+                panic!("expected an identifier");
+            };
+            let Expression::Primary(PrimaryExpression::Literal(Literal::Number(value))) =
+                &assignment.value
+            else {
+                panic!("expected a number");
+            };
+            assert_eq!(target.name, "π");
+            assert_eq!(value.value, "3.14");
+        }
     }
 }

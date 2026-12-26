@@ -28,6 +28,7 @@ mod types;
 #[cfg(test)]
 pub(crate) mod work_budget_tests;
 
+use crate::lex::native_callback::{InvalidToken, LexContext, lex_once};
 use helpers::{advance_point, append_sentinel, subtree_to_node};
 use progress::ProgressBudget;
 use timeout::ParseTimeout;
@@ -274,6 +275,9 @@ pub struct Parser {
     timeout_micros: u64,
     cancellation_flag: Option<*const AtomicBool>,
     lexer: Option<Lexer>,
+    // An invalid successful callback terminates this parse. The final
+    // raw error carries its byte position, even after prior recovery.
+    invalid_lexer_result: Option<InvalidToken>,
 }
 
 impl Parser {
@@ -287,6 +291,7 @@ impl Parser {
             timeout_micros: 0,
             cancellation_flag: None,
             lexer: None,
+            invalid_lexer_result: None,
         }
     }
 
@@ -350,7 +355,13 @@ impl Parser {
 
     /// Resets the parser state, discarding any partial parse progress.
     pub fn reset(&mut self) {
+        self.invalid_lexer_result = None;
         self.discard_stack_iteratively();
+    }
+
+    #[cfg(feature = "pure-rust")]
+    pub(crate) fn invalid_lexer_result(&self) -> Option<InvalidToken> {
+        self.invalid_lexer_result
     }
 
     /// Release owned partial trees without recursing through a reduction chain.
@@ -382,8 +393,13 @@ impl Parser {
         source: &str,
         old_tree: Option<&crate::pure_incremental::Tree>,
     ) -> ParseResult {
-        let bytes = source.as_bytes();
-        self.parse_bytes_with_tree(bytes, old_tree)
+        self.parse_bytes_observing(
+            source.as_bytes(),
+            old_tree,
+            LexContext::GeneratedDriver,
+            |_| {},
+            |_, _, _, _, _, _| {},
+        )
     }
 
     /// Parses raw bytes of source code and returns a [`ParseResult`].
@@ -397,7 +413,13 @@ impl Parser {
         source: &[u8],
         old_tree: Option<&crate::pure_incremental::Tree>,
     ) -> ParseResult {
-        self.parse_bytes_observing(source, old_tree, |_, _, _, _, _, _| {})
+        self.parse_bytes_observing(
+            source,
+            old_tree,
+            LexContext::RawBytes,
+            |_| {},
+            |_, _, _, _, _, _| {},
+        )
     }
 
     /// Observe reductions in this invocation's native table, before hidden
@@ -415,6 +437,10 @@ impl Parser {
         &mut self,
         source: &[u8],
         old_tree: Option<&crate::pure_incremental::Tree>,
+        context: LexContext,
+        // Every recoverable error owns a token. Report its end in
+        // error order without changing the public raw ParseError.
+        mut recovered: impl FnMut(usize),
         mut observe: impl FnMut(
             adze_ir::RuleId,
             adze_ir::ProductionId,
@@ -463,6 +489,7 @@ impl Parser {
         // for the sentinel (see `append_sentinel`).
         self.lexer = Some(Lexer {
             input: append_sentinel(source),
+            context,
             position: 0,
             external_scanner: None,
         });
@@ -537,6 +564,16 @@ impl Parser {
 
             // Lex next token
             let token = self.lex_token(language, current_state, position, &mut point);
+            if self.invalid_lexer_result.is_some() {
+                errors.push(ParseError {
+                    work_limit: None,
+                    position,
+                    point,
+                    expected: Vec::new(),
+                    found: token.symbol,
+                });
+                break;
+            }
 
             // Handle extra tokens (like whitespace)
             if token.is_extra {
@@ -696,6 +733,7 @@ impl Parser {
 
                         // Simple recovery: skip token and continue
                         position += token.length;
+                        recovered(position);
                         point = advance_point(point, &source[position - token.length..position]);
                     }
                     // Important: Don't advance position after reduce!
@@ -743,6 +781,7 @@ impl Parser {
                     });
 
                     let end_byte = position.saturating_add(token.length).min(source.len());
+                    recovered(end_byte);
                     let end_point = if end_byte > position {
                         advance_point(point, &source[position..end_byte])
                     } else {
@@ -774,20 +813,13 @@ impl Parser {
                         prefix_nodes.push(error_node);
                     }
 
-                    // Invalid generated tokens consume one complete UTF-8
-                    // scalar (or one raw invalid byte), never half a character.
-                    if position < source.len() {
-                        let start = position;
-                        let width = if token.is_invalid {
-                            token.length.max(1)
-                        } else {
-                            1
-                        };
-                        position = position.saturating_add(width).min(source.len());
-                        point = advance_point(point, &source[start..position]);
-                    } else {
+                    // The error node already owns this token. Resume at
+                    // its end rather than inside a UTF-8 scalar or token.
+                    if end_byte <= position {
                         break;
                     }
+                    position = end_byte;
+                    point = end_point;
                 }
             }
         }
@@ -922,129 +954,29 @@ impl Parser {
             }
         }
 
-        // Use built-in lexer
         if let Some(lex_fn) = language.lex_fn {
-            // Adapt Tree-sitter's C-style lexer callback to our input. We create a
-            // minimal `TsLexer` backed by the remaining input starting at
-            // `position` and invoke the language's lexer function.
-            // SAFETY: raw pointer dereference on a TSLanguage/TSLexer field;
-            // null/bounds checks are performed at the call site where applicable.
-            unsafe {
-                use crate::lex::TsLexer;
-
-                #[repr(C)]
-                struct Backing<'a> {
-                    input: &'a [u8],
-                    pos: usize,
-                    mark: usize,
-                    tok_len: usize,
-                }
-
-                unsafe extern "C" fn lookahead(lex: *mut TsLexer) -> u32 {
-                    // SAFETY: raw pointer dereference on a TSLanguage/TSLexer field;
-                    // null/bounds checks are performed at the call site where applicable.
-                    unsafe {
-                        // Null pointer check
-                        if lex.is_null() || (*lex).data.is_null() {
-                            return 0;
-                        }
-                        let st = &*((*lex).data as *const Backing);
-                        if st.pos < st.input.len() {
-                            st.input[st.pos] as u32
-                        } else {
-                            0
-                        }
-                    }
-                }
-
-                unsafe extern "C" fn advance(lex: *mut TsLexer, _skip: bool) {
-                    // SAFETY: raw pointer dereference on a TSLanguage/TSLexer field;
-                    // null/bounds checks are performed at the call site where applicable.
-                    unsafe {
-                        // Null pointer check
-                        if lex.is_null() || (*lex).data.is_null() {
-                            return;
-                        }
-                        let st = &mut *((*lex).data as *mut Backing);
-                        if st.pos < st.input.len() {
-                            st.pos += 1;
-                        }
-                    }
-                }
-
-                unsafe extern "C" fn mark_end(lex: *mut TsLexer) {
-                    // SAFETY: raw pointer dereference on a TSLanguage/TSLexer field;
-                    // null/bounds checks are performed at the call site where applicable.
-                    unsafe {
-                        // Null pointer check
-                        if lex.is_null() || (*lex).data.is_null() {
-                            return;
-                        }
-                        let st = &mut *((*lex).data as *mut Backing);
-                        st.mark = st.pos;
-                    }
-                }
-
-                // Safety check: ensure position doesn't exceed input bounds
-                if position >= lexer.input.len() {
-                    return Token {
-                        symbol: language.eof_symbol,
-                        length: 0,
-                        is_extra: false,
-                        is_invalid: false,
-                    };
-                }
-
-                let mut backing = Backing {
-                    // The appended sentinel belongs to the parser, not the
-                    // generated lexer's logical source (including comments).
-                    input: &lexer.input[..lexer.input.len() - 1],
-                    pos: position,
-                    mark: position,
-                    tok_len: 0,
+            // The parser's sentinel is outside the callback's source. A
+            // real trailing NUL remains available to the generated lexer.
+            let source = &lexer.input[..lexer.input.len() - 1];
+            let Some((symbol, end)) = lex_once(lex_fn, source, position, lex_mode) else {
+                return Token::invalid(language.eof_symbol, &source[position..]);
+            };
+            if let Err(error) = lexer.context.check(language, source, position, symbol, end) {
+                self.invalid_lexer_result = Some(error);
+                return Token {
+                    symbol,
+                    length: 0,
+                    is_extra: false,
+                    is_invalid: true,
                 };
-
-                let mut ts = TsLexer {
-                    lookahead,
-                    advance,
-                    mark_end,
-                    result_symbol: u16::MAX,
-                    data: &mut backing as *mut _ as *mut c_void,
-                };
-
-                if lex_fn(&mut ts as *mut _ as *mut c_void, lex_mode)
-                    && ts.result_symbol != u16::MAX
-                {
-                    let end = if backing.mark > position {
-                        backing.mark
-                    } else {
-                        backing.pos
-                    };
-                    let symbol = ts.result_symbol;
-                    if symbol == language.eof_symbol
-                        || end <= position
-                        || end > lexer.input.len() - 1
-                    {
-                        return Token::invalid(
-                            language.eof_symbol,
-                            &lexer.input[position..lexer.input.len() - 1],
-                        );
-                    }
-                    return Token {
-                        symbol,
-                        length: end - position,
-                        is_extra: self.is_extra_symbol(language, symbol),
-                        is_invalid: false,
-                    };
-                } else {
-                    return Token::invalid(
-                        language.eof_symbol,
-                        &lexer.input[position..lexer.input.len() - 1],
-                    );
-                }
             }
+            return Token {
+                symbol,
+                length: end - position,
+                is_extra: self.is_extra_symbol(language, symbol),
+                is_invalid: false,
+            };
         }
-
         // Fallback: simple character-by-character lexing
         // Safe access with bounds check (accounting for sentinel)
         if position >= lexer.input.len() - 1 {
@@ -1808,21 +1740,7 @@ struct Token {
 
 impl Token {
     fn invalid(eof_symbol: TSSymbol, source: &[u8]) -> Self {
-        let width = match source.first() {
-            Some(0xC2..=0xDF) => 2,
-            Some(0xE0..=0xEF) => 3,
-            Some(0xF0..=0xF4) => 4,
-            Some(_) => 1,
-            None => 0,
-        };
-        let length = if source
-            .get(..width)
-            .is_some_and(|head| std::str::from_utf8(head).is_ok())
-        {
-            width
-        } else {
-            1
-        };
+        let length = crate::lex::native_callback::recovery_width(source);
         Self {
             // The public diagnostic adapter already resolves a non-EOF source
             // position to its actual character. The invalid flag prevents this
@@ -2416,6 +2334,7 @@ mod tests {
             // Same sentinel-appended buffer the parse loop installs.
             parser.lexer = Some(Lexer {
                 input: append_sentinel(source.as_bytes()),
+                context: LexContext::GeneratedDriver,
                 position: 0,
                 external_scanner: None,
             });
@@ -2896,13 +2815,7 @@ mod tests {
             rule_count: 0,
         };
 
-        let parser = Parser {
-            language: None,
-            stack: Vec::new(),
-            timeout_micros: 0,
-            cancellation_flag: None,
-            lexer: None,
-        };
+        let parser = Parser::new();
 
         // Symbol 0 is a token; there is no goto entry. The helper should
         // return None instead of panicking.

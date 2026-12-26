@@ -1,0 +1,37 @@
+schema_version = "2.0"
+id = "adze.slice.897.python-syntax-dispatch.v1"
+generation = 1
+source_issue = "issue:897"
+design_reference = "ADZE-SPEC-0012#single-engine-dispatch"
+change_class = "behavior_change"
+claim_boundary = "Use generated identity and one physical engine for the advisory Python syntax caller and its saved projections. Keep the syntax caller's statement-boundary check. Observe clean, invalid and conflicted inputs in both native profiles."
+non_goals = ["No support promotion, full Python or indentation claim, change to dispatch policy, new grammar syntax, generated incremental parsing or golden reference update."]
+return_conditions = ["Run both Python profiles and the strict golden comparisons when changing selection, generated identity, syntax conversion, grammar or edit fixtures."]
+owned_seams = [
+    "grammars/python/Cargo.toml",
+    "grammars/python/tests/inline_suite_test.rs",
+    "grammars/python/tests/syntax_route.rs",
+]
+shared_seams = [
+    ".allow/spec-system/slices/adze-878-python-constants-v1.toml",
+    ".allow/spec-system/slices/adze-879-glr-edit-fallback-v1.toml",
+    "docs/reference/parser-engine-ownership.md",
+    "golden-tests/src/lib.rs",
+    "grammars/python/src/lib.rs",
+    "grammars/python/tests/incremental_glr_test.rs",
+    "runtime/Cargo.toml",
+]
+forbidden_seams = ["runtime/src/__private.rs", "golden-tests/python/expected", "docs/status/SUPPORT_TIERS.md", ".github/workflows", "policy"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#single-engine-dispatch"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

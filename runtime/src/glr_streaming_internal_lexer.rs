@@ -6,12 +6,10 @@
 
 #![cfg(all(feature = "glr", feature = "pure-rust"))]
 
+use crate::lex::native_callback::{InvalidToken, LexContext, lex_once};
+use crate::pure_parser::{TSLanguage, TSLexState};
 use adze_glr_core::LexMode;
 use adze_glr_core::ts_lexer::NextToken;
-use core::ffi::c_void;
-
-use crate::lex::TsLexer;
-use crate::pure_parser::{TSLanguage, TSLexState};
 
 /// Structured failure from a single generated-lexer invocation.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -99,12 +97,6 @@ pub fn lex_generated_internal_at(
         .map_err(CandidateError::public_error)
 }
 
-#[derive(Clone, Copy)]
-enum LexContext {
-    SingleStep,
-    GeneratedDriver,
-}
-
 fn checked_internal_at(
     language: &TSLanguage,
     input: &str,
@@ -117,15 +109,6 @@ fn checked_internal_at(
         .ok_or(StreamingInternalLexError::MissingLexerFn)?;
     let source = input.as_bytes();
     let mut cursor = pos;
-    // A generated token must precede the first GOTO column, including
-    // when metadata would otherwise identify it as a named extra.
-    let symbol_limit = match context {
-        LexContext::SingleStep => language.symbol_count,
-        LexContext::GeneratedDriver => language
-            .token_count
-            .saturating_add(language.external_token_count)
-            .min(language.symbol_count),
-    };
 
     // Positions use the driver's u32 vocabulary. Do not wrap an offset
     // or feed the lexer the middle of a source character.
@@ -143,29 +126,17 @@ fn checked_internal_at(
         else {
             return Err(StreamingInternalLexError::NoProgress { pos: start }.into());
         };
-        // Only exhaustion below proves physical EOF. Validate every
-        // mode before skipping extras or comparing candidate lengths.
-        if matches!(context, LexContext::GeneratedDriver) && symbol == language.eof_symbol {
-            return Err(CandidateError::Invalid {
-                pos: start,
-                reason: "premature EOF token",
-            });
-        }
-        if symbol == u16::MAX || u32::from(symbol) >= symbol_limit {
-            return Err(CandidateError::Invalid {
-                pos: start,
-                reason: "symbol",
-            });
-        }
-        if end <= start {
-            return Err(StreamingInternalLexError::ZeroWidth { pos: start }.into());
-        }
-        if !input.is_char_boundary(end) {
-            return Err(CandidateError::Invalid {
-                pos: start,
-                reason: "token range",
-            });
-        }
+        context
+            .check(language, source, start, symbol, end)
+            .map_err(|error| match error {
+                InvalidToken::ZeroWidth => {
+                    StreamingInternalLexError::ZeroWidth { pos: start }.into()
+                }
+                other => CandidateError::Invalid {
+                    pos: start,
+                    reason: other.detail(),
+                },
+            })?;
         if is_extra_symbol(language, symbol) {
             cursor = end;
             continue;
@@ -177,82 +148,6 @@ fn checked_internal_at(
         }));
     }
     Ok(None)
-}
-
-fn lex_once(
-    lex_fn: unsafe extern "C" fn(*mut c_void, TSLexState) -> bool,
-    source: &[u8],
-    pos: usize,
-    lex_mode: TSLexState,
-) -> Option<(u16, usize)> {
-    #[repr(C)]
-    struct Backing<'a> {
-        input: &'a [u8],
-        pos: usize,
-        mark: Option<usize>,
-    }
-
-    unsafe extern "C" fn lookahead(lex: *mut TsLexer) -> u32 {
-        unsafe {
-            if lex.is_null() || (*lex).data.is_null() {
-                return 0;
-            }
-            let backing = &*((*lex).data as *const Backing);
-            if backing.pos < backing.input.len() {
-                backing.input[backing.pos] as u32
-            } else {
-                0
-            }
-        }
-    }
-
-    unsafe extern "C" fn advance(lex: *mut TsLexer, _skip: bool) {
-        unsafe {
-            if lex.is_null() || (*lex).data.is_null() {
-                return;
-            }
-            let backing = &mut *((*lex).data as *mut Backing);
-            if backing.pos < backing.input.len() {
-                backing.pos += 1;
-            }
-        }
-    }
-
-    unsafe extern "C" fn mark_end(lex: *mut TsLexer) {
-        unsafe {
-            if lex.is_null() || (*lex).data.is_null() {
-                return;
-            }
-            let backing = &mut *((*lex).data as *mut Backing);
-            backing.mark = Some(backing.pos);
-        }
-    }
-
-    let mut backing = Backing {
-        input: source,
-        pos,
-        mark: None,
-    };
-    let mut ts_lexer = TsLexer {
-        lookahead,
-        advance,
-        mark_end,
-        result_symbol: u16::MAX,
-        data: &mut backing as *mut _ as *mut c_void,
-    };
-
-    // SAFETY: `lex_fn` is the generated language lexer. `ts_lexer` uses the
-    // same `TsLexer` ABI layout that generated lexers expect.
-    let ok = unsafe { lex_fn(&mut ts_lexer as *mut _ as *mut c_void, lex_mode) };
-    if !ok {
-        return None;
-    }
-
-    // A lexer can look ahead beyond a marked end. Even a mark exactly
-    // at the start is authoritative and must trigger zero-width refusal.
-    let end = backing.mark.unwrap_or(backing.pos);
-
-    Some((ts_lexer.result_symbol, end))
 }
 
 /// Successful exhaustion after recognized extras proves physical EOF.
@@ -310,7 +205,9 @@ pub fn make_generated_internal_streaming_lexer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lex::TsLexer;
     use crate::pure_parser::{ExternalScanner, SyncPtr, TSParseAction, TSRule};
+    use core::ffi::c_void;
     use core::ptr;
 
     unsafe extern "C" fn stub_lex_fn(state_ptr: *mut c_void, _lex_mode: TSLexState) -> bool {

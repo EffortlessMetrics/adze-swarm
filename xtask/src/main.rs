@@ -317,6 +317,14 @@ enum Commands {
     },
     /// Regenerate policy/no-panic-production-ceiling.toml from the current scan.
     GenerateNoPanicCeiling,
+    /// Link panic locations in a replay or test log to the no-panic ledgers.
+    ///
+    /// Fails for production panics, unresolved locations or malformed headers.
+    /// An empty report does not verify the outcome of the original run.
+    NoPanicClassifyLog {
+        /// Log file containing Rust panic reports
+        log: std::path::PathBuf,
+    },
     /// Verify non-Rust files against policy/non-rust-allowlist.toml.
     CheckFilePolicy {
         /// Operating mode: advisory | blocking-allowlist | blocking-strict
@@ -934,6 +942,9 @@ fn run_cli() -> Result<()> {
         }
         Commands::GenerateNoPanicCeiling => {
             policy::no_panic::run_generate_ceiling()?;
+        }
+        Commands::NoPanicClassifyLog { log } => {
+            policy::no_panic::run_classify_log(&log)?;
         }
         Commands::CheckFilePolicy { mode } => {
             let mode = policy::Mode::parse(&mode)?;

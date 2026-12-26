@@ -6,8 +6,9 @@ edition = "2024"
 publish = false
 
 [features]
-default = ["pure-rust"]
+default = ["pure-rust", "glr"]
 pure-rust = ["adze/pure-rust"]
+glr = ["pure-rust", "adze/glr"]
 
 [dependencies]
 adze = { path = "../../runtime", default-features = false }
@@ -16,5 +17,6 @@ adze = { path = "../../runtime", default-features = false }
 adze-tool = { path = "../../tool" }
 
 [dev-dependencies]
+adze = { path = "../../runtime", default-features = false, features = ["runtime-e2e"] }
 insta.workspace = true
 serde_json.workspace = true

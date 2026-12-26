@@ -1,0 +1,37 @@
+schema_version = "2.0"
+id = "adze.slice.898.generated-runner-recovery.v1"
+generation = 1
+source_issue = "issue:898"
+design_reference = "ADZE-SPEC-0005#structured-recovery"
+change_class = "behavior_change"
+claim_boundary = "Compare streaming syntax outcomes and related nodes across an edited downstream starter and the actual CLI document, tree and diagnostic projections. Preserve deterministic recovery coverage."
+non_goals = ["No schema, protocol, cache, parser policy, API or support-tier change. The exercise uses checkout dependencies."]
+return_conditions = ["Rerun the generated CLI recovery command on both native platforms after changing syntax outcomes, serialization or projection selection."]
+owned_seams = [
+    "cli/tests/fixtures/check_stream_898.rs",
+    "cli/tests/fixtures/stream_898.rs",
+    "cli/tests/support/streaming_recovery.rs",
+]
+shared_seams = [
+    ".allow/spec-system/slices/adze-1130-lexer-locations-v1.toml",
+    "cli/tests/cli_test.rs",
+    "docs/reference/diagnostics-and-recovery.md",
+]
+forbidden_seams = ["runtime/src", "cli/src", "tool/src", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0005#structured-recovery"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0008#versioned-projections"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

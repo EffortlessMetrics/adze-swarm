@@ -9,9 +9,9 @@ non_goals = ["No recovery policy, driver error variants, scanner support, dispat
 return_conditions = ["Rerun both feature profiles and the negative selection controls when changing generated failure projection, driver checkpoints or required tests."]
 owned_seams = [
     "scripts/check-generated-views.sh",
-    "scripts/test_generated_views.py",
 ]
 shared_seams = [
+    "scripts/test_generated_views.py",
     ".allow/spec-system/slices/adze-875-typed-diagnostics-v1.toml",
     ".allow/spec-system/slices/adze-896-native-dispatch-v1.toml",
     "docs/reference/parser-engine-ownership.md",
