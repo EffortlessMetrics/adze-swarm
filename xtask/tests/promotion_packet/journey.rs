@@ -700,10 +700,15 @@ fn reads_executable_name_for_the_reported_host_instead_of_the_packet_host() {
     run(root, false, None);
     run(root, true, None);
     let mut other = build.clone();
-    other["matching_deps_image"] = json!(r"D:\scratch\release\deps\adze-0123456789abcdef.exe");
-    stage_build(root, &other);
-    run(root, false, Some("dependency image"));
-    run(root, true, Some("dependency image"));
+    for image in [
+        r"D:\scratch\release\deps\adze-0123456789abcdef.exe",
+        r"\\?\C:\scratch\release\deps/adze-0123456789abcdef.exe",
+    ] {
+        other["matching_deps_image"] = json!(image);
+        stage_build(root, &other);
+        run(root, false, Some("dependency image"));
+        run(root, true, Some("dependency image"));
+    }
     // Compare the release directory as Windows would, even on a Unix packet
     // host. An ordinary path can lose a trailing dot or space. A candidate
     // must also leave one UTF-16 code unit for the NUL below MAX_PATH.
@@ -729,6 +734,12 @@ fn reads_executable_name_for_the_reported_host_instead_of_the_packet_host() {
     compare(r"\\host\share\dir", r"\\?\UNC\host\share\dir", None);
     compare(r"\\?\C:\scratch.", r"\\?\C:\scratch.", None);
     compare(r"\\?\C:\scratch", r"C:\scratch", Some("dependency image"));
+    compare(
+        r"\\?\C:/scratch",
+        r"\\?\C:\scratch",
+        Some("compiler record"),
+    );
+    compare(r"C:/scratch", r"\\?\C:\scratch", None);
     build["tracking"]["bins"] = json!(["adze"]);
     stage_build(root, &build);
     run(root, false, Some("compiler record"));

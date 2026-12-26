@@ -340,12 +340,17 @@ fn packages(
 
 // Use the path spelling for the recorded host, even when reading a Windows
 // report on Linux. Do not open files from the report on the packet host.
-fn recorded_path(path: &str, windows: bool) -> String {
-    if windows {
-        path.replace('\\', "/")
-    } else {
-        path.to_owned()
+fn recorded_path(path: &str, windows: bool) -> Option<String> {
+    if !windows {
+        return Some(path.to_owned());
     }
+    // Windows only interprets backslashes as separators after a verbatim
+    // prefix. Replacing a literal slash could create a different parent.
+    let normalized = path.replace('\\', "/");
+    if normalized.starts_with("//?/") && path.contains('/') {
+        return None;
+    }
+    Some(normalized)
 }
 
 fn same_release_directory(executable: &str, image: &str, windows: bool) -> bool {
@@ -399,8 +404,10 @@ fn check_compiler(build: &Build, registry: &str, version: &str, installed: &str)
     } else {
         DEFAULT_CLI_BIN.to_owned()
     };
-    let path = recorded_path(&artifact.executable, windows);
-    let image = recorded_path(&build.matching_deps_image, windows);
+    let path = recorded_path(&artifact.executable, windows)
+        .context("compiler record has a malformed executable path")?;
+    let image = recorded_path(&build.matching_deps_image, windows)
+        .context("compiler record has a malformed dependency image path")?;
     let absolute = if windows {
         path.starts_with("//")
             || (path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
