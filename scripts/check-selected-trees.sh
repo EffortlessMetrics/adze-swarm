@@ -22,3 +22,4 @@ selected_tree_target() {
 selected_tree_target document-projections projection_equivalence
 selected_tree_target generated-compat ts_compat_upstream_differential
 selected_tree_target field-consumers gate_b_node_types_consumers
+selected_tree_target document-storage document_storage_receipts

@@ -21,11 +21,15 @@ default workspace run. The 2,048-case generated mutation replay remains a
 separate command under #1071.
 
 [`scripts/check-selected-trees.sh`](../../scripts/check-selected-trees.sh)
-runs the projection matrix, generated compatibility comparisons and field
-consumers by name under `just ci-supported` (#870, #878, #1061). This profile
+runs the projection matrix, generated compatibility comparisons, field
+consumers and storage checks by name under `just ci-supported`
+(#870, #878, #901, #1061). This profile
 enables the grammar fixtures, document queries, serialization and GLR. The
 required names include the trivia cases, selected GLR comparison and three
-annotated field cases. The builder separately checks the same field
+annotated field cases. The five storage checks cover the allocation counter,
+shared clones, traversal of all three outcomes, compatibility view allocation
+and native query capture IDs on a deep complete document. A default build can
+select zero storage tests. The builder separately checks the same field
 expectations on both table layouts in
 [`annotated_field_schema`](../../tool/tests/annotated_field_schema.rs).
 Within the selected-tree script only the shared JSON fixtures compare two

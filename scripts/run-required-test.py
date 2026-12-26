@@ -41,6 +41,7 @@ SUITES = {
     "document-projections": ("document-projections",),
     "generated-compat": ("generated-compat",),
     "field-consumers": ("field-consumers",),
+    "document-storage": ("document-storage",),
     "linux-doctor-cli": ("doctor-cli",),
     "windows-doctor-cli": ("doctor-cli", "windows-doctor-extra"),
     "doctor-report": ("doctor-report",),
