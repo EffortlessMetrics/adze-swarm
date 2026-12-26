@@ -87,6 +87,7 @@ pub(crate) fn validate_input_symbols(
                 Symbol::NonTerminal(_) | Symbol::Epsilon => continue,
             };
             let reason = if id == SymbolId(0)
+                && !owners.contains(&id)
                 && !grammar.tokens.contains_key(&id)
                 && !externals.contains(&id)
             {
@@ -157,6 +158,7 @@ pub struct FirstFollowSets {
 #[derive(Debug)]
 struct FirstFollowBuilder<'grammar> {
     grammar: &'grammar Grammar,
+    external_symbols: std::collections::BTreeSet<SymbolId>,
     first: IndexMap<SymbolId, FixedBitSet>,
     follow: IndexMap<SymbolId, FixedBitSet>,
     nullable: FixedBitSet,
@@ -164,7 +166,10 @@ struct FirstFollowBuilder<'grammar> {
 }
 
 impl<'grammar> FirstFollowBuilder<'grammar> {
-    fn new(grammar: &'grammar Grammar) -> Self {
+    fn new(
+        grammar: &'grammar Grammar,
+        external_symbols: std::collections::BTreeSet<SymbolId>,
+    ) -> Self {
         let symbol_count = symbol_count(grammar);
         let mut first = IndexMap::new();
         let mut follow = IndexMap::new();
@@ -182,6 +187,7 @@ impl<'grammar> FirstFollowBuilder<'grammar> {
 
         Self {
             grammar,
+            external_symbols,
             first,
             follow,
             nullable: FixedBitSet::with_capacity(symbol_count),
@@ -282,12 +288,8 @@ impl<'grammar> FirstFollowBuilder<'grammar> {
             // declared. symbol_count reserves one spare bit above every
             // possible input, including when u16::MAX is in use.
             let zero = SymbolId(0);
-            let declared = self.grammar.tokens.contains_key(&zero)
-                || self
-                    .grammar
-                    .externals
-                    .iter()
-                    .any(|slot| slot.symbol_id == zero);
+            let declared =
+                self.grammar.tokens.contains_key(&zero) || self.external_symbols.contains(&zero);
             follow_set.insert(if declared { self.symbol_count - 1 } else { 0 });
         }
     }
@@ -309,8 +311,12 @@ impl<'grammar> FirstFollowBuilder<'grammar> {
         let mut changed = false;
 
         for (i, symbol) in rule.rhs.iter().enumerate() {
-            let (Symbol::NonTerminal(id) | Symbol::External(id)) = symbol else {
-                continue;
+            let id = match symbol {
+                Symbol::NonTerminal(id) | Symbol::External(id) => id,
+                // The scanner has a single input column even when a rule
+                // references it as a terminal. Keep both sets of suffixes.
+                Symbol::Terminal(id) if self.external_symbols.contains(id) => id,
+                _ => continue,
             };
 
             let remaining = &rule.rhs[i + 1..];
@@ -366,12 +372,12 @@ impl FirstFollowSets {
     /// ```
     #[must_use = "computation result must be checked"]
     pub fn compute_normalized(grammar: &mut Grammar) -> Result<Self, GLRError> {
-        validate_input_symbols(grammar, SymbolUse::FirstFollow)?;
+        let inputs = validate_input_symbols(grammar, SymbolUse::FirstFollow)?;
         // Normalize the grammar to convert complex symbols to simple rules
         grammar.try_normalize()?;
 
         // Now compute FIRST/FOLLOW sets on the normalized grammar
-        FirstFollowBuilder::new(grammar).compute()
+        FirstFollowBuilder::new(grammar, inputs.external_symbols).compute()
     }
 
     /// Compute FIRST/FOLLOW sets for the given grammar.
@@ -401,11 +407,11 @@ impl FirstFollowSets {
     /// ```
     #[must_use = "computation result must be checked"]
     pub fn compute(grammar: &Grammar) -> Result<Self, GLRError> {
-        validate_input_symbols(grammar, SymbolUse::FirstFollow)?;
+        let inputs = validate_input_symbols(grammar, SymbolUse::FirstFollow)?;
         let mut normalized_grammar = grammar.clone();
         normalized_grammar.try_normalize()?;
 
-        FirstFollowBuilder::new(&normalized_grammar).compute()
+        FirstFollowBuilder::new(&normalized_grammar, inputs.external_symbols).compute()
     }
 
     /// Get FIRST set of a sequence of symbols

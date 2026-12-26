@@ -191,6 +191,11 @@ fn one_input_column_retains_both_suffixes_in_either_order() {
             add(&mut g, 1, rhs);
         }
         let ff = FirstFollowSets::compute(&g).unwrap();
+        assert_eq!(
+            ff.follow(SymbolId(3)).unwrap().ones().collect::<Vec<_>>(),
+            [4, 5]
+        );
+        assert_eq!(ff.follow(SymbolId(4)).unwrap().count_ones(..), 0);
         for table in [
             build_lr1_automaton(&g, &ff).unwrap(),
             build_lr1_automaton_v2(&g, &ff).unwrap(),
@@ -433,6 +438,59 @@ fn registered_zero_keeps_an_end_marker_above_the_largest_symbol() {
         ff.follow(root).unwrap().ones().collect::<Vec<_>>(),
         [usize::from(u16::MAX) + 1]
     );
+}
+
+#[test]
+fn terminal_spelling_of_scanner_zero_propagates_the_end_marker() {
+    let mut g = Grammar::new("mixed_zero".into());
+    g.set_start_symbol(SymbolId(1));
+    g.tokens.insert(SymbolId(5), token("b"));
+    g.externals.push(external(0));
+    add(&mut g, 1, vec![Symbol::Terminal(SymbolId(0))]);
+    add(
+        &mut g,
+        1,
+        vec![Symbol::External(SymbolId(0)), Symbol::Terminal(SymbolId(5))],
+    );
+    for ff in [
+        FirstFollowSets::compute(&g).unwrap(),
+        FirstFollowSets::compute_normalized(&mut g).unwrap(),
+    ] {
+        let row = ff.follow(SymbolId(0)).unwrap();
+        assert_eq!(row.ones().collect::<Vec<_>>(), [5, row.len() - 1]);
+        assert_eq!(
+            ff.first(SymbolId(1)).unwrap().ones().collect::<Vec<_>>(),
+            [0]
+        );
+    }
+}
+
+#[test]
+fn a_rule_at_zero_is_not_an_undeclared_end_marker() {
+    let mut g = grammar(Symbol::Terminal(SymbolId(0)));
+    add(&mut g, 0, vec![Symbol::Terminal(SymbolId(3))]);
+    let before = g.clone();
+    let ff = FirstFollowSets::compute(&grammar(Symbol::NonTerminal(SymbolId(2)))).unwrap();
+    for error in [
+        FirstFollowSets::compute(&g).unwrap_err(),
+        FirstFollowSets::compute_normalized(&mut g).unwrap_err(),
+        build_lr1_automaton(&g, &ff).unwrap_err(),
+        build_lr1_automaton_v2(&g, &ff).unwrap_err(),
+    ] {
+        assert!(
+            matches!(
+                &error,
+                GLRError::GrammarError(adze_ir::GrammarError::SymbolCategoryMismatch {
+                    symbol: SymbolId(0),
+                    referencing_rule: SymbolId(1),
+                    referenced_as: "terminal",
+                    defined_as: "rule",
+                })
+            ),
+            "{error}"
+        );
+    }
+    assert_eq!(g, before);
 }
 
 #[test]
