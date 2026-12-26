@@ -230,6 +230,45 @@ pub mod shared_regex {
     }
 }
 
+/// Single-field conversions can share a literal with separately ranked
+/// owners that run after the choice. Their reductions never compete.
+#[adze::grammar("shared_literal_roles")]
+pub mod shared_literal {
+    #[adze::language]
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Root {
+        pub choice: Choice,
+        pub low: Low,
+        pub high: High,
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Choice {
+        A {
+            #[adze::leaf(text = "x")]
+            value: (),
+        },
+        B {
+            #[adze::leaf(text = "x")]
+            value: (),
+        },
+    }
+
+    #[adze::prec_left(1)]
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Low {
+        #[adze::leaf(text = "x")]
+        pub token: (),
+    }
+
+    #[adze::prec_left(2)]
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct High {
+        #[adze::leaf(text = "x")]
+        pub token: (),
+    }
+}
+
 /// A named vector without a delimiter must preserve the same zero, one and
 /// many item semantics as the delimited list above.
 #[adze::grammar("undelimited_fielded_vector")]

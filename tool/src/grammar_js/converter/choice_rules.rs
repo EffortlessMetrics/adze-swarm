@@ -1,7 +1,8 @@
 use super::{GrammarJsConverter, JsRule, RhsAndFields};
 use adze_ir::{Associativity, Grammar, PrecedenceKind, Symbol, SymbolId};
 use anyhow::Result;
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap};
 
 // The outer key is the authored alternative. The inner key is the
 // physical child position after a top-level sequence is flattened.
@@ -15,20 +16,28 @@ pub(super) enum ChoiceSite {
 }
 
 #[derive(Default)]
-pub(super) struct WrapperUses {
+struct WrapperUses {
     count: usize,
     first_rank: Option<i32>,
     overloaded: bool,
+}
+
+// A single named terminal can occur in many separately labelled arms.
+// Keep its normalized spelling once, including flattened token sequences.
+#[derive(Default)]
+pub(super) struct WrapperIndex {
+    uses: HashMap<String, WrapperUses>,
+    literals: HashMap<String, (String, adze_ir::LexicalMetadata)>,
 }
 
 /// Only arms with the same complete sequence can collapse. Nested
 /// nonterminals allocated per occurrence already have distinct IDs.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum ChildKey<'a> {
-    Literal(String, bool, i16),
+    Literal(Cow<'a, str>, bool, i16),
     Pattern(&'a str),
     Named(&'a str),
-    Displayed(String),
+    Displayed(&'a str),
     Empty,
 }
 
@@ -37,21 +46,31 @@ impl GrammarJsConverter {
     // e.g. root -> pair | "x" ":" "b", with pair's choice starting in x.
     // Conservatively count all uses once rather than trying to reconstruct
     // parser states here. A unit wrapper declaration alone is not a use.
-    pub(super) fn wrapper_uses(
-        source: &super::GrammarJs,
-    ) -> std::collections::HashMap<String, WrapperUses> {
+    pub(super) fn wrapper_index(source: &super::GrammarJs) -> WrapperIndex {
         use super::LexicalLeaf;
         use adze_ir::TokenPattern;
 
-        let mut uses: std::collections::HashMap<_, _> = source
+        let mut uses: HashMap<_, _> = source
             .wrapper_token_relations
             .iter()
             .filter(|(name, _)| source.has_explicit_wrapper_relation(name))
             .map(|(_, key)| (key.clone(), WrapperUses::default()))
             .collect();
         if uses.is_empty() {
-            return uses;
+            return WrapperIndex::default();
         }
+        let literals: HashMap<_, _> = source
+            .rules
+            .iter()
+            .filter_map(|(name, body)| {
+                let (LexicalLeaf::Single(TokenPattern::String(key)), flags) =
+                    Self::leaf_pattern(body, false)?
+                else {
+                    return None;
+                };
+                Some((name.clone(), (key, flags)))
+            })
+            .collect();
         let mut work = Vec::new();
         for (name, body) in &source.rules {
             if source.has_explicit_wrapper_relation(name) {
@@ -72,12 +91,10 @@ impl GrammarJsConverter {
                         if let Some(key) = source.wrapper_token_relations.get(name) {
                             count(key);
                         } else if ranked.is_some()
-                            && let Some(body) = source.rules.get(name)
-                            && let Some((LexicalLeaf::Single(TokenPattern::String(key)), _)) =
-                                Self::leaf_pattern(body, true)
+                            && let Some((key, _)) = literals.get(name)
                         {
                             // A named lexical rule may inline at a ranked use.
-                            count(&key);
+                            count(key);
                         }
                     }
                     JsRule::String { value } => count(value),
@@ -97,10 +114,9 @@ impl GrammarJsConverter {
                         }
                     }
                     JsRule::Seq { members } | JsRule::Choice { members } => {
-                        // A rank on a longer sequence is decided after its
-                        // prefix. It cannot by itself rank a unit reduction.
-                        let unit = ranked.filter(|_| members.len() == 1);
-                        work.extend(members.iter().map(|child| (child, unit)));
+                        // An entire sequence can also rank a terminal used
+                        // in a competing unit reduction, including its suffix.
+                        work.extend(members.iter().map(|child| (child, ranked)));
                     }
                     JsRule::Prec { value, content }
                     | JsRule::PrecLeft { value, content }
@@ -117,12 +133,12 @@ impl GrammarJsConverter {
                 }
             }
         }
-        uses
+        WrapperIndex { uses, literals }
     }
 
     // Match how make_leaf_token interns literals. Independent named regex
     // declarations have their own tokens even when their text agrees.
-    fn choice_child_key<'a>(&self, child: &'a JsRule) -> Option<ChildKey<'a>> {
+    fn choice_child_key<'a>(&'a self, child: &'a JsRule) -> Option<ChildKey<'a>> {
         use super::LexicalLeaf;
         use adze_ir::TokenPattern;
 
@@ -133,17 +149,23 @@ impl GrammarJsConverter {
                 return None;
             };
             Some(ChildKey::Literal(
-                value,
+                Cow::Owned(value),
                 flags.immediate,
                 flags.lexical_priority,
             ))
         };
         match Self::without_precedence(child) {
             JsRule::Symbol { name } => Some(
-                self.grammar_js
-                    .rules
+                self.wrappers
+                    .literals
                     .get(name)
-                    .and_then(literal)
+                    .map(|(value, flags)| {
+                        ChildKey::Literal(
+                            Cow::Borrowed(value),
+                            flags.immediate,
+                            flags.lexical_priority,
+                        )
+                    })
                     .unwrap_or(ChildKey::Named(name)),
             ),
             JsRule::Pattern { value } => Some(ChildKey::Pattern(value)),
@@ -211,7 +233,7 @@ impl GrammarJsConverter {
                     // a regex) can display the same kind. Preserve the declared
                     // wrapper in that case too, without factoring shared prefixes.
                     if children.len() == 1 {
-                        key = ChildKey::Displayed(token.clone());
+                        key = ChildKey::Displayed(token);
                     }
                 }
                 shape.push((field, key));
@@ -246,7 +268,7 @@ impl GrammarJsConverter {
         let mut retain = ChoiceSlots::new();
         for ((sequence, rank, _), positions) in groups {
             for ((position, token), occurrences) in positions {
-                let Some(usage) = self.wrapper_uses.get(token) else {
+                let Some(usage) = self.wrappers.uses.get(token) else {
                     continue;
                 };
                 // A shift can need the suffix of a complete sequence. Two
@@ -393,6 +415,42 @@ impl GrammarJsConverter {
 #[cfg(test)]
 mod tests {
     use super::super::*;
+
+    #[test]
+    fn named_choice_keys_borrow_even_a_flattened_literal_across_all_uses() {
+        use super::ChildKey;
+        use std::borrow::Cow;
+
+        let mut source = GrammarJs::new("choice_keys".into());
+        let prefix = "x".repeat(8192);
+        source.rules.insert(
+            "A".into(),
+            JsRule::Token {
+                content: Box::new(JsRule::Seq {
+                    members: vec![
+                        JsRule::String {
+                            value: prefix.clone(),
+                        },
+                        JsRule::String { value: "y".into() },
+                    ],
+                }),
+            },
+        );
+        source
+            .wrapper_token_relations
+            .insert("A".into(), format!("{prefix}y"));
+        let converter = GrammarJsConverter::new(source);
+        let symbol = JsRule::Symbol { name: "A".into() };
+        let declared = &converter.wrappers.literals["A"].0;
+        assert_eq!(declared, &format!("{prefix}y"));
+        for _ in 0..1024 {
+            assert!(matches!(
+                converter.choice_child_key(&symbol),
+                Some(ChildKey::Literal(Cow::Borrowed(value), _, _))
+                    if std::ptr::eq(value, declared.as_str())
+            ));
+        }
+    }
     use crate::grammar_js::{GrammarJs, Rule as JsRule};
     use adze_ir::{Associativity, PrecedenceKind, Symbol};
 

@@ -224,9 +224,15 @@ and precedence. The shared `x` has no extra wrapper node in that case.
 This also applies to static precedence on a single child. For example,
 if two `v` arms bind the same literal at ranks 2 and 3 and an `other`
 arm binds it at rank 1, the completed rule at rank 3 selects `v`.
-An early wrapper reduction would lose that decision. Unranked generated
-single-field variants with colliding labels and displayed kinds keep
-their wrapper so typed extraction can identify the chosen conversion.
+An early wrapper reduction would lose that decision. The rightmost
+terminal of a longer ranked sequence can participate in the same decision.
+
+For unranked generated single-field variants, the Rust producer compares
+the field label and displayed token kind within the enum. If both match,
+it emits each variant's lexical wrapper as a one-child syntax sequence.
+This preserves the wrapper as the discriminant for typed extraction even
+when other fields elsewhere use the same literal at different ranks.
+The selected wrapper covers the token's bytes and contains the token.
 Retaining two alternatives does not resolve a genuinely ambiguous input.
 A plain repetition of a fielded item contributes the named field without
 also granting unfielded children for the same positions.

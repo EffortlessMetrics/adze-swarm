@@ -12,6 +12,7 @@ owned_seams = [
     "tool/tests/grammar_js_capacity.rs",
 ]
 shared_seams = [
+    "tool/src/expansion.rs",
     ".allow/spec-system/slices/adze-1060-native-dense-actions-v1.toml",
     "tool/tests/fixtures/native_dense_actions/build.rs",
     "tool/tests/fixtures/native_dense_actions/lib.rs",
@@ -34,6 +35,10 @@ forbidden_seams = ["runtime/src", "macro", "tablegen/src/abi_builder", "ir", "gl
 
 [[requirement_delta]]
 requirement_id = "ADZE-SPEC-0010#shared-language-schema"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#lexical-wrapper-identity"
 requirement_generation = 1
 
 [implementation_claim]

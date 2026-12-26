@@ -92,14 +92,14 @@ pub struct GrammarJsConverter {
     rule_count: usize,
     productions: HashMap<Vec<(FieldId, usize)>, ProductionId>,
     plain_vectors: HashSet<String>,
-    wrapper_uses: HashMap<String, choice_rules::WrapperUses>,
+    wrappers: choice_rules::WrapperIndex,
 }
 
 impl GrammarJsConverter {
     /// Take ownership of an imported grammar for a later call to [`Self::convert`].
     pub fn new(grammar_js: GrammarJs) -> Self {
         Self {
-            wrapper_uses: Self::wrapper_uses(&grammar_js),
+            wrappers: Self::wrapper_index(&grammar_js),
             grammar_js,
             symbol_names: OrderedMap::new(),
             literal_tokens: HashMap::new(),
@@ -549,6 +549,17 @@ impl GrammarJsConverter {
                     None,
                     None,
                 )?;
+                continue;
+            }
+            // A singleton syntax sequence keeps the variant wrapper visible
+            // to its parent. Give its backing leaf the same token identity
+            // as a direct declaration, without caching an inline substitution.
+            if self.grammar_js.has_explicit_wrapper_relation(&rule_name)
+                && let JsRule::Seq { members } = &rule_body
+                && let [leaf @ (JsRule::String { .. } | JsRule::Pattern { .. })] =
+                    members.as_slice()
+            {
+                self.convert_rule_body(grammar, leaf, lhs_symbol)?;
                 continue;
             }
             // A comment declared as an extra via seq('//', /[^\n]*/)

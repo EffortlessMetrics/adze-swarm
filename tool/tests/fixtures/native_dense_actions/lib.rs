@@ -84,6 +84,8 @@ generated!(dense_direct);
 generated!(paired_direct);
 generated!(dense_direct_helper);
 generated!(paired_direct_helper);
+generated!(dense_whole);
+generated!(paired_whole);
 
 #[test]
 fn test_ranked_single_fields_compete_at_the_completed_rule() {
@@ -117,6 +119,8 @@ fn test_ranked_single_fields_compete_at_the_completed_rule() {
         case!(paired_direct, "high", "x"),
         case!(dense_direct_helper, "high", "x"),
         case!(paired_direct_helper, "high", "x"),
+        case!(dense_whole, "high", "x"),
+        case!(paired_whole, "high", "x"),
     ] {
         let language = identity.language;
         let table = identity.decode_for(language).unwrap();
@@ -154,6 +158,12 @@ fn test_ranked_single_fields_compete_at_the_completed_rule() {
             document.ast::<Leaves>().unwrap(),
             Leaves(input.chars().map(|c| c.to_string()).collect())
         );
+    }
+    for parse in [dense_whole::parse_document as Parse, paired_whole::parse_document] {
+        let document = parse("!x").unwrap();
+        assert_eq!(document.outcome(), ParseOutcome::Complete);
+        assert_eq!(document.tree().root().byte_range(), 0..2);
+        assert_eq!(document.ast::<Leaves>().unwrap(), Leaves(vec!["!".into(), "x".into()]));
     }
 }
 

@@ -28,6 +28,43 @@ fn record_wrapper_token_relation(lexical: &mut LexicalExpansion, wrapper: &str, 
         .insert(wrapper.to_string(), token.to_string());
 }
 
+// The generated extractor chooses a one-field variant by field and child
+// kind. If both are shared, the wrapper itself is the discriminant. Express
+// that boundary as syntax in the emitted grammar, even when unrelated rules
+// use the same literal at different precedences. Leave common prefixes,
+// tuple operators and ranked alternatives alone.
+fn preserve_variant_fields(
+    members: &[Value],
+    lexical: &LexicalExpansion,
+    rules: &mut Map<String, Value>,
+) {
+    let mut bindings = HashMap::new();
+    for member in members {
+        let content = &member["content"];
+        if member["type"] == "FIELD"
+            && content["type"] == "SYMBOL"
+            && let Some(field) = member["name"].as_str()
+            && let Some(wrapper) = content["name"].as_str()
+            && let Some(token) = lexical.wrappers.get(wrapper)
+        {
+            bindings
+                .entry((field, token))
+                .or_insert_with(HashSet::new)
+                .insert(wrapper);
+        }
+    }
+    for group in bindings.values().filter(|group| group.len() > 1) {
+        for wrapper in group {
+            if let Some(body) = rules.get_mut(*wrapper)
+                && (body["type"] == "STRING" || body["type"] == "PATTERN")
+            {
+                let leaf = body.take();
+                *body = json!({"type":"SEQ", "members":[leaf]});
+            }
+        }
+    }
+}
+
 #[cfg(not(debug_assertions))]
 macro_rules! debug_trace {
     ($($arg:tt)*) => {};
@@ -1308,6 +1345,7 @@ fn expand_module(
                     members.push(variant_member);
                 }
 
+                preserve_variant_fields(&members, lexical, &mut rules_map);
                 if wrapper_conflict_set.len() > 1 {
                     conflicts_list.push(json!(wrapper_conflict_set));
                 }

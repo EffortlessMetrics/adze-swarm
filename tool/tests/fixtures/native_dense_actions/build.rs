@@ -421,6 +421,28 @@ fn competing_units(name: &str, sequence: bool, helper: bool) -> Grammar {
 }
 
 fn main() {
+    for (name, compress_tables) in [("dense_whole", false), ("paired_whole", true)] {
+        use adze_tool::grammar_js::{GrammarJs, GrammarJsConverter, Rule, infer_imported_compiler_identity};
+        let mut source = GrammarJs::new(name.into());
+        let literal = |text:&str| Rule::String { value: text.into() };
+        let symbol = |name:&str| Rule::Symbol { name: name.into() };
+        let field = |name:&str, child| Rule::Field { name: name.into(), content: Box::new(child) };
+        source.rules.insert("source_file".into(), Rule::Choice { members: vec![
+            Rule::Prec { value: 1, content: Box::new(Rule::Seq { members: vec![literal("!"),literal("x")] }) },
+            Rule::Prec { value: 2, content: Box::new(field("high",literal("x"))) },
+            symbol("pair"),
+        ] });
+        source.rules.insert("pair".into(), field("v",Rule::Choice { members: vec![symbol("A"),symbol("B")] }));
+        for name in ["A","B"] {
+            source.wrapper_token_relations.insert(name.into(),"x".into());
+            source.rules.insert(name.into(), literal("x"));
+        }
+        infer_imported_compiler_identity(&mut source);
+        build_parser(GrammarJsConverter::new(source).convert().unwrap(), BuildOptions {
+            compress_tables,
+            ..BuildOptions::default()
+        }).unwrap();
+    }
     for (name, compress_tables, sequence, helper) in [
         ("dense_overloaded", false, true, false),
         ("paired_overloaded", true, true, false),

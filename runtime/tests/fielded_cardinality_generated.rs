@@ -111,6 +111,26 @@ fn generated_enum_keeps_the_selected_wrapper_for_identical_patterns() {
     }
 }
 
+#[cfg(feature = "glr")]
+#[test]
+fn generated_enum_does_not_lose_its_literal_to_independent_ranked_fields() {
+    use adze_example::fielded_cardinality_contract::shared_literal::{self, Choice, Root};
+    let document = shared_literal::parse_document("xxx").unwrap();
+    assert!(document.diagnostics().is_empty());
+    let direct = shared_literal::parse("xxx").unwrap();
+    assert_eq!(document.ast::<Root>().unwrap(), direct);
+    let wrapper = kind_named(&document, "Choice").child_by_field_name("value").unwrap();
+    assert_eq!(wrapper.byte_range(), 0..1);
+    assert_eq!(wrapper.child(0).unwrap().utf8_text().unwrap(), "x");
+    let kind = match direct.choice {
+        Choice::A { .. } => "Choice_A_value",
+        Choice::B { .. } => "Choice_B_value",
+    };
+    assert_eq!(wrapper.kind_name(), Some(kind));
+    assert_eq!(kind_named(&document, "Low").byte_range(), 1..2);
+    assert_eq!(kind_named(&document, "High").byte_range(), 2..3);
+}
+
 #[test]
 fn generated_undelimited_vectors_agree_across_typed_and_document_views() {
     use adze_example::fielded_cardinality_contract::undelimited::{self, Payload};
