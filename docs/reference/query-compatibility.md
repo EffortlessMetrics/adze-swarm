@@ -235,6 +235,48 @@ captures with Tree-sitter. The query differential and imported selected-tree
 tests check Adze's alias behavior locally. General parity remains outside
 these comparisons.
 
+### Fields behind generated helper nodes
+
+For a complete document, a checked field pattern can select the same
+occurrences as a typed CST accessor even when a generated helper holds
+the elements. For example, the optimized list fixture parses `[abc!?]`.
+The following pattern captures the three existing `letter` nodes in order
+and the existing `note` at bytes `4..6`.
+
+```scheme
+(source_file items: (letter @item)+ note: (note @suffix)?)
+```
+
+Only fields named in this parent pattern use their verified occurrences.
+For example, when two fields are hoisted from one hidden helper, a
+pattern that requests both sees their targets in inner slot order. A
+pattern that requests one sees only that field from the helper. A
+verified absent occurrence contributes no child.
+The physical parent of each capture stays unchanged. Unchecked matching,
+ordinary traversal and patterns that name no fields on that parent keep
+the physical structure. A query for `(letter @item)` still visits each letter once.
+On a complete document a failed projection cannot authorize a field
+match, even with `?` or `*`. A recovered document still exposes its
+direct physical fields. A repeated, optional or hidden-helper transition
+stays unavailable during recovery, including when only an unselected
+alternative declares that transition. A direct target with the same
+field name is still visible at the selected rule's tagged slot. Neither case
+searches descendants to guess a missing binding. Facts-only owners keep
+their physical field behavior.
+
+For older generated descriptors, the declared slot order determines the
+order of captures and typed targets. Revision 1 positions can supply a
+field even without a numeric tag. A tag on an unrelated sibling cannot
+override those positions. Before revision 4, two names cannot own the
+same slot. Newer programs can share a hidden wrapper when they identify
+distinct inner edges.
+
+Field validation and schema comparison use the canonical facts for the
+owner. Complete IR can record these facts even if the analysis table has
+no physical field IDs. The table remains a separate part of the schema
+comparison. Inspect the [generated field contract](generated-field-schema-transport.md)
+for the supported production shapes.
+
 ## Runnable Cookbook Example
 
 Start with [the generated CSV example](parser-cookbook.md#query-captures).
