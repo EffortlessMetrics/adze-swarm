@@ -2,8 +2,8 @@
 use adze_glr_core::{Action, FirstFollowSets, GotoIndexing, ParseTable, build_lr1_automaton};
 use adze_ir::{Grammar, ProductionId, StateId, builder::GrammarBuilder};
 use adze_tablegen::{
-    CompressedTables, TableCompressor, collect_token_indices, compress::CompressedGotoEntry,
-    eof_accepts_or_reduces,
+    CompressedTables, StaticLanguageGenerator, TableCompressor, collect_token_indices,
+    compress::CompressedGotoEntry, eof_accepts_or_reduces,
 };
 
 fn compile(grammar: &Grammar) -> (ParseTable, CompressedTables) {
@@ -153,6 +153,93 @@ fn losing_one_alternative_fails_even_when_accept_is_unchanged() {
         }
     }
     assert!(packed.validate(&table).is_err());
+}
+
+#[test]
+fn explicit_nullable_start_accepts_the_same_competing_eof_reductions_in_a_fork() {
+    let mut grammar = GrammarBuilder::new("empty_alternatives")
+        .rule("entry", vec!["first"])
+        .rule("entry", vec!["second"])
+        .rule("first", vec![])
+        .rule("second", vec![])
+        .start("entry")
+        .try_build()
+        .unwrap();
+    for rule in grammar.rules.values_mut().flatten() {
+        rule.production_id = ProductionId(7);
+    }
+    grammar.refresh_production_ids().unwrap();
+    let (mut table, original) = compile(&grammar);
+    let eof = table.symbol_to_index[&table.eof_symbol];
+    let reductions = table.action_table[0][eof].clone();
+    assert!(
+        matches!(reductions.as_slice(), [Action::Reduce(a), Action::Reduce(b)] if a != b),
+        "{reductions:?}"
+    );
+    table.action_table[0][eof] = vec![Action::Fork(reductions)];
+    original.validate(&table).unwrap();
+    // The inference helper intentionally examines direct EOF actions only.
+    assert!(!eof_accepts_or_reduces(&table));
+    let mut generator = StaticLanguageGenerator::new(grammar, table);
+    assert!(generator.compress_tables().is_err());
+    generator.set_start_can_be_empty(true);
+    generator.compress_tables().unwrap();
+    generator
+        .compressed_tables
+        .as_ref()
+        .unwrap()
+        .validate(&generator.parse_table)
+        .unwrap();
+}
+
+#[test]
+fn invalid_initial_fork_is_refused_before_state_zero_diagnostics() {
+    let (mut table, _) = pair();
+    let eof = table.symbol_to_index[&table.eof_symbol];
+    for cell in &mut table.action_table[0] {
+        cell.clear();
+    }
+    table.action_table[0][eof] = vec![Action::Fork(vec![Action::Fork(vec![Action::Accept])])];
+    let result = TableCompressor::new().compress(&table, &[eof], true);
+    let error = result.err().expect("reject nested action");
+    assert!(error.to_string().contains("nested Action::Fork"), "{error}");
+}
+
+#[test]
+fn later_rows_refuse_nested_forks_before_cloning_or_hashing() {
+    let (mut table, _) = pair();
+    let eof = table.symbol_to_index[&table.eof_symbol];
+    let mut nested = Action::Accept;
+    for _ in 0..1024 {
+        nested = Action::Fork(vec![nested]);
+    }
+    let row = table.action_table.last_mut().unwrap();
+    row[eof] = vec![nested];
+    let result = TableCompressor::new()
+        .compress_action_table_small(&table.action_table, &table.symbol_to_index);
+    // Dismantle the fixture iteratively too, including on error.
+    let mut value = table.action_table.last_mut().unwrap()[eof].pop().unwrap();
+    while let Action::Fork(mut children) = value {
+        value = children.pop().unwrap();
+    }
+    let error = result
+        .err()
+        .expect("refuse nested forks in an ordinary row");
+    assert!(error.to_string().contains("nested Action::Fork"), "{error}");
+}
+
+#[test]
+fn malformed_token_indices_return_errors_in_every_build_profile() {
+    let (table, _) = pair();
+    let eof = table.symbol_to_index[&table.eof_symbol];
+    let mut columns = vec![eof, usize::from(eof == 0)];
+    columns.sort();
+    columns.reverse();
+    for indices in [vec![eof, eof], columns, vec![], vec![eof, usize::MAX]] {
+        let result = TableCompressor::new().compress(&table, &indices, false);
+        let error = result.err().expect("invalid token columns");
+        assert!(error.to_string().contains("token_indices"), "{error}");
+    }
 }
 
 #[test]
