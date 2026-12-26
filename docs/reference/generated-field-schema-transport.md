@@ -213,10 +213,11 @@ annotation, choice, repetition, optional wrapper or single-child sequence
 between the two labels does not introduce a separate owner. Give the
 inner binding its own named rule if the tree needs both owners.
 
-The importer retains distinct explicit wrappers for an otherwise
-identical sequence of symbols, field bindings and precedence when every
-alternative using that prefix belongs to the same group. A competing
-suffix keeps the shared terminal inline. For example, two ranked
+For multi-child sequences the importer retains distinct explicit
+wrappers only when their terminal is used exclusively at the same
+position in otherwise identical alternatives. It counts uses across
+the grammar, including nested and named rules. Another use, field
+binding or precedence keeps the shared terminal inline. For example, two ranked
 alternatives for `x:a` and a third for `x:b` all shift the colon before
 the parser decides between them. The completed rules carry the field
 and precedence. The shared `x` has no extra wrapper node in that case.

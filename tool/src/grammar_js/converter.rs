@@ -92,12 +92,14 @@ pub struct GrammarJsConverter {
     rule_count: usize,
     productions: HashMap<Vec<(FieldId, usize)>, ProductionId>,
     plain_vectors: HashSet<String>,
+    wrapper_uses: HashMap<String, usize>,
 }
 
 impl GrammarJsConverter {
     /// Take ownership of an imported grammar for a later call to [`Self::convert`].
     pub fn new(grammar_js: GrammarJs) -> Self {
         Self {
+            wrapper_uses: Self::wrapper_uses(&grammar_js),
             grammar_js,
             symbol_names: OrderedMap::new(),
             literal_tokens: HashMap::new(),

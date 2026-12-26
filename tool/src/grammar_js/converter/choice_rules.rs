@@ -19,6 +19,60 @@ enum ChildKey<'a> {
 }
 
 impl GrammarJsConverter {
+    // An LR state can also shift the same literal through another owner,
+    // e.g. root -> pair | "x" ":" "b", with pair's choice starting in x.
+    // Conservatively count all uses once rather than trying to reconstruct
+    // parser states here. A unit wrapper declaration alone is not a use.
+    pub(super) fn wrapper_uses(
+        source: &super::GrammarJs,
+    ) -> std::collections::HashMap<String, usize> {
+        let mut uses: std::collections::HashMap<_, _> = source
+            .wrapper_token_relations
+            .iter()
+            .filter(|(name, _)| source.has_explicit_wrapper_relation(name))
+            .map(|(_, key)| (key.clone(), 0))
+            .collect();
+        if uses.is_empty() {
+            return uses;
+        }
+        let mut work = Vec::new();
+        for (name, body) in &source.rules {
+            if source.has_explicit_wrapper_relation(name) {
+                continue;
+            }
+            work.push(body);
+            while let Some(child) = work.pop() {
+                let key = match child {
+                    JsRule::Symbol { name } => source.wrapper_token_relations.get(name),
+                    JsRule::String { value } => Some(value),
+                    JsRule::Seq { members } | JsRule::Choice { members } => {
+                        work.extend(members);
+                        None
+                    }
+                    JsRule::Optional { value: content }
+                    | JsRule::Field { content, .. }
+                    | JsRule::Token { content }
+                    | JsRule::ImmediateToken { content }
+                    | JsRule::Prec { content, .. }
+                    | JsRule::PrecLeft { content, .. }
+                    | JsRule::PrecRight { content, .. }
+                    | JsRule::PrecDynamic { content, .. }
+                    | JsRule::Repeat { content }
+                    | JsRule::Repeat1 { content }
+                    | JsRule::Alias { content, .. } => {
+                        work.push(content);
+                        None
+                    }
+                    JsRule::Blank | JsRule::Pattern { .. } => None,
+                };
+                if let Some(count) = key.and_then(|key| uses.get_mut(key)) {
+                    *count += 1;
+                }
+            }
+        }
+        uses
+    }
+
     // Match how make_leaf_token interns literals. Independent named regex
     // declarations have their own tokens even when their text agrees.
     fn choice_child_key<'a>(&self, child: &'a JsRule) -> Option<ChildKey<'a>> {
@@ -63,19 +117,12 @@ impl GrammarJsConverter {
             return Ok(ChoiceSlots::new());
         }
         let mut groups = BTreeMap::new();
-        // Count *physical* prefixes across the entire choice, ignoring
-        // fields. A third alternative may consume the same terminal then
-        // a different suffix, even when two wrappers have identical arms.
-        // Intern (parent prefix, child) to avoid copying growing sequences.
-        let mut prefixes = BTreeMap::new();
-        let mut uses = vec![0usize];
         'alternative: for (alternative, member) in members.iter().enumerate() {
             let (children, sequence) = match Self::without_precedence(member) {
                 JsRule::Seq { members } => (members.as_slice(), true),
                 child => (std::slice::from_ref(child), false),
             };
             let mut shape = Vec::with_capacity(children.len());
-            let mut prefix = 0;
             let mut wrappers = Vec::new();
             for (position, child) in children.iter().enumerate() {
                 let (field, content) = match Self::child_field(child) {
@@ -96,23 +143,23 @@ impl GrammarJsConverter {
                     let id = self.symbol_names.get(name).copied().ok_or_else(|| {
                         anyhow::anyhow!("explicit choice wrapper '{name}' has no declared rule")
                     })?;
-                    wrappers.push((position, id));
+                    let token = self
+                        .grammar_js
+                        .wrapper_token_relations
+                        .get(name)
+                        .ok_or_else(|| {
+                            anyhow::anyhow!("missing terminal of explicit wrapper '{name}'")
+                        })?;
+                    wrappers.push((position, id, token));
                     // The generated extractor dispatches a single field by label
                     // and displayed kind. Distinct token IDs (even a literal and
                     // a regex) can display the same kind. Preserve the declared
                     // wrapper in that case too, without factoring shared prefixes.
-                    if children.len() == 1
-                        && let Some(token) = self.grammar_js.wrapper_token_relations.get(name)
-                    {
+                    if children.len() == 1 {
                         key = ChildKey::Displayed(token.clone());
                     }
                 }
-                prefix = *prefixes.entry((prefix, key)).or_insert_with(|| {
-                    uses.push(0);
-                    uses.len() - 1
-                });
-                uses[prefix] += 1;
-                shape.push((field, prefix));
+                shape.push((field, key));
             }
             if !wrappers.is_empty() {
                 // The converter already keeps completed sequence rules
@@ -131,9 +178,9 @@ impl GrammarJsConverter {
                     None
                 };
                 let positions = groups.entry((rank, shape)).or_insert_with(BTreeMap::new);
-                for (position, id) in wrappers {
+                for (position, id, token) in wrappers {
                     positions
-                        .entry(position)
+                        .entry((position, token))
                         .or_insert_with(Vec::new)
                         .push((alternative, id));
                 }
@@ -141,12 +188,12 @@ impl GrammarJsConverter {
         }
         let mut retain = ChoiceSlots::new();
         for ((_, shape), positions) in groups {
-            for (position, occurrences) in positions {
+            for ((position, token), occurrences) in positions {
                 // A unit reduction here would compete with a shift in
                 // another arm before LR has seen the rest of the input.
                 // Keep the common terminal and compare the finished rules
                 // (including precedence) only after their suffixes.
-                if shape.len() > 1 && uses[shape[position].1] != occurrences.len() {
+                if shape.len() > 1 && self.wrapper_uses.get(token) != Some(&occurrences.len()) {
                     continue;
                 }
                 if let Some((_, first)) = occurrences.first()

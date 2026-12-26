@@ -58,31 +58,77 @@ generated!(dense_suffix);
 generated!(paired_suffix);
 generated!(dense_ranked);
 generated!(paired_ranked);
+generated!(dense_nested_suffix);
+generated!(paired_nested_suffix);
+generated!(dense_named_suffix);
+generated!(paired_named_suffix);
+generated!(dense_outer_suffix);
+generated!(paired_outer_suffix);
 
 #[test]
 fn test_later_suffix_distinguishes_equal_wrappers_without_an_early_reduction() {
     use adze::__private::{EngineDispatch, engine_dispatch_for_language};
     type Parse = fn(&str) -> Result<adze::document::AdzeDocument, Vec<adze::errors::ParseError>>;
-    for (identity, parse, ranked) in [
+    for (name, identity, parse, both_fields) in [
         (
+            "dense_suffix",
             &dense_suffix::START_IDENTITY,
             dense_suffix::parse_document as Parse,
-            false,
+            true,
         ),
         (
+            "paired_suffix",
             &paired_suffix::START_IDENTITY,
             paired_suffix::parse_document,
+            true,
+        ),
+        (
+            "dense_ranked",
+            &dense_ranked::START_IDENTITY,
+            dense_ranked::parse_document,
             false,
         ),
         (
-            &dense_ranked::START_IDENTITY,
-            dense_ranked::parse_document,
-            true,
-        ),
-        (
+            "paired_ranked",
             &paired_ranked::START_IDENTITY,
             paired_ranked::parse_document,
-            true,
+            false,
+        ),
+        (
+            "dense_nested_suffix",
+            &dense_nested_suffix::START_IDENTITY,
+            dense_nested_suffix::parse_document,
+            false,
+        ),
+        (
+            "paired_nested_suffix",
+            &paired_nested_suffix::START_IDENTITY,
+            paired_nested_suffix::parse_document,
+            false,
+        ),
+        (
+            "dense_named_suffix",
+            &dense_named_suffix::START_IDENTITY,
+            dense_named_suffix::parse_document,
+            false,
+        ),
+        (
+            "paired_named_suffix",
+            &paired_named_suffix::START_IDENTITY,
+            paired_named_suffix::parse_document,
+            false,
+        ),
+        (
+            "dense_outer_suffix",
+            &dense_outer_suffix::START_IDENTITY,
+            dense_outer_suffix::parse_document,
+            false,
+        ),
+        (
+            "paired_outer_suffix",
+            &paired_outer_suffix::START_IDENTITY,
+            paired_outer_suffix::parse_document,
+            false,
         ),
     ] {
         let language = identity.language;
@@ -98,7 +144,7 @@ fn test_later_suffix_distinguishes_equal_wrappers_without_an_early_reduction() {
         assert_eq!(
             outcomes,
             [ParseOutcome::Complete; 2],
-            "ranked={ranked}, {conflicts} conflict cells"
+            "{name}, {conflicts} conflict cells"
         );
         assert_eq!(conflicts, 0);
         assert_eq!(
@@ -107,11 +153,22 @@ fn test_later_suffix_distinguishes_equal_wrappers_without_an_early_reduction() {
         );
         for (document, text) in documents.iter().zip(["x:a", "x:b"]) {
             let root = document.tree().root();
-            assert_eq!(root.child_count(), 3);
-            let expected = (!ranked || text == "x:a").then_some("v");
-            assert_eq!(root.child(0).unwrap().field_name(), expected);
-            assert_eq!(root.child(0).unwrap().byte_range(), 0..1);
-            assert_eq!(root.child(2).unwrap().byte_range(), 2..3);
+            assert_eq!(root.byte_range(), 0..3);
+            let mut first = root;
+            while let Some(child) = first.child(0) {
+                first = child;
+            }
+            assert_eq!(
+                first.field_name(),
+                (both_fields || text == "x:a").then_some("v"),
+                "{name} {text}"
+            );
+            assert_eq!(first.byte_range(), 0..1);
+            let mut last = root;
+            while last.child_count() > 0 {
+                last = last.child(last.child_count() - 1).unwrap();
+            }
+            assert_eq!(last.byte_range(), 2..3);
             let leaves = Leaves(text.chars().map(|c| c.to_string()).collect());
             assert_eq!(document.ast::<Leaves>().unwrap(), leaves);
             assert_eq!(

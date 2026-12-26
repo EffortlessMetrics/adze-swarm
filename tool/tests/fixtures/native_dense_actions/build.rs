@@ -197,45 +197,86 @@ fn unrelated_list(name: &str, x: u16, z: u16, item: u16) -> Grammar {
     grammar
 }
 
-fn wrappers_with_distinct_suffixes(name: &str, ranked: bool) -> Grammar {
+#[derive(Clone, Copy)]
+enum SuffixLayout {
+    Distinct,
+    Ranked,
+    Nested,
+    Named,
+    Outer,
+}
+
+fn wrappers_with_distinct_suffixes(name: &str, layout: SuffixLayout) -> Grammar {
     use adze_tool::grammar_js::{GrammarJs, GrammarJsConverter, Rule};
 
     let mut source = GrammarJs::new(name.into());
     let literal = |value: &str| Rule::String {
         value: value.into(),
     };
+    let symbol = |name: &str| Rule::Symbol { name: name.into() };
     let arm = |wrapper: &str, suffix: &str| Rule::Seq {
         members: vec![
             Rule::Field {
                 name: "v".into(),
-                content: Box::new(Rule::Symbol {
-                    name: wrapper.into(),
-                }),
+                content: Box::new(symbol(wrapper)),
             },
             literal(":"),
             literal(suffix),
         ],
     };
-    let members = if ranked {
-        vec![
-            Rule::Prec {
-                value: 1,
-                content: Box::new(arm("A", "a")),
-            },
-            Rule::Prec {
-                value: 2,
-                content: Box::new(arm("B", "a")),
-            },
-            Rule::Seq {
-                members: vec![literal("x"), literal(":"), literal("b")],
-            },
-        ]
-    } else {
-        vec![arm("A", "a"), arm("B", "b")]
+    let other = Rule::Seq {
+        members: vec![literal("x"), literal(":"), literal("b")],
+    };
+    let first = arm("A", "a");
+    let second = arm("B", "a");
+    let (members, helper) = match layout {
+        SuffixLayout::Distinct => (vec![first, arm("B", "b")], None),
+        SuffixLayout::Ranked => (
+            vec![
+                Rule::Prec {
+                    value: 1,
+                    content: Box::new(first),
+                },
+                Rule::Prec {
+                    value: 2,
+                    content: Box::new(second),
+                },
+                other,
+            ],
+            None,
+        ),
+        SuffixLayout::Nested => (
+            vec![
+                first,
+                second,
+                Rule::Seq {
+                    members: vec![
+                        Rule::Seq {
+                            members: vec![literal("x"), literal(":")],
+                        },
+                        literal("b"),
+                    ],
+                },
+            ],
+            None,
+        ),
+        SuffixLayout::Named => (vec![first, second, symbol("other")], Some(("other", other))),
+        SuffixLayout::Outer => (
+            vec![symbol("pair"), other],
+            Some((
+                "pair",
+                Rule::Choice {
+                    members: vec![first, second],
+                },
+            )),
+        ),
     };
     source
         .rules
         .insert("source_file".into(), Rule::Choice { members });
+    if let Some((helper, rule)) = helper {
+        source.rules.insert(helper.into(), rule);
+    }
     for wrapper in ["A", "B"] {
         source
             .wrapper_token_relations
@@ -246,14 +287,20 @@ fn wrappers_with_distinct_suffixes(name: &str, ranked: bool) -> Grammar {
 }
 
 fn main() {
-    for (name, compress_tables, ranked) in [
-        ("dense_suffix", false, false),
-        ("paired_suffix", true, false),
-        ("dense_ranked", false, true),
-        ("paired_ranked", true, true),
+    for (name, compress_tables, layout) in [
+        ("dense_suffix", false, SuffixLayout::Distinct),
+        ("paired_suffix", true, SuffixLayout::Distinct),
+        ("dense_ranked", false, SuffixLayout::Ranked),
+        ("paired_ranked", true, SuffixLayout::Ranked),
+        ("dense_nested_suffix", false, SuffixLayout::Nested),
+        ("paired_nested_suffix", true, SuffixLayout::Nested),
+        ("dense_named_suffix", false, SuffixLayout::Named),
+        ("paired_named_suffix", true, SuffixLayout::Named),
+        ("dense_outer_suffix", false, SuffixLayout::Outer),
+        ("paired_outer_suffix", true, SuffixLayout::Outer),
     ] {
         build_parser(
-            wrappers_with_distinct_suffixes(name, ranked),
+            wrappers_with_distinct_suffixes(name, layout),
             BuildOptions {
                 compress_tables,
                 ..BuildOptions::default()
