@@ -50,8 +50,9 @@ impl GrammarJsParserV3 {
     /// This parser recognizes a subset of the grammar DSL without executing
     /// JavaScript. A block may declare unary const arrow helpers with
     /// expression bodies, then return one rule. Local calls shadow built-ins.
-    /// Terminate declarations with semicolons. Rules allow 64 nested
-    /// calls and 12 nested separated-list items. A block may expand up to
+    /// Terminate declarations with semicolons. Rules allow 64 levels of
+    /// nested arguments and 12 nested separated-list items. A call with
+    /// no arguments is a leaf. A block may expand up to
     /// 1 MiB of syntax, including argument and built-in list copies.
     pub fn parse(&mut self) -> Result<GrammarJs> {
         // First, extract any JavaScript constants like PREC
@@ -481,16 +482,17 @@ impl RuleParser<'_> {
             bail!("alias() expects two arguments and an optional boolean")
         }
         let content = Box::new(self.parse_rule(&parts[0])?);
-        let value = match super::parser_v2::leaf(parts[1].trim()).context("Invalid alias target")? {
-            Rule::Symbol { name } => name,
-            Rule::String { value } => value,
-            _ => bail!("Expected an alias symbol or a quoted name"),
-        };
+        let (value, symbolic) =
+            match super::parser_v2::leaf(parts[1].trim()).context("Invalid alias target")? {
+                Rule::Symbol { name } => (name, true),
+                Rule::String { value } => (value, false),
+                _ => bail!("Expected an alias symbol or a quoted name"),
+            };
         let named = match parts.get(2).map(|arg| arg.trim()) {
             Some("true") => true,
             Some("false") => false,
             Some(_) => bail!("Expected a boolean alias flag"),
-            None => value.chars().next().is_some_and(|c| c.is_alphabetic()),
+            None => symbolic,
         };
 
         Ok(Rule::Alias {

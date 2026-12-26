@@ -206,7 +206,9 @@ impl Expansion<'_> {
         self.charge(name.len() + 2)?;
         let mut result = Expression {
             text: format!("{name}("),
-            depth: 1,
+            // Both direct importers count descents into arguments.
+            // A zero-argument call such as blank() has no child.
+            depth: 0,
             lists: 0,
             copies: 0,
         };

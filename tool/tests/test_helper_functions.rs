@@ -324,6 +324,58 @@ fn v3_enforces_the_direct_helper_depths_used_by_the_file_builder() {
 }
 
 #[test]
+fn direct_and_block_arms_agree_on_zero_argument_leaves_at_the_limit() {
+    use adze_tool::grammar_js::parse_grammar_js_v2;
+    for leaf in ["blank()", "seq()", "choice()", "'x'", "/[()]/"] {
+        for depth in [64, 65] {
+            let body = format!("{}{leaf}{}", "optional(".repeat(depth), ")".repeat(depth));
+            let wrap = |body: &str| {
+                format!("module.exports = grammar({{name:'demo',rules:{{root:$=>{body}}}}});")
+            };
+            let direct = wrap(&body);
+            let block = wrap(&format!("{{ return {body}; }}"));
+            for (path, parsed) in [
+                ("v2", parse_grammar_js_v2(&direct)),
+                ("v3", GrammarJsParserV3::new(direct.clone()).parse()),
+                ("block", GrammarJsParserV3::new(block).parse()),
+            ] {
+                if depth == 64 {
+                    parsed.unwrap_or_else(|error| panic!("{path} {leaf}: {error:#}"));
+                } else {
+                    let error = parsed.unwrap_err();
+                    assert!(
+                        format!("{error:#}").contains("64 nested"),
+                        "{path} {leaf}: {error:#}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn implicit_alias_flags_follow_the_target_kind_in_both_importers() {
+    use adze_tool::grammar_js::{Rule, parse_grammar_js_v2};
+    let grammar = "module.exports = grammar({name:'demo',rules:{root:$=>seq(alias('a','tag'),alias('b',$._tag)),_tag:$=>'t'}});";
+    for parsed in [
+        parse_grammar_js_v2(grammar),
+        GrammarJsParserV3::new(grammar.into()).parse(),
+    ] {
+        let parsed = parsed.unwrap();
+        let Rule::Seq { members } = &parsed.rules["root"] else {
+            panic!("expected sequence")
+        };
+        assert_eq!(members.len(), 2);
+        for (entry, (target, flag)) in members.iter().zip([("tag", false), ("_tag", true)]) {
+            assert!(
+                matches!(entry, Rule::Alias { value, named, .. } if value == target && *named == flag),
+                "{entry:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn aliases_in_helper_bodies_keep_their_target_and_boolean_flag() {
     use adze_tool::grammar_js::Rule;
     let js = r#"module.exports = grammar({name:'demo',rules:{
