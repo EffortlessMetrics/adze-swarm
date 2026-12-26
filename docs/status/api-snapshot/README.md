@@ -1,9 +1,92 @@
-# Public API snapshots (`adze`, #1072)
+# Public API snapshots and release inventory (#1072)
 
-Each file records the documented public API of `adze` for one Cargo feature
-profile. The tool runs rustdoc on the runtime library with a locked dependency
-graph. It uses the host platform of the pinned nightly, independently of the
-workspace's stable toolchain.
+The six `adze-*.json` files record the documented public runtime API for
+individual Cargo profiles. The [release index](release-index.json) also
+covers the other release libraries and hidden public items. Both commands
+use locked dependencies and the host of the pinned nightly.
+
+## Check release packages
+
+Install the [pinned compiler](#check-a-profile), then run the comparison
+from the workspace root. To see a full diff, generate a separate copy.
+
+```bash
+cargo xtask api-inventory --check
+cargo xtask api-inventory --output target/release-index.json
+git diff --no-index docs/status/api-snapshot/release-index.json target/release-index.json
+```
+
+The last command returns 1 for differences. Review both additions and
+removals, check the affected consumers and update the disposition of each
+changed path. To replace the reviewed baseline, run `cargo xtask api-inventory`
+without arguments and repeat the read-only check. Keep the six documented
+comparisons separate. Each compiler invocation uses its own output directory.
+When comparing worktrees, give each one separate Cargo target and build
+directories too.
+
+### Which packages and profiles run
+
+The current [release graph](../../../policy/release-graph.toml) selects
+12 packages. The tool rejects a stale graph. Eleven packages supply a
+library, including the procedural macro. `adze-cli` has a binary named
+`adze` and no library. Check its commands through the CLI reference and
+the executable journeys. A binary has no Rust item count here.
+
+The index contains 18 library selections.
+
+* Compile the runtime in each of the [six profiles](#profiles) and
+  independently with `--no-default-features --features pure-rust,glr,serialization,ts-compat,query`.
+  The latter records the document query surface. It shares the native GLR
+  facade decisions for the pure-Rust node aliases.
+* Compile the other ten libraries with their individual manifest defaults.
+  Compile `adze-macro` again with `--features pure-rust`.
+
+Each selection records the actual Cargo feature set alongside the requested
+arguments. Before reading the fresh rustdoc file the extractor checks the
+package ID, manifest, source file, target kind and crate types, output path
+and unique artifact. It checks the library name, version, public visibility
+and rustdoc format. The committed host is `x86_64-unknown-linux-gnu`. Other
+targets and unselected feature combinations need their own comparisons.
+
+### How to read a change
+
+In `packages.PACKAGE.items`, a comma-separated key lists every selection
+exposing an identical row. A row records the present and desired class,
+owner and matched rule, followed by the item path and compiler facts.
+`item_count` counts rows for that selection. An alias and its local
+definition have separate rows. A local trait implementation can appear
+under both a trait and a type. Hidden markers on individual declarations
+and implementations describe the compiler attribute at that location.
+Children may inherit the enclosing module's documentation visibility.
+
+The [runtime facade](../../../policy/api-facade.toml) owns documented
+runtime paths. [Additional rules](../../../policy/release-api.toml)
+distinguish hidden extraction hooks and classify the other libraries by
+their most specific matching path. Hidden local re-exports without a more
+specific rule inherit the resolved target's class. New signatures still
+change the baseline under an existing rule. An unclassified runtime path,
+a duplicate or an unused additional rule fails generation.
+
+Review explicit local trait implementations and associated bindings,
+named and glob re-exports, field and variant order, type references,
+`repr`, `non_exhaustive`, `must_use` and deprecation changes. This
+comparison excludes private code, inferred auto-trait and compiler
+blanket implementations, prose documentation, method bodies and CLI
+behavior. It cannot establish source compatibility, runtime semantics,
+platform coverage or support tiers on its own.
+
+### Exercise the extractor
+
+```bash
+cargo test --locked -p xtask --bin xtask -- release_api::
+cargo test --locked -p xtask --bin xtask -- --ignored --exact release_api::tests::isolated_compiler_mutations
+```
+
+The second command runs the opt-in pinned compiler test. It changes a
+temporary package's exported paths, associated type, visibility, attributes,
+field type, traits and a feature-gated function. A private rename leaves
+the inventory unchanged. A public compilation error must fail extraction
+even after a successful run.
 
 ## Check a profile
 

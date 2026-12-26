@@ -7,8 +7,9 @@ change_class = "behavior_change"
 claim_boundary = "Bind each API baseline to its declared feature profile, reject duplicates, and scope the intended node alias classification to the profiles exposing those aliases."
 non_goals = ["No runtime or extractor changes, API removals, new baselines, support tier changes or release authorization."]
 return_conditions = ["Recheck profile identity, rule inheritance, and backend alias classification when a profile or node export changes."]
-owned_seams = ["xtask/src/api_facade.rs", "xtask/tests/api_facade.rs", "policy/api-facade.toml"]
+owned_seams = ["xtask/tests/api_facade.rs", "policy/api-facade.toml"]
 shared_seams = [
+    "xtask/src/api_facade.rs",
     "docs/status/api-snapshot/README.md",
     "xtask/src/api_snapshot.rs",
     ".allow/spec-system/slices/adze-1072-check-api-profiles-v1.toml",
