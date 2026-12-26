@@ -6,8 +6,13 @@ supporting APIs for deterministic and non-deterministic parse processing.
 
 ## Assign input symbols before analysis
 
-Use a nonzero ID for each input token. FIRST/FOLLOW reserves bit zero
-for EOF. Each rule owner needs a GOTO column separate from input columns,
+Declare a token or external before using input ID zero. Otherwise zero
+denotes EOF in FOLLOW. When the grammar declares zero, FOLLOW uses its
+last bit (`set.len() - 1`) for EOF and keeps bit zero for the input.
+This index can exceed `u16::MAX`. The canonical table keeps EOF in
+column zero, regardless of public grammar IDs. The v2 adapter reserves
+**symbol** zero for EOF and rejects grammars that already use it.
+Each rule owner needs a GOTO column separate from input columns,
 including external scanner tokens. A token entry may still describe a
 rule owner used only as a nonterminal, or name an external token.
 Register each external scanner ID exactly once. The named grammar builder

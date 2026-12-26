@@ -33,10 +33,10 @@ pub(crate) fn validate_input_symbols(
     let mut terminals = BTreeSet::new();
     for external in &grammar.externals {
         let id = external.symbol_id;
-        if id == SymbolId(0) || owners.contains(&id) || !externals.insert(id) {
+        if owners.contains(&id) || !externals.insert(id) {
             return Err(GLRError::InvalidSymbolState {
                 operation: format!(
-                    "analysis of grammar '{}', external token '{}' uses symbol {}. Assign each scanner slot a unique nonzero symbol ID distinct from EOF and all rule owners",
+                    "analysis of grammar '{}', external token '{}' uses symbol {}. Assign each scanner slot a unique symbol ID distinct from all rule owners",
                     grammar.name, external.name, id.0,
                 ),
             });
@@ -86,8 +86,11 @@ pub(crate) fn validate_input_symbols(
                 }
                 Symbol::NonTerminal(_) | Symbol::Epsilon => continue,
             };
-            let reason = if id == SymbolId(0) {
-                "symbol 0 is reserved for EOF"
+            let reason = if id == SymbolId(0)
+                && !grammar.tokens.contains_key(&id)
+                && !externals.contains(&id)
+            {
+                "undeclared symbol 0 denotes EOF"
             } else if owners.contains(&id) {
                 // Preserve the typed IR error for a reference whose only
                 // declaration is a rule.
@@ -111,33 +114,24 @@ pub(crate) fn validate_input_symbols(
             };
             return Err(GLRError::InvalidSymbolState {
                 operation: format!(
-                    "analysis of grammar '{}', rule {} uses symbol {} as {kind}, but {reason}. Declare the input with a distinct nonzero symbol ID",
+                    "analysis of grammar '{}', rule {} uses symbol {} as {kind}, but {reason}. Declare the input with a distinct symbol ID",
                     grammar.name, rule.lhs.0, id.0,
                 ),
             });
         }
     }
 
-    if grammar.tokens.contains_key(&SymbolId(0)) {
-        return Err(GLRError::InvalidSymbolState {
-            operation: format!(
-                "analysis of grammar '{}', token symbol 0 is reserved for EOF. Assign a nonzero symbol ID",
-                grammar.name,
-            ),
-        });
-    }
     for id in &grammar.extras {
         // A lexical wrapper may be a nonterminal. No extra can name a
         // synthetic EOF or augmented start allocated after this check.
-        if *id == SymbolId(0)
-            || !(grammar.tokens.contains_key(id)
-                || terminals.contains(id)
-                || externals.contains(id)
-                || owners.contains(id))
+        if !(grammar.tokens.contains_key(id)
+            || terminals.contains(id)
+            || externals.contains(id)
+            || owners.contains(id))
         {
             return Err(GLRError::InvalidSymbolState {
                 operation: format!(
-                    "analysis of grammar '{}', extra symbol {} must identify an existing nonzero token or rule",
+                    "analysis of grammar '{}', extra symbol {} must identify an existing token or rule",
                     grammar.name, id.0,
                 ),
             });
@@ -283,7 +277,18 @@ impl<'grammar> FirstFollowBuilder<'grammar> {
         if let Some(start_symbol) = crate::grammar_start::analysis_start_symbol(self.grammar)
             && let Some(follow_set) = self.follow.get_mut(&start_symbol)
         {
-            follow_set.insert(0); // EOF symbol
+            // Public grammar IDs and compact table columns are distinct
+            // domains. Preserve the historical FOLLOW bit unless zero is
+            // declared. symbol_count reserves one spare bit above every
+            // possible input, including when u16::MAX is in use.
+            let zero = SymbolId(0);
+            let declared = self.grammar.tokens.contains_key(&zero)
+                || self
+                    .grammar
+                    .externals
+                    .iter()
+                    .any(|slot| slot.symbol_id == zero);
+            follow_set.insert(if declared { self.symbol_count - 1 } else { 0 });
         }
     }
 
@@ -424,7 +429,10 @@ impl FirstFollowSets {
         self.first.get(&symbol)
     }
 
-    /// Get FOLLOW set for a symbol
+    /// Get the FOLLOW set for a symbol. Input bits use public grammar IDs.
+    /// EOF is bit zero unless a token or external declares ID zero. In that
+    /// case EOF is the spare bit at `set.len() - 1`. Keep this index as
+    /// `usize` since it can exceed the range of [`SymbolId`].
     pub fn follow(&self, symbol: SymbolId) -> Option<&FixedBitSet> {
         self.follow.get(&symbol)
     }

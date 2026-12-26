@@ -1,5 +1,5 @@
-// FIRST/FOLLOW reserves zero for EOF. Keep both generated tables executable
-// and verify that the first input is still consumed by the driver.
+// Public token 0 must still be consumed by both drivers. Only table
+// column 0 is reserved for EOF.
 
 use adze_glr_core::{ConflictResolver, FirstFollowSets, build_lr1_automaton};
 use adze_ir::{Grammar, ProductionId, Rule, Symbol, SymbolId, Token, TokenPattern};
@@ -10,7 +10,7 @@ fn test_minimal_grammar() {
 
     // Single token
     grammar.tokens.insert(
-        SymbolId(1),
+        SymbolId(0),
         Token {
             name: "a".to_string(),
             pattern: TokenPattern::String("a".to_string()),
@@ -22,7 +22,7 @@ fn test_minimal_grammar() {
     let s_id = SymbolId(10);
     grammar.rules.entry(s_id).or_default().push(Rule {
         lhs: s_id,
-        rhs: vec![Symbol::Terminal(SymbolId(1))],
+        rhs: vec![Symbol::Terminal(SymbolId(0))],
         precedence: None,
         associativity: None,
         fields: vec![],
@@ -45,9 +45,10 @@ fn test_minimal_grammar() {
     match build_lr1_automaton(&grammar, &first_follow) {
         Ok(table) => {
             println!("Parse table built successfully!");
-            assert!(table.is_terminal(SymbolId(1)));
+            assert!(table.is_terminal(SymbolId(0)));
+            assert_ne!(table.eof_symbol, SymbolId(0));
             adze_glr_core::Driver::new(&table)
-                .parse_tokens([(1, 0, 1)])
+                .parse_tokens([(0, 0, 1)])
                 .expect("minimal input");
             println!("  States: {}", table.state_count);
             println!("  Symbols: {}", table.symbol_count);
@@ -74,7 +75,7 @@ fn test_simple_expression() {
 
     // Tokens
     grammar.tokens.insert(
-        SymbolId(2),
+        SymbolId(0),
         Token {
             name: "num".to_string(),
             pattern: TokenPattern::Regex(r"\d+".to_string()),
@@ -97,7 +98,7 @@ fn test_simple_expression() {
     // expr -> num
     grammar.rules.entry(expr_id).or_default().push(Rule {
         lhs: expr_id,
-        rhs: vec![Symbol::Terminal(SymbolId(2))],
+        rhs: vec![Symbol::Terminal(SymbolId(0))],
         precedence: None,
         associativity: None,
         fields: vec![],
@@ -130,7 +131,7 @@ fn test_simple_expression() {
         Ok(table) => {
             println!("Parse table built!");
             adze_glr_core::Driver::new(&table)
-                .parse_tokens([(2, 0, 1), (1, 1, 2), (2, 2, 3)])
+                .parse_tokens([(0, 0, 1), (1, 1, 2), (0, 2, 3)])
                 .expect("num + num");
             println!("  States: {}", table.state_count);
 

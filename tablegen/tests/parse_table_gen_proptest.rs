@@ -75,9 +75,9 @@ fn build_table(grammar: &Grammar) -> adze_glr_core::ParseTable {
 /// Build a grammar with a chain of rules: root -> a0; a0 -> a1; ... ; aN -> tok0
 fn chain_grammar(depth: usize) -> Grammar {
     let mut g = Grammar::new("chain".to_string());
-    // Bit zero is FOLLOW EOF. Use one input and then the chain's owners.
+    // One terminal
     g.tokens.insert(
-        SymbolId(1),
+        SymbolId(0),
         Token {
             name: "tok0".to_string(),
             pattern: TokenPattern::String("t0".to_string()),
@@ -85,11 +85,11 @@ fn chain_grammar(depth: usize) -> Grammar {
         },
     );
 
-    let base_nt = 2u16;
+    let base_nt = 1u16;
     for i in 0..=depth {
         let lhs = SymbolId(base_nt + i as u16);
         let rhs = if i == depth {
-            vec![Symbol::Terminal(SymbolId(1))]
+            vec![Symbol::Terminal(SymbolId(0))]
         } else {
             vec![Symbol::NonTerminal(SymbolId(base_nt + i as u16 + 1))]
         };
@@ -110,10 +110,10 @@ fn chain_grammar(depth: usize) -> Grammar {
 fn alternatives_grammar(alt_count: usize) -> Grammar {
     let count = alt_count.max(1);
     let mut g = Grammar::new("alts".to_string());
-    // Keep the same number of alternatives without using the EOF bit.
+    // Create one terminal per alternative
     for i in 0..count {
         g.tokens.insert(
-            SymbolId(i as u16 + 1),
+            SymbolId(i as u16),
             Token {
                 name: format!("tok{i}"),
                 pattern: TokenPattern::String(format!("t{i}")),
@@ -121,11 +121,11 @@ fn alternatives_grammar(alt_count: usize) -> Grammar {
             },
         );
     }
-    let root_id = SymbolId(count as u16 + 1);
+    let root_id = SymbolId(count as u16);
     for i in 0..count {
         g.add_rule(Rule {
             lhs: root_id,
-            rhs: vec![Symbol::Terminal(SymbolId(i as u16 + 1))],
+            rhs: vec![Symbol::Terminal(SymbolId(i as u16))],
             precedence: None,
             associativity: None,
             fields: vec![],

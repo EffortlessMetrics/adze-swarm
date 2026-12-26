@@ -369,22 +369,91 @@ fn a_disjoint_rule_and_its_external_column_are_required() {
 }
 
 #[test]
-fn eof_is_reserved_even_when_a_lexer_token_is_not_referenced() {
-    let mut g = grammar(Symbol::NonTerminal(SymbolId(2)));
-    let mut external = g.clone();
-    g.tokens.insert(SymbolId(0), token("unused"));
-    external.externals.push(ExternalToken {
-        name: "eof".into(),
-        symbol_id: SymbolId(0),
-    });
-    for mut g in [g, external] {
-        let before = g.clone();
-        let error = FirstFollowSets::compute_normalized(&mut g).expect_err("lexer cannot emit EOF");
-        assert_eq!(g, before);
+fn registered_zero_remains_input_in_first_follow_and_the_canonical_table() {
+    use Symbol::{External, NonTerminal as N, Terminal as T};
+    let (input, root, child, a) = (SymbolId(0), SymbolId(1), SymbolId(2), SymbolId(3));
+    for scanner in [false, true] {
+        let mut g = Grammar::new("registered_zero".into());
+        g.set_start_symbol(root);
+        g.tokens.insert(a, token("a"));
+        let zero = if scanner {
+            g.externals.push(external(0));
+            External(input)
+        } else {
+            g.tokens.insert(input, token("x"));
+            T(input)
+        };
+        add(&mut g, 1, vec![N(child)]);
+        add(&mut g, 1, vec![N(child), zero.clone()]);
+        add(&mut g, 2, vec![T(a)]);
+        // A third rule has only zero in FIRST and an ordinary suffix
+        // requires a follow row containing zero but no end marker.
+        add(&mut g, 4, vec![zero.clone()]);
+        add(&mut g, 5, vec![N(SymbolId(4)), zero]);
+        let ff = FirstFollowSets::compute_normalized(&mut g).unwrap();
+        let root_follow = ff.follow(root).unwrap();
+        let end = root_follow.len() - 1;
+        assert!(end > 5);
+        assert_eq!(root_follow.ones().collect::<Vec<_>>(), [end]);
+        assert_eq!(
+            ff.follow(child).unwrap().ones().collect::<Vec<_>>(),
+            [0, end]
+        );
+        let only = SymbolId(4);
+        assert_eq!(ff.first(only).unwrap().ones().collect::<Vec<_>>(), [0]);
+        assert_eq!(ff.follow(only).unwrap().ones().collect::<Vec<_>>(), [0]);
+
+        let table = build_lr1_automaton(&g, &ff).unwrap();
+        assert_ne!(table.eof_symbol, input);
+        assert_eq!(table.symbol_to_index[&table.eof_symbol], 0);
+        assert_ne!(table.symbol_to_index[&input], 0);
+        for tokens in [vec![(3, 0, 1)], vec![(3, 0, 1), (0, 1, 2)]] {
+            adze_glr_core::Driver::new(&table)
+                .parse_tokens(tokens)
+                .unwrap();
+        }
+        // The v2 adapter assigns *symbol* zero to EOF. That older
+        // encoding cannot represent a public token or scanner at zero.
         assert!(
-            matches!(&error, GLRError::InvalidSymbolState { operation } if operation.contains("EOF"))
+            matches!(build_lr1_automaton_v2(&g, &ff), Err(GLRError::StateMachine(msg)) if msg.contains("reserve symbol 0"))
         );
     }
+}
+
+#[test]
+fn registered_zero_keeps_an_end_marker_above_the_largest_symbol() {
+    let root = SymbolId(u16::MAX);
+    let mut g = Grammar::new("max_follow".into());
+    g.tokens.insert(SymbolId(0), token("x"));
+    g.set_start_symbol(root);
+    add(&mut g, u16::MAX, vec![Symbol::Terminal(SymbolId(0))]);
+    let ff = FirstFollowSets::compute(&g).unwrap();
+    assert_eq!(ff.first(root).unwrap().ones().collect::<Vec<_>>(), [0]);
+    assert_eq!(
+        ff.follow(root).unwrap().ones().collect::<Vec<_>>(),
+        [usize::from(u16::MAX) + 1]
+    );
+}
+
+#[test]
+fn registered_zero_does_not_authorize_a_rule_input_collision() {
+    let mut g = grammar(Symbol::Terminal(SymbolId(0)));
+    g.tokens.insert(SymbolId(0), token("x"));
+    add(&mut g, 0, vec![Symbol::Terminal(SymbolId(3))]);
+    refused(FirstFollowSets::compute(&g), "symbol 0");
+}
+
+#[test]
+fn zero_start_without_a_zero_input_keeps_the_legacy_follow_bit() {
+    let mut g = Grammar::new("zero_owner".into());
+    g.tokens.insert(SymbolId(3), token("x"));
+    g.set_start_symbol(SymbolId(0));
+    add(&mut g, 0, vec![Symbol::Terminal(SymbolId(3))]);
+    let ff = FirstFollowSets::compute(&g).unwrap();
+    assert_eq!(
+        ff.follow(SymbolId(0)).unwrap().ones().collect::<Vec<_>>(),
+        [0]
+    );
 }
 
 #[test]
