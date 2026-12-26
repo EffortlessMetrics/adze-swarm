@@ -233,7 +233,7 @@ tree inside a document.
 
 | Use | Lifetime | Boundary |
 | --- | --- | --- |
-| `AdzeDocument::from_parse_result*` | Takes the root by value. `document/vector_fields.rs` first walks it once and rewrites repeated-field nodes in place; `document/tree_builder.rs` then reads it into flat records. The root is dropped when construction returns. | Crate-private construction input. |
+| `AdzeDocument::from_parse_result*` | Takes the root by value and `document/tree_builder.rs` reads it into flat records. Only when the language carries a generated field projection of the current revision and the parse has no errors and no diagnostics, `document/vector_fields.rs` first walks the root once and rewrites repeated-field nodes in place. The root is dropped when construction returns. | Crate-private construction input. |
 | `__private.rs` native tree conversion, start-symbol wrapping and recovery diagnostics | Built and read inside one `parse_document` call. Conversion and the diagnostic walks are iterative. | Crate-private. |
 | `parser_v4::Parser::parse_tree` and `parse_tree_with_error_count` | Returned to the caller, who owns it. | Compatibility parser for a grammar and table pair. It refuses a table with conflicted actions before it reads any input. |
 | `parser_v4::Parser::parse_document` | Passed by value into the document and dropped there. | Same parser, document result. |
@@ -252,7 +252,10 @@ records.
 documents on both engines, a clone allocates nothing, its root is the same
 record, and dropping it frees nothing. A failed parse of deep input keeps only
 a root and one error leaf, so the failed rows have a long source and a
-two-record tree. For the same six documents, native traversal, JSON text and
-the ts-compat view each yield every node id once. A document query is checked
+two-record tree. For the same six documents, native traversal and JSON text
+each yield every node id once in preorder. The ts-compat view is walked in
+preorder and matched position by position against the native records on kind,
+byte range, child count and error flag; it is not compared by id. A document
+query is checked
 on the deep `Complete` deterministic document only. Typed AST and typed CST
 extraction of deep input are not checked there.

@@ -9,8 +9,10 @@
 //!   with a two-record tree. A clone allocates nothing and its root record is
 //!   the same record; dropping a clone frees nothing.
 //! - Native traversal, JSON text and the ts-compat view: the same six
-//!   documents. Each view yields every document node id exactly once, and
-//!   ts-compat is compared record by record.
+//!   documents. Native traversal and JSON text yield every document node id
+//!   exactly once. The ts-compat preorder is matched position by position
+//!   against the native records on kind, range, child count and error flag;
+//!   it is not compared by id.
 //! - Document query: the deep `Complete` deterministic document only.
 //!
 //! Typed AST and typed CST extraction are not run here: generated AST types
@@ -224,8 +226,10 @@ fn clones_share_one_snapshot_in_every_outcome() {
     }
 }
 
-/// Each view of the document yields every node id exactly once, in the
+/// Native traversal and JSON text yield every node id exactly once, in the
 /// document's own preorder, so a duplicate cannot stand in for an omission.
+/// The ts-compat preorder has the same length and the same record facts at
+/// each position.
 fn assert_views_reach_every_record(document: &AdzeDocument, language: Language0, label: &str) {
     let nodes = document.tree().node_count();
     assert_eq!(document.tree().edge_count() + 1, nodes, "{label}");
