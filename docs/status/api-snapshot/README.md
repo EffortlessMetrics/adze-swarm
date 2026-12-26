@@ -88,6 +88,30 @@ field type, traits and a feature-gated function. A private rename leaves
 the inventory unchanged. A public compilation error must fail extraction
 even after a successful run.
 
+### Check a standalone consumer
+
+Prepare the Cargo cache for the host, then run the following command with
+a temporary directory outside the repository.
+
+```bash
+cargo test --locked -p xtask --test api_consumer -- --ignored --exact isolated_generated_consumer --nocapture
+```
+
+The [test](../../../xtask/tests/api_consumer.rs) copies the downstream demo's
+grammar and build script into an independent Cargo root. Its only direct
+dependencies are the current source paths for `adze` and `adze-tool`.
+Cargo resolves a fresh offline lockfile once. The test builds both default
+and native GLR with that lock, checks the runtime features Cargo reports,
+and runs each [application](../../../xtask/tests/api_consumer/app.rs).
+Check that the test reports a passing application for each profile.
+
+The checks cover the open `Extract` default, a fallible override, typed
+and document results, exact conversion spans and caller names that shadow
+`Result` and `Vec`. The GLR feature selection tests compilation and use
+of that public API. The arithmetic grammar has a deterministic parse.
+Engine execution, the [preserved consumer upgrade](../../how-to/upgrade-a-parser.md#3-reproduce-the-checked-example)
+and installation from archives require separate proof.
+
 ## Check a profile
 
 From a checkout with Rustup, install the compiler recorded by the baselines

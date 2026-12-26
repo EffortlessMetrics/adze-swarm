@@ -4,12 +4,14 @@ generation = 1
 source_issue = "issue:1072"
 design_reference = "ADZE-SPEC-0010#shared-language-schema"
 change_class = "behavior_change"
-claim_boundary = "Bind release-package Rust API to the current graph, selected library artifacts and compiler profiles. Record hidden macro dependencies and explicit local trait implementations separately from the six documented runtime snapshots."
+claim_boundary = "Bind release-package Rust API to the current graph, selected library artifacts and compiler profiles. Record hidden macro dependencies and explicit local trait implementations separately from the six documented runtime snapshots. Check the standalone generated and open Extract consumer with the default and native GLR profiles."
 non_goals = ["No product API or tier changes, platform equivalence, complete SemVer analysis, package publication, release authorization or CI expansion."]
 return_conditions = ["Recheck package, feature and artifact identity, API dispositions, downstream mutations and documented snapshot scope after an extractor or release-surface change."]
 owned_seams = [
     "xtask/src/release_api.rs",
     "xtask/src/release_api",
+    "xtask/tests/api_consumer.rs",
+    "xtask/tests/api_consumer",
     "policy/release-api.toml",
     "docs/status/api-snapshot/release-index.json",
 ]
