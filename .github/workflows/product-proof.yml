@@ -167,7 +167,10 @@ jobs:
     steps:
       - uses: actions/checkout@v6.0.2
         with:
+          # The two event SHAs can be far apart. Keep their full history
+          # for the name-only diff, but fetch file bodies only for checkout.
           fetch-depth: 0
+          filter: blob:none
 
       - name: Test required-result and product-path contracts
         run: python3 scripts/test_evaluate_required_result.py
