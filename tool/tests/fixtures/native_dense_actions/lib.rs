@@ -64,72 +64,41 @@ generated!(dense_named_suffix);
 generated!(paired_named_suffix);
 generated!(dense_outer_suffix);
 generated!(paired_outer_suffix);
+generated!(dense_token_suffix);
+generated!(paired_token_suffix);
+generated!(dense_immediate_suffix);
+generated!(paired_immediate_suffix);
 
 #[test]
 fn test_later_suffix_distinguishes_equal_wrappers_without_an_early_reduction() {
     use adze::__private::{EngineDispatch, engine_dispatch_for_language};
     type Parse = fn(&str) -> Result<adze::document::AdzeDocument, Vec<adze::errors::ParseError>>;
-    for (name, identity, parse, both_fields) in [
-        (
-            "dense_suffix",
-            &dense_suffix::START_IDENTITY,
-            dense_suffix::parse_document as Parse,
-            true,
-        ),
-        (
-            "paired_suffix",
-            &paired_suffix::START_IDENTITY,
-            paired_suffix::parse_document,
-            true,
-        ),
-        (
-            "dense_ranked",
-            &dense_ranked::START_IDENTITY,
-            dense_ranked::parse_document,
-            false,
-        ),
-        (
-            "paired_ranked",
-            &paired_ranked::START_IDENTITY,
-            paired_ranked::parse_document,
-            false,
-        ),
-        (
-            "dense_nested_suffix",
-            &dense_nested_suffix::START_IDENTITY,
-            dense_nested_suffix::parse_document,
-            false,
-        ),
-        (
-            "paired_nested_suffix",
-            &paired_nested_suffix::START_IDENTITY,
-            paired_nested_suffix::parse_document,
-            false,
-        ),
-        (
-            "dense_named_suffix",
-            &dense_named_suffix::START_IDENTITY,
-            dense_named_suffix::parse_document,
-            false,
-        ),
-        (
-            "paired_named_suffix",
-            &paired_named_suffix::START_IDENTITY,
-            paired_named_suffix::parse_document,
-            false,
-        ),
-        (
-            "dense_outer_suffix",
-            &dense_outer_suffix::START_IDENTITY,
-            dense_outer_suffix::parse_document,
-            false,
-        ),
-        (
-            "paired_outer_suffix",
-            &paired_outer_suffix::START_IDENTITY,
-            paired_outer_suffix::parse_document,
-            false,
-        ),
+    macro_rules! case {
+        ($grammar:ident, $prefix:literal, $both_fields:literal) => {
+            (
+                stringify!($grammar),
+                &$grammar::START_IDENTITY,
+                $grammar::parse_document as Parse,
+                $prefix,
+                $both_fields,
+            )
+        };
+    }
+    for (name, identity, parse, prefix, both_fields) in [
+        case!(dense_suffix, "x", true),
+        case!(paired_suffix, "x", true),
+        case!(dense_ranked, "x", false),
+        case!(paired_ranked, "x", false),
+        case!(dense_nested_suffix, "x", false),
+        case!(paired_nested_suffix, "x", false),
+        case!(dense_named_suffix, "x", false),
+        case!(paired_named_suffix, "x", false),
+        case!(dense_outer_suffix, "x", false),
+        case!(paired_outer_suffix, "x", false),
+        case!(dense_token_suffix, "xy", false),
+        case!(paired_token_suffix, "xy", false),
+        case!(dense_immediate_suffix, "xy", false),
+        case!(paired_immediate_suffix, "xy", false),
     ] {
         let language = identity.language;
         let table = identity.decode_for(language).unwrap();
@@ -139,7 +108,8 @@ fn test_later_suffix_distinguishes_equal_wrappers_without_an_early_reduction() {
             .flatten()
             .filter(|cell| cell.len() > 1)
             .count();
-        let documents = ["x:a", "x:b"].map(|text| parse(text).unwrap());
+        let inputs = ["a", "b"].map(|suffix| format!("{prefix}:{suffix}"));
+        let documents = inputs.each_ref().map(|text| parse(text).unwrap());
         let outcomes = documents.each_ref().map(|d| d.outcome());
         assert_eq!(
             outcomes,
@@ -151,25 +121,29 @@ fn test_later_suffix_distinguishes_equal_wrappers_without_an_early_reduction() {
             engine_dispatch_for_language(language),
             EngineDispatch::DeterministicLr
         );
-        for (document, text) in documents.iter().zip(["x:a", "x:b"]) {
+        for (document, text) in documents.iter().zip(&inputs) {
             let root = document.tree().root();
-            assert_eq!(root.byte_range(), 0..3);
+            assert_eq!(root.byte_range(), 0..text.len());
             let mut first = root;
             while let Some(child) = first.child(0) {
                 first = child;
             }
             assert_eq!(
                 first.field_name(),
-                (both_fields || text == "x:a").then_some("v"),
+                (both_fields || text.ends_with(":a")).then_some("v"),
                 "{name} {text}"
             );
-            assert_eq!(first.byte_range(), 0..1);
+            assert_eq!(first.byte_range(), 0..prefix.len());
             let mut last = root;
             while last.child_count() > 0 {
                 last = last.child(last.child_count() - 1).unwrap();
             }
-            assert_eq!(last.byte_range(), 2..3);
-            let leaves = Leaves(text.chars().map(|c| c.to_string()).collect());
+            assert_eq!(last.byte_range(), prefix.len() + 1..text.len());
+            let leaves = Leaves(vec![
+                prefix.to_owned(),
+                ":".to_owned(),
+                text[prefix.len() + 1..].to_owned(),
+            ]);
             assert_eq!(document.ast::<Leaves>().unwrap(), leaves);
             assert_eq!(
                 adze::__private::parse_with_identity::<Leaves>(text, language, Some(identity))
@@ -177,7 +151,10 @@ fn test_later_suffix_distinguishes_equal_wrappers_without_an_early_reduction() {
                 leaves
             );
         }
-        assert_ne!(parse("x:c").unwrap().outcome(), ParseOutcome::Complete);
+        assert_ne!(
+            parse(&format!("{prefix}:c")).unwrap().outcome(),
+            ParseOutcome::Complete
+        );
     }
 }
 
@@ -252,6 +229,7 @@ impl adze::Extract<Leaves> for Leaves {
     ) -> Self {
         let mut stack = vec![node.unwrap()];
         let mut spelling = Vec::new();
+        let mut offset = 0;
         while let Some(next) = stack.pop() {
             assert!(!next.has_error());
             if next.child_count() == 0 {
@@ -259,11 +237,13 @@ impl adze::Extract<Leaves> for Leaves {
                     assert_eq!(next.kind(), "item_vec_contents");
                     continue;
                 }
+                let leaf = next.utf8_text(source).unwrap();
                 assert_eq!(
                     next.start_byte()..next.end_byte(),
-                    spelling.len()..spelling.len() + 1
+                    offset..offset + leaf.len()
                 );
-                spelling.push(next.utf8_text(source).unwrap().to_owned());
+                offset += leaf.len();
+                spelling.push(leaf.to_owned());
             } else {
                 stack.extend(next.children().iter().rev());
             }

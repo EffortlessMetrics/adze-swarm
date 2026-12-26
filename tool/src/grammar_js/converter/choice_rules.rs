@@ -26,6 +26,9 @@ impl GrammarJsConverter {
     pub(super) fn wrapper_uses(
         source: &super::GrammarJs,
     ) -> std::collections::HashMap<String, usize> {
+        use super::LexicalLeaf;
+        use adze_ir::TokenPattern;
+
         let mut uses: std::collections::HashMap<_, _> = source
             .wrapper_token_relations
             .iter()
@@ -35,6 +38,11 @@ impl GrammarJsConverter {
         if uses.is_empty() {
             return uses;
         }
+        let mut count = |key: &str| {
+            if let Some(n) = uses.get_mut(key) {
+                *n += 1;
+            }
+        };
         let mut work = Vec::new();
         for (name, body) in &source.rules {
             if source.has_explicit_wrapper_relation(name) {
@@ -42,17 +50,33 @@ impl GrammarJsConverter {
             }
             work.push(body);
             while let Some(child) = work.pop() {
-                let key = match child {
-                    JsRule::Symbol { name } => source.wrapper_token_relations.get(name),
-                    JsRule::String { value } => Some(value),
+                match child {
+                    JsRule::Symbol { name } => {
+                        if let Some(key) = source.wrapper_token_relations.get(name) {
+                            count(key);
+                        }
+                    }
+                    JsRule::String { value } => count(value),
+                    JsRule::Token { content } | JsRule::ImmediateToken { content } => {
+                        // A lexical sequence such as token(seq("x", "y")) can
+                        // shift the same interned terminal as token("xy").
+                        // Count that terminal once, not its source fragments.
+                        match Self::leaf_pattern(child, true).map(|(leaf, _)| leaf) {
+                            Some(LexicalLeaf::Single(TokenPattern::String(value))) => count(&value),
+                            Some(LexicalLeaf::Keywords(words)) => {
+                                for word in words {
+                                    count(&word);
+                                }
+                            }
+                            Some(LexicalLeaf::Single(TokenPattern::Regex(_))) => {}
+                            None => work.push(content),
+                        }
+                    }
                     JsRule::Seq { members } | JsRule::Choice { members } => {
                         work.extend(members);
-                        None
                     }
                     JsRule::Optional { value: content }
                     | JsRule::Field { content, .. }
-                    | JsRule::Token { content }
-                    | JsRule::ImmediateToken { content }
                     | JsRule::Prec { content, .. }
                     | JsRule::PrecLeft { content, .. }
                     | JsRule::PrecRight { content, .. }
@@ -61,12 +85,8 @@ impl GrammarJsConverter {
                     | JsRule::Repeat1 { content }
                     | JsRule::Alias { content, .. } => {
                         work.push(content);
-                        None
                     }
-                    JsRule::Blank | JsRule::Pattern { .. } => None,
-                };
-                if let Some(count) = key.and_then(|key| uses.get_mut(key)) {
-                    *count += 1;
+                    JsRule::Blank | JsRule::Pattern { .. } => {}
                 }
             }
         }

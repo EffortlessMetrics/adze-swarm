@@ -204,6 +204,8 @@ enum SuffixLayout {
     Nested,
     Named,
     Outer,
+    Token,
+    Immediate,
 }
 
 fn wrappers_with_distinct_suffixes(name: &str, layout: SuffixLayout) -> Grammar {
@@ -224,13 +226,31 @@ fn wrappers_with_distinct_suffixes(name: &str, layout: SuffixLayout) -> Grammar 
             literal(suffix),
         ],
     };
+    let lexical = |child| match layout {
+        SuffixLayout::Token => Rule::Token {
+            content: Box::new(child),
+        },
+        SuffixLayout::Immediate => Rule::ImmediateToken {
+            content: Box::new(child),
+        },
+        _ => child,
+    };
+    let combined = matches!(layout, SuffixLayout::Token | SuffixLayout::Immediate);
+    let prefix = if combined {
+        lexical(Rule::Seq {
+            members: vec![literal("x"), literal("y")],
+        })
+    } else {
+        literal("x")
+    };
     let other = Rule::Seq {
-        members: vec![literal("x"), literal(":"), literal("b")],
+        members: vec![prefix, literal(":"), literal("b")],
     };
     let first = arm("A", "a");
     let second = arm("B", "a");
     let (members, helper) = match layout {
         SuffixLayout::Distinct => (vec![first, arm("B", "b")], None),
+        SuffixLayout::Token | SuffixLayout::Immediate => (vec![first, second, other], None),
         SuffixLayout::Ranked => (
             vec![
                 Rule::Prec {
@@ -278,10 +298,13 @@ fn wrappers_with_distinct_suffixes(name: &str, layout: SuffixLayout) -> Grammar 
         source.rules.insert(helper.into(), rule);
     }
     for wrapper in ["A", "B"] {
+        let spelling = if combined { "xy" } else { "x" };
         source
             .wrapper_token_relations
-            .insert(wrapper.into(), "x".into());
-        source.rules.insert(wrapper.into(), literal("x"));
+            .insert(wrapper.into(), spelling.into());
+        source
+            .rules
+            .insert(wrapper.into(), lexical(literal(spelling)));
     }
     GrammarJsConverter::new(source).convert().unwrap()
 }
@@ -298,6 +321,10 @@ fn main() {
         ("paired_named_suffix", true, SuffixLayout::Named),
         ("dense_outer_suffix", false, SuffixLayout::Outer),
         ("paired_outer_suffix", true, SuffixLayout::Outer),
+        ("dense_token_suffix", false, SuffixLayout::Token),
+        ("paired_token_suffix", true, SuffixLayout::Token),
+        ("dense_immediate_suffix", false, SuffixLayout::Immediate),
+        ("paired_immediate_suffix", true, SuffixLayout::Immediate),
     ] {
         build_parser(
             wrappers_with_distinct_suffixes(name, layout),
