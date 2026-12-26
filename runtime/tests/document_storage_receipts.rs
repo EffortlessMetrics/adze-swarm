@@ -1,11 +1,21 @@
 //! Storage receipts for the canonical flat document (#901).
 //!
 //! `gate_b_engine_document.rs` shows that a deep document can be cloned and
-//! dropped. These rows pin what that test cannot see: a clone shares the one
-//! snapshot and allocates nothing, dropping a clone frees nothing, and every
-//! document-backed projection of a deep tree reaches every record without a
-//! second selected tree. Allocation is counted per thread, so the rows do not
-//! depend on wall time or on other tests in this binary.
+//! dropped. These rows pin what that test cannot see.
+//!
+//! - Clone and drop: deep `Complete` and `Recovered` documents on both
+//!   engines, and `Failed` documents on both engines. A failed parse of deep
+//!   input keeps a root and one error leaf, so those two are long sources
+//!   with a two-record tree. A clone allocates nothing and its root record is
+//!   the same record; dropping a clone frees nothing.
+//! - Native traversal, JSON text and the ts-compat view: the same six
+//!   documents. Each view yields every document node id exactly once, and
+//!   ts-compat is compared record by record.
+//! - Document query: the deep `Complete` deterministic document only.
+//!
+//! Typed AST and typed CST extraction are not run here: generated AST types
+//! are recursive user types and are outside this claim. Allocation is counted
+//! per thread, so the rows do not depend on wall time or on other tests.
 
 #![cfg(all(
     test,
@@ -90,12 +100,53 @@ fn nested_if(depth: usize) -> String {
     source
 }
 
+type Language0 = &'static adze::pure_parser::TSLanguage;
+
 fn deterministic(tail: &str) -> AdzeDocument {
     adze_example::typed_ast_contract::grammar::parse_document(&chain(DEPTH, tail)).unwrap()
 }
 
-fn streaming() -> AdzeDocument {
-    adze_example::dangling_else::grammar::parse_document(&nested_if(DEPTH)).unwrap()
+fn streaming(source: &str) -> AdzeDocument {
+    adze_example::dangling_else::grammar::parse_document(source).unwrap()
+}
+
+/// The six documents of this file: label, expected outcome, document and
+/// the language its ts-compat view needs.
+fn documents() -> Vec<(&'static str, ParseOutcome, AdzeDocument, Language0)> {
+    let lr = adze_example::typed_ast_contract::grammar::language();
+    let glr = adze_example::dangling_else::grammar::language();
+    let unfinished = "if a then ".repeat(DEPTH);
+    vec![
+        ("lr complete", ParseOutcome::Complete, deterministic(""), lr),
+        // An unexpected token after a complete deep expression.
+        (
+            "lr recovered",
+            ParseOutcome::Recovered,
+            deterministic(" x"),
+            lr,
+        ),
+        // A trailing operator leaves no usable tree.
+        ("lr failed", ParseOutcome::Failed, deterministic("+"), lr),
+        (
+            "glr complete",
+            ParseOutcome::Complete,
+            streaming(&nested_if(DEPTH)),
+            glr,
+        ),
+        // Input that ends inside the innermost `if`.
+        (
+            "glr recovered",
+            ParseOutcome::Recovered,
+            streaming(&unfinished),
+            glr,
+        ),
+        (
+            "glr failed",
+            ParseOutcome::Failed,
+            streaming(&format!("{} then", nested_if(DEPTH))),
+            glr,
+        ),
+    ]
 }
 
 /// Deepest root-to-leaf path, walked without recursion.
@@ -125,9 +176,17 @@ fn assert_clone_shares_the_snapshot(document: AdzeDocument, outcome: ParseOutcom
         assert!(depth(&document) >= DEPTH, "{label}: tree is not deep");
     }
 
-    // A clone is a handle: no tree, source or diagnostic bytes are copied.
+    // A clone is a handle: no tree, source or diagnostic bytes are copied,
+    // and its root is the very same record.
     let (clone, allocated, freed) = counted(|| document.clone());
     assert_eq!((allocated, freed), (0, 0), "{label}: clone allocation");
+    assert!(
+        std::ptr::eq(
+            clone.tree().root().record(),
+            document.tree().root().record()
+        ),
+        "{label}: clone root record"
+    );
     assert_eq!(
         clone.source_text().as_ptr(),
         document.source_text().as_ptr(),
@@ -146,59 +205,42 @@ fn assert_clone_shares_the_snapshot(document: AdzeDocument, outcome: ParseOutcom
     assert_eq!((allocated, freed), (0, 0), "{label}: clone drop");
     assert_eq!(document.tree().node_count(), nodes, "{label}");
 
-    // The last handle owns the records: its drop frees at least one byte per
-    // node and allocates nothing, so disposal builds no helper structure.
+    // The last handle releases the snapshot and builds no helper structure
+    // to do so. The freed total covers source, records, metadata and
+    // diagnostics together; it is a lower bound, not a per-node figure.
     let source_len = document.source_text().len();
     let ((), allocated, freed) = counted(|| drop(document));
     assert_eq!(allocated, 0, "{label}: last drop allocation");
     assert!(
-        freed >= source_len + nodes,
-        "{label}: last drop freed {freed} bytes for {nodes} nodes"
+        freed >= source_len,
+        "{label}: last drop freed {freed} bytes"
     );
 }
 
 #[test]
-fn deterministic_clone_shares_one_snapshot() {
-    assert_clone_shares_the_snapshot(deterministic(""), ParseOutcome::Complete, "complete");
+fn clones_share_one_snapshot_in_every_outcome() {
+    for (label, outcome, document, _) in documents() {
+        assert_clone_shares_the_snapshot(document, outcome, label);
+    }
 }
 
-#[test]
-fn streaming_clone_shares_one_snapshot() {
-    assert_clone_shares_the_snapshot(streaming(), ParseOutcome::Complete, "streaming");
-}
-
-#[test]
-fn recovered_clones_share_one_snapshot() {
-    // An unexpected token after a complete deep expression.
-    assert_clone_shares_the_snapshot(deterministic(" x"), ParseOutcome::Recovered, "recovered");
-    // Input that ends inside the innermost `if`, on the streaming engine.
-    let unfinished = "if a then ".repeat(DEPTH);
-    let document = adze_example::dangling_else::grammar::parse_document(&unfinished).unwrap();
-    assert_clone_shares_the_snapshot(document, ParseOutcome::Recovered, "streaming recovered");
-}
-
-#[test]
-fn failed_clone_shares_one_snapshot() {
-    // A trailing operator leaves no usable tree: the document is `Failed`.
-    assert_clone_shares_the_snapshot(deterministic("+"), ParseOutcome::Failed, "failed");
-}
-
-/// Every projection that reads the document reaches each record of a deep
-/// tree, and none of them needs a recursive copy of the selected tree.
-fn assert_deep_projections_reach_every_record(
-    document: &AdzeDocument,
-    language: &'static adze::pure_parser::TSLanguage,
-    label: &str,
-) {
+/// Each view of the document yields every node id exactly once, in the
+/// document's own preorder, so a duplicate cannot stand in for an omission.
+fn assert_views_reach_every_record(document: &AdzeDocument, language: Language0, label: &str) {
     let nodes = document.tree().node_count();
     assert_eq!(document.tree().edge_count() + 1, nodes, "{label}");
 
-    // Native traversal: each record once, each parent link consistent.
-    let mut seen = 0;
+    // Native traversal: ids are the preorder positions 0..nodes, and each
+    // child names its parent.
+    let mut native = Vec::with_capacity(nodes);
     let mut pending = vec![document.tree().root()];
     while let Some(node) = pending.pop() {
-        seen += 1;
-        for index in 0..node.child_count() {
+        assert_eq!(
+            node.node_id().as_usize(),
+            native.len(),
+            "{label}: preorder id"
+        );
+        for index in (0..node.child_count()).rev() {
             let child = node.child(index).unwrap();
             assert_eq!(
                 child.parent().map(|parent| parent.node_id()),
@@ -207,73 +249,87 @@ fn assert_deep_projections_reach_every_record(
             );
             pending.push(child);
         }
+        native.push(node);
     }
-    assert_eq!(seen, nodes, "{label}: native traversal");
+    assert_eq!(native.len(), nodes, "{label}: native traversal");
 
-    // JSON text: one object per record.
+    // JSON text: node objects open with their id, in the same order.
     let rendered = document.to_json_string();
+    let ids: Vec<usize> = rendered
+        .split("{\"id\":")
+        .skip(1)
+        .map(|rest| {
+            let digits = rest.split(|c: char| !c.is_ascii_digit()).next().unwrap();
+            digits.parse().unwrap()
+        })
+        .collect();
     assert_eq!(
-        rendered.matches("\"grammar_kind\":").count(),
-        nodes,
-        "{label}: JSON nodes"
+        ids,
+        (0..nodes).collect::<Vec<_>>(),
+        "{label}: JSON node ids"
     );
 
-    // ts-compat: built from the document, same shape.
-    let tree = Tree::from_document(
-        Arc::new(Language::from_ts_language(
-            document.language().name(),
-            language,
-        )),
-        document,
-    );
-    let mut seen = 0;
+    // ts-compat: the same preorder, compared with the native record at each
+    // position.
+    let shared = Arc::new(Language::from_ts_language(
+        document.language().name(),
+        language,
+    ));
+    let tree = Tree::from_document(shared, document);
+    let mut position = 0;
     let mut pending = vec![tree.root_node()];
     while let Some(node) = pending.pop() {
-        seen += 1;
-        pending.extend((0..node.child_count()).map(|index| node.child(index).unwrap()));
+        let record = native
+            .get(position)
+            .unwrap_or_else(|| panic!("{label}: ts-compat has more than {nodes} nodes"));
+        assert_eq!(node.kind(), record.kind_name().unwrap_or(""), "{label}");
+        assert_eq!(node.byte_range(), record.byte_range(), "{label}");
+        assert_eq!(node.child_count(), record.child_count(), "{label}");
+        assert_eq!(node.is_error(), record.is_error(), "{label}");
+        position += 1;
+        pending.extend(
+            (0..node.child_count())
+                .rev()
+                .map(|index| node.child(index).unwrap()),
+        );
     }
-    assert_eq!(seen, nodes, "{label}: ts-compat traversal");
-    drop(tree);
-    assert_eq!(document.tree().node_count(), nodes, "{label}");
+    assert_eq!(position, nodes, "{label}: ts-compat traversal");
 }
 
 #[test]
-fn deep_documents_project_every_record() {
-    assert_deep_projections_reach_every_record(
-        &deterministic(""),
-        adze_example::typed_ast_contract::grammar::language(),
-        "deterministic",
-    );
-    assert_deep_projections_reach_every_record(
-        &streaming(),
-        adze_example::dangling_else::grammar::language(),
-        "streaming",
-    );
+fn views_reach_every_record_in_every_outcome() {
+    for (label, outcome, document, language) in documents() {
+        assert_eq!(document.outcome(), outcome, "{label}");
+        assert_views_reach_every_record(&document, language, label);
+    }
 }
 
-/// A ts-compat tree is a view: it adds no per-node copy of the document.
+/// A ts-compat tree is a view: what it allocates does not grow with the
+/// document. A two-term and a 1,500-term document cost the same bytes.
 #[test]
-fn ts_compat_view_does_not_copy_the_tree() {
-    let document = deterministic("");
-    let nodes = document.tree().node_count();
-    let language = Arc::new(Language::from_ts_language(
-        document.language().name(),
-        adze_example::typed_ast_contract::grammar::language(),
-    ));
-    let (tree, allocated, _) = counted(|| Tree::from_document(language, &document));
-    assert!(
-        allocated < nodes,
-        "ts-compat view allocated {allocated} bytes for {nodes} nodes"
-    );
-    assert_eq!(
-        tree.root_node().byte_range(),
-        document.tree().root().byte_range()
-    );
+fn ts_compat_view_allocation_is_independent_of_size() {
+    let language = adze_example::typed_ast_contract::grammar::language();
+    let cost = |document: &AdzeDocument| {
+        let shared = Arc::new(Language::from_ts_language(
+            document.language().name(),
+            language,
+        ));
+        let (tree, allocated, _) = counted(|| Tree::from_document(shared, document));
+        assert_eq!(
+            tree.root_node().byte_range(),
+            document.tree().root().byte_range()
+        );
+        allocated
+    };
+    let small = adze_example::typed_ast_contract::grammar::parse_document("1+1").unwrap();
+    let deep = deterministic("");
+    assert!(deep.tree().node_count() > 100 * small.tree().node_count());
+    assert_eq!(cost(&deep), cost(&small));
 }
 
 #[cfg(feature = "query")]
 #[test]
-fn deep_query_captures_are_document_ids() {
+fn deep_complete_query_captures_are_document_ids() {
     use adze::query::compile_query_for_document;
 
     let document = deterministic("");

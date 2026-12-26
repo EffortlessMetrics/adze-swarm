@@ -233,14 +233,26 @@ tree inside a document.
 
 | Use | Lifetime | Boundary |
 | --- | --- | --- |
-| `AdzeDocument::from_parse_result*` and `document/tree_builder.rs`, `document/vector_fields.rs` | Taken by value, read once into flat records, then dropped. | Crate-private construction input. |
+| `AdzeDocument::from_parse_result*` | Takes the root by value. `document/vector_fields.rs` first walks it once and rewrites repeated-field nodes in place; `document/tree_builder.rs` then reads it into flat records. The root is dropped when construction returns. | Crate-private construction input. |
 | `__private.rs` native tree conversion, start-symbol wrapping and recovery diagnostics | Built and read inside one `parse_document` call. Conversion and the diagnostic walks are iterative. | Crate-private. |
-| `glr_forest::forest_to_parse_tree` | Returned to the caller. | Forest adapter for callers that select a tree themselves. Not used by generated `parse_document`. |
-| `parser_v4::Parser::parse_tree` and its conflict path | Returned to the caller. | Compatibility parser for a grammar and table pair. |
-| `query::QueryCursor`, `QueryMatcher`, `highlights` and `QueryCapture.node` | Caller-owned tree; each capture holds a clone of its node. | Source-free compatibility query route. The document route is `Query::matches_document`, whose captures are document node ids. |
+| `parser_v4::Parser::parse_tree` and `parse_tree_with_error_count` | Returned to the caller, who owns it. | Compatibility parser for a grammar and table pair. It refuses a table with conflicted actions before it reads any input. |
+| `parser_v4::Parser::parse_document` | Passed by value into the document and dropped there. | Same parser, document result. |
+| `parser_v4::Parser::parse` and `reparse` | Copied into the parser's arena as a `parser_v4::Tree`, then dropped. `reparse` is a fresh `parse`. | Same parser, arena result. |
+| `parser_v4::ParserState.stack` | A public struct whose entries may each hold a `ParseNode`. Nothing in `runtime/src` constructs or reads it. | Public compatibility type. |
+| `glr_forest::forest_to_parse_tree` and `forest_to_parse_trees` | Returned to the caller: the first alternative, or one tree per alternative. Both recurse over the forest. | Forest adapters for callers that select trees themselves. Not called by generated `parse_document` or elsewhere in `runtime/src`. |
+| `query::QueryCursor`, `query::matcher::QueryMatcher` and `query::Highlighter` | Caller-owned tree, no source text. Each `QueryCapture.node` is a clone of the captured node. Literals and text predicates fail closed. | Source-free compatibility query route. |
+| `query::matcher_v2::QueryMatcher::matches` and `PredicateContext` | Caller-owned tree plus source text. Captures are again cloned nodes. | Source-aware compatibility query route. |
 
-The ts-compat tree, JSON, typed AST, typed CST and document queries read the
-flat records. `runtime/tests/document_storage_receipts.rs` checks, for deep
-complete, recovered and failed documents on both engines, that a clone
-allocates nothing and shares the snapshot, that dropping a clone frees
-nothing, and that each of those projections reaches every record.
+The document query route is `Query::matches_document`; its captures are
+document node ids. The ts-compat tree, JSON and document queries read the flat
+records.
+
+`runtime/tests/document_storage_receipts.rs` covers this much. For deep
+`Complete` and `Recovered` documents on both engines, and for `Failed`
+documents on both engines, a clone allocates nothing, its root is the same
+record, and dropping it frees nothing. A failed parse of deep input keeps only
+a root and one error leaf, so the failed rows have a long source and a
+two-record tree. For the same six documents, native traversal, JSON text and
+the ts-compat view each yield every node id once. A document query is checked
+on the deep `Complete` deterministic document only. Typed AST and typed CST
+extraction of deep input are not checked there.
