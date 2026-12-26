@@ -340,13 +340,266 @@ fn cyrillic_grammar_names_handled() {
 }
 
 // =========================================================================
-// 7. Deterministic build artifacts (build twice, compare)
+// 7. Deterministic build artifacts in independent output directories
 // =========================================================================
 
+fn assert_same_artifact(label: &str, first: &str, next: &str) {
+    if first != next {
+        let offset = first
+            .bytes()
+            .zip(next.bytes())
+            .position(|(a, b)| a != b)
+            .unwrap_or_else(|| first.len().min(next.len()));
+        let excerpt = |s: &str| {
+            let window = &s.as_bytes()[offset.saturating_sub(40)..(offset + 60).min(s.len())];
+            String::from_utf8_lossy(window).into_owned()
+        };
+        panic!(
+            "{label} differs at byte {offset}: {:?} vs {:?}",
+            excerpt(first),
+            excerpt(next)
+        );
+    }
+}
+
+fn emitted(grammar_js: &str) -> (adze_tool::pure_rust_builder::BuildResult, String) {
+    let dir = TempDir::new().unwrap();
+    let input = dir.path().join("grammar.js");
+    fs::write(&input, grammar_js).unwrap();
+    let result = build_parser_from_grammar_js(
+        &input,
+        BuildOptions {
+            out_dir: dir.path().to_string_lossy().into(),
+            emit_artifacts: true,
+            compress_tables: false,
+        },
+    )
+    .unwrap();
+    let output = dir.path().join(format!("grammar_{}", result.grammar_name));
+    let parser_path = output.join(format!("parser_{}.rs", result.grammar_name));
+    assert_eq!(std::path::Path::new(&result.parser_path), parser_path);
+    let source = fs::read_to_string(parser_path).unwrap();
+    assert!(source.contains(&format!(
+        "pub const GRAMMAR_NAME: &str = {:?};",
+        result.grammar_name
+    )));
+    let types = fs::read_to_string(output.join("NODE_TYPES.json")).unwrap();
+    assert_same_artifact("written node types", &result.node_types_json, &types);
+    (result, source)
+}
+
 #[test]
-#[ignore = "Known non-determinism in code generation due to HashMap ordering — tracked"]
+fn file_builder_and_parser_refuse_unsupported_local_expressions() {
+    use adze_tool::grammar_js::GrammarJsParserV3;
+    let valid = r#"module.exports = grammar({name:'demo',rules:{root:$=>{
+        const h = x => 'ok';
+        return /* still the same line */ h(seq('a', 'b'));
+    }}});"#;
+    let grammar = GrammarJsParserV3::new(valid.to_owned()).parse().unwrap();
+    assert!(matches!(
+        &grammar.rules["root"],
+        adze_tool::grammar_js::Rule::String { value } if value == "ok"
+    ));
+    assert_eq!(build_from_grammar_js(valid).unwrap().grammar_name, "demo");
+    let mut missed = Vec::new();
+    for (block, expected) in [
+        ("const h = x\n=> x; return h('a');", "line break"),
+        (
+            "const h = (x) /* a\nb */ => x; return h('a');",
+            "line break",
+        ),
+        (
+            "const h = PREC => prec(PREC.rank, 'a'); return h('x');",
+            "PREC.rank",
+        ),
+        (
+            "const PREC = x => x; return prec(PREC.rank, 'a');",
+            "PREC.rank",
+        ),
+        (
+            "const h = x => 'ok'; return h(alias('a','tag',undeclared('bad')));",
+            "alias",
+        ),
+        (
+            "const h = x => 'ok'; return h(alias('a','tag',true,'extra'));",
+            "alias",
+        ),
+        (
+            "const h = x => 'ok'; return h(alias('a',$.tag + f()));",
+            "alias",
+        ),
+        ("return /* first\nsecond */ 'x';", "return line"),
+        ("return /* first\u{2028}second */ 'x';", "return line"),
+        ("const prec = x => x; return prec.left('x');", "prec.left"),
+        (
+            "const h = prec => prec.left('x'); return h('a');",
+            "prec.left",
+        ),
+        (
+            "const token = x => x; return token.immediate('x');",
+            "token.immediate",
+        ),
+        (
+            "const h = x => 'ok'; return h(undeclared('bad'));",
+            "undeclared",
+        ),
+        (
+            "const h = x => 'ok'; return h(repeat('bad', 'arg'));",
+            "repeat",
+        ),
+    ] {
+        let grammar = format!(
+            "const PREC = {{ rank: 7 }};\nmodule.exports = grammar({{name:'demo',rules:{{root:$=>{{{block}}}}}}});"
+        );
+        for (path, outcome) in [
+            (
+                "parser",
+                GrammarJsParserV3::new(grammar.clone()).parse().map(drop),
+            ),
+            ("builder", build_from_grammar_js(&grammar).map(drop)),
+        ] {
+            match outcome {
+                Ok(()) => missed.push(format!("{path} accepted {block:?}")),
+                Err(err) if !format!("{err:#}").contains(expected) => {
+                    missed.push(format!("{path} lost {expected} for {block:?} in {err:#}"))
+                }
+                Err(_) => (),
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{}", missed.join("\n"));
+}
+
+#[test]
+fn file_builder_cannot_retry_past_excessive_direct_nesting() {
+    for (name, limit) in [("optional", 64), ("commaSep1", 12)] {
+        let depth = limit + 1;
+        let grammar = format!(
+            "module.exports = grammar({{name:'demo',rules:{{root:$=>{}'x'{}}}}});",
+            format!("{name}(").repeat(depth),
+            ")".repeat(depth)
+        );
+        let error = build_from_grammar_js(&grammar).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("root") && message.contains(&format!("{limit} nested")),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn file_builder_reports_the_inline_call_that_failed() {
+    let js = r#"
+module.exports = grammar({
+    name: 'lists',
+    rules: {
+        program: $ => {
+            const commaSep = rule => seq(rule, repeat(seq(';', rule)));
+            return seq(commaSep($.item), commaSep($.item, $.item));
+        },
+        item: $ => /[0-9]+/
+    }
+});
+"#;
+    let error = build_from_grammar_js(js).expect_err("invalid unary call was accepted");
+    let message = format!("{error:#}");
+    assert!(
+        message.contains("program") && message.contains("commaSep expects one argument"),
+        "{message}"
+    );
+}
+
+#[test]
+fn file_builder_preserves_static_arguments_even_if_the_helper_stops_using_them() {
+    let source = "const OTHER={}; const PREC={rank:2}; module.exports=grammar({name:'demo',rules:{root:$=>{const mark = level => prec(1, 'x'); return mark(2);}}});";
+    let explicit = "module.exports=grammar({name:'demo',rules:{root:$=>prec(1, 'x')}});";
+    let (expected, code) = emitted(explicit);
+    for arg in ["2", "true", "false", "PREC.rank"] {
+        let text = source.replace("mark(2)", &format!("mark({arg})"));
+        let (actual, written) = emitted(&text);
+        assert_same_artifact("discarded scalar parser", &code, &written);
+        assert_same_artifact(
+            "discarded scalar node types",
+            &expected.node_types_json,
+            &actual.node_types_json,
+        );
+    }
+    for invalid in ["PREC.other", "PREC.rank()", "2147483648", "2 + 1"] {
+        let text = source.replace("mark(2)", &format!("mark({invalid})"));
+        let err = build_from_grammar_js(&text).expect_err("invalid argument");
+        let message = format!("{err:#}");
+        assert!(
+            message.contains("inline helper mark") && message.contains(invalid),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn file_builder_repeated_helper_matches_explicit_semicolon_lists() {
+    let inline = r#"
+module.exports = grammar({
+    name: 'lists',
+    rules: {
+        program: $ => {
+            const commaSep = (rule) => seq(rule, repeat(seq(';', rule)));
+            return seq(commaSep($.item), ':', commaSep($.word));
+        },
+        item: $ => /[0-9]+/,
+        word: $ => /[a-z]+/
+    }
+});
+"#;
+    let explicit = r#"
+module.exports = grammar({
+    name: 'lists',
+    rules: {
+        program: $ => seq(
+            seq($.item, repeat(seq(';', $.item))),
+            ':',
+            seq($.word, repeat(seq(';', $.word)))
+        ),
+        item: $ => /[0-9]+/,
+        word: $ => /[a-z]+/
+    }
+});
+"#;
+    let (from_helper, helper_source) = emitted(inline);
+    let (from_explicit, explicit_source) = emitted(explicit);
+    assert_same_artifact("expanded parser", &explicit_source, &helper_source);
+    assert_same_artifact(
+        "expanded node types",
+        &from_explicit.node_types_json,
+        &from_helper.node_types_json,
+    );
+}
+
+fn check_artifacts(grammar_js: &str, expected: &str) {
+    let (first, source) = emitted(grammar_js);
+    assert_eq!(first.grammar_name, expected);
+    assert!(!first.parser_code.is_empty());
+    let node_types: Vec<serde_json::Value> = serde_json::from_str(&first.node_types_json).unwrap();
+    assert!(!node_types.is_empty());
+    let counts = |s: &adze_tool::pure_rust_builder::BuildStats| {
+        (s.state_count, s.symbol_count, s.conflict_cells)
+    };
+    assert!(first.build_stats.state_count > 1 && first.build_stats.symbol_count > 1);
+    // Each build starts in a new directory, with fresh map seeds.
+    for _ in 0..3 {
+        let (next, written) = emitted(grammar_js);
+        assert_same_artifact("written parser", &source, &written);
+        assert_eq!(next.grammar_name, expected);
+        assert_eq!(counts(&first.build_stats), counts(&next.build_stats));
+        assert_same_artifact("parser", &first.parser_code, &next.parser_code);
+        assert_same_artifact("node-types", &first.node_types_json, &next.node_types_json);
+    }
+}
+
+#[test]
 fn build_artifacts_are_deterministic_simple_grammar() {
-    let grammar_js = r#"
+    check_artifacts(
+        r#"
 module.exports = grammar({
   name: 'deterministic_simple',
   rules: {
@@ -354,35 +607,12 @@ module.exports = grammar({
     item: $ => /[a-z]+/
   }
 });
-"#;
-
-    // Build twice
-    let result1 = build_from_grammar_js(grammar_js).unwrap();
-    let result2 = build_from_grammar_js(grammar_js).unwrap();
-
-    // Parser code should be identical
-    assert_eq!(
-        result1.parser_code, result2.parser_code,
-        "parser code should be deterministic"
-    );
-
-    // Node types JSON should be identical
-    assert_eq!(
-        result1.node_types_json, result2.node_types_json,
-        "node_types_json should be deterministic"
-    );
-
-    // Grammar names should match
-    assert_eq!(
-        result1.grammar_name, result2.grammar_name,
-        "grammar_name should be deterministic"
+"#,
+        "deterministic_simple",
     );
 }
 
-#[test]
-#[ignore = "Known non-determinism in code generation due to HashMap ordering — tracked"]
-fn build_artifacts_deterministic_with_complex_rules() {
-    let grammar_js = r#"
+const COMPLEX: &str = r#"
 module.exports = grammar({
   name: 'deterministic_complex',
   rules: {
@@ -397,21 +627,31 @@ module.exports = grammar({
       seq($.identifier, '(', $.arguments, ')')
     ),
     assign: $ => seq($.identifier, '=', $.expr),
-    arguments: $ => optional_list($.expr, ','),
+    arguments: $ => optional(seq($.expr, repeat(seq(',', $.expr)))),
     number: $ => /\d+/,
     identifier: $ => /[a-zA-Z_][a-zA-Z0-9_]*/
   }
 });
 "#;
 
-    // Build twice
-    let result1 = build_from_grammar_js(grammar_js).unwrap();
-    let result2 = build_from_grammar_js(grammar_js).unwrap();
+#[test]
+fn build_artifacts_deterministic_with_complex_rules() {
+    check_artifacts(COMPLEX, "deterministic_complex");
+}
 
-    // Code should be deterministic
-    assert_eq!(
-        result1.parser_code, result2.parser_code,
-        "parser code should be deterministic with complex rules"
+#[test]
+fn undefined_optional_list_is_a_named_error_before_codegen() {
+    // Retain the previous fixture as a refusal control. An undefined
+    // function cannot establish anything about generated artifacts.
+    let original = COMPLEX.replace(
+        "optional(seq($.expr, repeat(seq(',', $.expr))))",
+        "optional_list($.expr, ',')",
+    );
+    let error = build_from_grammar_js(&original).unwrap_err();
+    let report = format!("{error:#}");
+    assert!(
+        report.contains("arguments") && report.contains("optional_list"),
+        "{report}"
     );
 }
 
@@ -427,22 +667,18 @@ module.exports = grammar({
 });
 "#;
 
-    // Build twice
-    let result1 = build_from_grammar_js(grammar_js);
-    let result2 = build_from_grammar_js(grammar_js);
-
-    // Both should succeed or both should fail
-    match (result1, result2) {
-        (Ok(r1), Ok(r2)) => {
-            assert_eq!(
-                r1.parser_code, r2.parser_code,
-                "parser code should be deterministic with unicode patterns"
-            );
-        }
-        (Err(_), Err(_)) => {
-            // Both failed, which is also deterministic
-        }
-        _ => panic!("builds should have same result (both succeed or both fail)"),
+    let supported = grammar_js.replace("/[あ-ん]+/", "'あい'");
+    check_artifacts(&supported, "unicode_safe");
+    for _ in 0..2 {
+        let error = build_from_grammar_js(grammar_js).unwrap_err();
+        let Some(adze_tablegen::TableGenError::UnsupportedLexerPattern { grammar, source }) =
+            error.downcast_ref::<adze_tablegen::TableGenError>()
+        else {
+            panic!("expected a lexing refusal, got {error:#}");
+        };
+        assert_eq!(grammar, "unicode_safe");
+        assert_eq!(source.pattern, "[あ-ん]+");
+        assert!(!source.owner.is_empty());
     }
 }
 

@@ -58,6 +58,225 @@ generated!(dense_same);
 generated!(paired_same);
 generated!(dense_empty_list);
 generated!(paired_empty_list);
+generated!(dense_suffix);
+generated!(paired_suffix);
+generated!(dense_ranked);
+generated!(paired_ranked);
+generated!(dense_nested_suffix);
+generated!(paired_nested_suffix);
+generated!(dense_named_suffix);
+generated!(paired_named_suffix);
+generated!(dense_outer_suffix);
+generated!(paired_outer_suffix);
+generated!(dense_token_suffix);
+generated!(paired_token_suffix);
+generated!(dense_immediate_suffix);
+generated!(paired_immediate_suffix);
+generated!(dense_unit);
+generated!(paired_unit);
+generated!(dense_only);
+generated!(paired_only);
+generated!(dense_stronger);
+generated!(paired_stronger);
+generated!(dense_nested_unit);
+generated!(paired_nested_unit);
+generated!(dense_overloaded);
+generated!(paired_overloaded);
+generated!(dense_indirect);
+generated!(paired_indirect);
+generated!(dense_direct);
+generated!(paired_direct);
+generated!(dense_direct_helper);
+generated!(paired_direct_helper);
+generated!(dense_whole);
+generated!(paired_whole);
+generated!(dense_outer);
+generated!(paired_outer);
+generated!(dense_related);
+generated!(paired_related);
+
+#[test]
+fn test_ranked_single_fields_compete_at_the_completed_rule() {
+    use adze::__private::{EngineDispatch, engine_dispatch_for_language};
+    type Parse = fn(&str) -> Result<adze::document::AdzeDocument, Vec<adze::errors::ParseError>>;
+    macro_rules! case {
+        ($grammar:ident, $field:literal, $input:literal) => {
+            (
+                stringify!($grammar),
+                &$grammar::START_IDENTITY,
+                $grammar::parse_document as Parse,
+                $field,
+                $input,
+            )
+        };
+    }
+    for (name, identity, parse, field, input) in [
+        case!(dense_unit, "v", "x"),
+        case!(paired_unit, "v", "x"),
+        case!(dense_only, "v", "x"),
+        case!(paired_only, "v", "x"),
+        case!(dense_stronger, "other", "x"),
+        case!(paired_stronger, "other", "x"),
+        case!(dense_nested_unit, "v", "[x]"),
+        case!(paired_nested_unit, "v", "[x]"),
+        case!(dense_overloaded, "high", "x"),
+        case!(paired_overloaded, "high", "x"),
+        case!(dense_indirect, "high", "x"),
+        case!(paired_indirect, "high", "x"),
+        case!(dense_direct, "high", "x"),
+        case!(paired_direct, "high", "x"),
+        case!(dense_direct_helper, "high", "x"),
+        case!(paired_direct_helper, "high", "x"),
+        case!(dense_whole, "high", "x"),
+        case!(paired_whole, "high", "x"),
+        case!(dense_outer, "high", "x"),
+        case!(paired_outer, "high", "x"),
+        case!(dense_related, "high", "x"),
+        case!(paired_related, "high", "x"),
+    ] {
+        let language = identity.language;
+        let table = identity.decode_for(language).unwrap();
+        assert_eq!(
+            table
+                .action_table
+                .iter()
+                .flatten()
+                .filter(|cell| cell.len() > 1)
+                .count(),
+            0,
+            "{name}"
+        );
+        assert_eq!(
+            engine_dispatch_for_language(language),
+            EngineDispatch::DeterministicLr,
+            "{name}"
+        );
+        let document = parse(input).unwrap();
+        assert_eq!(
+            document.outcome(),
+            ParseOutcome::Complete,
+            "{name} {:?}",
+            document.diagnostics()
+        );
+        let root = document.tree().root();
+        assert_eq!(root.child_count(), input.len());
+        let offset = input.find('x').unwrap();
+        let selected = root.child(offset).unwrap();
+        assert_eq!(selected.child_count(), 0, "{name}");
+        assert_eq!(selected.field_name(), Some(field), "{name}");
+        assert_eq!(selected.byte_range(), offset..offset + 1);
+        assert_eq!(selected.utf8_text().unwrap(), "x");
+        assert_eq!(
+            document.ast::<Leaves>().unwrap(),
+            Leaves(input.chars().map(|c| c.to_string()).collect())
+        );
+    }
+    for parse in [
+        dense_whole::parse_document as Parse,
+        paired_whole::parse_document,
+        dense_outer::parse_document,
+        paired_outer::parse_document,
+        dense_related::parse_document,
+        paired_related::parse_document,
+    ] {
+        let document = parse("!x").unwrap();
+        assert_eq!(document.outcome(), ParseOutcome::Complete);
+        assert_eq!(document.tree().root().byte_range(), 0..2);
+        assert_eq!(
+            document.ast::<Leaves>().unwrap(),
+            Leaves(vec!["!".into(), "x".into()])
+        );
+    }
+}
+
+#[test]
+fn test_later_suffix_distinguishes_equal_wrappers_without_an_early_reduction() {
+    use adze::__private::{EngineDispatch, engine_dispatch_for_language};
+    type Parse = fn(&str) -> Result<adze::document::AdzeDocument, Vec<adze::errors::ParseError>>;
+    macro_rules! case {
+        ($grammar:ident, $prefix:literal, $both_fields:literal) => {
+            (
+                stringify!($grammar),
+                &$grammar::START_IDENTITY,
+                $grammar::parse_document as Parse,
+                $prefix,
+                $both_fields,
+            )
+        };
+    }
+    for (name, identity, parse, prefix, both_fields) in [
+        case!(dense_suffix, "x", true),
+        case!(paired_suffix, "x", true),
+        case!(dense_ranked, "x", false),
+        case!(paired_ranked, "x", false),
+        case!(dense_nested_suffix, "x", false),
+        case!(paired_nested_suffix, "x", false),
+        case!(dense_named_suffix, "x", false),
+        case!(paired_named_suffix, "x", false),
+        case!(dense_outer_suffix, "x", false),
+        case!(paired_outer_suffix, "x", false),
+        case!(dense_token_suffix, "xy", false),
+        case!(paired_token_suffix, "xy", false),
+        case!(dense_immediate_suffix, "xy", false),
+        case!(paired_immediate_suffix, "xy", false),
+    ] {
+        let language = identity.language;
+        let table = identity.decode_for(language).unwrap();
+        let conflicts = table
+            .action_table
+            .iter()
+            .flatten()
+            .filter(|cell| cell.len() > 1)
+            .count();
+        let inputs = ["a", "b"].map(|suffix| format!("{prefix}:{suffix}"));
+        let documents = inputs.each_ref().map(|text| parse(text).unwrap());
+        let outcomes = documents.each_ref().map(|d| d.outcome());
+        assert_eq!(
+            outcomes,
+            [ParseOutcome::Complete; 2],
+            "{name}, {conflicts} conflict cells"
+        );
+        assert_eq!(conflicts, 0);
+        assert_eq!(
+            engine_dispatch_for_language(language),
+            EngineDispatch::DeterministicLr
+        );
+        for (document, text) in documents.iter().zip(&inputs) {
+            let root = document.tree().root();
+            assert_eq!(root.byte_range(), 0..text.len());
+            let mut first = root;
+            while let Some(child) = first.child(0) {
+                first = child;
+            }
+            assert_eq!(
+                first.field_name(),
+                (both_fields || text.ends_with(":a")).then_some("v"),
+                "{name} {text}"
+            );
+            assert_eq!(first.byte_range(), 0..prefix.len());
+            let mut last = root;
+            while last.child_count() > 0 {
+                last = last.child(last.child_count() - 1).unwrap();
+            }
+            assert_eq!(last.byte_range(), prefix.len() + 1..text.len());
+            let leaves = Leaves(vec![
+                prefix.to_owned(),
+                ":".to_owned(),
+                text[prefix.len() + 1..].to_owned(),
+            ]);
+            assert_eq!(document.ast::<Leaves>().unwrap(), leaves);
+            assert_eq!(
+                adze::__private::parse_with_identity::<Leaves>(text, language, Some(identity))
+                    .unwrap(),
+                leaves
+            );
+        }
+        assert_ne!(
+            parse(&format!("{prefix}:c")).unwrap().outcome(),
+            ParseOutcome::Complete
+        );
+    }
+}
 
 #[test]
 #[cfg(feature = "glr")]
@@ -130,6 +349,7 @@ impl adze::Extract<Leaves> for Leaves {
     ) -> Self {
         let mut stack = vec![node.unwrap()];
         let mut spelling = Vec::new();
+        let mut offset = 0;
         while let Some(next) = stack.pop() {
             assert!(!next.has_error());
             if next.child_count() == 0 {
@@ -137,11 +357,13 @@ impl adze::Extract<Leaves> for Leaves {
                     assert_eq!(next.kind(), "item_vec_contents");
                     continue;
                 }
+                let leaf = next.utf8_text(source).unwrap();
                 assert_eq!(
                     next.start_byte()..next.end_byte(),
-                    spelling.len()..spelling.len() + 1
+                    offset..offset + leaf.len()
                 );
-                spelling.push(next.utf8_text(source).unwrap().to_owned());
+                offset += leaf.len();
+                spelling.push(leaf.to_owned());
             } else {
                 stack.extend(next.children().iter().rev());
             }

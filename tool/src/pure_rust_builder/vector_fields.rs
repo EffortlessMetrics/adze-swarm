@@ -38,25 +38,38 @@ pub(super) struct PreparedFields<'a> {
 }
 
 impl VectorOrigins {
-    pub(super) fn from_json(grammar: &Grammar, json: &Value) -> Result<Self> {
+    pub(super) fn convert_json(
+        mut converter: crate::grammar_js::GrammarJsConverter,
+        json: &Value,
+    ) -> Result<(Grammar, Self)> {
+        let mut declared = Vec::new();
+        if let Some(rules) = json.get("rules").and_then(Value::as_object) {
+            for (name, rule) in rules {
+                let Some(origin) = rule.get("adze_vector") else {
+                    continue;
+                };
+                let declaration: Declaration = serde_json::from_value(origin.clone())
+                    .with_context(|| format!("invalid vector declaration on '{name}'"))?;
+                if declaration.delimiter.is_none() {
+                    converter.declare_plain_vector(
+                        name,
+                        &declaration.element_field,
+                        &declaration.item,
+                    )?;
+                }
+                declared.push((name, declaration));
+            }
+        }
+        let grammar = converter.convert()?;
         let mut declarations = BTreeMap::new();
-        let Some(rules) = json.get("rules").and_then(Value::as_object) else {
-            return Ok(Self::default());
-        };
-        for (name, rule) in rules {
-            let Some(origin) = rule.get("adze_vector") else {
-                continue;
-            };
+        for (name, declaration) in declared {
             let entry = grammar
                 .find_symbol_by_name(name)
                 .with_context(|| format!("unknown annotated vector rule '{name}'"))?;
-            let declaration = serde_json::from_value(origin.clone())
-                .with_context(|| format!("invalid vector declaration on '{name}'"))?;
             declarations.insert(entry, declaration);
         }
-        Ok(Self(declarations))
+        Ok((grammar, Self(declarations)))
     }
-
     pub(super) fn prepare<'a>(
         &self,
         grammar: &'a Grammar,
@@ -217,6 +230,12 @@ mod tests {
     use serde_json::json;
 
     fn annotated_list() -> Value {
+        list_with_delimiter(true)
+    }
+
+    fn list_with_delimiter(delimited: bool) -> Value {
+        let delimiter =
+            delimited.then(|| quote::quote!(#[adze::delimited(#[adze::leaf(text = ",")] ())]));
         let module = syn::parse_quote! {
             #[adze::grammar("vector_nodes")]
             mod grammar {
@@ -225,7 +244,7 @@ mod tests {
                     #[adze::leaf(text = "[")]
                     open: (),
                     #[adze::field("item")]
-                    #[adze::delimited(#[adze::leaf(text = ",")] ())]
+                    #delimiter
                     items: Vec<Payload>,
                     #[adze::leaf(text = "]")]
                     close: (),
@@ -256,6 +275,22 @@ mod tests {
             .find(|node| node["type"] == "List")
             .unwrap();
         Ok(owner["fields"]["item"].clone())
+    }
+
+    #[test]
+    fn undelimited_vector_preserves_the_declared_field_contract() {
+        let source = list_with_delimiter(false);
+        let expected = json!({"multiple": true, "required": false, "types": [{"type":"Payload","named":true}]});
+        assert_eq!(nodes(&source).unwrap(), expected);
+        for key in ["element_field", "item", "delimiter"] {
+            let mut stale = source.clone();
+            stale["rules"]["List_item_vec_contents"]["adze_vector"][key] = json!("List");
+            let error = nodes(&stale).unwrap_err();
+            assert!(
+                format!("{error:#}").contains("stale vector declaration"),
+                "{key}: {error:#}"
+            );
+        }
     }
 
     #[test]

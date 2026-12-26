@@ -197,7 +197,397 @@ fn unrelated_list(name: &str, x: u16, z: u16, item: u16) -> Grammar {
     grammar
 }
 
+#[derive(Clone, Copy)]
+enum SuffixLayout {
+    Distinct,
+    Ranked,
+    Nested,
+    Named,
+    Outer,
+    Token,
+    Immediate,
+}
+
+fn wrappers_with_distinct_suffixes(name: &str, layout: SuffixLayout) -> Grammar {
+    use adze_tool::grammar_js::{GrammarJs, GrammarJsConverter, Rule};
+
+    let mut source = GrammarJs::new(name.into());
+    let literal = |value: &str| Rule::String {
+        value: value.into(),
+    };
+    let symbol = |name: &str| Rule::Symbol { name: name.into() };
+    let arm = |wrapper: &str, suffix: &str| Rule::Seq {
+        members: vec![
+            Rule::Field {
+                name: "v".into(),
+                content: Box::new(symbol(wrapper)),
+            },
+            literal(":"),
+            literal(suffix),
+        ],
+    };
+    let lexical = |child| match layout {
+        SuffixLayout::Token => Rule::Token {
+            content: Box::new(child),
+        },
+        SuffixLayout::Immediate => Rule::ImmediateToken {
+            content: Box::new(child),
+        },
+        _ => child,
+    };
+    let combined = matches!(layout, SuffixLayout::Token | SuffixLayout::Immediate);
+    let prefix = if combined {
+        lexical(Rule::Seq {
+            members: vec![literal("x"), literal("y")],
+        })
+    } else {
+        literal("x")
+    };
+    let other = Rule::Seq {
+        members: vec![prefix, literal(":"), literal("b")],
+    };
+    let first = arm("A", "a");
+    let second = arm("B", "a");
+    let (members, helper) = match layout {
+        SuffixLayout::Distinct => (vec![first, arm("B", "b")], None),
+        SuffixLayout::Token | SuffixLayout::Immediate => (vec![first, second, other], None),
+        SuffixLayout::Ranked => (
+            vec![
+                Rule::Prec {
+                    value: 1,
+                    content: Box::new(first),
+                },
+                Rule::Prec {
+                    value: 2,
+                    content: Box::new(second),
+                },
+                other,
+            ],
+            None,
+        ),
+        SuffixLayout::Nested => (
+            vec![
+                first,
+                second,
+                Rule::Seq {
+                    members: vec![
+                        Rule::Seq {
+                            members: vec![literal("x"), literal(":")],
+                        },
+                        literal("b"),
+                    ],
+                },
+            ],
+            None,
+        ),
+        SuffixLayout::Named => (vec![first, second, symbol("other")], Some(("other", other))),
+        SuffixLayout::Outer => (
+            vec![symbol("pair"), other],
+            Some((
+                "pair",
+                Rule::Choice {
+                    members: vec![first, second],
+                },
+            )),
+        ),
+    };
+    source
+        .rules
+        .insert("source_file".into(), Rule::Choice { members });
+    if let Some((helper, rule)) = helper {
+        source.rules.insert(helper.into(), rule);
+    }
+    for wrapper in ["A", "B"] {
+        let spelling = if combined { "xy" } else { "x" };
+        source
+            .wrapper_token_relations
+            .insert(wrapper.into(), spelling.into());
+        source
+            .rules
+            .insert(wrapper.into(), lexical(literal(spelling)));
+    }
+    GrammarJsConverter::new(source).convert().unwrap()
+}
+
+fn ranked_units(name: &str, ranks: [Option<i32>; 3], nested: bool) -> Grammar {
+    use adze_tool::grammar_js::{GrammarJs, GrammarJsConverter, Rule};
+
+    let mut source = GrammarJs::new(name.into());
+    let literal = || Rule::String { value: "x".into() };
+    let mut members = Vec::new();
+    for (wrapper, rank) in ["", "A", "B"].into_iter().zip(ranks) {
+        let (field, child) = if wrapper.is_empty() {
+            if rank.is_none() {
+                continue;
+            }
+            ("other", literal())
+        } else {
+            source
+                .wrapper_token_relations
+                .insert(wrapper.into(), "x".into());
+            source.rules.insert(wrapper.into(), literal());
+            (
+                "v",
+                Rule::Symbol {
+                    name: wrapper.into(),
+                },
+            )
+        };
+        let arm = Rule::Field {
+            name: field.into(),
+            content: Box::new(child),
+        };
+        members.push(match rank {
+            Some(value) if nested => Rule::PrecDynamic {
+                value,
+                content: Box::new(Rule::Seq { members: vec![arm] }),
+            },
+            Some(value) => Rule::Prec {
+                value,
+                content: Box::new(arm),
+            },
+            None => arm,
+        });
+    }
+    let mut body = Rule::Choice { members };
+    if nested {
+        body = Rule::Seq {
+            members: vec![
+                Rule::String { value: "[".into() },
+                body,
+                Rule::String { value: "]".into() },
+            ],
+        };
+    }
+    source.rules.shift_insert(0, "source_file".into(), body);
+    // Use the same start identity as an import. The nested choice allocates
+    // an auxiliary rule before the first source production is inserted.
+    adze_tool::grammar_js::infer_imported_compiler_identity(&mut source);
+    GrammarJsConverter::new(source).convert().unwrap()
+}
+
+fn competing_units(name: &str, sequence: bool, helper: bool) -> Grammar {
+    use adze_tool::grammar_js::{
+        GrammarJs, GrammarJsConverter, Rule, infer_imported_compiler_identity,
+    };
+
+    let mut source = GrammarJs::new(name.into());
+    let literal = || Rule::String { value: "x".into() };
+    let symbol = |name: &str| Rule::Symbol { name: name.into() };
+    let field = |name: &str, child| Rule::Field {
+        name: name.into(),
+        content: Box::new(child),
+    };
+    let mut members = vec![
+        Rule::Prec {
+            value: 1,
+            content: Box::new(field("low", literal())),
+        },
+        Rule::Prec {
+            value: 2,
+            content: Box::new(field("high", literal())),
+        },
+    ];
+    let pair = ["A", "B"].map(|name| {
+        let arm = field("v", symbol(name));
+        if sequence {
+            Rule::Seq { members: vec![arm] }
+        } else {
+            arm
+        }
+    });
+    if helper {
+        members.push(symbol("pair"));
+        source.rules.insert(
+            "pair".into(),
+            Rule::Choice {
+                members: pair.into(),
+            },
+        );
+    } else {
+        members.extend(pair);
+    }
+    source
+        .rules
+        .shift_insert(0, "source_file".into(), Rule::Choice { members });
+    for name in ["A", "B"] {
+        source
+            .wrapper_token_relations
+            .insert(name.into(), "x".into());
+        source.rules.insert(name.into(), literal());
+    }
+    infer_imported_compiler_identity(&mut source);
+    GrammarJsConverter::new(source).convert().unwrap()
+}
+
 fn main() {
+    enum RankSite {
+        Whole,
+        Nested,
+        Wrapper,
+    }
+    for (name, compress_tables, site) in [
+        ("dense_whole", false, RankSite::Whole),
+        ("paired_whole", true, RankSite::Whole),
+        ("dense_outer", false, RankSite::Nested),
+        ("paired_outer", true, RankSite::Nested),
+        ("dense_related", false, RankSite::Wrapper),
+        ("paired_related", true, RankSite::Wrapper),
+    ] {
+        use adze_tool::grammar_js::{
+            GrammarJs, GrammarJsConverter, Rule, infer_imported_compiler_identity,
+        };
+        let mut source = GrammarJs::new(name.into());
+        let literal = |text: &str| Rule::String { value: text.into() };
+        let symbol = |name: &str| Rule::Symbol { name: name.into() };
+        let field = |name: &str, child| Rule::Field {
+            name: name.into(),
+            content: Box::new(child),
+        };
+        let suffix = if matches!(site, RankSite::Nested) {
+            Rule::Prec {
+                value: 2,
+                content: Box::new(literal("x")),
+            }
+        } else {
+            literal("x")
+        };
+        let first = if matches!(site, RankSite::Wrapper) {
+            source
+                .wrapper_token_relations
+                .insert("low".into(), "x".into());
+            source.rules.insert(
+                "low".into(),
+                Rule::Prec {
+                    value: 1,
+                    content: Box::new(suffix),
+                },
+            );
+            Rule::Seq {
+                members: vec![literal("!"), symbol("low")],
+            }
+        } else {
+            Rule::Prec {
+                value: 1,
+                content: Box::new(Rule::Seq {
+                    members: vec![literal("!"), suffix],
+                }),
+            }
+        };
+        source.rules.shift_insert(
+            0,
+            "source_file".into(),
+            Rule::Choice {
+                members: vec![
+                    first,
+                    Rule::Prec {
+                        value: 2,
+                        content: Box::new(field("high", literal("x"))),
+                    },
+                    symbol("pair"),
+                ],
+            },
+        );
+        source.rules.insert(
+            "pair".into(),
+            field(
+                "v",
+                Rule::Choice {
+                    members: vec![symbol("A"), symbol("B")],
+                },
+            ),
+        );
+        for name in ["A", "B"] {
+            source
+                .wrapper_token_relations
+                .insert(name.into(), "x".into());
+            source.rules.insert(name.into(), literal("x"));
+        }
+        infer_imported_compiler_identity(&mut source);
+        build_parser(
+            GrammarJsConverter::new(source).convert().unwrap(),
+            BuildOptions {
+                compress_tables,
+                ..BuildOptions::default()
+            },
+        )
+        .unwrap();
+    }
+    for (name, compress_tables, sequence, helper) in [
+        ("dense_overloaded", false, true, false),
+        ("paired_overloaded", true, true, false),
+        ("dense_indirect", false, true, true),
+        ("paired_indirect", true, true, true),
+        ("dense_direct", false, false, false),
+        ("paired_direct", true, false, false),
+        ("dense_direct_helper", false, false, true),
+        ("paired_direct_helper", true, false, true),
+    ] {
+        build_parser(
+            competing_units(name, sequence, helper),
+            BuildOptions {
+                compress_tables,
+                ..BuildOptions::default()
+            },
+        )
+        .unwrap();
+    }
+    for (name, compress_tables, ranks, nested) in [
+        ("dense_unit", false, [Some(1), Some(2), Some(3)], false),
+        ("paired_unit", true, [Some(1), Some(2), Some(3)], false),
+        ("dense_only", false, [None, Some(2), Some(3)], false),
+        ("paired_only", true, [None, Some(2), Some(3)], false),
+        // An unranked rule can inherit the terminal's sole level.
+        // Use an explicit lower level for the competing field.
+        ("dense_stronger", false, [Some(4), Some(2), Some(2)], false),
+        ("paired_stronger", true, [Some(4), Some(2), Some(2)], false),
+        (
+            "dense_nested_unit",
+            false,
+            [Some(1), Some(2), Some(3)],
+            true,
+        ),
+        (
+            "paired_nested_unit",
+            true,
+            [Some(1), Some(2), Some(3)],
+            true,
+        ),
+    ] {
+        build_parser(
+            ranked_units(name, ranks, nested),
+            BuildOptions {
+                compress_tables,
+                ..BuildOptions::default()
+            },
+        )
+        .unwrap();
+    }
+    for (name, compress_tables, layout) in [
+        ("dense_suffix", false, SuffixLayout::Distinct),
+        ("paired_suffix", true, SuffixLayout::Distinct),
+        ("dense_ranked", false, SuffixLayout::Ranked),
+        ("paired_ranked", true, SuffixLayout::Ranked),
+        ("dense_nested_suffix", false, SuffixLayout::Nested),
+        ("paired_nested_suffix", true, SuffixLayout::Nested),
+        ("dense_named_suffix", false, SuffixLayout::Named),
+        ("paired_named_suffix", true, SuffixLayout::Named),
+        ("dense_outer_suffix", false, SuffixLayout::Outer),
+        ("paired_outer_suffix", true, SuffixLayout::Outer),
+        ("dense_token_suffix", false, SuffixLayout::Token),
+        ("paired_token_suffix", true, SuffixLayout::Token),
+        ("dense_immediate_suffix", false, SuffixLayout::Immediate),
+        ("paired_immediate_suffix", true, SuffixLayout::Immediate),
+    ] {
+        build_parser(
+            wrappers_with_distinct_suffixes(name, layout),
+            BuildOptions {
+                compress_tables,
+                ..BuildOptions::default()
+            },
+        )
+        .unwrap();
+    }
     // The same lookahead starts the optional list and the required tail.
     // Dropping even just the empty-list reduction would lose the one-token input.
     for (name, compressed) in [("dense_empty_list", false), ("paired_empty_list", true)] {
