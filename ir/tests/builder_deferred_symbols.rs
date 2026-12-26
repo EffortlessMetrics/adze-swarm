@@ -2,6 +2,57 @@
 use adze_ir::{Associativity, Symbol, builder::GrammarBuilder};
 
 #[test]
+fn shadowed_scanner_preserves_rule_identity_and_scanner_order() {
+    for early in [true, false] {
+        let mut b = GrammarBuilder::new("binding").external("before");
+        if early {
+            b = b.external("x");
+        }
+        b = b
+            .rule("root", vec!["x", "after"])
+            .rule("x", vec!["n"])
+            .token("n", "1");
+        if !early {
+            b = b.external("x");
+        }
+        let g = b.external("after").start("root").try_build().unwrap();
+        let root = g.start_symbol().unwrap();
+        let rule = g.find_symbol_by_name("x").unwrap();
+        assert_eq!(rule.0, if early { 2 } else { 3 });
+        assert_eq!(
+            g.rules[&root][0].rhs,
+            [
+                Symbol::NonTerminal(rule),
+                Symbol::External(g.externals[2].symbol_id)
+            ]
+        );
+        assert_eq!(
+            g.externals
+                .iter()
+                .map(|e| e.name.as_str())
+                .collect::<Vec<_>>(),
+            ["before", "x", "after"]
+        );
+        assert_eq!(g.externals[1].symbol_id.0, 6);
+        assert!(!g.rules.contains_key(&g.externals[1].symbol_id));
+    }
+}
+
+#[test]
+fn a_shadowed_scanner_must_fit_after_the_last_user_id() {
+    let mut builder = GrammarBuilder::new("capacity")
+        .rule("root", vec![])
+        .external("root");
+    for n in 1..u16::MAX {
+        builder = builder.token(&format!("n{n}"), "n");
+    }
+    assert!(matches!(
+        builder.try_build(),
+        Err(adze_ir::GrammarError::SymbolSpaceExhausted)
+    ));
+}
+
+#[test]
 fn test_builder_symbols_ignore_declaration_order_and_preserve_external_kind() {
     for early in [true, false] {
         let declare = |b: GrammarBuilder| b.token("word", "[a-z]+").external("indent");

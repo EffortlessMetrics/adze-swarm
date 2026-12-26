@@ -10,6 +10,12 @@ Use a nonzero ID for each input token. FIRST/FOLLOW reserves bit zero
 for EOF. Each rule owner needs a GOTO column separate from input columns,
 including external scanner tokens. A token entry may still describe a
 rule owner used only as a nonterminal, or name an external token.
+Register each external scanner ID exactly once. The named grammar builder
+reserves a separate ID for a scanner declaration shadowed by an explicit
+rule, without changing scanner order. A terminal and external reference
+that identify the same scanner input share a transition and keep both
+alternatives. Extras need an existing input or rule, including wrapper
+rules and terminals used only on the right-hand side.
 
 `FirstFollowSets::compute_normalized` checks these boundaries before it
 adds helper rules. Both LR table builders also check the supplied grammar.

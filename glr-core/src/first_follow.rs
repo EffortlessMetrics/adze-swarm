@@ -7,12 +7,34 @@ use indexmap::IndexMap;
 
 const FIRST_FOLLOW_OPERATION: &str = "FIRST/FOLLOW computation";
 
-/// A token entry can carry metadata for an existing rule or an external
-/// scanner token. A terminal *reference* is stronger: it needs an input
-/// column distinct from every rule owner and from the FOLLOW EOF bit.
-/// Check the source before normalization can move a reference to a helper.
-pub(crate) fn validate_input_symbols(grammar: &Grammar) -> Result<(), GLRError> {
-    let owners: std::collections::HashSet<_> = grammar.all_rules().map(|rule| rule.lhs).collect();
+/// Classify the source before expansion can move references to helper rules.
+/// A token entry can describe a rule or a scanner token. A *reference* must
+/// be executable with distinct input columns, goto columns and FOLLOW EOF.
+/// Both LR builders consume exactly these sets, including RHS-only terminals.
+pub(crate) struct InputSymbols {
+    pub(crate) nonterminal_symbols: std::collections::BTreeSet<SymbolId>,
+    pub(crate) external_symbols: std::collections::BTreeSet<SymbolId>,
+    pub(crate) rhs_terminals: std::collections::BTreeSet<SymbolId>,
+}
+
+pub(crate) fn validate_input_symbols(grammar: &Grammar) -> Result<InputSymbols, GLRError> {
+    use std::collections::BTreeSet;
+
+    let owners: BTreeSet<_> = grammar.all_rules().map(|rule| rule.lhs).collect();
+    let mut externals = BTreeSet::new();
+    let mut terminals = BTreeSet::new();
+    for external in &grammar.externals {
+        let id = external.symbol_id;
+        if id == SymbolId(0) || owners.contains(&id) || !externals.insert(id) {
+            return Err(GLRError::InvalidSymbolState {
+                operation: format!(
+                    "analysis of grammar '{}', external token '{}' uses symbol {}. Assign each scanner slot a unique nonzero symbol ID distinct from EOF and all rule owners",
+                    grammar.name, external.name, id.0,
+                ),
+            });
+        }
+    }
+
     let mut pending = Vec::new();
     for rule in grammar.all_rules() {
         pending.extend(rule.rhs.iter().rev());
@@ -20,6 +42,27 @@ pub(crate) fn validate_input_symbols(grammar: &Grammar) -> Result<(), GLRError> 
             let (id, kind) = match symbol {
                 Symbol::Terminal(id) => (*id, "terminal"),
                 Symbol::External(id) => (*id, "external token"),
+                Symbol::NonTerminal(id) if !owners.contains(id) => {
+                    let defined_as = if grammar.tokens.contains_key(id) {
+                        "token"
+                    } else if externals.contains(id) {
+                        "external token"
+                    } else {
+                        return Err(GLRError::InvalidSymbolState {
+                            operation: format!(
+                                "analysis of grammar '{}', rule {} uses symbol {} as a nonterminal with no rule. Define the symbol before building a table",
+                                grammar.name, rule.lhs.0, id.0,
+                            ),
+                        });
+                    };
+                    return Err(GrammarError::SymbolCategoryMismatch {
+                        symbol: *id,
+                        referencing_rule: rule.lhs,
+                        referenced_as: "nonterminal",
+                        defined_as,
+                    }
+                    .into());
+                }
                 Symbol::Optional(inner) | Symbol::Repeat(inner) | Symbol::RepeatOne(inner) => {
                     pending.push(inner.as_ref());
                     continue;
@@ -33,8 +76,8 @@ pub(crate) fn validate_input_symbols(grammar: &Grammar) -> Result<(), GLRError> 
             let reason = if id == SymbolId(0) {
                 "symbol 0 is reserved for EOF"
             } else if owners.contains(&id) {
-                // Preserve the existing typed IR diagnostic for a reference
-                // whose only declaration is a rule.
+                // Preserve the typed IR error for a reference whose only
+                // declaration is a rule.
                 if matches!(symbol, Symbol::Terminal(_)) && !grammar.tokens.contains_key(&id) {
                     return Err(GrammarError::SymbolCategoryMismatch {
                         symbol: id,
@@ -45,19 +88,23 @@ pub(crate) fn validate_input_symbols(grammar: &Grammar) -> Result<(), GLRError> 
                     .into());
                 }
                 "the same symbol owns a rule and cannot supply a terminal column"
+            } else if matches!(symbol, Symbol::External(_)) && !externals.contains(&id) {
+                "no scanner slot declares that ID"
             } else {
+                if matches!(symbol, Symbol::Terminal(_)) {
+                    terminals.insert(id);
+                }
                 continue;
             };
             return Err(GLRError::InvalidSymbolState {
                 operation: format!(
-                    "analysis of grammar '{}', rule {} uses symbol {} as a {kind}, but {reason}. Assign the input a distinct nonzero symbol ID",
+                    "analysis of grammar '{}', rule {} uses symbol {} as a {kind}, but {reason}. Declare the input with a distinct nonzero symbol ID",
                     grammar.name, rule.lhs.0, id.0,
                 ),
             });
         }
     }
-    // The lexer and external scanner can return a registered input symbol
-    // even when no RHS references it. External columns are always emitted.
+
     if grammar.tokens.contains_key(&SymbolId(0)) {
         return Err(GLRError::InvalidSymbolState {
             operation: format!(
@@ -66,18 +113,28 @@ pub(crate) fn validate_input_symbols(grammar: &Grammar) -> Result<(), GLRError> 
             ),
         });
     }
-    for external in &grammar.externals {
-        let id = external.symbol_id;
-        if id == SymbolId(0) || owners.contains(&id) {
+    for id in &grammar.extras {
+        // A lexical wrapper may be a nonterminal. No extra can name a
+        // synthetic EOF or augmented start allocated after this check.
+        if *id == SymbolId(0)
+            || !(grammar.tokens.contains_key(id)
+                || terminals.contains(id)
+                || externals.contains(id)
+                || owners.contains(id))
+        {
             return Err(GLRError::InvalidSymbolState {
                 operation: format!(
-                    "analysis of grammar '{}', external token '{}' uses symbol {}. Assign a nonzero symbol ID distinct from EOF and all rule owners",
-                    grammar.name, external.name, id.0,
+                    "analysis of grammar '{}', extra symbol {} must identify an existing nonzero token or rule",
+                    grammar.name, id.0,
                 ),
             });
         }
     }
-    Ok(())
+    Ok(InputSymbols {
+        nonterminal_symbols: owners,
+        external_symbols: externals,
+        rhs_terminals: terminals,
+    })
 }
 
 /// FIRST/FOLLOW sets computation for GLR parsing

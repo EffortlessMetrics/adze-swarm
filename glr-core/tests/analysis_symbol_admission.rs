@@ -50,6 +50,239 @@ fn refused<T>(result: Result<T, GLRError>, detail: &str) {
     }
 }
 
+fn external(id: u16) -> ExternalToken {
+    ExternalToken {
+        name: format!("scanner_{id}"),
+        symbol_id: SymbolId(id),
+    }
+}
+
+#[test]
+fn undeclared_external_cannot_shift_on_synthetic_eof() {
+    let ff = FirstFollowSets::compute(&grammar(Symbol::Terminal(SymbolId(3)))).unwrap();
+    for id in [3, 4] {
+        let mut g = grammar(Symbol::External(SymbolId(id)));
+        let before = g.clone();
+        let detail = format!("symbol {id}");
+        refused(FirstFollowSets::compute_normalized(&mut g), &detail);
+        assert_eq!(g, before);
+        refused(build_lr1_automaton(&g, &ff), &detail);
+        refused(build_lr1_automaton_v2(&g, &ff), &detail);
+    }
+}
+
+#[test]
+fn an_extra_cannot_make_eof_a_self_loop() {
+    let mut g = grammar(Symbol::Terminal(SymbolId(3)));
+    let ff = FirstFollowSets::compute(&g).unwrap();
+    for id in [4, 0] {
+        g.extras = vec![SymbolId(id)];
+        for error in [
+            FirstFollowSets::compute(&g).unwrap_err(),
+            build_lr1_automaton(&g, &ff).unwrap_err(),
+            build_lr1_automaton_v2(&g, &ff).unwrap_err(),
+        ] {
+            assert!(
+                matches!(&error, GLRError::InvalidSymbolState { operation }
+                if operation.contains("extra") && operation.contains(&format!("symbol {id}"))),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn wrappers_rhs_only_terminals_and_scanner_extras_keep_their_slots() {
+    let mut g = grammar(Symbol::NonTerminal(SymbolId(2)));
+    g.tokens.shift_remove(&SymbolId(3));
+    g.externals.push(external(4));
+    g.extras = vec![SymbolId(2), SymbolId(3), SymbolId(4)];
+    let ff = FirstFollowSets::compute(&g).unwrap();
+    for table in [
+        build_lr1_automaton(&g, &ff).unwrap(),
+        build_lr1_automaton_v2(&g, &ff).unwrap(),
+    ] {
+        assert!(!table.is_terminal(SymbolId(2)));
+        assert!(table.is_terminal(SymbolId(3)));
+        assert!(table.is_terminal(SymbolId(4)));
+    }
+}
+
+#[test]
+fn a_scanner_mask_cannot_have_two_slots_for_one_column() {
+    let mut g = grammar(Symbol::External(SymbolId(3)));
+    g.externals.push(external(3));
+    let ff = FirstFollowSets::compute(&g).unwrap();
+    g.externals.push(ExternalToken {
+        name: "also_x".into(),
+        symbol_id: SymbolId(3),
+    });
+    for error in [
+        FirstFollowSets::compute(&g).unwrap_err(),
+        build_lr1_automaton(&g, &ff).unwrap_err(),
+        build_lr1_automaton_v2(&g, &ff).unwrap_err(),
+    ] {
+        assert!(
+            matches!(&error, GLRError::InvalidSymbolState { operation }
+            if operation.contains("external") && operation.contains("symbol 3")),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn an_empty_bucket_cannot_hide_a_valid_terminal() {
+    let mut g = grammar(Symbol::Terminal(SymbolId(3)));
+    g.rules.entry(SymbolId(3)).or_default();
+    let ff = FirstFollowSets::compute(&g).unwrap();
+    for table in [
+        build_lr1_automaton(&g, &ff).unwrap(),
+        build_lr1_automaton_v2(&g, &ff).unwrap(),
+    ] {
+        assert!(table.is_terminal(SymbolId(3)));
+        assert!(!table.nonterminal_to_index.contains_key(&SymbolId(3)));
+        adze_glr_core::Driver::new(&table)
+            .parse_tokens([(3, 0, 1)])
+            .unwrap();
+    }
+}
+
+#[test]
+fn token_only_nonterminal_keeps_the_typed_error_at_both_table_builders() {
+    let ff = FirstFollowSets::compute(&grammar(Symbol::NonTerminal(SymbolId(2)))).unwrap();
+    for scanner in [false, true] {
+        let mut g = grammar(Symbol::NonTerminal(SymbolId(3)));
+        if scanner {
+            g.tokens.shift_remove(&SymbolId(3));
+            g.externals.push(external(3));
+        }
+        for error in [
+            FirstFollowSets::compute(&g).unwrap_err(),
+            build_lr1_automaton(&g, &ff).unwrap_err(),
+            build_lr1_automaton_v2(&g, &ff).unwrap_err(),
+        ] {
+            assert!(
+                matches!(&error, GLRError::GrammarError(adze_ir::GrammarError::SymbolCategoryMismatch {
+                symbol: SymbolId(3), referencing_rule: SymbolId(1), referenced_as: "nonterminal", defined_as,
+            }) if *defined_as == if scanner { "external token" } else { "token" }),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn one_input_column_retains_both_suffixes_in_either_order() {
+    for reverse in [false, true] {
+        let mut g = Grammar::new("mixed_scanner".into());
+        g.set_start_symbol(SymbolId(1));
+        g.tokens.insert(SymbolId(3), token("x"));
+        g.tokens.insert(SymbolId(4), token("a"));
+        g.tokens.insert(SymbolId(5), token("b"));
+        g.externals.push(external(3));
+        let mut alternatives = [
+            vec![Symbol::Terminal(SymbolId(3)), Symbol::Terminal(SymbolId(4))],
+            vec![Symbol::External(SymbolId(3)), Symbol::Terminal(SymbolId(5))],
+        ];
+        if reverse {
+            alternatives.reverse();
+        }
+        for rhs in alternatives {
+            add(&mut g, 1, rhs);
+        }
+        let ff = FirstFollowSets::compute(&g).unwrap();
+        for table in [
+            build_lr1_automaton(&g, &ff).unwrap(),
+            build_lr1_automaton_v2(&g, &ff).unwrap(),
+        ] {
+            assert_eq!(table.external_token_count, 1);
+            for tail in [4, 5] {
+                let parsed = adze_glr_core::Driver::new(&table)
+                    .parse_tokens([(3, 0, 1), (tail, 1, 2)])
+                    .unwrap();
+                let view = parsed.view();
+                let &[root] = view.roots() else {
+                    panic!("expected one root")
+                };
+                let &[first, second] = view.best_children(root) else {
+                    panic!("expected two terminals")
+                };
+                assert_eq!([view.kind(first), view.kind(second)], [3, tail]);
+                assert_eq!((view.span(root).start, view.span(root).end), (0, 2));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_same_name_scanner_does_not_take_a_rule_column() {
+    for early in [true, false] {
+        let mut b = adze_ir::builder::GrammarBuilder::new("collision").token("b", "b");
+        if early {
+            b = b.external("a");
+        }
+        b = b.rule("root", vec!["a"]).rule("a", vec!["b"]);
+        if !early {
+            b = b.external("a");
+        }
+        let g = b.start("root").try_build().unwrap();
+        let a = g.find_symbol_by_name("a").unwrap();
+        let input = g.externals[0].symbol_id;
+        let ff = FirstFollowSets::compute(&g).unwrap();
+        for table in [
+            build_lr1_automaton(&g, &ff).unwrap(),
+            build_lr1_automaton_v2(&g, &ff).unwrap(),
+        ] {
+            assert!(!table.is_terminal(a));
+            assert!(table.is_terminal(input));
+            assert!(
+                table
+                    .external_scanner_states
+                    .iter()
+                    .all(|row| row == &[false])
+            );
+            let parsed = adze_glr_core::Driver::new(&table)
+                .parse_tokens([(1, 0, 1)])
+                .unwrap();
+            let view = parsed.view();
+            let &[root] = view.roots() else {
+                panic!("expected one root")
+            };
+            let &[rule] = view.best_children(root) else {
+                panic!("expected explicit rule")
+            };
+            assert_eq!(view.kind(rule), u32::from(a.0));
+        }
+    }
+}
+
+#[test]
+fn direct_item_goto_is_the_same_for_both_input_spellings() {
+    use adze_glr_core::{ItemSet, LRItem, RuleId, StateId};
+    let mut g = grammar(Symbol::External(SymbolId(3)));
+    g.externals.push(external(3));
+    let ff = FirstFollowSets::compute(&g).unwrap();
+    let mut state = ItemSet::new(StateId(0));
+    state.add_item(LRItem::new(RuleId(0), 0, SymbolId(0)));
+    state.add_item(LRItem::new(RuleId(1), 0, SymbolId(0)));
+    let next = state.goto(&Symbol::Terminal(SymbolId(3)), &g, &ff);
+    assert_eq!(next, state.goto(&Symbol::External(SymbolId(3)), &g, &ff));
+    assert_eq!(next.items.len(), 2);
+    assert!(next.items.iter().all(|i| i.position == 1));
+}
+
+#[test]
+fn a_missing_rule_cannot_be_aliased_to_a_synthetic_symbol() {
+    let ff = FirstFollowSets::compute(&grammar(Symbol::NonTerminal(SymbolId(2)))).unwrap();
+    for id in [4, 5] {
+        let g = grammar(Symbol::NonTerminal(SymbolId(id)));
+        let detail = format!("symbol {id}");
+        refused(FirstFollowSets::compute(&g), &detail);
+        refused(build_lr1_automaton(&g, &ff), &detail);
+        refused(build_lr1_automaton_v2(&g, &ff), &detail);
+    }
+}
+
 #[test]
 fn a_disjoint_rule_and_its_external_column_are_required() {
     let mut g = grammar(Symbol::NonTerminal(SymbolId(2)));

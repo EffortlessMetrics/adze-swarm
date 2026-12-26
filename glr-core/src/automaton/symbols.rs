@@ -12,18 +12,11 @@ pub(super) struct SymbolPartitions {
 
 impl SymbolPartitions {
     pub(super) fn collect(grammar: &Grammar) -> Result<Self, GLRError> {
-        crate::first_follow::validate_input_symbols(grammar)?;
-        let nonterminal_symbols: BTreeSet<SymbolId> = grammar.rules.keys().copied().collect();
-        let external_symbols: BTreeSet<SymbolId> =
-            grammar.externals.iter().map(|e| e.symbol_id).collect();
-        let mut rhs_terminals: BTreeSet<SymbolId> = BTreeSet::new();
-        for rule in grammar.all_rules() {
-            for sym in &rule.rhs {
-                if let Symbol::Terminal(id) = sym {
-                    rhs_terminals.insert(*id);
-                }
-            }
-        }
+        let crate::first_follow::InputSymbols {
+            nonterminal_symbols,
+            external_symbols,
+            rhs_terminals,
+        } = crate::first_follow::validate_input_symbols(grammar)?;
 
         let max_symbol = grammar
             .tokens
