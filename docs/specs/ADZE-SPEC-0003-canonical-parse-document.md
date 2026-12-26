@@ -224,3 +224,23 @@ The current source answers three earlier questions:
 
 The recursive parser node is construction input only. It is consumed while the
 flat records are built and is not kept for the life of the document.
+
+### Remaining uses of the recursive parser node
+
+`parser_v4::ParseNode` is still a public, recursive tree type. This inventory
+was read from `runtime/src` at main `60c57b4`. No use keeps a second selected
+tree inside a document.
+
+| Use | Lifetime | Boundary |
+| --- | --- | --- |
+| `AdzeDocument::from_parse_result*` and `document/tree_builder.rs`, `document/vector_fields.rs` | Taken by value, read once into flat records, then dropped. | Crate-private construction input. |
+| `__private.rs` native tree conversion, start-symbol wrapping and recovery diagnostics | Built and read inside one `parse_document` call. Conversion and the diagnostic walks are iterative. | Crate-private. |
+| `glr_forest::forest_to_parse_tree` | Returned to the caller. | Forest adapter for callers that select a tree themselves. Not used by generated `parse_document`. |
+| `parser_v4::Parser::parse_tree` and its conflict path | Returned to the caller. | Compatibility parser for a grammar and table pair. |
+| `query::QueryCursor`, `QueryMatcher`, `highlights` and `QueryCapture.node` | Caller-owned tree; each capture holds a clone of its node. | Source-free compatibility query route. The document route is `Query::matches_document`, whose captures are document node ids. |
+
+The ts-compat tree, JSON, typed AST, typed CST and document queries read the
+flat records. `runtime/tests/document_storage_receipts.rs` checks, for deep
+complete, recovered and failed documents on both engines, that a clone
+allocates nothing and shares the snapshot, that dropping a clone frees
+nothing, and that each of those projections reaches every record.

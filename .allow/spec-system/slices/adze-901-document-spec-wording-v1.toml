@@ -4,10 +4,13 @@ generation = 1
 source_issue = "issue:901"
 design_reference = "ADZE-SPEC-0003#selected-tree-storage"
 change_class = "spec_or_policy_change"
-claim_boundary = "Bring the test mapping and open questions of the canonical parse document spec up to the implemented flat, shared document store. The requirement block and its generations stay as they are."
+claim_boundary = "Bring the test mapping and open questions of the canonical parse document spec up to the implemented flat, shared document store, list the remaining uses of the recursive parser node, and keep tests that a clone of a deep complete, recovered or failed document shares one snapshot and that document-backed projections reach every record. The requirement block and its generations stay as they are."
 non_goals = ["No change to a normative requirement, runtime behavior, the document API, support tiers or release policy."]
-return_conditions = ["Re-read the settled statements against runtime/src/document.rs and its tree builder when document construction, source retention or the parse outcome changes."]
-owned_seams = ["docs/specs/ADZE-SPEC-0003-canonical-parse-document.md"]
+return_conditions = ["Re-read the settled statements and the inventory of recursive parser node uses against runtime/src when document construction, source retention, the parse outcome or a compatibility query or parser route changes."]
+owned_seams = [
+    "docs/specs/ADZE-SPEC-0003-canonical-parse-document.md",
+    "runtime/tests/document_storage_receipts.rs",
+]
 shared_seams = []
 forbidden_seams = ["runtime/src", "docs/status/SUPPORT_TIERS.md", "policy/release-graph.toml"]
 
