@@ -16,7 +16,6 @@ owned_seams = [
     "runtime/src/document/field_projection.rs",
     "runtime/src/document/runtime_metadata.rs",
     "runtime/src/document/tree_builder.rs",
-    "runtime/src/document/typed_conversion.rs",
     "runtime/src/document/vector_fields.rs",
     "runtime/tests/fielded_cardinality_generated.rs",
     "runtime/tests/generated_parse_errors.rs",
@@ -35,6 +34,7 @@ owned_seams = [
     "tool/src/snapshots/adze_tool__tests__spanned_in_vec.snap",
 ]
 shared_seams = [
+    "runtime/src/document/typed_conversion.rs",
     "docs/reference/generated-field-schema-transport.md",
     "example/src/fielded_cardinality_contract.rs",
     "macro/src/expansion.rs",

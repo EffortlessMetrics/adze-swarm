@@ -1,0 +1,73 @@
+schema_version = "2.0"
+id = "adze.slice.1060.native-dense-actions.v1"
+generation = 1
+source_issue = "issue:1060"
+design_reference = "ADZE-SPEC-0010#shared-language-schema"
+change_class = "behavior_change"
+claim_boundary = "Keep reductions in syntax rule order through generated single-action and pair rows. Bind positional syntax to the correct shared field and alias record. Reject stale automaton and compressed action identities."
+non_goals = ["No upstream C table reinterpretation, change of engine selection, associativity promise, support promotion or parser publication."]
+return_conditions = ["Re-run the compiled downstream parser for sparse symbols, reordered shared productions, normalized positional fields and aliases (#981), declared extras and conflicts when changing the table layout, rule ordering or either reader."]
+owned_seams = [
+    "docs/explanations/goto-indexing.md",
+    "tablegen/src/lexical_abi.rs",
+    "tablegen/src/abi_builder/metadata.rs",
+    "runtime/src/pure_parser/dense.rs",
+    "tablegen/src/abi_builder/dense.rs",
+    "tool/tests/fixtures/native_dense_actions/build.rs",
+    "tool/tests/fixtures/native_dense_actions/lib.rs",
+    "tool/tests/native_dense_actions.rs",
+]
+shared_seams = [
+    ".allow/spec-system/slices/adze-896-native-dispatch-v1.toml",
+    ".allow/spec-system/slices/adze-1071-generated-streaming-modes-v1.toml",
+    "runtime/tests/generated_engine_execution.rs",
+    "runtime/tests/generated_streaming_modes.rs",
+    "tablegen/src/lexer_gen.rs",
+    "docs/reference/diagnostics-and-recovery.md",
+    ".allow/spec-system/slices/adze-1130-lexer-locations-v1.toml",
+    "tool/tests/lexer_admission.rs",
+    ".allow/spec-system/slices/adze-1060-native-symbol-decoding-v1.toml",
+    ".allow/spec-system/slices/adze-1467-vector-fields-v1.toml",
+    ".allow/spec-system/slices/adze-1482-native-abi-bounds-v1.toml",
+    ".allow/spec-system/slices/adze-879-incremental-status-v1.toml",
+    "runtime/src/__private.rs",
+    "runtime/src/decoder.rs",
+    "runtime/src/decoder/parse_table.rs",
+    "runtime/src/decoder/productions.rs",
+    "runtime/src/document/typed_conversion.rs",
+    "runtime/src/generated_identity.rs",
+    "runtime/src/lib.rs",
+    "runtime/src/pure_incremental.rs",
+    "runtime/src/pure_parser/helpers.rs",
+    "runtime/src/pure_parser/mod.rs",
+    "runtime/src/pure_parser/types.rs",
+    "runtime/src/visitor/tests.rs",
+    "runtime/src/wasm_support.rs",
+    "tablegen/src/abi_builder.rs",
+    "tablegen/src/abi_builder/counts.rs",
+    "tablegen/src/abi_builder/fields.rs",
+    "tablegen/src/abi_builder/parse_tables.rs",
+    "tablegen/src/abi_builder/productions.rs",
+    "tool/src/pure_rust_builder/build_pipeline.rs",
+    "tool/src/pure_rust_builder.rs",
+    "docs/reference/parser-engine-ownership.md",
+    "grammars/python/tests/decoder_ir.rs",
+]
+forbidden_seams = ["glr-core", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#shared-language-schema"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#streaming-glr"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

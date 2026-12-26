@@ -31,7 +31,7 @@ pub enum NativeIdentityError {
     UnsupportedVersion(u32),
     /// Metadata belongs to a different native language allocation.
     LanguageMismatch,
-    /// Public map missing, wrong-sized, duplicate, or different from the sidecar.
+    /// The native symbol or rule mapping is missing, inconsistent or out of bounds.
     InvalidPublicMap,
     /// A start is absent, a terminal, or has no emitted syntax rule.
     InvalidStart {
@@ -56,7 +56,7 @@ pub fn matches_language(left: &'static TSLanguage, right: &'static TSLanguage) -
 }
 
 impl NativeLanguageIdentityV1 {
-    /// Validate native pairing, the public map and both explicit root roles.
+    /// Validate native pairing, the public and rule maps and both explicit root roles.
     ///
     /// The normal `TSLanguage` array-allocation contract remains required.
     pub fn validate_for(&self, language: &'static TSLanguage) -> Result<(), NativeIdentityError> {
@@ -80,13 +80,29 @@ impl NativeLanguageIdentityV1 {
         if native != self.public_symbols || native.iter().any(|symbol| !seen.insert(*symbol)) {
             return Err(NativeIdentityError::InvalidPublicMap);
         }
-        let terminal_count = language.token_count as usize + language.external_token_count as usize;
-        if terminal_count > count || language.rules.is_null() || language.rule_count == 0 {
+        let terminal_count = language
+            .token_count
+            .saturating_add(language.external_token_count) as usize;
+        if terminal_count > count
+            || language.rules.is_null()
+            || language.rule_count == 0
+            || language.production_id_map.is_null()
+            || language.production_id_count != u32::from(language.production_count)
+            || language.validate_table_storage().is_err()
+        {
             return Err(NativeIdentityError::InvalidPublicMap);
         }
         // SAFETY: the native ABI advertises rule_count immutable syntax-rule cells.
         let rules =
             unsafe { std::slice::from_raw_parts(language.rules, language.rule_count as usize) };
+        // A missing entry used to disappear during grammar reconstruction,
+        // shifting all later field assignments to the wrong syntax rules.
+        if rules.iter().enumerate().any(|(id, rule)| {
+            !(terminal_count..count).contains(&usize::from(rule.lhs))
+                || language.production_for_rule(id).is_none()
+        }) {
+            return Err(NativeIdentityError::InvalidPublicMap);
+        }
         for (role, symbol) in [
             ("analysis", self.analysis_start),
             ("document", self.document_start),

@@ -371,15 +371,116 @@ fn streaming_lists_convert_each_element_with_its_own_byte_span() {
 
 #[test]
 fn incomplete_parameters_report_physical_eof_without_an_ast() {
-    let source = "def foo(\n";
-    let Err(errors) = py::parse(source) else {
-        panic!("accepted incomplete parameters")
-    };
-    assert_eq!(errors[0].byte_span(), 9..9);
-    let document = py::parse_document(source).unwrap();
-    assert_eq!(document.outcome(), ParseOutcome::Recovered);
-    assert_eq!(document.diagnostics()[0].byte_span(), 9..9);
-    assert!(document.ast::<py::Module>().is_err());
+    use adze::document::DocumentPoint;
+    use adze::errors::ParseErrorReason;
+
+    // Closing the parameters, adding a colon, a statement and a newline
+    // requires four terminals. The driver allows three insertions at EOF.
+    // The previous decoder lost the entire input and presented a single
+    // invented identifier at 9..9 as a "recovered" module. Check content.
+    let name = r"/[\p{XID_Start}_][\p{XID_Continue}_]*/";
+    for (source, at, outcome, expected, missing) in [
+        (
+            "def foo(\n",
+            9,
+            ParseOutcome::Failed,
+            vec![")", name, "whitespace"],
+            1,
+        ),
+        ("def foo(\n)", 10, ParseOutcome::Recovered, vec![":"], 3),
+        ("def foo(\n):", 11, ParseOutcome::Recovered, vec![name], 2),
+        (
+            "def foo(\n):x",
+            12,
+            ParseOutcome::Recovered,
+            vec![r"/\n/"],
+            1,
+        ),
+    ] {
+        assert_eq!(source.len(), at);
+        let Err(errors) = py::parse(source) else {
+            panic!("accepted {source:?}")
+        };
+        let [direct] = errors.as_slice() else {
+            panic!("one frontier required for {source:?}")
+        };
+        assert!(matches!(direct.reason, ParseErrorReason::UnexpectedEof));
+        assert_eq!(direct.byte_span(), at..at);
+        assert_eq!(direct.expected, expected);
+
+        let document = py::parse_document(source).unwrap();
+        assert_eq!(document.outcome(), outcome, "{source:?}");
+        let tree = document.tree();
+        let root = tree.root();
+        assert_eq!(root.kind_name(), Some("source_file"));
+        assert_eq!(root.byte_range(), 0..at);
+        assert!(root.flags().has_error());
+        let [diagnostic] = document.diagnostics() else {
+            panic!("one diagnostic required")
+        };
+        assert_eq!(diagnostic.byte_span(), at..at);
+        assert_eq!(diagnostic.found.as_deref(), Some("end of input"));
+        assert_eq!(diagnostic.expected, expected);
+        let point = DocumentPoint {
+            row: 1,
+            column: u32::try_from(at - 9).unwrap(),
+        };
+        assert_eq!(diagnostic.point_range.start, point);
+        assert_eq!(diagnostic.point_range.end, point);
+
+        let nodes = || (0..tree.node_count()).map(|i| tree.node(NodeId::new(i)).unwrap());
+        let mut linked = Vec::new();
+        for node in nodes().filter(|node| node.flags().is_error()) {
+            assert!(node.flags().is_missing());
+            assert_eq!(node.byte_range(), at..at);
+            linked.push(node.node_id());
+        }
+        assert_eq!(linked.len(), missing, "{source:?}");
+        assert_eq!(diagnostic.related_nodes, linked);
+        if outcome == ParseOutcome::Failed {
+            assert_eq!(tree.node_count(), 2, "no trustworthy syntax was recovered");
+        } else {
+            for (kind, span) in [("def", 0..3), ("Identifier", 4..7), ("Parameters", 7..10)] {
+                assert!(
+                    nodes().any(|n| n.kind_name() == Some(kind)
+                        && n.byte_range() == span
+                        && !n.flags().has_error()),
+                    "{source:?} lost {kind}"
+                );
+            }
+        }
+        for errors in [
+            document.ast::<py::Module>().map(|_| ()).unwrap_err(),
+            document
+                .ast_from_node::<py::Module>(tree.root_id())
+                .map(|_| ())
+                .unwrap_err(),
+        ] {
+            assert_eq!(errors.len(), 1);
+            assert_eq!(errors[0].byte_span(), at..at);
+            assert_eq!(errors[0].expected, expected);
+        }
+    }
+
+    let complete = "def foo(\n):x\n";
+    let document = py::parse_document(complete).unwrap();
+    assert_eq!(document.outcome(), ParseOutcome::Complete);
+    for module in [
+        py::parse(complete).unwrap(),
+        document.ast::<py::Module>().unwrap(),
+    ] {
+        let [Statement::Compound(py::CompoundStatement::Function(function))] =
+            module.statements.as_slice()
+        else {
+            panic!("expected the completed function")
+        };
+        assert_eq!(function.name.name, "foo");
+        assert!(function.parameters.params.is_empty());
+        let py::Suite::Inline(suite) = &function.body else {
+            panic!("expected inline body")
+        };
+        assert_eq!(suite.statements.len(), 1);
+    }
 }
 
 // Capture the exact native node passed to the public Extract trait.
