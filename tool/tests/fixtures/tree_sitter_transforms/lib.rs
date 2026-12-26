@@ -124,6 +124,12 @@ pub mod reference {
         super::count(s).map(Number)
     }
 
+    #[adze::extra]
+    pub struct Whitespace {
+        #[adze::leaf(pattern = r"\s")]
+        _ws: (),
+    }
+
     #[derive(Debug, PartialEq, Eq)]
     pub struct Number(
         #[adze::leaf(pattern = r"[0-9]+", try_transform = |s| super::count(s))] pub u8,
@@ -131,7 +137,12 @@ pub mod reference {
     #[derive(Debug, PartialEq, Eq)]
     #[adze::language]
     pub enum Value {
-        Wrapped(#[adze::leaf(try_transform = |s| __adze_field(s))] Number),
+        // Its child deliberately matches the first field of Pair.
+        Wrapped(
+            #[adze::field("part")]
+            #[adze::leaf(try_transform = |s| __adze_field(s))]
+            Number,
+        ),
         Pair(
             #[adze::field("part")] Number,
             #[adze::field("part")]
@@ -376,16 +387,24 @@ mod tests {
         ));
         assert_eq!(errors[0].byte_span(), 0..3);
         assert_eq!(CALLS.get(), (2, 0));
-        assert_eq!(
-            reference::parse("42mm").unwrap(),
-            Value::Pair(Number(42), Unit::Mm)
-        );
         let errors = reference::parse("42kg").unwrap_err();
         assert!(matches!(
             &errors[0].reason, ParseErrorReason::ConversionFailed(reason) if reason == "unknown length unit"
         ));
         assert_eq!(errors[0].byte_span(), 2..4);
+        assert_eq!(
+            reference::parse("42mm").unwrap(),
+            Value::Pair(Number(42), Unit::Mm)
+        );
         assert_eq!(CALLS.get(), (4, 2));
+        assert_eq!(reference::parse(" 9 ").unwrap(), Value::Wrapped(Number(9)));
+        assert_eq!(
+            reference::parse("9  cm").unwrap(),
+            Value::Pair(Number(9), Unit::Cm)
+        );
+        let errors = reference::parse("9  kg").unwrap_err();
+        assert_eq!(errors[0].byte_span(), 3..5);
+        assert_eq!(CALLS.get(), (7, 4));
     }
 
     #[test]

@@ -59,6 +59,12 @@ implementation. The tests check the generated language directly and then
 call the generated `parse()`. Syntax errors prevent conversion. A failed
 conversion reports the selected leaf once and stops before later transforms.
 
+The reference fixture shares a field named `part` between two alternatives.
+`42` yields the single number, `42mm` keeps both fields and `42kg` fails at
+bytes 2..4. Whitespace between the number and unit shifts the diagnostic
+without taking a field slot. The measure fixture also names its count field
+`Whitespace` to check that an extra with that kind cannot supply the count.
+
 Regenerate the C parser when updating the macro. The native tree keeps
 `source_file` as the parent of the declared type. Inline tuple regex arms
 now expose the selected token as a named child such as `Readout_Count` or

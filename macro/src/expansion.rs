@@ -879,14 +879,19 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                         let expected_symbol = format!("{}_{}", enum_name_str, variant_name);
                         if let Some((label, symbol)) = tree_sitter_variant_field(v, &expected_symbol) {
                             let matched = Ident::new("__adze_field", Span::mixed_site());
-                            let take_child = matches!(&v.fields, Fields::Unnamed(f) if f.unnamed.len() == 1)
-                                .then(|| quote! { let node = #matched; });
+                            let single_reference = matches!(&v.fields, Fields::Unnamed(f) if f.unnamed.len() == 1);
+                            let take_child = single_reference.then(|| quote! { let node = #matched; });
+                            // A reference can be the shared prefix of a longer arm.
+                            // Never run its transform on a partial match.
+                            let complete = single_reference.then(|| quote! {
+                                && node.children(&mut node.walk()).filter(|n| !n.is_extra()).nth(1).is_none()
+                            });
                             // A repeated label can belong to several children. Only
                             // the one with this alternative's matcher identifies it.
                             c_field_variants.push(quote! {
                                 if let ::core::option::Option::Some(#matched) = node
                                     .children_by_field_name(#label, &mut node.walk())
-                                    .find(|child| node.kind() == #enum_name_str && !child.is_extra() && child.is_named() && child.kind() == #symbol)
+                                    .find(|child| node.kind() == #enum_name_str && !child.is_extra() && child.is_named() && child.kind() == #symbol #complete)
                                 {
                                     #take_child
                                     return #extract_expr;
