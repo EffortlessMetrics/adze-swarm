@@ -17,7 +17,15 @@ pub(crate) struct InputSymbols {
     pub(crate) rhs_terminals: std::collections::BTreeSet<SymbolId>,
 }
 
-pub(crate) fn validate_input_symbols(grammar: &Grammar) -> Result<InputSymbols, GLRError> {
+pub(crate) enum SymbolUse {
+    FirstFollow,
+    Table,
+}
+
+pub(crate) fn validate_input_symbols(
+    grammar: &Grammar,
+    purpose: SymbolUse,
+) -> Result<InputSymbols, GLRError> {
     use std::collections::BTreeSet;
 
     let owners: BTreeSet<_> = grammar.all_rules().map(|rule| rule.lhs).collect();
@@ -47,6 +55,11 @@ pub(crate) fn validate_input_symbols(grammar: &Grammar) -> Result<InputSymbols, 
                         "token"
                     } else if externals.contains(id) {
                         "external token"
+                    } else if matches!(purpose, SymbolUse::FirstFollow) {
+                        // Partial grammars can ask for FIRST on a forward
+                        // reference. It contributes no tokens. Executable
+                        // tables still require an actual goto owner.
+                        continue;
                     } else {
                         return Err(GLRError::InvalidSymbolState {
                             operation: format!(
@@ -348,7 +361,7 @@ impl FirstFollowSets {
     /// ```
     #[must_use = "computation result must be checked"]
     pub fn compute_normalized(grammar: &mut Grammar) -> Result<Self, GLRError> {
-        validate_input_symbols(grammar)?;
+        validate_input_symbols(grammar, SymbolUse::FirstFollow)?;
         // Normalize the grammar to convert complex symbols to simple rules
         grammar.try_normalize()?;
 
@@ -383,7 +396,7 @@ impl FirstFollowSets {
     /// ```
     #[must_use = "computation result must be checked"]
     pub fn compute(grammar: &Grammar) -> Result<Self, GLRError> {
-        validate_input_symbols(grammar)?;
+        validate_input_symbols(grammar, SymbolUse::FirstFollow)?;
         let mut normalized_grammar = grammar.clone();
         normalized_grammar.try_normalize()?;
 

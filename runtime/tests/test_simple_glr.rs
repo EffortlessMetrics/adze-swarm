@@ -1,4 +1,5 @@
-// Simple test to debug GLR parse table generation
+// FIRST/FOLLOW reserves zero for EOF. Keep both generated tables executable
+// and verify that the first input is still consumed by the driver.
 
 use adze_glr_core::{ConflictResolver, FirstFollowSets, build_lr1_automaton};
 use adze_ir::{Grammar, ProductionId, Rule, Symbol, SymbolId, Token, TokenPattern};
@@ -9,7 +10,7 @@ fn test_minimal_grammar() {
 
     // Single token
     grammar.tokens.insert(
-        SymbolId(0),
+        SymbolId(1),
         Token {
             name: "a".to_string(),
             pattern: TokenPattern::String("a".to_string()),
@@ -21,7 +22,7 @@ fn test_minimal_grammar() {
     let s_id = SymbolId(10);
     grammar.rules.entry(s_id).or_default().push(Rule {
         lhs: s_id,
-        rhs: vec![Symbol::Terminal(SymbolId(0))],
+        rhs: vec![Symbol::Terminal(SymbolId(1))],
         precedence: None,
         associativity: None,
         fields: vec![],
@@ -44,6 +45,10 @@ fn test_minimal_grammar() {
     match build_lr1_automaton(&grammar, &first_follow) {
         Ok(table) => {
             println!("Parse table built successfully!");
+            assert!(table.is_terminal(SymbolId(1)));
+            adze_glr_core::Driver::new(&table)
+                .parse_tokens([(1, 0, 1)])
+                .expect("minimal input");
             println!("  States: {}", table.state_count);
             println!("  Symbols: {}", table.symbol_count);
             println!(
@@ -69,7 +74,7 @@ fn test_simple_expression() {
 
     // Tokens
     grammar.tokens.insert(
-        SymbolId(0),
+        SymbolId(2),
         Token {
             name: "num".to_string(),
             pattern: TokenPattern::Regex(r"\d+".to_string()),
@@ -92,7 +97,7 @@ fn test_simple_expression() {
     // expr -> num
     grammar.rules.entry(expr_id).or_default().push(Rule {
         lhs: expr_id,
-        rhs: vec![Symbol::Terminal(SymbolId(0))],
+        rhs: vec![Symbol::Terminal(SymbolId(2))],
         precedence: None,
         associativity: None,
         fields: vec![],
@@ -124,6 +129,9 @@ fn test_simple_expression() {
     match build_lr1_automaton(&grammar, &first_follow) {
         Ok(table) => {
             println!("Parse table built!");
+            adze_glr_core::Driver::new(&table)
+                .parse_tokens([(2, 0, 1), (1, 1, 2), (2, 2, 3)])
+                .expect("num + num");
             println!("  States: {}", table.state_count);
 
             // Check for conflicts
@@ -143,8 +151,6 @@ fn test_simple_expression() {
                 }
             }
         }
-        Err(e) => {
-            eprintln!("Failed to build parse table: {:?}", e);
-        }
+        Err(e) => panic!("expression table: {e}"),
     }
 }

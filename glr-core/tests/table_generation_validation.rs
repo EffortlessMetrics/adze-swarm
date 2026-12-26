@@ -34,7 +34,9 @@ pub fn build_test_grammar(
 
     // Build symbol name -> ID mapping
     let mut symbol_map: BTreeMap<String, SymbolId> = BTreeMap::new();
-    let mut next_id = 0u16;
+    // FIRST/FOLLOW reserves bit zero for EOF. These conflict witnesses
+    // must exercise real input tokens, including the first terminal.
+    let mut next_id = 1u16;
 
     // Register terminals first
     for term in terminals.iter() {
@@ -329,6 +331,7 @@ fn test_grammar_builder_creates_valid_ir() {
     assert_eq!(grammar.name, "simple");
     assert!(!grammar.rules.is_empty(), "Should have rules");
     assert!(!grammar.tokens.is_empty(), "Should have tokens");
+    assert!(!grammar.tokens.contains_key(&SymbolId(0)));
     assert!(!grammar.rule_names.is_empty(), "Should have symbol names");
 
     // Validate symbols are registered

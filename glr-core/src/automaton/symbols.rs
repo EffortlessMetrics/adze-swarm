@@ -16,7 +16,10 @@ impl SymbolPartitions {
             nonterminal_symbols,
             external_symbols,
             rhs_terminals,
-        } = crate::first_follow::validate_input_symbols(grammar)?;
+        } = crate::first_follow::validate_input_symbols(
+            grammar,
+            crate::first_follow::SymbolUse::Table,
+        )?;
 
         let max_symbol = grammar
             .tokens

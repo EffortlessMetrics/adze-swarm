@@ -273,11 +273,11 @@ fn direct_item_goto_is_the_same_for_both_input_spellings() {
 
 #[test]
 fn a_missing_rule_cannot_be_aliased_to_a_synthetic_symbol() {
-    let ff = FirstFollowSets::compute(&grammar(Symbol::NonTerminal(SymbolId(2)))).unwrap();
     for id in [4, 5] {
         let g = grammar(Symbol::NonTerminal(SymbolId(id)));
         let detail = format!("symbol {id}");
-        refused(FirstFollowSets::compute(&g), &detail);
+        let ff = FirstFollowSets::compute(&g).unwrap();
+        assert!(ff.first(SymbolId(1)).unwrap().ones().next().is_none());
         refused(build_lr1_automaton(&g, &ff), &detail);
         refused(build_lr1_automaton_v2(&g, &ff), &detail);
     }

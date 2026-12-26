@@ -19,6 +19,9 @@ rules and terminals used only on the right-hand side.
 
 `FirstFollowSets::compute_normalized` checks these boundaries before it
 adds helper rules. Both LR table builders also check the supplied grammar.
+FIRST/FOLLOW permits a forward reference to a nonterminal with no
+declaration, which contributes no symbols to FIRST. Building either table
+requires the corresponding rule.
 For example, if a rule uses symbol 2 as a terminal while another rule
 defines symbol 2, give the terminal a separate ID and update the reference.
 Standalone IR normalization can preserve legacy IDs that cannot be used
