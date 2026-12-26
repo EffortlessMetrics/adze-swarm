@@ -47,9 +47,11 @@ mod grammar {
                         expected: ::std::vec::Vec::new(),
                     });
                 };
+                let __adze_generated_c = ::core::option_env!("ADZE_C_WRAPPER_V1_74657374")
+                    == ::core::option::Option::Some("1");
                 let (node, __adze_kind, child_count) =
                     ::adze::__private::extraction::variant_node(node, stringify!(Keyword));
-                if __adze_kind == "Keyword_If" && node.is_named() {
+                if __adze_kind == "Keyword_If" && (!__adze_generated_c || node.is_named()) {
                     return {
                         let (mut __adze_cursor, mut __adze_at) =
                             ::adze::__private::extraction::fields(node);
@@ -57,19 +59,20 @@ mod grammar {
                         let last_idx = &mut __adze_at;
                         ::core::result::Result::Ok({
                             {
-                                ::adze::__private::extract_field_try::<(), _>(
+                                ::adze::__private::extract_c_field_try::<(), _>(
                                     cursor,
                                     source,
                                     last_idx,
                                     "unit",
                                     ::core::option::Option::None,
+                                    __adze_generated_c,
                                 )?
                             };
                             Keyword::If
                         })
                     };
                 }
-                if __adze_kind == "Keyword_Else" && node.is_named() {
+                if __adze_kind == "Keyword_Else" && (!__adze_generated_c || node.is_named()) {
                     return {
                         let (mut __adze_cursor, mut __adze_at) =
                             ::adze::__private::extraction::fields(node);
@@ -77,19 +80,20 @@ mod grammar {
                         let last_idx = &mut __adze_at;
                         ::core::result::Result::Ok({
                             {
-                                ::adze::__private::extract_field_try::<(), _>(
+                                ::adze::__private::extract_c_field_try::<(), _>(
                                     cursor,
                                     source,
                                     last_idx,
                                     "unit",
                                     ::core::option::Option::None,
+                                    __adze_generated_c,
                                 )?
                             };
                             Keyword::Else
                         })
                     };
                 }
-                if __adze_kind == "Keyword_While" && node.is_named() {
+                if __adze_kind == "Keyword_While" && (!__adze_generated_c || node.is_named()) {
                     return {
                         let (mut __adze_cursor, mut __adze_at) =
                             ::adze::__private::extraction::fields(node);
@@ -97,12 +101,13 @@ mod grammar {
                         let last_idx = &mut __adze_at;
                         ::core::result::Result::Ok({
                             {
-                                ::adze::__private::extract_field_try::<(), _>(
+                                ::adze::__private::extract_c_field_try::<(), _>(
                                     cursor,
                                     source,
                                     last_idx,
                                     "unit",
                                     ::core::option::Option::None,
+                                    __adze_generated_c,
                                 )?
                             };
                             Keyword::While

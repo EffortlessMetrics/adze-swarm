@@ -252,6 +252,7 @@ fn extract_field_with<'tree, T, E>(
     cursor_opt: &mut Option<tree_sitter::TreeCursor<'tree>>,
     last_idx: &mut usize,
     field_name: &str,
+    generated_c: bool,
     convert: impl FnOnce(Option<tree_sitter::Node<'tree>>, usize) -> Result<T, E>,
 ) -> Result<T, E> {
     if let Some(cursor) = cursor_opt.as_mut() {
@@ -260,7 +261,7 @@ fn extract_field_with<'tree, T, E>(
             let name = cursor.field_name();
             // Extras have no slot in a generated constructor, even if their
             // type name happens to equal an explicit field label.
-            if n.is_extra() {
+            if generated_c && n.is_extra() {
                 *last_idx = n.end_byte();
             } else if name == Some(field_name) || (name.is_none() && n.kind() == field_name) {
                 let out = convert(Some(n), *last_idx)?;
@@ -292,7 +293,20 @@ pub fn extract_field_try<LT: Extract<T>, T>(
     field_name: &str,
     closure_ref: Option<&LT::LeafFn>,
 ) -> core::result::Result<T, crate::errors::ParseError> {
-    extract_field_with(cursor_opt, last_idx, field_name, |node, at| {
+    extract_c_field_try::<LT, T>(cursor_opt, source, last_idx, field_name, closure_ref, false)
+}
+
+/// Apply the C grammar provider's field and extra policy to a direct leaf.
+#[cfg(not(feature = "pure-rust"))]
+pub fn extract_c_field_try<LT: Extract<T>, T>(
+    cursor_opt: &mut Option<tree_sitter::TreeCursor>,
+    source: &[u8],
+    last_idx: &mut usize,
+    field_name: &str,
+    closure_ref: Option<&LT::LeafFn>,
+    generated_c: bool,
+) -> core::result::Result<T, crate::errors::ParseError> {
+    extract_field_with(cursor_opt, last_idx, field_name, generated_c, |node, at| {
         LT::try_extract(node, source, at, closure_ref)
     })
 }
@@ -307,7 +321,7 @@ pub fn extract_field<LT: Extract<T>, T>(
     closure_ref: Option<&LT::LeafFn>,
 ) -> T {
     let Ok(value): Result<_, core::convert::Infallible> =
-        extract_field_with(cursor_opt, last_idx, field_name, |node, at| {
+        extract_field_with(cursor_opt, last_idx, field_name, false, |node, at| {
             Ok(LT::extract(node, source, at, closure_ref))
         });
     value

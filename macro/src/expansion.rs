@@ -431,7 +431,7 @@ impl ToTokens for ParamOrField {
     }
 }
 
-fn gen_field(ident_str: String, leaf: Field) -> Result<Expr> {
+fn gen_field(ident_str: String, native_label: Option<String>, leaf: Field) -> Result<Expr> {
     let leaf_type = leaf.ty;
     let transforms = leaf_transforms(&leaf.attrs)?;
 
@@ -468,6 +468,26 @@ fn gen_field(ident_str: String, leaf: Field) -> Result<Expr> {
         } => (leaf_type, syn::parse_quote!(::core::option::Option::None)),
     };
 
+    if !cfg!(feature = "pure-rust") {
+        let label = match native_label {
+            Some(native) if native != ident_str => quote! {
+                if __adze_generated_c { #ident_str } else { #native }
+            },
+            _ => quote!(#ident_str),
+        };
+        if immediate {
+            return Ok(syn::parse_quote!({
+                ::adze::__private::extract_c_field_try::<#leaf_type,_>(
+                    cursor, source, last_idx, #label, #closure_expr, __adze_generated_c
+                )?
+            }));
+        }
+        return Ok(syn::parse_quote!({
+            ::adze::__private::extraction::field_with_policy::<#leaf_type,_>(
+                &__adze_stack, cursor, source, last_idx, #label, #closure_expr, __adze_generated_c
+            ).await?
+        }));
+    }
     if immediate {
         return Ok(syn::parse_quote!({
             ::adze::__private::extract_field_try::<#leaf_type,_>(
@@ -494,6 +514,7 @@ fn gen_struct_or_variant(
         _ if !variant_has_explicit_wrapper(&container_attrs) => single_named_field(&fields),
         _ => None,
     };
+    let mut lexical_struct = None;
     if let Some(field) = single_field {
         // The leaf attribute may be on the field or on the variant itself
         // (e.g. `#[adze::leaf(text = "true")] Literal(bool)`); both declare
@@ -561,20 +582,28 @@ fn gen_struct_or_variant(
                 (None, _) => quote!(#containing_type(value)),
             };
 
-            if immediate {
-                return Ok(syn::parse_quote!({
+            let direct: Expr = if immediate {
+                syn::parse_quote!({
                     let value = <#leaf_type as ::adze::Extract<_>>::try_extract(
                         ::core::option::Option::Some(node), source, 0, #closure_expr
                     )?;
                     ::core::result::Result::Ok(#construct)
-                }));
+                })
+            } else {
+                syn::parse_quote!({
+                    let value = <#leaf_type as ::adze::Extract<_>>::__adze_extract(
+                        &__adze_stack, ::core::option::Option::Some(node), source, 0, #closure_expr
+                    ).await?;
+                    ::core::result::Result::Ok(#construct)
+                })
+            };
+            if !direct_struct {
+                return Ok(direct);
             }
-            return Ok(syn::parse_quote!({
-                let value = <#leaf_type as ::adze::Extract<_>>::__adze_extract(
-                    &__adze_stack, ::core::option::Option::Some(node), source, 0, #closure_expr
-                ).await?;
-                ::core::result::Result::Ok(#construct)
-            }));
+            // An independent newtype still binds its numeric child slot.
+            lexical_struct = Some(quote! {
+                if __adze_generated_c { return #direct; }
+            });
         }
     }
 
@@ -589,7 +618,7 @@ fn gen_struct_or_variant(
                 ty: syn::parse_quote!(()),
             };
 
-            gen_field("unit".to_string(), dummy_field)?
+            gen_field("unit".to_string(), None, dummy_field)?
         };
         vec![ParamOrField::Param(expr)]
     } else {
@@ -642,7 +671,14 @@ fn gen_struct_or_variant(
                         }),
                     };
 
-                    gen_field(ident_str, field.clone())?
+                    let native_label = (!cfg!(feature = "pure-rust")).then(|| {
+                        field
+                            .ident
+                            .as_ref()
+                            .map(Ident::to_string)
+                            .unwrap_or_else(|| i.to_string())
+                    });
+                    gen_field(ident_str, native_label, field.clone())?
                 };
 
                 let field = if let Some(field_name) = &field.ident {
@@ -705,6 +741,7 @@ fn gen_struct_or_variant(
         quote!(::adze::__private::extraction::fields(node))
     };
     Ok(syn::parse_quote!({
+        #lexical_struct
         let (mut __adze_cursor, mut __adze_at) = #cursor;
         let cursor = &mut __adze_cursor;
         let last_idx = &mut __adze_at;
@@ -724,6 +761,12 @@ fn generated_extract(
     let grammar_name = cfg!(feature = "pure-rust").then(|| {
         quote! {
             const GRAMMAR_NAME: &'static str = #grammar;
+        }
+    });
+    let c_provider = (!cfg!(feature = "pure-rust")).then(|| {
+        let key = adze_common::generated_c_wrapper_key(grammar);
+        quote! {
+            let __adze_generated_c = ::core::option_env!(#key) == ::core::option::Option::Some("1");
         }
     });
     let missing = format!("Extract called with None node for {kind} {{}}");
@@ -769,6 +812,7 @@ fn generated_extract(
                             expected: ::std::vec::Vec::new(),
                         });
                     };
+                    #c_provider
                     #body
                 };
                 stack.construct(node, last_idx, constructor)
@@ -928,7 +972,7 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                         } else {
                             None
                         };
-                        let named = (!cfg!(feature = "pure-rust")).then(|| quote!( && node.is_named() ));
+                        let named = (!cfg!(feature = "pure-rust")).then(|| quote!( && (!__adze_generated_c || node.is_named()) ));
                         let detection_expr = quote! {
                             #selected_field
                             if #kind == #expected_symbol #named {
@@ -977,7 +1021,8 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                         })
                     }).collect::<Vec<_>>();
 
-                    let leaf_variant_detection = e.variants.iter().filter_map(|v| {
+                    let mut native_leaf = Vec::new();
+                    let mut leaf_variant_detection = e.variants.iter().filter_map(|v| {
                         // Pure-Rust wrapped variants use their named identity,
                         // never a sibling's inline token. Keep the legacy C
                         // backend's existing extraction output unchanged.
@@ -1027,19 +1072,48 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                         };
                         match leaf_token_kind(leaf_attr_source, named.is_some()) {
                             Some(expected_kind) => {
-                                let anonymous = (!cfg!(feature = "pure-rust")).then(|| quote!( && !node.is_named() ));
+                                if !cfg!(feature = "pure-rust") {
+                                    let native_kind = format!("\"{expected_kind}\"");
+                                    return Some(quote! {
+                                        if (__adze_generated_c && !node.is_named() && #kind == #expected_kind)
+                                            || (!__adze_generated_c && #kind == #native_kind)
+                                        {
+                                            return #extract_expr;
+                                        }
+                                    });
+                                }
                                 Some(quote! {
-                                    if #kind == #expected_kind #field_test #anonymous {
+                                    if #kind == #expected_kind #field_test {
                                         return #extract_expr;
                                     }
                                 })
                             }
-                            None if named.is_some() || !cfg!(feature = "pure-rust") => None,
+                            None if named.is_some() => None,
+                            None if !cfg!(feature = "pure-rust") => {
+                                native_leaf.push(extract_expr);
+                                None
+                            }
                             None => Some(quote! {
                                 return #extract_expr;
                             }),
                         }
                     }).collect::<Vec<_>>();
+
+                    // Independent grammars have no generated regex aliases.
+                    // An unlabelled native leaf has a unique conversion only
+                    // if one arm can consume it. Never guess between arms.
+                    if let [extract_expr] = native_leaf.as_slice() {
+                        leaf_variant_detection.push(quote! {
+                            if !__adze_generated_c {
+                                return #extract_expr;
+                            }
+                        });
+                    }
+                    let generated_fields = (!c_field_variants.is_empty()).then(|| quote! {
+                        if __adze_generated_c {
+                            #(#c_field_variants)*
+                        }
+                    });
 
                     e.attrs.retain(|a| !is_sitter_attr(a));
                     e.variants.iter_mut().for_each(|v| {
@@ -1087,7 +1161,7 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                     });
                     let extract_impl = generated_extract(enum_name, &grammar_name_str, "enum", quote! {
                         #vector_detection
-                        #(#c_field_variants)*
+                        #generated_fields
                         let (node, #kind, child_count) = ::adze::__private::extraction::variant_node(
                             node, stringify!(#enum_name)
                         );

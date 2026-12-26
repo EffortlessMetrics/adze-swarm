@@ -46,47 +46,44 @@ mod grammar {
                         expected: ::std::vec::Vec::new(),
                     });
                 };
-                if let ::core::option::Option::Some(__adze_field) = node
-                    .children_by_field_name("_bang", &mut node.walk())
-                    .find(|child| {
-                        node.kind() == "Expr"
-                            && !child.is_extra()
-                            && child.is_named()
-                            && child.kind() == "Expr_Neg__bang"
-                    })
-                {
-                    return {
-                        let (mut __adze_cursor, mut __adze_at) =
-                            ::adze::__private::extraction::fields(node);
-                        let cursor = &mut __adze_cursor;
-                        let last_idx = &mut __adze_at;
-                        ::core::result::Result::Ok(Expr::Neg {
-                            _bang: {
-                                ::adze::__private::extract_field_try::<(), _>(
-                                    cursor,
-                                    source,
-                                    last_idx,
-                                    "_bang",
-                                    ::core::option::Option::None,
-                                )?
-                            },
-                            value: {
-                                ::adze::__private::extraction::field::<Box<Expr>, _>(
-                                    &__adze_stack,
-                                    cursor,
-                                    source,
-                                    last_idx,
-                                    "value",
-                                    ::core::option::Option::None,
-                                )
-                                .await?
-                            },
+                let __adze_generated_c = ::core::option_env!("ADZE_C_WRAPPER_V1_74657374")
+                    == ::core::option::Option::Some("1");
+                if __adze_generated_c {
+                    if let ::core::option::Option::Some(__adze_field) = node
+                        .children_by_field_name("_bang", &mut node.walk())
+                        .find(|child| {
+                            node.kind() == "Expr"
+                                && !child.is_extra()
+                                && child.is_named()
+                                && child.kind() == "Expr_Neg__bang"
                         })
-                    };
+                    {
+                        return {
+                            let (mut __adze_cursor, mut __adze_at) =
+                                ::adze::__private::extraction::fields(node);
+                            let cursor = &mut __adze_cursor;
+                            let last_idx = &mut __adze_at;
+                            ::core::result::Result::Ok(Expr::Neg {
+                                _bang: {
+                                    ::adze::__private::extract_c_field_try::<(), _>(
+                                        cursor,
+                                        source,
+                                        last_idx,
+                                        "_bang",
+                                        ::core::option::Option::None,
+                                        __adze_generated_c,
+                                    )?
+                                },
+                                value: {
+                                    :: adze :: __private :: extraction :: field_with_policy :: < Box < Expr > , _ > (& __adze_stack , cursor , source , last_idx , "value" , :: core :: option :: Option :: None , __adze_generated_c) . await ?
+                                },
+                            })
+                        };
+                    }
                 }
                 let (node, __adze_kind, child_count) =
                     ::adze::__private::extraction::variant_node(node, stringify!(Expr));
-                if __adze_kind == "Expr_Number" && node.is_named() {
+                if __adze_kind == "Expr_Number" && (!__adze_generated_c || node.is_named()) {
                     return {
                         let value = <adze::WithLeaf<u32> as ::adze::Extract<_>>::try_extract(
                             ::core::option::Option::Some(node),
@@ -96,6 +93,19 @@ mod grammar {
                         )?;
                         ::core::result::Result::Ok(Expr::Number(value))
                     };
+                }
+                if child_count == 0 {
+                    if !__adze_generated_c {
+                        return {
+                            let value = <adze::WithLeaf<u32> as ::adze::Extract<_>>::try_extract(
+                                ::core::option::Option::Some(node),
+                                source,
+                                0,
+                                ::core::option::Option::Some(&|v| v.parse().unwrap()),
+                            )?;
+                            ::core::result::Result::Ok(Expr::Number(value))
+                        };
+                    }
                 }
                 ::core::result::Result::Err(::adze::errors::ParseError {
                     reason: ::adze::errors::ParseErrorReason::UnexpectedToken(format!(

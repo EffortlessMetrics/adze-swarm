@@ -46,9 +46,11 @@ mod grammar {
                         expected: ::std::vec::Vec::new(),
                     });
                 };
+                let __adze_generated_c = ::core::option_env!("ADZE_C_WRAPPER_V1_74657374")
+                    == ::core::option::Option::Some("1");
                 let (node, __adze_kind, child_count) =
                     ::adze::__private::extraction::variant_node(node, stringify!(Expression));
-                if __adze_kind == "Expression_Number" && node.is_named() {
+                if __adze_kind == "Expression_Number" && (!__adze_generated_c || node.is_named()) {
                     return {
                         let value = <adze::WithLeaf<i32> as ::adze::Extract<_>>::try_extract(
                             ::core::option::Option::Some(node),
@@ -59,7 +61,7 @@ mod grammar {
                         ::core::result::Result::Ok(Expression::Number(value))
                     };
                 }
-                if __adze_kind == "Expression_Cons" && node.is_named() {
+                if __adze_kind == "Expression_Cons" && (!__adze_generated_c || node.is_named()) {
                     return {
                         let (mut __adze_cursor, mut __adze_at) =
                             ::adze::__private::extraction::fields(node);
@@ -67,38 +69,36 @@ mod grammar {
                         let last_idx = &mut __adze_at;
                         ::core::result::Result::Ok(Expression::Cons(
                             {
-                                ::adze::__private::extraction::field::<Box<Expression>, _>(
-                                    &__adze_stack,
-                                    cursor,
-                                    source,
-                                    last_idx,
-                                    "Expression_Cons_0",
-                                    ::core::option::Option::None,
-                                )
-                                .await?
+                                :: adze :: __private :: extraction :: field_with_policy :: < Box < Expression > , _ > (& __adze_stack , cursor , source , last_idx , if __adze_generated_c { "Expression_Cons_0" } else { "0" } , :: core :: option :: Option :: None , __adze_generated_c) . await ?
                             },
                             {
-                                ::adze::__private::extract_field_try::<(), _>(
+                                ::adze::__private::extract_c_field_try::<(), _>(
                                     cursor,
                                     source,
                                     last_idx,
-                                    "::",
+                                    if __adze_generated_c { "::" } else { "1" },
                                     ::core::option::Option::None,
+                                    __adze_generated_c,
                                 )?
                             },
                             {
-                                ::adze::__private::extraction::field::<Box<Expression>, _>(
-                                    &__adze_stack,
-                                    cursor,
-                                    source,
-                                    last_idx,
-                                    "Expression_Cons_2",
-                                    ::core::option::Option::None,
-                                )
-                                .await?
+                                :: adze :: __private :: extraction :: field_with_policy :: < Box < Expression > , _ > (& __adze_stack , cursor , source , last_idx , if __adze_generated_c { "Expression_Cons_2" } else { "2" } , :: core :: option :: Option :: None , __adze_generated_c) . await ?
                             },
                         ))
                     };
+                }
+                if child_count == 0 {
+                    if !__adze_generated_c {
+                        return {
+                            let value = <adze::WithLeaf<i32> as ::adze::Extract<_>>::try_extract(
+                                ::core::option::Option::Some(node),
+                                source,
+                                0,
+                                ::core::option::Option::Some(&|v| v.parse().unwrap()),
+                            )?;
+                            ::core::result::Result::Ok(Expression::Number(value))
+                        };
+                    }
                 }
                 ::core::result::Result::Err(::adze::errors::ParseError {
                     reason: ::adze::errors::ParseErrorReason::UnexpectedToken(format!(

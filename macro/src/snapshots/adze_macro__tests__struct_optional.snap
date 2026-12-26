@@ -46,6 +46,8 @@ mod grammar {
                         expected: ::std::vec::Vec::new(),
                     });
                 };
+                let __adze_generated_c = ::core::option_env!("ADZE_C_WRAPPER_V1_74657374")
+                    == ::core::option::Option::Some("1");
                 {
                     let (mut __adze_cursor, mut __adze_at) =
                         ::adze::__private::extraction::fields(node);
@@ -53,22 +55,24 @@ mod grammar {
                     let last_idx = &mut __adze_at;
                     ::core::result::Result::Ok(Language {
                         v: {
-                            ::adze::__private::extract_field_try::<Option<adze::WithLeaf<i32>>, _>(
+                            ::adze::__private::extract_c_field_try::<Option<adze::WithLeaf<i32>>, _>(
                                 cursor,
                                 source,
                                 last_idx,
                                 "v",
                                 ::core::option::Option::Some(&|v| v.parse().unwrap()),
+                                __adze_generated_c,
                             )?
                         },
                         t: {
-                            ::adze::__private::extraction::field::<Option<Number>, _>(
+                            ::adze::__private::extraction::field_with_policy::<Option<Number>, _>(
                                 &__adze_stack,
                                 cursor,
                                 source,
                                 last_idx,
                                 "t",
                                 ::core::option::Option::None,
+                                __adze_generated_c,
                             )
                             .await?
                         },
@@ -120,6 +124,8 @@ mod grammar {
                         expected: ::std::vec::Vec::new(),
                     });
                 };
+                let __adze_generated_c = ::core::option_env!("ADZE_C_WRAPPER_V1_74657374")
+                    == ::core::option::Option::Some("1");
                 {
                     let (mut __adze_cursor, mut __adze_at) =
                         ::adze::__private::extraction::fields(node);
@@ -127,12 +133,13 @@ mod grammar {
                     let last_idx = &mut __adze_at;
                     ::core::result::Result::Ok(Number {
                         v: {
-                            ::adze::__private::extract_field_try::<adze::WithLeaf<i32>, _>(
+                            ::adze::__private::extract_c_field_try::<adze::WithLeaf<i32>, _>(
                                 cursor,
                                 source,
                                 last_idx,
                                 "v",
                                 ::core::option::Option::Some(&|v| v.parse().unwrap()),
+                                __adze_generated_c,
                             )?
                         },
                     })

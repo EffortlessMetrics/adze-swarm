@@ -518,6 +518,60 @@ mod tests {
     }
 
     #[test]
+    fn native_numeric_tuple() {
+        use super::indexed::{Pair, parse};
+        assert_eq!(parse("xy").unwrap(), Pair("x".into(), "y".into()));
+    }
+
+    #[test]
+    fn native_named_extra() {
+        use super::independent;
+        let mut parser = Parser::new();
+        parser.set_language(&independent::language()).unwrap();
+        let tree = parser.parse("12#x34", None).unwrap();
+        let root = tree.root_node();
+        assert!(!root.has_error());
+        assert!(root.child(1).unwrap().is_extra());
+        assert_eq!(root.child(1).unwrap().kind(), "comment");
+        let pair = independent::parse("12#x34").unwrap();
+        assert_eq!(pair.left, "12");
+        assert_eq!(pair.comment.as_deref(), Some("#x"));
+        assert_eq!(pair.right.as_deref(), Some("34"));
+    }
+
+    #[test]
+    fn native_regex_enum() {
+        use super::numbers::{Number::N, Pair, parse};
+        assert_eq!(
+            parse("29 255").unwrap(),
+            Pair {
+                left: N(29),
+                right: N(255)
+            }
+        );
+        let errors = parse("29 256").unwrap_err();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].byte_span(), 3..6);
+        assert!(matches!(
+            errors[0].reason,
+            ParseErrorReason::ConversionFailed(_)
+        ));
+    }
+
+    #[test]
+    fn native_indistinguishable_arms() {
+        CALLS.set((0, 0));
+        let errors = super::competing::parse("29 255").unwrap_err();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].byte_span(), 0..2);
+        assert!(matches!(
+            errors[0].reason,
+            ParseErrorReason::UnexpectedToken(_)
+        ));
+        assert_eq!(CALLS.get(), (0, 0));
+    }
+
+    #[test]
     fn root_contract() {
         CALLS.set((0, 0));
         let bad = adze::__private::parse_generated::<grammar::Measure>(
