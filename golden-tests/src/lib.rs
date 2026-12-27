@@ -597,8 +597,9 @@ mod tests {
         assert!(parsed.errors.is_empty());
         let root = parsed.root.unwrap();
 
-        // Preorder plus child counts pins parentage. The extra belongs to
-        // Program, beside the statements, outside the semantic ranges.
+        // Preorder plus child counts pins parentage. The extra belongs to the
+        // statement list, beside the statements and before its absent last
+        // statement, outside the range of every statement.
         type NodeFact<'a> = (
             &'a str,
             usize,
@@ -610,8 +611,15 @@ mod tests {
         );
         fn walk<'a>(node: &'a adze::pure_parser::ParsedNode, out: &mut Vec<NodeFact<'a>>) {
             assert!(!node.is_error() && !node.is_missing());
+            // Every grammar edit renumbers the helper of an optional field.
+            let kind = node.kind();
+            let kind = if kind.starts_with("_choice_aux_") {
+                "_choice_aux"
+            } else {
+                kind
+            };
             out.push((
-                node.kind(),
+                kind,
                 node.child_count(),
                 node.is_named(),
                 node.is_extra(),
@@ -628,9 +636,10 @@ mod tests {
         assert_eq!(
             flat,
             [
-                ("Program", 2, true, false, 0..2, (0, 0), (1, 0)),
+                ("Program", 1, true, false, 0..2, (0, 0), (1, 0)),
+                ("StatementList", 3, true, false, 0..2, (0, 0), (1, 0)),
                 (
-                    "Program_statements_vec_contents",
+                    "StatementList_Statements_statements_vec_contents",
                     1,
                     true,
                     false,
@@ -643,10 +652,12 @@ mod tests {
                 ("EmptyStatement", 1, true, false, 0..1, (0, 0), (0, 1)),
                 (";", 0, false, false, 0..1, (0, 0), (0, 1)),
                 ("_/\\s/", 0, false, true, 1..2, (0, 1), (1, 0)),
+                ("_choice_aux", 0, false, false, 2..2, (1, 0), (1, 0)),
             ]
         );
-        assert_eq!(root.children()[0].utf8_text(source.as_bytes()), Ok(";"));
-        assert_eq!(root.children()[1].utf8_text(source.as_bytes()), Ok("\n"));
+        let list = &root.children()[0];
+        assert_eq!(list.children()[0].utf8_text(source.as_bytes()), Ok(";"));
+        assert_eq!(list.children()[1].utf8_text(source.as_bytes()), Ok("\n"));
     }
 
     // ===== Go golden tests =====

@@ -32,6 +32,8 @@ pub mod grammar {
 
     /// Statements in order. Only the last one may omit its semicolon, right
     /// before the end of the input or a closing brace.
+    // The first variant keeps an optional tail. With a variant for each case the
+    // parser would have to choose one before it can see the last semicolon.
     pub enum StatementList {
         Statements {
             #[adze::repeat(non_empty = true)]

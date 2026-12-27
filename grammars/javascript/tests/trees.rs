@@ -172,6 +172,11 @@ fn test_statement_bodies_match_the_expected_tree() {
 fn test_omitted_last_semicolons_match_the_expected_tree() {
     assert_trees(&[
         ("a = 1", "(= a 1)"),
+        ("a; b; c", "a\nb\nc"),
+        (
+            "while (a) { b; if (c) d; return e }",
+            "(while a (block b (if c d) (return e)))",
+        ),
         (
             "function f() { return 1 }",
             "(function f (params) (block (return 1)))",
