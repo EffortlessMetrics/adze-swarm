@@ -150,6 +150,50 @@ impl Targets {
     }
 }
 
+/// Canonicalize only the completed sets selected for memoization, never
+/// intermediate union results. Distinct supersets can share the same
+/// interior even when two interleaved choices built it independently.
+#[derive(Default)]
+pub(super) struct TargetPool {
+    nodes: std::collections::HashSet<Rc<Node>>,
+}
+
+impl TargetPool {
+    // Return the logical cost of a new target set, or zero when the
+    // entire set was available as another cached set or one of its parts.
+    pub(super) fn share(&mut self, set: &mut Targets) -> usize {
+        let Some(root) = &mut set.0 else {
+            return 0;
+        };
+        let before = self.nodes.len();
+        *root = self.canonical(root);
+        if self.nodes.len() == before {
+            0
+        } else {
+            root.len()
+        }
+    }
+
+    fn canonical(&mut self, node: &Rc<Node>) -> Rc<Node> {
+        if let Some(known) = self.nodes.get(node) {
+            return Rc::clone(known);
+        }
+        let mut shared = Rc::clone(node);
+        if let Node::Fork {
+            mask, low, high, ..
+        } = node.as_ref()
+        {
+            let left = self.canonical(low);
+            let right = self.canonical(high);
+            if !Rc::ptr_eq(low, &left) || !Rc::ptr_eq(high, &right) {
+                shared = Node::fork(*mask, left, right);
+            }
+        }
+        self.nodes.insert(Rc::clone(&shared));
+        shared
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

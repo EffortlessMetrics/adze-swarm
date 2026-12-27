@@ -1,6 +1,7 @@
 //! Explicit postorder folds over transparent helper graphs. A cached
 //! result is reusable only when no edge in its traversal closed a cycle.
-use super::{Shape, TargetSet, Targets, is_anonymous_target, shape};
+use super::targets::TargetPool;
+use super::{Shape, TargetSet, is_anonymous_target, shape};
 use adze_ir::{Grammar, Rule, Symbol, SymbolId};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
@@ -149,6 +150,7 @@ impl Resolver<'_> {
         exclude_anonymous: bool,
     ) -> TargetSet {
         use Read::*;
+        let mut targets = TargetPool::default();
         let mut active = HashSet::new();
         let mut cycles = 0;
         let mut tasks = vec![Visit(root)];
@@ -314,7 +316,11 @@ impl Resolver<'_> {
                         self.symbols.record(
                             (id, exclude_anonymous),
                             1 + value.targets.len(),
-                            || value.clone(),
+                            || {
+                                let mut card = value.clone();
+                                targets.share(&mut card.targets);
+                                card
+                            },
                         );
                     }
                 }
@@ -418,7 +424,7 @@ impl<'g> Resolver<'g> {
         let mut maps = HashSet::<Rc<Fields>>::new();
         let mut entries = 0usize;
         let mut slots = 0usize;
-        let mut targets = HashSet::<Targets>::new();
+        let mut targets = TargetPool::default();
         let mut active = HashSet::new();
         let mut cycles = 0;
         let mut tasks = vec![Visit(root)];
@@ -545,12 +551,7 @@ impl<'g> Resolver<'g> {
                             // sharing equal trees even across distinct maps.
                             let mut shared = fields.clone();
                             for field in shared.values_mut() {
-                                if let Some(known) = targets.get(&field.targets) {
-                                    field.targets = known.clone();
-                                } else {
-                                    slots = slots.saturating_add(field.targets.len());
-                                    targets.insert(field.targets.clone());
-                                }
+                                slots = slots.saturating_add(targets.share(&mut field.targets));
                             }
                             let shared = Rc::new(shared);
                             maps.insert(Rc::clone(&shared));
@@ -576,6 +577,7 @@ impl<'g> Resolver<'g> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::field_schema::Targets;
     use adze_ir::{FieldId, ProductionId};
 
     #[test]
@@ -941,58 +943,78 @@ mod tests {
     #[test]
     fn singleton_range_shares_large_common_target_sets() {
         use Symbol::{NonTerminal, Terminal};
-        let mut g = Grammar::new("singleton".into());
-        let rule = |lhs, rhs, fields| Rule {
-            lhs,
-            rhs,
-            fields,
-            precedence: None,
-            associativity: None,
-            production_id: ProductionId(0),
-        };
-        let group = SymbolId(300);
-        for i in 1..=128 {
-            g.add_rule(rule(group, vec![Terminal(SymbolId(i))], vec![]));
-        }
-        let bag = SymbolId(301);
-        let top = SymbolId(302);
-        g.fields.insert(FieldId(1), "f".into());
-        let binding = vec![(FieldId(1), 0)];
-        g.add_rule(rule(bag, vec![NonTerminal(group)], binding.clone()));
-        let mut chunks = vec![];
-        for j in 0..32 {
-            let mut pairs = vec![];
-            for k in 0..16 {
-                let id = SymbolId(1000 + j * 16 + k);
-                g.add_rule(rule(id, vec![NonTerminal(bag)], vec![]));
-                g.add_rule(rule(id, vec![Terminal(SymbolId(150 + j))], binding.clone()));
-                g.add_rule(rule(id, vec![Terminal(SymbolId(200 + k))], binding.clone()));
-                pairs.extend([NonTerminal(id), NonTerminal(id)]);
+        for interleaved in [false, true] {
+            let mut g = Grammar::new("singleton".into());
+            let rule = |lhs, rhs, fields| Rule {
+                lhs,
+                rhs,
+                fields,
+                precedence: None,
+                associativity: None,
+                production_id: ProductionId(0),
+            };
+            let group = SymbolId(300);
+            let odd = SymbolId(303);
+            if interleaved {
+                for i in 512..768 {
+                    let arm = if i % 2 == 0 { group } else { odd };
+                    g.add_rule(rule(arm, vec![Terminal(SymbolId(i))], vec![]));
+                }
+            } else {
+                for i in 1..=128 {
+                    g.add_rule(rule(group, vec![Terminal(SymbolId(i))], vec![]));
+                }
             }
-            let chunk = SymbolId(400 + j);
-            g.add_rule(rule(chunk, pairs, vec![]));
-            chunks.push(NonTerminal(chunk));
+            let bag = SymbolId(301);
+            let odd_bag = SymbolId(304);
+            let top = SymbolId(302);
+            g.fields.insert(FieldId(1), "f".into());
+            let binding = vec![(FieldId(1), 0)];
+            g.add_rule(rule(bag, vec![NonTerminal(group)], binding.clone()));
+            if interleaved {
+                g.add_rule(rule(odd_bag, vec![NonTerminal(odd)], binding.clone()));
+            }
+            let mut chunks = vec![];
+            for j in 0..32 {
+                let mut pairs = vec![];
+                for k in 0..16 {
+                    let id = SymbolId(1000 + j * 16 + k);
+                    g.add_rule(rule(id, vec![NonTerminal(bag)], vec![]));
+                    if interleaved {
+                        g.add_rule(rule(id, vec![NonTerminal(odd_bag)], vec![]));
+                    }
+                    g.add_rule(rule(id, vec![Terminal(SymbolId(150 + j))], binding.clone()));
+                    g.add_rule(rule(id, vec![Terminal(SymbolId(200 + k))], binding.clone()));
+                    pairs.extend([NonTerminal(id), NonTerminal(id)]);
+                }
+                let chunk = SymbolId(400 + j);
+                g.add_rule(rule(chunk, pairs, vec![]));
+                chunks.push(NonTerminal(chunk));
+            }
+            g.add_rule(rule(top, chunks, vec![]));
+            g.refresh_production_ids().unwrap();
+            let root = NonTerminal(top);
+            let mut resolver = Resolver::default();
+            let facts = resolver.hoist_part(&g, &root, &["f"], MEMO_BUDGET).unwrap();
+            assert_eq!(facts.len(), 1);
+            assert!(!facts["f"].optional && facts["f"].multiple);
+            assert_eq!(
+                facts["f"].targets.len(),
+                if interleaved { 304 } else { 176 }
+            );
+            let slots = Targets::storage(
+                resolver
+                    .hoists
+                    .entries
+                    .values()
+                    .flat_map(|map| map.values())
+                    .map(|f| &f.targets),
+            );
+            assert!(
+                slots <= MEMO_BUDGET,
+                "retained {slots} target slots in one field"
+            );
+            assert_eq!(Resolver::default().hoist(&g, &root), facts);
         }
-        g.add_rule(rule(top, chunks, vec![]));
-        g.refresh_production_ids().unwrap();
-        let root = NonTerminal(top);
-        let mut resolver = Resolver::default();
-        let facts = resolver.hoist_part(&g, &root, &["f"], MEMO_BUDGET).unwrap();
-        assert_eq!(facts.len(), 1);
-        assert!(!facts["f"].optional && facts["f"].multiple);
-        assert_eq!(facts["f"].targets.len(), 176);
-        let slots = Targets::storage(
-            resolver
-                .hoists
-                .entries
-                .values()
-                .flat_map(|map| map.values())
-                .map(|f| &f.targets),
-        );
-        assert!(
-            slots <= MEMO_BUDGET,
-            "retained {slots} target slots in one field"
-        );
-        assert_eq!(Resolver::default().hoist(&g, &root), facts);
     }
 }
