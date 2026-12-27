@@ -18,6 +18,9 @@ pub(super) struct ForestStats {
     pub(super) in_error: bool,
     pub(super) cost: usize,
     pub(super) node_count: usize,
+    /// Dynamic precedence before the tree saturates it. A saturated sum
+    /// could tie parents whose children do not tie.
+    score: i64,
     /// Some edge below shows a display alias.
     aliased: bool,
 }
@@ -54,7 +57,7 @@ impl Built {
         if order.is_ne() {
             return (order, Some(SelectionReason::ErrorCost));
         }
-        let order = other.tree.dynamic_prec.cmp(&self.tree.dynamic_prec);
+        let order = other.stats.score.cmp(&self.stats.score);
         if order.is_ne() {
             return (order, Some(SelectionReason::DynamicPrecedence));
         }
@@ -455,6 +458,7 @@ impl<'a> RootTrees<'a> {
             stats.cost = stats.cost.saturating_add(child.stats.cost);
             stats.node_count += child.stats.node_count;
             stats.aliased |= child.stats.aliased;
+            stats.score = stats.score.saturating_add(child.stats.score);
             child_subtrees.push(child.tree);
         }
 
@@ -564,6 +568,7 @@ impl<'a> RootTrees<'a> {
         stats.aliased |= children.iter().any(|edge| edge.display_alias().is_some());
         let is_error = skipped(forest, id) || error_meta.missing;
         stats.node_count += 1;
+        stats.score = stats.score.saturating_add(i64::from(dynamic_prec));
         stats.in_error |= is_error;
         stats.cost = stats.cost.saturating_add(error_meta.cost as usize);
         let byte_range = if error_meta.missing {
@@ -588,5 +593,36 @@ impl<'a> RootTrees<'a> {
             alternatives: Default::default(),
         });
         Ok(Built { tree, stats })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saturated_scores_do_not_hide_the_higher_precedence() {
+        let built = |score: i64| Built {
+            tree: Arc::new(Subtree {
+                node: SubtreeNode {
+                    symbol_id: SymbolId(1),
+                    is_error: false,
+                    byte_range: 0..1,
+                },
+                children: Vec::new(),
+                dynamic_prec: i32::try_from(score).unwrap_or(i32::MAX),
+                alternatives: Default::default(),
+            }),
+            stats: ForestStats {
+                score,
+                ..ForestStats::default()
+            },
+        };
+        let limit = i64::from(i32::MAX);
+        assert_eq!(
+            built(limit + 2).contest(&built(limit + 1)),
+            (Ordering::Less, Some(SelectionReason::DynamicPrecedence))
+        );
+        assert_eq!(built(limit).contest(&built(limit)), (Ordering::Equal, None));
     }
 }
