@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# With no argument, run everything. The merge queue runs the three parts in
+# Run everything unless SUPPORTED_PROOF_PART names one part. The merge queue runs the three parts in
 # parallel jobs: `checks` holds everything except the main test command,
 # which `tests-tool` and `tests-core` share by package.
-part="${1:-all}"
+part="${SUPPORTED_PROOF_PART:-all}"
+unset SUPPORTED_PROOF_PART # tests that run this script choose their own part
 case "$part" in
   all | checks | tests-tool | tests-core) ;;
-  *) printf 'Usage: %s [all|checks|tests-tool|tests-core]\n' "$0" >&2; exit 2 ;;
+  *) printf 'Unknown SUPPORTED_PROOF_PART: %s\n' "$part" >&2; exit 2 ;;
 esac
 
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"

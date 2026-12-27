@@ -1044,7 +1044,12 @@ class WorkflowWiring(unittest.TestCase):
         block = self._job_block(".github/workflows/em-ci-routed-rust.yml", "supported-proof")
         parts = re.search(r"^        part: \[(.*)\]$", block, re.M).group(1).split(", ")
         self.assertEqual(["checks", "tests-tool", "tests-core"], parts)
-        self.assertIn("run: just ci-supported ${{ matrix.part }}", block)
+        self.assertIn("SUPPORTED_PROOF_PART: ${{ matrix.part }}\n        run: just ci-supported\n", block)
+        unknown = subprocess.run(
+            ["bash", "scripts/ci-supported.sh"], cwd=ROOT, capture_output=True, text=True,
+            env={**os.environ, "SUPPORTED_PROOF_PART": "tests-other"})
+        self.assertEqual((2, "Unknown SUPPORTED_PROOF_PART: tests-other\n"),
+                         (unknown.returncode, unknown.stderr))
 
         script = (ROOT / "scripts/ci-supported.sh").read_text(encoding="utf-8")
         packages = re.findall(r"^  -p (\S+)$", script, re.M)

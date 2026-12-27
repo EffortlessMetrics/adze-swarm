@@ -952,7 +952,9 @@ jobs:
         run: bash scripts/check-config-edit-journey.sh
 
       - name: Run supported proof (fmt + clippy + tests on 7 core crates)
-        run: just ci-supported ${{ matrix.part }}
+        env:
+          SUPPORTED_PROOF_PART: ${{ matrix.part }}
+        run: just ci-supported
 
   rust-small-result:
     name: Rust Small Result
