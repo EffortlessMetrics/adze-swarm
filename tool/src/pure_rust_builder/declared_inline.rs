@@ -74,10 +74,17 @@ fn order(
         .iter()
         .map(|external| &external.name)
         .collect();
+    // Match the table builder's legacy start only when the declaration
+    // was absent. Empty reserved buckets have no production to select.
+    let start = grammar
+        .explicit_start_symbol()
+        .or_else(|| grammar.all_rules().next().map(|rule| rule.lhs));
+    let scanner_ids: BTreeSet<_> = grammar.externals.iter().map(|e| e.symbol_id).collect();
+    let owners: BTreeSet<_> = grammar.all_rules().map(|rule| rule.lhs).collect();
     for &id in declared {
         let name = label(grammar, id);
         ensure!(
-            grammar.start_symbol != Some(id) && grammar.document_start_symbol != Some(id),
+            start != Some(id) && grammar.document_start_symbol != Some(id),
             "cannot inline start rule '{name}'"
         );
         ensure!(
@@ -103,6 +110,32 @@ fn order(
                 .all(|rule| rule.precedence.is_none() && rule.associativity.is_none()),
             "cannot inline '{name}' without losing its precedence or associativity"
         );
+        // This includes declarations without consumers. These slots
+        // disappear before the executable table validates symbol roles.
+        for symbol in rules.iter().flat_map(|rule| &rule.rhs) {
+            match symbol {
+                Symbol::NonTerminal(child) => ensure!(
+                    owners.contains(child),
+                    "inline rule '{name}' has no nonterminal {}",
+                    child.0
+                ),
+                Symbol::External(child) => ensure!(
+                    scanner_ids.contains(child),
+                    "inline rule '{name}' has no external scanner slot {}",
+                    child.0
+                ),
+                Symbol::Terminal(child) => ensure!(
+                    !owners.contains(child)
+                        && (child.0 != 0
+                            || grammar.tokens.contains_key(child)
+                            || scanner_ids.contains(child)),
+                    "inline rule '{name}' has an invalid terminal {}",
+                    child.0
+                ),
+                // Substitution rejects unnormalized composites below.
+                _ => {}
+            }
+        }
     }
 
     let mut fixed: BTreeSet<_> = grammar.optional_origins.keys().copied().collect();
@@ -460,6 +493,18 @@ pub(super) fn lower(grammar: &mut Grammar, vectors: &VectorOrigins) -> Result<()
                 .with_context(|| format!("inline expansion of '{}'", label(grammar, owner)))?;
             if !declared.contains(&owner) {
                 for body in variants.drain(..) {
+                    // Reject wide nullable suffixes before FIRST/FOLLOW.
+                    // Width is a property of the final rule, after expansion.
+                    if body.len() > adze_tablegen::MAX_ABI_RHS_LENGTH {
+                        return Err(adze_tablegen::TableGenError::RhsLengthExceedsAbiLimit {
+                            grammar: grammar.name.clone(),
+                            rule: label(grammar, owner),
+                            production_id: rule.production_id.0,
+                            observed: body.len(),
+                            limit: adze_tablegen::MAX_ABI_RHS_LENGTH,
+                        })
+                        .context("inline expansion exceeded the native child count");
+                    }
                     rules.push(ids.materialize(grammar, rule, body)?);
                 }
             }
@@ -489,7 +534,8 @@ pub(super) fn lower(grammar: &mut Grammar, vectors: &VectorOrigins) -> Result<()
         .values()
         .map(|row| row.aliases.len())
         .max()
-        .unwrap_or(0);
+        .unwrap_or(0)
+        .max(grammar.max_alias_sequence_length);
     grammar.inline_rules.clear();
     grammar.symbol_registry = Some(grammar.try_build_registry()?);
     Ok(())

@@ -199,6 +199,16 @@ impl GrammarJsConverter {
         self.grammar_js
             .validate()
             .context("grammar.js source validation failed")?;
+        if !self.grammar_js.inline.is_empty() {
+            let declared: HashSet<_> = self.grammar_js.inline.iter().collect();
+            for extra in &self.grammar_js.extras {
+                if let JsRule::Symbol { name } = extra
+                    && declared.contains(name)
+                {
+                    anyhow::bail!("cannot inline '{name}' because it is an extra");
+                }
+            }
+        }
         eprintln!(
             "DEBUG converter.convert: Starting conversion for grammar '{}'",
             self.grammar_js.name

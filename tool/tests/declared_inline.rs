@@ -356,7 +356,179 @@ fn an_unrelated_word_in_a_legacy_fragment_does_not_require_an_export() {
             source_file: $ => 'inline'
         }
     }"#;
-    let parsed = adze_tool::parse_grammar_js(fragment).unwrap();
-    assert_eq!(parsed.name, "inline_example");
-    assert!(parsed.inline.is_empty());
+    for input in [
+        fragment.to_owned(),
+        format!("// header\n{fragment}"),
+        format!("{fragment};"),
+    ] {
+        let parsed = adze_tool::parse_grammar_js(&input).unwrap();
+        assert_eq!(parsed.name, "inline_example");
+        assert!(parsed.inline.is_empty());
+    }
+}
+
+#[test]
+fn an_unused_declaration_does_not_erase_an_invalid_reference() {
+    use adze_ir::{Symbol, SymbolId};
+    let old_dir = tempfile::tempdir().unwrap();
+    let ok = build_parser(pair(), options(&old_dir, true)).unwrap();
+    let old = std::fs::read(&ok.parser_path).unwrap();
+    for (slot, role) in [
+        (Symbol::External(SymbolId(50)), "external"),
+        (Symbol::NonTerminal(SymbolId(50)), "nonterminal"),
+        (Symbol::Terminal(SymbolId(0)), "terminal"),
+    ] {
+        let mut source = words()
+            .rule("source_file", vec!["a"])
+            .rule("dead", vec!["b"])
+            .inline("dead")
+            .build();
+        let dead = source.find_symbol_by_name("dead").unwrap();
+        source.rules.get_mut(&dead).unwrap()[0].rhs = vec![slot];
+        let mut ordinary = source.clone();
+        ordinary.inline_rules.clear();
+        assert!(build_parser(ordinary, options(&old_dir, true)).is_err());
+        let err =
+            build_parser(source, options(&old_dir, true)).expect_err("removed invalid syntax");
+        let diagnostic = format!("{err:#}");
+        for term in ["inline", "dead", role] {
+            assert!(diagnostic.contains(term), "{diagnostic}");
+        }
+        assert_eq!(std::fs::read(&ok.parser_path).unwrap(), old);
+    }
+}
+
+#[test]
+fn legacy_start_uses_the_first_production_even_after_an_empty_bucket() {
+    use adze_ir::SymbolId;
+    let mut source = words()
+        .rule("source_file", vec!["a"])
+        .rule("other", vec!["b"])
+        .inline("source_file")
+        .build();
+    source.start_symbol = None;
+    source.rules.shift_insert(0, SymbolId(655), vec![]);
+    let mut explicit = source.clone();
+    explicit.start_symbol = Some(SymbolId(654));
+    let dir = tempfile::tempdir().unwrap();
+    let mut ordinary = source.clone();
+    ordinary.inline_rules.clear();
+    let first = build_parser(ordinary, options(&dir, false)).unwrap();
+    assert!(first.node_types_json.contains("\"source_file\""));
+    assert!(build_parser(explicit, options(&dir, true)).is_err());
+    refused(source, &["inline", "source_file", "start"]);
+}
+
+#[test]
+fn declared_alias_stride_remains_a_lower_bound() {
+    let mut bad = pair();
+    bad.max_alias_sequence_length = 65_536;
+    refused(bad, &["max_alias_sequence_length", "65536"]);
+    let mut padded = pair();
+    padded.max_alias_sequence_length = 7;
+    let dir = tempfile::tempdir().unwrap();
+    let built = build_parser(padded, options(&dir, false)).unwrap();
+    let compact: String = built.parser_code.split_whitespace().collect();
+    assert!(compact.contains("max_alias_sequence_length:7"));
+}
+
+#[test]
+fn inline_roles_are_read_from_outer_properties_only() {
+    use adze_tool::grammar_js::{GrammarJsParserV3, parse_grammar_js_v2};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("grammar.js");
+    let source = |outer: &str, literal: &str| {
+        format!(
+            "module.exports = grammar({{name:'roles',inline:$=>[$.pair],{outer} rules:{{ source_file:$=>seq('{literal}', $.pair), pair:$=>seq('a','b') }} }});"
+        )
+    };
+    for (role, outer) in [
+        ("supertype", "supertypes /* reserved */ : $ => [$.pair],"),
+        ("conflict", "'conflicts': $ => [[$.pair]],"),
+        ("extra", "\"extras\": $ => [$.pair],"),
+        ("precedence", "precedences: $ => [[$.pair, $.source_file]],"),
+    ] {
+        std::fs::write(&path, source(outer, "!")).unwrap();
+        let err = build_parser_from_grammar_js(&path, options(&dir, true))
+            .expect_err("removed a reserved symbol");
+        let diagnostic = format!("{err:#}");
+        assert!(
+            diagnostic.contains(role) && diagnostic.contains("pair"),
+            "{role}: {diagnostic}"
+        );
+    }
+    for text in [
+        "supertypes: $ => [$.pair]",
+        "extras: $ => [$.pair]",
+        "conflicts: $ => [[$.pair]]",
+    ] {
+        let input = source("", text);
+        for g in [
+            parse_grammar_js_v2(&input).unwrap(),
+            GrammarJsParserV3::new(input.clone()).parse().unwrap(),
+        ] {
+            assert!(
+                g.supertypes.is_empty() && g.extras.is_empty() && g.conflicts.is_empty(),
+                "{text}"
+            );
+        }
+        std::fs::write(&path, input).unwrap();
+        let parsed = build_parser_from_grammar_js(&path, options(&dir, true)).unwrap();
+        assert!(!parsed.node_types_json.contains("\"pair\""));
+    }
+}
+
+#[test]
+fn expanded_width_is_refused_before_following_a_nullable_suffix() {
+    let mut builder = words()
+        .rule("source_file", vec!["chain_7", "chain_7"])
+        .rule("nullable", vec![])
+        .rule("chain_0", vec!["nullable"])
+        .inline("chain_0");
+    for index in 1..=7 {
+        let link = format!("chain_{index}");
+        let previous = format!("chain_{}", index - 1);
+        builder = builder
+            .rule(&link, vec![&previous, &previous])
+            .inline(&link);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let err =
+        build_parser(builder.build(), options(&dir, false)).expect_err("256-child production");
+    assert!(
+        matches!(err.downcast_ref::<adze_tablegen::TableGenError>(),
+        Some(adze_tablegen::TableGenError::RhsLengthExceedsAbiLimit{rule,observed:256,limit:255,..}) if rule=="source_file"),
+        "{err:#}"
+    );
+    assert!(format!("{err:#}").contains("inline expansion"), "{err:#}");
+    assert!(!dir.path().join("grammar_inlined").exists());
+}
+
+#[test]
+fn json_roles_cannot_disappear_while_an_inline_rule_is_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut input = json!({"name":"roles","start_symbol":"source_file","inline":["pair"],"rules":{
+        "source_file":{"type":"SYMBOL","name":"pair"},
+        "pair":{"type":"SEQ","members":[{"type":"STRING","value":"a"},{"type":"STRING","value":"b"}]}
+    }});
+    for (role, declaration) in [
+        ("precedences", json!([[{"type":"SYMBOL","name":"pair"}]])),
+        ("conflicts", json!([["pair"]])),
+        ("conflicts", json!(["pair"])),
+        ("supertypes", json!(["pair"])),
+        ("supertypes", json!([{"type":"SYMBOL","name":"pair"}])),
+        ("extras", json!([{"type":"SYMBOL","name":"pair"}])),
+        ("extras", json!({"type":"SYMBOL","name":"pair"})),
+    ] {
+        input[role] = declaration;
+        let err = build_parser_from_json(input.to_string(), options(&dir, false))
+            .expect_err("inline with reserved role");
+        let diagnostic = format!("{err:#}");
+        assert!(
+            diagnostic.contains(role.trim_end_matches('s')),
+            "{role}: {diagnostic}"
+        );
+        input.as_object_mut().unwrap().remove(role);
+    }
+    assert!(!dir.path().join("grammar_roles").exists());
 }

@@ -89,20 +89,17 @@ impl GrammarJsParserV3 {
         // Extract word token
         grammar.word = super::parser_v2::word_token(content)?;
 
-        // Extract extras
-        grammar.extras = self.extract_extras(content)?;
-
-        // Extract externals
-        grammar.externals = super::parser_v2::externals(content)?;
-
-        // Extract conflicts
-        grammar.conflicts = self.extract_conflicts(content)?;
-
-        // Extract inline rules
         grammar.inline = super::parser_v2::inline_rules(content)?;
-
-        // Extract supertypes
-        grammar.supertypes = self.extract_supertypes(content)?;
+        if grammar.inline.is_empty() {
+            grammar.extras = self.extract_extras(content)?;
+            grammar.conflicts = self.extract_conflicts(content)?;
+            grammar.supertypes = self.extract_supertypes(content)?;
+        } else {
+            super::parser_v2::inline_roles(content, &mut grammar, |rows| {
+                self.parse_rule_array(rows)
+            })?;
+        }
+        grammar.externals = super::parser_v2::externals(content)?;
 
         // Extract precedences and build precedence map
         grammar.precedences = self.extract_precedences(content)?;

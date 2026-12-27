@@ -29,15 +29,16 @@ impl SimpleGrammarJsParser {
     }
 
     fn parse(&self) -> Result<GrammarJs> {
+        if let Some(grammar) = self.declared_inline_grammar()? {
+            grammar.validate()?;
+            return Ok(grammar);
+        }
         // Extract the grammar name
         let name = self.extract_name()?;
         let mut grammar = GrammarJs::new(name);
 
         // Extract word token
         grammar.word = self.extract_word();
-
-        // Extract inline rules
-        grammar.inline = self.extract_inline()?;
 
         // Extract conflicts
         grammar.conflicts = self.extract_conflicts();
@@ -72,22 +73,26 @@ impl SimpleGrammarJsParser {
             .map(|caps| caps[1].to_string())
     }
 
-    fn extract_inline(&self) -> Result<Vec<String>> {
+    // A declared substitution needs the same roles as executable generation.
+    // Preserve the legacy fragment reader for sources without that property.
+    fn declared_inline_grammar(&self) -> Result<Option<GrammarJs>> {
         if !self.content.contains("inline") {
-            return Ok(Vec::new());
+            return Ok(None);
         }
-        // The legacy reader also accepts a bare object. Reuse the same
-        // lexical boundaries without requiring an export for that input.
         let wrapped;
-        let content = if self.content.trim_start().starts_with('{') {
-            wrapped = format!("module.exports = grammar({});", self.content);
+        let content = if !self.content.contains("module.exports") {
+            let body = self.content.trim_end().trim_end_matches(';');
+            wrapped = format!("module.exports = grammar({body}\n);");
             &wrapped
         } else {
             &self.content
         };
         let source = super::parser_v2::grammar_source(content)
             .context("reading outer inline rules in grammar.js")?;
-        super::parser_v2::inline_rules(&source.body)
+        if super::parser_v2::inline_rules(&source.body)?.is_empty() {
+            return Ok(None);
+        }
+        super::parser_v2::parse_grammar_js_v2(content).map(Some)
     }
 
     fn extract_conflicts(&self) -> Vec<Vec<String>> {

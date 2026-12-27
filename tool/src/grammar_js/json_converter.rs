@@ -8,6 +8,40 @@ use crate::grammar_js::infer_imported_compiler_identity;
 use anyhow::{Context, Result};
 use serde_json::Value;
 
+// Lenient metadata conversion could otherwise erase a role before the
+// inline substitution sees it. Keep the old import route for grammars
+// that request no substitution.
+fn check_inline_roles(obj: &serde_json::Map<String, Value>) -> Result<()> {
+    for role in ["supertypes", "conflicts", "extras", "precedences"] {
+        let Some(value) = obj.get(role).filter(|item| !item.is_null()) else {
+            continue;
+        };
+        let entries = value
+            .as_array()
+            .with_context(|| format!("inline requires an array for {role}"))?;
+        let name = |v: &Value| v.as_str().is_some_and(|s| !s.trim().is_empty());
+        for (index, entry) in entries.iter().enumerate() {
+            let valid = match role {
+                "supertypes" => name(entry),
+                "conflicts" => entry.as_array().is_some_and(|row| row.iter().all(name)),
+                // Literal precedence names and levels are not rule IDs.
+                "precedences" => entry.as_array().is_some_and(|row| {
+                    row.iter().all(|item| {
+                        name(item)
+                            || item.is_i64()
+                            || (item.get("type").and_then(Value::as_str) == Some("STRING")
+                                && item.get("value").is_some_and(name))
+                    })
+                }),
+                // Extras are checked by the ordinary rule converter.
+                _ => true,
+            };
+            anyhow::ensure!(valid, "cannot inline with unsupported {role}[{index}]");
+        }
+    }
+    Ok(())
+}
+
 /// Convert Tree-sitter JSON format to GrammarJs.
 ///
 /// A SYMBOL (including legacy untyped declarations) carries a `name`.
@@ -51,6 +85,9 @@ pub fn from_tree_sitter_json(value: &Value) -> Result<GrammarJs> {
         }
     }
 
+    if !grammar_js.inline.is_empty() {
+        check_inline_roles(obj)?;
+    }
     // Parse conflicts
     if let Some(conflicts) = obj.get("conflicts")
         && let Some(conflicts_arr) = conflicts.as_array()

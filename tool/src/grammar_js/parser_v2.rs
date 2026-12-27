@@ -194,33 +194,89 @@ pub(super) fn grammar_name(body: &str) -> Result<String> {
     Ok(name)
 }
 
-/// The file builder may retry with V2. Both readers must consume the
-/// entire outer declaration or report the same unrepresentable member.
-pub(super) fn inline_rules(body: &str) -> Result<Vec<String>> {
-    let Some(value) = property(body, "inline")? else {
-        return Ok(Vec::new());
+fn declaration_rows<'a>(body: &'a str, role: &str) -> Result<&'a str> {
+    let Some(value) = property(body, role)? else {
+        return Ok("");
     };
-    let mut rows = value
+    value
         .strip_prefix('$')
         .map(str::trim_start)
         .and_then(|s| s.strip_prefix("=>"))
         .map(str::trim_start)
         .and_then(|s| s.strip_prefix('['))
         .and_then(|s| s.strip_suffix(']'))
-        .context("inline must be a $ => [$.rule, ...] declaration")?;
-    let reference = reference_matcher()?;
-    let mut result = Vec::new();
+        .with_context(|| format!("{role} must be a $ => [...] declaration"))
+}
+
+fn row_items<'a>(mut rows: &'a str, role: &str) -> Result<Vec<&'a str>> {
+    let mut items = Vec::new();
     while !rows.trim_start().is_empty() {
-        let index = result.len();
-        let (entry, tail) = next_entry(rows).with_context(|| format!("invalid inline[{index}]"))?;
-        let name = reference
-            .captures(entry)
-            .and_then(|c| c.get(1))
-            .with_context(|| format!("inline[{index}] must name a rule ($.rule)"))?;
-        result.push(name.as_str().to_owned());
+        let index = items.len();
+        let (entry, tail) = next_entry(rows).with_context(|| format!("invalid {role}[{index}]"))?;
+        if entry.is_empty() {
+            bail!("missing {role}[{index}]")
+        }
+        items.push(entry);
         rows = tail;
     }
-    Ok(result)
+    Ok(items)
+}
+
+fn references(rows: &str, role: &str) -> Result<Vec<String>> {
+    let reference = reference_matcher()?;
+    row_items(rows, role)?
+        .into_iter()
+        .enumerate()
+        .map(|(i, entry)| {
+            let name = reference
+                .captures(entry)
+                .and_then(|c| c.get(1))
+                .with_context(|| format!("{role}[{i}] must name a rule ($.rule)"))?;
+            Ok(name.as_str().to_owned())
+        })
+        .collect()
+}
+
+/// The file builder may retry with V2. Both readers must consume the
+/// entire outer declaration or report the same unrepresentable member.
+pub(super) fn inline_rules(body: &str) -> Result<Vec<String>> {
+    references(declaration_rows(body, "inline")?, "inline")
+}
+
+/// A nested string can look like a role declaration. Resolve every role
+/// that could reserve an inline rule from the same outer object. Keep
+/// the older importers unchanged when no substitution was requested.
+pub(super) fn inline_roles(
+    body: &str,
+    grammar: &mut GrammarJs,
+    parse_extras: impl FnOnce(&str) -> Result<Vec<Rule>>,
+) -> Result<()> {
+    grammar.supertypes = references(declaration_rows(body, "supertypes")?, "supertypes")?;
+    grammar.extras = parse_extras(declaration_rows(body, "extras")?)?;
+    for role in ["conflicts", "precedences"] {
+        for group in row_items(declaration_rows(body, role)?, role)? {
+            let rows = group
+                .strip_prefix('[')
+                .and_then(|g| g.strip_suffix(']'))
+                .with_context(|| format!("expected an array inside {role}"))?;
+            if role == "conflicts" {
+                grammar.conflicts.push(references(rows, role)?);
+            } else {
+                for entry in row_items(rows, role)? {
+                    // The named-precedence reader understands literal names
+                    // and levels. A $.rule is a different, positional role.
+                    if entry.starts_with(['\'', '"']) {
+                        quoted_value(entry)?;
+                    } else if entry.parse::<i32>().is_err() {
+                        bail!(
+                            "cannot combine inline declarations with precedence reference {entry}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn word_token(body: &str) -> Result<Option<String>> {
@@ -379,20 +435,17 @@ impl<'a> ImprovedGrammarJsParser<'a> {
         // Extract inline rules
         grammar.inline = inline_rules(content)?;
 
-        // Extract conflicts
-        grammar.conflicts = self.extract_conflicts(content);
-
-        // Extract extras
-        grammar.extras = self.extract_extras(content)?;
-
-        // Extract externals
+        if grammar.inline.is_empty() {
+            grammar.conflicts = self.extract_conflicts(content);
+            grammar.extras = self.extract_extras(content)?;
+            grammar.precedences = self.extract_precedences(content);
+            grammar.supertypes = self.extract_supertypes(content);
+        } else {
+            inline_roles(content, &mut grammar, |rows| self.parse_rule_array(rows))?;
+            grammar.precedences =
+                self.parse_precedences_array(declaration_rows(content, "precedences")?);
+        }
         grammar.externals = externals(content)?;
-
-        // Extract precedences
-        grammar.precedences = self.extract_precedences(content);
-
-        // Extract supertypes
-        grammar.supertypes = self.extract_supertypes(content);
 
         // Extract rules
         grammar.rules = rules(content, |body| self.parse_rule(body))?;
