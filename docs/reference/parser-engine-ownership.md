@@ -479,8 +479,9 @@ generated documents. Each document is a fresh parse. The separate
 experimental `IncrementalGLRParser` checks the whole token stream and can
 reuse its own forest when kinds and ranges stay fixed. An empty reduction
 at the lookahead consumes no token. An implicit zero-width terminal still
-consumes one. Changing a token kind or moving its range requires a full
-parse. The tests compare edited results, including all alternatives,
+consumes one. After a token changes kind or range, the parser resumes from
+its state before that token. Changing the first token requires a full parse.
+The tests compare edited results, including all alternatives,
 with a fresh fixed-token parser.
 
 ```bash

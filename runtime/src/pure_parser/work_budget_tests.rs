@@ -453,7 +453,6 @@ fn test_selected_rule_keeps_its_observed_fields_before_unary_elision() {
     let mut events = Vec::new();
     let result = parser.parse_bytes_observing(
         b"aa",
-        None,
         LexContext::RawBytes,
         |_| {},
         |rule, metadata, lhs, span, children, elided| {
@@ -525,7 +524,6 @@ fn test_selected_empty_reduction_is_not_an_elided_present_reduction() {
         let mut events = Vec::new();
         let result = parser.parse_bytes_observing(
             bytes,
-            None,
             LexContext::RawBytes,
             |_| {},
             |rule, metadata, _lhs, span, children, elided| {

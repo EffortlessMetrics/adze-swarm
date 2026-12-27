@@ -52,8 +52,9 @@ If incremental parsing falls back to a full reparse, metadata must say so.
 attempt, including an attempt that returned errors. After `parse_with_edits`,
 `invalidated_ranges` contains each supplied edit's `start_byte..old_end_byte`
 in the old source. After `parse` there are no edit ranges, even if an old
-tree was supplied. The pure parser counts candidates for reuse. A nonzero
-count can accompany a full reparse.
+tree was supplied. `reused_node_count` counts nodes that the attempt kept from
+the previous tree. `full_reparse_fallback` is true exactly when a previous
+tree was supplied and none of it was kept.
 
 ```toml cargo-allow-requirements
 schema_version = "1.0"

@@ -1823,7 +1823,6 @@ fn generated_lr_result(
 
     let mut result = parser.parse_bytes_observing(
         input.as_bytes(),
-        None,
         crate::lex::native_callback::LexContext::GeneratedDriver,
         |end| token_ends.push(end),
         |_, _, _, _, _, _| {},
@@ -2275,6 +2274,7 @@ fn convert_subtree_to_pure(
             field_id: None,
             display_alias: None,
             language: Some(language as *const _),
+            reuse: None,
         };
         if let Some((parent, siblings)) = frames.last_mut() {
             let edge = &parent.children[siblings.len()];
@@ -2473,6 +2473,7 @@ fn convert_parse_node_v4_to_pure(
             field_id: node.field_name.as_deref().and_then(resolve_field_id),
             display_alias: None,
             language: Some(lang as *const _),
+            reuse: None,
         }
     };
     let mut frames = vec![(node, Vec::with_capacity(node.children.len()))];
@@ -3076,6 +3077,7 @@ mod tests {
             field_id,
             display_alias: None,
             language: None,
+            reuse: None,
         }
     }
 

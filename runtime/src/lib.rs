@@ -997,6 +997,7 @@ mod tests {
             field_id: None,
             display_alias: None,
             language: None,
+            reuse: None,
         };
 
         let mut errors = vec![];
@@ -1028,6 +1029,7 @@ mod tests {
             field_id: None,
             display_alias: None,
             language: None,
+            reuse: None,
         };
 
         let mut errors = vec![];
@@ -1066,6 +1068,7 @@ mod tests {
             field_id: None,
             display_alias: None,
             language: None,
+            reuse: None,
         };
 
         // 'static counter: WithTryLeaf::LeafFn is `dyn Fn...` ('static).

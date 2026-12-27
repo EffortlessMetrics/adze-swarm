@@ -26,14 +26,7 @@ fn middle_edit(c: &mut Criterion) {
             Some(BenchmarkId::new("initial", size)),
             ("replace_reuse", size),
         );
-        fixture.bench(
-            &mut group,
-            &input,
-            size / 2,
-            "",
-            None,
-            ("delete_fallback", size),
-        );
+        fixture.bench(&mut group, &input, size / 2, "", None, ("delete", size));
     }
     group.finish();
 }

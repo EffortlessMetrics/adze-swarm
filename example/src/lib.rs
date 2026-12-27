@@ -15,6 +15,7 @@ pub mod arithmetic;
 pub mod boolean_expr;
 pub mod csv_list;
 pub mod dangling_else;
+pub mod edit_boundaries;
 pub mod external_word_example;
 pub mod fallible_transforms;
 #[cfg(all(test, feature = "pure-rust"))]

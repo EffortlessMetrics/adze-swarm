@@ -52,6 +52,13 @@ for publication and install verification.
 - **Friendly ABI aliases** for TS-prefixed runtime types and node-types field cardinality derived from grammar structure (#871, #1055, #1032)
 
 ### Changed
+- **Experimental:** `pure_incremental::IncrementalParser` and the
+  `parse_*_with_tree` methods now keep unchanged nodes from the previous
+  tree, and `IncrementalGLRParser` resumes from before the first changed
+  token. Both used to parse the whole input again after an ordinary edit.
+  `full_reparse_fallback` is now true only when nothing was kept. Regenerate
+  the parser to also keep nodes before the edit. See
+  [incremental parsing](./docs/how-to/incremental-parsing.md#performance).
 - Build scripts now write [diagnostic logs](./tool/README.md#inspect-a-build)
   only when `ADZE_DEBUG_FILE` is `1` or `true`. Look for `adze-debug-*.log`
   in Cargo's `OUT_DIR`. Scripts that read `adze_debug.txt` in the project
