@@ -11,7 +11,11 @@ owned_seams = ["grammars/javascript", "tablegen/src/compress/state_merge.rs"]
 shared_seams = [
     "CHANGELOG.md",
     "book/src/reference/language-support.md",
+    "book/src/reference/s-expression-format.md",
+    "golden-tests/README.md",
     "docs/reference/known-limitations.md",
+    "golden-tests/javascript/expected",
+    "golden-tests/src/lib.rs",
     "grammars/README.md",
     "tablegen/src/compress.rs",
     "tablegen/src/lexer_gen.rs",

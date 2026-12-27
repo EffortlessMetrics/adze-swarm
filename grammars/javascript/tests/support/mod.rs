@@ -48,7 +48,7 @@ fn statement(value: &Statement) -> String {
             condition,
             consequent,
             ..
-        }) => node("if", [assigned(condition), statement(consequent)]),
+        }) => node("if", [values(condition), statement(consequent)]),
         Statement::If(IfStatement::IfElse {
             condition,
             consequent,
@@ -57,7 +57,7 @@ fn statement(value: &Statement) -> String {
         }) => node(
             "if",
             [
-                assigned(condition),
+                values(condition),
                 statement(consequent),
                 statement(alternate),
             ],
@@ -70,7 +70,7 @@ fn statement(value: &Statement) -> String {
                     Some(ForInit::Variable(v)) => variable(v),
                     Some(ForInit::Expression(e)) => sequence(e),
                 },
-                s.test.as_ref().map_or("_".into(), assigned),
+                s.test.as_ref().map_or("_".into(), values),
                 s.update.as_ref().map_or("_".into(), sequence),
                 statement(&s.body),
             ],
@@ -80,29 +80,25 @@ fn statement(value: &Statement) -> String {
                 ForInOperator::In(_) => "for-in",
                 ForInOperator::Of(_) => "for-of",
             },
-            [binding(&s.left), assigned(&s.right), statement(&s.body)],
+            [binding(&s.left), values(&s.right), statement(&s.body)],
         ),
         Statement::ForAwait(s) => node(
             "for-await",
             [binding(&s.left), assigned(&s.right), statement(&s.body)],
         ),
-        Statement::While(s) => node("while", [assigned(&s.condition), statement(&s.body)]),
-        Statement::DoWhile(s) => node("do", [statement(&s.body), assigned(&s.condition)]),
+        Statement::While(s) => node("while", [values(&s.condition), statement(&s.body)]),
         Statement::Switch(s) => node(
             "switch",
-            [assigned(&s.value)]
+            [values(&s.value)]
                 .into_iter()
                 .chain(s.cases.iter().map(|case| {
                     let label = match &case.label {
-                        SwitchLabel::Case(c) => assigned(&c.test),
+                        SwitchLabel::Case(c) => values(&c.test),
                         SwitchLabel::Default(_) => "default".into(),
                     };
-                    node(
-                        "case",
-                        [label]
-                            .into_iter()
-                            .chain(case.statements.iter().map(statement)),
-                    )
+                    let mut parts = vec![label];
+                    list(case.body.as_ref(), &mut parts);
+                    node("case", parts)
                 })),
         ),
         Statement::Try(s) => {
@@ -125,50 +121,14 @@ fn statement(value: &Statement) -> String {
         }
         Statement::Labeled(s) => node("label", [s.label.name.clone(), statement(&s.statement)]),
         Statement::Block(b) => block(b),
-        Statement::Import(i) => {
-            let mut parts = Vec::new();
-            if let Some(clause) = &i.clause {
-                match &clause.bindings {
-                    ImportBindings::Default(d) => parts.push(node("default", [d.name.clone()])),
-                    ImportBindings::Namespace(n) => parts.push(node("*", [n.local.name.clone()])),
-                    ImportBindings::Named(n) => parts.extend(specifiers(n.list.as_ref())),
-                    ImportBindings::DefaultAndNamespace(n) => {
-                        parts.push(node("default", [n.default.name.clone()]));
-                        parts.push(node("*", [n.namespace.local.name.clone()]));
-                    }
-                    ImportBindings::DefaultAndNamed(n) => {
-                        parts.push(node("default", [n.default.name.clone()]));
-                        parts.extend(specifiers(n.named.list.as_ref()));
-                    }
-                }
-            }
-            parts.push(string(&i.source));
-            node("import", parts)
-        }
-        Statement::Export(e) => match &e.item {
-            ExportItem::Variable(v) => node("export", [variable(&v.declaration)]),
-            ExportItem::Function(f) => node("export", [function_declaration(f)]),
-            ExportItem::Class(c) => node("export", [class_declaration(c)]),
-            ExportItem::Named(n) => node(
-                "export",
-                specifiers(n.list.as_ref())
-                    .into_iter()
-                    .chain(n.source.iter().map(|s| string(&s.path))),
-            ),
-            ExportItem::All(a) => node(
-                "export*",
-                a.alias
-                    .iter()
-                    .map(|a| a.name.name.clone())
-                    .chain([string(&a.source.path)]),
-            ),
-            ExportItem::Default(d) => node(
+        Statement::ExportDeclaration(e) => match &e.item {
+            ExportedDeclaration::Function(f) => node("export", [function_declaration(f)]),
+            ExportedDeclaration::Class(c) => node("export", [class_declaration(c)]),
+            ExportedDeclaration::Default(d) => node(
                 "export-default",
                 [match &d.value {
-                    ExportDefaultValue::Function(f) => function(f),
-                    ExportDefaultValue::Class(c) => class(c),
-                    ExportDefaultValue::Object(o) => object(&o.object),
-                    ExportDefaultValue::Expression(e) => expression(&e.expression),
+                    DefaultDeclaration::Function(f) => function(f),
+                    DefaultDeclaration::Class(c) => class(c),
                 }],
             ),
         },
@@ -201,6 +161,7 @@ fn binding(left: &ForBinding) -> String {
     match left {
         ForBinding::Declaration(d) => node(var_kind(&d.kind), [pattern(&d.target)]),
         ForBinding::Target(t) => target(t),
+        ForBinding::Object(o) => object(o),
     }
 }
 
@@ -233,23 +194,74 @@ fn simple(kind: &SimpleStatementKind) -> String {
     match kind {
         SimpleStatementKind::Expression(e) => sequence(e),
         SimpleStatementKind::Variable(v) => variable(v),
-        SimpleStatementKind::Return(r) => node("return", r.value.as_ref().map(assigned)),
-        SimpleStatementKind::Throw(t) => node("throw", [assigned(&t.value)]),
+        SimpleStatementKind::Return(r) => node("return", r.value.as_ref().map(values)),
+        SimpleStatementKind::Throw(t) => node("throw", [values(&t.value)]),
         SimpleStatementKind::Break(b) => node("break", label(&b.label)),
         SimpleStatementKind::Continue(c) => node("continue", label(&c.label)),
+        SimpleStatementKind::DoWhile(s) => node("do", [statement(&s.body), values(&s.condition)]),
+        SimpleStatementKind::Import(i) => {
+            let mut parts = Vec::new();
+            if let Some(clause) = &i.clause {
+                match &clause.bindings {
+                    ImportBindings::Default(d) => parts.push(node("default", [d.name.clone()])),
+                    ImportBindings::Namespace(n) => parts.push(node("*", [n.local.name.clone()])),
+                    ImportBindings::Named(n) => parts.extend(specifiers(n.list.as_ref())),
+                    ImportBindings::DefaultAndNamespace(n) => {
+                        parts.push(node("default", [n.default.name.clone()]));
+                        parts.push(node("*", [n.namespace.local.name.clone()]));
+                    }
+                    ImportBindings::DefaultAndNamed(n) => {
+                        parts.push(node("default", [n.default.name.clone()]));
+                        parts.extend(specifiers(n.named.list.as_ref()));
+                    }
+                }
+            }
+            parts.push(string(&i.source));
+            node("import", parts)
+        }
+        SimpleStatementKind::Export(e) => match &e.item {
+            ExportItem::Variable(v) => node("export", [variable(v)]),
+            ExportItem::Named(n) => node(
+                "export",
+                specifiers(n.list.as_ref())
+                    .into_iter()
+                    .chain(n.source.iter().map(|s| string(&s.path))),
+            ),
+            ExportItem::All(a) => node(
+                "export*",
+                a.alias
+                    .iter()
+                    .map(|a| a.name.name.clone())
+                    .chain([string(&a.source.path)]),
+            ),
+            ExportItem::Default(d) => node(
+                "export-default",
+                [match &d.value {
+                    DefaultValue::Object(o) => object(o),
+                    DefaultValue::Expression(e) => expression(e),
+                }],
+            ),
+        },
     }
 }
 
 fn sequence(e: &ExpressionStatement) -> String {
-    let first = expression(&e.expression);
-    if e.rest.is_empty() {
+    comma(expression(&e.expression), &e.rest)
+}
+
+fn values(s: &Sequence) -> String {
+    comma(assigned(&s.first), &s.rest)
+}
+
+fn comma(first: String, rest: &[SequenceItem]) -> String {
+    if rest.is_empty() {
         first
     } else {
         node(
             ",",
             [first]
                 .into_iter()
-                .chain(e.rest.iter().map(|item| assigned(&item.expression))),
+                .chain(rest.iter().map(|item| assigned(&item.expression))),
         )
     }
 }
@@ -711,10 +723,8 @@ fn member(object: String, property: &MemberProperty) -> String {
     match property {
         MemberProperty::Dot(p) => node(".", [object, member_name(&p.property)]),
         MemberProperty::OptionalDot(p) => node("?.", [object, member_name(&p.property)]),
-        MemberProperty::Bracket(p) => node("[]", [object, assigned(&p.property)]),
-        MemberProperty::OptionalBracket(p) => {
-            node("?.[]", [object, assigned(&p.property.property)])
-        }
+        MemberProperty::Bracket(p) => node("[]", [object, values(&p.property)]),
+        MemberProperty::OptionalBracket(p) => node("?.[]", [object, values(&p.property.property)]),
     }
 }
 
@@ -833,7 +843,7 @@ fn template(value: &TemplateLiteral) -> String {
         match part {
             TemplatePart::Substitution(s) => {
                 parts.push(format!("«{text}»"));
-                parts.push(assigned(&s.expression));
+                parts.push(values(&s.expression));
                 text = s.text.text[1..].to_string();
             }
             TemplatePart::EscapedBacktick(p) => text.push_str(&p.text),
