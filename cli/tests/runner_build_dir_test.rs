@@ -14,15 +14,10 @@ fn external_build_dir(cache: &Path) -> PathBuf {
 }
 
 fn parse(grammar: &Path, input: &Path, cache: &Path) -> assert_cmd::assert::Assert {
-    parse_from(cache.parent().unwrap(), grammar, input, cache)
+    parse_from(cache.parent().unwrap(), grammar, input, cache).assert()
 }
 
-fn parse_from(
-    dir: &Path,
-    grammar: &Path,
-    input: &Path,
-    cache: &Path,
-) -> assert_cmd::assert::Assert {
+fn parse_from(dir: &Path, grammar: &Path, input: &Path, cache: &Path) -> assert_cmd::Command {
     let mut command = cargo_bin_cmd!("adze");
     command
         // Cargo reads configuration above the working directory. Do not inherit
@@ -39,8 +34,8 @@ fn parse_from(
         .env("CARGO_BUILD_BUILD_DIR", external_build_dir(cache))
         .arg("parse")
         .arg(grammar)
-        .arg(input)
-        .assert()
+        .arg(input);
+    command
 }
 
 /// Replace a file and restore its timestamp, as `cp -p` or an archive would.
@@ -314,6 +309,9 @@ fn test_path_the_linker_cannot_open_falls_back_to_a_temporary_build() {
     std::fs::write(&input, "1 + 2").unwrap();
     let grammar = temp.path().join("calc/src/grammar.rs");
     parse_from(&project, &grammar, &input, Path::new("cache"))
+        // The fallback leaves this to the user, and it is too deep here too.
+        .env_remove("CARGO_BUILD_BUILD_DIR")
+        .assert()
         .success()
         .stdout(predicate::str::contains("Expr_Add"))
         .stderr(predicate::str::contains("too long for the linker"));
