@@ -122,6 +122,9 @@ jobs:
           - features: "--features incremental_glr"
             toolchain: beta
     runs-on: ubuntu-latest
+    env:
+      # rust-toolchain.toml would otherwise select 1.95.0 in both lanes.
+      RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
     defaults:
       run:
         shell: bash
@@ -144,6 +147,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ matrix.toolchain }}
+          components: rustfmt
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -166,8 +170,6 @@ jobs:
       
       - name: Strict Rustdoc for tablegen, GLR and the runtime (all features)
         env:
-          # The workspace pin otherwise takes precedence over rustup default.
-          RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
           RUSTDOCFLAGS: -D warnings
         run: |
           # The docs.rs build uses doc_cfg on nightly. This matrix runs stable and beta.
@@ -179,7 +181,8 @@ jobs:
         run: cargo test -p adze-tablegen --doc --features strict_docs
       
       - name: Clippy (tablegen only, warnings as errors)
-        run: cargo clippy -p adze-tablegen -- -D warnings
+        # Lint with the pinned toolchain: every new Rust release adds lints.
+        run: env -u RUSTUP_TOOLCHAIN cargo clippy -p adze-tablegen -- -D warnings
       
       - name: Example (pure-rust) tests
         run: cargo check --manifest-path example/Cargo.toml --features pure-rust
