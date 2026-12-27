@@ -1040,6 +1040,33 @@ class WorkflowWiring(unittest.TestCase):
         self.assertIn(command, block)
         self.assertLess(block.index(command), block.index("- id: detect"))
 
+    def test_supported_proof_parts_cover_every_package_once(self) -> None:
+        block = self._job_block(".github/workflows/em-ci-routed-rust.yml", "supported-proof")
+        parts = re.search(r"^        part: \[(.*)\]$", block, re.M).group(1).split(", ")
+        self.assertEqual(["checks", "tests-tool", "tests-core"], parts)
+        self.assertIn("run: just ci-supported ${{ matrix.part }}", block)
+
+        script = (ROOT / "scripts/ci-supported.sh").read_text(encoding="utf-8")
+        packages = re.findall(r"^  -p (\S+)$", script, re.M)
+        self.assertIn("adze-tool", packages)
+        runner = "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER"
+        shard = ROOT / "scripts/lib/run-test-shard.sh"
+
+        def run(part: str, package: str) -> subprocess.CompletedProcess[str]:
+            # The stand-in test binary reports what a nested Cargo would see.
+            return subprocess.run(
+                [shard, "bash", "-c", f'echo "ran ${{ADZE_TEST_SHARD-unset}} ${{{runner}-unset}} $1"; exit 7', "_", "--quiet"],
+                env={**os.environ, "ADZE_TEST_SHARD": part, "CARGO_PKG_NAME": package, runner: str(shard)},
+                capture_output=True, text=True)
+
+        for package in [*packages, "a-package-added-later"]:
+            with self.subTest(package=package):
+                results = [run(part, package) for part in parts[1:]]
+                self.assertEqual([0, 7], sorted(result.returncode for result in results))
+                ran = next(result for result in results if result.returncode == 7)
+                self.assertEqual("ran unset unset --quiet\n", ran.stdout)
+        self.assertEqual(2, run("tests-other", "adze").returncode)
+
     def test_config_edit_affected_group_runs_exact_offline_journey(self) -> None:
         import json
         import shutil
