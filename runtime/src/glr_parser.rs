@@ -1284,30 +1284,6 @@ impl GLRParser {
         symbols
     }
 
-    /// Get action from parse table for state and symbol
-    fn get_action(&self, state: StateId, symbol: SymbolId) -> Option<Action> {
-        let state_idx = state.0 as usize;
-
-        if state_idx < self.table.action_table.len()
-            && let Some(&symbol_idx) = self.table.symbol_to_index.get(&symbol)
-            && symbol_idx < self.table.action_table[state_idx].len()
-        {
-            let action_cell = &self.table.action_table[state_idx][symbol_idx];
-            if action_cell.is_empty() {
-                return Some(Action::Error);
-            } else if action_cell.len() == 1 {
-                return Some(action_cell[0].clone());
-            } else {
-                // Multiple actions - create a Fork with sorted actions
-                let mut sorted_actions = action_cell.clone();
-                sorted_actions.sort_by_key(|a| -self.action_priority(a));
-                return Some(Action::Fork(sorted_actions));
-            }
-        }
-
-        None
-    }
-
     // Methods for incremental parsing state management
 
     /// Get the current GSS (Graph-Structured Stack) state for snapshots

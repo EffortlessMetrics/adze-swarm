@@ -14,6 +14,7 @@ shared_seams = [
     "runtime/src/glr_parser.rs",
     "runtime/src/glr_parser/recovery.rs",
     "runtime/src/wasm_support.rs",
+    "runtime/tests/glr_incremental_comprehensive.rs",
 ]
 forbidden_seams = ["ir/src", "glr-core/src", "tool/src", "macro/src", "tablegen/src", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
 
