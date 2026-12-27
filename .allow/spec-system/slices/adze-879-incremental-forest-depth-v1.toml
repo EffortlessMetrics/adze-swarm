@@ -1,0 +1,31 @@
+schema_version = "2.0"
+id = "adze.slice.879.incremental-forest-depth.v1"
+generation = 1
+source_issue = "issue:879"
+design_reference = "ADZE-SPEC-0009#current-attempt-edit-status"
+change_class = "behavior_change"
+claim_boundary = "IncrementalGLRParser builds, edits and frees the forest of a 20,001-term left-recursive sum on a 1 MB stack, and returns the same forest as before."
+non_goals = ["No change to the forest contents, to which edits reuse work, or to the GLR driver limits."]
+return_conditions = ["Recheck the small-stack control when ForestNode, forest_from_subtree or subtree storage changes."]
+owned_seams = ["runtime/tests/glr_incremental_depth.rs"]
+shared_seams = [
+    "runtime/src/glr_incremental.rs",
+]
+forbidden_seams = [
+    "glr-core/src/driver.rs",
+    "docs/status/SUPPORT_TIERS.md",
+    "policy/release-graph.toml",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0009#current-attempt-edit-status"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

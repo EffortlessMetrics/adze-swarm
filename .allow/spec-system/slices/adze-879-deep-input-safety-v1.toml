@@ -4,20 +4,18 @@ generation = 1
 source_issue = "issue:879"
 design_reference = "ADZE-SPEC-0013#checked-query-matching"
 change_class = "behavior_change"
-claim_boundary = "Long, deep or wide input to the pure-Rust tree walkers, serializers, reparse entry, incremental forest construction and drop, error display, related-node lookup and both query matchers finishes or returns an error in the listed controls. Query matches and capture order stay the same."
+claim_boundary = "Long, deep or wide input to the pure-Rust tree walkers, serializers, reparse entry, error display, related-node lookup and both query matchers finishes or returns an error in the listed controls. Query matches and capture order stay the same."
 non_goals = ["No claim for every public path, no node reuse, no change to the GLR driver or its stack limits, no iterative drop for nested output values and no change to the walkers without the pure-Rust runtime."]
-return_conditions = ["Recheck the small-stack, sibling-memory and nested-field controls when tree traversal, incremental forest construction, serialization depth limits, query matching or PatternNode storage changes."]
+return_conditions = ["Recheck the small-stack, sibling-memory and nested-field controls when tree traversal, serialization depth limits, query matching or PatternNode storage changes."]
 owned_seams = [
     "runtime/tests/query_search_memory.rs",
+    "runtime/src/glr_query.rs",
     "runtime/src/query/ast.rs",
     "runtime/src/query/parser.rs",
     "runtime/src/visitor/transform.rs",
     "runtime/src/visitor/walkers.rs",
 ]
 shared_seams = [
-    "runtime/src/glr_query.rs",
-    "runtime/src/glr_incremental.rs",
-    "runtime/tests/glr_edit_oracle.rs",
     "runtime/tests/deep_input_safety.rs",
     "runtime/src/serialization.rs",
     "runtime/src/diagnostic_format.rs",
