@@ -1,15 +1,25 @@
 //! Build-script parser generation orchestration.
 
+#[cfg(feature = "build_parsers")]
 mod artifacts;
+#[cfg(feature = "build_parsers")]
+mod c_backend;
+#[cfg(not(feature = "build_parsers"))]
+#[path = "no_c_backend.rs"]
 mod c_backend;
 mod pure_rust;
+#[cfg(feature = "build_parsers")]
 mod scanner;
+#[cfg(feature = "build_parsers")]
 mod sysroot;
 
 use std::path::Path;
 
 use anyhow::{Context, Result};
 
+#[cfg(not(feature = "build_parsers"))]
+use c_backend::prepare_c;
+#[cfg(feature = "build_parsers")]
 use pure_rust::run_pure_rust_builder;
 
 /// Compatibility wrapper for build scripts that return `()`.
@@ -25,8 +35,9 @@ pub fn build_parsers(root_file: &Path) {
     }
     // Keep the reviewed legacy C expansion boundary separate from
     // required Rust generation and compiler or artifact failures.
-    let build = prepare_c(root_file).unwrap_or_else(|error| panic!("{error:#}"));
-    c_backend::compile_or_panic(root_file, build, &options);
+    prepare_c(root_file)
+        .map(|build| c_backend::compile_or_panic(root_file, build, &options))
+        .unwrap_or_else(|error| panic!("{error:#}"));
 }
 
 /// Generate parsers for the annotated grammars in a crate from `build.rs`.
@@ -44,6 +55,9 @@ pub fn build_parsers(root_file: &Path) {
 /// expansion, required generation, artifact writes or C compilation. A
 /// failure can leave outputs from earlier stages or grammars in `OUT_DIR`.
 ///
+/// With only the `pure_rust_parsers` feature the C backend is not compiled in.
+/// A build that would need it returns an error naming the missing feature.
+///
 /// ```no_run
 /// fn main() -> Result<(), Box<dyn std::error::Error>> {
 ///     adze_tool::try_build_parsers(std::path::Path::new("src/lib.rs"))?;
@@ -55,15 +69,16 @@ pub fn try_build_parsers(root_file: &Path) -> Result<()> {
     if options.use_pure_rust {
         return pure_rust::build_required(root_file);
     }
-    let build = prepare_c(root_file)?;
-    c_backend::compile_all(root_file, build, &options)
+    prepare_c(root_file).and_then(|build| c_backend::compile_all(root_file, build, &options))
 }
 
+#[cfg(feature = "build_parsers")]
 struct CBuild {
     grammars: Vec<serde_json::Value>,
     rust_failure: Option<String>,
 }
 
+#[cfg(feature = "build_parsers")]
 fn prepare_c(root_file: &Path) -> Result<CBuild> {
     // Build pure-Rust parser modules opportunistically even on the C-codegen path.
     //
@@ -96,6 +111,7 @@ fn prepare_c(root_file: &Path) -> Result<CBuild> {
 
 pub(crate) struct BuildParserOptions {
     out_dir: String,
+    #[cfg(feature = "build_parsers")]
     emit_artifacts: bool,
     use_pure_rust: bool,
 }
@@ -112,6 +128,7 @@ impl BuildParserOptions {
     fn from_env() -> Result<Self> {
         Ok(Self {
             out_dir: std::env::var("OUT_DIR").context("Cargo must provide a UTF-8 OUT_DIR")?,
+            #[cfg(feature = "build_parsers")]
             emit_artifacts: std::env::var("ADZE_EMIT_ARTIFACTS")
                 .map(|s| s.parse().unwrap_or(false))
                 .unwrap_or(false),

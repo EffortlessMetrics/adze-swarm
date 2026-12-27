@@ -80,7 +80,7 @@ cargo xtask profile memory arithmetic medium
 | Profile | Tool | Output in `target/profile/` |
 | --- | --- | --- |
 | CPU | `cargo flamegraph`, installed if missing | `flamegraph_arithmetic_large.svg` |
-| Memory | `heaptrack` | `heaptrack_arithmetic_medium.txt` |
+| Memory | `heaptrack` | `heaptrack_arithmetic_medium.zst` or `.gz` |
 | Memory, without `heaptrack` | Valgrind | `massif_arithmetic_medium.out` |
 
 Add `--json` to save the command and output path next to the profile. It

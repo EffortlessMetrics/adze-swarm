@@ -632,16 +632,52 @@ fn pure_node_leaf_span(node: &crate::pure_parser::ParsedNode) -> (usize, usize) 
 /// the trimmed leaf span. Containers keep their full range, matching the
 /// tree-sitter route: a node with no non-extra bytes of its own (a container
 /// holding only extras) keeps its full range instead of collapsing to empty.
+///
+/// An absent optional or empty list is recorded at the next token. A
+/// container ending in one stops at its last token instead, so the skipped
+/// whitespace before that next token is not part of the value.
 #[cfg(feature = "pure-rust")]
 fn pure_node_span(node: &crate::pure_parser::ParsedNode) -> (usize, usize) {
     if node.children.iter().any(|child| !child.is_extra) {
-        return (node.start_byte, node.end_byte);
+        let end = end_before_trailing_absence(node).unwrap_or(node.end_byte);
+        return (node.start_byte, end);
     }
     let (start, end) = pure_node_leaf_span(node);
     if end == start && node.end_byte > start {
         return (node.start_byte, node.end_byte);
     }
     (start, end.max(start))
+}
+
+/// Where the last token ends in a container whose final children are all
+/// empty. `None` means the container already ends with a token, or that it
+/// has no token at all and therefore no better position than its own.
+#[cfg(feature = "pure-rust")]
+fn end_before_trailing_absence(node: &crate::pure_parser::ParsedNode) -> Option<usize> {
+    let mut current = node;
+    let mut absent = false;
+    loop {
+        let mut last = None;
+        for child in current
+            .children
+            .iter()
+            .rev()
+            .filter(|child| !child.is_extra)
+        {
+            if child.end_byte > child.start_byte {
+                last = Some(child);
+                break;
+            }
+            absent = true;
+        }
+        match last {
+            Some(child) => current = child,
+            None if absent && !std::ptr::eq(current, node) => {
+                return Some(pure_node_leaf_span(current).1);
+            }
+            None => return None,
+        }
+    }
 }
 
 /// Helper struct for fallible leaf extraction logic.
@@ -1328,18 +1364,50 @@ fn repeat_child_select(node: &crate::pure_parser::ParsedNode) -> RepeatChild {
     RepeatChild::Element
 }
 
-/// Strict selection inside a delimited tail container (#1062). Every element
-/// there carries its field, so an unfielded child is a delimiter even when it
-/// is a named node of the grammar. Nested tails descend further.
+/// Every element of a generated list carries this field. An independent grammar
+/// can label its elements in any way, or label only some of them.
+fn is_generated_element(field: Option<&str>) -> bool {
+    field.is_some_and(|name| name.ends_with("_vec_element"))
+}
+
+/// Selection inside a generated list. A separator can be a named node, and a
+/// hidden wrapper around it can leave its own field on that node. Neither
+/// makes it an element.
+#[cfg(feature = "pure-rust")]
+fn generated_child_select(node: &crate::pure_parser::ParsedNode) -> RepeatChild {
+    if node.is_extra {
+        RepeatChild::Skip
+    } else if is_generated_element(node.field_name()) {
+        RepeatChild::Element
+    } else if !node.is_named && node.children.iter().any(|child| !child.is_extra) {
+        RepeatChild::Descend
+    } else {
+        RepeatChild::Skip
+    }
+}
+
+#[cfg(feature = "pure-rust")]
+fn is_generated_list(node: &crate::pure_parser::ParsedNode) -> bool {
+    node.children
+        .iter()
+        .any(|child| !child.is_extra && is_generated_element(child.field_name()))
+}
+
+/// Strict selection inside a delimited tail container (#1062): only fielded
+/// or named non-extra children are elements; delimiters, extras and empty
+/// sentinels are skipped; nested tails descend further.
 #[cfg(feature = "pure-rust")]
 fn repeat_tail_child_select(node: &crate::pure_parser::ParsedNode) -> RepeatChild {
     if node.is_extra {
         return RepeatChild::Skip;
     }
-    if node.field_id.is_some() {
+    if node.field_id.is_some() || node.is_named {
         return RepeatChild::Element;
     }
-    if !node.is_named && node.children.iter().any(|child| !child.is_extra) {
+    if node.start_byte == node.end_byte {
+        return RepeatChild::Skip;
+    }
+    if node.children.iter().any(|child| !child.is_extra) {
         return RepeatChild::Descend;
     }
     RepeatChild::Skip
@@ -1390,6 +1458,7 @@ fn repeat_inputs(
     enum Selection {
         Top,
         Tail,
+        Generated,
     }
 
     let mut pending = Vec::new();
@@ -1413,16 +1482,18 @@ fn repeat_inputs(
                             ));
                             pending.push(Work::Contents(first, at));
                         }
-                        // Once one child carries the element field, every
-                        // element does. The rest are delimiters, including
-                        // one after the last element.
+                        // The ambiguous parser keeps the anonymous choice
+                        // around a list that can be empty.
+                        (Some(list), None, None)
+                            if !node.is_named
+                                && list.field_id.is_none()
+                                && is_generated_list(list) =>
+                        {
+                            pending.push(Work::Contents(list, at));
+                        }
                         _ => {
-                            let fielded = node
-                                .children
-                                .iter()
-                                .any(|n| !n.is_extra && n.field_id.is_some());
-                            let selection = if fielded {
-                                Selection::Tail
+                            let selection = if is_generated_list(node) {
+                                Selection::Generated
                             } else {
                                 Selection::Top
                             };
@@ -1437,12 +1508,13 @@ fn repeat_inputs(
                     let action = match selection {
                         Selection::Top => repeat_child_select(child),
                         Selection::Tail => repeat_tail_child_select(child),
+                        Selection::Generated => generated_child_select(child),
                     };
                     if !rest.is_empty() {
                         // A skipped delimiter or extra never changes the
                         // location supplied to an absent tail element.
                         let next = if child.is_extra
-                            || (matches!(selection, Selection::Tail) && action == RepeatChild::Skip)
+                            || (!matches!(selection, Selection::Top) && action == RepeatChild::Skip)
                         {
                             at
                         } else {
@@ -1453,7 +1525,11 @@ fn repeat_inputs(
                     match action {
                         RepeatChild::Element => return Some(repeat_element_input(child, at)),
                         RepeatChild::Descend => {
-                            pending.push(Work::Siblings(&child.children, at, Selection::Tail));
+                            let inside = match selection {
+                                Selection::Generated => Selection::Generated,
+                                Selection::Top | Selection::Tail => Selection::Tail,
+                            };
+                            pending.push(Work::Siblings(&child.children, at, inside));
                         }
                         RepeatChild::Skip => {}
                     }
@@ -1471,15 +1547,17 @@ fn repeat_inputs(
 ) -> impl Iterator<Item = (Option<crate::tree_sitter::Node<'_>>, usize)> {
     let mut cursor = node.map(|n| n.walk());
     let mut more = cursor.as_mut().is_some_and(|c| c.goto_first_child());
-    let mut fielded = false;
+    let mut generated = false;
     std::iter::from_fn(move || {
         let c = cursor.as_mut()?;
         while more {
             let child = c.node();
-            // The first element carries its field, and so does every later
-            // one. A named node without a field is then a delimiter.
-            fielded |= c.field_name().is_some();
-            let keep = c.field_name().is_some() || (!fielded && child.is_named());
+            // A generated list starts with an element. From there on, a named
+            // node without the element field is a separator or an extra.
+            let field = c.field_name();
+            let element = is_generated_element(field);
+            generated |= element;
+            let keep = element || (!generated && (field.is_some() || child.is_named()));
             let at = last_idx;
             last_idx = child.end_byte();
             more = c.goto_next_sibling();

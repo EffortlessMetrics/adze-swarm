@@ -1,5 +1,6 @@
+use super::rule_body::{dynamic_score, static_level};
 use super::{GrammarJsConverter, JsRule, RhsAndFields};
-use adze_ir::{Associativity, Grammar, PrecedenceKind, Symbol, SymbolId};
+use adze_ir::{Associativity, Grammar, Symbol, SymbolId};
 use anyhow::Result;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
@@ -366,26 +367,20 @@ impl GrammarJsConverter {
                 continue;
             }
             let (body, precedence, associativity) = match member {
-                JsRule::Prec { value, content } => (
-                    &**content,
-                    Some(PrecedenceKind::Static(*value as i16)),
-                    None,
-                ),
+                JsRule::Prec { value, content } => (&**content, Some(static_level(*value)?), None),
                 JsRule::PrecLeft { value, content } => (
                     &**content,
-                    Some(PrecedenceKind::Static(*value as i16)),
+                    Some(static_level(*value)?),
                     Some(Associativity::Left),
                 ),
                 JsRule::PrecRight { value, content } => (
                     &**content,
-                    Some(PrecedenceKind::Static(*value as i16)),
+                    Some(static_level(*value)?),
                     Some(Associativity::Right),
                 ),
-                JsRule::PrecDynamic { value, content } if nested => (
-                    &**content,
-                    Some(PrecedenceKind::Static(*value as i16)),
-                    None,
-                ),
+                JsRule::PrecDynamic { value, content } if nested => {
+                    (&**content, Some(dynamic_score(*value)?), None)
+                }
                 _ => (member, None, None),
             };
             let (rhs, fields) =
@@ -678,6 +673,132 @@ mod tests {
         let rule = &grammar.rules[&source_file][0];
         assert_eq!(rule.precedence, Some(PrecedenceKind::Static(5)));
         assert_eq!(rule.associativity, Some(Associativity::Right));
+    }
+
+    #[test]
+    fn precedence_outside_the_table_range_is_refused() {
+        type Wrap = fn(i32, Box<JsRule>) -> JsRule;
+        let wraps: [(Wrap, i32, i32); 4] = [
+            (
+                |value, content| JsRule::Prec { value, content },
+                -32768,
+                32767,
+            ),
+            (
+                |value, content| JsRule::PrecLeft { value, content },
+                -32768,
+                32767,
+            ),
+            (
+                |value, content| JsRule::PrecRight { value, content },
+                -32768,
+                32767,
+            ),
+            (
+                |value, content| JsRule::PrecDynamic { value, content },
+                -128,
+                127,
+            ),
+        ];
+        let convert = |rule: JsRule| {
+            let mut grammar_js = GrammarJs::new("test".to_string());
+            grammar_js.rules.insert("source_file".into(), rule);
+            GrammarJsConverter::new(grammar_js).convert()
+        };
+        let leaf = |value: &str| JsRule::String {
+            value: value.into(),
+        };
+        for (wrap, low, high) in wraps {
+            for nested in [false, true] {
+                let rule = |value| {
+                    let content = JsRule::Seq {
+                        members: vec![leaf("a"), leaf("b")],
+                    };
+                    let ranked = wrap(value, Box::new(content));
+                    if nested {
+                        let choice = JsRule::Choice {
+                            members: vec![ranked, leaf("c")],
+                        };
+                        JsRule::Seq {
+                            members: vec![leaf("d"), choice],
+                        }
+                    } else {
+                        ranked
+                    }
+                };
+                for value in [low, high] {
+                    convert(rule(value)).expect("limits are accepted");
+                }
+                for value in [low - 1, high + 1] {
+                    let error = format!("{:#}", convert(rule(value)).unwrap_err());
+                    assert!(
+                        error.contains(&format!("{value} is out of range")),
+                        "{error}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dynamic_scores_stay_apart_from_static_levels_and_unscored_rules() {
+        let pair = || {
+            Box::new(JsRule::Seq {
+                members: vec![
+                    JsRule::Symbol { name: "a".into() },
+                    JsRule::Symbol { name: "a".into() },
+                ],
+            })
+        };
+        let mut grammar_js = GrammarJs::new("test".to_string());
+        for (name, rule) in [
+            (
+                "source_file",
+                JsRule::Seq {
+                    members: ["plain", "scored", "lowered", "twin"]
+                        .map(|name| JsRule::Symbol { name: name.into() })
+                        .into(),
+                },
+            ),
+            ("plain", *pair()),
+            (
+                "scored",
+                JsRule::PrecDynamic {
+                    value: 1,
+                    content: pair(),
+                },
+            ),
+            (
+                "lowered",
+                JsRule::PrecDynamic {
+                    value: -1,
+                    content: pair(),
+                },
+            ),
+            (
+                "twin",
+                JsRule::PrecDynamic {
+                    value: 1,
+                    content: pair(),
+                },
+            ),
+            ("a", JsRule::Pattern { value: "a+".into() }),
+        ] {
+            grammar_js.rules.insert(name.into(), rule);
+        }
+
+        let grammar = GrammarJsConverter::new(grammar_js).convert().unwrap();
+        let rule = |name| &grammar.rules[&grammar.find_symbol_by_name(name).unwrap()][0];
+        assert_eq!(rule("plain").precedence, None);
+        assert_eq!(rule("scored").precedence, Some(PrecedenceKind::Dynamic(1)));
+        assert_eq!(
+            rule("lowered").precedence,
+            Some(PrecedenceKind::Dynamic(-1))
+        );
+        // A production slot carries one score for every rule that shares it.
+        assert_eq!(rule("scored").production_id, rule("twin").production_id);
+        assert_ne!(rule("scored").production_id, rule("plain").production_id);
+        assert_ne!(rule("scored").production_id, rule("lowered").production_id);
     }
 
     #[test]

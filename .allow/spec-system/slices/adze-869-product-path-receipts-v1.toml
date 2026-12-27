@@ -12,7 +12,6 @@ owned_seams = [
     "benchmarks/src/bin/perf_runner/product_paths.rs",
     "benchmarks/src/bin/perf_runner/table_checks.rs",
     "benchmarks/src/product_cases.rs",
-    "benchmarks/tests/verify_fixture_parsing.rs",
     "xtask/src/perf_receipt.rs",
     "xtask/src/perf_receipt",
     "xtask/tests/perf_receipt.rs",
@@ -20,6 +19,7 @@ owned_seams = [
 shared_seams = [
     "benchmarks/Cargo.toml",
     "benchmarks/README.md",
+    "benchmarks/tests/verify_fixture_parsing.rs",
     "docs/perf/baselines.md",
     "xtask/src/main.rs",
 ]

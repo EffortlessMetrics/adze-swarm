@@ -4,15 +4,17 @@
 //! `policy/ci-whitelist-exceptions.toml` and walks `.github/workflows/`
 //! looking for jobs that are not declared in the whitelist.
 //!
-//! Intentionally advisory: prints findings, writes JSON to
-//! `target/policy/ci-lane-whitelist.json`, and never fails the build until a
-//! follow-up PR flips the mode.
+//! Prints findings and writes JSON to `target/policy/ci-lane-whitelist.json`.
+//! CI runs it in advisory mode, which never fails. The blocking modes fail on
+//! error findings. An expired lane or exception is an error only in
+//! `blocking-strict`.
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use super::no_panic::{is_expired_on, utc_today};
 use super::{Mode, ensure_report_dir, workspace_root};
 
 #[derive(Debug, Default, Deserialize)]
@@ -256,6 +258,10 @@ pub fn run_check(mode: Mode) -> Result<()> {
         }
     }
 
+    report
+        .findings
+        .extend(expiry_findings(&whitelist, &exceptions, utc_today(), mode));
+
     // Walk workflows for undeclared jobs.
     let workflows_dir = root.join(".github/workflows");
     let declared: BTreeSet<(String, String)> = whitelist
@@ -335,6 +341,49 @@ pub fn run_check(mode: Mode) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Report every lane and exception whose `expires` date has passed or can't be
+/// read. A missing lane date is reported separately.
+fn expiry_findings(
+    whitelist: &WhitelistFile,
+    exceptions: &ExceptionsFile,
+    today: jiff::civil::Date,
+    mode: Mode,
+) -> Vec<Finding> {
+    let severity = if mode == Mode::BlockingStrict {
+        "error"
+    } else {
+        "warning"
+    };
+    let lanes = whitelist.lanes.iter().filter_map(|lane| {
+        let expires = lane.expires.as_deref()?;
+        is_expired_on(expires, today).then(|| {
+            finding(
+                severity,
+                "expired-lane",
+                Some(&lane.id),
+                Some(&lane.workflow),
+                &format!("lane expired on {expires}; review it, then renew or remove it"),
+            )
+        })
+    });
+    let exceptions = exceptions.entries.iter().filter_map(|exception| {
+        let expires = exception.expires.as_deref().unwrap_or("(no date)");
+        is_expired_on(expires, today).then(|| {
+            finding(
+                severity,
+                "expired-exception",
+                Some(&exception.lane),
+                None,
+                &format!(
+                    "exception `{}` expired on {expires}; review it, then renew or remove it",
+                    exception.id
+                ),
+            )
+        })
+    });
+    lanes.chain(exceptions).collect()
 }
 
 fn finding(
@@ -434,5 +483,61 @@ jobs:
     #[test]
     fn scan_jobs_handles_no_jobs() {
         assert!(scan_jobs("name: x\non: [push]\n").is_empty());
+    }
+
+    #[test]
+    fn expired_entries_are_reported_and_block_only_in_strict_mode() {
+        let lane = |id: &str, expires: &str| {
+            format!(
+                "[[lane]]\nid = '{id}'\nworkflow = 'w.yml'\njob = 'j'\nkind = 'k'\ntier = 't'\n\
+                 default_pr = true\nblocking = true\nrunner = 'r'\nbase_lem = 1\nowner = 'o'\n\
+                 expires = '{expires}'\n"
+            )
+        };
+        let whitelist: WhitelistFile = toml::from_str(&format!(
+            "{}{}{}",
+            lane("old", "2026-05-31"),
+            lane("last-day", "2026-06-01"),
+            lane("bad-date", "soon")
+        ))
+        .unwrap();
+        let exception = |id: &str, expires: &str| {
+            format!(
+                "[[exception]]\nid = '{id}'\nkind = 'k'\nlane = 'last-day'\nallowed = true\n\
+                 owner = 'o'\nreason = 'r'\n{expires}\n"
+            )
+        };
+        let exceptions: ExceptionsFile = toml::from_str(&format!(
+            "{}{}{}",
+            exception("ex-old", "expires = '2026-05-31'"),
+            exception("ex-undated", ""),
+            exception("ex-current", "expires = '2026-06-02'")
+        ))
+        .unwrap();
+
+        let today = jiff::civil::date(2026, 6, 1);
+        for (mode, severity) in [
+            (Mode::Advisory, "warning"),
+            (Mode::BlockingAllowlist, "warning"),
+            (Mode::BlockingStrict, "error"),
+        ] {
+            let found = expiry_findings(&whitelist, &exceptions, today, mode);
+            let codes: Vec<_> = found
+                .iter()
+                .map(|f| (f.code, f.lane.as_deref().unwrap()))
+                .collect();
+            assert_eq!(
+                codes,
+                [
+                    ("expired-lane", "old"),
+                    ("expired-lane", "bad-date"),
+                    ("expired-exception", "last-day"),
+                    ("expired-exception", "last-day"),
+                ]
+            );
+            assert!(found[2].message.contains("ex-old"));
+            assert!(found[3].message.contains("ex-undated"));
+            assert!(found.iter().all(|f| f.severity == severity), "{mode:?}");
+        }
     }
 }

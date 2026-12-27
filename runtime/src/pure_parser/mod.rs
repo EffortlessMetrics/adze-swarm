@@ -37,6 +37,7 @@ use types::{Lexer, StackEntry};
 pub use types::{ParseError, ParseResult, ParsedNode, ParsedNodeBuilder};
 
 use std::ffi::{CStr, c_char, c_void};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 // Import ABI types from tablegen
@@ -273,7 +274,7 @@ pub struct Parser {
     language: Option<&'static TSLanguage>,
     stack: Vec<StackEntry>,
     timeout_micros: u64,
-    cancellation_flag: Option<*const AtomicBool>,
+    cancellation_flag: Option<Arc<AtomicBool>>,
     lexer: Option<Lexer>,
     // An invalid successful callback terminates this parse. The final
     // raw error carries its byte position, even after prior recovery.
@@ -343,13 +344,12 @@ impl Parser {
         self.timeout_micros = timeout;
     }
 
-    /// Sets an atomic flag that, when set to `true`, cancels the current parse.
+    /// Sets a shared flag that cancels a parse once it becomes `true`.
     ///
-    /// # Safety
-    ///
-    /// The caller must ensure the pointed-to [`AtomicBool`] outlives the parse
-    /// operation.
-    pub fn set_cancellation_flag(&mut self, flag: Option<*const AtomicBool>) {
+    /// Keep a clone of the [`Arc`] to cancel from another thread. The parser
+    /// holds the flag until it is replaced or cleared with `None`, so later
+    /// parses observe it too.
+    pub fn set_cancellation_flag(&mut self, flag: Option<Arc<AtomicBool>>) {
         self.cancellation_flag = flag;
     }
 
@@ -540,22 +540,19 @@ impl Parser {
             }
 
             // Check cancellation
-            if let Some(flag) = self.cancellation_flag {
-                // SAFETY: `flag` is a raw pointer to an AtomicBool provided by the caller.
-                // The caller guarantees the pointer remains valid for the duration of the parse.
-                // Relaxed ordering is sufficient for a cancellation check.
-                unsafe {
-                    if (*flag).load(Ordering::Relaxed) {
-                        errors.push(ParseError {
-                            work_limit: None,
-                            position,
-                            point,
-                            expected: vec![],
-                            found: 0,
-                        });
-                        break;
-                    }
-                }
+            if self
+                .cancellation_flag
+                .as_ref()
+                .is_some_and(|flag| flag.load(Ordering::Relaxed))
+            {
+                errors.push(ParseError {
+                    work_limit: None,
+                    position,
+                    point,
+                    expected: vec![],
+                    found: 0,
+                });
+                break;
             }
 
             // Get current state
@@ -1912,6 +1909,41 @@ impl ParsedNode {
                 _ => "unknown",
             }
         }
+    }
+
+    /// Look through hidden nodes that hold exactly one value.
+    ///
+    /// LR reduction never builds such a node: it returns the child itself.
+    /// The streaming GLR tree keeps it, so a positional constructor slot
+    /// uses this to see the same value for either parser.
+    pub(crate) fn through_hidden_unary(&self) -> &Self {
+        let mut node = self;
+        while node.is_hidden() && !node.is_error && !node.is_missing {
+            let mut values = node.children.iter().filter(|child| !child.is_extra);
+            match (values.next(), values.next()) {
+                (Some(value), None) => node = value,
+                _ => break,
+            }
+        }
+        node
+    }
+
+    fn is_hidden(&self) -> bool {
+        let Some(language) = self.language else {
+            return false;
+        };
+        // SAFETY: `language` outlives this node, as in `kind`. Metadata has
+        // one entry for each symbol and `symbol` is bounds-checked first.
+        let metadata = unsafe {
+            let language = &*language;
+            if language.symbol_metadata.is_null() || u32::from(self.symbol) >= language.symbol_count
+            {
+                return false;
+            }
+            *language.symbol_metadata.add(usize::from(self.symbol))
+        };
+        // The same visibility bits as the parser's `is_hidden_symbol`.
+        metadata & 0x04 != 0 || metadata & 0x01 == 0
     }
 
     /// Returns the field name for this node within its parent, when the

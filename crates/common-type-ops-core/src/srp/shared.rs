@@ -14,15 +14,16 @@ pub(super) fn last_segment_mut(ty: &mut Type) -> Option<&mut syn::PathSegment> {
     }
 }
 
+/// The first angle-bracketed argument, when it is a type.
+///
+/// Rust also parses `Vec<>`, `Vec<'a>` and `Vec<0>`. Those name no inner type,
+/// so callers keep the outer type and can report where it was written.
 pub(super) fn first_generic_type(arguments: &PathArguments) -> Option<Type> {
-    match arguments {
-        PathArguments::AngleBracketed(angle) => {
-            if let Some(GenericArgument::Type(inner)) = angle.args.first().cloned() {
-                Some(inner)
-            } else {
-                panic!("argument in angle brackets must be a type")
-            }
-        }
+    let PathArguments::AngleBracketed(angle) = arguments else {
+        return None;
+    };
+    match angle.args.first()? {
+        GenericArgument::Type(inner) => Some(inner.clone()),
         _ => None,
     }
 }

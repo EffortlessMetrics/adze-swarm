@@ -29,6 +29,7 @@ shared_seams = [
     "macro/tests/pattern_leaf_native.rs",
     "common/src/lib.rs",
     "runtime/src/document/tree_builder.rs",
+    "runtime/src/document/vector_fields.rs",
     "runtime/src/document/typed_conversion.rs",
     "runtime/tests/fielded_cardinality_generated.rs",
     "tool/src/pure_rust_builder/vector_fields.rs",

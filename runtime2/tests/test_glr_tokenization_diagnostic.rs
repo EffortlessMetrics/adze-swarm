@@ -100,7 +100,7 @@ fn test_parse_table_structure() {
 /// Diagnostic Test 2: Verify symbol metadata configuration
 #[test]
 fn test_symbol_metadata_setup() {
-    let metadata = vec![
+    let metadata = [
         SymbolMetadata {
             is_terminal: true,
             is_visible: false,
@@ -135,7 +135,7 @@ fn test_symbol_metadata_setup() {
 /// Diagnostic Test 3: Verify token patterns configuration
 #[test]
 fn test_token_patterns_setup() {
-    let patterns = vec![
+    let patterns = [
         RuntimeTokenPattern {
             symbol_id: SymbolId(0),
             matcher: Matcher::Regex(regex::Regex::new(r"$").unwrap()),

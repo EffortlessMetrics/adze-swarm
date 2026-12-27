@@ -5,7 +5,7 @@
 
 use adze_glr_core::{FirstFollowSets, ParseTable, build_lr1_automaton};
 use adze_ir::{
-    Associativity, Grammar, ProductionId, Rule, Symbol, SymbolId, Token as IrToken,
+    Grammar, ProductionId, Rule, Symbol, SymbolId, Token as IrToken,
     TokenPattern as IrTokenPattern, builder::GrammarBuilder,
 };
 use adze_runtime::{Language, Parser, Token, language::SymbolMetadata};
@@ -48,7 +48,7 @@ fn leak_table(grammar: &Grammar) -> &'static ParseTable {
 /// Build a Language for a grammar where tokens are identified by simple byte
 /// scanning.  `tokens` maps symbol-id → literal string.
 fn build_language(
-    grammar: &Grammar,
+    _grammar: &Grammar,
     table: &'static ParseTable,
     symbol_names: Vec<&str>,
     metadata: Vec<SymbolMetadata>,
@@ -82,10 +82,8 @@ fn build_language(
                         while end < src.len() && src[end].is_ascii_digit() {
                             end += 1;
                         }
-                        if end > start {
-                            if best.map_or(true, |(_, blen)| end - start > blen) {
-                                best = Some((kind, end - start));
-                            }
+                        if end > start && best.is_none_or(|(_, blen)| end - start > blen) {
+                            best = Some((kind, end - start));
                         }
                     } else if lit == "<ident>" {
                         // match [a-zA-Z_][a-zA-Z0-9_]*
@@ -99,14 +97,12 @@ fn build_language(
                                 end += 1;
                             }
                         }
-                        if end > start {
-                            if best.map_or(true, |(_, blen)| end - start > blen) {
-                                best = Some((kind, end - start));
-                            }
+                        if end > start && best.is_none_or(|(_, blen)| end - start > blen) {
+                            best = Some((kind, end - start));
                         }
                     } else if src[pos..].starts_with(lit.as_bytes()) {
                         let len = lit.len();
-                        if best.map_or(true, |(_, blen)| len > blen) {
+                        if best.is_none_or(|(_, blen)| len > blen) {
                             best = Some((kind, len));
                         }
                     }

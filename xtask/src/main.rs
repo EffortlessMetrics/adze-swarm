@@ -25,7 +25,6 @@ mod executed_proof;
 mod fixtures;
 mod golden;
 mod goto_indexing;
-mod grammar_json;
 mod lint;
 mod local_registry;
 mod local_release_capture;
@@ -68,7 +67,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Generate golden test files from tree-sitter
+    /// Generate golden node types (from the tree-sitter CLI, except arithmetic)
     GenerateGolden {
         /// Grammar to generate golden files for
         #[arg(value_enum)]
@@ -77,7 +76,7 @@ enum Commands {
         #[arg(short, long)]
         force: bool,
     },
-    /// Compare generated output against golden files
+    /// Compare Adze's node types with one grammar's golden file
     DiffGolden {
         /// Grammar to compare
         #[arg(value_enum)]
@@ -86,7 +85,7 @@ enum Commands {
         #[arg(short, long)]
         verbose: bool,
     },
-    /// Update golden files with current output
+    /// Update the arithmetic golden file with Adze's current output
     UpdateGolden {
         /// Grammar to update
         #[arg(value_enum)]
@@ -104,7 +103,9 @@ enum Commands {
         #[arg(short, long, default_value = "./corpus")]
         target: String,
     },
-    /// Test grammars against Tree-sitter corpus
+    /// Check that Adze can build a parser from each downloaded grammar.
+    ///
+    /// Does not run the parsers or the grammars' own corpus tests.
     TestCorpus {
         /// Path to corpus directory
         #[arg(short, long, default_value = "./corpus")]
@@ -113,7 +114,7 @@ enum Commands {
         #[arg(short, long, default_value = "./target/corpus-results")]
         output: String,
     },
-    /// Test a specific grammar from the corpus
+    /// Check that Adze can build a parser from one downloaded grammar
     TestGrammar {
         /// Grammar name (e.g., javascript, rust, python)
         grammar: String,
@@ -136,15 +137,15 @@ enum Commands {
         #[arg(short, long, default_value = "./dashboard")]
         dir: String,
     },
-    /// Test top 20 grammars for compatibility
+    /// Download 20 popular grammars and check that Adze can build a parser from each
     TestGrammars {
         /// Output format
         #[arg(short, long, value_enum, default_value = "markdown")]
         format: OutputFormat,
     },
-    /// Test local grammar examples
+    /// Build a parser from each local grammar example
     TestLocal,
-    /// Test fixture grammars with pure-Rust backend
+    /// Build a parser from a grammar submodule with the pure-Rust backend
     TestPureRust {
         /// Grammar to test (python, rust, c)
         #[arg(value_enum)]
@@ -167,7 +168,7 @@ enum Commands {
         /// Profile type: cpu or memory
         #[arg(value_enum)]
         profile_type: ProfileType,
-        /// Grammar to profile
+        /// Grammar to profile (only arithmetic has a parser benchmark)
         #[arg(value_enum)]
         grammar: ProfileGrammar,
         /// Fixture size
@@ -569,16 +570,12 @@ impl From<ProfileType> for profile::ProfileType {
 
 #[derive(clap::ValueEnum, Clone, Copy, Debug)]
 enum ProfileGrammar {
-    Python,
-    Javascript,
     Arithmetic,
 }
 
 impl From<ProfileGrammar> for profile::ProfileGrammar {
     fn from(pg: ProfileGrammar) -> Self {
         match pg {
-            ProfileGrammar::Python => profile::ProfileGrammar::Python,
-            ProfileGrammar::Javascript => profile::ProfileGrammar::Javascript,
             ProfileGrammar::Arithmetic => profile::ProfileGrammar::Arithmetic,
         }
     }
@@ -824,29 +821,24 @@ fn run_cli() -> Result<()> {
             golden::generate_golden(&sh, grammar, force)?;
         }
         Commands::DiffGolden { grammar, verbose } => {
-            golden::diff_golden(&sh, grammar, verbose)?;
+            golden::diff_golden(grammar, verbose)?;
         }
         Commands::UpdateGolden { grammar } => {
-            golden::update_golden(&sh, grammar)?;
+            golden::update_golden(grammar)?;
         }
         Commands::TestGolden { verbose } => {
-            golden::test_all_golden(&sh, verbose)?;
+            golden::test_all_golden(verbose)?;
         }
         Commands::DownloadCorpus { target } => {
             corpus::download_corpus(std::path::Path::new(&target))?;
         }
         Commands::TestCorpus { corpus, output } => {
             let runner = corpus::CorpusRunner::new(corpus.into(), output.into());
-            let results = runner.run_all()?;
-            println!(
-                "\nCorpus test complete: {:.1}% pass rate",
-                results.pass_rate
-            );
+            runner.run_all()?;
         }
         Commands::TestGrammar { grammar, corpus } => {
             let runner = corpus::CorpusRunner::new(corpus.into(), "./target/corpus-results".into());
-            let result = runner.test_grammar(&grammar)?;
-            println!("Grammar {} status: {:?}", grammar, result.status);
+            runner.run_one(&grammar)?;
         }
         Commands::DashboardData { input, output } => {
             dashboard::generate_dashboard_data(
@@ -857,14 +849,14 @@ fn run_cli() -> Result<()> {
         Commands::InitDashboard { dir } => {
             dashboard::init_dashboard(std::path::Path::new(&dir))?;
         }
-        Commands::TestGrammars { format: _ } => {
-            test_grammars::run_corpus_tests()?;
+        Commands::TestGrammars { format } => {
+            test_grammars::run_corpus_tests(format)?;
         }
         Commands::TestLocal => {
             test_local_grammars::test_local_grammars()?;
         }
         Commands::TestPureRust { grammar, verbose } => {
-            test_grammars::test_pure_rust(&sh, grammar, verbose)?;
+            test_grammars::test_pure_rust(grammar, verbose)?;
         }
         Commands::Bench {
             save_baseline,
@@ -881,13 +873,13 @@ fn run_cli() -> Result<()> {
             profile::profile(&sh, profile_type.into(), grammar.into(), size.into(), json)?;
         }
         Commands::SaveBaseline { version } => {
-            baseline::save_baseline(&sh, &version)?;
+            baseline::save_baseline(&proof::workspace_root()?, &version)?;
         }
         Commands::CompareBaseline {
             baseline_version,
             threshold,
         } => {
-            baseline::compare_baseline(&sh, &baseline_version, threshold)?;
+            baseline::compare_baseline(&proof::workspace_root()?, &baseline_version, threshold)?;
         }
         Commands::PerfReceipt {
             profile,

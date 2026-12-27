@@ -93,6 +93,7 @@ See [Grammar examples](grammar-examples.md) for more tested shapes.
 | `try_transform` on a leaf | Accepts a conversion that returns `Result`. An error preserves the token range. | [Fallible conversion](parser-cookbook.md#fallible-numeric-conversion) |
 | `#[adze::extra]` | Defines whitespace/comments or other skipped tokens. | Covered by parser proof; scanner-heavy uses may be experimental |
 | `#[adze::prec_left(...)]`, `#[adze::prec_right(...)]` | Defines precedence/associativity for expression grammars. | Stable for documented arithmetic shapes |
+| `#[adze::prec_dynamic(...)]` | Scores a rule from -128 to 127. The GLR parser selects the complete tree with the highest total. | Unstable. Needs the `glr` feature |
 
 See [Getting Started](../tutorials/getting-started.md) and the
 [Parser Cookbook](./parser-cookbook.md) for complete examples.
@@ -168,6 +169,9 @@ S-expression, and `SExpr::to_canonical_sexpr()` /
 helper values. The parser accepts at most 1,024 nested lists and returns an
 error for deeper text, which the writers can still produce. `Display for SExpr` remains the historical raw/debug formatter,
 so use the canonical methods when a roundtrip string is required.
+
+`tree_to_json()`, `node_to_json()` and the JSON tree serializers return an error
+for a tree nested deeper than 1,024 levels.
 
 This is a helper surface, not a Stable README product claim. Core parse-table
 serialization is the Stable serialization row; document JSON and runtime

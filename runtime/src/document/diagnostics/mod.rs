@@ -6,7 +6,6 @@ mod node_matching;
 mod spans;
 
 pub(super) use node_matching::attach_related_nodes;
-pub(in crate::document) use node_matching::is_error_parse_node;
 use spans::first_error_record;
 
 pub(super) fn build_diagnostics(

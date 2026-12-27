@@ -13,7 +13,9 @@ pub use field_projection::{FieldProjectionError, FieldProjectionView, ProjectedT
 mod diagnostics;
 #[cfg(feature = "serialization")]
 mod json_projection;
+mod node_diagnostics;
 mod runtime_metadata;
+mod source_nodes;
 mod source_position;
 mod syntax_tree;
 mod tree_builder;
@@ -27,8 +29,10 @@ use diagnostics::{attach_related_nodes, build_diagnostics};
 use json_projection::{
     ambiguity_to_json, diagnostic_to_json, document_to_json_string, node_to_document_json,
 };
+use node_diagnostics::NodeDiagnostics;
 pub(crate) use runtime_metadata::{DocumentFieldSchema, DocumentRuntime};
 pub use runtime_metadata::{IncrementalFallbackReason, ParseMetadata};
+pub(crate) use source_nodes::{SourceNode, SourceNodes};
 #[cfg(any(test, all(feature = "runtime-e2e", feature = "pure-rust")))]
 pub(crate) use source_position::index_build_stats;
 pub use source_position::{DocumentPoint, PointRange};
@@ -113,8 +117,9 @@ struct DocumentSnapshot {
     source: String,
     syntax: SyntaxTree,
     language: LanguageMetadata,
-    projection: field_projection::ProjectionIndex,
+    projection: field_projection::Projection,
     diagnostics: Vec<ParseDiagnostic>,
+    node_diagnostics: NodeDiagnostics,
     #[cfg(all(feature = "pure-rust", feature = "glr"))]
     streaming_rejection: Option<StreamingRejection>,
     ambiguities: Vec<crate::glr_parser::AmbiguitySummary>,
@@ -157,7 +162,7 @@ impl AdzeDocument {
 
     pub(crate) fn from_parse_result_with_diagnostics(
         source: &IndexedSource<'_>,
-        root: ParseNode,
+        root: SourceNodes<'_>,
         error_count: usize,
         runtime: DocumentRuntime<'_>,
         diagnostics: Vec<ParseDiagnostic>,
@@ -174,7 +179,7 @@ impl AdzeDocument {
 
     pub(crate) fn from_parse_result_with_diagnostics_and_ambiguities(
         source: &IndexedSource<'_>,
-        mut root: ParseNode,
+        mut root: SourceNodes<'_>,
         error_count: usize,
         runtime: DocumentRuntime<'_>,
         diagnostics: Vec<ParseDiagnostic>,
@@ -231,13 +236,15 @@ impl AdzeDocument {
     ) -> Self {
         let mut diagnostics = diagnostics;
         attach_related_nodes(&syntax, &mut diagnostics);
+        let node_diagnostics = NodeDiagnostics::new(&diagnostics);
         let mut document = Self {
             snapshot: Arc::new(DocumentSnapshot {
                 source: source.to_owned(),
-                projection: field_projection::ProjectionIndex::default(),
+                projection: field_projection::Projection::default(),
                 syntax,
                 language,
                 diagnostics,
+                node_diagnostics,
                 #[cfg(all(feature = "pure-rust", feature = "glr"))]
                 streaming_rejection: None,
                 ambiguities,
@@ -506,9 +513,9 @@ impl AdzeDocument {
         node_id: NodeId,
     ) -> impl Iterator<Item = &ParseDiagnostic> + '_ {
         self.snapshot
-            .diagnostics
-            .iter()
-            .filter(move |diagnostic| diagnostic.related_nodes.contains(&node_id))
+            .node_diagnostics
+            .indices(node_id)
+            .filter_map(|index| self.snapshot.diagnostics.get(index))
     }
 
     /// Extract a typed AST from this document's selected tree.
@@ -1482,11 +1489,17 @@ impl LanguageMetadata {
 
     /// Return metadata for a symbol id.
     pub fn symbol(&self, symbol_id: SymbolId) -> Option<&NodeKind> {
-        let index = self
-            .symbols
-            .binary_search_by_key(&symbol_id, NodeKind::symbol_id)
-            .ok()?;
-        self.symbols.get(index)
+        // Most languages number their symbols without gaps from zero.
+        self.symbols
+            .get(usize::from(symbol_id.0))
+            .filter(|kind| kind.symbol_id() == symbol_id)
+            .or_else(|| {
+                let index = self
+                    .symbols
+                    .binary_search_by_key(&symbol_id, NodeKind::symbol_id)
+                    .ok()?;
+                self.symbols.get(index)
+            })
     }
 
     /// An unknown alias still has its own ID, but inherits presentation
@@ -2328,11 +2341,7 @@ impl<'doc> AdzeNode<'doc> {
 
     /// Return diagnostics directly related to this node.
     pub fn diagnostics(&self) -> impl Iterator<Item = &'doc ParseDiagnostic> + 'doc {
-        let node_id = self.id;
-        self.document
-            .diagnostics()
-            .iter()
-            .filter(move |diagnostic| diagnostic.related_nodes.contains(&node_id))
+        self.document.diagnostics_for_node(self.id)
     }
 }
 
@@ -2913,7 +2922,7 @@ mod tests {
         // non-Complete, with empty diagnostics and no error/missing nodes.
         let document = AdzeDocument::from_parse_result_with_diagnostics(
             &IndexedSource::new(source),
-            root,
+            SourceNodes::from_parse_node(&root),
             2,
             DocumentRuntime {
                 language_name: "fielded",
