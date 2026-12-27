@@ -343,7 +343,14 @@ fn blank_characters_belong_to_the_newline_before_them_only() {
 
 #[test]
 fn the_first_of_two_equal_patterns_wins() {
-    same!(tokens, TOKENS, "#include a", "# include a", "#includes;", "#other;");
+    same!(
+        tokens,
+        TOKENS,
+        "#include a",
+        "# include a",
+        "#includes;",
+        "#other;"
+    );
 }
 
 #[test]
