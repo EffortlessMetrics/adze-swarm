@@ -40,6 +40,7 @@ stability claims; rows below link to that file instead of restating tiers.
 | Named-field struct variants + two precedence levels | `example/src/fielded_precedence_typed_cst_contract.rs` | `1 + 2 * 3` parses as `Add { left: 1, right: Mul { left: 2, right: 3 } }` | pure-rust | Proved (`test_named_fields_precedence_levels_exact_shape`) |
 | `parse()` / `parse_document().ast()` agreement | `example/src/fielded_precedence_typed_cst_contract.rs` | Document-extracted AST equals the typed `parse()` value for `1 + 2 * 3` | pure-rust | Proved (`test_parse_and_document_when_clean_input_ast_agrees`) |
 | Fallible leaf transforms (`try_transform`, #864) | `example/src/typed_ast_contract.rs`, `example/src/fallible_transforms.rs` | Valid values keep exact typed shape; overflowing digits return `ConversionFailed` over the token byte range from `parse()`, `parse_document().ast()`, and node-targeted extraction | pure-rust | Proved (`test_fallible_transform_overflow_structured_error`; sibling harness `runtime/tests/fallible_transforms.rs`) |
+| Inline operators and same-arity token alternatives | [Generated consumer](../../tool/tests/fixtures/native_dense_actions/alternatives.rs) | Exact values for `1+2`, `1 × 2` and selected mixed operators. The literal `_/[0-9]+/` stays distinct from a digit pattern with that display name. A tie runs no conversions. | pure-rust, GLR | Proved by [three downstream tests](#inline-rust-constructors-with-the-same-number-of-children) in `native_dense_actions` |
 | Generated C parser with fallible leaves | [Downstream consumer](../../tool/tests/fixtures/tree_sitter_transforms/lib.rs) | `λ 255 mm` yields a measure with count 255 and unit Mm. `λ 256 mm` fails conversion at bytes 3..6. Lexical newtypes, named and tuple fields, referenced types, enum variants and nested arithmetic preserve their typed values. | `tree-sitter-standard` and `tree-sitter-c2rust` separately | Checked by `cargo test --locked -p adze-tool --test generated_tree_sitter_transforms -- --nocapture` (1 harness, 17 tests on each backend, no ignored or filtered cases). See [C parser details](#generated-c-parser-extraction). |
 | `Option<T>` and optional fields | `example/src/optionals.rs` | Present/absent combinations of `Option<i32>`, `Spanned<Option<Number>>`, and `Option<()>` return exact values; nested span is the value range or zero-width when absent; optional-leaf overflow is `ConversionFailed` over the token range | pure-rust | Proved (`test_optional_fields_exact_values_and_overflow`) |
 | Delimited non-empty repetition (`Spanned<Vec<Spanned<String>>>`, comma) | `example/src/csv_list.rs` | `alpha, beta` yields exact `[("alpha",(0,5)),("beta",(7,11))]`, container `(0,11)`; empty/leading/trailing delimiters rejected | pure-rust | Proved (`test_delimited_nonempty_repetition_exact_values`) |
@@ -51,6 +52,31 @@ stability claims; rows below link to that file instead of restating tiers.
 | One field with required, optional and repeated values | [Annotated mixed fields](../../tool/tests/fixtures/native_dense_actions/mixed.rs) | In `(12ok:4,abc,_,4)` the `value` field contains six nodes in source order. The `part` field selects a number or a word and is absent for `_`. The query selects the named entries. Direct and document extraction convert each selected spelling once. [Literal and regex identities](../../tool/tests/fixtures/native_dense_actions/mixed_terminals.rs) follow the selected terminal even when a separate rule interns a literal. Regenerate native parsers when adopting the updated macro. The literal `/[0-9]+/` and digits have distinct native terminal identities despite their shared display name. A shared token needs a distinct field or wrapper to choose a converter. | Generated Rust, dense and compressed tables | Proved by `cargo test --locked -p adze-tool --test native_dense_actions -- --nocapture`. One outer test requires ten named cases in both LR and GLR profiles, plus the mixed-field and IR sequence queries selected by exact name. |
 | Nullable list and missing tail entries | [`repetitions::grammar3`](../../example/src/repetitions.rs) | Empty input yields `[]` at `0..0` with metadata 123. In `1,, 2,`, absent slots at `2..2` and `6..6` preserve their order between and after the numbers. A leading blank is rejected. Overflow after a gap reports `ConversionFailed` at `4..14` through typed parse and document extraction. | pure-rust | Proved (`test_nullable_list_empty_and_missing_entries`). |
 | Hidden wrapper and hidden supertype on a field | [Generated native consumer](../../tool/tests/fixtures/native_dense_actions/visibility.rs) | `123!` selects `part_number()` and `abc!` selects `part_name()` at bytes 0..3. The same named IDs reach checked query captures. `ab!3` preserves both field positions. A field on the inner wrapper, an optional field and a nonempty list keep the selected values. A scanner-only alternative preserves the number accessor. The `special` tag distinguishes a direct alternative even beside a transparent wrapper. The omitted field on `!` preserves `tail()` when another arm uses an optional, repetition, choice or sequence. The compressed GLR fixtures also check the whole nominal field when present. Both profiles reject stale unary alternatives or subtype facts on a nested cast. A direct compound declaration keeps its whole field. With a hidden helper for a named, literal or optional pair, `!` still yields `tail()` and LR explicitly refuses the elided compound on `1a!`. | Native deterministic LR and streaming GLR | Proved by `cargo test --locked -p adze-tool --test native_dense_actions -- --nocapture`. One harness, 40 LR and 42 GLR cases, then three query cases and one query case with GLR enabled. Zero ignored. See the [projection contract](../reference/generated-field-schema-transport.md#fields-declared-through-hidden-supertypes). |
+
+## Inline Rust constructors with the same number of children
+
+Two unannotated binary alternatives can both produce an `Expr` with
+three children. In the [operator grammar](../../tool/tests/fixtures/native_dense_actions/alternatives.rs),
+`1+2` yields `Add(Number(1), (), Number(2))` and `1 × 2` yields
+`Mul(Number(1), (), Number(2))`. The operator identifies the constructor
+even when the parser keeps both alternatives inline. This preserves the
+tree the parser selected. Use precedence annotations when grouping matters.
+
+Generated Rust extraction compares mandatory token positions shared by
+the alternatives. Whitespace extras and skipped Rust fields do not take
+a position. The comparison uses the selected terminal kind, pattern
+column and literal bytes without trying conversions. If the tokens cannot
+distinguish the alternatives, extraction returns an error. Give the
+variants distinct syntax or use `#[adze::no_inline]` to preserve their
+wrapper nodes. Keep the macro and generator versions together.
+
+Run `cargo test --locked -p adze-tool --test native_dense_actions -- --nocapture`.
+The three `alternatives::` tests run in the generated default and GLR
+consumers. They cover operator values, tuple and named constructors,
+overlapping signatures, conversion counts and precise failure locations.
+The discriminator does not cover optional or repeated slots. Separately,
+lexical selection can make a later suffix unreachable when alternatives
+begin with identical regex leaves. Track that producer case in #876.
 
 ## Generated C parser extraction
 

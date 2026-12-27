@@ -49,6 +49,11 @@ serde_json = "1"
     )
     .unwrap();
     std::fs::write(
+        dir.join("src/alternatives.rs"),
+        include_str!("fixtures/native_dense_actions/alternatives.rs"),
+    )
+    .unwrap();
+    std::fs::write(
         dir.join("src/mixed.rs"),
         include_str!("fixtures/native_dense_actions/mixed.rs"),
     )
@@ -90,6 +95,9 @@ serde_json = "1"
             String::from_utf8_lossy(&output.stderr)
         );
         let mut cases = vec![
+            "alternatives::selected_operators_and_conversions",
+            "alternatives::literal_and_pattern_slots_are_jointly_discriminating",
+            "alternatives::indistinguishable_constructors_do_not_run_converters",
             "test_ranked_single_fields_compete_at_the_completed_rule",
             "test_later_suffix_distinguishes_equal_wrappers_without_an_early_reduction",
             "test_list_starters_cannot_erase_an_unrelated_reduction",

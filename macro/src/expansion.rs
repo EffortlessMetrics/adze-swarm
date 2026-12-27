@@ -8,6 +8,8 @@ use proc_macro2::Span;
 use quote::{ToTokens, quote};
 use syn::{parse::Parse, punctuated::Punctuated, *};
 
+mod alternatives;
+
 /// The `transform` and `try_transform` expressions declared on one leaf.
 struct LeafTransforms {
     transform: Option<Expr>,
@@ -1280,6 +1282,7 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                         Ok(detection_expr)
                     }).collect::<Result<Vec<_>>>()?;
 
+                    let inline_alternatives = alternatives::inline_alternatives(&e, &kind)?;
                     let unique_shape_variant_detection = e.variants.iter().filter_map(|v| {
                         let arity = shape_arity(v)?;
                         let arity_is_unique = variant_arity_counts
@@ -1470,6 +1473,7 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                         #(#selected_fields)*
                         #(#variant_detection_logic)*
                         #shape_detection
+                        #(#inline_alternatives)*
                         #leaf_detection
                         ::core::result::Result::Err(::adze::errors::ParseError {
                             reason: ::adze::errors::ParseErrorReason::UnexpectedToken(#detail),

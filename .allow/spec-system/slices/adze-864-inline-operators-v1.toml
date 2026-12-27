@@ -1,0 +1,34 @@
+schema_version = "2.0"
+id = "adze.slice.864.inline-operators.v1"
+generation = 1
+source_issue = "issue:864"
+design_reference = "ADZE-SPEC-0004#fallible-typed-extraction"
+change_class = "behavior_change"
+claim_boundary = "Distinguish equal-arity inline Rust constructors by mandatory selected terminal slots. Convert each selected leaf once per extraction, retaining the token span on failure. Leave indistinguishable constructors unresolved."
+non_goals = ["No lexer, grammar lowering, table, selected-tree, open Extract, C provider or support-tier change. Variable-width inputs do not acquire a positional discriminator."]
+return_conditions = ["Run the native dense consumer, GLR failure and downstream Extract controls, both generated C backends and both macro profiles after changing inline dispatch or token identity."]
+owned_seams = [
+    "macro/src/expansion/alternatives.rs",
+    "tool/tests/fixtures/native_dense_actions/alternatives.rs",
+]
+shared_seams = [
+    "macro/src/expansion.rs",
+    "tool/tests/fixtures/native_dense_actions/build.rs",
+    "tool/tests/fixtures/native_dense_actions/lib.rs",
+    "tool/tests/native_dense_actions.rs",
+    "docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md",
+]
+forbidden_seams = ["tool/src", "runtime/src", "ir/src", "tablegen/src", "glr-core/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0004#fallible-typed-extraction"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
