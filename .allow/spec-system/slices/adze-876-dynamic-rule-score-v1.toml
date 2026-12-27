@@ -1,0 +1,30 @@
+schema_version = "2.0"
+id = "adze.slice.876.dynamic-rule-score.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0007#canonical-ambiguity-summary"
+change_class = "behavior_change"
+claim_boundary = "Declare a signed score on an annotated rule, carry it through the generated table and use it to select among complete GLR readings."
+non_goals = ["No score for the deterministic engine, combined static and dynamic levels, selection order change, ABI layout change or support tier change."]
+return_conditions = ["Rerun the generated selection tests when production metadata, reduce action emission or forest selection changes."]
+owned_seams = [
+    "example/src/dynamic_precedence.rs",
+    "runtime/tests/dynamic_precedence.rs",
+]
+shared_seams = [
+    "docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md",
+]
+forbidden_seams = ["glr-core", "ir/src", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0007#canonical-ambiguity-summary"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
