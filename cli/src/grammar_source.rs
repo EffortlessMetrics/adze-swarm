@@ -27,8 +27,24 @@ pub(super) fn syntax_error(path: &Path, text: &str, error: &syn::Error) -> anyho
     } else {
         (start.line, start.column + 1)
     };
+    // The tokenizer reports an unmatched bracket or quote only by position.
+    let found = text
+        .strip_prefix('\u{feff}')
+        .unwrap_or(text)
+        .lines()
+        .nth(line.saturating_sub(1))
+        .and_then(|line| line.chars().nth(column.saturating_sub(1)));
+    let reason = match (error.to_string(), found) {
+        (reason, Some(found)) if reason == "cannot parse string into token stream" => match found {
+            '(' | '[' | '{' => format!("this `{found}` has no matching closing bracket"),
+            ')' | ']' | '}' => format!("this `{found}` does not match an open bracket"),
+            '"' | '\'' => format!("this quote starts a literal that is never closed ({reason})"),
+            _ => format!("cannot read Rust code from `{found}` on"),
+        },
+        (reason, _) => reason,
+    };
     anyhow!(
-        "Grammar syntax is invalid: {}:{line}:{column}: {error}",
+        "Grammar syntax is invalid: {}:{line}:{column}: {reason}",
         path.display()
     )
 }

@@ -788,3 +788,67 @@ fn a_file_module_in_a_block_needs_an_explicit_path() {
         .stderr(predicate::str::contains("Could not find module file").not())
         .stderr(predicate::str::contains("lib.rs:1:10"));
 }
+
+#[test]
+fn unmatched_brackets_and_quotes_are_named_at_their_position() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path();
+    for (from, to, position, reason) in [
+        // The struct never closes, so the module keeps its last brace.
+        ("yes: (),\n    }", "yes: (),", "2:17", "`{` has no matching"),
+        ("\"yes\")]", "\"yes\"]", "5:34", "`]` does not match"),
+        (
+            "yes: (),\n    }",
+            "yes: (),\n    }}",
+            "8:1",
+            "`}` does not match",
+        ),
+        ("\"yes\"", "\"yes", "5:29", "quote starts a literal"),
+    ] {
+        fs::write(path.join("grammar.rs"), GOOD.replace(from, to)).unwrap();
+        for name in ["check", "build"] {
+            grammar_command(path, name, "grammar.rs")
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains(format!("grammar.rs:{position}:")))
+                .stderr(predicate::str::contains(reason));
+        }
+    }
+}
+
+#[test]
+fn a_misspelled_attribute_and_an_ignored_setting_are_located() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path();
+    for (from, to, reasons) in [
+        (
+            "adze::leaf",
+            "adze::leef",
+            ["grammar.rs:5:9:", "Did you mean `#[adze::leaf]`?"],
+        ),
+        (
+            "pub yes: (),",
+            "pub yes: (),\n#[adze::delimited(\",\")]\npub more: Vec<Choice>,",
+            ["grammar.rs:7:19:", "field `more`"],
+        ),
+        (
+            "\"choice\"",
+            "\"my choice\"",
+            ["grammar.rs:1:17:", "cannot be used in a function name"],
+        ),
+        (
+            "#[adze::language]",
+            "",
+            ["grammar.rs:2:9:", "#[adze::language]"],
+        ),
+    ] {
+        fs::write(path.join("grammar.rs"), GOOD.replacen(from, to, 1)).unwrap();
+        for name in ["check", "build", "stats"] {
+            let mut command = grammar_command(path, name, "grammar.rs").assert().failure();
+            for reason in reasons {
+                command = command.stderr(predicate::str::contains(reason));
+            }
+        }
+    }
+    assert!(!path.join("generated").exists());
+}

@@ -218,6 +218,7 @@ fn unit_variant_creates_separate_rule() {
             #[adze::language]
             pub enum Kind {
                 Alpha(#[adze::leaf(pattern = r"[a-z]+")] String),
+                #[adze::leaf(text = "-")]
                 Empty,
             }
         }

@@ -1,0 +1,25 @@
+schema_version = "2.0"
+id = "adze.slice.875.grammar-mistakes.v1"
+generation = 1
+source_issue = "issue:875"
+design_reference = "ADZE-SPEC-0005#invalid-input-diagnostics"
+change_class = "behavior_change"
+claim_boundary = "Stop generation at the author's declaration for an unknown adze attribute, a repeat or delimited setting that lowering would ignore, an empty enum or struct, a grammar name that cannot name a function, a missing root and a root that no finite input can match. Name unmatched brackets and quotes in the CLI."
+non_goals = ["No change to grammars that generate a usable parser, to a leaf with both text and pattern, to unreachable alternatives beside a usable root, or to the attribute macros."]
+return_conditions = ["Rerun the grammar mistake controls when an attribute, a list setting or expansion of declarations changes."]
+owned_seams = ["tool/src/expansion/checks.rs", "tool/tests/grammar_mistakes.rs"]
+shared_seams = ["tool/src/expansion.rs", "cli/src/grammar_source.rs", "docs/reference/diagnostics-and-recovery.md"]
+forbidden_seams = ["runtime/src", "macro/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0005#invalid-input-diagnostics"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

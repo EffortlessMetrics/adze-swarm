@@ -49,6 +49,25 @@ Both paths retain best-effort discovery of nested modules. Use
 `adze check src/lib.rs` to check required imports in a generated starter.
 Cargo's `build_parsers` entry point still terminates a failing build script.
 
+These mistakes stop `adze check`, `adze build` and a Cargo build at the
+declaration, with a one-based line and character column:
+
+| Mistake | What the error says |
+| --- | --- |
+| `#[adze::leef(...)]` | The attribute is unknown. A name within two edits of a known one is suggested. |
+| `#[adze::repeat(nonempty = true)]` or `non_empty = 1` | The only setting is `non_empty`, and it takes `true` or `false`. |
+| `#[adze::delimited(",")]` | The separator must be a field, such as `#[adze::delimited(#[adze::leaf(text = ",")] ())]`. |
+| `repeat` or `delimited` on a field that is not a `Vec` | The attribute only applies to a list. |
+| A `()` field, a unit struct or a unit variant without `#[adze::leaf]` | It needs the text to read, as `#[adze::leaf(text = "...")]`. |
+| A struct with no field to read, or an enum without variants | Nothing can match the type. |
+| A root whose every form needs another copy of some type | No input can match that type. Add a variant that ends, or make the field optional. |
+| `#[adze::grammar("my grammar")]` | The name must work inside a function name. |
+| No type marked `#[adze::language]` | The error points at the grammar module. |
+
+A leaf that sets both `text` and `pattern` is accepted, and `pattern` is
+used. A variant that can never finish is also accepted while the root still
+has another form that can.
+
 ## Lexer errors during generation
 
 A token pattern is a regular expression matched at the current position.
@@ -120,6 +139,7 @@ storage stride alone leaves the alias on the wrong child. See
 Run the build, rejection and recovery controls from the workspace root.
 
 ```sh
+cargo test --locked -p adze-tool --test grammar_mistakes
 cargo test --locked -p adze-tool --test lexer_admission
 cargo test --locked -p adze-cli --test leaf_diagnostics
 ```
