@@ -216,6 +216,8 @@ pub(crate) fn cache_root() -> Option<PathBuf> {
         Some(root) => PathBuf::from(root),
         None => user_cache_dir()?.join("adze"),
     };
+    // Check the same path that Cargo later builds in.
+    let root = std::path::absolute(root).ok()?;
     if !prepare_private_root(&root) {
         log::debug!("runner cache skipped: cache root is not private and trusted");
         return None;

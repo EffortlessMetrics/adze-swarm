@@ -407,9 +407,9 @@ Cargo checks that each one is current before using it.
   The directory must be private to you, and other users must not be able to
   write to its parents. On Linux it must also allow programs to run.
   On Windows it must be on a local drive with access lists, such as NTFS,
-  and only you, SYSTEM and Administrators may have access to it. Its path must
-  be shorter than about 70 characters, because the Microsoft linker cannot
-  open paths over 259.
+  and only you, SYSTEM and Administrators may have access to it and to what it
+  holds. Its path must be shorter than about 70 characters, because the
+  Microsoft linker cannot open paths over 259.
   Otherwise the CLI compiles everything on each parse. Run with
   `RUST_LOG=adze=debug` to see the reason.
 - **Size:** about 400 MB for one toolchain. The CLI empties the directory

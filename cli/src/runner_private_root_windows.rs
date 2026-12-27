@@ -46,15 +46,16 @@ const ACCESS_DENIED: u8 = 1;
 const ACCESS_ALLOWED_CALLBACK: u8 = 9;
 
 /// Create `root` if it is missing, then require that only this user and the
-/// machine's administrators can reach or replace it.
+/// machine's administrators can reach or replace it or anything inside.
 pub(crate) fn prepare(root: &Path) -> Result<()> {
     let root = std::path::absolute(root)?;
-    // The access list of a network share does not describe who controls it.
-    if !matches!(
-        root.components().next(),
-        Some(Component::Prefix(prefix))
-            if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
-    ) {
+    // The access list of a network share does not describe who controls it. A
+    // drive letter can stand for a share or, after `subst`, for a directory.
+    let drive = match root.ancestors().last() {
+        Some(drive) if is_on_disk(drive) => drive.canonicalize()?,
+        _ => return Err(refused(&root, "is not on a local drive")),
+    };
+    if !is_on_disk(&drive) {
         return Err(refused(&root, "is not on a local drive"));
     }
     let user = current_user_sid()?;
@@ -62,12 +63,40 @@ pub(crate) fn prepare(root: &Path) -> Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     create_private(&root, &user)?;
-    for (index, dir) in root.ancestors().enumerate() {
+    for (index, dir) in root.ancestors().chain(drive.ancestors()).enumerate() {
         // A junction counts as a link here.
         if !std::fs::symlink_metadata(dir)?.is_dir() {
             return Err(refused(dir, "is not a plain directory"));
         }
         check_access(dir, &user, index == 0)?;
+    }
+    check_contents(&root, &user)
+}
+
+fn is_on_disk(path: &Path) -> bool {
+    matches!(
+        path.components().next(),
+        Some(Component::Prefix(prefix))
+            if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+    )
+}
+
+/// A private root is not enough. Windows lets every account pass through a
+/// directory it cannot open, and an entry can have an access list of its own.
+fn check_contents(root: &Path, user: &str) -> Result<()> {
+    for entry in walkdir::WalkDir::new(root).min_depth(1) {
+        let checked = entry.map_err(Error::from).and_then(|entry| {
+            // Following a link would lead to files this walk does not see.
+            if entry.path_is_symlink() {
+                return Err(refused(entry.path(), "is a link"));
+            }
+            check_access(entry.path(), user, true)
+        });
+        match checked {
+            // Another run can remove its own files meanwhile.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            checked => checked?,
+        }
     }
     Ok(())
 }
@@ -178,7 +207,9 @@ unsafe fn sid_text(sid: PSID) -> Result<String> {
     String::from_utf16(text).map_err(Error::other)
 }
 
-fn check_access(dir: &Path, user: &str, is_root: bool) -> Result<()> {
+/// `private` refuses any access by others. Without it they may read `dir` and
+/// add to it, but not replace what it holds.
+fn check_access(dir: &Path, user: &str, private: bool) -> Result<()> {
     let trusted = |sid: &str| sid == user || TRUSTED_SIDS.contains(&sid);
     let path = wide(dir.as_os_str())?;
     let mut owner: PSID = ptr::null_mut();
@@ -229,7 +260,7 @@ fn check_access(dir: &Path, user: &str, is_root: bool) -> Result<()> {
         }
         // An entry that only applies to children matters for the root, whose
         // children are the cached files.
-        if !is_root && u32::from(header.AceFlags) & INHERIT_ONLY_ACE != 0 {
+        if !private && u32::from(header.AceFlags) & INHERIT_ONLY_ACE != 0 {
             continue;
         }
         let ace = ace.cast::<ACCESS_ALLOWED_ACE>();
@@ -241,7 +272,7 @@ fn check_access(dir: &Path, user: &str, is_root: bool) -> Result<()> {
                 sid_text((&raw const (*ace).SidStart).cast_mut().cast())?,
             )
         };
-        let harmful = if is_root { mask } else { mask & REPLACE_RIGHTS };
+        let harmful = if private { mask } else { mask & REPLACE_RIGHTS };
         if harmful != 0 && !trusted(&sid) {
             return Err(refused(dir, &format!("grants {sid} access {mask:#x}")));
         }
@@ -319,5 +350,58 @@ mod tests {
         std::fs::write(&file, "mine").unwrap();
         assert!(refusal(&file).contains("not a plain directory"));
         assert!(refusal(Path::new(r"\\localhost\share\cache")).contains("local drive"));
+    }
+
+    #[test]
+    fn test_entry_with_its_own_access_list_or_a_link_is_refused() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("cache");
+        prepare(&root).unwrap();
+        let deps = root.join("target").join("deps");
+        std::fs::create_dir_all(&deps).unwrap();
+        let library = deps.join("library.rlib");
+        std::fs::write(&library, "code").unwrap();
+        prepare(&root).unwrap();
+        for entry in [&deps, &library] {
+            icacls(entry, &["/grant", "*S-1-5-32-545:M"]);
+            assert!(refusal(&root).contains("grants S-1-5-32-545"));
+            icacls(entry, &["/remove:g", "*S-1-5-32-545"]);
+            prepare(&root).unwrap();
+        }
+
+        let output = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([&deps.join("junction"), temp.path()])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(refusal(&root).contains("is a link"));
+    }
+
+    #[test]
+    fn test_drive_letter_is_checked_by_what_it_stands_for() {
+        let temp = tempfile::tempdir().unwrap();
+        let shared = temp.path().join("shared");
+        std::fs::create_dir(&shared).unwrap();
+        let run = |program: &str, args: &[&str]| {
+            let output = Command::new(program).args(args).output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+        };
+        run("subst", &["Y:", shared.to_str().unwrap()]);
+        let accepted = prepare(Path::new(r"Y:\cache"));
+        icacls(&shared, &["/grant", "*S-1-5-32-545:(DC)"]);
+        let replaceable = prepare(Path::new(r"Y:\cache"));
+        run("subst", &["Y:", "/D"]);
+        accepted.unwrap();
+        let replaceable = replaceable.unwrap_err().to_string();
+        assert!(replaceable.contains("grants S-1-5-32-545"), "{replaceable}");
+
+        // Administrators can always map the system drive of their own machine.
+        run("net", &["use", "X:", r"\\localhost\C$"]);
+        let mapped = prepare(Path::new(r"X:\adze-cache"));
+        run("net", &["use", "X:", "/delete", "/y"]);
+        let mapped = mapped.unwrap_err().to_string();
+        assert!(mapped.contains("local drive"), "{mapped}");
+        assert!(!Path::new(r"C:\adze-cache").exists());
     }
 }

@@ -14,11 +14,20 @@ fn external_build_dir(cache: &Path) -> PathBuf {
 }
 
 fn parse(grammar: &Path, input: &Path, cache: &Path) -> assert_cmd::assert::Assert {
+    parse_from(cache.parent().unwrap(), grammar, input, cache)
+}
+
+fn parse_from(
+    dir: &Path,
+    grammar: &Path,
+    input: &Path,
+    cache: &Path,
+) -> assert_cmd::assert::Assert {
     let mut command = cargo_bin_cmd!("adze");
     command
         // Cargo reads configuration above the working directory. Do not inherit
         // the checkout's.
-        .current_dir(cache.parent().unwrap())
+        .current_dir(dir)
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("CARGO_BUILD_TARGET_DIR")
         .env_remove("ADZE_RUNNER_CACHE")
@@ -288,12 +297,14 @@ fn test_unusable_directory_falls_back_to_a_temporary_build() {
     assert_eq!(std::fs::read(&blocker).unwrap(), b"mine");
 }
 
-/// The Microsoft linker cannot open paths over 259 characters.
+/// The Microsoft linker cannot open paths over 259 characters. The CLI must
+/// measure the full path, not the relative one it was given.
 #[cfg(windows)]
 #[test]
 fn test_path_the_linker_cannot_open_falls_back_to_a_temporary_build() {
     let temp = tempfile::tempdir().unwrap();
-    let cache = temp.path().join("long".repeat(20));
+    let project = temp.path().join("long".repeat(20));
+    std::fs::create_dir(&project).unwrap();
     cargo_bin_cmd!("adze")
         .args(["init", "calc", "--output"])
         .arg(temp.path())
@@ -301,9 +312,10 @@ fn test_path_the_linker_cannot_open_falls_back_to_a_temporary_build() {
         .success();
     let input = temp.path().join("input.txt");
     std::fs::write(&input, "1 + 2").unwrap();
-    parse(&temp.path().join("calc/src/grammar.rs"), &input, &cache)
+    let grammar = temp.path().join("calc/src/grammar.rs");
+    parse_from(&project, &grammar, &input, Path::new("cache"))
         .success()
         .stdout(predicate::str::contains("Expr_Add"))
         .stderr(predicate::str::contains("too long for the linker"));
-    assert!(files_below(&cache).is_empty());
+    assert!(files_below(&project).is_empty());
 }
