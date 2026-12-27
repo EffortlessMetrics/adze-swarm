@@ -3601,7 +3601,7 @@ mod tests {
     #[test]
     fn a_long_row_is_not_searched_again_for_each_capture() {
         let grammar = letter_grammar();
-        let n = 2_000;
+        let n = if cfg!(miri) { 50 } else { 2_000 };
         let source = "a".repeat(n) + "b";
         let root = letter_row(&source);
         for (query, count) in [
@@ -3655,12 +3655,13 @@ mod tests {
     #[test]
     fn a_search_that_visits_too_many_children_stops() {
         let grammar = letter_grammar();
-        let source = "a".repeat(200);
+        let n = if cfg!(miri) { 80 } else { 200 };
+        let source = "a".repeat(n);
         let root = letter_row(&source);
         // Each `x` starts a run of its own up to the end.
         let query = compile_query("(r (a) @x . (a)* .)", &grammar).unwrap();
         let limit = MatchLimit::new(MATCH_LIMIT);
-        assert_eq!(run_with(&query, &source, &root, &limit), 200);
+        assert_eq!(run_with(&query, &source, &root, &limit), n);
         assert_eq!(limit.exceeded.get(), None);
         limit.visits_left.set(100);
         assert_eq!(run_with(&query, &source, &root, &limit), 0);
