@@ -18,6 +18,9 @@ mod runner_invocation;
 #[cfg(target_os = "linux")]
 #[path = "../src/runner_process.rs"]
 mod runner_process;
+#[cfg(windows)]
+#[path = "../src/runner_private_root_windows.rs"]
+mod runner_private_root_windows;
 #[path = "../src/runner_protocol.rs"]
 mod runner_protocol;
 #[cfg(target_os = "linux")]

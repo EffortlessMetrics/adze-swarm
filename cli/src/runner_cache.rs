@@ -11,7 +11,9 @@
 //! requirements, and this cache does not hold the complete resolved dependency,
 //! lock, Cargo configuration and build-script/environment identity. A source
 //! tree walk or a time-to-live cannot establish that identity. Every production
-//! parse therefore uses the existing Cargo checked temporary-project path.
+//! parse therefore uses the existing Cargo checked temporary-project path. That
+//! path keeps compiled dependencies between runs, never the runner itself; see
+//! `runner_build_dir`.
 //!
 //! The grammar candidate key and atomic entry machinery are retained for a
 //! future fully owned build envelope and exercised with isolated fixtures.
@@ -199,8 +201,9 @@ pub(crate) fn finish_cached_build(
     }
 }
 
-/// Resolve cache configuration from the environment.
-fn cache_config() -> Option<CacheConfig> {
+/// Resolve the private cache root from the environment. `None` means that the
+/// user turned caching off or that no trusted private directory is available.
+pub(crate) fn cache_root() -> Option<PathBuf> {
     if let Ok(flag) = std::env::var("ADZE_RUNNER_CACHE")
         && matches!(
             flag.trim().to_ascii_lowercase().as_str(),
@@ -209,13 +212,41 @@ fn cache_config() -> Option<CacheConfig> {
     {
         return None;
     }
-    let root = std::env::var_os("ADZE_RUNNER_CACHE_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir().join("adze-cli-runner-cache"));
+    let root = match std::env::var_os("ADZE_RUNNER_CACHE_DIR") {
+        Some(root) => PathBuf::from(root),
+        None => user_cache_dir()?.join("adze"),
+    };
     if !prepare_private_root(&root) {
         log::debug!("runner cache skipped: cache root is not private and trusted");
         return None;
     }
+    Some(root)
+}
+
+/// The per-user cache directory. A shared temporary directory would belong to
+/// whichever user of the machine created it first.
+fn user_cache_dir() -> Option<PathBuf> {
+    let absolute = |name| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    if cfg!(windows) {
+        return absolute("LOCALAPPDATA");
+    }
+    absolute("XDG_CACHE_HOME").or_else(|| {
+        let home = absolute("HOME")?;
+        Some(home.join(if cfg!(target_os = "macos") {
+            "Library/Caches"
+        } else {
+            ".cache"
+        }))
+    })
+}
+
+/// Resolve cache configuration from the environment.
+fn cache_config() -> Option<CacheConfig> {
+    let root = cache_root()?;
     let max_entries = match std::env::var("ADZE_RUNNER_CACHE_MAX_ENTRIES") {
         Ok(raw) => raw.trim().parse::<usize>().ok()?,
         Err(std::env::VarError::NotPresent) => MAX_ENTRIES_DEFAULT,
@@ -229,7 +260,7 @@ fn cache_config() -> Option<CacheConfig> {
 
 /// Cache contents are executable code. A self-consistent manifest is not
 /// authentication: require a private root owned by this user, reached through
-/// trusted ancestors. Unsupported ACL platforms refuse reuse until checked.
+/// trusted ancestors. Platforms without a check refuse reuse.
 #[cfg(unix)]
 fn prepare_private_root(root: &Path) -> bool {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
@@ -276,7 +307,18 @@ fn prepare_private_root(root: &Path) -> bool {
     true
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn prepare_private_root(root: &Path) -> bool {
+    match crate::runner_private_root_windows::prepare(root) {
+        Ok(()) => true,
+        Err(error) => {
+            log::debug!("runner cache root: {error}");
+            false
+        }
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn prepare_private_root(_root: &Path) -> bool {
     false
 }

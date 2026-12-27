@@ -383,9 +383,33 @@ console or installed-package proof.
 
 ## Static runner builds and cache admission
 
-Static parsing currently builds a temporary runner through Cargo on every
-invocation. Changing the input always parses fresh. Progress messages go to
-stderr; document output owns stdout.
+Static parsing builds a temporary runner through Cargo on every invocation.
+The parser is always generated and compiled from the current grammar files,
+so an edited grammar never runs with an earlier parser. Changing the input
+always parses fresh. Progress messages go to stderr; document output owns
+stdout.
+
+The first parse also compiles Adze and its dependencies, which takes most of
+the time. The CLI keeps those compiled dependencies for
+later parses, and Cargo checks that each one is current before using it.
+
+- **Location:** `$XDG_CACHE_HOME/adze`, or `~/.cache/adze` on Linux and
+  `~/Library/Caches/adze` on macOS, and `%LOCALAPPDATA%\adze` on Windows.
+  Set `ADZE_RUNNER_CACHE_DIR` to move it.
+  The directory must be private to you, and other users must not be able to
+  write to its parents. On Linux it must also allow programs to run.
+  On Windows it must be on a local drive with access lists, such as NTFS,
+  and only you, SYSTEM and Administrators may have access to it.
+  Otherwise the CLI compiles everything on each parse. Run with
+  `RUST_LOG=adze=debug` to see the reason.
+- **Size:** about 400 MB for one toolchain. The CLI empties the directory
+  before a parse if it holds more than 2 GiB and no other parse is using it.
+  You can delete it whenever no parse is running.
+- **Turning it off:** set `ADZE_RUNNER_CACHE=off`.
+- **Your own target directory:** if you set `CARGO_TARGET_DIR`,
+  `CARGO_BUILD_TARGET_DIR` or `build.target-dir` in a Cargo configuration
+  file, the CLI builds there instead. A configuration file that uses `include`
+  also turns the kept dependencies off.
 
 If the temporary parser fails to build, check the reported grammar file
 with `adze check src/grammar.rs`. For example, an undefined operand in
