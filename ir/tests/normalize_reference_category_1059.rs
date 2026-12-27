@@ -323,6 +323,84 @@ fn a_scanner_must_not_share_a_wrapper_that_will_gain_a_rule() {
 }
 
 #[test]
+fn scanner_only_wrapper_is_a_syntax_rule_but_needs_a_token_for_extra_preflight() {
+    let wrapper = SymbolId(11);
+    for empty_bucket in [true, false] {
+        let mut g = base(vec![Symbol::NonTerminal(wrapper)]);
+        if empty_bucket {
+            g.rules.entry(wrapper).or_default();
+        }
+        g.set_wrapper_token_relation(wrapper, SymbolId(4));
+        g.validate().unwrap();
+        g.try_normalize().unwrap();
+        g.validate().unwrap();
+        g.extras.push(wrapper);
+        let error = g.validate().unwrap_err();
+        assert!(error.to_string().contains("extra symbol 11"), "{error}");
+        g.tokens.insert(SymbolId(4), token(" "));
+        g.validate().unwrap();
+    }
+}
+
+fn check_pending_role_conflict(mut g: Grammar, expected: &str) {
+    let before = g.clone();
+    for error in [
+        g.try_normalize().unwrap_err(),
+        g.try_normalize_with_repeat_field_origins().unwrap_err(),
+        g.validate().unwrap_err(),
+    ] {
+        assert!(
+            matches!(error,GrammarError::ConflictError(ref reason) if reason.contains(expected)),
+            "{error}"
+        );
+        assert_eq!(g, before);
+    }
+}
+
+#[test]
+fn scanner_slots_cannot_supply_pending_rule_owners() {
+    let mut g = base(vec![Symbol::Terminal(SymbolId(2))]);
+    g.externals.push(ExternalToken {
+        name: "item".into(),
+        symbol_id: SymbolId(5),
+    });
+    g.extras.push(SymbolId(4));
+    g.set_wrapper_token_relation(SymbolId(4), SymbolId(5));
+    check_pending_role_conflict(g, "scanner");
+}
+
+#[test]
+fn normalization_must_not_activate_a_scanner_collision_by_moving_a_rule() {
+    let mut g = base(vec![Symbol::Terminal(SymbolId(2))]);
+    g.rules
+        .entry(SymbolId(4))
+        .or_default()
+        .push(rule(3, vec![Symbol::Terminal(SymbolId(2))], 2));
+    g.set_wrapper_token_relation(SymbolId(4), SymbolId(2));
+    check_pending_role_conflict(g, "scanner");
+}
+
+#[test]
+fn pending_wrappers_are_checked_before_their_rules_are_referenced() {
+    let mut g = base(vec![Symbol::Terminal(SymbolId(2))]);
+    let wrapper = SymbolId(11);
+    for (id, reason) in [(0, "EOF"), (3, "rule owner"), (11, "rule owner")] {
+        g.set_wrapper_token_relation(wrapper, SymbolId(id));
+        check_pending_role_conflict(g.clone(), reason);
+    }
+    g.set_wrapper_token_relation(wrapper, SymbolId(17));
+    g.try_normalize().unwrap();
+    assert!(matches!(
+        g.validate(),
+        Err(GrammarError::UnresolvedSymbolInRule {
+            symbol: SymbolId(17),
+            referencing_rule: SymbolId(11),
+            ..
+        })
+    ));
+}
+
+#[test]
 fn extras_may_reserve_an_id_but_need_a_definition_to_validate() {
     let missing = SymbolId(11);
     let mut g = base(vec![Symbol::Optional(Box::new(Symbol::Terminal(

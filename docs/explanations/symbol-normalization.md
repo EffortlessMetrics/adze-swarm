@@ -202,10 +202,12 @@ of an actual rule. A key in `Grammar::rules` alone does not count.
   A lexical wrapper can have its own rule or an explicit
   `set_wrapper_token_relation` to a registered token. With a missing or
   empty rule list, the native builder materializes that wrapper rule
-  before analysis. This also works for wrapper ID zero and for a rule
-  referring to the wrapper as a nonterminal. The wrapper cannot occupy a
-  scanner slot. Its backing token must exist and cannot itself own a rule.
-  A populated rule list takes precedence over the relation. For direct
+  before analysis. This also works for wrapper ID zero. For ordinary
+  syntax a scanner slot can supply the backing terminal. Extra preflight
+  requires a registered backing token before generating the wrapper.
+  A pending wrapper cannot occupy a scanner slot or consume a rule owner.
+  A populated rule list takes precedence over the relation when it
+  remains populated after regrouping by left-hand side. For direct
   FIRST/FOLLOW analysis supply the actual rule first.
 
 The [category tests](../../ir/tests/normalize_reference_category_1059.rs)

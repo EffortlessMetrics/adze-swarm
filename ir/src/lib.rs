@@ -967,24 +967,21 @@ impl Grammar {
         // also supplies unit rules for declared pattern wrappers with no
         // productions. Account for both ends of each such rule before
         // validating references, including nested lexical extras.
-        let wrappers = self
-            .wrapper_token_relations
-            .iter()
-            .filter(|(wrapper, token)| {
-                self.rules.get(*wrapper).is_none_or(Vec::is_empty)
-                    && self.tokens.contains_key(*token)
-            });
         let mut owners: std::collections::HashSet<_> =
             self.all_rules().map(|rule| rule.lhs).collect();
-        owners.extend(wrappers.clone().map(|(&wrapper, _)| wrapper));
-        for (wrapper, token) in wrappers {
-            if owners.contains(token) {
-                return Err(GrammarError::ConflictError(format!(
-                    "grammar '{}', wrapper {} consumes token {}, but the same ID belongs to a rule owner. Declare the input with a distinct symbol ID",
-                    self.name, wrapper.0, token.0
-                )));
-            }
-        }
+        // Check both the current buckets and the ones normalization will
+        // produce by regrouping on lhs. A foreign rule can move away and
+        // expose a pending wrapper. A second normalization must not be the
+        // first time a conflicting declaration is detected.
+        let pending: IndexMap<_, _> = self
+            .wrapper_token_relations
+            .iter()
+            .filter(|(wrapper, _)| {
+                !owners.contains(*wrapper) || self.rules.get(*wrapper).is_none_or(Vec::is_empty)
+            })
+            .map(|(&id, &token)| (id, token))
+            .collect();
+        owners.extend(pending.keys().copied());
         let mut scanners = std::collections::HashSet::new();
         for external in &self.externals {
             let id = external.symbol_id;
@@ -996,7 +993,16 @@ impl Grammar {
             }
         }
         let is_input = |id| self.tokens.contains_key(&id) || scanners.contains(&id);
-        let is_declared_extra = |id| is_input(id) || owners.contains(&id);
+        // Preflight of an extra runs before wrapper production synthesis.
+        // Unlike an ordinary syntax rule, a pending wrapper used as an
+        // extra needs a backing token, not just a scanner slot.
+        let is_declared_extra = |id| {
+            is_input(id)
+                || match pending.get(&id) {
+                    Some(token) => self.tokens.contains_key(token),
+                    None => owners.contains(&id),
+                }
+        };
         let zero = SymbolId(0);
         if self.extras.contains(&zero) && !is_declared_extra(zero) {
             return Err(GrammarError::ConflictError(format!(
@@ -1068,6 +1074,22 @@ impl Grammar {
             return Err(GrammarError::ConflictError(format!(
                 "grammar '{}', extra symbol {} has no definition. Declare a token, scanner, rule or token-backed wrapper for it",
                 self.name, id.0
+            )));
+        }
+        for (wrapper, token) in pending {
+            let reason = if owners.contains(&token) {
+                "the same ID belongs to a rule owner"
+            } else if token == zero && !is_input(token) {
+                "unregistered symbol 0 denotes EOF"
+            } else {
+                if require_definitions && !is_input(token) {
+                    return Err(self.unresolved_symbol_in_rule(wrapper, token));
+                }
+                continue;
+            };
+            return Err(GrammarError::ConflictError(format!(
+                "grammar '{}', wrapper {} consumes token {}, but {reason}. Declare the input with a distinct symbol ID",
+                self.name, wrapper.0, token.0
             )));
         }
         Ok(())
