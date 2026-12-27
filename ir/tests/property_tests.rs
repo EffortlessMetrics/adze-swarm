@@ -4,8 +4,12 @@ use std::collections::HashSet;
 
 // -- Strategies for generating arbitrary grammar components --
 
+// Allocate equal-sized ranges for rule references and inputs (#1059).
+// Either range may include forward references in a partial grammar.
+const INPUT_BASE: u16 = 100;
+
 fn arb_symbol_id() -> impl Strategy<Value = SymbolId> {
-    (0u16..100).prop_map(SymbolId)
+    (0u16..INPUT_BASE).prop_map(SymbolId)
 }
 
 fn arb_production_id() -> impl Strategy<Value = ProductionId> {
@@ -14,7 +18,7 @@ fn arb_production_id() -> impl Strategy<Value = ProductionId> {
 
 fn arb_simple_symbol() -> impl Strategy<Value = Symbol> {
     prop_oneof![
-        arb_symbol_id().prop_map(Symbol::Terminal),
+        arb_symbol_id().prop_map(|id| Symbol::Terminal(SymbolId(INPUT_BASE + id.0))),
         arb_symbol_id().prop_map(Symbol::NonTerminal),
         Just(Symbol::Epsilon),
     ]
@@ -66,8 +70,7 @@ fn arb_rule(lhs: SymbolId) -> impl Strategy<Value = Rule> {
         )
 }
 
-/// Generate a grammar with 1..max_rules rules spread across 1..max_symbols LHS symbols,
-/// each LHS backed by a token so symbols are "defined".
+/// Generate distinct rule owners and tokens without filtering random cases.
 fn arb_grammar(max_symbols: usize, max_rules_per: usize) -> impl Strategy<Value = Grammar> {
     let num_symbols = 1..=max_symbols;
     num_symbols.prop_flat_map(move |n| {
@@ -82,9 +85,8 @@ fn arb_grammar(max_symbols: usize, max_rules_per: usize) -> impl Strategy<Value 
                 let mut grammar = Grammar::new(name);
                 for (i, rules) in all_rules.into_iter().enumerate() {
                     let sid = SymbolId(i as u16);
-                    // Register a token so the symbol is "defined"
                     grammar.tokens.insert(
-                        sid,
+                        SymbolId(INPUT_BASE + sid.0),
                         Token {
                             name: format!("tok_{i}"),
                             pattern: TokenPattern::String(format!("t{i}")),
@@ -107,11 +109,25 @@ fn arb_grammar(max_symbols: usize, max_rules_per: usize) -> impl Strategy<Value 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
-    /// 1. Grammar normalization: any grammar should normalize without panic
+    /// 1. Grammar normalization: role-consistent partial grammars normalize.
     #[test]
     fn normalize_does_not_panic(mut grammar in arb_grammar(5, 3)) {
-        // Should not panic regardless of the grammar content
         let _rules = grammar.normalize();
+    }
+
+    /// An input ID that also owns a rule is rejected before any helper pass.
+    #[test]
+    fn consumed_owner_is_an_atomic_error(mut g in arb_grammar(5, 3)) {
+        let owner = SymbolId(0);
+        let token = g.tokens[&SymbolId(INPUT_BASE)].clone();
+        g.tokens.insert(owner, token);
+        g.rules.get_mut(&owner).unwrap()[0].rhs.push(
+            Symbol::RepeatOne(Box::new(Symbol::Terminal(owner))),
+        );
+        let saved = g.clone();
+        let err = g.try_normalize().unwrap_err();
+        prop_assert!(matches!(err, GrammarError::ConflictError(_)));
+        prop_assert_eq!(g, saved);
     }
 
     /// 2. Symbol ID allocation: normalized grammars should have unique symbol IDs
@@ -123,6 +139,7 @@ proptest! {
         // but verify the auxiliary IDs don't collide with originals).
         for &lhs in grammar.rules.keys() {
             prop_assert!(seen_lhs.insert(lhs), "duplicate LHS SymbolId: {lhs}");
+            prop_assert!(!grammar.tokens.contains_key(&lhs));
         }
     }
 
