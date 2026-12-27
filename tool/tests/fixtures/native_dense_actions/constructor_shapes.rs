@@ -438,3 +438,126 @@ fn a_present_optional_field_survives_an_unnamed_operator_before_it() {
         check!(named_optional, Item, source, expected);
     }
 }
+
+// Variants of one length whose tokens do not tell them apart. Each keeps its
+// own node, so the parser's choice reaches the typed value.
+#[adze::grammar("shape_same_length")]
+mod same_length {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub enum Expr {
+        Name(Name),
+        #[adze::prec(9)]
+        Group(
+            #[adze::leaf(text = "(")] (),
+            Box<Call>,
+            #[adze::leaf(text = ")")] (),
+        ),
+    }
+    #[derive(Debug, PartialEq)]
+    pub enum Call {
+        // No token at all, in either field order and either syntax.
+        Table(Name, Table),
+        Text {
+            name: Name,
+            #[adze::skip(5)]
+            hidden: u8,
+            text: Text,
+        },
+        // Its token cannot rule out the two above.
+        Mark(Name, #[adze::leaf(text = "!")] ()),
+        // Another length, and a token of its own.
+        Index(
+            Name,
+            #[adze::leaf(text = "[")] (),
+            Name,
+            #[adze::leaf(text = "]")] (),
+        ),
+        // The first two share a token. The third holds it and one more.
+        Set(#[adze::leaf(text = "set")] (), Name, Table),
+        Put(#[adze::leaf(text = "set")] (), Name, Text),
+        Clear(
+            #[adze::leaf(text = "set")] (),
+            Name,
+            #[adze::leaf(text = "-")] (),
+        ),
+        Drop(#[adze::leaf(text = "drop")] (), Name, Table),
+        // A token that can be absent.
+        Many(Table, #[adze::leaf(text = "x")] Vec<()>),
+        More(Text, #[adze::leaf(text = "?")] Option<()>),
+    }
+    #[derive(Debug, PartialEq)]
+    pub struct Name {
+        #[adze::leaf(pattern = r"[a-z]+", transform = |v| v.to_string())]
+        pub value: String,
+    }
+    #[derive(Debug, PartialEq)]
+    pub struct Table {
+        #[adze::leaf(text = "{")]
+        pub open: (),
+        #[adze::leaf(text = "}")]
+        pub close: (),
+    }
+    #[derive(Debug, PartialEq)]
+    pub struct Text {
+        #[adze::leaf(pattern = "\"[^\"]*\"", transform = |v| v.to_string())]
+        pub value: String,
+    }
+    #[adze::extra]
+    #[allow(dead_code)]
+    struct Whitespace {
+        #[adze::leaf(pattern = r"\s")]
+        _ws: (),
+    }
+}
+
+#[test]
+fn variants_of_one_length_need_no_token_of_their_own() {
+    use same_length::Call::{self, *};
+    use same_length::{Expr, Name, Table as T, Text as Quoted};
+    let name = |value: &str| Name {
+        value: value.into(),
+    };
+    let table = || T {
+        open: (),
+        close: (),
+    };
+    let quoted = |value: &str| Quoted {
+        value: value.into(),
+    };
+    let text = |of: &str, value| Text {
+        name: name(of),
+        hidden: 5,
+        text: quoted(value),
+    };
+    let group = |call: Call| Expr::Group((), Box::new(call), ());
+    for (source, expected) in [
+        ("f", Expr::Name(name("f"))),
+        ("(f{})", group(Table(name("f"), table()))),
+        ("(f \"x\")", group(text("f", "\"x\""))),
+        ("( f! )", group(Mark(name("f"), ()))),
+        ("(f[g])", group(Index(name("f"), (), name("g"), ()))),
+        ("(set f {})", group(Set((), name("f"), table()))),
+        ("(set f \"\")", group(Put((), name("f"), quoted("\"\"")))),
+        ("(set f -)", group(Clear((), name("f"), ()))),
+        ("(drop f {})", group(Drop((), name("f"), table()))),
+        ("({})", group(Many(table(), vec![]))),
+        ("({} x x)", group(Many(table(), vec![(); 2]))),
+        ("(\"y\")", group(More(quoted("\"y\""), None))),
+        ("(\"y\" ?)", group(More(quoted("\"y\""), Some(())))),
+    ] {
+        check!(same_length, Expr, source, expected);
+    }
+    for source in ["(f)", "(f{)", "(set f)", "(drop f \"x\")", "({}?)", "f{}"] {
+        assert!(same_length::parse(source).is_err(), "{source:?}");
+    }
+    // The document tree shows the node, as `#[adze::no_inline]` would.
+    let document = same_length::parse_document("(f{})").unwrap();
+    let mut todo = vec![document.tree().root()];
+    let mut kinds = Vec::new();
+    while let Some(node) = todo.pop() {
+        kinds.extend(node.kind_name().map(str::to_owned));
+        todo.extend((0..node.child_count()).filter_map(|index| node.child(index)));
+    }
+    assert!(kinds.iter().any(|kind| kind == "Call_Table"), "{kinds:?}");
+}

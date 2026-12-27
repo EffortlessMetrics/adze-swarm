@@ -9,6 +9,8 @@ pub struct Production {
     pub rhs: &'static [(&'static str, Option<&'static str>)],
     /// Static level and left associativity.
     pub level: Option<i16>,
+    /// Points for each use in a tree (`prec_dynamic`). The highest total wins.
+    pub score: Option<i16>,
 }
 
 pub struct Spec {
@@ -27,13 +29,26 @@ impl Spec {
 }
 
 const fn plain(rhs: &'static [(&'static str, Option<&'static str>)]) -> Production {
-    Production { rhs, level: None }
+    Production {
+        rhs,
+        level: None,
+        score: None,
+    }
 }
 
 const fn left(rhs: &'static [(&'static str, Option<&'static str>)], level: i16) -> Production {
     Production {
         rhs,
         level: Some(level),
+        score: None,
+    }
+}
+
+const fn scored(rhs: &'static [(&'static str, Option<&'static str>)], score: i16) -> Production {
+    Production {
+        rhs,
+        level: None,
+        score: Some(score),
     }
 }
 
@@ -152,6 +167,35 @@ pub const SPECS: &[Spec] = &[
             ),
         ],
         inputs: &["n", "n+n+n", "n*n*n", "n+n*n", "n*n+n", "n+n*n+n"],
+    },
+    // A pair scores. The input without a single best total stays tied.
+    Spec {
+        name: "scored",
+        rules: &[
+            ("source_file", &[plain(&[("word", None)])]),
+            (
+                "word",
+                &[
+                    plain(&[("word", None), ("word", None)]),
+                    scored(&[("a", None), ("a", None)], 1),
+                    plain(&[("a", None)]),
+                ],
+            ),
+        ],
+        inputs: &["a", "aa", "aaa", "aaaa"],
+    },
+    // Without the penalty, both parsers take the first rule.
+    Spec {
+        name: "penalty",
+        rules: &[
+            (
+                "source_file",
+                &[plain(&[("early", None)]), plain(&[("late", None)])],
+            ),
+            ("early", &[scored(&[("x", None)], -1)]),
+            ("late", &[plain(&[("x", None)]), plain(&[("y", None)])]),
+        ],
+        inputs: &["x", "y"],
     },
     // Rows of siblings for queries. The brackets add a nested node.
     Spec {

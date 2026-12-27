@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use syn::{GenericArgument, Type, parse_quote};
 
-use super::shared::last_segment_mut;
+use super::shared::{last_segment_mut, plain_name};
 
 /// Wrap leaf types in `adze::WithLeaf`.
 ///
@@ -14,7 +14,7 @@ pub fn wrap_leaf_type(ty: &Type, skip_over: &HashSet<&str>) -> Type {
         return parse_quote!(adze::WithLeaf<#ty>);
     };
 
-    if skip_over.contains(segment.ident.to_string().as_str()) {
+    if skip_over.contains(plain_name(segment).as_str()) {
         return match &mut segment.arguments {
             syn::PathArguments::AngleBracketed(arguments) => {
                 for argument in arguments.args.iter_mut() {

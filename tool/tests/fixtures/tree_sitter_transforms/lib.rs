@@ -154,6 +154,19 @@ pub mod separator {
     }
 }
 
+/// The last delimiter can stand after the last element.
+#[adze::grammar("foreign_trailing")]
+pub mod trailing {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub struct List {
+        #[adze::repeat(non_empty = true)]
+        #[adze::delimited(#[adze::leaf(text = ",")] (), trailing = true)]
+        #[adze::leaf(pattern = "[a-z]+", transform = |s| s.to_owned())]
+        pub words: Vec<String>,
+    }
+}
+
 #[adze::grammar("foreign_classes")]
 pub mod classes {
     #[derive(Debug, PartialEq, Eq)]
@@ -324,6 +337,38 @@ pub mod named_rule {
     }
 }
 
+// No token tells these variants apart, so each keeps a named node.
+#[adze::grammar("foreign_same_length")]
+pub mod same_length {
+    #[derive(Debug, PartialEq, Eq)]
+    #[adze::language]
+    pub enum Call {
+        Pair(Name, Pair),
+        Other { name: Name, other: Other },
+        Mark(Name, #[adze::leaf(text = "!")] ()),
+        // One without a token beside one that has its own.
+        Long(Pair, Name, Name),
+        End(Pair, Name, #[adze::leaf(text = "!")] ()),
+    }
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Name {
+        #[adze::leaf(text = "f")]
+        pub name: (),
+    }
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Pair {
+        #[adze::leaf(text = "{")]
+        pub open: (),
+        #[adze::leaf(text = "}")]
+        pub close: (),
+    }
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Other {
+        #[adze::leaf(text = "x")]
+        pub x: (),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{CALLS, Unit, grammar};
@@ -364,6 +409,10 @@ mod tests {
         let lists = super::separator::parse("a, b ,c| d , e").unwrap();
         assert_eq!(lists.words, ["a", "b", "c"]);
         assert_eq!(lists.hidden, ["d", "e"]);
+        for source in ["a,b", "a,b,"] {
+            assert_eq!(super::trailing::parse(source).unwrap().words, ["a", "b"]);
+        }
+        assert!(super::trailing::parse("a,b,,").is_err());
         for (source, count, unit) in [
             ("λ 255 mm", 255, Unit::Mm),
             ("λ0cm", 0, Unit::Cm),
@@ -527,6 +576,29 @@ mod tests {
         ] {
             assert_eq!(named_rule::parse(source).unwrap(), expected, "{source}");
         }
+    }
+
+    #[test]
+    fn variants_of_one_length_need_no_token_of_their_own() {
+        use super::same_length::{self, Call, Name, Other, Pair};
+        let name = || Name { name: () };
+        let (open, close, x) = ((), (), ());
+        for (source, expected) in [
+            ("f{}", Call::Pair(name(), Pair { open, close })),
+            (
+                "fx",
+                Call::Other {
+                    name: name(),
+                    other: Other { x },
+                },
+            ),
+            ("f!", Call::Mark(name(), ())),
+            ("{}ff", Call::Long(Pair { open, close }, name(), name())),
+            ("{}f!", Call::End(Pair { open, close }, name(), ())),
+        ] {
+            assert_eq!(same_length::parse(source).unwrap(), expected, "{source}");
+        }
+        assert!(same_length::parse("f").is_err());
     }
 
     #[test]

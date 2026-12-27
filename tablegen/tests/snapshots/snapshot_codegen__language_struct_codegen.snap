@@ -1,54 +1,229 @@
 ---
 source: tablegen/tests/snapshot_codegen.rs
-assertion_line: 170
 expression: formatted
 ---
-use adze :: tree_sitter as ts ;
- use crate :: abi :: {
-     TSLanguage , TSSymbol , TSStateId , TSLexState , TSParseAction , ExternalScanner
-}
- ;
- const TREE_SITTER_LANGUAGE_VERSION : u32 = 15 ;
- const EXTERNAL_TOKEN_COUNT : u32 = 0u32 ;
- static SYMBOL_NAMES : & [& str] = & ["end" , "number" , "plus" , "expression" , "rule_4"] ;
- static SYMBOL_NAMES_PTRS : & [* const u8] = & [SYMBOL_NAMES [0usize] . as_ptr () , SYMBOL_NAMES [1usize] . as_ptr () , SYMBOL_NAMES [2usize] . as_ptr () , SYMBOL_NAMES [3usize] . as_ptr () , SYMBOL_NAMES [4usize] . as_ptr ()] ;
- static FIELD_NAMES : & [& str] = & [] ;
- static FIELD_NAMES_PTRS : & [* const u8] = & [] ;
- static SYMBOL_METADATA : & [u8] = & [3u8 , 3u8 , 3u8 , 3u8 , 3u8] ;
- static PARSE_ACTIONS : & [TSParseAction] = & [TSParseAction {
-     action_type : 0 , extra : 0 , child_count : 0 , dynamic_precedence : 0 , symbol : TSSymbol (0) ,
-}
-] ;
- static LEX_MODES : & [TSLexState] = & [TSLexState {
-     lex_state : 0u16 , external_lex_state : 0u16 ,
-}
- , TSLexState {
-     lex_state : 0u16 , external_lex_state : 0u16 ,
-}
- , TSLexState {
-     lex_state : 0u16 , external_lex_state : 0u16 ,
-}
-] ;
- static PARSE_TABLE : & [u16] = & [1u16 , 1u16 , 1u16 , 1u16 , 3u16 , 32769u16 , 1u16 , 3u16 , 65535u16] ;
- static SMALL_PARSE_TABLE_MAP : & [u32] = & [0u32 , 3u32 , 6u32] ;
- static FIELD_MAP_SLICES : & [u16] = & [] ;
- static FIELD_MAP_ENTRIES : & [u16] = & [] ;
- static PUBLIC_SYMBOL_MAP : & [TSSymbol] = & [TSSymbol (0usize as u16) , TSSymbol (1usize as u16) , TSSymbol (2usize as u16) , TSSymbol (3usize as u16) , TSSymbol (4usize as u16)] ;
- static PRIMARY_STATE_IDS : & [TSStateId] = & [TSStateId (0usize as u16) , TSStateId (1usize as u16) , TSStateId (2usize as u16)] ;
- static EXTERNAL_SCANNER : ExternalScanner = ExternalScanner :: default () ;
- static LANGUAGE : TSLanguage = TSLanguage {
-     version : 15u32 , symbol_count : 5usize , alias_count : 0 , token_count : 3u32 , external_token_count : EXTERNAL_TOKEN_COUNT , state_count : 3u32 , large_state_count : 0u32 , production_id_count : 1u32 , field_count : 0u32 , max_alias_sequence_length : 0 , parse_table : PARSE_TABLE . as_ptr () , small_parse_table : PARSE_TABLE . as_ptr () . wrapping_add (0u32 as usize * 5usize as usize) , small_parse_table_map : SMALL_PARSE_TABLE_MAP . as_ptr () , parse_actions : PARSE_ACTIONS . as_ptr () , symbol_names : SYMBOL_NAMES_PTRS . as_ptr () , field_names : FIELD_NAMES_PTRS . as_ptr () , field_map_slices : FIELD_MAP_SLICES . as_ptr () , field_map_entries : FIELD_MAP_ENTRIES . as_ptr () , symbol_metadata : SYMBOL_METADATA . as_ptr () , public_symbol_map : PUBLIC_SYMBOL_MAP . as_ptr () , alias_map : std :: ptr :: null () , alias_sequences : std :: ptr :: null () , lex_modes : LEX_MODES . as_ptr () , lex_fn : None , keyword_lex_fn : None , keyword_capture_token : TSSymbol (0u16) , external_scanner : EXTERNAL_SCANNER , primary_state_ids : PRIMARY_STATE_IDS . as_ptr () ,
-}
- ;
- # [doc = r" Get the Tree-sitter Language for this grammar"] pub fn language () -> ts :: Language {
-     unsafe {
-         ts :: Language :: from_raw (& LANGUAGE as * const TSLanguage as * const _)
+# [allow (dead_code)] mod adze_generated_language {
+     use adze :: pure_parser :: {
+         TSLanguage , TSParseAction , TSRule , SyncPtr , TREE_SITTER_LANGUAGE_VERSION , ExternalScanner , TSLexState
+    }
+     ;
+     # [doc = r" SAFETY: Runtime adapters store `TsLexer.data` as a pointer to a backing"] # [doc = r" struct whose first fields are `(input: &[u8], pos: usize, ...)`."] # [repr (C)] # [derive (Clone , Copy)] struct LexerBackingView {
+         input_ptr : * const u8 , input_len : usize , pos : usize ,
+    }
+     # [doc = r" The view that matchers read through. It lives in `lexer_fn`, so"] # [doc = r" adapters need not know about the extra field."] # [repr (C)] struct LexerReads {
+         view : LexerBackingView , # [doc = r" One past the furthest index any matcher asked for."] furthest : usize ,
+    }
+     # [doc = r" SAFETY: `lexer` is a valid `TsLexer` for the duration of the call."] unsafe fn lexer_view (lexer : * mut adze :: lex :: TsLexer) -> * mut LexerBackingView {
+         unsafe {
+             (* lexer) . data as * mut LexerBackingView
+        }
+
+    }
+     # [doc = r" SAFETY: `lexer` is valid and its backing view matches `LexerBackingView`."] # [doc = r" Every read is noted, so an incremental parse knows which later"] # [doc = r" edits can change this token. Matchers must read bytes only here."] unsafe fn lexer_byte_at_rel (lexer : * mut adze :: lex :: TsLexer , rel : usize) -> u32 {
+         unsafe {
+             let reads = & mut * ((* lexer) . data as * mut LexerReads) ;
+             let view = & reads . view ;
+             let idx = view . pos . saturating_add (rel) ;
+             reads . furthest = reads . furthest . max (idx . saturating_add (1)) ;
+             if idx < view . input_len {
+                 * view . input_ptr . add (idx) as u32
+            }
+             else {
+                 0
+            }
+
+        }
+
+    }
+     # [doc = r" SAFETY: `lexer` is valid and its backing view matches `LexerBackingView`."] # [doc = r" Whether `len` bytes remain. A short input is itself something a"] # [doc = r" later edit can change, although no byte was read."] # [allow (dead_code)] unsafe fn lexer_has (lexer : * mut adze :: lex :: TsLexer , len : usize) -> bool {
+         unsafe {
+             let reads = & mut * ((* lexer) . data as * mut LexerReads) ;
+             let view = & reads . view ;
+             let enough = view . input_len . saturating_sub (view . pos) >= len ;
+             if ! enough {
+                 reads . furthest = view . input_len . saturating_add (1) ;
+
+            }
+             enough
+        }
+
+    }
+     # [doc = r" SAFETY: `lexer` is valid and its backing view matches `LexerBackingView`."] unsafe fn lexer_pos (lexer : * mut adze :: lex :: TsLexer) -> usize {
+         unsafe {
+             (* lexer_view (lexer)) . pos
+        }
+
+    }
+     # [doc = r" SAFETY: `lexer` is valid and its backing view matches `LexerBackingView`."] unsafe fn lexer_set_pos (lexer : * mut adze :: lex :: TsLexer , pos : usize) {
+         unsafe {
+             (* lexer_view (lexer)) . pos = pos ;
+
+        }
+
+    }
+     # [inline] fn lexical_band (priority : i16) -> i32 {
+         (i32 :: from (priority) + 128i32) . div_euclid (256i32)
+    }
+     # [inline] fn better_match (new_sym : u16 , new_len : usize , new_pri : i16 , old_sym : u16 , old_len : usize , old_pri : i16 ,) -> bool {
+         let (new_band , old_band) = (lexical_band (new_pri) , lexical_band (old_pri)) ;
+         if new_band != old_band {
+             return new_band > old_band ;
+
+        }
+         if new_len != old_len {
+             return new_len > old_len ;
+
+        }
+         if new_pri != old_pri {
+             return new_pri > old_pri ;
+
+        }
+         new_sym < old_sym
+    }
+     # [doc = r" SAFETY: `lexer` is the caller's lexer, not the copy that matchers read."] unsafe fn accept_match (lexer : * mut adze :: lex :: TsLexer , symbol : Option < u16 > , len : usize ,) -> bool {
+         let Some (symbol) = symbol else {
+             return false ;
+
+        }
+         ;
+         unsafe {
+             let start = lexer_pos (lexer) ;
+             lexer_set_pos (lexer , start + len) ;
+             (* lexer) . result_symbol = symbol ;
+             ((* lexer) . mark_end) (lexer) ;
+
+        }
+         true
+    }
+     # [allow (clippy :: redundant_closure_call , clippy :: bool_comparison , clippy :: nonminimal_bool , clippy :: overly_complex_bool_expr)] unsafe extern "C" fn lexer_fn (state_ptr : * mut :: std :: ffi :: c_void , lex_mode : adze :: pure_parser :: TSLexState ,) -> bool {
+         if state_ptr . is_null () {
+             return false ;
+
+        }
+         let outer = state_ptr as * mut adze :: lex :: TsLexer ;
+         let mut reads = LexerReads {
+             view : unsafe {
+                 * lexer_view (outer)
+            }
+             , furthest : 0
+        }
+         ;
+         let mut inner = unsafe {
+             :: std :: ptr :: read (outer)
+        }
+         ;
+         inner . data = & mut reads as * mut LexerReads as * mut :: std :: ffi :: c_void ;
+         let lexer = & mut inner as * mut adze :: lex :: TsLexer ;
+         let matched = match lex_mode . lex_state {
+             0u16 => {
+                 let (mut best_sym , mut best_len , mut best_pri) : (Option < u16 > , usize , i16) = (None , 0 , i16 :: MIN) ;
+                 match (|| unsafe {
+                     if ! ((lexer_byte_at_rel (lexer , 0) as u8) . is_ascii_digit ()) {
+                         return None ;
+
+                    }
+                     let mut len = 1usize ;
+                     while (lexer_byte_at_rel (lexer , len) as u8) . is_ascii_digit () {
+                         len += 1 ;
+
+                    }
+                     Some (len)
+                }
+                ) () {
+                     Some (len) if len > 0 => {
+                         let replace = match best_sym {
+                             None => true , Some (old_sym) => better_match (1u16 , len , 0i16 , old_sym , best_len , best_pri) ,
+                        }
+                         ;
+                         if replace {
+                             best_sym = Some (1u16) ;
+                             best_len = len ;
+                             best_pri = 0i16 ;
+
+                        }
+
+                    }
+                     _ => {
+
+                    }
+
+                }
+                 let _ = best_pri ;
+                 unsafe {
+                     accept_match (outer , best_sym , best_len)
+                }
+
+            }
+             1u16 => false , _ => false ,
+        }
+         ;
+         adze :: lex :: report_lookahead (reads . furthest) ;
+         matched
+    }
+     static SYMBOL_NAME_0 : & [u8] = & [101u8 , 110u8 , 100u8 , 0u8] ;
+     static SYMBOL_NAME_1 : & [u8] = & [110u8 , 117u8 , 109u8 , 98u8 , 101u8 , 114u8 , 0u8] ;
+     static SYMBOL_NAME_2 : & [u8] = & [112u8 , 108u8 , 117u8 , 115u8 , 0u8] ;
+     static SYMBOL_NAME_3 : & [u8] = & [101u8 , 120u8 , 112u8 , 114u8 , 101u8 , 115u8 , 115u8 , 105u8 , 111u8 , 110u8 , 0u8] ;
+     const SYMBOL_NAME_PTRS_LEN : usize = 4u32 as usize ;
+     static SYMBOL_NAME_PTRS : [SyncPtr ;
+     SYMBOL_NAME_PTRS_LEN] = [SyncPtr :: new (SYMBOL_NAME_0 . as_ptr ()) , SyncPtr :: new (SYMBOL_NAME_1 . as_ptr ()) , SyncPtr :: new (SYMBOL_NAME_2 . as_ptr ()) , SyncPtr :: new (SYMBOL_NAME_3 . as_ptr ())] ;
+     static FIELD_NAME_PTRS : [SyncPtr ;
+     0] = [] ;
+     static SYMBOL_METADATA : & [u8] = & [1u8 , 3u8 , 1u8 , 3u8] ;
+     static PARSE_TABLE : & [u16] = & [0u16 , 1u16 , 0u16 , 2u16 , 2u16 , 0u16 , 0u16 , 0u16 , 3u16 , 0u16 , 0u16 , 0u16] ;
+     pub static SMALL_PARSE_TABLE : & [u16] = & [] ;
+     pub static SMALL_PARSE_TABLE_MAP : & [u32] = & [0u32] ;
+     static PARSE_ACTIONS : & [TSParseAction] = & [:: adze :: __private :: dense_action_header_v1 (3u16) , TSParseAction {
+         action_type : :: adze :: ts_format :: TSActionTag :: Shift as u8 , extra : 0 , child_count : 0u8 , dynamic_precedence : 0i8 , symbol : 1u16 ,
+    }
+     , TSParseAction {
+         action_type : :: adze :: ts_format :: TSActionTag :: Reduce as u8 , extra : 0 , child_count : 1u8 , dynamic_precedence : 0i8 , symbol : 0u16 ,
+    }
+     , TSParseAction {
+         action_type : :: adze :: ts_format :: TSActionTag :: Accept as u8 , extra : 0 , child_count : 0u8 , dynamic_precedence : 0i8 , symbol : 0u16 ,
+    }
+    ] ;
+     static LEX_MODES : & [TSLexState] = & [TSLexState {
+         lex_state : 0u16 , external_lex_state : 0u16 ,
+    }
+     , TSLexState {
+         lex_state : 1u16 , external_lex_state : 0u16 ,
+    }
+     , TSLexState {
+         lex_state : 1u16 , external_lex_state : 0u16 ,
+    }
+    ] ;
+     static FIELD_MAP_SLICES : & [u16] = & [0u16 , 0u16] ;
+     static FIELD_MAP_ENTRIES : & [u16] = & [0u16] ;
+     static PUBLIC_SYMBOL_MAP : & [u16] = & [0u16 , 1u16 , 2u16 , 3u16] ;
+     static PRIMARY_STATE_IDS : & [u16] = & [0u16 , 1u16 , 2u16] ;
+     static PRODUCTION_ID_MAP : & [u16] = & [0u16] ;
+     static PRODUCTION_LHS_INDEX : & [u16] = & [3u16] ;
+     static TS_RULES : & [TSRule] = & [TSRule {
+         lhs : 3u16 , rhs_len : 1u8 , _pad : 0 ,
+    }
+    ] ;
+     pub const SYMBOL_ID_TO_INDEX : & [(u32 , u16)] = & [(0u32 , 0u16) , (1u32 , 1u16) , (2u32 , 2u16) , (3u32 , 3u16)] ;
+     pub const SYMBOL_INDEX_TO_ID : & [u16] = & [0u16 , 1u16 , 2u16 , 3u16] ;
+     # [allow (dead_code)] pub fn get_symbol_index (symbol_id : u32) -> Option < u16 > {
+         SYMBOL_ID_TO_INDEX . iter () . find (| (id , _) | * id == symbol_id) . map (| (_ , index) | * index)
+    }
+     # [allow (dead_code)] pub fn get_symbol_id (symbol_index : u16) -> u16 {
+         SYMBOL_INDEX_TO_ID [symbol_index as usize]
+    }
+     pub static LANGUAGE : TSLanguage = TSLanguage {
+         version : TREE_SITTER_LANGUAGE_VERSION , symbol_count : 4u32 , alias_count : 0u32 , token_count : 3u32 , external_token_count : 0u32 , state_count : 3u32 , large_state_count : 3u32 , production_id_count : 1u32 , field_count : 0u32 , max_alias_sequence_length : 0u16 , production_id_map : PRODUCTION_ID_MAP . as_ptr () , parse_table : PARSE_TABLE . as_ptr () , small_parse_table : SMALL_PARSE_TABLE . as_ptr () , small_parse_table_map : SMALL_PARSE_TABLE_MAP . as_ptr () , parse_actions : PARSE_ACTIONS . as_ptr () , symbol_names : SYMBOL_NAME_PTRS . as_ptr () as * const * const u8 , field_names : FIELD_NAME_PTRS . as_ptr () as * const * const u8 , field_map_slices : FIELD_MAP_SLICES . as_ptr () , field_map_entries : FIELD_MAP_ENTRIES . as_ptr () , symbol_metadata : SYMBOL_METADATA . as_ptr () , public_symbol_map : PUBLIC_SYMBOL_MAP . as_ptr () , alias_map : std :: ptr :: null () , alias_sequences : std :: ptr :: null :: < u16 > () , lex_modes : LEX_MODES . as_ptr () , lex_fn : Some (lexer_fn) , keyword_lex_fn : None , keyword_capture_token : 0u16 , external_scanner : ExternalScanner {
+             states : std :: ptr :: null () , symbol_map : std :: ptr :: null () , create : None , destroy : None , scan : None , serialize : None , deserialize : None ,
+        }
+         , primary_state_ids : PRIMARY_STATE_IDS . as_ptr () , production_lhs_index : PRODUCTION_LHS_INDEX . as_ptr () , production_count : 1u16 , eof_symbol : 0 , rules : TS_RULES . as_ptr () , rule_count : TS_RULES . len () as u16 ,
+    }
+     ;
+     # [doc = r" Return a pointer to this module's static Adze language."] pub extern "C" fn tree_sitter_minimal () -> * const TSLanguage {
+         & LANGUAGE as * const TSLanguage
     }
 
 }
- # [doc = r" Export for C FFI"] # [doc = r" SAFETY: This function is required for Tree-sitter C ABI compatibility"] # [unsafe (no_mangle)] pub extern "C" fn tree_sitter_minimal () -> ts :: Language {
-     unsafe {
-         language ()
-    }
-
+ # [allow (unused_imports)] pub use adze_generated_language :: * ;
+ # [doc = r" Return a pointer to the static Adze language."] pub fn language () -> * const adze :: pure_parser :: TSLanguage {
+     & adze_generated_language :: LANGUAGE
 }

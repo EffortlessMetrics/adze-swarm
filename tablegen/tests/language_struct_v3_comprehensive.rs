@@ -3,6 +3,8 @@
 //! Covers: struct definition, static arrays, symbol names, state tables,
 //! code generation determinism, different grammars, node types JSON, and edge cases.
 
+mod support;
+
 use adze_glr_core::ParseTable;
 use adze_ir::FieldId;
 use adze_ir::builder::GrammarBuilder;
@@ -19,7 +21,7 @@ fn minimal_generator(name: &str) -> StaticLanguageGenerator {
         .rule("expr", vec!["number"])
         .start("expr")
         .build();
-    StaticLanguageGenerator::new(grammar, Default::default())
+    support::generator(grammar)
 }
 
 /// Build an arithmetic grammar with multiple tokens and rules.
@@ -33,7 +35,7 @@ fn arithmetic_generator() -> StaticLanguageGenerator {
         .rule("expr", vec!["expr", "star", "expr"])
         .start("expr")
         .build();
-    StaticLanguageGenerator::new(grammar, Default::default())
+    support::generator(grammar)
 }
 
 /// Build a grammar with external tokens.
@@ -45,7 +47,7 @@ fn external_generator() -> StaticLanguageGenerator {
         .rule("program", vec!["id"])
         .start("program")
         .build();
-    StaticLanguageGenerator::new(grammar, Default::default())
+    support::generator(grammar)
 }
 
 /// Build a grammar with fields.
@@ -59,7 +61,7 @@ fn fields_generator() -> StaticLanguageGenerator {
     grammar.fields.insert(FieldId(0), "left".to_string());
     grammar.fields.insert(FieldId(1), "operator".to_string());
     grammar.fields.insert(FieldId(2), "right".to_string());
-    StaticLanguageGenerator::new(grammar, Default::default())
+    support::generator(grammar)
 }
 
 /// Build a grammar with hidden rules (prefixed with `_`).
@@ -70,7 +72,7 @@ fn hidden_rules_generator() -> StaticLanguageGenerator {
         .rule("visible", vec!["_hidden"])
         .start("visible")
         .build();
-    StaticLanguageGenerator::new(grammar, Default::default())
+    support::generator(grammar)
 }
 
 /// Stringify the generated language code.
@@ -162,8 +164,8 @@ fn struct_def_extern_c_export() {
 fn static_arrays_symbol_names() {
     let code = lang_code_str(&minimal_generator("arr"));
     assert!(
-        code.contains("SYMBOL_NAMES"),
-        "must define SYMBOL_NAMES array"
+        code.contains("SYMBOL_NAME_PTRS"),
+        "must define SYMBOL_NAME_PTRS array"
     );
 }
 
@@ -204,8 +206,8 @@ fn static_arrays_parse_actions() {
 fn static_arrays_field_names() {
     let code = lang_code_str(&fields_generator());
     assert!(
-        code.contains("FIELD_NAMES"),
-        "must define FIELD_NAMES array when fields present"
+        code.contains("FIELD_NAME_PTRS"),
+        "must define FIELD_NAME_PTRS array when fields present"
     );
 }
 
@@ -236,8 +238,8 @@ fn symbol_names_array_always_present() {
     let code = lang_code_str(&minimal_generator("sn"));
     // With a default (empty) parse table, symbol names array is still emitted
     assert!(
-        code.contains("SYMBOL_NAMES"),
-        "SYMBOL_NAMES must always be present in generated code"
+        code.contains("SYMBOL_NAME_PTRS"),
+        "SYMBOL_NAME_PTRS must always be present in generated code"
     );
 }
 
@@ -246,7 +248,7 @@ fn symbol_names_code_references_symbol_names_ptrs() {
     let slg = arithmetic_generator();
     let code = lang_code_str(&slg);
     assert!(
-        code.contains("SYMBOL_NAMES_PTRS"),
+        code.contains("SYMBOL_NAME_PTRS"),
         "symbol names pointer array must be present"
     );
 }
@@ -267,7 +269,7 @@ fn symbol_names_field_names_present() {
     let slg = fields_generator();
     let code = lang_code_str(&slg);
     assert!(
-        code.contains("FIELD_NAMES"),
+        code.contains("FIELD_NAME_PTRS"),
         "field names array should be present"
     );
 }
@@ -317,8 +319,8 @@ fn state_tables_field_map_entries_present() {
 fn state_tables_external_scanner_present() {
     let code = lang_code_str(&minimal_generator("st"));
     assert!(
-        code.contains("EXTERNAL_SCANNER"),
-        "must define EXTERNAL_SCANNER"
+        code.contains("external_scanner : ExternalScanner"),
+        "must set the external scanner"
     );
 }
 
@@ -396,11 +398,11 @@ fn determinism_start_can_be_empty_does_not_change_code() {
         .start("start")
         .build();
 
-    let mut slg_a = StaticLanguageGenerator::new(grammar.clone(), Default::default());
+    let mut slg_a = support::generator(grammar.clone());
     slg_a.set_start_can_be_empty(false);
     let code_a = lang_code_str(&slg_a);
 
-    let mut slg_b = StaticLanguageGenerator::new(grammar, Default::default());
+    let mut slg_b = support::generator(grammar);
     slg_b.set_start_can_be_empty(true);
     let code_b = lang_code_str(&slg_b);
 
@@ -431,12 +433,7 @@ fn different_token_count_different_output() {
             .rule("expr", vec!["number"])
             .start("expr")
             .build();
-        let table = ParseTable {
-            symbol_count: 3,
-            token_count: 1,
-            ..ParseTable::default()
-        };
-        StaticLanguageGenerator::new(g, table)
+        support::generator(g)
     };
     let two_tokens = {
         let g = GrammarBuilder::new("tok")
@@ -445,12 +442,7 @@ fn different_token_count_different_output() {
             .rule("expr", vec!["number"])
             .start("expr")
             .build();
-        let table = ParseTable {
-            symbol_count: 4,
-            token_count: 2,
-            ..ParseTable::default()
-        };
-        StaticLanguageGenerator::new(g, table)
+        support::generator(g)
     };
     let a = lang_code_str(&one_token);
     let b = lang_code_str(&two_tokens);
@@ -577,7 +569,7 @@ fn node_types_empty_grammar_produces_valid_json() {
         .rule("start", vec!["a"])
         .start("start")
         .build();
-    let slg = StaticLanguageGenerator::new(grammar, Default::default());
+    let slg = support::generator(grammar);
     let json_str = slg.generate_node_types();
     let parsed: serde_json::Value =
         serde_json::from_str(&json_str).expect("even simple grammars produce valid JSON");
@@ -624,7 +616,7 @@ fn edge_case_many_tokens() {
         builder = builder.token(&format!("tok_{i}"), &format!("t{i}"));
     }
     let grammar = builder.rule("start", vec!["tok_0"]).start("start").build();
-    let slg = StaticLanguageGenerator::new(grammar, Default::default());
+    let slg = support::generator(grammar);
     let code = lang_code_str(&slg);
     assert!(code.contains("TSLanguage"));
 }
@@ -637,7 +629,7 @@ fn edge_case_node_types_many_rules() {
         builder = builder.rule(&format!("rule_{i}"), vec!["a"]);
     }
     let grammar = builder.start("rule_0").build();
-    let slg = StaticLanguageGenerator::new(grammar, Default::default());
+    let slg = support::generator(grammar);
     let json_str = slg.generate_node_types();
     let parsed: serde_json::Value = serde_json::from_str(&json_str).unwrap();
     assert!(parsed.is_array());
@@ -645,15 +637,19 @@ fn edge_case_node_types_many_rules() {
 
 #[test]
 fn edge_case_default_parse_table() {
-    // Using ParseTable::default() should not panic during codegen
+    // An empty table does not describe this grammar. The reason must reach
+    // the build that includes the code.
     let grammar = GrammarBuilder::new("def_tbl")
         .token("x", "x")
         .rule("s", vec!["x"])
         .start("s")
         .build();
-    let slg = StaticLanguageGenerator::new(grammar, Default::default());
+    let slg = StaticLanguageGenerator::new(grammar, ParseTable::default());
     let code = lang_code_str(&slg);
-    assert!(!code.is_empty());
+    assert!(
+        code.starts_with("compile_error ! (\"cannot generate `def_tbl`"),
+        "{code}"
+    );
 }
 
 #[test]
@@ -675,7 +671,7 @@ fn edge_case_set_start_can_be_empty_toggle() {
         .rule("start", vec!["a"])
         .start("start")
         .build();
-    let mut slg = StaticLanguageGenerator::new(grammar, Default::default());
+    let mut slg = support::generator(grammar);
 
     slg.set_start_can_be_empty(true);
     assert!(slg.start_can_be_empty);

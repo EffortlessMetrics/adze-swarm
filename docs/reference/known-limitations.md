@@ -69,8 +69,8 @@ with typed extraction.
 The [example grammars](language-support.md#built-in-grammars) are
 **Advisory**. Check the syntax your application needs. For example, the
 [JavaScript fixture](../../grammars/javascript/README.md#tested-syntax)
-requires a semicolon between statements, even when they are on separate lines,
-and does not parse JSX. The [Python fixture](../../grammars/python/README.md#limits)
+requires a semicolon between statements, even when they are on separate lines.
+The [Python fixture](../../grammars/python/README.md#limits)
 accepts some programs that CPython refuses after parsing. Arithmetic, JSON and Go examples cover
 particular grammar shapes. A complete Rust grammar is outside this set.
 

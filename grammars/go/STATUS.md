@@ -29,14 +29,14 @@ broken source is refused.
 
 The same comparison was run by hand over the 6,837 files of the Go 1.27.5
 standard library outside `testdata`, on 2026-12-27. Every file that parsed gave
-the tree of Go's own parser. Eight files are refused, all for the first two
-limits below.
+the tree of Go's own parser. Four files are refused, all for the first limit
+below.
 
 ## Limits
 
 - These forms are refused: an empty statement such as a lone `;`, and a label
   directly before a closing brace.
-- Typed extraction stops at 256 nested values. A string built from hundreds of
+- Typed extraction stops at 1,024 nested values. A string built from that many
   `+` terms reaches that limit.
 - Some invalid programs are accepted. A list may end at a line break without its
   trailing comma. Keywords are recognized only where the grammar expects them,

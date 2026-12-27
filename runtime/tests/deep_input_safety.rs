@@ -480,6 +480,35 @@ mod serialization {
     }
 
     #[test]
+    fn test_binary_writer_keeps_every_child_of_a_wide_node() {
+        // The count is 16 bits. It wrapped, so the decoder rejected or
+        // misread the tree. 65,535 is also the marker for a longer count.
+        for width in [0, 1, 65_534, 65_535, 65_536, 65_537, 200_000] {
+            let list = node(
+                0,
+                width,
+                (0..width).map(|i| node(i, i + 1, vec![])).collect(),
+            );
+            // A sibling after the list shows where the decoder resumed.
+            let last = node(width, width + 1, vec![]);
+            let root = node(0, width + 1, vec![list, last]);
+            let tree = Tree::new(root, grammar::language(), b"");
+            let root = BinarySerializer::new()
+                .serialize_tree(&tree)
+                .deserialize()
+                .unwrap();
+            let [list, last] = &root.children[..] else {
+                panic!("{} children", root.children.len());
+            };
+            assert_eq!(list.children.len(), width);
+            for (i, child) in list.children.iter().enumerate() {
+                assert_eq!((child.start_byte, child.end_byte), (i, i + 1));
+            }
+            assert_eq!(last.start_byte, width);
+        }
+    }
+
+    #[test]
     fn test_json_writers_refuse_only_past_the_depth_limit() {
         with_stack(2048, || {
             let mut root = node(0, 1, vec![]);
