@@ -30,7 +30,7 @@ use json_projection::{
     ambiguity_to_json, diagnostic_to_json, document_to_json_string, node_to_document_json,
 };
 use node_diagnostics::NodeDiagnostics;
-pub(crate) use runtime_metadata::{DocumentFieldSchema, DocumentRuntime};
+pub(crate) use runtime_metadata::{DocumentFieldSchema, DocumentRuntime, SharedLanguageMetadata};
 pub use runtime_metadata::{IncrementalFallbackReason, ParseMetadata};
 pub(crate) use source_nodes::{SourceNode, SourceNodes};
 #[cfg(any(test, all(feature = "runtime-e2e", feature = "pure-rust")))]
@@ -116,7 +116,7 @@ pub(crate) enum StreamingRejection {
 struct DocumentSnapshot {
     source: String,
     syntax: SyntaxTree,
-    language: LanguageMetadata,
+    language: Arc<LanguageMetadata>,
     projection: field_projection::Projection,
     diagnostics: Vec<ParseDiagnostic>,
     node_diagnostics: NodeDiagnostics,
@@ -140,12 +140,13 @@ impl AdzeDocument {
             parse_table,
             field_schema: DocumentFieldSchema::CompleteIr,
             pure_language: None,
+            shared_metadata: None,
         };
-        let language = LanguageMetadata::from_runtime(
+        let language = Arc::new(LanguageMetadata::from_runtime(
             runtime.language_name,
             runtime.grammar,
             runtime.parse_table,
-        );
+        ));
         let syntax = build_flat_tree(&root, source, &language, error_count);
         drop(root);
         let diagnostics = build_diagnostics(&syntax, error_count, source);
@@ -185,23 +186,29 @@ impl AdzeDocument {
         diagnostics: Vec<ParseDiagnostic>,
         ambiguities: Vec<crate::glr_parser::AmbiguitySummary>,
     ) -> Self {
-        let language = LanguageMetadata::from_runtime_with_schema(
-            runtime.language_name,
-            runtime.grammar,
-            runtime.parse_table,
-            runtime.field_schema,
-            |id| {
-                #[cfg(feature = "pure-rust")]
-                if let Some(language) = runtime.pure_language {
-                    return crate::__private::public_table_symbol_id(
-                        language,
-                        runtime.parse_table,
-                        id,
-                    );
-                }
-                id
-            },
-        );
+        let build = || {
+            LanguageMetadata::from_runtime_with_schema(
+                runtime.language_name,
+                runtime.grammar,
+                runtime.parse_table,
+                runtime.field_schema,
+                |id| {
+                    #[cfg(feature = "pure-rust")]
+                    if let Some(language) = runtime.pure_language {
+                        return crate::__private::public_table_symbol_id(
+                            language,
+                            runtime.parse_table,
+                            id,
+                        );
+                    }
+                    id
+                },
+            )
+        };
+        let language = match runtime.shared_metadata {
+            Some(shared) => shared.get_or_build(runtime.language_name, runtime.field_schema, build),
+            None => Arc::new(build()),
+        };
         let syntax = match runtime.field_schema {
             DocumentFieldSchema::Generated(_, Some(program))
                 if program.projection_revision
@@ -229,7 +236,7 @@ impl AdzeDocument {
         source: &str,
         error_count: usize,
         runtime: DocumentRuntime<'_>,
-        language: LanguageMetadata,
+        language: Arc<LanguageMetadata>,
         syntax: SyntaxTree,
         diagnostics: Vec<ParseDiagnostic>,
         ambiguities: Vec<crate::glr_parser::AmbiguitySummary>,
@@ -2930,6 +2937,7 @@ mod tests {
                 parse_table: &table,
                 field_schema: DocumentFieldSchema::CompleteIr,
                 pure_language: None,
+                shared_metadata: None,
             },
             Vec::new(),
         );
