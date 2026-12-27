@@ -281,6 +281,12 @@ The four pure-Rust profiles later gained two root re-export lines each,
 `Extract` implementations a [node path outside `pure_parser`](../API_STABILITY.md#feature-gated-re-exports).
 The two backend profiles stayed at 1,254 lines at that point.
 
+The standard and c2rust profiles now also include the generated C helpers
+`adze::__private::extract_field_c_try` and `adze::__private::parse_generated`.
+Both are [macro-only](../../../policy/api-facade.toml) across the crate
+boundary. Generated parsers use them for fallible extraction and parsing.
+After the visibility change below, each backend snapshot has 1,227 items.
+
 ### Hidden runtime helpers
 
 The first visibility change under #871 hides `adze::optimizations` from

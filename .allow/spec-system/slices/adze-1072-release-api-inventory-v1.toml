@@ -21,6 +21,8 @@ shared_seams = [
     "docs/status/api-snapshot/adze-native-glr.json",
     "docs/status/api-snapshot/adze-serialization.json",
     "docs/status/api-snapshot/adze-ts-compat.json",
+    "docs/status/api-snapshot/adze-tree-sitter-standard.json",
+    "docs/status/api-snapshot/adze-tree-sitter-c2rust.json",
     "policy/api-facade.toml",
     "xtask/src/api_facade.rs",
     "xtask/src/api_snapshot.rs",
