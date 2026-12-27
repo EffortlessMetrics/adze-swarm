@@ -4,6 +4,9 @@ use adze_ir::{Symbol, TokenPattern};
 use adze_tool::grammar_js::{GrammarJsConverter, GrammarJsParserV3, from_json};
 use serde_json::json;
 
+/// A text wins a tie with a pattern of the same length.
+const TEXT_PRIORITY: i16 = 1;
+
 #[test]
 fn imported_json_without_start_symbol_uses_first_rule_in_ir() {
     let value = json!({
@@ -428,10 +431,10 @@ fn test_nested_alternatives_keep_each_token_and_lexical_metadata() {
     assert_eq!(tokens[1].0, TokenPattern::String("b".into()));
     assert_eq!(tokens[2].0, TokenPattern::Regex("[0-9]+".into()));
     assert!(tokens[0].1.immediate && !tokens[1].1.immediate);
-    assert_eq!(tokens[0].1.lexical_priority, 0);
+    assert_eq!(tokens[0].1.lexical_priority, TEXT_PRIORITY);
     assert_eq!(
         tokens[1].1.lexical_priority,
-        adze_ir::TOKEN_WRAPPER_PRIORITY
+        TEXT_PRIORITY + adze_ir::TOKEN_WRAPPER_PRIORITY
     );
     assert_eq!(tokens[2].1, adze_ir::LexicalMetadata::default());
 
@@ -470,11 +473,14 @@ fn test_lexical_flags_distinguish_identical_literals_inside_sequences() {
     assert!(grammar.lexical_metadata_for(ids[0]).immediate);
     assert_eq!(
         grammar.lexical_metadata_for(ids[1]).lexical_priority,
-        adze_ir::TOKEN_WRAPPER_PRIORITY
+        TEXT_PRIORITY + adze_ir::TOKEN_WRAPPER_PRIORITY
     );
     assert_eq!(
         grammar.lexical_metadata_for(ids[2]),
-        adze_ir::LexicalMetadata::default()
+        adze_ir::LexicalMetadata {
+            lexical_priority: TEXT_PRIORITY,
+            ..Default::default()
+        }
     );
 }
 
@@ -1032,7 +1038,7 @@ fn test_keyword_choice_keeps_literal_flags_and_field_position_with_a_word_rule()
                 };
                 let metadata = grammar.lexical_metadata_for(*token);
                 assert_eq!(metadata.immediate, immediate);
-                assert_eq!(metadata.lexical_priority, priority);
+                assert_eq!(metadata.lexical_priority, TEXT_PRIORITY + priority);
                 assert_eq!(
                     grammar.tokens[token].pattern,
                     TokenPattern::String(literal.to_owned())
@@ -1064,7 +1070,7 @@ fn test_wrapped_literal_sequence_keeps_utf8_and_regex_characters_literal() {
     );
     assert_eq!(
         grammar.lexical_metadata_for(*token).lexical_priority,
-        adze_ir::TOKEN_WRAPPER_PRIORITY
+        TEXT_PRIORITY + adze_ir::TOKEN_WRAPPER_PRIORITY
     );
 }
 
@@ -1174,7 +1180,7 @@ fn test_both_grammar_js_paths_preserve_immediate_lexical_flags() {
         assert!(grammar.lexical_metadata_for(*a).immediate);
         assert_eq!(
             grammar.lexical_metadata_for(*b).lexical_priority,
-            adze_ir::TOKEN_WRAPPER_PRIORITY
+            TEXT_PRIORITY + adze_ir::TOKEN_WRAPPER_PRIORITY
         );
     }
 }

@@ -97,6 +97,9 @@ mod optional_list_cases {
 mod typed_shapes {
     include!("typed_shapes.rs");
 }
+mod shared_patterns {
+    include!("shared_patterns.rs");
+}
 mod alternatives {
     include!("alternatives.rs");
 }

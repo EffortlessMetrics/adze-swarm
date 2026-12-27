@@ -483,7 +483,9 @@ mod tests {
                     let metadata = grammar.lexical_metadata_for(*token);
                     assert_eq!(metadata.immediate, immediate);
                     if !immediate {
-                        assert_eq!(metadata.lexical_priority, adze_ir::TOKEN_WRAPPER_PRIORITY);
+                        // A text also wins a tie with a pattern.
+                        let priority = adze_ir::TOKEN_WRAPPER_PRIORITY + i16::from(!pattern);
+                        assert_eq!(metadata.lexical_priority, priority);
                     }
                 }
             }

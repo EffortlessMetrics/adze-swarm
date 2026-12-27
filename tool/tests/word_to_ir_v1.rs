@@ -82,11 +82,12 @@ fn token_wrapper_sets_lexical_priority() {
         .map(|(id, _)| *id)
         .expect("if token");
     let meta = grammar.lexical_metadata_for(if_token);
-    assert_eq!(meta.lexical_priority, TOKEN_WRAPPER_PRIORITY);
+    // One more than a pattern in `token(...)`, so that the text wins a tie.
+    assert_eq!(meta.lexical_priority, TOKEN_WRAPPER_PRIORITY + 1);
 }
 
 #[test]
-fn duplicate_regex_patterns_keep_distinct_token_names() {
+fn duplicate_regex_patterns_share_a_token_and_keep_their_rules() {
     let mut grammar_js = GrammarJs::new("dup_regex".to_string());
     grammar_js.rules.insert(
         "id_a".to_string(),
@@ -102,17 +103,21 @@ fn duplicate_regex_patterns_keep_distinct_token_names() {
     );
 
     let grammar = convert(grammar_js);
-    assert_eq!(grammar.tokens.len(), 2);
-    assert!(
-        grammar
-            .tokens
-            .values()
-            .all(|token| token.name == "_/[a-z]+/"
-                && matches!(&token.pattern, adze_ir::TokenPattern::Regex(p) if p == "[a-z]+")),
-        "duplicate textual patterns must keep pattern-shaped names with distinct SymbolIds"
-    );
-    let ids: Vec<_> = grammar.tokens.keys().copied().collect();
-    assert_ne!(ids[0], ids[1]);
+    // The lexer can return only one of two equal patterns, so a second token
+    // could never be shifted. The rules keep the uses apart.
+    let [(id, token)] = grammar.tokens.iter().collect::<Vec<_>>()[..] else {
+        panic!("expected one token: {:?}", grammar.tokens);
+    };
+    assert_eq!(token.name, "_/[a-z]+/");
+    assert!(matches!(&token.pattern, adze_ir::TokenPattern::Regex(p) if p == "[a-z]+"));
+    let rules = ["id_a", "id_b"].map(|name| grammar.find_symbol_by_name(name).unwrap());
+    assert_ne!(rules[0], rules[1]);
+    for rule in rules {
+        assert_eq!(
+            grammar.rules[&rule][0].rhs,
+            [adze_ir::Symbol::Terminal(*id)]
+        );
+    }
 }
 
 #[test]

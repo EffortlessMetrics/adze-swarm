@@ -36,9 +36,136 @@ pub(super) fn grammars(root_file: &std::path::Path) -> crate::ToolResult<Vec<Val
                     }
                 }
             }
+            share_equal_tokens(&mut grammar);
             Ok(grammar)
         })
         .collect()
+}
+
+/// Give fields with equal matchers the matcher itself, under the name of the
+/// rule that held it.
+///
+/// Tree-sitter otherwise has to reduce that rule before it reads the token
+/// that tells two variants apart, and reports a conflict. The alias keeps the
+/// kind of every node, which typed extraction reads.
+fn share_equal_tokens(grammar: &mut Value) {
+    use std::collections::{HashMap, HashSet};
+    let names = |value: Option<&Value>| -> HashSet<String> {
+        let mut found = HashSet::new();
+        if let Some(value) = value {
+            collect_strings(value, &mut found);
+        }
+        found
+    };
+    // Extras, conflicts and the keyword token refer to rules by name. Extras
+    // are matched between tokens, so their rules keep their own form.
+    let extras = names(grammar.get("extras"));
+    let word = grammar
+        .get("word")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let mut fixed = extras.clone();
+    for key in [
+        "conflicts",
+        "externals",
+        "inline",
+        "supertypes",
+        "precedences",
+    ] {
+        fixed.extend(names(grammar.get(key)));
+    }
+    let wrappers: Vec<String> = grammar
+        .get("wrapper_token_relations")
+        .and_then(Value::as_object)
+        .map(|relations| relations.keys().cloned().collect())
+        .unwrap_or_default();
+    let Some(rules) = grammar.get_mut("rules").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for extra in &extras {
+        fixed.extend(names(rules.get(extra)));
+    }
+    // A variant with a precedence holds short texts directly, so count the
+    // uses of a matcher and not only the rules that hold one.
+    let mut uses = HashMap::new();
+    rules
+        .values()
+        .for_each(|rule| count_matchers(rule, &mut uses));
+    let mut groups: HashMap<String, Vec<String>> = HashMap::new();
+    for name in wrappers {
+        if let Some(matcher) = rules.get(&name).filter(|_| !fixed.contains(&name)) {
+            groups.entry(matcher.to_string()).or_default().push(name);
+        }
+    }
+    let mut aliases = HashMap::new();
+    for (_, group) in groups
+        .into_iter()
+        .filter(|(matcher, _)| uses.get(matcher).is_some_and(|count| *count > 1))
+    {
+        let keyword = word.as_ref().filter(|word| group.contains(word));
+        for name in group.iter().filter(|name| Some(*name) != keyword) {
+            let content = match keyword {
+                Some(word) => Some(serde_json::json!({"type": "SYMBOL", "name": word})),
+                None => rules.get(name).cloned(),
+            };
+            let Some(content) = content else { continue };
+            let alias = serde_json::json!({
+                "type": "ALIAS", "named": true, "value": name, "content": content,
+            });
+            aliases.insert(name.clone(), alias);
+        }
+    }
+    rules.retain(|name, _| !aliases.contains_key(name));
+    for rule in rules.values_mut() {
+        replace_symbols(rule, &aliases);
+    }
+}
+
+fn count_matchers(rule: &Value, uses: &mut std::collections::HashMap<String, usize>) {
+    if rule
+        .get("type")
+        .is_some_and(|kind| kind == "STRING" || kind == "PATTERN")
+    {
+        *uses.entry(rule.to_string()).or_default() += 1;
+        return;
+    }
+    match rule {
+        Value::Array(items) => items.iter().for_each(|item| count_matchers(item, uses)),
+        Value::Object(items) => items.values().for_each(|item| count_matchers(item, uses)),
+        _ => {}
+    }
+}
+
+fn collect_strings(value: &Value, found: &mut std::collections::HashSet<String>) {
+    match value {
+        Value::String(text) => {
+            found.insert(text.clone());
+        }
+        Value::Array(items) => items.iter().for_each(|item| collect_strings(item, found)),
+        Value::Object(items) => items.values().for_each(|item| collect_strings(item, found)),
+        _ => {}
+    }
+}
+
+fn replace_symbols(rule: &mut Value, aliases: &std::collections::HashMap<String, Value>) {
+    let alias = rule
+        .get("name")
+        .filter(|_| rule.get("type").is_some_and(|kind| kind == "SYMBOL"))
+        .and_then(Value::as_str)
+        .and_then(|name| aliases.get(name));
+    if let Some(alias) = alias {
+        *rule = alias.clone();
+        return;
+    }
+    match rule {
+        Value::Array(items) => items
+            .iter_mut()
+            .for_each(|item| replace_symbols(item, aliases)),
+        Value::Object(items) => items
+            .values_mut()
+            .for_each(|item| replace_symbols(item, aliases)),
+        _ => {}
+    }
 }
 
 fn alias_inline_patterns(decl: &syn::ItemEnum, grammar: &mut Value) -> crate::ToolResult<()> {
@@ -207,6 +334,60 @@ fn library_name(grammar_name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn shared(extra: Value) -> Value {
+        let symbol = |name: &str| serde_json::json!({"type": "SYMBOL", "name": name});
+        let digits = serde_json::json!({"type": "PATTERN", "value": "[0-9]+"});
+        let mut grammar = serde_json::json!({
+            "name": "shared",
+            "rules": {
+                "source_file": {"type": "CHOICE", "members": [
+                    {"type": "SEQ", "members": [symbol("A"), {"type": "STRING", "value": "+"}]},
+                    {"type": "SEQ", "members": [symbol("B"), {"type": "STRING", "value": "-"}]},
+                    symbol("Single"),
+                ]},
+                "A": digits, "B": digits, "Gap": digits,
+                "Single": {"type": "STRING", "value": "!"},
+            },
+            "wrapper_token_relations": {"A": "d", "B": "d", "Gap": "d", "Single": "!"},
+        });
+        for (key, value) in extra.as_object().unwrap() {
+            grammar[key] = value.clone();
+        }
+        share_equal_tokens(&mut grammar);
+        grammar
+    }
+
+    #[test]
+    fn equal_tokens_become_aliases_of_one_matcher() {
+        let grammar = shared(serde_json::json!({"extras": [{"type": "SYMBOL", "name": "Gap"}]}));
+        let rules = grammar["rules"].as_object().unwrap();
+        // The extra and the only use of `!` keep their rules.
+        assert_eq!(
+            rules.keys().collect::<Vec<_>>(),
+            ["source_file", "Gap", "Single"]
+        );
+        for (member, name) in [(0, "A"), (1, "B")] {
+            let alias = &rules["source_file"]["members"][member]["members"][0];
+            assert_eq!(alias["type"], "ALIAS");
+            assert_eq!(alias["named"], true);
+            assert_eq!(alias["value"], name);
+            assert_eq!(alias["content"]["value"], "[0-9]+");
+        }
+    }
+
+    #[test]
+    fn equal_tokens_become_aliases_of_the_keyword_token() {
+        let grammar = shared(serde_json::json!({"word": "B"}));
+        let rules = grammar["rules"].as_object().unwrap();
+        assert!(rules.contains_key("B") && !rules.contains_key("A"));
+        let content = |member: usize| &rules["source_file"]["members"][member]["members"][0];
+        assert_eq!(content(0)["content"]["name"], "B");
+        assert_eq!(
+            *content(1),
+            serde_json::json!({"type": "SYMBOL", "name": "B"})
+        );
+    }
 
     #[test]
     fn c_failure_names_the_missing_pure_rust_feature() {

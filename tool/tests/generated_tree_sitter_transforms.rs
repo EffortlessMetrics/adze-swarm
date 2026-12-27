@@ -99,6 +99,8 @@ cc = "1"
             include_str!("fixtures/typed_shape_cases.rs"),
             "\n",
             include_str!("fixtures/optional_list_cases.rs"),
+            "\n",
+            include_str!("fixtures/shared_token_cases.rs"),
             "\ninclude!(\"native.rs\");\n"
         ),
     )?;
@@ -144,7 +146,7 @@ cc = "1"
         assert!(output.status.success(), "{backend}: {stdout}\n{stderr}");
         assert!(
             stdout.contains(
-                "test result: ok. 45 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
+                "test result: ok. 50 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
             ),
             "{backend}: {stdout}"
         );
@@ -152,6 +154,8 @@ cc = "1"
             "exact_value",
             "conversion_refusal",
             "syntax_refusal",
+            "same_label_prefix_uses_the_suffix",
+            "tuple_prefix_uses_the_suffix",
             "enum_and_hidden_roots",
             "root_contract",
             "tuple_labels_and_skips",
@@ -219,6 +223,14 @@ cc = "1"
                 "a_sole_reference_is_not_the_start_of_a_longer_variant",
             ]
             .map(|case| format!("shape_tests::{case}")),
+        )
+        .chain(
+            [
+                "a_type_in_the_deciding_slot_keeps_its_siblings_apart",
+                "the_keyword_pattern_can_lead_other_variants",
+                "two_equal_tokens_can_precede_the_deciding_one",
+            ]
+            .map(|case| format!("shared_token_tests::{case}")),
         ) {
             let line = format!("test {case} ... ok");
             assert_eq!(

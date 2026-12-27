@@ -155,8 +155,13 @@ The seven `constructor_shapes::` tests in the same consumers cover
 [optional and repeated parts](../../tool/tests/fixtures/native_dense_actions/constructor_shapes.rs).
 The content of such a part never identifies the constructor.
 `variants_of_one_length_need_no_token_of_their_own` covers the named nodes
-described above. Separately, lexical selection can make a later suffix unreachable when alternatives
-begin with identical regex leaves. Track that producer case in #876.
+described above.
+
+Alternatives may begin with the same tokens, such as `[0-9]+ "+"` and
+`[0-9]+ "-"`. Fields with equal patterns share one token, and the first token
+that differs selects the constructor. The `shared_patterns::` tests cover
+both declaration orders, a prefix of two tokens and the `#[adze::word]`
+pattern on the native backend and both C backends.
 
 ## Generated C parser extraction
 
