@@ -63,6 +63,14 @@ on the original package digests, toolchain revisions, parent manifest,
 grammar stages, policy sources and document semantics. Field names, child positions, diagnostic
 targets, source ranges and flags remain observable when local IDs differ.
 
+Run the reader from the candidate being compared. The starter writes
+`extend.rs` with LF and both `break.rs` and `repair.rs` with CRLF, on each
+host. The reader reconstructs all three files from `original.rs`, checks
+their bytes and hashes, and derives the expected one-based line and column
+of `MissingOperand880` from the broken file. Extract the artifacts without
+newline conversion. Older candidates used different edit bytes and need
+their corresponding reader.
+
 The output keeps image, registry, stream journal and installation digests
 separate for each host. The registry server can use different local ports.
 For the top-level workspace lockfile and Rust consumer fixture, Windows Git

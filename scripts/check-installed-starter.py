@@ -106,7 +106,7 @@ def expected_tests(stdout, tests):
         "incomplete test summary")
 
 
-def expected_break(stderr):
+def expected_break(stderr, broken):
     """Require the missing operand in the generator's own cause chain."""
     lines = stderr.decode("utf-8").splitlines()
     errors = [line for line in lines if line.startswith(("error:", "error["))]
@@ -115,10 +115,15 @@ def expected_break(stderr):
     ), "expected a single calc build-script failure")
     require(lines.count("  --- stderr") == 1, "missing generator stderr")
     start = lines.index("  --- stderr")
-    # The generator points at the undeclared type in the authored file. The
-    # line and column follow the starter template, so only their form is fixed.
+    # Derive the one-based position from the exact authored source. The
+    # entire prefix of the bad type on this line is ASCII in the starter.
+    marker = b"MissingOperand880"
+    require(broken.count(marker) == 1, "expected one undeclared operand in the broken grammar")
+    before = broken.partition(marker)[0]
+    line = before.count(b"\n") + 1
+    column = len(before.rpartition(b"\n")[2]) + 1
     require(start > lines.index(errors[0]) and len(lines) > start + 1 and re.fullmatch(
-        r"  Failed to build pure-Rust parser: src[/\\]grammar\.rs:[1-9][0-9]*:[1-9][0-9]*: "
+        rf"  Failed to build pure-Rust parser: src[/\\]grammar\.rs:{line}:{column}: "
         r"grammar `calc`, `Expr::Sub`: type `MissingOperand880` is not declared as a struct or enum "
         r"in this grammar module\. Use the exact name of a grammar struct or enum, "
         r"or set `text` or `pattern` in a single `#\[adze::leaf\(\.\.\.\)\]` to read this field from a token",
@@ -148,18 +153,21 @@ def expected_parse(source, stdout, stderr, expected):
 
 
 def grammar_edits(original):
+    lf = original.replace(b"\r\n", b"\n")
+    require(b"\n" in lf and b"\r" not in lf and original in (lf, lf.replace(b"\n", b"\r\n")),
+            "unexpected starter grammar line endings")
     anchor = b'        #[adze::prec_left(2)]'
     require(original.count(anchor) == 1, "starter multiplication anchor changed")
     addition = (b'        #[adze::prec_left(1)]\n'
                 b'        Sub(Box<Expr>, #[adze::leaf(text = "-")] (), Box<Expr>),\n\n')
 
-    def insert(variant):
-        return original.replace(anchor, variant + anchor, 1)
+    def insert(variant, ending):
+        return lf.replace(anchor, variant + anchor, 1).replace(b"\n", ending)
 
     return (
-        insert(addition),
-        insert(addition.replace(b"Box<Expr>", b"Box<MissingOperand880>", 1)),
-        insert(addition.replace(b'text = "-"', b'pattern = "[-~]"')),
+        insert(addition, b"\n"),
+        insert(addition.replace(b"Box<Expr>", b"Box<MissingOperand880>", 1), b"\r\n"),
+        insert(addition.replace(b'text = "-"', b'pattern = "[-~]"'), b"\r\n"),
     )
 
 
@@ -676,13 +684,14 @@ def run(args):
     (out / "original.rs").write_bytes(files[grammar])
     extension, broken, repair = grammar_edits(files[grammar])
     for label, source in [("extend", extension), ("break", broken), ("repair", repair)]:
+        require(grammar.read_bytes() == files[grammar], f"starter grammar changed before {label}")
         grammar.write_bytes(source)
         files[grammar] = source
         (out / f"{label}.rs").write_bytes(source)
         stdout, stderr = cargo(label, "build", "--example", "parse", status=101 if label == "break" else 0)
         if label == "break":
             require(not stdout, "unexpected build output on failure")
-            expected_break(stderr)
+            expected_break(stderr, source)
         elif label == "extend":
             parse("subtraction", "9 - 2", SUBTRACTION)
             parse("alias-before", "9 ~ 2", None)

@@ -11,6 +11,27 @@ proof = runpy.run_path(str(Path(__file__).with_name("check-installed-starter.py"
 
 
 class StarterTests(unittest.TestCase):
+    def test_grammar_edits_exercise_both_file_endings(self):
+        lf = b'pub enum Expr {\n        #[adze::prec_left(2)]\n        Product,\n}\n'
+        for original in (lf, lf.replace(b"\n", b"\r\n")):
+            with self.subTest(original=original):
+                extend, broken, repair = proof["grammar_edits"](original)
+                self.assertIn(b'\n', extend)
+                self.assertNotIn(b'\r', extend)
+                self.assertIn(b'text = "-"', extend)
+                for data in (broken, repair):
+                    self.assertIn(b"\r\n", data)
+                    body = data.replace(b"\r\n", b"")
+                    self.assertNotIn(b"\r", body)
+                    self.assertNotIn(b"\n", body)
+                self.assertIn(b'Box<MissingOperand880>', broken)
+                self.assertIn(b'pattern = "[-~]"', repair)
+                self.assertNotIn(b'MissingOperand880', repair)
+
+    def test_cr_only_does_not_count_as_a_line_ending(self):
+        with self.assertRaisesRegex(ValueError, "line ending"):
+            proof["grammar_edits"](b'one\r        #[adze::prec_left(2)]\r')
+
     def test_starter_manifest_binds_package_features_and_all_dependencies(self):
         check = proof["starter_manifest"]
         original = b'''[package]
@@ -242,11 +263,19 @@ pure-rust = ["adze/pure-rust"]
             "Use the exact name of a grammar struct or enum, "
             "or set `text` or `pattern` in a single `#[adze::leaf(...)]` to read this field from a token"
         )
-        check = proof["expected_break"]
+        broken = b"\r\n" * 14 + b"        Sub(Box<MissingOperand880>, more),\r\n"
+
+        def check(stderr):
+            proof["expected_break"](stderr, broken)
+
+        for malformed in (b"", broken + broken, b"\r\n" + broken, broken.replace(b"Sub", b"Sub ")):
+            with self.subTest(malformed=malformed), self.assertRaises(ValueError):
+                proof["expected_break"](f"{header}\n{cause}\n".encode(), malformed)
         check(f"{header}\n{cause}\n".encode())
         windows = cause.replace("src/grammar.rs", r"src\grammar.rs")
         check(f"{header}\n{windows}\n".replace("\n", "\r\n").encode())
         for path in [
+            "src/grammar.rs:14:17", "src/grammar.rs:15:18",
             "src/grammar.rs:0:17", "src/grammar.rs:15:0", r"src\other.rs:15:17",
             r"src\\grammar.rs:15:17", "src//grammar.rs:15:17", "src/grammar.rs:15",
             "other/src/grammar.rs:15:17", "src/grammarXrs:15:17",

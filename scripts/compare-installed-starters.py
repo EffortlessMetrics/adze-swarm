@@ -266,6 +266,23 @@ def parent_workspace(check, reported):
     return reported
 
 
+def check_grammar(check, hashes, stderr):
+    """Bind the diagnostic to the authored bytes, including the on-disk line endings."""
+    original = evidence_file(check, "original.rs").read_bytes()
+    edits = ("extend", "break", "repair")
+    stages = {"original": original, **dict(zip(edits, CHECK["grammar_edits"](original), strict=True))}
+    require(hashes == {name: digest(data) for name, data in stages.items()},
+            "starter edit hashes differ")
+    for name in edits:
+        data = evidence_file(check, name + ".rs").read_bytes()
+        ending = b"\n" if name == "extend" else b"\r\n"
+        stripped = data.replace(ending, b"")
+        require(ending in data and b"\r" not in stripped and b"\n" not in stripped,
+                f"{name}: wrong line endings")
+        require(data == stages[name], f"{name}: wrong grammar")
+    CHECK["expected_break"](stderr, stages["break"])
+
+
 def check_starter(check, report, outputs):
     require(outputs["version"][0].strip() == f"adze {report['version']}".encode(), "wrong CLI version")
     doctor = decode(outputs["doctor"][0])
@@ -280,14 +297,7 @@ def check_starter(check, report, outputs):
 
     for label in ("extend", "break", "repair"):
         require(not outputs[label][0], f"{label}: unexpected build output")
-    CHECK["expected_break"](outputs["break"][1])
-    original = evidence_file(check, "original.rs").read_bytes()
-    stages = {"original": original, **dict(zip(("extend", "break", "repair"),
-                                              CHECK["grammar_edits"](original), strict=True))}
-    require(report["grammar"] == {name: digest(data) for name, data in stages.items()},
-            "starter edit hashes differ")
-    for name, data in stages.items():
-        require(evidence_file(check, name + ".rs").read_bytes() == data, f"{name}: wrong grammar")
+    check_grammar(check, report["grammar"], outputs["break"][1])
     lock = evidence_file(check, f"{PARENT}/calc/Cargo.lock")
     require(CHECK["fingerprint"](lock) == report["starter_lock"], "starter lock differs")
     manifest = evidence_file(check, f"{PARENT}/calc/Cargo.toml").read_bytes()

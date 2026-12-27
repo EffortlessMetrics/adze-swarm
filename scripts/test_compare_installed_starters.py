@@ -26,6 +26,45 @@ class ComparisonTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.base = Path(temp.name)
 
+    def grammar_stages(self, newline=b"\n"):
+        original = newline.join([b"    enum Expr {", b"        #[adze::prec_left(2)]", b"    }", b""])
+        edits = reader["CHECK"]["grammar_edits"](original)
+        stages = dict(zip(("original", "extend", "break", "repair"), (original, *edits), strict=True))
+        for name, data in stages.items():
+            (self.base / f"{name}.rs").write_bytes(data)
+        stderr = (b"error: failed to run custom build command for `calc v0.1.0 (/tmp/calc)`\n"
+                  b"  --- stderr\n"
+                  b"  Failed to build pure-Rust parser: src/grammar.rs:3:17: grammar `calc`, "
+                  b"`Expr::Sub`: type `MissingOperand880` is not declared as a struct or enum "
+                  b"in this grammar module. Use the exact name of a grammar struct or enum, "
+                  b"or set `text` or `pattern` in a single `#[adze::leaf(...)]` to read this field from a token\n")
+        return {name: digest(data) for name, data in stages.items()}, stderr
+
+    def test_reader_binds_diagnostic_to_exact_break_position(self):
+        for ending in (b"\n", b"\r\n"):
+            hashes, stderr = self.grammar_stages(ending)
+            stderr = stderr.replace(b"\n", ending)
+            reader["check_grammar"](self.base, hashes, stderr)
+            for wrong in (b"2:17", b"3:16", b"15:17"):
+                with self.subTest(ending=ending, wrong=wrong), self.assertRaisesRegex(ValueError, "operand"):
+                    reader["check_grammar"](self.base, hashes, stderr.replace(b"3:17", wrong))
+
+    def test_reader_rejects_changed_stage_bytes_or_report(self):
+        for name in ("extend", "break", "repair"):
+            hashes, stderr = self.grammar_stages()
+            path = self.base / f"{name}.rs"
+            data = path.read_bytes()
+            ending = b"\n" if name == "extend" else b"\r\n"
+            other = b"\r\n" if name == "extend" else b"\n"
+            for changed in (data.replace(ending, other), data.replace(ending, other, 1),
+                            data.replace(ending, b"\r", 1), data.replace(b"Sub(", b"Add(")):
+                with self.subTest(name=name, digest=digest(changed)):
+                    path.write_bytes(changed)
+                    with self.assertRaisesRegex(ValueError, f"{name}: wrong"):
+                        reader["check_grammar"](self.base, hashes, stderr)
+                    with self.assertRaisesRegex(ValueError, "hashes"):
+                        reader["check_grammar"](self.base, {**hashes, name: digest(changed)}, stderr)
+
     def test_one_test_and_no_empty_case(self):
         expected = reader["CHECK"]["expected_tests"]
         text = (b"running 1 test\ntest a ... ok\n"
