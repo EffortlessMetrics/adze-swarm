@@ -1,9 +1,10 @@
+use crate::canonical::CanonicalCollection;
 use crate::{FirstFollowSets, GLRError};
 use adze_ir::*;
 use indexmap::IndexMap;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 /// LR(1) item for GLR parsing
 #[derive(Debug, Clone, Hash, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -89,6 +90,14 @@ impl<'g> RuleIndex<'g> {
 
     pub(crate) fn get(&self, id: RuleId) -> Option<&'g Rule> {
         self.ordered.get(usize::from(id.0)).copied()
+    }
+
+    pub(crate) fn alternatives(&self, lhs: SymbolId) -> Option<&[RuleId]> {
+        self.by_lhs.get(&lhs).map(Vec::as_slice)
+    }
+
+    pub(crate) fn rules(&self) -> impl Iterator<Item = &'g Rule> + '_ {
+        self.ordered.iter().copied()
     }
 
     fn suffix(&self, item: &LRItem) -> Option<&'g [Symbol]> {
@@ -199,44 +208,6 @@ impl ItemSet {
         }
         next
     }
-
-    /// Distinct transitions in the same Symbol order as the reference scan.
-    /// The source is sorted and the dot always advances by exactly one, so the
-    /// members of each spelling's kernel are already sorted and distinct.
-    fn kernels<'g>(&self, rules: &RuleIndex<'g>) -> BTreeMap<&'g Symbol, Vec<LRItem>> {
-        let mut kernels: BTreeMap<_, Vec<_>> = BTreeMap::new();
-        let mut has_external = false;
-        for item in &self.items {
-            if let Some([symbol, ..]) = rules.suffix(item) {
-                has_external |= matches!(symbol, Symbol::External(_));
-                kernels.entry(symbol).or_default().push(item.advanced());
-            }
-        }
-        // A scanner token can also carry ordinary token metadata. When both
-        // spellings occur in one state the table has only one (state, ID)
-        // transition. Combine those kernels before interning the target.
-        // Keep the old discovery order in every state without an overlap.
-        if has_external {
-            let shared: Vec<_> = kernels
-                .keys()
-                .filter_map(|symbol| match symbol {
-                    Symbol::External(id) if kernels.contains_key(&Symbol::Terminal(*id)) => {
-                        Some(*id)
-                    }
-                    _ => None,
-                })
-                .collect();
-            for id in shared {
-                if let Some(external) = kernels.remove(&Symbol::External(id))
-                    && let Some(kernel) = kernels.get_mut(&Symbol::Terminal(id))
-                {
-                    kernel.extend(external);
-                    kernel.sort_unstable();
-                }
-            }
-        }
-        kernels
-    }
 }
 
 /// Canonical collection of LR(1) item sets.
@@ -289,7 +260,7 @@ impl ItemSetCollection {
             return Self::empty();
         }
         RuleIndex::new(grammar)
-            .and_then(|rules| Self::try_build(&rules, ff, start, eof))
+            .and_then(|rules| Ok(CanonicalCollection::build(&rules, ff, start, eof)?.expand()))
             .unwrap_or_else(|_err| {
                 debug_trace!("LR(1) construction failed: {_err}");
                 Self::empty()
@@ -303,71 +274,9 @@ impl ItemSetCollection {
             symbol_is_terminal: IndexMap::new(),
         }
     }
-
-    pub(crate) fn try_build(
-        rules: &RuleIndex<'_>,
-        ff: &FirstFollowSets,
-        start: Option<SymbolId>,
-        eof: SymbolId,
-    ) -> Result<Self, GLRError> {
-        let mut initial = ItemSet::new(StateId(0));
-        if let Some(seeds) = start.and_then(|lhs| rules.by_lhs.get(&lhs)) {
-            for &id in seeds {
-                initial.add_item(LRItem::new(id, 0, eof));
-            }
-        }
-        initial.close(rules, ff)?;
-        debug_trace!("Initial LR(1) state: {:?}", initial.items);
-        let mut sets = vec![initial];
-        let mut goto_table = IndexMap::new();
-        let mut symbol_is_terminal = IndexMap::new();
-
-        // Closure adds only dot-zero items. Every noninitial kernel consists
-        // solely of advanced items, so it uniquely identifies the closed set.
-        // Retain the full LR(1) lookahead. Never enumerate this map for IDs.
-        let mut seen: FxHashMap<Vec<LRItem>, StateId> = FxHashMap::default();
-        let mut position = 0;
-        while let Some(current) = sets.get(position) {
-            let source = current.id;
-            for (symbol, kernel) in current.kernels(rules) {
-                let (id, terminal) = match symbol {
-                    Symbol::Terminal(id) | Symbol::External(id) => (*id, true),
-                    Symbol::NonTerminal(id) => (*id, false),
-                    Symbol::Epsilon => continue,
-                    _ => {
-                        return Err(GLRError::ComplexSymbolsNotNormalized {
-                            operation: "LR(1) construction".into(),
-                        });
-                    }
-                };
-                let target = if let Some(&existing) = seen.get(&kernel) {
-                    existing
-                } else {
-                    let id = next_state_id(sets.len())?;
-                    let mut state = ItemSet {
-                        id,
-                        items: kernel.iter().cloned().collect(),
-                    };
-                    state.close(rules, ff)?;
-                    sets.push(state);
-                    seen.insert(kernel, id);
-                    id
-                };
-                goto_table.insert((source, id), target);
-                symbol_is_terminal.insert(id, terminal);
-                debug_trace!("State {} GOTO {:?} -> {}", source.0, symbol, target.0);
-            }
-            position += 1;
-        }
-        Ok(Self {
-            sets,
-            goto_table,
-            symbol_is_terminal,
-        })
-    }
 }
 
-fn next_state_id(count: usize) -> Result<StateId, GLRError> {
+pub(crate) fn next_state_id(count: usize) -> Result<StateId, GLRError> {
     // ParseTable::goto reserves u16::MAX for a missing transition.
     match u16::try_from(count) {
         Ok(id) if id != u16::MAX => Ok(StateId(id)),

@@ -9,6 +9,7 @@ publish = false
 adze = { path = "../runtime", features = ["ts-compat"] }
 downstream-demo = { path = "../samples/downstream-demo" }
 adze-ir = { path = "../ir" }
+adze-glr-core = { path = "../glr-core" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }

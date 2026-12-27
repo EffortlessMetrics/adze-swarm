@@ -30,12 +30,12 @@ fn check_depth(depth: usize) {
             assert!(matches!(
                 refusal.reason,
                 ParseErrorReason::RecursionLimit {
-                    depth: 257,
-                    limit: 256
+                    depth: 1025,
+                    limit: 1024
                 }
             ));
-            // The expression on the 257th 'if' comes before its statement.
-            let byte = PREFIX.len() * 256 + "if ".len();
+            // The expression on the 1025th 'if' comes before its statement.
+            let byte = PREFIX.len() * TYPED_EXTRACTION_DEPTH_LIMIT + "if ".len();
             assert_eq!(refusal.byte_span(), byte..byte);
             assert!(refusal.expected.is_empty());
             return;
@@ -68,7 +68,7 @@ fn check_depth(depth: usize) {
 
 #[test]
 fn test_generated_streaming_typed_boundary() {
-    assert_eq!(TYPED_EXTRACTION_DEPTH_LIMIT, 256);
+    assert_eq!(TYPED_EXTRACTION_DEPTH_LIMIT, 1024);
     assert_eq!(
         engine_dispatch_for_language(grammar::language()),
         EngineDispatch::StreamingGlr
@@ -76,7 +76,7 @@ fn test_generated_streaming_typed_boundary() {
     std::thread::Builder::new()
         .stack_size(256 * 1024)
         .spawn(|| {
-            for depth in [1, 64, 256, 257, 512, 1024, 256] {
+            for depth in [1, 64, 256, 1024, 1025, 2048, 1024] {
                 check_depth(depth);
             }
         })
@@ -124,7 +124,8 @@ fn test_streaming_refusal_never_runs_a_successful_lr_converter() {
     use std::sync::atomic::Ordering::SeqCst;
     // The only test in this binary that uses this instrumented grammar.
     // First demonstrate that the unselected LR engine really does accept.
-    let source = ["1"; 12].join("+");
+    // Stay below the extraction depth limit for the right-nested LR tree.
+    let source = ["1"; 200].join("+");
     let mut lr = adze::pure_parser::Parser::new();
     lr.set_language(counted::language()).unwrap();
     let result = lr.parse_string(&source);
@@ -133,7 +134,7 @@ fn test_streaming_refusal_never_runs_a_successful_lr_converter() {
     CALLS.store(0, SeqCst);
     let accepted = counted::Expr::try_extract(Some(&root), source.as_bytes(), 0, None).unwrap();
     let mut node = &accepted;
-    for _ in 1..12 {
+    for _ in 1..200 {
         let counted::Expr::Binary(left, op, right) = node else {
             panic!("expected addition")
         };
@@ -142,7 +143,7 @@ fn test_streaming_refusal_never_runs_a_successful_lr_converter() {
         node = right;
     }
     assert_eq!(node, &counted::Expr::Number(1));
-    assert_eq!(CALLS.load(SeqCst), 12);
+    assert_eq!(CALLS.load(SeqCst), 200);
 
     // The generated typed and document entry points must each refuse.
     // An LR diagnostic retry or conversion would increment the counter.
@@ -151,8 +152,8 @@ fn test_streaming_refusal_never_runs_a_successful_lr_converter() {
         EngineDispatch::StreamingGlr
     );
     for (source, byte, row, column) in [
-        (source.clone(), 15, 0, 15),
-        (source.replacen('+', "+\r\n", 1), 17, 1, 13),
+        (source.clone(), 369, 0, 369),
+        (source.replacen('+', "+\r\n", 1), 371, 1, 367),
     ] {
         CALLS.store(0, SeqCst);
         let errors = counted::parse(&source).unwrap_err();
@@ -169,7 +170,7 @@ fn test_streaming_refusal_never_runs_a_successful_lr_converter() {
         assert_eq!(failure.point_range.start.row, row);
         assert_eq!(failure.point_range.start.column, column);
         let rendered = format!(
-            "GLR active stack limit (1024) exceeded at {}:{} (bytes {byte}..{byte})",
+            "GLR active stack limit (1048576) exceeded at {}:{} (bytes {byte}..{byte})",
             row + 1,
             column + 1
         );
@@ -179,7 +180,7 @@ fn test_streaming_refusal_never_runs_a_successful_lr_converter() {
         assert_eq!(excerpt.matches("bytes ").count(), 1);
         assert_eq!(
             failure.message,
-            format!("GLR active stack limit (1024) exceeded at bytes {byte}..{byte}")
+            format!("GLR active stack limit (1048576) exceeded at bytes {byte}..{byte}")
         );
         let mut custom = failure.clone();
         custom.message.push_str(" in a user note");
@@ -216,7 +217,7 @@ fn test_streaming_refusal_never_runs_a_successful_lr_converter() {
             assert_eq!(result.len(), 1);
             assert!(matches!(
                 result[0].reason,
-                ParseErrorReason::GlrStackLimit { limit: 1024 }
+                ParseErrorReason::GlrStackLimit { limit: 1_048_576 }
             ));
             assert_eq!(result[0].byte_span(), failure.byte_span());
             assert_eq!(result[0].display_with_source(&source).to_string(), excerpt);

@@ -29,13 +29,18 @@ fingerprint.
 
 ### B2. Edits produce a new document
 
-The target lifecycle is:
+The lifecycle is:
 
 ```rust
 let old = grammar::parse_document(old_source)?;
 let new = old.reparse(new_source, edits, options)?;
 let changed = old.changed_ranges(&new);
 ```
+
+`edits` is a list of `adze::document::SourceEdit`. Each one gives positions
+in the text that the earlier edits produced. The new document always equals
+`parse_document(new_source)`, whatever the edits say. When they do not lead
+from the old source to the new one, the fallback reason is `UnsupportedEdit`.
 
 ### B3. Node IDs are not stable across documents
 
@@ -52,8 +57,9 @@ If incremental parsing falls back to a full reparse, metadata must say so.
 attempt, including an attempt that returned errors. After `parse_with_edits`,
 `invalidated_ranges` contains each supplied edit's `start_byte..old_end_byte`
 in the old source. After `parse` there are no edit ranges, even if an old
-tree was supplied. The pure parser counts candidates for reuse. A nonzero
-count can accompany a full reparse.
+tree was supplied. `reused_node_count` counts nodes that the attempt kept from
+the previous tree. `full_reparse_fallback` is true exactly when a previous
+tree was supplied and none of it was kept.
 
 ```toml cargo-allow-requirements
 schema_version = "1.0"
@@ -85,12 +91,12 @@ claim_class = "runtime_behavior"
 ```rust
 let newer = old.reparse(new_source, &[edit], ParseOptions::default())?;
 assert!(old.changed_ranges(&newer).next().is_some());
-assert!(newer.metadata().incremental_requested());
+assert!(newer.metadata().incremental_requested);
 ```
 
 ## Test Mapping
 
-- future incremental document lifecycle tests;
+- `runtime/tests/document_reparse.rs`;
 - existing incremental GLR tests where applicable.
 
 ## Implementation Mapping

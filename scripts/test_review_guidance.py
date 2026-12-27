@@ -96,7 +96,7 @@ class ReviewGuidance(unittest.TestCase):
         packages = re.search(r"(?ms)^supported_crates=\((.*?)^\)", script)
         self.assertIsNotNone(packages)
         prefix = 'cargo clippy "${supported_crates[@]}"'
-        command = next(line for line in script.splitlines() if line.startswith(prefix))
+        command = next(line for line in map(str.strip, script.splitlines()) if line.startswith(prefix))
         expected = ["cargo", "clippy", *shlex.split(packages[1]),
                     *shlex.split(command[len(prefix):])]
         text = VERIFY.read_text(encoding="utf-8").replace("\\\n", " ")

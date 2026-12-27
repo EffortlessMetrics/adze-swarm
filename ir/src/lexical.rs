@@ -56,46 +56,67 @@ pub fn validate_token_pattern(
     pattern: &TokenPattern,
 ) -> Result<(), LexicalPatternError> {
     match pattern {
-        TokenPattern::String(value) => validate_pattern_text(owner, value),
-        TokenPattern::Regex(value) => validate_pattern_text(owner, value),
-    }
-}
-
-fn validate_pattern_text(owner: &str, pattern: &str) -> Result<(), LexicalPatternError> {
-    if pattern.is_empty() {
-        return Err(LexicalPatternError {
-            owner: owner.to_string(),
-            pattern: pattern.to_string(),
-            message: "zero-width patterns are rejected; use a non-empty literal or regex"
-                .to_string(),
-        });
-    }
-
-    let unsupported = [
-        ("(?<=", "positive lookbehind"),
-        ("(?<!", "negative lookbehind"),
-        ("(?=", "positive lookahead"),
-        ("(?!", "negative lookahead"),
-        ("(?P<", "named capture groups"),
-        ("(?<", "named capture groups"),
-        ("\\1", "backreferences"),
-        ("\\2", "backreferences"),
-        ("\\3", "backreferences"),
-    ];
-
-    for (needle, construct) in unsupported {
-        if pattern.contains(needle) {
-            return Err(LexicalPatternError {
+        TokenPattern::String(value) | TokenPattern::Regex(value) if value.is_empty() => {
+            Err(LexicalPatternError {
                 owner: owner.to_string(),
-                pattern: pattern.to_string(),
+                pattern: value.clone(),
+                message: "zero-width patterns are rejected; use a non-empty literal or regex"
+                    .to_string(),
+            })
+        }
+        // Every character of a literal stands for itself.
+        TokenPattern::String(_) => Ok(()),
+        TokenPattern::Regex(value) => match unsupported_construct(value) {
+            Some(construct) => Err(LexicalPatternError {
+                owner: owner.to_string(),
+                pattern: value.clone(),
                 message: format!(
                     "{construct} is not in the supported 0.10 regex subset; simplify the pattern"
                 ),
-            });
+            }),
+            None => Ok(()),
+        },
+    }
+}
+
+/// Name the first lookaround group or backreference in `pattern`. Escaped
+/// text such as `\(?=` and bracketed text such as `[(?=]` is ordinary.
+/// Lexer generation parses the regex in full and refuses other mistakes.
+fn unsupported_construct(pattern: &str) -> Option<&'static str> {
+    let mut rest = pattern.chars();
+    let mut brackets = 0usize;
+    while let Some(ch) = rest.next() {
+        let after = rest.as_str();
+        match ch {
+            '\\' => {
+                let escaped = rest.next()?;
+                if brackets == 0 && matches!(escaped, '1'..='9') {
+                    return Some("backreferences");
+                }
+            }
+            '[' => {
+                brackets += 1;
+                // A `]` that comes first is a member of the class.
+                let members = after.strip_prefix('^').unwrap_or(after);
+                rest = members.strip_prefix(']').unwrap_or(members).chars();
+            }
+            ']' => brackets = brackets.saturating_sub(1),
+            '(' if brackets == 0 => {
+                for (group, construct) in [
+                    ("?<=", "positive lookbehind"),
+                    ("?<!", "negative lookbehind"),
+                    ("?=", "positive lookahead"),
+                    ("?!", "negative lookahead"),
+                ] {
+                    if after.starts_with(group) {
+                        return Some(construct);
+                    }
+                }
+            }
+            _ => {}
         }
     }
-
-    Ok(())
+    None
 }
 
 impl Grammar {

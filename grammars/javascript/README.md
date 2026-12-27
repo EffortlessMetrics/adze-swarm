@@ -47,5 +47,5 @@ return a recovered root beside its errors.
   = 1` are not checked after parsing. The last statement of a `case` may omit
   its semicolon even when another `case` follows. There are no scope or binding
   checks, such as requiring a `const` initializer.
-- Typed extraction stops at 256 nested values. A long chain such as `exports.a =
+- Typed extraction stops at 1,024 nested values. A long chain such as `exports.a =
   exports.b = ...` can reach that limit.

@@ -91,13 +91,13 @@ case "${1-}" in
         check_target parser_bench \
             lexer_simple lexer_complex lexer_with_errors parser_simple parser_expression
         check_target incremental_simple \
-            runtime_letters/{initial,replace_reuse,delete_fallback}/{10,50,100}
+            runtime_letters/{initial,replace_reuse,delete}/{10,50,100}
         check_target incremental_parsing \
-            runtime_spaced_letters/{initial_parse,delete_fallback}/{10,50,100,500} \
-            runtime_delete_location/delete_fallback/{start,middle,end}
+            runtime_spaced_letters/{initial_parse,delete}/{10,50,100,500} \
+            runtime_delete_location/delete/{start,middle,end}
         check_target incremental_benchmark \
-            runtime_arithmetic/{initial_parse,widen_fallback}/{10,50,100} \
-            runtime_arithmetic_location/widen_fallback/{start,middle,end}
+            runtime_arithmetic/{initial_parse,widen}/{10,50,100} \
+            runtime_arithmetic_location/widen/{start,middle,end}
         ;;
     *) usage >&2; exit 2 ;;
 esac

@@ -271,6 +271,7 @@ name = "adze-playground"
 version = "0.1.0"
 dependencies = [
  "adze",
+ "adze-glr-core",
  "adze-ir",
  "anyhow",
  "axum",

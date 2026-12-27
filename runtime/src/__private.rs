@@ -4,6 +4,8 @@
 //! They need to be public so they can be accessed at all (\*cough\* macro hygiene), but
 //! they are not intended to actually be called in any other circumstance.
 
+#[cfg(feature = "pure-rust")]
+mod decoded_language;
 #[cfg(all(feature = "runtime-e2e", feature = "pure-rust"))]
 #[doc(hidden)]
 pub mod engine_observation;
@@ -100,6 +102,22 @@ pub fn engine_dispatch_for_table(
     language: &'static crate::pure_parser::TSLanguage,
     parse_table: &adze_glr_core::ParseTable,
 ) -> EngineDispatch {
+    selected(choose_engine(language, parse_table))
+}
+
+/// Report the decision that one parse is about to execute.
+#[cfg(feature = "pure-rust")]
+fn selected(dispatch: EngineDispatch) -> EngineDispatch {
+    #[cfg(feature = "runtime-e2e")]
+    engine_observation::record(engine_observation::Event::Selected(dispatch));
+    dispatch
+}
+
+#[cfg(feature = "pure-rust")]
+fn choose_engine(
+    language: &'static crate::pure_parser::TSLanguage,
+    parse_table: &adze_glr_core::ParseTable,
+) -> EngineDispatch {
     let has_conflicts = parse_table_has_conflicts(parse_table);
     #[cfg(feature = "glr")]
     // A generated lexer uses the producer's mode numbers. The raw
@@ -111,15 +129,12 @@ pub fn engine_dispatch_for_table(
     );
     #[cfg(not(feature = "glr"))]
     let streaming_routable = false;
-    let dispatch = engine_dispatch_policy(
+    engine_dispatch_policy(
         has_conflicts,
         cfg!(feature = "glr"),
         language.lex_fn.is_some(),
         streaming_routable,
-    );
-    #[cfg(feature = "runtime-e2e")]
-    engine_observation::record(engine_observation::Event::Selected(dispatch));
-    dispatch
+    )
 }
 
 /// Convenience wrapper over [`engine_dispatch_for_table`] that decodes
@@ -479,8 +494,7 @@ pub fn parse<T: Extract<T>>(
     // generated hint and must not override it. The selected engine's
     // result is returned directly: no cross-engine retry (#897).
     let lang = language();
-    let parse_table = crate::decoder::decode_parse_table(lang);
-    parse_with_decoded_table(input, lang, parse_table, true)
+    parse_with_decoded_table(input, lang, decoded_language::for_language(lang), true)
 }
 
 #[cfg(feature = "pure-rust")]
@@ -505,20 +519,19 @@ pub fn parse_with_identity<T: Extract<T>>(
     let identity = identity.ok_or_else(|| {
         identity_parse_error(crate::generated_identity::NativeIdentityError::Unavailable)
     })?;
-    let table = identity
-        .decode_for(language)
-        .map_err(identity_parse_error)?;
-    parse_with_decoded_table(input, language, table, false)
+    let decoded =
+        decoded_language::for_identity(language, identity).map_err(identity_parse_error)?;
+    parse_with_decoded_table(input, language, decoded, false)
 }
 
 #[cfg(feature = "pure-rust")]
 fn parse_with_decoded_table<T: Extract<T>>(
     input: &str,
     lang: &'static crate::pure_parser::TSLanguage,
-    parse_table: adze_glr_core::ParseTable,
+    decoded: &decoded_language::DecodedLanguage,
     legacy_wrapper: bool,
 ) -> Result<T, Vec<crate::errors::ParseError>> {
-    match engine_dispatch_for_table(lang, &parse_table) {
+    match selected(decoded.dispatch) {
         EngineDispatch::DeterministicLr => {
             parse_with_pure_parser::<T>(input, || lang, legacy_wrapper)
         }
@@ -526,7 +539,7 @@ fn parse_with_decoded_table<T: Extract<T>>(
         dispatch @ (EngineDispatch::StreamingGlr
         | EngineDispatch::LegacyGlrWithoutLexFn
         | EngineDispatch::UnsupportedConflictedTable) => {
-            parse_with_true_glr_runtime::<T>(input, lang, parse_table, dispatch, legacy_wrapper)
+            parse_with_true_glr_runtime::<T>(input, lang, &decoded.table, dispatch, legacy_wrapper)
         }
         #[cfg(not(feature = "glr"))]
         EngineDispatch::StreamingGlr
@@ -606,7 +619,7 @@ pub fn parse_document_with_descriptor_v2(
     descriptor: &'static crate::generated_schema::GeneratedLanguageDescriptorV2,
     grammar_name: &str,
 ) -> core::result::Result<crate::document::AdzeDocument, Vec<crate::errors::ParseError>> {
-    descriptor.validate().map_err(|error| {
+    decoded_language::validate_descriptor(descriptor).map_err(|error| {
         vec![crate::errors::ParseError {
             reason: crate::errors::ParseErrorReason::UnexpectedToken(error.to_string()),
             start: 0,
@@ -634,8 +647,8 @@ fn parse_document_with_schema(
     grammar_name: &str,
     field_schema: crate::document::DocumentFieldSchema,
 ) -> Result<crate::document::AdzeDocument, Vec<crate::errors::ParseError>> {
-    let table = crate::decoder::decode_parse_table(lang);
-    parse_document_with_decoded_table(input, lang, grammar_name, table, field_schema)
+    let decoded = decoded_language::for_language(lang);
+    parse_document_with_decoded_table(input, lang, grammar_name, decoded, field_schema)
 }
 
 /// Checked native document setup without canonical field attachments.
@@ -649,14 +662,13 @@ pub fn parse_document_with_identity(
     let identity = identity.ok_or_else(|| {
         identity_parse_error(crate::generated_identity::NativeIdentityError::Unavailable)
     })?;
-    let table = identity
-        .decode_for(language)
-        .map_err(identity_parse_error)?;
+    let decoded =
+        decoded_language::for_identity(language, identity).map_err(identity_parse_error)?;
     parse_document_with_decoded_table(
         input,
         language,
         grammar_name,
-        table,
+        decoded,
         crate::document::DocumentFieldSchema::Unavailable,
     )
 }
@@ -669,7 +681,7 @@ pub fn parse_document_with_descriptor_v2_and_identity(
     identity: Option<&crate::generated_identity::NativeLanguageIdentityV1>,
     grammar_name: &str,
 ) -> Result<crate::document::AdzeDocument, Vec<crate::errors::ParseError>> {
-    descriptor.validate().map_err(|error| {
+    decoded_language::validate_descriptor(descriptor).map_err(|error| {
         vec![crate::errors::ParseError {
             reason: crate::errors::ParseErrorReason::UnexpectedToken(error.to_string()),
             start: 0,
@@ -680,14 +692,13 @@ pub fn parse_document_with_descriptor_v2_and_identity(
     let identity = identity.ok_or_else(|| {
         identity_parse_error(crate::generated_identity::NativeIdentityError::Unavailable)
     })?;
-    let table = identity
-        .decode_for(descriptor.language)
+    let decoded = decoded_language::for_identity(descriptor.language, identity)
         .map_err(identity_parse_error)?;
     let mut document = parse_document_with_decoded_table(
         input,
         descriptor.language,
         grammar_name,
-        table,
+        decoded,
         crate::document::DocumentFieldSchema::Generated(
             &descriptor.field_schema,
             descriptor.field_projection.as_ref(),
@@ -695,6 +706,17 @@ pub fn parse_document_with_descriptor_v2_and_identity(
     )?;
     document.bind_field_projection(descriptor.field_projection.as_ref());
     Ok(document)
+}
+
+/// Let a document parse its next version. Generated `parse_document` passes
+/// itself.
+#[cfg(feature = "pure-rust")]
+pub fn with_document_parser(
+    mut document: crate::document::AdzeDocument,
+    parser: fn(&str) -> Result<crate::document::AdzeDocument, Vec<crate::errors::ParseError>>,
+) -> crate::document::AdzeDocument {
+    document.bind_parser(parser);
+    document
 }
 
 #[cfg(feature = "pure-rust")]
@@ -774,18 +796,17 @@ pub(crate) fn public_table_symbol_id(
 }
 
 #[cfg(feature = "pure-rust")]
-pub(crate) fn parse_document_with_decoded_table(
+fn parse_document_with_decoded_table(
     input: &str,
     lang: &'static crate::pure_parser::TSLanguage,
     grammar_name: &str,
-    parse_table: adze_glr_core::ParseTable,
+    decoded: &decoded_language::DecodedLanguage,
     field_schema: crate::document::DocumentFieldSchema,
 ) -> Result<crate::document::AdzeDocument, Vec<crate::errors::ParseError>> {
-    let grammar = parse_table.grammar.clone();
-
     // Same table-derived dispatch as `parse()` (#896): both entry points
-    // execute the one decision returned for this decoded table.
-    let dispatch = engine_dispatch_for_table(lang, &parse_table);
+    // execute the one decision made for this decoded table.
+    let dispatch = selected(decoded.dispatch);
+    let parse_table = &decoded.table;
     #[cfg(not(feature = "glr"))]
     if dispatch == EngineDispatch::UnsupportedConflictedTable {
         return Err(vec![crate::errors::ParseError {
@@ -805,7 +826,6 @@ pub(crate) fn parse_document_with_decoded_table(
             lang,
             grammar_name,
             field_schema,
-            grammar,
             parse_table,
             dispatch,
         );
@@ -821,7 +841,7 @@ pub(crate) fn parse_document_with_decoded_table(
     let indexed = IndexedSource::new(input);
     let diagnostics =
         document_diagnostics_for_parse_errors(&indexed, lang, &parser_errors, &token_ends);
-    let start = document_start_symbol(lang, &parse_table);
+    let start = document_start_symbol(lang, parse_table);
     let synthetic;
     let nodes = match root {
         Some(root) => {
@@ -850,10 +870,11 @@ pub(crate) fn parse_document_with_decoded_table(
             error_count,
             crate::document::DocumentRuntime {
                 language_name: grammar_name,
-                grammar: &grammar,
-                parse_table: &parse_table,
+                grammar: &parse_table.grammar,
+                parse_table,
                 field_schema,
                 pure_language: Some(lang),
+                shared_metadata: Some(&decoded.metadata),
             },
             diagnostics,
         ),
@@ -875,15 +896,14 @@ fn parse_document_with_true_glr_runtime(
     language: &'static crate::pure_parser::TSLanguage,
     grammar_name: &str,
     field_schema: crate::document::DocumentFieldSchema,
-    grammar: adze_ir::Grammar,
-    parse_table: adze_glr_core::ParseTable,
+    parse_table: &adze_glr_core::ParseTable,
     dispatch: EngineDispatch,
 ) -> core::result::Result<crate::document::AdzeDocument, Vec<crate::errors::ParseError>> {
     let parsed = match crate::glr_streaming_runtime::parse_dispatched_glr(
         input,
         language,
-        &parse_table,
-        &grammar,
+        parse_table,
+        &parse_table.grammar,
         dispatch,
     ) {
         Ok(parsed) => parsed,
@@ -914,8 +934,8 @@ fn parse_document_with_true_glr_runtime(
                 language,
                 grammar_name,
                 field_schema,
-                &grammar,
-                &parse_table,
+                &parse_table.grammar,
+                parse_table,
                 vec![diagnostic],
             )
             .with_streaming_rejection(kind));
@@ -928,8 +948,8 @@ fn parse_document_with_true_glr_runtime(
         language,
         grammar_name,
         field_schema,
-        &grammar,
-        &parse_table,
+        &parse_table.grammar,
+        parse_table,
     ))
 }
 
@@ -1110,6 +1130,7 @@ fn adze_document_from_streaming_parse_with_schema(
             parse_table,
             field_schema,
             pure_language: Some(language),
+            shared_metadata: None,
         },
         diagnostics,
         ambiguities,
@@ -1686,6 +1707,7 @@ fn glr_failure_document(
             parse_table,
             field_schema,
             pure_language: Some(language),
+            shared_metadata: None,
         },
         diagnostics,
         Vec::new(),
@@ -1828,7 +1850,6 @@ fn generated_lr_result(
 
     let mut result = parser.parse_bytes_observing(
         input.as_bytes(),
-        None,
         crate::lex::native_callback::LexContext::GeneratedDriver,
         |end| token_ends.push(end),
         |_, _, _, _, _, _| {},
@@ -1922,7 +1943,7 @@ fn parse_with_pure_parser<T: Extract<T>>(
 fn parse_with_true_glr_runtime<T: Extract<T>>(
     input: &str,
     language: &'static crate::pure_parser::TSLanguage,
-    parse_table: adze_glr_core::ParseTable,
+    parse_table: &adze_glr_core::ParseTable,
     dispatch: EngineDispatch,
     legacy_wrapper: bool,
 ) -> core::result::Result<T, Vec<crate::errors::ParseError>> {
@@ -1930,7 +1951,7 @@ fn parse_with_true_glr_runtime<T: Extract<T>>(
     let parsed = crate::glr_streaming_runtime::parse_dispatched_glr(
         input,
         language,
-        &parse_table,
+        parse_table,
         &parse_table.grammar,
         dispatch,
     )
@@ -1941,7 +1962,7 @@ fn parse_with_true_glr_runtime<T: Extract<T>>(
         parsed_node,
         source,
         language,
-        &parse_table,
+        parse_table,
         legacy_wrapper,
     )
 }
@@ -2280,6 +2301,7 @@ fn convert_subtree_to_pure(
             field_id: None,
             display_alias: None,
             language: Some(language as *const _),
+            reuse: None,
         };
         if let Some((parent, siblings)) = frames.last_mut() {
             let edge = &parent.children[siblings.len()];
@@ -2479,6 +2501,7 @@ fn convert_parse_node_v4_to_pure(
             field_id: node.field_name.as_deref().and_then(resolve_field_id),
             display_alias: None,
             language: Some(lang as *const _),
+            reuse: None,
         }
     };
     let mut frames = vec![(node, Vec::with_capacity(node.children.len()))];
@@ -3061,6 +3084,7 @@ mod tests {
             field_id,
             display_alias: None,
             language: None,
+            reuse: None,
         }
     }
 
@@ -3538,6 +3562,7 @@ mod tests {
                 parse_table: &table,
                 field_schema: crate::document::DocumentFieldSchema::Unavailable,
                 pure_language: None,
+                shared_metadata: None,
             },
             diagnostics,
         );

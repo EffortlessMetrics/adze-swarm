@@ -40,26 +40,21 @@ assuming invisible reuse that may not have happened.
 IDs are local to that document. They are useful for navigating one parse product,
 but they are not stable identities across edits.
 
-The target shape is:
+Describe the edit and ask the old document for the next one:
 
 ```rust
-let old = grammar::parse_document(old_source)?;
-let newer = old.reparse(new_source, &[edit], ParseOptions::default())?;
-let changed = old.changed_ranges(&newer);
-```
+use adze::document::{ParseOptions, SourceEdit};
 
-`reparse` is planned and doesn't exist yet. Today, parse the new source and
-record that you asked for an incremental result:
-
-```rust
-use adze::document::IncrementalFallbackReason;
-
-let old = grammar::parse_document(old_source)?;
-let newer = grammar::parse_document(new_source)?
-    .with_full_reparse_fallback_metadata(IncrementalFallbackReason::FullReparseOnly);
+let old = grammar::parse_document("1 - 2")?;
+let edit = SourceEdit { start_byte: 5, old_end_byte: 5, new_end_byte: 6 };
+let newer = old.reparse("1 - 23", &[edit], ParseOptions::default())?;
 assert!(newer.metadata().full_reparse_fallback());
 let changed: Vec<_> = old.changed_ranges(&newer).collect();
 ```
+
+`reparse` parses the whole new source today and records that in the metadata,
+so it takes as long as `parse_document`. Code written against it can gain when
+document-level reuse arrives.
 
 The exact API remains experimental. The concept is stable enough for design
 work: edits produce a new document, and any reuse or fallback behavior is exposed

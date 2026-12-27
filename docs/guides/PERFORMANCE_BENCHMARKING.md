@@ -29,8 +29,9 @@ is used.
 `compare-baseline` fails when a benchmark is slower than the threshold, in
 percent. Read the report as well as the exit code:
 
-- It compares only names that exist in both runs. If none match, it finds no
-  regression and passes.
+- It reads only the latest `cargo xtask bench`. A plain `cargo bench` doesn't
+  update those results.
+- It fails when a saved benchmark has no current result, and lists each one.
 - The committed `v0.8.0` baselines use benchmark names that no longer exist.
   Don't compare against them. Save your own first.
 - Times from another machine aren't comparable.
@@ -113,7 +114,7 @@ cargo bench --locked -p adze-benchmarks --bench glr_performance_real -- --test
 | A large input is as fast as a small one | The parse may stop early. Compare the result to the whole input. |
 | Times change between runs | Close other programs, keep the machine cool and compare Criterion's intervals. |
 | `validate-fixtures` fails | A grammar change made the input invalid. Fix the grammar or generate the fixtures again. |
-| `compare-baseline` reports nothing | The names in the baseline don't match. Save a new one. |
+| `compare-baseline` lists saved benchmarks with no result | The latest run left them out or their names changed. Run the same benchmarks, or save a new baseline. |
 | A profile fails to start | Check the operating system's permissions for `perf`, or install `heaptrack` or Valgrind. |
 
 ## What is missing
@@ -121,5 +122,4 @@ cargo bench --locked -p adze-benchmarks --bench glr_performance_real -- --test
 These would make the measurements more useful and don't exist yet:
 
 - a scheduled run that keeps results from one fixed machine
-- a comparison that fails when the baseline and the run share no names
 - fixtures for the Python, JavaScript and Go grammars
