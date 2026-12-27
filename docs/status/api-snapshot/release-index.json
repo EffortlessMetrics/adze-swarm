@@ -6345,9 +6345,11 @@
       ],
       "declared_features": [
         "build_parsers",
+        "cli",
         "default",
         "no_opt",
         "optimize",
+        "pure_rust_parsers",
         "serialization",
         "strict_docs"
       ],
@@ -6356,7 +6358,9 @@
           "args": [],
           "effective_features": [
             "build_parsers",
-            "default"
+            "cli",
+            "default",
+            "pure_rust_parsers"
           ],
           "item_count": 294
         }
