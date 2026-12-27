@@ -485,6 +485,24 @@ fn legacy_inline_cannot_disappear_on_an_indirect_object() {
     module.exports = grammar(desc);"#;
     let parsed = adze_tool::parse_grammar_js(indirect).unwrap();
     assert_eq!(parsed.inline, ["letter"]);
+    for config in [
+        "const cfg = {rules:true,inline:true};",
+        r#"const cfg = {"name":'editor', inline:true};"#,
+        "const cfg = {name:'demo', rules:{}, inline:42};",
+    ] {
+        let input = format!(
+            "{config}\nmodule.exports = grammar({{name:'actual',rules:{{\nroot: $ => 'b'\n}}}});"
+        );
+        let grammar = adze_tool::parse_grammar_js(&input).unwrap();
+        assert_eq!(grammar.name, "actual");
+        assert!(grammar.rules.contains_key("root"));
+        assert!(grammar.inline.is_empty());
+        let linked = format!("{config}\n{indirect}");
+        assert_eq!(
+            adze_tool::parse_grammar_js(&linked).unwrap().inline,
+            ["letter"]
+        );
+    }
     for extra in [
         "desc, {name:'noise', rules:{}}",
         "make(desc, {name:'noise', rules:{}})",

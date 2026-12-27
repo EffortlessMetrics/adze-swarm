@@ -70,41 +70,21 @@ pub(super) fn legacy_inline_grammar(content: &str) -> Result<Option<GrammarJs>> 
     if source.exported && selected.is_some_and(|candidate| candidate != exported) {
         bail!("computed inline grammar, pass a single object literal directly to grammar(...)");
     }
-    if selected.is_none()
-        && source.preamble.contains("inline")
-        && let (_, Some(candidate)) = legacy_inline_object(&source.preamble)?
-    {
-        // An object nested inside another argument cannot hide a real
-        // declaration. Conversely, a directly exported ordinary object
-        // must not acquire the name and rules of a preamble example.
+    // Select the direct argument or its exact binding first. Properties
+    // of unrelated preamble objects belong to those objects. The legacy
+    // regex reader must never mine their names, rules or role lists.
+    if selected.is_none() && source.preamble.contains("inline") {
         if sole == Some(exported) {
             selected = sole;
-        } else {
-            // grammar(desc) is unambiguous only when this very object is the
-            // direct initializer of the exported top-level constant. A marker
-            // in another declaration cannot authorize an arbitrary expression.
-            let binding = Regex::new(&format!(r"^const\s+({IDENTIFIER})\s*=\s*"))?;
-            let mut found = false;
-            for start in source.constants() {
-                let Some(captures) = binding.captures(start) else {
-                    continue;
-                };
-                if captures.get(1).is_none_or(|m| m.as_str() != exported) {
-                    continue;
-                }
-                let value = start
-                    .get(captures.get(0).context("missing inline binding")?.end()..)
-                    .context("invalid inline binding boundary")?;
-                let (initializer, _) = next_statement(value)?;
-                if found || ungroup(initializer) != candidate {
-                    bail!("expected one direct inline grammar object for const {exported}");
-                }
-                found = true;
+        } else if let Some(value) = legacy_binding(&source, exported)? {
+            let (sole, declared) = legacy_inline_object(value)?;
+            if sole == Some(value) {
+                selected = sole;
+            } else if declared.is_some() || legacy_inline_object(&source.preamble)?.1.is_some() {
+                bail!("expected one direct inline grammar object for const {exported}");
             }
-            if !found {
-                bail!("indirect inline grammar requires the name of a single const object");
-            }
-            selected = Some(candidate);
+        } else if legacy_inline_object(&source.preamble)?.1.is_some() {
+            bail!("indirect inline grammar requires the name of a single const object");
         }
     }
     let Some(body) = selected else {
@@ -113,6 +93,29 @@ pub(super) fn legacy_inline_grammar(content: &str) -> Result<Option<GrammarJs>> 
     ImprovedGrammarJsParser::new(body)?
         .parse_grammar_object(body)
         .map(Some)
+}
+
+// A legacy constant reference is static only when the exported
+// identifier exactly names one top-level direct initializer.
+fn legacy_binding<'a>(source: &'a GrammarSource<'_>, exported: &str) -> Result<Option<&'a str>> {
+    let binding = Regex::new(&format!(r"^const\s+({IDENTIFIER})\s*=\s*"))?;
+    let mut result = None;
+    for start in source.constants() {
+        let Some(captures) = binding.captures(start) else {
+            continue;
+        };
+        if captures.get(1).is_none_or(|m| m.as_str() != exported) {
+            continue;
+        }
+        let value = start
+            .get(captures.get(0).context("missing inline binding")?.end()..)
+            .context("invalid inline binding boundary")?;
+        let (initializer, _) = next_statement(value)?;
+        if result.replace(ungroup(initializer)).is_some() {
+            bail!("expected one direct inline grammar object for const {exported}");
+        }
+    }
+    Ok(result)
 }
 
 // Grouping may surround a whole identifier or literal, never a call.
