@@ -480,13 +480,14 @@ impl<'t> Driver<'t> {
             };
             for rule in rules {
                 let mut state = from;
-                for (dot, symbol) in rule.rhs.iter().enumerate() {
+                let mut suffix = rule.rhs.iter();
+                while let Some(symbol) = suffix.next() {
                     match *symbol {
                         NonTerminal(nt) => {
                             let Some(next) = table.goto(state, nt).filter(|s| s.0 != 0) else {
                                 break;
                             };
-                            if !seen.contains(&(state, nt)) && predicts(&rule.rhs[dot + 1..]) {
+                            if !seen.contains(&(state, nt)) && predicts(suffix.as_slice()) {
                                 seen.insert((state, nt));
                                 pending.push((state, nt));
                             }
