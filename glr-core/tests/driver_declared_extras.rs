@@ -6,7 +6,7 @@ use adze_glr_core::{
 };
 use adze_ir::{SymbolId, builder::GrammarBuilder};
 
-fn tables() -> [ParseTable; 2] {
+fn tables() -> impl Iterator<Item = ParseTable> {
     let grammar = GrammarBuilder::new("recursive_extra")
         .token("t", "t")
         .token("x", "x")
@@ -16,11 +16,62 @@ fn tables() -> [ParseTable; 2] {
         .rule("s", vec!["y"])
         .start("s")
         .build();
-    let sets = FirstFollowSets::compute(&grammar).unwrap();
-    [
-        build_lr1_automaton(&grammar, &sets).unwrap(),
-        build_lr1_automaton_v2(&grammar, &sets).unwrap(),
-    ]
+    // Move the dual-role terminal away from the dense ACTION columns.
+    let mut sparse = grammar.clone();
+    let before = sparse.extras[0];
+    let after = SymbolId(97);
+    let t = sparse.tokens.shift_remove(&before).unwrap();
+    sparse.tokens.insert(after, t);
+    if let Some(name) = sparse.rule_names.shift_remove(&before) {
+        sparse.rule_names.insert(after, name);
+    }
+    sparse.extras[0] = after;
+    for symbol in sparse
+        .rules
+        .values_mut()
+        .flatten()
+        .flat_map(|rule| &mut rule.rhs)
+    {
+        if let adze_ir::Symbol::Terminal(id) = symbol
+            && *id == before
+        {
+            *id = after;
+        }
+    }
+    [grammar, sparse]
+        .into_iter()
+        .flat_map(|grammar| {
+            let sets = FirstFollowSets::compute(&grammar).unwrap();
+            [
+                build_lr1_automaton(&grammar, &sets).unwrap(),
+                build_lr1_automaton_v2(&grammar, &sets).unwrap(),
+            ]
+        })
+        .flat_map(|canonical| {
+            let direct = canonical.clone().remap_goto_to_direct_symbol_id();
+            let mapped = direct.clone().remap_goto_to_nonterminal_map();
+            let layouts = [canonical, direct, mapped];
+            #[cfg(feature = "serialization")]
+            let layouts =
+                layouts.map(|table| ParseTable::from_bytes(&table.to_bytes().unwrap()).unwrap());
+            layouts
+        })
+}
+
+#[test]
+fn terminal_edges_do_not_become_nonterminal_gotos() {
+    for table in tables() {
+        let extra = token(&table, "t");
+        for state in 0..table.state_count {
+            let from = adze_ir::StateId(state as u16);
+            assert_eq!(table.goto(from, extra), None);
+        }
+        assert!(
+            table
+                .goto(table.initial_state, table.start_symbol)
+                .is_some()
+        );
+    }
 }
 
 fn token(table: &ParseTable, name: &str) -> SymbolId {
@@ -155,14 +206,18 @@ fn expectations_distinguish_required_shifts_from_automatic_extras() {
             if mirror {
                 table.extras.push(t);
             }
-            for (source, expected) in [("x", vec![t, y]), ("tttyy", vec![x])] {
+            for (source, mut expected) in
+                [("x", vec![t, y]), ("ttt", vec![t, y]), ("tttyy", vec![x])]
+            {
+                expected.sort_unstable();
                 let [(route, result), ..] = routes(&table, source);
                 let Err(GlrError::UnexpectedToken(error)) = result else {
                     panic!("{source} {route}: expected a structured refusal");
                 };
+                assert_eq!(error.found_is_eof, source == "ttt");
                 assert_eq!(
                     error.byte_start..error.byte_end,
-                    source.len() - 1..source.len()
+                    source.len() - usize::from(!error.found_is_eof)..source.len()
                 );
                 assert_eq!(
                     error.expected, expected,

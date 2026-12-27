@@ -239,8 +239,10 @@ For both GLR inputs an empty production is located at the pending token
 or explicit EOF, including after skipped trivia. An automatic extra shift
 advances the cursor without adding a child. With either core LR builder,
 an ordinary shift contributes a child even when recursion returns to the
-same state. The driver uses the retained terminal edge to distinguish the
-two. A hand-built table without these edges treats a same-state shift on
+same state. Both GOTO layout conversions preserve the terminal self-edge
+that the driver uses to distinguish the two shifts. It remains invisible
+to nonterminal GOTO lookups. A hand-built table without these edges
+treats a same-state shift on
 a declared extra as trivia. The native builder still requires separate
 terminals for syntax and skipped input. When recovery
 inserts a token at EOF, the trailing-separator diagnostic applies only
