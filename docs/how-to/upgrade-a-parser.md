@@ -281,6 +281,23 @@ See [what each parser reuses](incremental-parsing.md#performance).
 hand must supply it. The
 [conflict list](handle-precedence.md#find-conflicts) says what it holds.
 
+#### Rules without a level
+
+A rule without a level no longer takes one from another rule that uses the
+same token. If your grammar relied on that, `adze stats` now lists the
+conflict. Give both rules a level. See
+[Choose a grouping](handle-precedence.md#choose-a-grouping).
+
+#### Lists separated by a grammar type
+
+A list such as `#[adze::delimited(Comma)]` no longer returns each separator as
+an extra element. Remove code that filtered those elements out.
+
+#### Stopping a `TreeWalker`
+
+`VisitorAction::Stop` now ends the walk. It used to skip only the current
+node. Return `VisitorAction::SkipChildren` to keep the old behavior.
+
 ### `Spanned` comparisons
 
 `adze::Spanned<T>` implements `PartialEq`, `Eq` and `Hash` in 0.10.0 when
