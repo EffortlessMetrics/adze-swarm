@@ -1367,20 +1367,22 @@ fn repeat_child_select(node: &crate::pure_parser::ParsedNode) -> RepeatChild {
     RepeatChild::Element
 }
 
-/// Every element of a generated list carries this field. An independent grammar
-/// can label its elements in any way, or label only some of them.
-fn is_generated_element(field: Option<&str>) -> bool {
-    field.is_some_and(|name| name.ends_with("_vec_element"))
+/// The generated rule `X_vec_contents` labels each of its elements
+/// `X_vec_element`. Both names must agree: a separator can bring a field of its
+/// own, and an independent grammar can label its elements in any way.
+fn is_generated_element(list: &str, field: Option<&str>) -> bool {
+    let list = list.strip_suffix("_vec_contents");
+    list.is_some() && list == field.and_then(|name| name.strip_suffix("_vec_element"))
 }
 
 /// Selection inside a generated list. A separator can be a named node, and a
 /// hidden wrapper around it can leave its own field on that node. Neither
 /// makes it an element.
 #[cfg(feature = "pure-rust")]
-fn generated_child_select(node: &crate::pure_parser::ParsedNode) -> RepeatChild {
+fn generated_child_select(node: &crate::pure_parser::ParsedNode, element: u16) -> RepeatChild {
     if node.is_extra {
         RepeatChild::Skip
-    } else if is_generated_element(node.field_name()) {
+    } else if node.field_id == Some(element) {
         RepeatChild::Element
     } else if !node.is_named && node.children.iter().any(|child| !child.is_extra) {
         RepeatChild::Descend
@@ -1390,10 +1392,11 @@ fn generated_child_select(node: &crate::pure_parser::ParsedNode) -> RepeatChild 
 }
 
 #[cfg(feature = "pure-rust")]
-fn is_generated_list(node: &crate::pure_parser::ParsedNode) -> bool {
+fn generated_element(node: &crate::pure_parser::ParsedNode) -> Option<u16> {
     node.children
         .iter()
-        .any(|child| !child.is_extra && is_generated_element(child.field_name()))
+        .find(|child| !child.is_extra && is_generated_element(node.kind(), child.field_name()))
+        .and_then(|child| child.field_id)
 }
 
 /// Strict selection inside a delimited tail container (#1062): only fielded
@@ -1461,7 +1464,8 @@ fn repeat_inputs(
     enum Selection {
         Top,
         Tail,
-        Generated,
+        /// Holds the field of the list's elements.
+        Generated(u16),
     }
 
     let mut pending = Vec::new();
@@ -1490,16 +1494,13 @@ fn repeat_inputs(
                         (Some(list), None, None)
                             if !node.is_named
                                 && list.field_id.is_none()
-                                && is_generated_list(list) =>
+                                && generated_element(list).is_some() =>
                         {
                             pending.push(Work::Contents(list, at));
                         }
                         _ => {
-                            let selection = if is_generated_list(node) {
-                                Selection::Generated
-                            } else {
-                                Selection::Top
-                            };
+                            let selection = generated_element(node)
+                                .map_or(Selection::Top, Selection::Generated);
                             pending.push(Work::Siblings(&node.children, at, selection));
                         }
                     }
@@ -1511,7 +1512,7 @@ fn repeat_inputs(
                     let action = match selection {
                         Selection::Top => repeat_child_select(child),
                         Selection::Tail => repeat_tail_child_select(child),
-                        Selection::Generated => generated_child_select(child),
+                        Selection::Generated(element) => generated_child_select(child, element),
                     };
                     if !rest.is_empty() {
                         // A skipped delimiter or extra never changes the
@@ -1529,8 +1530,8 @@ fn repeat_inputs(
                         RepeatChild::Element => return Some(repeat_element_input(child, at)),
                         RepeatChild::Descend => {
                             let inside = match selection {
-                                Selection::Generated => Selection::Generated,
                                 Selection::Top | Selection::Tail => Selection::Tail,
+                                generated => generated,
                             };
                             pending.push(Work::Siblings(&child.children, at, inside));
                         }
@@ -1558,7 +1559,7 @@ fn repeat_inputs(
             // A generated list starts with an element. From there on, a named
             // node without the element field is a separator or an extra.
             let field = c.field_name();
-            let element = is_generated_element(field);
+            let element = node.is_some_and(|list| is_generated_element(list.kind(), field));
             generated |= element;
             let keep = element || (!generated && (field.is_some() || child.is_named()));
             let at = last_idx;
