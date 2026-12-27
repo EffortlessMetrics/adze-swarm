@@ -284,6 +284,8 @@ impl<'a> TypedCstGenerator<'a> {
         let mut used_method_names: BTreeSet<(String, String)> = BTreeSet::new();
 
         let mut additions = Vec::new();
+        let subtypes = crate::field_schema::subtype_semantics_for_grammar(self.grammar);
+        let mut concrete = Vec::new();
         for (owner, fields) in schema {
             let Some(owner_spec) = specs.get(owner) else {
                 continue;
@@ -341,12 +343,78 @@ impl<'a> TypedCstGenerator<'a> {
                         additions.push((owner_name.clone(), accessor(method_ident(name, "field"))));
                     }
                 }
+
+                // A hidden supertype has no wrapper of its own. Provide a
+                // typed view of each concrete alternative while keeping
+                // the nominal supertype in the field schema. Projection
+                // validates the selected path before any handle is built.
+                let mut emitted: BTreeSet<_> = targets.iter().map(|(id, _)| *id).collect();
+                for target in &semantics.targets {
+                    let Symbol::NonTerminal(id) = target else {
+                        continue;
+                    };
+                    if specs.contains_key(id) {
+                        continue;
+                    }
+                    let Some(children) = subtypes.get(id) else {
+                        continue;
+                    };
+                    // A transitive subtype fact alone does not prove a
+                    // selected path. Only expose the same visible unary
+                    // alternatives the runtime can verify, once each.
+                    let Some(rules) = self.grammar.rules.get(id) else {
+                        continue;
+                    };
+                    let mut direct = BTreeSet::new();
+                    if rules.len() != children.len()
+                        || !rules.iter().all(|rule| {
+                            let [child] = rule.rhs.as_slice() else {
+                                return false;
+                            };
+                            let (Symbol::NonTerminal(id)
+                            | Symbol::Terminal(id)
+                            | Symbol::External(id)) = child
+                            else {
+                                return false;
+                            };
+                            rule.fields.is_empty()
+                                && !self.grammar.supertypes.contains(id)
+                                && specs.contains_key(id)
+                                && children.contains(child)
+                                && direct.insert(*id)
+                        })
+                    {
+                        continue;
+                    }
+                    for child in children {
+                        let (Symbol::NonTerminal(id) | Symbol::Terminal(id) | Symbol::External(id)) =
+                            child
+                        else {
+                            continue;
+                        };
+                        let Some(spec) = specs.get(id) else { continue };
+                        if !emitted.insert(*id) {
+                            continue;
+                        }
+                        let name = format!("{field_name}_{}", spec.kind_name);
+                        concrete.push((
+                            owner_name.clone(),
+                            FieldAccessor {
+                                method_ident: method_ident(&name, "field"),
+                                field_name: field_name.clone(),
+                                target_ident: spec.ident.clone(),
+                                target_id: *id,
+                                multiple: semantics.multiple,
+                            },
+                        ));
+                    }
+                }
             }
         }
 
         // Allocate additions last so a new kind-qualified name cannot rename an
         // existing accessor on this owner, including after sanitization.
-        for (owner, mut accessor) in additions {
+        for (owner, mut accessor) in additions.into_iter().chain(concrete) {
             let base = accessor.method_ident.to_string();
             if reserved_for_new_accessor(&base) {
                 used_method_names.insert((owner.clone(), base.clone()));
@@ -834,6 +902,40 @@ mod tests {
             !generated.contains("pub fn value("),
             "no bare first-type accessor may remain for a multi-target field"
         );
+    }
+
+    #[test]
+    fn subtype_additions_cannot_rename_existing_field_accessors() {
+        let mut grammar = choice_field_grammar();
+        let pick = SymbolId(3);
+        grammar.rule_names.insert(pick, "_pick".into());
+        grammar.supertypes.push(pick);
+        grammar.fields.insert(FieldId(1), "value_num".into());
+        let owner = &mut grammar.rules.get_mut(&SymbolId(4)).unwrap()[0];
+        owner.rhs.push(Symbol::Terminal(SymbolId(2)));
+        owner.fields.extend([(FieldId(0), 0), (FieldId(1), 1)]);
+        let number = &mut grammar.rules.get_mut(&pick).unwrap()[0];
+        number.fields.clear();
+        number.rhs = vec![Symbol::Terminal(SymbolId(1))];
+        let mut word = number.clone();
+        word.rhs = vec![Symbol::Terminal(SymbolId(2))];
+        word.production_id = ProductionId(2);
+        grammar.add_rule(word);
+
+        let generated = TypedCstGenerator::new(&grammar).generate().to_string();
+        assert!(generated.contains("pub fn value_num (& self) -> Option < WordToken"));
+        assert!(generated.contains("pub fn value_num_1 (& self) -> Option < NumToken"));
+        assert!(generated.contains("pub fn value_word (& self) -> Option < WordToken"));
+
+        // The same subtype set under a compound rule cannot establish
+        // which child the syntax handle should identify.
+        grammar.rules.get_mut(&pick).unwrap()[0]
+            .rhs
+            .push(Symbol::Terminal(SymbolId(2)));
+        let generated = TypedCstGenerator::new(&grammar).generate().to_string();
+        assert!(generated.contains("pub fn value_num (& self) -> Option < WordToken"));
+        assert!(!generated.contains("pub fn value_num_1"));
+        assert!(!generated.contains("pub fn value_word"));
     }
 
     #[test]

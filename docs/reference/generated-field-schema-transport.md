@@ -127,6 +127,31 @@ or ambiguous match gives `Incomplete`. An owner without a usable program gives
 helper and slot explicitly. An arbitrary search through descendants could
 select a sibling with the same field name.
 
+## Fields declared through hidden supertypes
+
+For a field such as `part: _value` with `_value → number | name`, the
+node-types field and `checked_field_semantics` retain the declared target
+`_value`. Use `language.subtypes` to enumerate its kinds. Regenerate the
+Rust bindings to obtain `part_number()` and `part_name()`. On input
+`123!` only the first accessor returns a node. Its ID is the same one
+captured by both `(source_file part: (number @v))` and
+`(source_file part: (_value @v))`. On a repeated field the accessors
+return vectors filtered by kind. Use `field_projection_view` for all
+occurrences in source order. Existing accessor names are assigned first.
+A colliding new name receives a numeric suffix.
+
+The [generated consumer](../../tool/tests/fixtures/native_dense_actions/visibility.rs)
+checks two ways the engines represent the same value. LR can omit the
+hidden node. Streaming GLR can retain both the declared wrapper and its
+supertype. The raw tree preserves those differences. Checked projection
+requires one unfielded, visible child per supertype alternative and the
+exact set of recorded subtypes. It follows only the recorded slots. A
+missing or stale alternative prevents the checked cast even if the parser
+consumed the entire input. Use `try_cast` to distinguish this condition
+from a different root kind. This contract uses the alternative identities
+in projection revision four or later. It provides no general traversal
+through arbitrary nested supertypes or compound productions.
+
 ## Reading generated list and enum fields
 
 A `Vec<Payload>` annotated with `#[adze::field("item")]` generates a

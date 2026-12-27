@@ -23,6 +23,22 @@ macro_rules! generated {
     };
 }
 generated!(dense);
+generated!(dense_super);
+generated!(paired_super);
+#[cfg(feature = "glr")]
+generated!(dense_super_glr);
+#[cfg(feature = "glr")]
+generated!(paired_super_glr);
+generated!(dense_super_many);
+#[cfg(feature = "glr")]
+generated!(paired_super_many);
+generated!(dense_super_optional);
+generated!(dense_super_plus);
+#[cfg(feature = "glr")]
+generated!(paired_super_optional);
+#[cfg(feature = "glr")]
+generated!(paired_super_plus);
+mod visibility;
 generated!(paired);
 generated!(dense_rev);
 generated!(paired_rev);

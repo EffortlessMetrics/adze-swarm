@@ -435,7 +435,107 @@ fn competing_units(name: &str, sequence: bool, helper: bool) -> Grammar {
     GrammarJsConverter::new(source).convert().unwrap()
 }
 
+fn hidden_supertypes() {
+    #[derive(Clone, Copy)]
+    enum Shape {
+        Wrapped,
+        Two,
+        Maybe,
+        NonEmpty,
+    }
+    use Shape::*;
+    for (name, compress_tables, conflicts, shape) in [
+        ("dense_super", false, 0, Wrapped),
+        ("paired_super", true, 0, Wrapped),
+        ("dense_super_glr", false, 1, Wrapped),
+        ("paired_super_glr", true, 1, Wrapped),
+        ("dense_super_many", false, 0, Two),
+        ("paired_super_many", true, 2, Two),
+        ("dense_super_optional", false, 0, Maybe),
+        ("paired_super_optional", true, 1, Maybe),
+        ("dense_super_plus", false, 0, NonEmpty),
+        ("paired_super_plus", true, 3, NonEmpty),
+    ] {
+        let rhs = match shape {
+            Wrapped => vec!["_wrapped", "bang"],
+            Two => vec!["_wrapped", "bang", "_value"],
+            Maybe | NonEmpty => vec!["_value", "bang"],
+        };
+        let mut builder = adze_ir::builder::GrammarBuilder::new(name)
+            .token("digits", "/[0-9]+/")
+            .token("letters", "/[a-z]+/")
+            .token("bang", "!")
+            .rule("source_file", rhs);
+        if matches!(shape, Wrapped | Two) {
+            builder = builder.rule("_wrapped", vec!["_value"]);
+        }
+        builder = builder
+            .rule("_value", vec!["number"])
+            .rule("_value", vec!["name"])
+            .rule("number", vec!["digits"])
+            .rule("name", vec!["letters"])
+            .supertype("_value")
+            .start("source_file");
+        if conflicts > 0 {
+            // A real reduce/reduce conflict keeps the streaming route active.
+            builder = builder.rule("number", vec!["digits"]);
+        }
+        let mut grammar = builder.build();
+        grammar.fields.insert(FieldId(1), "part".into());
+        let root = grammar.start_symbol().unwrap();
+        assert_eq!(root, SymbolId(4));
+        let owner = &mut grammar.rules.get_mut(&root).unwrap()[0];
+        owner.fields.push((FieldId(1), 0));
+        match shape {
+            Wrapped => {}
+            Two => owner.fields.push((FieldId(1), 2)),
+            Maybe | NonEmpty => {
+                let value = Box::new(owner.rhs[0].clone());
+                owner.rhs[0] = match shape {
+                    Maybe => Symbol::Optional(value),
+                    _ => Symbol::RepeatOne(value),
+                };
+                grammar.try_normalize().unwrap();
+            }
+        }
+        let built = build_parser(
+            grammar,
+            BuildOptions {
+                compress_tables,
+                ..BuildOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(built.build_stats.conflict_cells, conflicts, "{name}");
+        let types: Vec<serde_json::Value> = serde_json::from_str(&built.node_types_json).unwrap();
+        let row = |kind: &str| {
+            let mut nodes = types.iter().filter(|r| r["type"] == kind);
+            let result = nodes.next().unwrap();
+            assert!(nodes.next().is_none());
+            result
+        };
+        assert!(!types.iter().any(|r| r["type"] == "_wrapped"));
+        assert_eq!(
+            row("_value"),
+            &serde_json::json!({
+                "type":"_value", "named":true, "subtypes":[
+                    {"type":"name","named":true},{"type":"number","named":true}
+                ]
+            })
+        );
+        let many = matches!(shape, Two | NonEmpty);
+        let required = !matches!(shape, Maybe);
+        assert_eq!(
+            row("source_file")["fields"],
+            serde_json::json!({
+                "part":{"multiple":many, "required":required, "types":[{"type":"_value","named":true}]}
+            })
+        );
+    }
+}
+
 fn main() {
+    hidden_supertypes();
     enum RankSite {
         Whole,
         Nested,
