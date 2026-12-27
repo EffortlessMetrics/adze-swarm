@@ -314,6 +314,12 @@ fn test_number_forms_match_the_expected_tree() {
             "a = { 1n: b, 0XA: c };",
             "(= a (object (prop 1n b) (prop 0XA c)))",
         ),
+        ("a = .1_2 + .5e1_0;", "(= a (+ .1_2 .5e1_0))"),
+        ("077.toString();", "(call (. 077 toString))"),
+        (
+            "a = 077 + 078.5 + 0.0_1 + 0;",
+            "(= a (+ (+ (+ 077 078.5) 0.0_1) 0))",
+        ),
     ]);
 }
 
@@ -322,6 +328,8 @@ fn test_names_and_spaces_outside_ascii_match_the_expected_tree() {
     assert_trees(&[
         ("var é = 名前.ключ;", "(var (= é (. 名前 ключ)))"),
         ("class B { #é = 1; }", "(class B _ (field #é 1))"),
+        ("let ͺ = 1;", "(let (= ͺ 1))"),
+        ("class C { #ͺ = 1; }", "(class C _ (field #ͺ 1))"),
         ("a =\u{a0}1;", "(= a 1)"),
         ("\u{feff}a;", "a"),
         ("x = `é${é}`;", "(= x (template «é» é «»))"),
@@ -482,6 +490,8 @@ fn test_malformed_programs_are_rejected() {
         "a++ = 1;",
         "break a b;",
         "a = 1_000m;",
+        "77.toString();",
+        "a = 0_1;",
         "a = 1.5n;",
         "a = #x;",
         "a = #x + b;",

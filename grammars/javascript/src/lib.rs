@@ -824,7 +824,7 @@ pub mod grammar {
     }
 
     pub struct PrivateName {
-        #[adze::leaf(pattern = r"#[\p{XID_Start}_$][\p{XID_Continue}_$\u200c\u200d]*")]
+        #[adze::leaf(pattern = r"#[\p{ID_Start}_$][\p{ID_Continue}_$\u200c\u200d]*")]
         pub name: String,
     }
 
@@ -2031,7 +2031,7 @@ pub mod grammar {
     /// A name with hyphens, such as `data-id`. Words that are reserved
     /// elsewhere, such as `class` and `for`, are ordinary names here.
     pub struct JsxIdentifier {
-        #[adze::leaf(pattern = r"[\p{XID_Start}_$][\p{XID_Continue}_$\u200c\u200d-]*")]
+        #[adze::leaf(pattern = r"[\p{ID_Start}_$][\p{ID_Continue}_$\u200c\u200d-]*")]
         pub name: String,
     }
 
@@ -2158,9 +2158,13 @@ pub mod grammar {
         pub value: String,
     }
 
-    /// A number with separators, such as `1_000_000` or `1_000.5`.
+    /// A number with separators, such as `1_000_000` or `.5e1_0`, or one with a
+    /// leading zero. A dot never belongs to an octal number such as `077`.
+    // The first alternative that matches wins, so longer forms come first.
     pub struct SeparatedNumber {
-        #[adze::leaf(pattern = r"[0-9][0-9_]*(\.[0-9_]*)?([eE][+-]?[0-9_]+)?")]
+        #[adze::leaf(
+            pattern = r"((0[0-7]*[89][0-9]*|[1-9][0-9_]*)(\.[0-9_]*)?|\.[0-9][0-9_]*)([eE][+-]?[0-9_]+)?|0[0-7]+|0(\.[0-9_]*)?([eE][+-]?[0-9_]+)?"
+        )]
         pub value: String,
     }
 
@@ -2194,7 +2198,7 @@ pub mod grammar {
     // in favor of the token declared first, so this stays after every keyword.
     pub struct Identifier {
         #[adze::word]
-        #[adze::leaf(pattern = r"[\p{XID_Start}_$][\p{XID_Continue}_$\u200c\u200d]*")]
+        #[adze::leaf(pattern = r"[\p{ID_Start}_$][\p{ID_Continue}_$\u200c\u200d]*")]
         pub name: String,
     }
 
