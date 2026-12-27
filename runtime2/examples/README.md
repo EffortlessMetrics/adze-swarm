@@ -10,7 +10,7 @@ its status.
 
 | Example | What it does | Features |
 | --- | --- | --- |
-| [`arithmetic`](arithmetic.rs) | Builds a grammar with precedence and checks that `1 - 2 * 3` and `1 - 2 - 3` group correctly. | `pure-rust,test-utils` |
+| [`arithmetic`](arithmetic.rs) | Builds a grammar with precedence and parses inputs such as `1-2*3` and `1-2-3`. It prints the root node and source. Its tests check the root, not how the operators group. | `pure-rust,test-utils` |
 | [`precedence_debug`](precedence_debug.rs) | Parses `1-2*3` five times and prints each tree, so that you can see whether they differ. | `pure-rust` |
 | [`glr_demo`](glr_demo.rs) | Shows the shape of the API. | default |
 | [`simple_parse`](simple_parse.rs) | Calls the API with a stub language. **Panics today**, see below. | `test-utils,glr` |

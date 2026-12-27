@@ -259,14 +259,23 @@ same scanner source, so give each grammar with a scanner its own crate.
 
 ## Register a C scanner
 
-`adze::scanner_registry::register_c_scanner` accepts the five callbacks of a
-Tree-sitter scanner in a `TSExternalScannerData`, and the symbol ID of each
-external token. It has the same reach as the Rust registry. A C scanner
-returns the slot number, as in Tree-sitter, and the registry changes it to the
-ID. The callbacks run as unsafe foreign code, so check the
-function signatures in [`external_scanner_ffi`](../../runtime/src/external_scanner_ffi.rs)
-against the scanner you link. The [black-box tests](../../runtime/tests/external_scanner_blackbox.rs)
-show complete callbacks and the lexer they receive.
+`adze::scanner_registry::register_c_scanner` takes five callbacks in a
+`TSExternalScannerData`, and the symbol ID of each external token. It has the
+same reach as the Rust registry. The callback returns the slot number, and the
+registry changes it to the ID.
+
+**An ordinary Tree-sitter scanner doesn't work here.** Adze passes its own
+`TSLexer`, which reads bytes and has a different memory layout. For example,
+`lookahead` is a function in Adze and a field in Tree-sitter. The function
+signatures can look the same while the scanner reads the wrong memory. Write
+the callbacks for the layout in
+[`external_scanner_ffi`](../../runtime/src/external_scanner_ffi.rs), or put an
+adapter between the two. The callbacks run as unsafe foreign code. The
+[black-box tests](../../runtime/tests/external_scanner_blackbox.rs) show
+complete callbacks and the lexer they receive.
+
+To use a Tree-sitter scanner unchanged, choose a
+[Tree-sitter build](#use-a-native-scanner-in-a-tree-sitter-build).
 
 ## Troubleshoot a scanner
 

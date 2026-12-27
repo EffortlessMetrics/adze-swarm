@@ -39,8 +39,8 @@ ordinary LR step. Two or more actions, or a `Fork`, are a conflict.
 
 ## Precedence removes conflicts before parsing
 
-Most operator conflicts never reach the parser. When a cell has both a shift
-and a reduction, the table builder compares the precedence of the token with
+Most operator conflicts never reach the parser. When a cell has a shift and
+one reduction, the table builder compares the precedence of the token with
 the precedence of the rule:
 
 | Comparison | Action kept |
@@ -55,8 +55,14 @@ the precedence of the rule:
 The losing action is removed from the table. With `*` stronger than `+`,
 `1 + 2 * 3` has one path, not two paths of which one is preferred.
 
-Two reductions compete by rule precedence in the same way. If their levels
-are equal, both stay.
+Reductions that compete with each other follow a different rule. Only their
+levels matter, and a rule without precedence counts as level 0. The highest
+level wins if every level is different. If any two are equal, all the
+reductions stay, even when another one is stronger.
+
+Reductions are compared first. When several remain and there is also a shift,
+the table settles it only if the comparison above gives the same answer for
+all of them.
 
 ## Follow more than one path
 

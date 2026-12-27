@@ -55,9 +55,11 @@ When Adze cannot reuse prior structure, the result should say so:
 ```text
 metadata.incremental_requested == true
 metadata.incremental_used == false
-metadata.fallback_reason.as_str() == "full_reparse_only" or another recorded reason
+metadata.fallback_reason.as_ref().map(|r| r.as_str()) == Some("full_reparse_only")
 metadata.full_reparse_fallback() == true
 ```
+
+The reason can be a different one, such as `missing_old_document`.
 
 This makes editor and tooling integrations honest. A user can wire the lifecycle
 without being promised stable reuse or speedups that are not yet proven.
