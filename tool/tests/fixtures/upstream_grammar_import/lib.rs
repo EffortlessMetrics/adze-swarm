@@ -16,7 +16,9 @@ macro_rules! imported {
 }
 
 imported!(features, "/grammar_features/parser_features.rs");
+imported!(tokens, "/grammar_tokens/parser_tokens.rs");
 imported!(json, "/grammar_json/parser_json.rs");
+imported!(joined, "/grammar_joined/parser_joined.rs");
 imported!(scanned, "/grammar_scanned/parser_scanned.rs");
 imported!(trivia, "/grammar_trivia/parser_trivia.rs");
 imported!(wrapped, "/grammar_wrapped/parser_wrapped.rs");
@@ -26,10 +28,12 @@ imported!(go, "/grammar_go/parser_go.rs");
 unsafe extern "C" {
     fn tree_sitter_features() -> *const ();
     fn tree_sitter_scanned() -> *const ();
+    fn tree_sitter_tokens() -> *const ();
     fn tree_sitter_trivia() -> *const ();
 }
 
 const FEATURES: LanguageFn = unsafe { LanguageFn::from_raw(tree_sitter_features) };
+const TOKENS: LanguageFn = unsafe { LanguageFn::from_raw(tree_sitter_tokens) };
 
 fn describe(
     depth: usize,
@@ -276,6 +280,9 @@ fn comments_stay_beside_an_external_scanner() {
         "# one\na: # two\nb ( # three\n ) # four",
         "a # one\n( <X> # two\n # three\n <Y # text> ) # four\n",
         "< # before\n Text ># after",
+        "<X>px px: <Y> px ( <Z># note\n ) <X># note\npx:",
+        "a: # one\n b # two\n<X>px px: px: # three\n px ( )",
+        "a= !b=?",
     );
     for bad in ["<lower>", "< >", "a <X>"] {
         let document = scanned::parse_document(bad).unwrap();
@@ -283,9 +290,15 @@ fn comments_stay_beside_an_external_scanner() {
     }
 }
 
-/// Reusing a node must not lose the hidden rule that an alias brings back.
-#[test]
-fn an_edit_keeps_an_aliased_hidden_rule() {
+/// Insert each of `typed` everywhere in `old` and delete each character of it.
+/// Reusing the old tree must give the same result as a new parse, which
+/// `check` receives.
+fn edit_everywhere(
+    language: &'static adze::pure_parser::TSLanguage,
+    old: &str,
+    typed: &[&str],
+    check: impl Fn(&[String]),
+) {
     use adze::pure_incremental::Tree;
     use adze::pure_parser::{ParsedNode, Parser};
 
@@ -296,39 +309,58 @@ fn an_edit_keeps_an_aliased_hidden_rule() {
             show(child, out, depth + 1);
         }
     }
-    let language = &wrapped::LANGUAGE;
     let mut parser = Parser::new();
     parser.set_language(language).unwrap();
-    let old = "one = a (b c) d; two = e; three = f;";
     let first = parser.parse_string_with_tree(old, None).root.unwrap();
-    // Before, inside and after each key and value.
+    let mut edits = Vec::new();
     for at in 0..=old.len() {
-        for typed in ["x", " ", "(z) "] {
-            let new = format!("{}{typed}{}", &old[..at], &old[at..]);
-            let tree = Tree::new(first.clone(), language, old.as_bytes());
-            let [edited, fresh] = [
-                parser.parse_string_with_tree(&new, Some(&tree)),
-                parser.parse_string(&new),
-            ]
-            .map(|result| {
-                let mut lines = vec![format!("{} errors", result.errors.len())];
-                if let Some(root) = &result.root {
-                    show(root, &mut lines, 0);
-                }
-                lines
-            });
-            assert_eq!(edited, fresh, "{new:?}");
-            if fresh[0] == "0 errors" {
-                assert_eq!(
-                    fresh
-                        .iter()
-                        .filter(|l| l.trim_start().starts_with("_key "))
-                        .count(),
-                    3,
-                    "{fresh:?}"
-                );
-            }
+        for typed in typed {
+            edits.push(format!("{}{typed}{}", &old[..at], &old[at..]));
         }
+        if at < old.len() {
+            edits.push(format!("{}{}", &old[..at], &old[at + 1..]));
+        }
+    }
+    for new in edits {
+        let tree = Tree::new(first.clone(), language, old.as_bytes());
+        let [edited, fresh] = [
+            parser.parse_string_with_tree(&new, Some(&tree)),
+            parser.parse_string(&new),
+        ]
+        .map(|result| {
+            let mut lines = vec![format!("{} errors", result.errors.len())];
+            if let Some(root) = &result.root {
+                show(root, &mut lines, 0);
+            }
+            lines
+        });
+        assert_eq!(edited, fresh, "{new:?}");
+        check(&fresh);
+    }
+}
+
+/// Reusing a node must not lose the hidden rule that an alias brings back.
+#[test]
+fn an_edit_keeps_an_aliased_hidden_rule() {
+    let old = "one = a (b c) d; two = e; three = f;";
+    edit_everywhere(&wrapped::LANGUAGE, old, &["x", " ", "(z) "], |fresh| {
+        if fresh[0] == "0 errors" {
+            let keys = fresh.iter().filter(|l| l.trim_start().starts_with("_key "));
+            assert_eq!(keys.count(), 3, "{fresh:?}");
+        }
+    });
+}
+
+/// Whitespace in front decides an immediate token, so a node behind an edited
+/// space may no longer be what its text says.
+#[test]
+fn an_edit_separates_and_joins_immediate_tokens() {
+    for old in [
+        "f(x) (y) 10px 10 px g",
+        "#define f(x) (x)\na (b) c(d)\n",
+        r#"f "a $b ${c}" (d)"#,
+    ] {
+        edit_everywhere(&tokens::LANGUAGE, old, &[" ", "(", "\\\n", "x"], |_| {});
     }
 }
 
@@ -389,7 +421,8 @@ fn string_parts_are_immediate() {
         FEATURES,
         r#""""#,
         r#""a \n \x4f // b" + "c""#,
-        r#"f("  spaced  ")"#
+        r#"f("  spaced  ")"#,
+        r#"" // text" "#,
     );
 }
 
@@ -410,6 +443,87 @@ fn blank_characters_belong_to_the_newline_before_them_only() {
         "a\n  \n b\n",
         "a \n\t\nb\n\n",
         "a ~ + ~b\n~\n"
+    );
+}
+
+#[test]
+fn the_first_of_two_equal_patterns_wins() {
+    same!(
+        tokens,
+        TOKENS,
+        "#include a",
+        "# include a",
+        "#includes;",
+        "#other;"
+    );
+}
+
+#[test]
+fn immediate_tokens_allow_no_whitespace_in_front() {
+    same!(
+        tokens,
+        TOKENS,
+        "f(x)",
+        "f (x)",
+        "f()",
+        "f\\\n(x)",
+        "10px 10 px 10% 10\npx",
+        r#"" a b" "$ $" "${x}$" "$ {""#,
+        "#define f(x) (x)\n",
+        "#define f (x)\n",
+        "#define f\n",
+        "#define f()\n f (x)",
+    );
+}
+
+/// One mistake must not change whether a later token has whitespace in front.
+#[test]
+fn a_mistake_does_not_join_or_separate_immediate_tokens() {
+    use adze::pure_parser::{ParsedNode, Parser};
+
+    fn items(node: &ParsedNode, out: &mut Vec<String>) {
+        if ["call", "apply", "group"].contains(&node.kind()) {
+            out.push(node.kind().to_owned());
+        }
+        for child in node.children() {
+            items(child, out);
+        }
+    }
+    let mut parser = Parser::new();
+    parser.set_language(&joined::LANGUAGE).unwrap();
+    for (source, error, expected) in [
+        ("a ! (b);", 2, "apply group"),
+        ("a) (b);", 1, "apply group"),
+        // The space is before the mistake, not before the parenthesis.
+        ("a !(b);", 2, "call"),
+        ("a; ! (b); f(x);", 3, "group call"),
+        ("f(! x); g(y);", 2, "call call"),
+        ("f(x x) ; g (y);", 4, "call apply group"),
+        // One error covers both signs and the space between them.
+        ("f ! ! (x); g(y);", 2, "apply group call"),
+        ("= = f (x); g(y);", 0, "apply group call"),
+        ("f(x; g (y); h(z);", 3, "call apply group call"),
+        ("f ( ( x); g(y); h (z);", 4, "apply group call apply group"),
+    ] {
+        let result = parser.parse_string(source);
+        let errors: Vec<_> = result.errors.iter().map(|error| error.position).collect();
+        assert_eq!(errors, [error], "{source:?}");
+        let mut found = Vec::new();
+        items(result.root.as_ref().unwrap(), &mut found);
+        assert_eq!(found.join(" "), expected, "{source:?}");
+    }
+}
+
+#[test]
+fn low_precedence_text_yields_to_other_tokens_and_separators() {
+    same!(
+        tokens,
+        TOKENS,
+        "#define a 1 + (2)\n",
+        "#define a \\\n  first \\\n  second\n",
+        "#define a \\\r\n  b\r\n",
+        "#define a #include\n",
+        "#define a a\n#include b",
     );
 }
 

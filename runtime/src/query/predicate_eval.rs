@@ -131,15 +131,13 @@ impl<'a> PredicateContext<'a> {
     ) -> Option<bool> {
         let resolved = Self::available_texts(texts.get(&capture)?)?;
         let mut cache = self.regex_cache.borrow_mut();
-        let regex = if let Some(regex) = cache.get(regex_str) {
-            regex.clone()
-        } else {
+        if !cache.contains_key(regex_str) {
             // Manually constructed patterns bypass compile-time validation;
             // an invalid pattern is unavailable (`None`), never a match.
             let regex = compile_full_string_regex(regex_str).ok()?;
-            cache.insert(regex_str.to_string(), regex.clone());
-            regex
-        };
+            cache.insert(regex_str.to_string(), regex);
+        }
+        let regex = cache.get(regex_str)?;
         Some(resolved.iter().all(|text| regex.is_match(text)))
     }
 

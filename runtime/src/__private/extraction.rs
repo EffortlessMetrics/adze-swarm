@@ -171,6 +171,27 @@ pub fn has_shape(node: Node<'_>, name: &str, parts: &[(&str, &str, bool)]) -> bo
     parts.all(|(_, _, required)| !required)
 }
 
+/// Whether the next field has another node kind than `kind`. The cursor and
+/// the position move past the extras before it.
+#[cfg(not(feature = "pure-rust"))]
+pub fn next_field_is_not(
+    cursor: &mut Option<TreeCursor<'_>>,
+    last_idx: &mut usize,
+    kind: &str,
+) -> bool {
+    while let Some(at) = cursor {
+        let node = at.node();
+        if !node.is_extra() {
+            return node.kind() != kind;
+        }
+        *last_idx = node.end_byte();
+        if !at.goto_next_sibling() {
+            *cursor = None;
+        }
+    }
+    false
+}
+
 /// Strip syntax-only wrappers without recursion or per-level allocation.
 #[inline]
 pub fn variant_node<'tree>(mut node: Node<'tree>, name: &str) -> (Node<'tree>, &'tree str, usize) {

@@ -4,6 +4,8 @@
 //! builds the same node. Each node therefore remembers the parser state
 //! beneath it, the state it led to, and how far past its end the lexer
 //! looked. The node can stand in for its text wherever all three still hold.
+//! In a language with immediate tokens it also remembers whether whitespace
+//! came before it.
 //!
 //! Two methods share that rule.
 //!
@@ -46,6 +48,9 @@ pub(crate) struct NodeReuse {
     pub(super) ahead: u32,
     /// Extras skipped after the node before the parser completed it.
     pub(super) gap: u32,
+    /// Whether whitespace came right before it, in a language that has
+    /// immediate tokens. Such a language could not repeat it elsewhere.
+    pub(super) separated: bool,
     /// Nodes in this subtree.
     pub(super) nodes: u32,
     /// Nonzero while this stands for a node taken from an earlier tree: its
@@ -65,6 +70,7 @@ impl NodeReuse {
             promoted_from: None,
             ahead: u32::MAX,
             gap: 0,
+            separated: false,
             nodes: 1,
             kept: 0,
             whole: None,
@@ -309,8 +315,14 @@ impl<'a> Cursor<'a> {
     }
 
     /// The largest old node that a parser in `state` would rebuild exactly
-    /// from the text at `position`.
-    pub(super) fn find(&mut self, state: TSStateId, position: usize) -> Option<Found> {
+    /// from the text at `position`. `separated` tells whether whitespace came
+    /// right before, see [`NodeReuse::separated`].
+    pub(super) fn find(
+        &mut self,
+        state: TSStateId,
+        separated: bool,
+        position: usize,
+    ) -> Option<Found> {
         let position = self.change.old_position(position)?;
         // Pass what lies before the parser.
         loop {
@@ -337,7 +349,7 @@ impl<'a> Cursor<'a> {
             }
             match node.reuse.as_deref() {
                 Some(reuse) if reuse.before != NEVER && self.change.spares(node, reuse) => {
-                    if reuse.before == state {
+                    if reuse.before == state && reuse.separated == separated {
                         break reuse;
                     }
                     mismatches += 1;
@@ -731,6 +743,10 @@ impl Parser {
             state: piece.reuse.after,
             position: change.moved(old_resume),
         };
+        if let Some(lexer) = &mut self.lexer {
+            let start = piece.node.start_byte;
+            lexer.adjacency.restart(start, piece.reuse.separated);
+        }
         let mut cursor = Cursor::new(piece.node, *change);
         let run = self.run(language, source, Some(&goal), Some(&mut cursor), timeout);
         let Some(entry) = run.piece else {

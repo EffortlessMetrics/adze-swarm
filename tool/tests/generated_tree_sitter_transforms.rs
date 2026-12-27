@@ -81,6 +81,8 @@ cc = "1"
         dir.path().join("src/lib.rs"),
         concat!(
             include_str!("fixtures/tree_sitter_transforms/lib.rs"),
+            "\n",
+            include_str!("fixtures/field_label_cases.rs"),
             "\ninclude!(\"native.rs\");\n"
         ),
     )?;
@@ -126,7 +128,7 @@ cc = "1"
         assert!(output.status.success(), "{backend}: {stdout}\n{stderr}");
         assert!(
             stdout.contains(
-                "test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
+                "test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
             ),
             "{backend}: {stdout}"
         );
@@ -153,8 +155,25 @@ cc = "1"
             "native_indistinguishable_arms",
             "native_named_wrapper",
             "named_groups_and_ascii_classes",
-        ] {
-            let line = format!("test tests::{case} ... ok");
+        ]
+        .map(|case| format!("tests::{case}"))
+        .into_iter()
+        .chain(
+            [
+                "absent_references_leave_the_later_field_alone",
+                "optional_operators_keep_their_own_matchers",
+                "a_present_hidden_part_keeps_its_value",
+                "reference_does_not_occupy_a_helper_name",
+                "suffix_alias_requires_the_whole_arm",
+                "explicit_label_can_repeat_a_rust_identifier",
+                "repeated_matchers_have_positional_helpers_in_both_orders",
+                "absent_optional_spans_start_after_the_last_extra",
+                "vector_retains_its_disjoint_helper",
+                "absent_optional_does_not_convert_the_later_field",
+            ]
+            .map(|case| format!("label_tests::{case}")),
+        ) {
+            let line = format!("test {case} ... ok");
             assert_eq!(
                 stdout.lines().filter(|l| *l == line).count(),
                 1,

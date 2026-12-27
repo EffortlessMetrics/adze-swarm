@@ -1,5 +1,9 @@
 # #853 Gate A/B/C Evidence Map
 
+> This map describes `main` on 2026-11-29 and is kept as a record. Issue
+> states and evidence have changed since. For the current status, see the
+> [objective audit](PRODUCT_OBJECTIVE_AUDIT.md) and [#853](https://github.com/EffortlessMetrics/adze-swarm/issues/853).
+
 **Audited:** 2026-11-29 against `origin/main` `d2791474733d8202fe74e2aee01c6a4903371f20`
 (packet commit `d3c04f57`, see `docs/release/promotion-packet-0.10.0.md`).
 **Authority:** #853 checkboxes (all unchecked at audit), #1137 resume checkpoint

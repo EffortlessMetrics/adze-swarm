@@ -112,7 +112,8 @@ is an error.
 The `targets` field accepts one or more identifiers separated by commas.
 The bracket fields belong to the surrounding policy. The list owns the
 separator. Check a single item, multiple items, the empty input and a
-missing separator separately. This grammar requires at least one target.
+missing separator separately. To also accept one separator after the last
+item, write `#[adze::delimited(#[adze::leaf(text = ",")] (), trailing = true)]`. This grammar requires at least one target.
 For lists of records, see [the services grammar](grammar-definition.md).
 
 ### Whitespace and comments
@@ -131,9 +132,9 @@ two variants represent the fixed keywords `true` and `false`.
 
 Variants can contain lists and optional parts. `Array((), Vec<Value>, ())`
 and `Object((), Vec<Pair>, ())` can share an enum because their brackets
-differ. The parser tells variants apart by the tokens they require. If a
-variant requires none and has the same number of parts as another, mark it
-`#[adze::no_inline]`.
+differ. Variants don't need a token of their own: `Table(Name, Table)` and
+`Text(Name, Text)` can share an enum too. Two variants that accept exactly
+the same input stop the build with an error that names both.
 
 For an identifier that shares a prefix with a keyword, use a
 [designated word token](https://github.com/EffortlessMetrics/adze-swarm/blob/main/example/src/words.rs).

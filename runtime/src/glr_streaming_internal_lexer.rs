@@ -6,7 +6,7 @@
 
 #![cfg(all(feature = "glr", feature = "pure-rust"))]
 
-use crate::lex::native_callback::{InvalidToken, LexContext, lex_once};
+use crate::lex::native_callback::{Adjacency, InvalidToken, LexContext, lex_once};
 use crate::pure_parser::{TSLanguage, TSLexState};
 use adze_glr_core::LexMode;
 use adze_glr_core::ts_lexer::NextToken;
@@ -54,6 +54,13 @@ fn is_extra_symbol(language: &TSLanguage, symbol: u16) -> bool {
     unsafe { (*language.symbol_metadata.add(symbol as usize) & 0x04) != 0 }
 }
 
+/// The symbol of `token` if it is an extra, which [`Extras::Return`] leaves to
+/// the driver.
+pub(crate) fn driver_extra(language: &TSLanguage, token: &NextToken) -> Option<u16> {
+    let symbol = u16::try_from(token.kind).ok()?;
+    is_extra_symbol(language, symbol).then_some(symbol)
+}
+
 /// The public single-step adapter predates invalid ABI output as a
 /// separate class. Keep that API, but let generated parsing retain the
 /// specific contract fault instead of inventing an offending token.
@@ -94,7 +101,8 @@ pub fn lex_generated_internal_at(
     mode: LexMode,
 ) -> Result<Option<NextToken>, StreamingInternalLexError> {
     let context = LexContext::SingleStep;
-    checked_internal_at(language, input, pos, mode, context, Extras::Skip, |_, _| {})
+    let trivia = Trivia::new(Adjacency::new(language), Extras::Skip);
+    checked_internal_at(language, input, pos, mode, context, trivia, |_, _| {})
         .map_err(CandidateError::public_error)
 }
 
@@ -107,19 +115,38 @@ pub(crate) enum Extras {
     Return,
 }
 
+/// What came before the next token, and what to do with more of it.
+#[derive(Clone, Copy)]
+pub(crate) struct Trivia {
+    before: Adjacency,
+    extras: Extras,
+}
+
+impl Trivia {
+    /// `before` is the state at the position to lex. Callers compute it once
+    /// for each language.
+    pub(crate) fn new(before: Adjacency, extras: Extras) -> Self {
+        Self { before, extras }
+    }
+}
+
 fn checked_internal_at(
     language: &TSLanguage,
     input: &str,
     pos: usize,
     mode: LexMode,
     context: LexContext,
-    extras: Extras,
+    trivia: Trivia,
     mut skipped: impl FnMut(u16, std::ops::Range<usize>),
 ) -> Result<Option<NextToken>, CandidateError> {
     let lex_fn = language
         .lex_fn
         .ok_or(StreamingInternalLexError::MissingLexerFn)?;
     let source = input.as_bytes();
+    let Trivia {
+        before: mut adjacency,
+        extras,
+    } = trivia;
     let mut cursor = pos;
 
     // Positions use the driver's u32 vocabulary. Do not wrap an offset
@@ -134,8 +161,8 @@ fn checked_internal_at(
     // input bounds the number of calls even for single-character extras.
     while cursor < source.len() {
         let start = cursor;
-        let Some((symbol, end)) = lex_once(lex_fn, source, start, lex_mode_to_ts_lex_state(mode))
-        else {
+        let ts_mode = adjacency.mode(lex_mode_to_ts_lex_state(mode), start);
+        let Some((symbol, end)) = lex_once(lex_fn, source, start, ts_mode) else {
             return Err(StreamingInternalLexError::NoProgress { pos: start }.into());
         };
         context
@@ -151,6 +178,7 @@ fn checked_internal_at(
             })?;
         if extras == Extras::Skip && is_extra_symbol(language, symbol) {
             skipped(symbol, start..end);
+            adjacency.skip(source, start..end);
             cursor = end;
             continue;
         }
@@ -171,14 +199,13 @@ pub(crate) fn driver_candidate(
     input: &str,
     pos: usize,
     mode: LexMode,
-    extras: Extras,
+    trivia: Trivia,
     mut skipped: impl FnMut(u16, std::ops::Range<usize>),
 ) -> Result<NextToken, CandidateError> {
     let context = LexContext::GeneratedDriver;
-    let token = checked_internal_at(language, input, pos, mode, context, extras, &mut skipped)?;
+    let token = checked_internal_at(language, input, pos, mode, context, trivia, &mut skipped)?;
     if let Some(token) = &token
-        && let Ok(symbol) = u16::try_from(token.kind)
-        && is_extra_symbol(language, symbol)
+        && let Some(symbol) = driver_extra(language, token)
     {
         skipped(symbol, token.start as usize..token.end as usize);
     }
@@ -205,12 +232,13 @@ pub fn make_generated_internal_streaming_lexer(
     // instead of the pre-extras position the driver reports.
     let failure_pos = std::rc::Rc::new(std::cell::Cell::new(None));
     let recorded = std::rc::Rc::clone(&failure_pos);
+    let trivia = Trivia::new(Adjacency::new(language), Extras::Skip);
     let lexer = move |input: &str, pos: usize, mode: LexMode| match driver_candidate(
         language,
         input,
         pos,
         mode,
-        Extras::Skip,
+        trivia,
         |_, _| {},
     ) {
         Ok(token) => {

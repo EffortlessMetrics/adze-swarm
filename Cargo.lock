@@ -73,7 +73,6 @@ dependencies = [
  "adze-ir",
  "adze-tablegen",
  "criterion",
- "indexmap",
  "insta",
  "serde",
  "serde_json",
