@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **General regex tokens**: a leaf pattern with no specialized matcher, such
+  as `-?\d+`, `[a-z]+(-[a-z]+)*` or `(?s)/\*.*?\*/`, now compiles to a byte
+  automaton in the generated lexer and matches what the `regex` crate
+  matches at the cursor. Zero-width patterns, anchors, word boundaries and
+  automata over 4,096 states are still refused during generation.
+
 ## [0.10.0] - In development
 
 Changes for 0.10.0 include streaming GLR parsing, fallible token conversion,

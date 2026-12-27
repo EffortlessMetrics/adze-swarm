@@ -51,11 +51,19 @@ Cargo's `build_parsers` entry point still terminates a failing build script.
 
 ## Lexer errors during generation
 
-A token must consume input and have an exact matcher in the pure-Rust
-lexer. For example, the following declaration stops generation.
+A token pattern is a regular expression matched at the current position.
+It finds the same text as the `regex` crate would for that pattern: the
+first alternative that matches wins, `+` and `*` are greedy and `+?` and
+`*?` are lazy. A compound pattern such as `[0-9a-f]+(-[0-9a-f]+)*` or
+`-?\d+` is compiled into the generated lexer. When two tokens match at the
+same position, the longer match wins.
+
+A token must consume input, and it cannot look at its surroundings. For
+example, the following declaration stops generation because `$` is an
+anchor.
 
 ```rust,ignore
-#[adze::leaf(pattern = r"[0-9a-f]+(-[0-9a-f]+)*")]
+#[adze::leaf(pattern = r"[0-9a-f]+$")]
 ```
 
 Look for the grammar, token and original pattern in the build error.
@@ -70,9 +78,11 @@ The fallible ABI builders return
 source. The crate builder checks each grammar before replacing any parser.
 Word-token metadata controls keyword handling and cannot extend a class.
 
-Use `#[adze::leaf(pattern = r"[0-9a-f]+")]` for one nonempty group of hex
-digits. To accept several groups, express the separator and repetition in
-the grammar. Use `text = "+"` for a literal plus. For whitespace, `\s`
+Remove `^`, `$` and `\b` from a token and express the boundary in the
+grammar, or mark the identifier leaf with `#[adze::word]` for keyword
+boundaries. A pattern whose automaton exceeds 4,096 states is also
+refused. Simplify it or split it into several tokens joined by grammar
+rules. Use `text = "+"` for a literal plus. For whitespace, `\s`
 matches one character and `\s+` matches a run. A token such as `\s*` can
 match the empty string. Express optionality in the grammar instead.
 
