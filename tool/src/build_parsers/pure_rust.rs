@@ -99,7 +99,7 @@ pub(super) fn run_pure_rust_builder(root_file: &Path) -> anyhow::Result<()> {
     ] {
         println!("cargo:rerun-if-env-changed={variable}");
     }
-    let results = build_parser_for_crate_with_inputs(root_file, options.clone(), |inputs| {
+    let watch = |inputs: &crate::GrammarInputs| {
         if let Err(error) = emit_input_watches(inputs, Path::new(&options.out_dir)) {
             // Optional generation may still fall through to C. Never admit an
             // untracked success if a discovered path cannot be represented.
@@ -107,6 +107,9 @@ pub(super) fn run_pure_rust_builder(root_file: &Path) -> anyhow::Result<()> {
             return Err(error);
         }
         Ok(())
+    };
+    let results = build_parser_for_crate_with_inputs(root_file, options.clone(), watch, |text| {
+        println!("cargo:warning={}", text.replace(['\r', '\n'], " "));
     })?;
     if std::env::var("RUST_LOG").is_ok_and(|log| log.contains("debug")) {
         for result in results {

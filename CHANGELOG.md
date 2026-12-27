@@ -71,6 +71,12 @@ for publication and install verification.
   token, such as `a[i]`, `f(x)` and `a ? b : c`. Regenerated parsers can
   group these differently. Check grammars that worked around the old
   grouping (#876).
+- A declared level also applies when the operator is inside its own struct or
+  enum. `Binary(Expr, Operator, Expr)` with `prec_left` used to group
+  `a - b - c` from the right (#876).
+- Generated builds warn when no level decides which operator takes a shared
+  operand, and when a level is on a rule that is only one token. See
+  [Choose a grouping](./docs/how-to/handle-precedence.md#choose-a-grouping) (#876).
 - `adze init` accounts for `--output` in its next steps and handles
   mixed-case and hyphenated project names. [`adze doctor`](./cli/README.md#inspecting-a-project)
   explains what to do when a new project has no lockfile (#1532, #1544).

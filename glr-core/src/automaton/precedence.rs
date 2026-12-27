@@ -1,3 +1,5 @@
+use crate::ItemSet;
+use crate::lr_items::RuleIndex;
 use adze_ir::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -35,6 +37,8 @@ pub(super) struct PrecTables {
     // Terminals that end rules at different levels. They have no single
     // default for an unranked rule to inherit.
     overloaded: BTreeSet<usize>,
+    // Levels written on a rule, without the inherited ones in `rule_prec`.
+    explicit: BTreeMap<RuleId, i16>,
 }
 
 pub(super) fn build_prec_tables(
@@ -50,6 +54,7 @@ pub(super) fn build_prec_tables(
     let mut tok_prec_by_index = vec![None; symbol_to_index.len()];
     let mut shift_levels = BTreeMap::<usize, BTreeMap<_, _>>::new();
     let mut overloaded = BTreeSet::new();
+    let mut explicit_levels = BTreeMap::new();
 
     let mut set_tok_prec = |tok_idx: usize, new: TokPrec| {
         if tok_idx >= tok_prec_by_index.len() {
@@ -98,6 +103,7 @@ pub(super) fn build_prec_tables(
             .unwrap_or(Assoc::None);
 
         if let Some(level) = explicit {
+            explicit_levels.insert(rule_id, level);
             let mut last_terminal = None;
             for (pos, sym) in rule.rhs.iter().enumerate() {
                 // An external token can share a column with a regular one.
@@ -169,6 +175,7 @@ pub(super) fn build_prec_tables(
         rule_prec,
         shift_levels,
         overloaded,
+        explicit: explicit_levels,
     }
 }
 
@@ -180,12 +187,56 @@ pub(super) enum PrecDecision {
     NoInfo,
 }
 
+/// Items on both sides of one shift.
+#[derive(Copy, Clone)]
+pub(super) struct ShiftItems<'a> {
+    pub(super) source: &'a ItemSet,
+    pub(super) shifted: &'a ItemSet,
+    pub(super) rules: &'a RuleIndex<'a>,
+}
+
+impl ShiftItems<'_> {
+    /// Rules already in progress that `rule` can begin the next child of.
+    ///
+    /// `+` in `Op -> "+"` continues `Expr -> Expr . Op Expr`, so that rule's
+    /// level decides the shift. A rule that would only start here is skipped.
+    fn enclosing(&self, rule: RuleId) -> BTreeSet<RuleId> {
+        let mut found = BTreeSet::new();
+        let mut seen = BTreeSet::new();
+        let mut pending: Vec<_> = self
+            .rules
+            .get(rule)
+            .map(|rule| rule.lhs)
+            .into_iter()
+            .collect();
+        while let Some(lhs) = pending.pop() {
+            if !seen.insert(lhs) {
+                continue;
+            }
+            for item in &self.source.items {
+                let Some(parent) = self.rules.get(item.rule_id) else {
+                    continue;
+                };
+                if parent.rhs.get(item.position) != Some(&Symbol::NonTerminal(lhs)) {
+                    continue;
+                }
+                if item.position == 0 {
+                    pending.push(parent.lhs);
+                } else {
+                    found.insert(item.rule_id);
+                }
+            }
+        }
+        found
+    }
+}
+
 #[inline]
 pub(super) fn decide_with_precedence(
     lookahead_tok_idx: usize,
     reduce_rule_id: u16,
     prec: &PrecTables,
-    shifted: Option<&crate::ItemSet>,
+    shift: Option<ShiftItems<'_>>,
 ) -> PrecDecision {
     if reduce_rule_id as usize >= prec.rule_prec.len() {
         return PrecDecision::NoInfo;
@@ -211,13 +262,31 @@ pub(super) fn decide_with_precedence(
     let levels = prec.shift_levels.get(&lookahead_tok_idx);
     let mut declared = None;
     let mut unranked = false;
-    for item in shifted.into_iter().flat_map(|state| &state.items) {
-        if item.position == 0 {
-            continue;
-        }
-        match levels.and_then(|levels| levels.get(&(item.rule_id, item.position))) {
-            Some(&level) => declared = declared.max(Some(level)),
-            None => unranked = true,
+    let mut compete = |level: Option<i16>| match level {
+        Some(level) => declared = declared.max(Some(level)),
+        None => unranked = true,
+    };
+    if let Some(shift) = shift {
+        for item in &shift.shifted.items {
+            if item.position == 0 {
+                continue;
+            }
+            let own = levels
+                .and_then(|levels| levels.get(&(item.rule_id, item.position)))
+                .copied();
+            // A rule that starts at this token competes for the rule in
+            // progress, so its own level counts only if that one has none.
+            let enclosing = if item.position == 1 {
+                shift.enclosing(item.rule_id)
+            } else {
+                BTreeSet::new()
+            };
+            if enclosing.is_empty() {
+                compete(own);
+            }
+            for parent in enclosing {
+                compete(prec.explicit.get(&parent).copied().or(own));
+            }
         }
     }
     let shift = if unranked || declared.is_none() {
@@ -322,6 +391,7 @@ mod tests {
         PrecTables {
             shift_levels: BTreeMap::new(),
             overloaded: BTreeSet::new(),
+            explicit: BTreeMap::new(),
             tok_prec_by_index: tokens
                 .into_iter()
                 .map(|(prec, assoc)| {
@@ -1156,6 +1226,61 @@ mod tests {
             assert_eq!(mixed_shift_levels(true, false, reverse), (true, true));
             assert_eq!(mixed_shift_levels(false, false, reverse), (false, true));
         }
+    }
+
+    #[test]
+    fn nested_operator_competes_at_the_level_of_the_rule_in_progress() {
+        // E -> E O E [left 2] | n, O -> P, P -> +
+        for default in [false, true] {
+            let [plus, n, bang, e, o, p] = [1, 2, 3, 4, 5, 6].map(SymbolId);
+            let mut g = Grammar::new("nested".into());
+            for (id, text) in [(plus, "+"), (n, "n"), (bang, "!")] {
+                g.tokens.insert(id, make_token(text));
+            }
+            let mut sum = priority_rule(e, vec![Nt(e), Nt(o), Nt(e)], 2, 0);
+            sum.associativity = Some(Associativity::Left);
+            let mut rules = vec![sum, make_rule(e, vec![T(n)], None, None, 1)];
+            if default {
+                // An unrelated rule gives `+` a stronger default level.
+                rules.push(priority_rule(e, vec![T(bang), T(plus)], 9, 2));
+            }
+            g.rules.insert(e, rules);
+            g.rules
+                .insert(o, vec![make_rule(o, vec![Nt(p)], None, None, 3)]);
+            g.rules
+                .insert(p, vec![make_rule(p, vec![T(plus)], None, None, 4)]);
+            let table = build_lr1_automaton(&g, &FirstFollowSets::compute(&g).unwrap()).unwrap();
+            let left = table.goto(table.initial_state, e).unwrap();
+            let sum = table.goto(table.goto(left, o).unwrap(), e).unwrap();
+            let actions = table.actions(sum, plus);
+            assert!(matches!(actions, [Action::Reduce(_)]), "{actions:?}");
+        }
+    }
+
+    #[test]
+    fn rule_that_only_starts_at_a_token_does_not_lend_its_level() {
+        // E -> E E [1] | E + E [2] | E * E [5] | n. In n + n n, only the
+        // juxtaposition is in progress at the last n. The product would
+        // merely start there.
+        let [plus, star, n, e] = [1, 2, 3, 4].map(SymbolId);
+        let mut g = Grammar::new("start".into());
+        for (id, text) in [(plus, "+"), (star, "*"), (n, "n")] {
+            g.tokens.insert(id, make_token(text));
+        }
+        g.rules.insert(
+            e,
+            vec![
+                priority_rule(e, vec![Nt(e), Nt(e)], 1, 0),
+                priority_rule(e, vec![Nt(e), T(plus), Nt(e)], 2, 1),
+                priority_rule(e, vec![Nt(e), T(star), Nt(e)], 5, 2),
+                make_rule(e, vec![T(n)], None, None, 3),
+            ],
+        );
+        let table = build_lr1_automaton(&g, &FirstFollowSets::compute(&g).unwrap()).unwrap();
+        let left = table.goto(table.initial_state, e).unwrap();
+        let sum = table.goto(shift(&table, left, plus), e).unwrap();
+        let actions = table.actions(sum, n);
+        assert!(matches!(actions, [Action::Reduce(_)]), "{actions:?}");
     }
 
     // S -> A d x | B d y | C d z [| E d w]. A and B have equal

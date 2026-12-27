@@ -31,9 +31,19 @@ Operators in the same group can share a level.
 
 The level applies to every token in the rule. Put `#[adze::prec_left(5)]` on
 an `Index` variant such as `Expr "[" Expr "]"` to make `-a[i]` negate the
-indexed value when negation has a lower level. The operator token must be a
-field of the annotated variant. A level does not reach a token inside a
-separate struct such as an argument list.
+indexed value when negation has a lower level. The level also applies when
+the token is inside a separate type, such as `Call(Box<Expr>, Arguments)` or
+`Sum(Box<Expr>, SumOperator, Box<Expr>)`.
+
+Put the attribute on the rule that holds the operands, not on the operator.
+All operators in one `SumOperator` enum share the level of `Sum`. If `*` must
+bind before `+`, give it its own variant, such as `Product`, with a higher
+level.
+
+`build.rs` prints a Cargo warning when two rules can claim the same operand
+and no level decides between them. Without the `glr` feature the later
+operator takes that operand, so `a - b - c` becomes `a - (b - c)`. It also
+warns about a level on a rule that is only a token.
 
 Check the shape even when evaluation gives the same number for both
 groupings. Add `tests/grouping.rs` to `calc`.
