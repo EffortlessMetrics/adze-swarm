@@ -548,7 +548,7 @@ unsafe extern "C" fn mark_end(_: *mut adze::lex::TsLexer) {}
     let executable = directory.join(format!("lexer{}", std::env::consts::EXE_SUFFIX));
     std::fs::write(&source_path, source).expect("generated lexer source");
     let compiler = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
-        .args(["--edition=2024", "-Copt-level=1"])
+        .args(["--edition=2024", "-Copt-level=1", "-Dunused-variables"])
         .arg(&source_path)
         .arg("-o")
         .arg(&executable)

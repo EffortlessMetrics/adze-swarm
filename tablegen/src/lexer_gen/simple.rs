@@ -10,6 +10,7 @@ use regex_syntax::hir::{Class, Hir, HirKind};
 pub(super) struct SimplePattern {
     code: TokenStream,
     pub(super) max_length: usize,
+    reads_run_or_class: bool,
 }
 
 impl SimplePattern {
@@ -45,6 +46,10 @@ impl SimplePattern {
             _ => return None,
         };
         Some(Self {
+            reads_run_or_class: !matches!(
+                hir.kind(),
+                HirKind::Literal(_) | HirKind::Alternation(_)
+            ),
             max_length: properties.maximum_len().unwrap_or(usize::MAX),
             code,
         })
@@ -59,8 +64,14 @@ impl SimplePattern {
             let end = literal_limit.map_or_else(|| quote! { remaining }, |n| quote! { #n });
             quote! { let run_limit = #end; }
         });
+        // Fixed literals check their own length and never use this.
+        let remaining = self.reads_run_or_class.then(|| {
+            quote! {
+                let remaining = (*lexer_view(lexer)).input_len.saturating_sub(lexer_pos(lexer));
+            }
+        });
         quote! {
-            let remaining = (*lexer_view(lexer)).input_len.saturating_sub(lexer_pos(lexer));
+            #remaining
             #limit
             #code
         }
