@@ -245,7 +245,8 @@ derivations than it lists.
 
 ### Importing grammar.js
 
-`adze_tool::pure_rust_builder::build_parser_from_grammar_js` and
+[Import a Tree-sitter grammar](../how-to/import-a-tree-sitter-grammar.md) shows
+the steps. `adze_tool::pure_rust_builder::build_parser_from_grammar_js` and
 `adze-gen generate --grammar grammar.js` evaluate the file and build a parser
 from the result. Four grammars from the Tree-sitter organization were compared
 with their own C parsers on complete source files. A file counts as equal when

@@ -8,6 +8,8 @@ subset as **Stabilizing**. This guide covers an application using generated
 Rust parsers. Check the features of each imported grammar against the
 [compatibility reference](./tree-sitter-compatibility.md).
 
+To keep your `grammar.js` and build a parser from it, follow
+[Import a Tree-sitter grammar](../how-to/import-a-tree-sitter-grammar.md).
 Already using Adze? See [Upgrade an existing parser](../how-to/upgrade-a-parser.md).
 
 ## Run a small migration
