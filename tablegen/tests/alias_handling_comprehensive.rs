@@ -1,3 +1,4 @@
+#![allow(deprecated)] // `LanguageBuilder::generate_language`
 #![allow(
     clippy::needless_range_loop,
     reason = "property and comprehensive tests use index-based loops to exercise table positions and boundary cases"

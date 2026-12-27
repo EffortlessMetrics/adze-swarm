@@ -310,10 +310,20 @@ fn test_recycled_leader_pgrp_does_not_classify_unrelated_group_members() {
 }
 
 fn fake_warden(temp: &tempfile::TempDir, script: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
+    use std::io::Write;
     let path = temp.path().join("fake-warden.sh");
-    std::fs::write(&path, script).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // Another test can fork while this process has the script open for writing.
+    // The script then can't start (ETXTBSY), so let a child write it instead.
+    let mut writer = std::process::Command::new("sh")
+        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
+        .arg(&path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = writer.stdin.take().unwrap();
+    stdin.write_all(script.as_bytes()).unwrap();
+    drop(stdin);
+    assert!(writer.wait().unwrap().success());
     path
 }
 

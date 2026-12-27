@@ -43,6 +43,10 @@ check-api:
     cargo run --locked -q -p xtask -- api-snapshot --all-profiles --check
     cargo check --locked -p adze --lib --no-default-features
 
+# Compare the release API inventory (Linux x86_64 only, because the file records that host)
+check-api-inventory:
+    cargo run --locked -q -p xtask -- api-inventory --check
+
 # Check contributor tools, book navigation, lint results and package preview
 check-dev-tools: check-book
     python3 -B scripts/test_check_book.py -v
@@ -108,6 +112,9 @@ ci-supported:
     if [[ "${SUPPORTED_PROOF_PART:-all}" != tests-* ]]; then just _ci-supported-tooling; fi
 
 _ci-supported-tooling:
+    # A broken link otherwise reaches main and fails only the nightly.
+    env -u CARGO_ENCODED_RUSTDOCFLAGS RUSTDOCFLAGS="-D warnings" cargo doc --locked --all-features --no-deps -p adze -p adze-macro -p adze-tool -p adze-common -p adze-ir -p adze-glr-core -p adze-tablegen
+    cargo test --locked -p xtask --test guide_samples
     bash scripts/check-generated-views.sh
     bash scripts/check-selected-trees.sh
     just check-dev-tools

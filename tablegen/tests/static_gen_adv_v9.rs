@@ -4,6 +4,8 @@
 //! (precedence, extras, externals, inline, alternatives, conflicts),
 //! scaling, real parse tables, and edge cases.
 
+mod support;
+
 use adze_glr_core::{FirstFollowSets, ParseTable, build_lr1_automaton};
 use adze_ir::builder::GrammarBuilder;
 use adze_ir::{Associativity, ConflictDeclaration, ConflictResolution, Grammar};
@@ -22,9 +24,7 @@ fn build_pair(builder: GrammarBuilder) -> (Grammar, ParseTable) {
 }
 
 fn gen_code(grammar: Grammar, table: ParseTable) -> String {
-    StaticLanguageGenerator::new(grammar, table)
-        .generate_language_code()
-        .to_string()
+    support::language_code(&StaticLanguageGenerator::new(grammar, table))
 }
 
 fn gen_node_types(grammar: Grammar, table: ParseTable) -> String {
@@ -56,7 +56,7 @@ fn test_generate_nonempty_minimal() {
 #[test]
 fn test_generate_nonempty_default_table() {
     let g = minimal_builder("sga_v9_nonempty_def").build();
-    let code = gen_code(g, ParseTable::default());
+    let code = support::language_code(&support::generator(g));
     assert!(!code.is_empty());
 }
 
@@ -77,7 +77,7 @@ fn test_output_contains_const_or_static() {
 #[test]
 fn test_output_contains_const_or_static_default_table() {
     let g = minimal_builder("sga_v9_conststat2").build();
-    let code = gen_code(g, ParseTable::default());
+    let code = support::language_code(&support::generator(g));
     assert!(code.contains("static") || code.contains("const"));
 }
 
@@ -216,7 +216,7 @@ fn test_output_contains_symbol_names() {
             .start("expr"),
     );
     let code = gen_code(g, t);
-    assert!(code.contains("SYMBOL_NAMES"));
+    assert!(code.contains("SYMBOL_NAME_PTRS"));
 }
 
 #[test]
@@ -612,7 +612,7 @@ fn test_conflict_declared_generates() {
         symbols: vec![id_sym],
         resolution: ConflictResolution::GLR,
     });
-    let code = gen_code(g, ParseTable::default());
+    let code = support::language_code(&support::generator(g));
     assert!(!code.is_empty());
 }
 
@@ -635,7 +635,7 @@ fn test_conflict_precedence_resolution_generates() {
         symbols: vec![expr_sym],
         resolution: ConflictResolution::Associativity(Associativity::Left),
     });
-    let code = gen_code(g, ParseTable::default());
+    let code = support::language_code(&support::generator(g));
     assert!(!code.is_empty());
 }
 
@@ -655,7 +655,7 @@ fn test_output_contains_token_info() {
     );
     let code = gen_code(g, t);
     // The generated code should reference symbol names, which include token names
-    assert!(code.contains("SYMBOL_NAMES"));
+    assert!(code.contains("SYMBOL_NAME_PTRS"));
 }
 
 #[test]
@@ -670,7 +670,7 @@ fn test_output_with_many_tokens_has_symbol_names() {
             .start("start"),
     );
     let code = gen_code(g, t);
-    assert!(code.contains("SYMBOL_NAMES"));
+    assert!(code.contains("SYMBOL_NAME_PTRS"));
 }
 
 // ===========================================================================
@@ -1094,10 +1094,9 @@ fn test_output_contains_language_word() {
 
 #[test]
 fn test_multi_token_output_larger_than_single() {
-    let small = gen_code(
+    let small = support::language_code(&support::generator(
         minimal_builder("sga_v9_scale_s").build(),
-        ParseTable::default(),
-    );
+    ));
     let (g, t) = build_pair(
         GrammarBuilder::new("sga_v9_scale_l")
             .token("a", "a")
@@ -1179,7 +1178,7 @@ fn test_supertype_generates() {
         .find(|id| g.rule_names.get(*id).map(|n| n.as_str()) == Some("literal"))
         .unwrap();
     g.supertypes.push(lit_id);
-    let code = gen_code(g, ParseTable::default());
+    let code = support::language_code(&support::generator(g));
     assert!(!code.is_empty());
 }
 
@@ -1338,7 +1337,7 @@ fn test_large_grammar_with_default_table() {
         .rule("top", vec!["rule_1"])
         .start("top");
     let g = builder.build();
-    let code = gen_code(g, ParseTable::default());
+    let code = support::language_code(&support::generator(g));
     assert!(!code.is_empty());
 }
 
@@ -1424,7 +1423,7 @@ fn test_code_from_all_features_combined() {
         symbols: vec![prog_id],
         resolution: ConflictResolution::GLR,
     });
-    let code = gen_code(g, ParseTable::default());
+    let code = support::language_code(&support::generator(g));
     assert!(!code.is_empty());
     assert!(code.contains("sga_v9_all_feat"));
 }
