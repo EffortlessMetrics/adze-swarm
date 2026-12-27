@@ -405,7 +405,7 @@ constructs up to 8193 bytes. The build has 20 minutes. Each single-threaded
 test executable shares a 20-second deadline across its cases and a 1 GiB
 address-space limit. The full test phase has 120 seconds. GNU `timeout`
 normally reports exit 124 when it stops a suite. The streaming
-driver's explicit 1024-stack refusal on 12 and 16 operands is a checked
+driver's explicit refusal of a 200-operand ambiguous sum is a checked
 parser result. A bare driver returning a partial root on truncated input
 still requires the generated parser to reject it.
 

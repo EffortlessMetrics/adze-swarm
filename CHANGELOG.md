@@ -73,6 +73,12 @@ for publication and install verification.
 - **CLI project handling**: `adze init` refuses a non-empty destination and validates the project name; `adze test` uses the requested project path (#997, #1023, #1024, #1073, #1092)
 
 ### Fixed
+- Conflicted grammars parse much longer ambiguous input. The streaming GLR
+  driver kept a separate stack for every parse and refused at 1,024, so a sum
+  of nine operands without precedence failed. Equal stacks are now shared, and
+  that sum parses up to about 180 operands. A document lists at most 1,024
+  alternatives. Direct users of `Forest` can see fewer roots; see
+  [API stability](./docs/status/API_STABILITY.md) (#858).
 - `adze init` accounts for `--output` in its next steps and handles
   mixed-case and hyphenated project names. [`adze doctor`](./cli/README.md#inspecting-a-project)
   explains what to do when a new project has no lockfile (#1532, #1544).

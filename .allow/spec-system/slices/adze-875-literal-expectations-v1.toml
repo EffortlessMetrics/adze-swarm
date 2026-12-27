@@ -8,10 +8,10 @@ claim_boundary = "Render structured expected names consistently in ParseError an
 non_goals = ["No parser, lexer, token order, input, grammar, recovery policy, resource limit, golden inventory count or support tier change."]
 return_conditions = ["Recheck both generated Python routes, the negative golden assertion, public error display and document diagnostics when the error shape or rendering changes."]
 owned_seams = [
-    "grammars/python/tests/support/refusal.rs",
     "runtime/tests/error_display_tests.rs",
 ]
 shared_seams = [
+    "grammars/python/tests/support/refusal.rs",
     "golden-tests/README.md",
     "golden-tests/src/lib.rs",
     "grammars/python/tests/syntax_route.rs",
