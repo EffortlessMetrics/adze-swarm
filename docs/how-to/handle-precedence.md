@@ -29,6 +29,12 @@ Operators in the same group can share a level.
 | Group from the right | `#[adze::prec_right(3)]` | `2^3^4` becomes `2^(3^4)` |
 | Set a level and leave ties open | `#[adze::prec(2)]` | A recursive comparison can still accept `x < y < z` |
 
+The level applies to every token in the rule. Put `#[adze::prec_left(5)]` on
+an `Index` variant such as `Expr "[" Expr "]"` to make `-a[i]` negate the
+indexed value when negation has a lower level. The operator token must be a
+field of the annotated variant. A level does not reach a token inside a
+separate struct such as an argument list.
+
 Check the shape even when evaluation gives the same number for both
 groupings. Add `tests/grouping.rs` to `calc`.
 

@@ -137,10 +137,13 @@ fn long_expression_never_returns_a_complete_prefix_or_typed_value() {
     // active stacks on the preceding chain. Keep those two facts distinct.
     if engine_dispatch_for_language(get_language()) == EngineDispatch::StreamingGlr {
         assert_eq!(document.outcome(), ParseOutcome::Failed);
-        assert_eq!(error.byte_span(), 33..33);
+        // Reductions run at the pending token, so the refusal is located at
+        // the `+` that follows the skipped space.
+        assert_eq!(&source[33..35], " +");
+        assert_eq!(error.byte_span(), 34..34);
         assert_eq!(
             error.to_string(),
-            "GLR active stack limit (1024) exceeded at bytes 33..33"
+            "GLR active stack limit (1024) exceeded at bytes 34..34"
         );
         #[cfg(feature = "glr")]
         assert!(matches!(

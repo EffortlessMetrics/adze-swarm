@@ -2883,7 +2883,7 @@ mod tests {
     fn test_shared_production_alias_rules_resolve_by_rule_identity() {
         use crate::glr_streaming_runtime::match_rule_id as match_production_rule_id;
         use adze_glr_core::{ParseRule, ParseTable};
-        use adze_ir::{Grammar, ProductionId, Rule, RuleId, Symbol, SymbolId};
+        use adze_ir::{Grammar, ProductionId, Rule, Symbol, SymbolId};
 
         let s = SymbolId(10);
         let a = SymbolId(11);
@@ -2914,12 +2914,14 @@ mod tests {
             fields: vec![],
             production_id: ProductionId(0),
         });
-        let mut parse_table = ParseTable::default();
-        parse_table.rules = vec![
-            ParseRule { lhs: s, rhs_len: 1 },
-            ParseRule { lhs: a, rhs_len: 1 },
-            ParseRule { lhs: a, rhs_len: 1 },
-        ];
+        let parse_table = ParseTable {
+            rules: vec![
+                ParseRule { lhs: s, rhs_len: 1 },
+                ParseRule { lhs: a, rhs_len: 1 },
+                ParseRule { lhs: a, rhs_len: 1 },
+            ],
+            ..Default::default()
+        };
 
         assert_eq!(
             match_production_rule_id(&parse_table, &grammar, a, [t_a].into_iter()),

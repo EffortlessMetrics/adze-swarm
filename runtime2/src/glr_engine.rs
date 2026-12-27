@@ -6,7 +6,7 @@
 //! Contract: docs/specs/GLR_ENGINE_CONTRACT.md
 
 use crate::Token;
-use crate::error::{ErrorLocation, ParseError, ParseErrorKind};
+use crate::error::{ErrorLocation, ParseError};
 use adze_glr_core::{Action, ParseTable, StateId, SymbolId};
 use adze_ir::RuleId;
 use std::collections::HashMap;
@@ -466,46 +466,52 @@ mod tests {
     use adze_glr_core::ParseTable;
 
     fn shift_then_accept_table() -> &'static ParseTable {
-        let mut table = ParseTable::default();
-        table.state_count = 2;
-        table.symbol_count = 2;
-        table.action_table = vec![
-            vec![vec![], vec![Action::Shift(StateId(1))]],
-            vec![vec![Action::Accept], vec![]],
-        ];
-        table.goto_table = vec![vec![], vec![]];
+        let table = ParseTable {
+            state_count: 2,
+            symbol_count: 2,
+            action_table: vec![
+                vec![vec![], vec![Action::Shift(StateId(1))]],
+                vec![vec![Action::Accept], vec![]],
+            ],
+            goto_table: vec![vec![], vec![]],
+            ..Default::default()
+        };
         Box::leak(Box::new(table))
     }
 
     fn forking_shift_table() -> &'static ParseTable {
-        let mut table = ParseTable::default();
-        table.state_count = 3;
-        table.symbol_count = 2;
-        table.action_table = vec![
-            vec![
-                vec![],
-                vec![Action::Shift(StateId(1)), Action::Shift(StateId(2))],
+        let table = ParseTable {
+            state_count: 3,
+            symbol_count: 2,
+            action_table: vec![
+                vec![
+                    vec![],
+                    vec![Action::Shift(StateId(1)), Action::Shift(StateId(2))],
+                ],
+                vec![vec![], vec![]],
+                vec![vec![], vec![]],
             ],
-            vec![vec![], vec![]],
-            vec![vec![], vec![]],
-        ];
-        table.goto_table = vec![vec![], vec![], vec![]];
+            goto_table: vec![vec![], vec![], vec![]],
+            ..Default::default()
+        };
         Box::leak(Box::new(table))
     }
 
     fn forking_accept_table() -> &'static ParseTable {
-        let mut table = ParseTable::default();
-        table.state_count = 3;
-        table.symbol_count = 2;
-        table.action_table = vec![
-            vec![
-                vec![],
-                vec![Action::Shift(StateId(1)), Action::Shift(StateId(2))],
+        let table = ParseTable {
+            state_count: 3,
+            symbol_count: 2,
+            action_table: vec![
+                vec![
+                    vec![],
+                    vec![Action::Shift(StateId(1)), Action::Shift(StateId(2))],
+                ],
+                vec![vec![Action::Accept], vec![]],
+                vec![vec![Action::Accept], vec![]],
             ],
-            vec![vec![Action::Accept], vec![]],
-            vec![vec![Action::Accept], vec![]],
-        ];
-        table.goto_table = vec![vec![], vec![], vec![]];
+            goto_table: vec![vec![], vec![], vec![]],
+            ..Default::default()
+        };
         Box::leak(Box::new(table))
     }
 
@@ -568,11 +574,13 @@ mod tests {
     #[test]
     fn given_missing_actions_when_parsing_then_returns_syntax_error_with_position() {
         // Given
-        let mut table = ParseTable::default();
-        table.state_count = 1;
-        table.symbol_count = 2;
-        table.action_table = vec![vec![vec![], vec![]]];
-        table.goto_table = vec![vec![]];
+        let table = ParseTable {
+            state_count: 1,
+            symbol_count: 2,
+            action_table: vec![vec![vec![], vec![]]],
+            goto_table: vec![vec![]],
+            ..Default::default()
+        };
         let table = Box::leak(Box::new(table));
         let mut engine = GLREngine::new(table, GLRConfig::default());
         let tokens = vec![Token {

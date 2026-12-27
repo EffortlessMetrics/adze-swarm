@@ -21,7 +21,7 @@ class GeneratedReplay(unittest.TestCase):
                            "src_path": str(replay.TESTS / f"{name}.rs")},
                 "executable": f"/tmp/{name}",
                 "manifest_path": str(replay.TESTS.parent / "Cargo.toml"),
-                "features": ["default", *replay.FEATURES],
+                "features": sorted(replay.RESOLVED_FEATURES),
                 **fields,
             })
 

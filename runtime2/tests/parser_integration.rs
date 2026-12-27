@@ -5,7 +5,7 @@
 
 #[cfg(feature = "glr")]
 mod with_glr {
-    use adze_glr_core::{Action, ParseTable, StateId, SymbolId};
+    use adze_glr_core::{Action, ParseRule, ParseTable, RuleId, StateId, SymbolId};
     use adze_runtime::language::SymbolMetadata;
     use adze_runtime::{Language, Parser, Token};
     use std::collections::BTreeMap;
@@ -88,21 +88,34 @@ mod with_glr {
         s2i.insert(SymbolId(0), 0); // EOF
         s2i.insert(SymbolId(1), 1); // tok
 
+        // Grammar: pair → tok tok
         let table = ParseTable {
-            state_count: 3,
+            state_count: 4,
             symbol_count: 2,
             symbol_to_index: s2i,
-            start_symbol: SymbolId(1),
+            start_symbol: SymbolId(2),
+            nonterminal_to_index: BTreeMap::from([(SymbolId(2), 0)]),
+            rules: vec![ParseRule {
+                lhs: SymbolId(2),
+                rhs_len: 2,
+            }],
             index_to_symbol: vec![SymbolId(0), SymbolId(1)],
             action_table: vec![
                 // state 0: tok → Shift(1)
                 vec![vec![], vec![Action::Shift(StateId(1))]],
                 // state 1: tok → Shift(2)
                 vec![vec![], vec![Action::Shift(StateId(2))]],
-                // state 2: EOF → Accept
+                // state 2: EOF → Reduce(pair → tok tok)
+                vec![vec![Action::Reduce(RuleId(0))], vec![]],
+                // state 3, reached via goto: EOF → Accept
                 vec![vec![Action::Accept], vec![]],
             ],
-            goto_table: vec![vec![]; 3],
+            goto_table: vec![
+                vec![StateId(3)],
+                vec![StateId(0)],
+                vec![StateId(0)],
+                vec![StateId(0)],
+            ],
             ..Default::default()
         };
         let table_ref: &'static ParseTable = Box::leak(Box::new(table));
@@ -110,7 +123,7 @@ mod with_glr {
         Language::builder()
             .version(14)
             .parse_table(table_ref)
-            .symbol_names(vec!["eof".into(), "tok".into()])
+            .symbol_names(vec!["eof".into(), "tok".into(), "pair".into()])
             .symbol_metadata(vec![
                 SymbolMetadata {
                     is_terminal: true,
@@ -119,6 +132,11 @@ mod with_glr {
                 },
                 SymbolMetadata {
                     is_terminal: true,
+                    is_visible: true,
+                    is_supertype: false,
+                },
+                SymbolMetadata {
+                    is_terminal: false,
                     is_visible: true,
                     is_supertype: false,
                 },
@@ -221,8 +239,9 @@ mod with_glr {
 
         let tree = parser.parse(b"abcd", None).unwrap();
         let root = tree.root_node();
-        // The tree should have structure (root with children or a flat list)
-        assert!(root.end_byte() >= root.start_byte());
+        assert_eq!(root.kind(), "pair");
+        assert_eq!(root.byte_range(), 0..4);
+        assert_eq!(root.child_count(), 2);
     }
 
     // -----------------------------------------------------------------------
