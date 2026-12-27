@@ -285,6 +285,8 @@ fn main() {
 
     let prefix = adze_ir::builder::GrammarBuilder::new("fork_prefix")
         .token("x", "x")
+        .token("t", "t")
+        .extra("t")
         .rule("source_file", vec!["left"])
         .rule("source_file", vec!["right", "pad"])
         .rule("left", vec!["x"])

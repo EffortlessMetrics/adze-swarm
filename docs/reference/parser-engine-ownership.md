@@ -237,8 +237,8 @@ EOF without repair. It must be the final nonempty terminal after
 excluding extras. A shifted newline after a semicolon can still require
 another token at EOF. A required separator or a semicolon inside a longer
 terminal stays part of the input. Several insertions at the same EOF
-describe one failure there. For fixed tokens only roots covering
-the physical end participate in selection and ambiguity summaries.
+describe one failure there. For fixed tokens, only the furthest complete
+roots participate in selection and ambiguity summaries.
 
 The Python streaming example illustrates why retained syntax matters.
 For `def foo(\n` the parser reports `Failed` at byte 9. Finishing an inline
@@ -321,8 +321,10 @@ submitting fixed tokens and one final EOF to the same GLR driver that
 handles generated streams. The first unrecognized scalar stops the lexer
 at its UTF-8 byte range. The driver never sees a truncated token stream.
 A zero-width boundary assertion cannot consume a character or hide a
-real token. A complete root must reach the last byte, even when the
-lexer skipped trailing whitespace.
+real token. A complete root must reach the last byte or be followed by
+an uninterrupted run of lexed, declared extras to EOF. Skipped trailing
+whitespace alone cannot satisfy this requirement. A nullable tail at EOF
+still takes precedence over a shorter root.
 
 The driver reports the actual offending token. For a grammar accepting
 one `x`, parsing `xx` rejects bytes `1..2`. At EOF the driver can insert

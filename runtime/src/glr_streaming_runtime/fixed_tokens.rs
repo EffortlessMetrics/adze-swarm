@@ -36,7 +36,7 @@ pub(super) fn parse(
     let mut tokens = Vec::new();
     while let Some(token) = lexer.next_token() {
         tokens.push((
-            u32::from(token.symbol_id.0),
+            token.symbol_id,
             offset(token.byte_offset)?,
             offset(token.byte_offset + token.byte_length)?,
         ));
@@ -54,32 +54,51 @@ pub(super) fn parse(
         return Err(unexpected(start, end));
     }
 
-    tokens.push((u32::from(table.eof_symbol.0), eof, eof));
+    let final_token = (u32::from(table.eof_symbol.0), eof, eof);
     let mut driver = Driver::new(&table);
     record_route(TrueGlrParseRoute::FixedPretokenizationBridge);
     #[cfg(feature = "runtime-e2e")]
     crate::__private::engine_observation::record(
         crate::__private::engine_observation::Event::TokenInput,
     );
-    let forest = driver.parse_tokens(tokens);
+    let supplied = tokens
+        .iter()
+        .map(|&(symbol, start, end)| (u32::from(symbol.0), start, end));
+    let forest = driver.parse_tokens(supplied.chain([final_token]));
     failure.checkpoint = driver.input_checkpoint();
     failure.stack_limit = driver.active_stack_limit_failure();
     let forest = forest?;
     let view = forest.view();
-    // Skipped whitespace can leave both a short root and an alternative
-    // ending in a nullable child at physical EOF. A prefix cannot win the
-    // tie-break or appear as a second complete interpretation.
-    let mut complete = Vec::new();
-    let mut furthest = 0;
-    for &root in view.roots() {
-        let end = view.span(root).end as usize;
-        if end == input.len() {
-            complete.push(root);
+    // A nullable tail at physical EOF outranks a shorter root even if
+    // the rest of the input is trivia. Only compare equally far roots.
+    let roots = view.roots();
+    let Some(furthest) = roots.iter().map(|&root| view.span(root).end).max() else {
+        return materialize_roots(&forest, roots, language, &table, &table.grammar);
+    };
+    if furthest != eof {
+        // Same-state extra shifts consume tokens without growing the
+        // semantic span. Require a contiguous suffix of those tokens.
+        // Whitespace skipped by the compatibility lexer leaves a gap.
+        let mut covered = furthest;
+        for &(symbol, start, end) in &tokens {
+            if end <= furthest {
+                continue;
+            }
+            if start != covered
+                || !(table.extras.contains(&symbol) || table.grammar.extras.contains(&symbol))
+            {
+                break;
+            }
+            covered = end;
         }
-        furthest = furthest.max(end);
+        if covered != eof {
+            return Err(unexpected(covered as usize, covered as usize));
+        }
     }
-    if complete.is_empty() && !view.roots().is_empty() {
-        return Err(unexpected(furthest, furthest));
-    }
+    let complete = roots
+        .iter()
+        .copied()
+        .filter(|&root| view.span(root).end == furthest)
+        .collect::<Vec<_>>();
     materialize_roots(&forest, &complete, language, &table, &table.grammar)
 }
