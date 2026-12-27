@@ -7,9 +7,10 @@
 //! `(` continues a call, and the call's level competes with that of `-`, even
 //! though `(` itself belongs to an argument list without any precedence.
 
+use super::rows::Step;
+use crate::FirstFollowSets;
 use crate::canonical::Core;
 use crate::lr_items::RuleIndex;
-use crate::{Action, FirstFollowSets};
 use adze_ir::{Associativity, ProductionId, Rule, Symbol, SymbolId};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -131,11 +132,11 @@ impl StepResolver<'_> {
         &self,
         items: &[(Core, usize)],
         lookahead: SymbolId,
-        cell: &mut Vec<Action>,
+        cell: &mut Vec<Step>,
     ) {
         let mut reductions = BTreeMap::new();
         for action in cell.iter() {
-            if let Action::Reduce(id) = action
+            if let Step::Reduce(id) = action
                 && let Some(rule) = self.rules.get(*id)
             {
                 let (level, side) = match rule.rhs.as_slice() {
@@ -185,10 +186,10 @@ impl StepResolver<'_> {
             return;
         }
         cell.retain(|action| match action {
-            Action::Reduce(id) => kept.contains(id),
+            Step::Reduce(id) => kept.contains(id),
             _ => true,
         });
-        if !cell.iter().any(|action| matches!(action, Action::Shift(_))) {
+        if !cell.iter().any(Step::shifts) {
             return;
         }
 
@@ -215,7 +216,7 @@ impl StepResolver<'_> {
             },
         };
         if let Some(keep_shift) = keep_shift {
-            cell.retain(|action| matches!(action, Action::Shift(_)) == keep_shift);
+            cell.retain(|action| action.shifts() == keep_shift);
         }
     }
 }

@@ -13,7 +13,7 @@ reference implementations and integration fixtures:
 | Language | Location | Features Demonstrated |
 |----------|----------|-----------------------|
 | **Python** | [`grammars/python`](../../grammars/python) | [Python 3 syntax with an indentation scanner](../../grammars/python/README.md#tested-syntax) |
-| **JavaScript** | [`grammars/javascript`](../../grammars/javascript) | [Everyday JavaScript and JSX with explicit semicolons](../../grammars/javascript/README.md#tested-syntax) |
+| **JavaScript** | [`grammars/javascript`](../../grammars/javascript) | [Everyday JavaScript and JSX](../../grammars/javascript/README.md#tested-syntax) |
 | **Go** | [`grammars/go`](../../grammars/go) | [Everyday Go, with trees compared to Go's own parser](../../grammars/go/STATUS.md#tested-syntax) |
 | **Python (Simple)** | [`grammars/python-simple`](../../grammars/python-simple) | Simplified subset for testing |
 | **Python (Subset)** | [`grammars/python-subset`](../../grammars/python-subset) | Conflicts for the engine tests |

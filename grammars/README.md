@@ -17,7 +17,7 @@ and [`docs/reference/known-limitations.md`](../docs/reference/known-limitations.
 | Crate | Role | Stability boundary |
 |-------|------|--------------------|
 | `adze-python` | [Python 3 with indentation and f-strings](python/README.md#tested-syntax). | Advisory; external scanner API is experimental. |
-| `adze-javascript` | [Everyday JavaScript and JSX with explicit semicolons](javascript/README.md#tested-syntax). | Advisory fixture without newline semicolon insertion. |
+| `adze-javascript` | [Everyday JavaScript and JSX](javascript/README.md#tested-syntax), with a scanner for missing semicolons. | Advisory; external scanner API is experimental. |
 | `adze-go` | [Everyday Go](go/STATUS.md#tested-syntax). | Advisory fixture; see its [limits](go/STATUS.md#limits). |
 | `adze-python-simple` | Small Python-like subset for parser experiments. | Advisory fixture only. |
 | `adze-python-subset` | Python-like grammar with parse conflicts, for the engine tests. | Advisory fixture only. It ignores indentation. |

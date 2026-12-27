@@ -23,30 +23,50 @@
     reason = "variants hold grammar nodes directly so that patterns stay readable"
 )]
 
+mod scanner;
+
 #[adze::grammar("javascript")]
 pub mod grammar {
     #[adze::language]
     pub struct Program {
-        pub body: Option<StatementList>,
+        #[adze::repeat]
+        pub body: Vec<Statement>,
     }
 
-    /// Statements in order. Only the last one may omit its semicolon, right
-    /// before the end of the input or a closing brace.
-    // The first variant keeps an optional tail. With a variant for each case the
-    // parser would have to choose one before it can see the last semicolon.
-    pub enum StatementList {
-        Statements {
-            #[adze::repeat(non_empty = true)]
-            statements: Vec<Statement>,
-            unterminated: Option<SimpleStatementKind>,
-        },
-        Unterminated(SimpleStatementKind),
-    }
+    #[adze::external_scanner]
+    type Scanner = crate::scanner::LineBreakScanner;
+
+    /// A place where the language adds a missing semicolon: at a line break, a
+    /// closing brace or the end of the input. The scanner finds it, and it has
+    /// no text.
+    #[adze::external]
+    pub struct AutomaticSemicolon;
+
+    /// A line break right after `return`, `break` or `continue`. It ends the
+    /// statement whatever follows.
+    #[adze::external]
+    pub struct LineBreak;
+
+    /// `async` used as an ordinary name, as in `async.series(tasks)`. The
+    /// scanner looks at what follows to tell it from the keyword.
+    #[adze::external]
+    pub struct AsyncName;
+
+    /// `static`, `get` or `set` with the class member that it modifies on a
+    /// later line. The scanner tells it from a field with that name, which a
+    /// line break would end.
+    #[adze::external]
+    pub struct StaticBeforeLineBreak;
+    #[adze::external]
+    pub struct GetBeforeLineBreak;
+    #[adze::external]
+    pub struct SetBeforeLineBreak;
 
     // ---- Statements ----
 
     pub enum Statement {
         Simple(SimpleStatement),
+        Jump(JumpStatement),
         Function(FunctionDeclaration),
         Class(ClassDeclaration),
         If(IfStatement),
@@ -63,11 +83,47 @@ pub mod grammar {
         Empty(EmptyStatement),
     }
 
-    /// A statement that ends with a semicolon.
+    /// A statement that ends with a semicolon, written or automatic.
     pub struct SimpleStatement {
         pub kind: SimpleStatementKind,
+        pub end: StatementEnd,
+    }
+
+    pub enum StatementEnd {
+        Semicolon(Semicolon),
+        Automatic(AutomaticSemicolon),
+    }
+
+    pub struct Semicolon {
         #[adze::leaf(text = ";")]
         _semicolon: (),
+    }
+
+    /// `return`, `break` or `continue` with nothing else on its line.
+    pub struct JumpStatement {
+        pub keyword: JumpKeyword,
+        _end: LineBreak,
+    }
+
+    pub enum JumpKeyword {
+        Return(ReturnKeyword),
+        Break(BreakKeyword),
+        Continue(ContinueKeyword),
+    }
+
+    pub struct ReturnKeyword {
+        #[adze::leaf(text = "return")]
+        _return: (),
+    }
+
+    pub struct BreakKeyword {
+        #[adze::leaf(text = "break")]
+        _break: (),
+    }
+
+    pub struct ContinueKeyword {
+        #[adze::leaf(text = "continue")]
+        _continue: (),
     }
 
     pub enum SimpleStatementKind {
@@ -323,7 +379,8 @@ pub mod grammar {
         pub label: SwitchLabel,
         #[adze::leaf(text = ":")]
         _colon: (),
-        pub body: Option<StatementList>,
+        #[adze::repeat]
+        pub body: Vec<Statement>,
     }
 
     pub enum SwitchLabel {
@@ -386,7 +443,8 @@ pub mod grammar {
     pub struct BlockStatement {
         #[adze::leaf(text = "{")]
         _open: (),
-        pub body: Option<StatementList>,
+        #[adze::repeat]
+        pub body: Vec<Statement>,
         #[adze::leaf(text = "}")]
         _close: (),
     }
@@ -744,7 +802,7 @@ pub mod grammar {
     }
 
     pub struct StaticElement {
-        pub keyword: StaticKeyword,
+        pub modifier: StaticModifier,
         pub element: ClassElement,
     }
 
@@ -756,13 +814,17 @@ pub mod grammar {
     pub struct ClassField {
         pub name: PropertyName,
         pub init: Option<Initializer>,
-        #[adze::leaf(text = ";")]
-        _semicolon: (),
+        pub end: StatementEnd,
     }
 
     pub struct StaticBlock {
-        pub keyword: StaticKeyword,
+        pub modifier: StaticModifier,
         pub body: BlockStatement,
+    }
+
+    pub enum StaticModifier {
+        SameLine(StaticKeyword),
+        BeforeLineBreak(StaticBeforeLineBreak),
     }
 
     pub struct StaticKeyword {
@@ -790,6 +852,8 @@ pub mod grammar {
     pub enum MethodModifier {
         Get(GetKeyword),
         Set(SetKeyword),
+        GetBeforeLineBreak(GetBeforeLineBreak),
+        SetBeforeLineBreak(SetBeforeLineBreak),
         Async(AsyncKeyword),
         Generator(GeneratorStar),
         AsyncGenerator(AsyncGeneratorModifier),
@@ -855,7 +919,7 @@ pub mod grammar {
         Operand(Expression),
         Assignment(Box<AssignmentExpression>),
         Conditional(Box<ConditionalExpression>),
-        LiteralDefault(Box<LiteralDefault>),
+        LiteralOperand(Box<LiteralOperand>),
         LiteralUnary(Box<LiteralUnary>),
         Arrow(Box<ArrowFunction>),
         AsyncArrow(Box<AsyncArrowFunction>),
@@ -874,6 +938,8 @@ pub mod grammar {
         // a target and not the left operand of the `in` operator.
         #[adze::prec(1)]
         Identifier(Identifier),
+        #[adze::prec(1)]
+        Async(AsyncName),
         #[adze::prec(1)]
         Member(Box<MemberExpression>),
         #[adze::prec(1)]
@@ -898,11 +964,11 @@ pub mod grammar {
         pub alternate: AssignmentValue,
     }
 
-    /// A logical operator with an object, function or class on its right,
-    /// such as `options || {}`.
-    pub struct LiteralDefault {
+    /// A binary operator with an object, function or class on its right, such as
+    /// `options || {}` or `'key' in {}`.
+    pub struct LiteralOperand {
         pub left: Expression,
-        pub operator: LogicalOperator,
+        pub operator: LiteralOperator,
         pub right: BraceLiteral,
     }
 
@@ -913,10 +979,13 @@ pub mod grammar {
         pub operand: LiteralChain,
     }
 
-    pub enum LogicalOperator {
+    pub enum LiteralOperator {
         Or(OrOp),
         And(AndOp),
         Coalesce(CoalesceOp),
+        Equality(EqualityOperator),
+        Relational(RelationalOperator),
+        Additive(AdditiveOperator),
     }
 
     pub enum BraceLiteral {
@@ -1022,7 +1091,6 @@ pub mod grammar {
         Update(Box<UpdateExpression>),
         /// `new Date` without an argument list.
         BareNew(Box<BareNewExpression>),
-        Jsx(Box<JsxElement>),
     }
 
     pub enum BinaryExpression {
@@ -1614,7 +1682,9 @@ pub mod grammar {
 
     pub enum PrimaryExpression {
         Identifier(Identifier),
+        Async(AsyncName),
         Literal(Literal),
+        Jsx(Box<JsxElement>),
         Parenthesized(Box<ParenthesizedExpression>),
         Array(Box<ArrayExpression>),
         Template(Box<TemplateLiteral>),
@@ -2144,17 +2214,17 @@ pub mod grammar {
     }
 
     pub struct HexNumber {
-        #[adze::leaf(pattern = r"0[xX][0-9a-fA-F_]+")]
+        #[adze::leaf(pattern = r"0[xX][0-9a-fA-F]+(_[0-9a-fA-F]+)*")]
         pub value: String,
     }
 
     pub struct BinaryNumber {
-        #[adze::leaf(pattern = r"0[bB][01_]+")]
+        #[adze::leaf(pattern = r"0[bB][01]+(_[01]+)*")]
         pub value: String,
     }
 
     pub struct OctalNumber {
-        #[adze::leaf(pattern = r"0[oO][0-7_]+")]
+        #[adze::leaf(pattern = r"0[oO][0-7]+(_[0-7]+)*")]
         pub value: String,
     }
 
@@ -2163,14 +2233,16 @@ pub mod grammar {
     // The first alternative that matches wins, so longer forms come first.
     pub struct SeparatedNumber {
         #[adze::leaf(
-            pattern = r"((0[0-7]*[89][0-9]*|[1-9][0-9_]*)(\.[0-9_]*)?|\.[0-9][0-9_]*)([eE][+-]?[0-9_]+)?|0[0-7]+|0(\.[0-9_]*)?([eE][+-]?[0-9_]+)?"
+            pattern = r"((0[0-7]*[89][0-9]*|[1-9][0-9]*(_[0-9]+)*)(\.([0-9]+(_[0-9]+)*)?)?|\.[0-9]+(_[0-9]+)*)([eE][+-]?[0-9]+(_[0-9]+)*)?|0[0-7]+|0(\.([0-9]+(_[0-9]+)*)?)?([eE][+-]?[0-9]+(_[0-9]+)*)?"
         )]
         pub value: String,
     }
 
     /// `10n`, in any base.
     pub struct BigIntNumber {
-        #[adze::leaf(pattern = r"(0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|[0-9][0-9_]*)n")]
+        #[adze::leaf(
+            pattern = r"(0[xX][0-9a-fA-F]+(_[0-9a-fA-F]+)*|0[bB][01]+(_[01]+)*|0[oO][0-7]+(_[0-7]+)*|0|[1-9][0-9]*(_[0-9]+)*)n"
+        )]
         pub value: String,
     }
 
@@ -2219,7 +2291,7 @@ pub mod grammar {
     #[adze::extra]
     #[allow(dead_code)]
     struct LineComment {
-        #[adze::leaf(pattern = r"//[^\r\n]*")]
+        #[adze::leaf(pattern = r"//[^\r\n\u2028\u2029]*")]
         _text: (),
     }
 
