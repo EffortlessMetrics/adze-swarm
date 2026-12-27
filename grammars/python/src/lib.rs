@@ -7,7 +7,8 @@
 
 #![allow(
     clippy::large_enum_variant,
-    reason = "variants hold grammar nodes directly so that patterns stay readable"
+    clippy::manual_non_exhaustive,
+    reason = "nodes hold their children directly, and private unit fields are the tokens of the grammar"
 )]
 
 pub mod scanner;
