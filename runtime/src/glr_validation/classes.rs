@@ -208,6 +208,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "building this many item sets is slow under Miri, and reaches no unsafe code"
+    )]
     fn grammars_get_their_textbook_class() {
         for (rules, expected) in [
             // One token decides.
@@ -282,6 +286,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "building this many item sets is slow under Miri, and reaches no unsafe code"
+    )]
     fn repeats_are_ll1_when_one_token_ends_them() {
         let (a, b) = (SymbolId(1), SymbolId(2));
         let many = |symbol| Symbol::Repeat(Box::new(symbol));
