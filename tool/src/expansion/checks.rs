@@ -51,10 +51,12 @@ fn known_attributes(attrs: &[Attribute]) -> syn::Result<()> {
         else {
             continue;
         };
-        if krate.ident != "adze" || ATTRIBUTES.iter().any(|known| name.ident == known) {
+        // A known name written as `r#name` is refused later, with its own help.
+        let name = name.ident.unraw();
+        if krate.ident != "adze" || ATTRIBUTES.iter().any(|known| name == known) {
             continue;
         }
-        let name = name.ident.to_string();
+        let name = name.to_string();
         let closest = ATTRIBUTES
             .iter()
             .map(|known| (edit_distance(&name, known), known))
@@ -131,7 +133,9 @@ fn list_field(field: &Field) -> syn::Result<()> {
                     };
                     syn::Error::new(
                         span,
-                        "#[adze::delimited] needs the separator as a field, such as `#[adze::delimited(#[adze::leaf(text = \",\")] ())]`",
+                        format!(
+                            "invalid #[adze::delimited]: {error}. The attribute needs the separator as a field, such as `#[adze::delimited(#[adze::leaf(text = \",\")] ())]`"
+                        ),
                     )
                 })?;
             "delimited"
@@ -341,49 +345,30 @@ pub(super) fn root_can_finish(
     }
     // Follow what the root waits for until a type repeats. That type is
     // part of the cycle, while the root may only contain it.
-    let refuse = |ident: &Ident, item: &Item, message: String| {
-        declaration_error(
-            syn::Error::new(ident.span(), message).into(),
-            root_file,
-            item.span(),
-            &Fields::Unit,
-            format_args!("grammar `{grammar}`"),
-        )
-    };
     let mut seen = HashSet::new();
-    // The last declared type on the way, and the rules met since then.
-    let mut owner = None;
-    let mut generated = HashSet::new();
     let mut current = root;
     while endless.contains(current) {
-        let declaration = items.iter().find_map(|item| match item {
-            Item::Struct(s) if s.ident == current => Some((&s.ident, item)),
-            Item::Enum(e) if e.ident == current => Some((&e.ident, item)),
-            _ => None,
-        });
-        if let Some((ident, item)) = declaration {
-            if !seen.insert(current) {
-                return Err(refuse(
-                    ident,
-                    item,
+        if !seen.insert(current) {
+            let declaration = items.iter().find_map(|item| match item {
+                Item::Struct(s) if s.ident == current => Some((&s.ident, item)),
+                Item::Enum(e) if e.ident == current => Some((&e.ident, item)),
+                _ => None,
+            });
+            let Some((ident, item)) = declaration else {
+                break;
+            };
+            return Err(declaration_error(
+                syn::Error::new(
+                    ident.span(),
                     format!(
                         "no input can ever match `{ident}`, because each way to write it needs another `{ident}` inside. Add a variant that ends without one, or make the field that leads back to it an `Option`"
                     ),
-                ));
-            }
-            owner = declaration;
-            generated.clear();
-        } else if !generated.insert(current) {
-            // Only rules generated for one field lead back to each other.
-            let Some((ident, item)) = owner else {
-                break;
-            };
-            return Err(refuse(
-                ident,
-                item,
-                format!(
-                    "no input can ever match `{ident}`, because a list in it contains itself. Give the inner list of a `Vec<Vec<...>>` its own struct"
-                ),
+                )
+                .into(),
+                root_file,
+                item.span(),
+                &Fields::Unit,
+                format_args!("grammar `{grammar}`"),
             ));
         }
         let Some(next) = rules.get(current).and_then(|rule| blocker(rule, &endless)) else {

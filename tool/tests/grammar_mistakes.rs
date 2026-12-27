@@ -292,8 +292,12 @@ fn a_list_directly_in_a_list_is_refused_instead_of_looping() {
             &format!(
                 "#[adze::language]\npub struct Root {{ #[adze::repeat(non_empty = true)] items: Vec<Vec<Item>> }}\n{ITEM}"
             ),
-            "Root",
-            &["no input can ever match `Root`", "its own struct"],
+            "Vec<Vec<Item>>",
+            &[
+                "`items`",
+                "a list cannot hold another list directly",
+                "its own struct",
+            ],
         );
         sender.send(()).unwrap();
     });
