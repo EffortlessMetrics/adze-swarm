@@ -69,8 +69,10 @@ macro_rules! debug_file_writeln {
 }
 
 mod build_pipeline;
+mod conflicts;
 mod declared_inline;
 mod grouping;
+pub use conflicts::GrammarConflict;
 mod vector_fields;
 
 pub(crate) fn parser_file_name(grammar: &str) -> String {
@@ -128,9 +130,14 @@ pub struct BuildStats {
     pub symbol_count: usize,
     /// Number of cells in the action table with multiple possible actions
     pub conflict_cells: usize,
+    /// Rules and tokens behind those cells, one entry for each set of rules
+    pub conflicts: Vec<GrammarConflict>,
 }
 
-fn compute_build_stats(parse_table: &adze_glr_core::ParseTable) -> BuildStats {
+fn compute_build_stats(
+    parse_table: &adze_glr_core::ParseTable,
+    conflicts: Vec<GrammarConflict>,
+) -> BuildStats {
     let mut conflict_cells = 0;
 
     for state_actions in &parse_table.action_table {
@@ -149,6 +156,7 @@ fn compute_build_stats(parse_table: &adze_glr_core::ParseTable) -> BuildStats {
         state_count: parse_table.state_count,
         symbol_count: parse_table.symbol_count,
         conflict_cells,
+        conflicts,
     }
 }
 
@@ -358,7 +366,7 @@ pub(crate) fn build_parser_for_crate_with_inputs(
     root_file: &Path,
     options: BuildOptions,
     on_inputs: impl FnOnce(&crate::GrammarInputs) -> Result<()>,
-    on_warning: impl FnMut(&str),
+    on_warning: impl FnMut(BuildWarning<'_>),
 ) -> Result<Vec<BuildResult>> {
     let traced = crate::load_grammar_file_with_inputs(root_file);
     on_inputs(&traced.inputs)?;
@@ -371,12 +379,22 @@ pub(crate) fn build_parser_for_crate_with_inputs(
     )
 }
 
+/// Something the author should know about a grammar that still builds.
+#[derive(Clone, Copy)]
+#[cfg_attr(not(feature = "build_parsers"), allow(dead_code))]
+pub(crate) enum BuildWarning<'a> {
+    /// Precedence is missing or has no effect
+    Grouping(&'a str),
+    /// The grammar needs more than one token of lookahead, or GLR
+    Conflict(&'a str),
+}
+
 fn build_crate_grammars(
     root_file: &Path,
     file: &syn::File,
     source_root: Option<&Path>,
     options: BuildOptions,
-    mut on_warning: impl FnMut(&str),
+    mut on_warning: impl FnMut(BuildWarning<'_>),
 ) -> Result<Vec<BuildResult>> {
     // Validate every module first. An unsupported declaration in the last
     // module must not replace the working parser for the first one.
@@ -389,7 +407,9 @@ fn build_crate_grammars(
         .map(|(module, value)| {
             if let Some(warning) = grouping::level_without_operands(module) {
                 let name = value.get("name").and_then(Value::as_str).unwrap_or("?");
-                on_warning(&format!("grammar '{name}': {warning}"));
+                on_warning(BuildWarning::Grouping(&format!(
+                    "grammar '{name}': {warning}"
+                )));
             }
             build_pipeline::BuildPipeline::from_json(&value, options.clone())
                 .map_err(|error| with_leaf_location(error, module, source_root, &value))
@@ -403,11 +423,13 @@ fn build_crate_grammars(
         .map(build_pipeline::BuildPipeline::generate)
         .collect::<Result<Vec<_>>>()
         .with_context(|| format!("generating grammars in {}", root_file.display()))?;
-    for warning in generated
-        .iter()
-        .filter_map(|parser| parser.warning.as_deref())
-    {
-        on_warning(warning);
+    for parser in &generated {
+        if let Some(text) = &parser.grouping_warning {
+            on_warning(BuildWarning::Grouping(text));
+        }
+        if let Some(text) = &parser.conflict_warning {
+            on_warning(BuildWarning::Conflict(text));
+        }
     }
     generated
         .into_iter()

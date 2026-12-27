@@ -85,7 +85,9 @@ pub(super) fn invalidate_stale_module(
 }
 
 pub(super) fn run_pure_rust_builder(root_file: &Path) -> anyhow::Result<()> {
-    use crate::pure_rust_builder::{BuildOptions, build_parser_for_crate_with_inputs};
+    use crate::pure_rust_builder::{
+        BuildOptions, BuildWarning, build_parser_for_crate_with_inputs,
+    };
     let options = BuildOptions::default();
     // These are read by BuildParserOptions, BuildOptions, logging, or the
     // legacy backend. Cargo itself owns OUT_DIR, target, package and feature
@@ -108,15 +110,33 @@ pub(super) fn run_pure_rust_builder(root_file: &Path) -> anyhow::Result<()> {
         }
         Ok(())
     };
-    let results = build_parser_for_crate_with_inputs(root_file, options.clone(), watch, |text| {
-        println!("cargo:warning={}", text.replace(['\r', '\n'], " "));
-    })?;
+    let results =
+        build_parser_for_crate_with_inputs(root_file, options.clone(), watch, |warning| {
+            let text = match warning {
+                BuildWarning::Grouping(text) => text,
+                // GLR follows every reading, so these conflicts reject nothing.
+                BuildWarning::Conflict(_) if uses_glr() => return,
+                BuildWarning::Conflict(text) => text,
+            };
+            println!("cargo:warning={}", text.replace(['\r', '\n'], " "));
+        })?;
     if std::env::var("RUST_LOG").is_ok_and(|log| log.contains("debug")) {
         for result in results {
             println!("Built pure-Rust parser for {}", result.grammar_name);
         }
     }
     Ok(())
+}
+
+fn uses_glr() -> bool {
+    let Some(directory) = std::env::var_os("CARGO_MANIFEST_DIR") else {
+        return false;
+    };
+    // Cargo reruns the build script by itself when a feature changes.
+    super::glr_feature::enabled(Path::new(&directory), |feature| {
+        let feature = feature.to_uppercase().replace('-', "_");
+        std::env::var_os(format!("CARGO_FEATURE_{feature}")).is_some()
+    })
 }
 
 /// Source-directory watches observe the existing resolver's candidate topology

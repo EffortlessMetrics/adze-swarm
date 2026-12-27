@@ -2,6 +2,7 @@
 
 mod artifacts;
 mod c_backend;
+mod glr_feature;
 mod pure_rust;
 mod scanner;
 mod sysroot;

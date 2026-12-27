@@ -2085,6 +2085,9 @@ fn print_stats_summary(result: &BuildResult) {
         "Conflicts:".bright_black(),
         result.build_stats.conflict_cells
     );
+    for conflict in &result.build_stats.conflicts {
+        println!("      {conflict}");
+    }
 }
 
 fn print_version() {

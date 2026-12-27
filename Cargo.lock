@@ -380,6 +380,7 @@ dependencies = [
  "syn-inline-mod",
  "tempfile",
  "thiserror 2.0.18",
+ "toml 0.8.23",
  "tree-sitter 0.25.10",
  "tree-sitter-generate",
  "unicode-normalization",

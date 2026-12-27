@@ -1,7 +1,8 @@
 //! Find operators whose grouping the declared precedence leaves open.
 
+use super::conflicts::{symbol_name, token_text};
 use adze_glr_core::{Action, FirstFollowSets, ParseTable};
-use adze_ir::{Grammar, PrecedenceKind, Rule, RuleId, Symbol, SymbolId, TokenPattern};
+use adze_ir::{Grammar, PrecedenceKind, Rule, RuleId, Symbol, SymbolId};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Describe the first operand that two rules can both claim, if any.
@@ -11,11 +12,12 @@ use std::collections::{BTreeMap, BTreeSet};
 /// right without telling the author. Other conflicts, such as a declaration
 /// that looks like an expression, are not reported. Neither is a tie between
 /// two ranked rules, because plain `prec` leaves that open on purpose.
+/// The table cells behind the description come with it.
 pub(super) fn undecided(
     grammar: &Grammar,
     table: &ParseTable,
     first_follow: &FirstFollowSets,
-) -> Option<String> {
+) -> Option<(String, BTreeSet<(usize, usize)>)> {
     let rules: BTreeMap<RuleId, &Rule> = grammar.all_rules_with_ids().collect();
     // Rules that continue after an operand, by the symbol of that operand.
     let mut continuing: BTreeMap<SymbolId, Vec<&Rule>> = BTreeMap::new();
@@ -33,8 +35,12 @@ pub(super) fn undecided(
     };
 
     let mut found = BTreeSet::new();
+    let mut cells = BTreeSet::new();
     for (column, &token) in table.index_to_symbol.iter().enumerate() {
-        for cell in table.action_table.iter().filter_map(|row| row.get(column)) {
+        for (state, row) in table.action_table.iter().enumerate() {
+            let Some(cell) = row.get(column) else {
+                continue;
+            };
             let actions = || {
                 cell.iter().flat_map(|action| match action {
                     Action::Fork(actions) => actions.as_slice(),
@@ -62,6 +68,7 @@ pub(super) fn undecided(
                         && !(ranked(ended) && ranked(next))
                     {
                         found.insert((ended.lhs, next.lhs, token));
+                        cells.insert((state, column));
                     }
                 }
             }
@@ -69,23 +76,19 @@ pub(super) fn undecided(
     }
 
     let &(ended, next, token) = found.first()?;
-    let name = |id| grammar.rule_names.get(&id).map_or("?", String::as_str);
-    let token = match grammar.tokens.get(&token).map(|token| &token.pattern) {
-        Some(TokenPattern::String(text)) => format!("`{text}`"),
-        Some(TokenPattern::Regex(pattern)) => format!("`/{pattern}/`"),
-        None => format!("`{}`", name(token)),
-    };
+    let token = token_text(grammar, token);
     let more = match found.len() - 1 {
         0 => String::new(),
         1 => " The same applies to 1 more pair.".to_owned(),
         count => format!(" The same applies to {count} more pairs."),
     };
-    Some(format!(
+    let text = format!(
         "grammar '{}' does not say how `{}` groups with a following `{}` at {token}. Without the `glr` feature the later operator takes the shared operand. Put prec_left, prec_right or prec on both rules.{more}",
         grammar.name,
-        name(ended),
-        name(next),
-    ))
+        symbol_name(grammar, ended),
+        symbol_name(grammar, next),
+    );
+    Some((text, cells))
 }
 
 /// Describe the first level placed on a rule that is only one token.
@@ -151,7 +154,7 @@ fn unit_closure(grammar: &Grammar, symbol: SymbolId) -> BTreeSet<SymbolId> {
 
 #[cfg(test)]
 mod tests {
-    use crate::pure_rust_builder::{BuildOptions, build_crate_grammars};
+    use crate::pure_rust_builder::{BuildOptions, BuildWarning, build_crate_grammars};
     use std::path::Path;
 
     fn warnings(items: &str) -> Vec<String> {
@@ -164,8 +167,10 @@ mod tests {
             compress_tables: true,
         };
         let mut found = Vec::new();
-        build_crate_grammars(Path::new("lib.rs"), &file, None, options, |text| {
-            found.push(text.to_owned());
+        build_crate_grammars(Path::new("lib.rs"), &file, None, options, |warning| {
+            if let BuildWarning::Grouping(text) = warning {
+                found.push(text.to_owned());
+            }
         })
         .unwrap();
         found
