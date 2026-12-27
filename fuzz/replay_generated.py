@@ -16,6 +16,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / "runtime/tests"
 FEATURES = ["pure-rust", "glr", "runtime-e2e", "ts-compat"]
+# Cargo reports the resolved set. ts-compat enables the serde_json dependency.
+RESOLVED_FEATURES = {"default", "serde_json", *FEATURES}
 SUITES = {
     "corpus_replay_1071": 8,
     "streaming_replay_invariants": 9,
@@ -59,7 +61,7 @@ def artifacts(build, suites=SUITES):
         if (Path(item["manifest_path"]) != TESTS.parent / "Cargo.toml"
                 or Path(target["src_path"]) != TESTS / f"{name}.rs"):
             raise ValueError(f"wrong checkout for {name}")
-        if name in binaries or set(item["features"]) != {"default", *FEATURES}:
+        if name in binaries or set(item["features"]) != RESOLVED_FEATURES:
             raise ValueError(f"duplicate or wrong feature profile for {name}")
         executable = Path(item["executable"])
         if executable in binaries.values():

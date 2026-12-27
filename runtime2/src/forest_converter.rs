@@ -7,9 +7,8 @@
 
 use crate::Tree;
 use crate::error::ParseError;
-use crate::glr_engine::{ForestNode, ForestNodeId, ParseForest};
+use crate::glr_engine::{ForestNodeId, ParseForest};
 use crate::tree::TreeNode;
-use adze_glr_core::SymbolId;
 use std::collections::HashSet;
 use std::fmt;
 
@@ -157,7 +156,7 @@ impl ForestConverter {
 
         // Phase 2: Build tree
         let mut visited = HashSet::new();
-        let root_node = self.build_node(selected_root, forest, input, &mut visited)?;
+        let root_node = self.build_node(selected_root, forest, &mut visited)?;
 
         // Create tree
         let mut tree = Tree::new(root_node);
@@ -219,7 +218,6 @@ impl ForestConverter {
         &self,
         node_id: ForestNodeId,
         forest: &ParseForest,
-        input: &[u8],
         visited: &mut HashSet<usize>,
     ) -> Result<TreeNode, ConversionError> {
         // Validate node ID
@@ -249,7 +247,7 @@ impl ForestConverter {
             // Nonterminal (internal) node - has children
             let mut child_nodes = Vec::new();
             for child_id in &forest_node.children {
-                let child_node = self.build_node(*child_id, forest, input, visited)?;
+                let child_node = self.build_node(*child_id, forest, visited)?;
                 child_nodes.push(child_node);
             }
 
@@ -264,6 +262,9 @@ impl ForestConverter {
     }
 
     /// Disambiguate alternatives in Packed node
+    ///
+    /// The engine does not produce packed nodes yet, so only the tests call this.
+    #[cfg_attr(not(test), expect(dead_code))]
     fn disambiguate_alternatives(
         &self,
         alternatives: &[ForestNodeId],
@@ -286,7 +287,8 @@ impl ForestConverter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::glr_engine::ForestNodeId;
+    use crate::glr_engine::{ForestNode, ForestNodeId};
+    use adze_glr_core::SymbolId;
 
     #[test]
     fn test_disambiguation_strategy_equality() {
