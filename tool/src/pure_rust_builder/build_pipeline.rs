@@ -5,7 +5,7 @@ use super::vector_fields::{PreparedFields, VectorOrigins};
 use super::{BuildOptions, BuildResult, compute_build_stats, desugar_pattern_wrappers};
 use adze_glr_core::{FirstFollowSets, ParseTable, build_lr1_automaton};
 use adze_ir::{Grammar, Symbol, SymbolId};
-use adze_tablegen::{AbiLanguageBuilder, NodeTypesGenerator, TypedCstGenerator};
+use adze_tablegen::{AbiLanguageBuilder, NodeTypesGenerator, ScannerSource, TypedCstGenerator};
 use anyhow::{Context, Result};
 use proc_macro2::TokenStream;
 use std::fs;
@@ -20,6 +20,8 @@ pub(super) struct BuildPipeline {
     grammar_name: String,
     vectors: VectorOrigins,
     c_scanner: Option<CScanner>,
+    /// Type alias marked `#[adze::external_scanner]`.
+    rust_scanner: Option<String>,
 }
 
 // The table owns its own copy of all retained source expressions.
@@ -80,6 +82,7 @@ impl BuildPipeline {
             options,
             vectors: VectorOrigins::default(),
             c_scanner: None,
+            rust_scanner: None,
         };
         // Imported IR can exceed both the name domain and the native
         // scanner width. Preserve the builder's typed registry failure
@@ -95,6 +98,10 @@ impl BuildPipeline {
         let (grammar, vectors) = super::grammar_from_value(value)?;
         let mut pipeline = Self::new(grammar, options)?;
         pipeline.vectors = vectors;
+        pipeline.rust_scanner = value
+            .get(crate::expansion::RUST_SCANNER_KEY)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
         Ok(pipeline)
     }
 
@@ -104,7 +111,7 @@ impl BuildPipeline {
         directories: &[PathBuf],
         build: ScannerBuild,
     ) -> Result<Self> {
-        if !self.grammar.externals.is_empty() {
+        if !self.grammar.externals.is_empty() && self.rust_scanner.is_none() {
             self.c_scanner = CScanner::find(directories, &self.grammar_name, build)?;
         }
         Ok(self)
@@ -461,8 +468,12 @@ impl BuildPipeline {
         parse_table: &ParseTable,
         first_follow: &FirstFollowSets,
     ) -> Result<TokenStream> {
-        let builder = AbiLanguageBuilder::new(&self.grammar, parse_table)
-            .with_c_scanner(self.c_scanner.is_some());
+        let scanner = match (&self.rust_scanner, &self.c_scanner) {
+            (Some(name), _) => ScannerSource::Rust(name.clone()),
+            (None, Some(_)) => ScannerSource::C,
+            (None, None) => ScannerSource::Registered,
+        };
+        let builder = AbiLanguageBuilder::new(&self.grammar, parse_table).with_scanner(scanner);
         if self.options.compress_tables {
             use adze_tablegen::compress::TableCompressor;
 
