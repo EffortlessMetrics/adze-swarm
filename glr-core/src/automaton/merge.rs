@@ -26,6 +26,30 @@ pub(super) struct Merger<'a> {
     pub(super) interference: &'a LexicalInterference,
 }
 
+/// Tokens that a state may not gain because another stack could need the text.
+///
+/// All active stacks take the same token (#928), and the lexer runs right
+/// after they shifted one. So the states that lex together were all entered
+/// by the same token. A token that would beat one accepted in any of those
+/// states has to stay out of all of them.
+#[derive(Default)]
+struct SharedTokens {
+    /// The token that enters each state, if one does.
+    entered_by: Vec<Option<SymbolId>>,
+    refused: FxHashMap<SymbolId, BTreeSet<SymbolId>>,
+}
+
+impl SharedTokens {
+    fn refuses(&self, state: usize, added: SymbolId) -> bool {
+        self.entered_by
+            .get(state)
+            .copied()
+            .flatten()
+            .and_then(|token| self.refused.get(&token))
+            .is_some_and(|refused| refused.contains(&added))
+    }
+}
+
 /// The new number of every old state, and one old member per new state.
 pub(super) struct Merged {
     pub(super) state_of: Vec<u16>,
@@ -82,6 +106,7 @@ impl Merged {
 
 impl Merger<'_> {
     pub(super) fn run(&self) -> Merged {
+        let shared = self.shared_tokens();
         let mut groups = self.cores();
         let mut group_of = vec![0; self.actions.len()];
         assign(&groups, &mut group_of);
@@ -91,7 +116,7 @@ impl Merger<'_> {
             let before = groups.len();
             let mut next = Vec::with_capacity(before);
             for group in groups {
-                self.split(group, &group_of, &mut next);
+                self.split(group, &group_of, &shared, &mut next);
             }
             groups = next;
             assign(&groups, &mut group_of);
@@ -112,6 +137,65 @@ impl Merger<'_> {
         Merged {
             state_of,
             members: groups,
+        }
+    }
+
+    /// Merging joins only states that the same token enters. The accepted
+    /// tokens behind each entering token therefore stay the same throughout.
+    fn shared_tokens(&self) -> SharedTokens {
+        // One stack lexes for itself, so nothing is shared.
+        if self.actions.iter().flatten().all(|cell| cell.len() < 2) {
+            return SharedTokens::default();
+        }
+        let mut entered_by = vec![None; self.actions.len()];
+        for (state, row) in self.actions.iter().enumerate() {
+            for (cell, symbol) in row.iter().zip(self.symbols) {
+                for action in cell {
+                    if let Action::Shift(to) = action
+                        && usize::from(to.0) != state
+                        && let Some(entry) = entered_by.get_mut(usize::from(to.0))
+                    {
+                        *entry = Some(*symbol);
+                    }
+                }
+            }
+        }
+        let mut accepted: FxHashMap<SymbolId, BTreeSet<SymbolId>> = FxHashMap::default();
+        for (token, row) in entered_by.iter().zip(self.actions) {
+            if let Some(token) = token {
+                let present = row.iter().zip(self.symbols);
+                accepted.entry(*token).or_default().extend(
+                    present
+                        .filter(|(cell, _)| !cell.is_empty())
+                        .map(|(_, symbol)| *symbol),
+                );
+            }
+        }
+        // One stack can skip an extra that another one shifts. The first
+        // stays in its state, so it lexes together with the second.
+        let is_extra = |token: &SymbolId| self.extras.contains(token);
+        let beside_extra: BTreeSet<SymbolId> = accepted
+            .iter()
+            .filter(|(token, _)| is_extra(token))
+            .flat_map(|(_, present)| present.iter().copied())
+            .collect();
+        let refused = accepted
+            .iter()
+            .map(|(token, present)| {
+                let refused = self
+                    .interference
+                    .iter()
+                    .filter(|(_, other)| {
+                        is_extra(token) || present.contains(other) || beside_extra.contains(other)
+                    })
+                    .map(|(added, _)| *added)
+                    .collect();
+                (*token, refused)
+            })
+            .collect();
+        SharedTokens {
+            entered_by,
+            refused,
         }
     }
 
@@ -159,7 +243,13 @@ impl Merger<'_> {
     /// Move each member that disagrees with an earlier one to a new group.
     /// The members that remain are pairwise compatible, so a column has at
     /// most one distinct cell among them.
-    fn split(&self, group: Vec<usize>, group_of: &[usize], out: &mut Vec<Vec<usize>>) {
+    fn split(
+        &self,
+        group: Vec<usize>,
+        group_of: &[usize],
+        shared: &SharedTokens,
+        out: &mut Vec<Vec<usize>>,
+    ) {
         let mut rest = group;
         while !rest.is_empty() {
             let mut kept: Vec<usize> = Vec::with_capacity(rest.len());
@@ -167,7 +257,7 @@ impl Merger<'_> {
             for state in rest {
                 if kept
                     .iter()
-                    .all(|&other| self.compatible(other, state, group_of))
+                    .all(|&other| self.compatible(other, state, group_of, shared))
                 {
                     kept.push(state);
                 } else {
@@ -179,7 +269,13 @@ impl Merger<'_> {
         }
     }
 
-    fn compatible(&self, left: usize, right: usize, group_of: &[usize]) -> bool {
+    fn compatible(
+        &self,
+        left: usize,
+        right: usize,
+        group_of: &[usize],
+        shared: &SharedTokens,
+    ) -> bool {
         let (Some(left_row), Some(right_row)) = (self.actions.get(left), self.actions.get(right))
         else {
             return false;
@@ -213,8 +309,12 @@ impl Merger<'_> {
             .zip(self.symbols)
             .all(|((a, b), &symbol)| match (a.is_empty(), b.is_empty()) {
                 (true, true) => true,
-                (true, false) => self.can_add(symbol, left_row),
-                (false, true) => self.can_add(symbol, right_row),
+                (true, false) => {
+                    !shared.refuses(left, symbol) && self.can_add(symbol, left_row)
+                },
+                (false, true) => {
+                    !shared.refuses(right, symbol) && self.can_add(symbol, right_row)
+                },
                 (false, false) => {
                     a.len() == b.len()
                         && a.iter()

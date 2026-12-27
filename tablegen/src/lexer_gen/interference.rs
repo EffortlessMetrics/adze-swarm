@@ -1,7 +1,9 @@
 //! Decide whether offering one more token can change what the lexer returns.
 
 use super::dfa::DfaPattern;
-use super::{LEXICAL_PRECEDENCE_STEP, LONGEST_MATCH_PREFIX};
+use super::{
+    CandidatePattern, LEXICAL_PRECEDENCE_STEP, LONGEST_MATCH_PREFIX, pattern_to_candidate,
+};
 use adze_ir::{Grammar, SymbolId, TokenPattern};
 use std::collections::{BTreeSet, HashSet};
 
@@ -19,6 +21,15 @@ pub fn lexical_interference(grammar: &Grammar) -> BTreeSet<(SymbolId, SymbolId)>
             let pattern = match &token.pattern {
                 TokenPattern::String(text) => {
                     format!("{LONGEST_MATCH_PREFIX}{}", regex_syntax::escape(text))
+                }
+                // The matcher for these spellings also starts at `_`.
+                TokenPattern::Regex(_)
+                    if matches!(
+                        pattern_to_candidate(&token.pattern, false),
+                        Some(CandidatePattern::UnicodeIdentifier)
+                    ) =>
+                {
+                    r"[_\p{XID_Start}][_\p{XID_Continue}]*".to_owned()
                 }
                 TokenPattern::Regex(pattern) => pattern.clone(),
             };
@@ -147,6 +158,22 @@ mod tests {
         assert!(wins(("a", above), ("a+", 0)));
         assert!(!wins(("a+", -above), ("a", 0)));
         assert!(!wins(("b", above), ("a+", 0)));
+    }
+
+    #[test]
+    fn test_the_identifier_matcher_also_starts_at_an_underscore() {
+        let mut grammar = Grammar::new("identifiers".into());
+        for (id, pattern) in [(1, r"\p{XID_Start}\p{XID_Continue}*"), (2, "_")] {
+            grammar.tokens.insert(
+                SymbolId(id),
+                Token {
+                    name: format!("t{id}"),
+                    pattern: TokenPattern::Regex(pattern.into()),
+                    fragile: false,
+                },
+            );
+        }
+        assert!(lexical_interference(&grammar).contains(&(SymbolId(1), SymbolId(2))));
     }
 
     #[test]
