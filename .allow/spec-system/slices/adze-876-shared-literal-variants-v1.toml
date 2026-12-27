@@ -12,10 +12,8 @@ owned_seams = [
     "runtime/tests/shared_literal_variants.rs",
 ]
 shared_seams = [
-    ".allow/spec-system/slices/adze-864-inline-operators-v1.toml",
     "macro/src/expansion.rs",
     "runtime/src/__private/extraction.rs",
-    "tool/tests/fixtures/native_dense_actions/alternatives.rs",
     "tool/tests/fixtures/native_dense_actions/build.rs",
     "example/src/lib.rs",
     "docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md",
