@@ -368,7 +368,7 @@ fn materialize_roots(
         .iter()
         .map(|&root| {
             let trees = RootTrees::new(forest, root, language, parse_table, grammar)?;
-            let best = trees.top()?.best.clone();
+            let best = trees.best()?.clone();
             Ok((root, best, trees))
         })
         .collect::<Result<Vec<_>, GlrError>>()?;
@@ -379,11 +379,10 @@ fn materialize_roots(
     let mut trees = 0usize;
     let mut selected: Option<&Built> = None;
     for (_, best, below) in &forests {
-        let below = below.top()?;
-        trees = trees.saturating_add(below.count);
+        trees = trees.saturating_add(below.count()?);
         let against = match selected {
             Some(selected) => selected.contest(best).1,
-            None => below.reason,
+            None => below.reason()?,
         };
         reason = closer_reason(reason, against);
         selected.get_or_insert(best);
@@ -394,17 +393,30 @@ fn materialize_roots(
     let root = best.tree.clone();
 
     let ambiguities = if trees > 1 {
-        let limit = Driver::MAX_ACTIVE_STACKS
-            .min(MAX_SUMMARY_NODES / best.stats.node_count.max(1))
-            .max(2);
+        // Count only different parses toward the limit, and bound the trees
+        // visited to find them.
+        let mut visits = (MAX_SUMMARY_NODES / best.stats.node_count.max(1)).max(2);
+        let limit = Driver::MAX_ACTIVE_STACKS.min(visits);
         let mut alternatives = Vec::new();
-        let mut structural_keys = Vec::new();
-        for (root_id, _, trees) in &mut forests {
+        let mut known = ahash::AHashMap::new();
+        'roots: for (root_id, _, trees) in &mut forests {
             let span = view.span(*root_id);
-            let count = trees.top()?.count.min(limit - alternatives.len());
-            for index in 0..count {
+            for index in 0..trees.count()? {
+                if visits == 0 || alternatives.len() == limit {
+                    break 'roots;
+                }
+                visits -= 1;
                 let Built { tree, stats } = trees.tree(index)?;
-                structural_keys.push(subtree_selection_key(&tree));
+                let entry = known.entry((
+                    subtree_selection_key(&tree),
+                    tree.dynamic_prec,
+                    (stats.in_error, stats.cost),
+                    (span.start, span.end),
+                ));
+                let std::collections::hash_map::Entry::Vacant(entry) = entry else {
+                    continue;
+                };
+                entry.insert(alternatives.len());
                 alternatives.push(AlternativeSummary {
                     index: alternatives.len(),
                     root_symbol: tree.node.symbol_id,
@@ -416,6 +428,9 @@ fn materialize_roots(
                 });
             }
         }
+        let mut keys: Vec<_> = known.into_iter().collect();
+        keys.sort_unstable_by_key(|&(_, index)| index);
+        let structural_keys = keys.into_iter().map(|((key, ..), _)| key).collect();
         let spans = || roots.iter().map(|&root| view.span(root));
         let start = spans().map(|span| span.start).min().unwrap_or(0) as usize;
         let end = spans().map(|span| span.end).max().unwrap_or(0) as usize;

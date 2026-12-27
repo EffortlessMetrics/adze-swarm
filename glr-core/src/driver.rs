@@ -1204,6 +1204,7 @@ impl<'t> Driver<'t> {
         lookahead: SymbolId,
         lookahead_start: usize,
     ) -> Result<Vec<Head>, GlrError> {
+        const CONTEXT: &str = "expanding reduction branches";
         enum Work {
             /// Follow all paths from a vertex.
             Vertex(usize, usize),
@@ -1242,7 +1243,11 @@ impl<'t> Driver<'t> {
                     (sources, Some((vertex, link)))
                 }
             };
+            // With nothing else live, one result replaces the only parse. It
+            // shortens that stack, so a long unwind costs no allowance.
+            let alone = work.is_empty() && ready.is_empty() && sources.len() == 1;
             for (source, snapshot) in sources {
+                let mut results = 0;
                 let top = state.graph.state(source)?;
                 let mut rules: SmallVec<[RuleId; 2]> = SmallVec::new();
                 for rule in reduce_actions_for(self.tables.actions(top, lookahead)) {
@@ -1269,25 +1274,18 @@ impl<'t> Driver<'t> {
                             source,
                             usize::from(rhs_len),
                             required,
-                            allowance + usize::from(required.is_none()),
+                            allowance + 1,
                         )
                         .map_err(|error| match error {
                             PathError::Graph(error) => error,
                             PathError::Underflow { available } => {
                                 graph::underflow(rule, usize::from(rhs_len), available)
                             }
-                            PathError::TooMany => self.refuse_stacks(
-                                lookahead_start,
-                                Self::MAX_SHARED_LINKS,
-                                "expanding reduction branches",
-                            ),
+                            PathError::TooMany => {
+                                self.refuse_stacks(lookahead_start, Self::MAX_SHARED_LINKS, CONTEXT)
+                            }
                         })?;
-                    // The first path from a vertex is its ordinary parse.
-                    // Every other one retains a further link or derivation.
-                    state.shared_links += match required {
-                        None => paths.len().saturating_sub(1),
-                        Some(_) => paths.len(),
-                    };
+                    results += paths.len();
                     reductions.push((rule, lhs, paths));
                 }
                 for (rule, lhs, paths) in reductions {
@@ -1334,19 +1332,24 @@ impl<'t> Driver<'t> {
                                     return Err(self.refuse_stacks(
                                         lookahead_start,
                                         Self::MAX_ACTIVE_STACKS,
-                                        "expanding reduction branches",
+                                        CONTEXT,
                                     ));
                                 }
                                 work.push_back(Work::Vertex(vertex, snapshot));
                             }
                             Reduced::NewLink(vertex, link) => {
+                                if !alone || results > 1 {
+                                    self.retain_links(state, 1, lookahead_start, CONTEXT)?;
+                                }
                                 // A vertex still in the queue will follow
                                 // this link with its others.
                                 if closure.is_nested() || followed.contains(&(vertex, snapshot)) {
                                     work.push_back(Work::Link(vertex, link, snapshot));
                                 }
                             }
-                            Reduced::SameStacks => {}
+                            Reduced::SameStacks => {
+                                self.retain_links(state, 1, lookahead_start, CONTEXT)?;
+                            }
                             Reduced::Cycle => {
                                 return Err(GlrError::Parse(format!(
                                     "parse aborted: reduction cycle in state {} on lookahead {} at byte {}",
