@@ -45,8 +45,9 @@ impl<'a> TypedCstGenerator<'a> {
         // wrapper retention follows the same facts (no locally re-derived
         // cardinality or target walk).
         let schema = crate::field_schema::field_semantics_for_grammar(self.grammar);
-        let specs = self.wrapper_specs(&schema);
-        let accessors = self.field_accessors(&specs, &schema);
+        let subtypes = self.concrete_subtypes(&schema);
+        let specs = self.wrapper_specs(&schema, &subtypes);
+        let accessors = self.field_accessors(&specs, &schema, &subtypes);
         let root_fn = self.root_constructor(&specs);
 
         let wrappers = specs.iter().map(|(symbol_id, spec)| {
@@ -176,9 +177,79 @@ impl<'a> TypedCstGenerator<'a> {
         }
     }
 
+    /// Keep the nominal field types in the schema. A transitive subtype
+    /// fact alone cannot establish which syntax node to expose. A complete
+    /// set of one-child visible alternatives can, subject to the runtime's
+    /// proof of each selected edge.
+    fn concrete_subtypes(
+        &self,
+        schema: &BTreeMap<SymbolId, BTreeMap<String, crate::field_schema::FieldSemantics>>,
+    ) -> BTreeMap<SymbolId, Vec<SymbolId>> {
+        let referenced: BTreeSet<_> = schema
+            .values()
+            .flat_map(|fields| fields.values())
+            .flat_map(|field| &field.targets)
+            .filter_map(|target| match target {
+                Symbol::NonTerminal(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        let mut result = BTreeMap::new();
+        for (id, children) in crate::field_schema::subtype_semantics_for_grammar(self.grammar) {
+            if !referenced.contains(&id)
+                || self
+                    .grammar
+                    .rule_names
+                    .get(&id)
+                    .is_none_or(|name| !name.starts_with('_'))
+            {
+                continue;
+            }
+            let Some(rules) = self.grammar.rules.get(&id) else {
+                continue;
+            };
+            let mut direct = BTreeSet::new();
+            if rules.len() == children.len()
+                && rules.iter().all(|rule| {
+                    let [child] = rule.rhs.as_slice() else {
+                        return false;
+                    };
+                    // A hidden terminal can have a wrapper because another
+                    // field targets it directly. That does not make it visible.
+                    let (child_id, name) = match child {
+                        Symbol::NonTerminal(id) => {
+                            (*id, self.grammar.rule_names.get(id).map(String::as_str))
+                        }
+                        Symbol::Terminal(id) => {
+                            (*id, self.grammar.tokens.get(id).map(|t| t.name.as_str()))
+                        }
+                        Symbol::External(id) => (
+                            *id,
+                            self.grammar
+                                .externals
+                                .iter()
+                                .find(|external| external.symbol_id == *id)
+                                .map(|external| external.kind_name(self.grammar)),
+                        ),
+                        _ => return false,
+                    };
+                    rule.fields.is_empty()
+                        && children.contains(child)
+                        && name.is_some_and(|n| !n.starts_with('_'))
+                        && !self.grammar.supertypes.contains(&child_id)
+                        && direct.insert(child_id)
+                })
+            {
+                result.insert(id, direct.into_iter().collect());
+            }
+        }
+        result
+    }
+
     fn wrapper_specs(
         &self,
         schema: &BTreeMap<SymbolId, BTreeMap<String, crate::field_schema::FieldSemantics>>,
+        subtypes: &BTreeMap<SymbolId, Vec<SymbolId>>,
     ) -> BTreeMap<SymbolId, WrapperSpec> {
         let mut specs = BTreeMap::new();
         let mut used_idents = BTreeSet::new();
@@ -249,13 +320,24 @@ impl<'a> TypedCstGenerator<'a> {
                 _ => None,
             })
             .collect();
+        let subtype_ids: BTreeSet<_> = subtypes.values().flatten().copied().collect();
         let mut externals: Vec<_> = self
             .grammar
             .externals
             .iter()
-            .filter(|external| external_targets.contains(&external.symbol_id))
+            .filter(|external| {
+                external_targets.contains(&external.symbol_id)
+                    || subtype_ids.contains(&external.symbol_id)
+            })
             .collect();
-        externals.sort_by_key(|external| external.symbol_id);
+        // Preserve existing identities before assigning wrappers to
+        // uppercase scanner-only declarations reached via a supertype.
+        externals.sort_by_key(|external| {
+            (
+                !external_targets.contains(&external.symbol_id),
+                external.symbol_id,
+            )
+        });
         for external in externals {
             let name = external.kind_name(self.grammar);
             specs
@@ -279,12 +361,12 @@ impl<'a> TypedCstGenerator<'a> {
         &self,
         specs: &BTreeMap<SymbolId, WrapperSpec>,
         schema: &BTreeMap<SymbolId, BTreeMap<String, crate::field_schema::FieldSemantics>>,
+        subtypes: &BTreeMap<SymbolId, Vec<SymbolId>>,
     ) -> BTreeMap<String, Vec<FieldAccessor>> {
         let mut by_wrapper: BTreeMap<String, Vec<FieldAccessor>> = BTreeMap::new();
         let mut used_method_names: BTreeSet<(String, String)> = BTreeSet::new();
 
         let mut additions = Vec::new();
-        let subtypes = crate::field_schema::subtype_semantics_for_grammar(self.grammar);
         let mut concrete = Vec::new();
         for (owner, fields) in schema {
             let Some(owner_spec) = specs.get(owner) else {
@@ -359,44 +441,20 @@ impl<'a> TypedCstGenerator<'a> {
                     let Some(children) = subtypes.get(id) else {
                         continue;
                     };
-                    // A transitive subtype fact alone does not prove a
-                    // selected path. Only expose the same visible unary
-                    // alternatives the runtime can verify, once each.
-                    let Some(rules) = self.grammar.rules.get(id) else {
-                        continue;
-                    };
-                    let mut direct = BTreeSet::new();
-                    if rules.len() != children.len()
-                        || !rules.iter().all(|rule| {
-                            let [child] = rule.rhs.as_slice() else {
-                                return false;
-                            };
-                            let (Symbol::NonTerminal(id)
-                            | Symbol::Terminal(id)
-                            | Symbol::External(id)) = child
-                            else {
-                                return false;
-                            };
-                            rule.fields.is_empty()
-                                && !self.grammar.supertypes.contains(id)
-                                && specs.contains_key(id)
-                                && children.contains(child)
-                                && direct.insert(*id)
-                        })
-                    {
-                        continue;
-                    }
-                    for child in children {
-                        let (Symbol::NonTerminal(id) | Symbol::Terminal(id) | Symbol::External(id)) =
-                            child
-                        else {
-                            continue;
-                        };
+                    for id in children {
                         let Some(spec) = specs.get(id) else { continue };
                         if !emitted.insert(*id) {
                             continue;
                         }
-                        let name = format!("{field_name}_{}", spec.kind_name);
+                        // Keep all-caps scanner declarations readable in
+                        // these new accessors (INDENT becomes part_indent).
+                        let name = if spec.declared_external
+                            && !spec.kind_name.bytes().any(|c| c.is_ascii_lowercase())
+                        {
+                            format!("{field_name}_{}", spec.kind_name.to_ascii_lowercase())
+                        } else {
+                            format!("{field_name}_{}", spec.kind_name)
+                        };
                         concrete.push((
                             owner_name.clone(),
                             FieldAccessor {
@@ -936,6 +994,31 @@ mod tests {
         assert!(generated.contains("pub fn value_num (& self) -> Option < WordToken"));
         assert!(!generated.contains("pub fn value_num_1"));
         assert!(!generated.contains("pub fn value_word"));
+    }
+
+    #[test]
+    fn a_wrapper_kept_for_another_field_does_not_make_a_terminal_visible() {
+        let mut grammar = choice_field_grammar();
+        let pick = SymbolId(3);
+        grammar.rule_names.insert(pick, "_pick".into());
+        grammar.supertypes.push(pick);
+        grammar.tokens.get_mut(&SymbolId(2)).unwrap().name = "_private".into();
+        grammar.fields.insert(FieldId(1), "tail".into());
+        let source = &mut grammar.rules.get_mut(&SymbolId(4)).unwrap()[0];
+        source.rhs.push(Symbol::Terminal(SymbolId(2)));
+        source.fields.extend([(FieldId(0), 0), (FieldId(1), 1)]);
+        let number = &mut grammar.rules.get_mut(&pick).unwrap()[0];
+        number.fields.clear();
+        number.rhs = vec![Symbol::Terminal(SymbolId(1))];
+        let mut hidden = number.clone();
+        hidden.rhs = vec![Symbol::Terminal(SymbolId(2))];
+        hidden.production_id = ProductionId(2);
+        grammar.add_rule(hidden);
+
+        let generated = TypedCstGenerator::new(&grammar).generate().to_string();
+        assert!(generated.contains("pub fn tail"));
+        assert!(!generated.contains("pub fn value_num"));
+        assert!(!generated.contains("pub fn value_private"));
     }
 
     #[test]

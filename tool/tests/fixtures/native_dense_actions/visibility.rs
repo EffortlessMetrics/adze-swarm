@@ -204,38 +204,99 @@ fn normalized_supertype_fields_preserve_cardinality() {
 }
 
 #[test]
+fn hoisted_binding_keeps_the_inner_slot() {
+    macro_rules! check {
+        ($module:ident, $stream:literal) => {{
+            for (input, kind) in [("123!", "number"), ("abc!", "name")] {
+                let doc = $module::parse_document(input).unwrap();
+                let wrapper = doc.tree().root().child(0).unwrap();
+                assert_eq!(wrapper.kind_name(), Some("_wrapped"));
+                assert_eq!(wrapper.field_name(), None);
+                assert_eq!(wrapper.child_count(), 2);
+                let part = wrapper.child(0).unwrap();
+                assert_eq!(part.field_name(), Some("part"));
+                let node = if $stream {
+                    assert_eq!(part.kind_name(), Some("_value"));
+                    part.child(0).unwrap()
+                } else {
+                    part
+                };
+                assert_eq!(node.kind_name(), Some(kind));
+                assert_eq!(node.byte_range(), 0..3);
+                let owner = $module::syntax::source_file(&doc).unwrap();
+                let selected = match (owner.part_number(), owner.part_name()) {
+                    (Some(n), None) => n.node_id(),
+                    (None, Some(n)) => n.node_id(),
+                    _ => panic!("one concrete child"),
+                };
+                assert_eq!(selected, node.node_id());
+            }
+        }};
+    }
+    check!(dense_hoisted, false);
+    #[cfg(feature = "glr")]
+    check!(paired_hoisted, true);
+}
+
+#[test]
+fn external_subtype_keeps_ordinary_sibling_handles() {
+    // The input selects a number. It does not require a scanner.
+    let doc = scanner_super::parse_document("123!").unwrap();
+    assert_eq!(doc.outcome(), ParseOutcome::Complete);
+    let root = scanner_super::syntax::source_file(&doc).unwrap();
+    let external: Option<scanner_super::syntax::INDENTToken<'_>> = root.part_indent();
+    assert!(external.is_none());
+    let number = root.part_number().unwrap();
+    assert_eq!(number.text(), Some("123"));
+    assert_eq!(number.byte_range(), Some(0..3));
+}
+
+#[test]
 fn hidden_owner_requires_exact_alternatives() {
     use adze::__private::parse_document_with_descriptor_v2_and_identity;
-    for stale in [false, true] {
-        let mut descriptor = dense_super::LANGUAGE_DESCRIPTOR_V2;
-        let program = descriptor.field_projection.as_mut().unwrap();
-        let mut owners = program.owners.to_vec();
-        if stale {
-            // Widths still agree, but the number alternative cannot also
-            // certify the missing name branch.
-            let value = owners.iter_mut().find(|o| o.owner == 6).unwrap();
-            let first = value.alternatives[0];
-            value.alternatives = Box::leak(Box::new([first, first]));
-        } else {
-            owners.retain(|o| o.owner != 6);
-        }
-        program.owners = Box::leak(owners.into_boxed_slice());
-        let descriptor = Box::leak(Box::new(descriptor));
-        let parsed = parse_document_with_descriptor_v2_and_identity(
-            "123!",
-            descriptor,
-            Some(&dense_super::START_IDENTITY),
-            "dense_super",
-        );
-        let doc = parsed.unwrap();
-        assert_eq!(doc.outcome(), ParseOutcome::Complete);
-        let root = doc.tree().root_id();
-        let incomplete = adze::document::FieldProjectionError::Incomplete { node: root };
-        assert_eq!(doc.validate_fields_strict_at(root), Err(incomplete.clone()));
-        assert_eq!(
-            dense_super::syntax::SourceFile::try_cast(&doc, root).unwrap_err(),
-            incomplete
-        );
+    macro_rules! check {
+        ($module:ident, $target:literal, $src:literal) => {{
+            for stale in [false, true] {
+                let mut descriptor = $module::LANGUAGE_DESCRIPTOR_V2;
+                let program = descriptor.field_projection.as_mut().unwrap();
+                let mut owners = program.owners.to_vec();
+                let index = owners.iter().position(|o| o.owner == $target).unwrap();
+                if stale {
+                    // Widths still agree, but the number alternative cannot
+                    // also certify the missing name branch.
+                    let first = owners[index].alternatives[0];
+                    owners[index].alternatives = Box::leak(Box::new([first, first]));
+                } else {
+                    owners.remove(index);
+                }
+                program.owners = Box::leak(owners.into_boxed_slice());
+                let descriptor = Box::leak(Box::new(descriptor));
+                let doc = parse_document_with_descriptor_v2_and_identity(
+                    $src,
+                    descriptor,
+                    Some(&$module::START_IDENTITY),
+                    stringify!($module),
+                )
+                .unwrap();
+                assert_eq!(doc.outcome(), ParseOutcome::Complete);
+                let root = doc.tree().root_id();
+                let incomplete = adze::document::FieldProjectionError::Incomplete { node: root };
+                assert_eq!(doc.validate_fields_strict_at(root), Err(incomplete.clone()));
+                assert_eq!(
+                    $module::syntax::SourceFile::try_cast(&doc, root).unwrap_err(),
+                    incomplete
+                );
+            }
+        }};
+    }
+    check!(dense_super, 6, "123!");
+    check!(dense_super_optional, 5, "!");
+    check!(dense_super_optional, 5, "8!");
+    #[cfg(feature = "glr")]
+    {
+        check!(paired_super_glr, 6, "123!");
+        check!(paired_super_optional, 5, "!");
+        check!(paired_super_optional, 5, "8!");
     }
 }
 
@@ -243,6 +304,29 @@ fn hidden_owner_requires_exact_alternatives() {
 #[test]
 fn query_returns_concrete_subtype() {
     use adze::query::{DocumentQueryError, QueryError, compile_query_for_document};
+    macro_rules! hoisted {
+        ($module:ident) => {{
+            for (src, kind) in [("123!", "number"), ("abc!", "name")] {
+                let doc = $module::parse_document(src).unwrap();
+                let root = $module::syntax::source_file(&doc).unwrap();
+                let id = root
+                    .part_number()
+                    .map(|n| n.node_id())
+                    .or_else(|| root.part_name().map(|n| n.node_id()))
+                    .unwrap();
+                for name in [kind, "_value"] {
+                    let source = format!("(source_file part: ({name} @v))");
+                    let query = compile_query_for_document(&source, &doc).unwrap();
+                    let matches = query.matches_document(&doc).unwrap();
+                    assert_eq!(matches.len(), 1);
+                    assert_eq!(matches[0].captures[0].node_id, id);
+                }
+            }
+        }};
+    }
+    hoisted!(dense_hoisted);
+    #[cfg(feature = "glr")]
+    hoisted!(paired_hoisted);
     macro_rules! check {
         ($module:ident, $glr:literal) => {{
             for (src, kind, wrong) in [("123!", "number", "name"), ("abc!", "name", "number")] {

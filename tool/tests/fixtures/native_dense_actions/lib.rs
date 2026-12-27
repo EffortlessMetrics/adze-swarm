@@ -38,6 +38,10 @@ generated!(dense_super_plus);
 generated!(paired_super_optional);
 #[cfg(feature = "glr")]
 generated!(paired_super_plus);
+generated!(dense_hoisted);
+#[cfg(feature = "glr")]
+generated!(paired_hoisted);
+generated!(scanner_super);
 mod visibility;
 generated!(paired);
 generated!(dense_rev);

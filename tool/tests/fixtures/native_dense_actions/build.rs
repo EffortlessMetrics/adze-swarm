@@ -439,6 +439,7 @@ fn hidden_supertypes() {
     #[derive(Clone, Copy)]
     enum Shape {
         Wrapped,
+        Hoisted,
         Two,
         Maybe,
         NonEmpty,
@@ -449,6 +450,8 @@ fn hidden_supertypes() {
         ("paired_super", true, 0, Wrapped),
         ("dense_super_glr", false, 1, Wrapped),
         ("paired_super_glr", true, 1, Wrapped),
+        ("dense_hoisted", false, 0, Hoisted),
+        ("paired_hoisted", true, 1, Hoisted),
         ("dense_super_many", false, 0, Two),
         ("paired_super_many", true, 2, Two),
         ("dense_super_optional", false, 0, Maybe),
@@ -458,6 +461,7 @@ fn hidden_supertypes() {
     ] {
         let rhs = match shape {
             Wrapped => vec!["_wrapped", "bang"],
+            Hoisted => vec!["_wrapped"],
             Two => vec!["_wrapped", "bang", "_value"],
             Maybe | NonEmpty => vec!["_value", "bang"],
         };
@@ -468,6 +472,8 @@ fn hidden_supertypes() {
             .rule("source_file", rhs);
         if matches!(shape, Wrapped | Two) {
             builder = builder.rule("_wrapped", vec!["_value"]);
+        } else if matches!(shape, Hoisted) {
+            builder = builder.rule("_wrapped", vec!["_value", "bang"]);
         }
         builder = builder
             .rule("_value", vec!["number"])
@@ -484,10 +490,15 @@ fn hidden_supertypes() {
         grammar.fields.insert(FieldId(1), "part".into());
         let root = grammar.start_symbol().unwrap();
         assert_eq!(root, SymbolId(4));
-        let owner = &mut grammar.rules.get_mut(&root).unwrap()[0];
+        let field_owner = if matches!(shape, Hoisted) {
+            SymbolId(5)
+        } else {
+            root
+        };
+        let owner = &mut grammar.rules.get_mut(&field_owner).unwrap()[0];
         owner.fields.push((FieldId(1), 0));
         match shape {
-            Wrapped => {}
+            Wrapped | Hoisted => {}
             Two => owner.fields.push((FieldId(1), 2)),
             Maybe | NonEmpty => {
                 let value = Box::new(owner.rhs[0].clone());
@@ -534,8 +545,37 @@ fn hidden_supertypes() {
     }
 }
 
+// An uppercase external is recorded only in grammar.externals. A field
+// which reaches that declaration through a supertype still needs a wrapper.
+fn external_supertype() {
+    let mut grammar = adze_ir::builder::GrammarBuilder::new("scanner_super")
+        .token("digits", "/[0-9]+/")
+        .external("INDENT")
+        .token("bang", "!")
+        .rule("source_file", vec!["_wrapped", "bang"])
+        .rule("_wrapped", vec!["_value"])
+        .rule("_value", vec!["number"])
+        .rule("_value", vec!["INDENT"])
+        .rule("number", vec!["digits"])
+        .supertype("_value")
+        .start("source_file")
+        .build();
+    assert!(
+        !grammar
+            .rule_names
+            .contains_key(&grammar.externals[0].symbol_id)
+    );
+    grammar.fields.insert(FieldId(1), "part".into());
+    let root = grammar.start_symbol().unwrap();
+    grammar.rules.get_mut(&root).unwrap()[0]
+        .fields
+        .push((FieldId(1), 0));
+    build_parser(grammar, BuildOptions::default()).unwrap();
+}
+
 fn main() {
     hidden_supertypes();
+    external_supertype();
     enum RankSite {
         Whole,
         Nested,

@@ -138,7 +138,10 @@ captured by both `(source_file part: (number @v))` and
 `(source_file part: (_value @v))`. On a repeated field the accessors
 return vectors filtered by kind. Use `field_projection_view` for all
 occurrences in source order. Existing accessor names are assigned first.
-A colliding new name receives a numeric suffix.
+A colliding new name receives a numeric suffix. A scanner declaration
+such as `INDENT` contributes a `part_indent()` accessor, even when it has
+no independent grammar rule. Accessing the numeric sibling does not
+invoke a scanner. This shape check provides no scanner callback support.
 
 The [generated consumer](../../tool/tests/fixtures/native_dense_actions/visibility.rs)
 checks two ways the engines represent the same value. LR can omit the

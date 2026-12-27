@@ -647,7 +647,11 @@ fn rhs_children<'doc>(node: AdzeNode<'doc>, source: FieldSource) -> Option<Vec<A
 
 /// Match the complete set of observed FIELD edges, including their positions.
 /// An occurrence allowed only by a sibling alternative cannot be borrowed here.
-fn direct_bindings_match(rule: &OwnerAlternative, children: &[AdzeNode<'_>]) -> bool {
+fn direct_bindings_match(
+    rule: &OwnerAlternative,
+    children: &[AdzeNode<'_>],
+    programs: &Programs<'_>,
+) -> bool {
     let count = children
         .iter()
         .filter(|child| child.field_name().is_some())
@@ -656,7 +660,7 @@ fn direct_bindings_match(rule: &OwnerAlternative, children: &[AdzeNode<'_>]) -> 
         && rule.fields.iter().all(|field| {
             children.get(field.position).is_some_and(|child| {
                 child.field_name() == Some(field.name.as_str())
-                    && child.grammar_id() == field.target
+                    && programs.matches(field.target, child.grammar_id())
             })
         })
 }
@@ -791,7 +795,7 @@ fn project_owner(
         }
         validate_observed_fields(document, id, &fields, programs)?;
         if !alternative_matches(alternative, &children, programs)
-            || !direct_bindings_match(alternative, &children)
+            || !direct_bindings_match(alternative, &children, programs)
         {
             return Err(incomplete());
         }
@@ -933,7 +937,8 @@ fn project_owner(
             if selected.grammar_id() == transparent.helper {
                 let wrapper_children = rhs_children(*selected, source).ok_or_else(incomplete)?;
                 if wrapper_children.len() != helper.rhs.len()
-                    || (direct_certified && !direct_bindings_match(helper, &wrapper_children))
+                    || (direct_certified
+                        && !direct_bindings_match(helper, &wrapper_children, programs))
                     || wrapper_children
                         .iter()
                         .zip(&helper.rhs)
@@ -1041,6 +1046,15 @@ fn validate_observed_fields(
         .get(&owner.grammar_id())
         .ok_or(FieldProjectionError::Unavailable { node })?;
     for (name, fact) in facts {
+        // Verify the declared field even when this alternative omits it
+        // or an empty optional/repeat carrier contributes no occurrences.
+        if fact
+            .target_kinds
+            .iter()
+            .any(|kind| programs.hidden.get(kind).is_some_and(BTreeSet::is_empty))
+        {
+            return Err(FieldProjectionError::Incomplete { node });
+        }
         let targets = fields
             .get(name)
             .ok_or(FieldProjectionError::Incomplete { node })?;
