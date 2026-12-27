@@ -264,8 +264,9 @@ pub mod node;
 /// Parser backend selection logic.
 #[doc(hidden)]
 pub mod parser_selection;
-/// Version 4 parser: document/`ParseNode` substrate and adapter, not
-/// the canonical GLR engine (that is `adze_glr_core::Driver`, #895).
+/// Version 4 parser: a separate LR engine that generated parsers never run,
+/// and the `ParseNode` tree that documents and queries are built from.
+/// It refuses tables with conflicts, which `adze_glr_core::Driver` parses.
 #[cfg(feature = "pure-rust")]
 pub mod parser_v4;
 /// Action ranking helpers for the version 4 parser.

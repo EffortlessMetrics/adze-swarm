@@ -9,7 +9,7 @@ use adze_ir::{Grammar, ProductionId, Rule, Symbol};
 use anyhow::{Context, Result};
 use serde_json::Value;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[cfg(debug_assertions)]
 macro_rules! debug_trace {
@@ -271,24 +271,35 @@ fn desugar_pattern_wrappers(grammar: &mut Grammar) -> Result<()> {
 }
 
 /// Build a parser from a grammar.js file
+///
+/// The file may require other `.js` files, which
+/// [`evaluate_grammar_js_file`](crate::grammar_js::evaluate_grammar_js_file)
+/// describes. This function prints nothing for Cargo. A build script should
+/// print `cargo::rerun-if-changed` for the grammar, and for each of the `files`
+/// that `evaluate_grammar_js_file` returns if the grammar has modules.
 pub fn build_parser_from_grammar_js(
     grammar_js_path: &Path,
     options: BuildOptions,
 ) -> Result<BuildResult> {
     let source = read_grammar_js_file(grammar_js_path)?;
     // Upstream repositories keep `src/scanner.c` beside grammar.js.
-    let directory = grammar_js_path.parent().unwrap_or(Path::new(""));
-    let directories = [directory.join("src"), directory.to_path_buf()];
-    grammar_js_pipeline(&source, options)
+    let directories = scanner_directories(grammar_js_path);
+    grammar_js_pipeline(&source, grammar_js_path, options)
         .and_then(|pipeline| pipeline.with_c_scanner(&directories, ScannerBuild::Scanner))
         .and_then(build_pipeline::BuildPipeline::run)
         .with_context(|| format!("building grammar from {}", grammar_js_path.display()))
 }
 
+/// Where to look for the scanner of the grammar in `path`.
+fn scanner_directories(path: &Path) -> [PathBuf; 2] {
+    let directory = path.parent().unwrap_or(Path::new(""));
+    [directory.join("src"), directory.to_path_buf()]
+}
+
 /// Generate the node types for a grammar.js file without writing a parser.
 pub(crate) fn node_types_from_grammar_js(grammar_js_path: &Path) -> Result<String> {
     let source = read_grammar_js_file(grammar_js_path)?;
-    grammar_js_pipeline(&source, BuildOptions::default())
+    grammar_js_pipeline(&source, grammar_js_path, BuildOptions::default())
         .and_then(|pipeline| pipeline.without_trace_file().generate())
         .map(build_pipeline::GeneratedParser::into_node_types_json)
         .with_context(|| format!("building grammar from {}", grammar_js_path.display()))
@@ -300,6 +311,7 @@ fn read_grammar_js_file(path: &Path) -> Result<String> {
 
 fn grammar_js_pipeline(
     source: &str,
+    path: &Path,
     options: BuildOptions,
 ) -> Result<build_pipeline::BuildPipeline> {
     // TODO: Re-enable optimization after fixing unit rule elimination.
@@ -310,7 +322,7 @@ fn grammar_js_pipeline(
     // leaving a grammar with tokens but no rules under `--all-features`.
     // Keep this aligned with `build_parser_from_json` until that optimizer
     // behavior is fixed.
-    match crate::grammar_js::import_grammar_js(source)? {
+    match crate::grammar_js::import_grammar_js(source, path)? {
         crate::grammar_js::Imported::Flat(flat) => {
             build_pipeline::BuildPipeline::from_flat(flat, options)
         }
@@ -318,6 +330,38 @@ fn grammar_js_pipeline(
             build_pipeline::BuildPipeline::new(grammar, options)
         }
     }
+}
+
+/// Build a parser from the `grammar.json` file that `tree-sitter generate`
+/// writes and published grammar crates ship as `src/grammar.json`.
+///
+/// The document holds the finished rules, so this also accepts grammars whose
+/// `grammar.js` uses JavaScript that [`build_parser_from_grammar_js`] cannot
+/// evaluate. Both functions build the same parser from the same rules, and
+/// use a C scanner that lies beside the file or in `src`.
+///
+/// # Errors
+///
+/// Returns an error if the file cannot be read, is not a Tree-sitter grammar
+/// document or describes a grammar that cannot be built.
+pub fn build_parser_from_grammar_json(
+    grammar_json_path: &Path,
+    options: BuildOptions,
+) -> Result<BuildResult> {
+    let context = || format!("building grammar from {}", grammar_json_path.display());
+    let text = fs::read_to_string(grammar_json_path)
+        .with_context(|| format!("Failed to read grammar.json file at {grammar_json_path:?}"))?;
+    let document = serde_json::from_str(&text)
+        .context("Failed to parse grammar.json")
+        .with_context(context)?;
+    let flat = crate::grammar_js::import_grammar_json(document)
+        .context("Failed to convert grammar.json to IR")
+        .with_context(context)?;
+    let directories = scanner_directories(grammar_json_path);
+    build_pipeline::BuildPipeline::from_flat(flat, options)
+        .and_then(|pipeline| pipeline.with_c_scanner(&directories, ScannerBuild::Scanner))
+        .and_then(build_pipeline::BuildPipeline::run)
+        .with_context(context)
 }
 
 /// Build a parser for all grammars in a crate.

@@ -285,36 +285,62 @@ derivations than it lists.
 [Import a Tree-sitter grammar](../how-to/import-a-tree-sitter-grammar.md) shows
 the steps. `adze_tool::pure_rust_builder::build_parser_from_grammar_js` and
 `adze-gen generate --grammar grammar.js` evaluate the file and build a parser
-from the result. Four grammars from the Tree-sitter organization were compared
-with their own C parsers on complete source files. A file counts as equal when
-every node kind, field, byte range and anonymous token agrees.
+from the result. Published grammars were compared with their own C parsers on
+complete source files. A file counts as equal when every node kind, field, byte
+range and anonymous token agrees.
 
 | Grammar | Generates | Equal trees | What differs |
 | --- | --- | --- | --- |
-| JSON | yes | 293 of 294 valid files | The root starts at byte 0 when the file starts with a newline. |
+| JSON | yes | 293 of 294 valid files | The root covers the whole file, also a line break in front of the first token. |
 | Go | yes | 145 of 147 files | Empty raw strings have no content node. One tie in dynamic precedence selects another parse. |
 | JavaScript | yes | 120 of 120 files | Nothing in this sample. |
 | Python | yes | 119 of 120 files | The literal `_` keeps quotes in its node kind, and two comments before a closing block are missing. |
+| Java | yes | 118 of 120 files | Two read `>>` at the end of nested generics as a shift ([#928](https://github.com/EffortlessMetrics/adze-swarm/issues/928)). |
+| C | yes | 42 of 47 valid files | Three choose a cast over a call in `(a)(b)`. Two end a preprocessor line before the empty line after it. |
+| TOML | yes | 119 of 119 valid files | Nothing in this sample. |
+| CSS | yes | 104 of 107 files | The start of the root, as for JSON. |
+| HTML | yes | 102 of 109 valid files | The start of the root, as for JSON. |
+| Lua, Rust, C#, PHP | no | | A comment in `extras` consists of several tokens. |
+| Ruby | no | | `extras` as above, and a token that can match nothing. |
+| Bash | no | | It has more than 32,767 parser states, the most that a parse table can shift to. |
+| C++, TypeScript | no | | They need more than 65,534 parser states before equal states merge. |
+| YAML | no | | Reading its field names takes minutes, because its rules refer to each other in many ways. |
+
+The generated Java and C parsers are large. `rustc` needs over a minute for each.
 
 `cargo test --locked -p adze-tool --test upstream_grammar_import` repeats the
-comparison for JSON and for a grammar that combines the features below. Add
+comparison for JSON and for two grammars that combine the features below. Add
 `-- --ignored` to compare Go, which downloads the published grammar.
 
 - The evaluator covers the subset of JavaScript that grammars use: constants,
   functions, `if`, `for…of`, spread, destructuring, template strings, `RegExp`
-  and common array, string and `Object` methods. It cannot load modules or
-  extend a base grammar. Anything else is an error that names the line.
+  and common array, string and `Object` methods. Anything else, including a
+  change to an object after its construction, is an error that names the line.
+- `require` loads other `.js` files, and `grammar(base, { ... })` extends the
+  grammar that one of them exports. A relative name starts at the requiring
+  file. Any other name is looked up in `node_modules` of each parent directory
+  and then beside the grammar's package. `import` is not supported.
+- A build script should watch every file that the grammar reads. The function
+  `adze_tool::grammar_js::evaluate_grammar_js_file` returns the list.
 - Precedence follows Tree-sitter, including named levels, `precedences` lists
   and levels below the production. A conflict that remains is kept for the
   GLR driver even if `conflicts` does not list it. Tree-sitter reports it.
 - Enable the `glr` feature for a grammar with remaining conflicts.
-- A C scanner in `src/scanner.c` beside `grammar.js` is called. A Cargo build
+- A C scanner beside the grammar file or in its `src` is called. A Cargo build
   script that uses the `build_parsers` feature also compiles and links it. After
   `adze-gen generate`, compile and link the scanner yourself. JavaScript and Python
   need theirs. External scanners remain
   [Experimental](https://github.com/EffortlessMetrics/adze-swarm/issues/931).
-- `token.immediate` keeps its lexical precedence. The generated lexer does not
-  yet refuse whitespace before it. `reserved` word sets are ignored.
+- `token.immediate` allows no whitespace and no line continuation in front.
+  Tree-sitter ignores it for a pattern that matches exactly what the `word`
+  token matches. Adze does not. `reserved` word sets are ignored.
+- Of two tokens that match the same text, the one with the higher precedence
+  wins, then a string, then an immediate token, then the token that the grammar
+  uses first. Whitespace yields to tokens, except those below precedence zero.
+  At `prec(-1)` the longer of a token and whitespace wins, as in Tree-sitter.
+  Below that, adze skips the whitespace first even if the token is longer.
+- `build_parser_from_grammar_json` builds the same parser from the
+  `grammar.json` that `tree-sitter generate` writes.
 - A newline written as the string `'\n'` ends at the first line break. The
   pattern `/\n/` also takes the empty lines after it when `extras` contains
   `/\s/` and the token is not immediate, as in Tree-sitter.
