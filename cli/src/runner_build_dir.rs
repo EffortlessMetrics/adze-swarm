@@ -56,6 +56,16 @@ impl RunnerBuildDir {
                 // Cargo runs build scripts and the parser from its target.
                 return Err(std::io::Error::other("the filesystem is mounted noexec"));
             }
+            // Cargo fails on a target that is a file, and a link could lead
+            // outside the private root. Leave either one as we found it.
+            match std::fs::symlink_metadata(&target) {
+                Ok(found) if !found.is_dir() => {
+                    return Err(std::io::Error::other("its target is not a directory"));
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
             let lock = OpenOptions::new()
                 .create(true)
                 .truncate(false)
@@ -304,6 +314,29 @@ mod tests {
         });
         let noexec = noexec.expect("a noexec mount");
         assert!(!super::allows_execution(noexec.as_ref()), "{noexec}");
+    }
+
+    #[test]
+    fn test_target_that_is_not_a_directory_is_refused_and_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let claim = RunnerBuildDir::claim_within(root.path(), "runner", 1).unwrap();
+        let target = claim.target.clone();
+        drop(claim);
+        // Over the size limit too, so clearing would otherwise remove it.
+        std::fs::write(&target, "mine").unwrap();
+        assert!(RunnerBuildDir::claim_within(root.path(), "runner", 1).is_none());
+        assert_eq!(std::fs::read(&target).unwrap(), b"mine");
+
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(&target).unwrap();
+            let elsewhere = tempfile::tempdir().unwrap();
+            let file = elsewhere.path().join("keep");
+            std::fs::write(&file, "mine").unwrap();
+            std::os::unix::fs::symlink(elsewhere.path(), &target).unwrap();
+            assert!(RunnerBuildDir::claim_within(root.path(), "runner", 1).is_none());
+            assert_eq!(std::fs::read(&file).unwrap(), b"mine");
+        }
     }
 
     #[test]

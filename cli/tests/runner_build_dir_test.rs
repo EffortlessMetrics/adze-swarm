@@ -17,6 +17,7 @@ fn parse(grammar: &Path, input: &Path, cache: &Path) -> assert_cmd::assert::Asse
         .env_remove("CARGO_BUILD_TARGET_DIR")
         .env_remove("ADZE_RUNNER_CACHE")
         .env("ADZE_RUNNER_CACHE_DIR", cache)
+        .env("RUST_LOG", "adze::runner_cache=debug")
         .env("CARGO_BUILD_BUILD_DIR", external_build_dir(cache))
         .arg("parse")
         .arg(grammar)
@@ -96,6 +97,15 @@ fn test_repeated_parse_keeps_dependencies_and_follows_every_grammar_edit() {
     let first = parse(&grammar, &input, &cache)
         .success()
         .stdout(predicate::str::contains("Expr_Add"));
+    if String::from_utf8_lossy(&first.get_output().stderr)
+        .contains("cache root is not private and trusted")
+    {
+        // For example, a container can map `/` to an owner other than root.
+        // The fallback test covers this host; reuse needs an eligible one.
+        assert!(files_below(&cache).is_empty());
+        eprintln!("NOT TESTED: this host refuses the kept-dependency directory");
+        return;
+    }
     let runtime = compiled_runtime(&cache);
     assert_eq!(runtime.len(), 1, "one compiled runtime: {runtime:?}");
 
@@ -174,4 +184,30 @@ fn test_repeated_parse_keeps_dependencies_and_follows_every_grammar_edit() {
         .assert()
         .failure();
     assert!(files_below(&unused).is_empty());
+}
+
+/// Every host builds in a temporary directory here: either the root is refused
+/// or its target is. The parse succeeds and the existing file is untouched.
+#[test]
+fn test_unusable_directory_falls_back_to_a_temporary_build() {
+    let temp = tempfile::tempdir().unwrap();
+    let cache = temp.path().join("cache");
+    let home = cache.join(concat!("runner-deps-", env!("CARGO_PKG_VERSION")));
+    let target = home.join("target");
+    std::fs::create_dir_all(&home).unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&cache, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    std::fs::write(&target, "mine").unwrap();
+    cargo_bin_cmd!("adze")
+        .args(["init", "calc", "--output"])
+        .arg(temp.path())
+        .assert()
+        .success();
+    let input = temp.path().join("input.txt");
+    std::fs::write(&input, "1 + 2").unwrap();
+    parse(&temp.path().join("calc/src/grammar.rs"), &input, &cache)
+        .success()
+        .stdout(predicate::str::contains("Expr_Add"));
+    assert_eq!(files_below(&cache), [target.as_path()]);
+    assert_eq!(std::fs::read(&target).unwrap(), b"mine");
 }
