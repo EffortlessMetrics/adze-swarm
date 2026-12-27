@@ -108,6 +108,8 @@ impl<K: Copy + Eq + std::hash::Hash, V: Clone> Memo<K, V> {
 pub(super) struct Resolver<'g> {
     symbols: Memo<(SymbolId, bool), TargetSet>,
     hoists: Memo<SymbolId, Fields<'g>>,
+    #[cfg(test)]
+    peak_fields: usize,
 }
 
 // Merge each child as it finishes. A wide sequence must not hold
@@ -362,9 +364,44 @@ enum Lift<'a> {
     Leave(SymbolId, usize),
 }
 
+type HoistUses<'g> = HashMap<SymbolId, (usize, Option<Fields<'g>>)>;
+
+// Count incoming edges once per reachable rule, not once per derivation.
+// A shared helper needs a local map only until its last incoming edge.
+// Results kept from an earlier root are stable for this entire traversal.
+fn hoist_uses<'g>(
+    grammar: &'g Grammar,
+    root: &Symbol,
+    retained: &Memo<SymbolId, Fields<'g>>,
+) -> HoistUses<'g> {
+    let mut pending = vec![root];
+    let mut uses = HashMap::new();
+    while let Some(symbol) = pending.pop() {
+        match symbol {
+            Symbol::Optional(s) | Symbol::Repeat(s) | Symbol::RepeatOne(s) => pending.push(s),
+            Symbol::Choice(items) | Symbol::Sequence(items) => pending.extend(items),
+            Symbol::NonTerminal(id) if transparent(grammar, *id) && retained.get(id).is_none() => {
+                let Some(rules) = grammar.rules.get(id) else {
+                    continue;
+                };
+                let (count, _) = uses.entry(*id).or_insert((0, None));
+                *count += 1;
+                if *count == 1 {
+                    pending.extend(rules.iter().flat_map(|rule| &rule.rhs));
+                }
+            }
+            _ => {}
+        }
+    }
+    uses
+}
+
 impl<'g> Resolver<'g> {
     pub(super) fn hoist(&mut self, grammar: &'g Grammar, root: &Symbol) -> Fields<'g> {
         use Lift::*;
+        let mut uses = hoist_uses(grammar, root, &self.hoists);
+        #[cfg(test)]
+        let mut live_fields: usize = self.hoists.entries.values().map(Fields::len).sum();
         let mut active = HashSet::new();
         let mut cycles = 0;
         let mut tasks = vec![Visit(root)];
@@ -413,6 +450,24 @@ impl<'g> Resolver<'g> {
                         if let Some(known) = self.hoists.get(id) {
                             results.push(known.clone());
                             continue;
+                        }
+                        if let Some((count, saved)) = uses.get_mut(id) {
+                            // A cut cycle may revisit an edge. Only acyclic
+                            // results are ever installed in this slot.
+                            *count = count.saturating_sub(1);
+                            let known = if *count == 0 {
+                                #[cfg(test)]
+                                {
+                                    live_fields -= saved.as_ref().map_or(0, Fields::len);
+                                }
+                                saved.take()
+                            } else {
+                                saved.clone()
+                            };
+                            if let Some(fields) = known {
+                                results.push(fields);
+                                continue;
+                            }
                         }
                         active.insert(*id);
                         tasks.push(Leave(*id, cycles));
@@ -473,10 +528,33 @@ impl<'g> Resolver<'g> {
                     if prior == cycles
                         && let Some(fields) = results.last()
                     {
-                        let weight = fields
-                            .values()
-                            .fold(1usize, |sum, f| sum.saturating_add(1 + f.targets.len()));
-                        self.hoists.record(id, fields, weight);
+                        if let Some((count, saved)) = uses.get_mut(&id)
+                            && *count > 0
+                        {
+                            *saved = Some(fields.clone());
+                            #[cfg(test)]
+                            {
+                                live_fields += fields.len();
+                            }
+                        } else if self.hoists.retained <= MEMO_BUDGET as u64 {
+                            // Avoid filling a second, root-wide cache. Keep
+                            // only recurring results for later root calls,
+                            // with at most one overflow until finish_root.
+                            let weight = fields
+                                .values()
+                                .fold(1usize, |sum, f| sum.saturating_add(1 + f.targets.len()));
+                            if weight <= MEMO_BUDGET {
+                                self.hoists.record(id, fields, weight);
+                                #[cfg(test)]
+                                if self.hoists.get(&id).is_some() {
+                                    live_fields += fields.len();
+                                }
+                            }
+                        }
+                        #[cfg(test)]
+                        {
+                            self.peak_fields = self.peak_fields.max(live_fields);
+                        }
                     }
                 }
             }
@@ -612,5 +690,49 @@ mod tests {
             g.rules.len()
         );
         assert!(resolver.symbols.retained <= MEMO_BUDGET as u64);
+    }
+    // Each wrapper is read twice, but the second edge is its last.
+    // The next wrapper must be able to reuse that space immediately.
+    #[test]
+    fn adjacent_shared_hoists_release_their_maps_before_the_next_pair() {
+        let mut g = Grammar::new("paired".into());
+        let rule = |lhs, rhs, fields| Rule {
+            lhs,
+            rhs,
+            fields,
+            precedence: None,
+            associativity: None,
+            production_id: ProductionId(0),
+        };
+        let bag = SymbolId(3);
+        for field in 0..16 {
+            g.fields.insert(FieldId(field), format!("f{field}"));
+        }
+        g.add_rule(rule(
+            bag,
+            vec![Symbol::Terminal(SymbolId(1)); 16],
+            (0..16).map(|i| (FieldId(i), usize::from(i))).collect(),
+        ));
+        let top = SymbolId(4);
+        let mut pairs = Vec::new();
+        for i in 10..42 {
+            let helper = SymbolId(i);
+            g.add_rule(rule(helper, vec![Symbol::NonTerminal(bag)], vec![]));
+            g.add_rule(rule(helper, vec![Symbol::Terminal(SymbolId(2))], vec![]));
+            pairs.extend([Symbol::NonTerminal(helper), Symbol::NonTerminal(helper)]);
+        }
+        g.add_rule(rule(top, pairs, vec![]));
+        g.refresh_production_ids().unwrap();
+        let mut resolver = Resolver::default();
+        let facts = resolver.hoist(&g, &Symbol::NonTerminal(top));
+        assert_eq!(facts.len(), 16);
+        assert!(facts.values().all(|f| f.optional
+            && f.multiple
+            && f.targets.as_slice() == [Symbol::Terminal(SymbolId(1))]));
+        assert!(
+            resolver.peak_fields <= 32,
+            "retained {} field entries for adjacent pairs",
+            resolver.peak_fields
+        );
     }
 }
