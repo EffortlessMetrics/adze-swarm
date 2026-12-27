@@ -17,7 +17,6 @@ parse_bench = { classification = "real_parser", status = "active", fixture_famil
 document_projection = { classification = "projection", status = "active", fixture_family = "arithmetic", ci = "criterion-smoke.yml benchmark compile check (compile-only), pure-rust-ci.yml dispatch-only benchmark compile check (compile-only)", note = "advisory parse_document, typed AST projection, JSON projection and document lifecycle fixture bench" }
 glr_hot = { classification = "real_parser", status = "active", fixture_family = "arithmetic", ci = "criterion-smoke.yml benchmark compile check (compile-only), pure-rust-ci.yml dispatch-only benchmark compile check (compile-only)" }
 glr_performance_real = { classification = "real_parser", status = "active", fixture_family = "arithmetic", ci = "criterion-smoke.yml benchmark compile check (compile-only), pure-rust-ci.yml dispatch-only benchmark compile check (compile-only)" }
-incremental_bench = { classification = "real_parser", status = "active", fixture_family = "synthetic_arithmetic", ci = "ci.yml Benchmark Compilation (compile-only), criterion-smoke.yml benchmark compile check (compile-only), pure-rust-ci.yml dispatch-only benchmark compile check (compile-only)" }
 optimization_bench = { classification = "infrastructure", status = "legacy", fixture_family = "synthetic_infrastructure", ci = "criterion-smoke.yml benchmark compile check (compile-only), pure-rust-ci.yml dispatch-only benchmark compile check (compile-only)", note = "superseded by arena_vs_box_allocation and stack_optimization" }
 stack_optimization = { classification = "infrastructure", status = "active", fixture_family = "synthetic_infrastructure", ci = "criterion-smoke.yml benchmark compile check (compile-only), pure-rust-ci.yml dispatch-only benchmark compile check (compile-only)" }
 arena_vs_box_allocation = { classification = "infrastructure", status = "active", fixture_family = "synthetic_infrastructure", ci = "criterion-smoke.yml benchmark compile check (compile-only), pure-rust-ci.yml dispatch-only benchmark compile check (compile-only)" }
@@ -45,10 +44,6 @@ name = "optimization_bench"
 harness = false
 
 [[bench]]
-name = "incremental_bench"
-harness = false
-
-[[bench]]
 name = "stack_optimization"
 harness = false
 
@@ -72,7 +67,6 @@ adze-glr-core = { path = "../glr-core", features = ["glr_telemetry"] }
 adze-tablegen = { path = "../tablegen" }
 tree-sitter = "0.20"
 criterion.workspace = true
-indexmap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

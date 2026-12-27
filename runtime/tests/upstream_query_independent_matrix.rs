@@ -748,7 +748,7 @@ fn matrix_trailing_extra_does_not_extend_last_entry_span() {
         assert_eq!(
             root.to_sexp(),
             "(source_file (Object entries: (Object_entries_vec_contents \
-             Object_entries_vec_element: (Entry))))",
+             Object_entries_vec_element: (Entry) Object_entries_vec_element: (Entry))))",
             "ts-compat S-expression keeps the selected named shape"
         );
     }

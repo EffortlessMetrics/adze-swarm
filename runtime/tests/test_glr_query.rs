@@ -836,6 +836,7 @@ fn test_nested_query() {
     // Should find 1 addition inside parentheses
     assert_eq!(matches.len(), 1);
     assert_eq!(matches[0].captures.len(), 1);
+    assert_eq!(matches[0].captures[0].index, query.capture_names["add"]);
 }
 
 #[test]
