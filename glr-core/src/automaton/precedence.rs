@@ -1,5 +1,5 @@
 use adze_ir::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum Assoc {
@@ -27,9 +27,14 @@ pub(super) struct PrecTables {
     // per-syntax-rule: distinct rules may share one ProductionId (metadata
     // identity), so production slots must never key this table.
     rule_prec: Vec<RulePrec>,
-    // For terminals with multiple declared levels, identify the operator by
-    // dense syntax rule and dot position immediately after the terminal.
+    // Declared level of every terminal in an explicitly ranked rule, keyed by
+    // dense syntax rule and the dot position immediately after the terminal.
+    // `[` in `Expr "[" Expr "]"` competes at the rule's level even though `]`
+    // is the rule's last terminal.
     shift_levels: BTreeMap<usize, BTreeMap<(RuleId, usize), i16>>,
+    // Terminals that end rules at different levels. They have no single
+    // default for an unranked rule to inherit.
+    overloaded: BTreeSet<usize>,
 }
 
 pub(super) fn build_prec_tables(
@@ -43,8 +48,8 @@ pub(super) fn build_prec_tables(
     debug_assert!(rule_count > 0, "rule_count must be positive");
 
     let mut tok_prec_by_index = vec![None; symbol_to_index.len()];
-    let tok_prec_len = tok_prec_by_index.len();
     let mut shift_levels = BTreeMap::<usize, BTreeMap<_, _>>::new();
+    let mut overloaded = BTreeSet::new();
 
     let mut set_tok_prec = |tok_idx: usize, new: TokPrec| {
         if tok_idx >= tok_prec_by_index.len() {
@@ -52,7 +57,12 @@ pub(super) fn build_prec_tables(
         }
         tok_prec_by_index[tok_idx] = match tok_prec_by_index[tok_idx] {
             None => Some(new),
-            Some(old) => Some(if new.prec > old.prec { new } else { old }),
+            Some(old) => {
+                if new.prec != old.prec {
+                    overloaded.insert(tok_idx);
+                }
+                Some(if new.prec > old.prec { new } else { old })
+            }
         };
     };
 
@@ -88,21 +98,24 @@ pub(super) fn build_prec_tables(
             .unwrap_or(Assoc::None);
 
         if let Some(level) = explicit {
-            let operator = rule.rhs.iter().enumerate().rev().find_map(|(pos, sym)| {
-                if let Symbol::Terminal(id) = sym {
-                    symbol_to_index.get(id).map(|&idx| (idx, pos + 1))
-                } else {
-                    None
+            let mut last_terminal = None;
+            for (pos, sym) in rule.rhs.iter().enumerate() {
+                // An external token can share a column with a regular one.
+                if let Symbol::Terminal(id) | Symbol::External(id) = sym
+                    && let Some(&tok_idx) = symbol_to_index.get(id)
+                {
+                    shift_levels
+                        .entry(tok_idx)
+                        .or_default()
+                        .insert((rule_id, pos + 1), level);
+                    if matches!(sym, Symbol::Terminal(_)) {
+                        last_terminal = Some(tok_idx);
+                    }
                 }
-            });
+            }
 
-            if let Some((tok_idx, shifted)) = operator
-                && tok_idx < tok_prec_len
-            {
-                shift_levels
-                    .entry(tok_idx)
-                    .or_default()
-                    .insert((rule_id, shifted), level);
+            // Only the last terminal lends its level to unranked rules.
+            if let Some(tok_idx) = last_terminal {
                 set_tok_prec(
                     tok_idx,
                     TokPrec {
@@ -118,13 +131,6 @@ pub(super) fn build_prec_tables(
             assoc: rule_assoc,
         };
     }
-
-    // A single level, even when shared, only needs the token lookup.
-    shift_levels.retain(|_, levels| {
-        let mut values = levels.values();
-        let first = values.next();
-        values.any(|v| Some(v) != first)
-    });
 
     for (rule_id, rule) in grammar.all_rules_with_ids() {
         let rid = rule_id.0 as usize;
@@ -149,7 +155,7 @@ pub(super) fn build_prec_tables(
             tok_prec_by_index[idx].map(|level| (idx, level))
         });
         if let Some((idx, derived)) = ranked
-            && !shift_levels.contains_key(&idx)
+            && !overloaded.contains(&idx)
         {
             rule_prec[rid] = RulePrec {
                 prec: Some(derived.prec),
@@ -162,6 +168,7 @@ pub(super) fn build_prec_tables(
         tok_prec_by_index,
         rule_prec,
         shift_levels,
+        overloaded,
     }
 }
 
@@ -184,29 +191,40 @@ pub(super) fn decide_with_precedence(
         return PrecDecision::NoInfo;
     }
 
-    let tokp = match prec
-        .tok_prec_by_index
-        .get(lookahead_tok_idx)
-        .and_then(|o| *o)
-    {
-        Some(p) => p,
-        None => return PrecDecision::NoInfo,
-    };
     let rulep = prec.rule_prec[reduce_rule_id as usize];
+
+    // An unranked rule shifts at the terminal's default level, if it has one.
+    let overloaded = prec.overloaded.contains(&lookahead_tok_idx);
+    let default = if overloaded {
+        None
+    } else {
+        prec.tok_prec_by_index
+            .get(lookahead_tok_idx)
+            .copied()
+            .flatten()
+            .map(|token| token.prec)
+    };
 
     // Only kernel items in the destination actually shifted this terminal.
     // A prefix '-' must not lend its stronger precedence to an infix '-'.
     // Preserve the usual highest level when several such rules are viable.
-    let shift = if let Some(levels) = prec.shift_levels.get(&lookahead_tok_idx) {
-        shifted.and_then(|state| {
-            state
-                .items
-                .iter()
-                .filter_map(|item| levels.get(&(item.rule_id, item.position)).copied())
-                .max()
-        })
+    // The default takes part only when an unranked rule can really shift.
+    let levels = prec.shift_levels.get(&lookahead_tok_idx);
+    let mut declared = None;
+    let mut unranked = false;
+    for item in shifted.into_iter().flat_map(|state| &state.items) {
+        if item.position == 0 {
+            continue;
+        }
+        match levels.and_then(|levels| levels.get(&(item.rule_id, item.position))) {
+            Some(&level) => declared = declared.max(Some(level)),
+            None => unranked = true,
+        }
+    }
+    let shift = if unranked || declared.is_none() {
+        declared.max(default)
     } else {
-        Some(tokp.prec)
+        declared
     };
     let (Some(shift), Some(reduce)) = (shift, rulep.prec) else {
         return PrecDecision::NoInfo;
@@ -214,6 +232,10 @@ pub(super) fn decide_with_precedence(
 
     use core::cmp::Ordering::*;
     match (shift.cmp(&reduce), rulep.assoc) {
+        // A shift of a token that no rule ranks cannot lose to the reduction
+        // just because a ranked rule shares its column. An overloaded token
+        // has levels, so the viable one still decides.
+        (Less | Equal, _) if unranked && default.is_none() && !overloaded => PrecDecision::NoInfo,
         (Greater, _) => PrecDecision::PreferShift,
         (Less, _) => PrecDecision::PreferReduce,
         (Equal, Assoc::Left) => PrecDecision::PreferReduce,
@@ -301,6 +323,7 @@ mod tests {
     fn tables_for_decision(rules: Vec<(i16, Assoc)>, tokens: Vec<(i16, Assoc)>) -> PrecTables {
         PrecTables {
             shift_levels: BTreeMap::new(),
+            overloaded: BTreeSet::new(),
             tok_prec_by_index: tokens
                 .into_iter()
                 .map(|(prec, assoc)| {
@@ -900,11 +923,17 @@ mod tests {
                 make_rule(s, vec![Nt(f)], None, None, 1),
             ],
         );
-        // The '-' in the first E rule is not its rightmost terminal.
+        // The E rule that shifts '-' declares no level of its own.
         g.rules.insert(
             e,
             vec![
-                priority_rule(e, vec![Nt(e), T(minus), Nt(e), T(colon), Nt(e)], 1, 2),
+                make_rule(
+                    e,
+                    vec![Nt(e), T(minus), Nt(e), T(colon), Nt(e)],
+                    None,
+                    None,
+                    2,
+                ),
                 priority_rule(e, vec![Nt(e), T(star), Nt(e)], 2, 3),
                 make_rule(e, vec![T(n)], None, None, 4),
             ],
@@ -924,6 +953,247 @@ mod tests {
         assert_eq!(actions.len(), 2, "{actions:?}");
         assert!(actions.contains(&Action::Reduce(RuleId(3))));
         assert!(actions.iter().any(|a| matches!(a, Action::Shift(_))));
+    }
+
+    #[test]
+    fn indexing_and_calls_compete_at_their_declared_level() {
+        let [plus, neg, n, open, close, e] = [1, 2, 3, 4, 5, 6].map(SymbolId);
+        // Whether `n + n [` and `- n [` reduce first, for each postfix level.
+        for (postfix, sum_reduces, neg_reduces) in
+            [(1, true, true), (7, false, true), (9, false, false)]
+        {
+            let mut g = Grammar::new("postfix".into());
+            for (id, text) in [(plus, "+"), (neg, "-"), (n, "n"), (open, "["), (close, "]")] {
+                g.tokens.insert(id, make_token(text));
+            }
+            g.rules.insert(
+                e,
+                vec![
+                    priority_rule(e, vec![Nt(e), T(plus), Nt(e)], 6, 0),
+                    make_rule(
+                        e,
+                        vec![T(neg), Nt(e)],
+                        Some(PrecedenceKind::Static(8)),
+                        Some(Associativity::Right),
+                        1,
+                    ),
+                    priority_rule(e, vec![Nt(e), T(open), Nt(e), T(close)], postfix, 2),
+                    make_rule(e, vec![T(n)], None, None, 3),
+                ],
+            );
+            let table = build_lr1_automaton(&g, &FirstFollowSets::compute(&g).unwrap()).unwrap();
+            let start = table.initial_state;
+            let expr = table.goto(start, e).unwrap();
+            let sum = table.goto(shift(&table, expr, plus), e).unwrap();
+            let negated = table.goto(shift(&table, start, neg), e).unwrap();
+            for (state, rule, reduces) in [(sum, 0, sum_reduces), (negated, 1, neg_reduces)] {
+                let actions = table.actions(state, open);
+                if reduces {
+                    assert_eq!(actions, &[Action::Reduce(RuleId(rule))], "level {postfix}");
+                } else {
+                    assert!(
+                        matches!(actions, [Action::Shift(_)]),
+                        "level {postfix}: {actions:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn conditional_groups_by_the_level_of_its_first_operator() {
+        let [plus, question, colon, n, e] = [1, 2, 3, 4, 5].map(SymbolId);
+        for assoc in [Associativity::Left, Associativity::Right] {
+            let mut g = Grammar::new("conditional".into());
+            for (id, text) in [(plus, "+"), (question, "?"), (colon, ":"), (n, "n")] {
+                g.tokens.insert(id, make_token(text));
+            }
+            g.rules.insert(
+                e,
+                vec![
+                    priority_rule(e, vec![Nt(e), T(plus), Nt(e)], 2, 0),
+                    make_rule(
+                        e,
+                        vec![Nt(e), T(question), Nt(e), T(colon), Nt(e)],
+                        Some(PrecedenceKind::Static(1)),
+                        Some(assoc),
+                        1,
+                    ),
+                    make_rule(e, vec![T(n)], None, None, 2),
+                ],
+            );
+            let table = build_lr1_automaton(&g, &FirstFollowSets::compute(&g).unwrap()).unwrap();
+            let expr = table.goto(table.initial_state, e).unwrap();
+            let sum = table.goto(shift(&table, expr, plus), e).unwrap();
+            assert_eq!(table.actions(sum, question), &[Action::Reduce(RuleId(0))]);
+
+            let then = table.goto(shift(&table, expr, question), e).unwrap();
+            let complete = table.goto(shift(&table, then, colon), e).unwrap();
+            let nested = table.actions(complete, question);
+            if assoc == Associativity::Left {
+                assert_eq!(nested, &[Action::Reduce(RuleId(1))]);
+            } else {
+                assert!(matches!(nested, [Action::Shift(_)]), "{nested:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn inner_terminal_level_is_not_inherited_by_unranked_rules() {
+        let [open, close, star, n, e] = [1, 2, 3, 4, 5].map(SymbolId);
+        let mut g = Grammar::new("inner".into());
+        for (id, text) in [(open, "["), (close, "]"), (star, "*"), (n, "n")] {
+            g.tokens.insert(id, make_token(text));
+        }
+        g.rules.insert(
+            e,
+            vec![
+                priority_rule(e, vec![Nt(e), T(open), Nt(e), T(close)], 9, 0),
+                priority_rule(e, vec![Nt(e), T(star), Nt(e)], 2, 1),
+                make_rule(e, vec![T(open), Nt(e)], None, None, 2),
+                make_rule(e, vec![T(n)], None, None, 3),
+            ],
+        );
+        let table = build_lr1_automaton(&g, &FirstFollowSets::compute(&g).unwrap()).unwrap();
+        let prefix = shift(&table, table.initial_state, open);
+        let complete = table.goto(prefix, e).unwrap();
+        // The prefix rule declares nothing, so `*` stays open.
+        assert_eq!(table.actions(complete, star).len(), 2);
+    }
+
+    #[test]
+    fn extra_self_loop_does_not_borrow_a_level_from_its_state() {
+        let [t, q, z, s, a] = [1, 2, 3, 4, 5].map(SymbolId);
+        let mut g = Grammar::new("extra".into());
+        for (id, text) in [(t, "t"), (q, "q"), (z, "z")] {
+            g.tokens.insert(id, make_token(text));
+        }
+        g.extras.push(t);
+        g.rules.insert(
+            s,
+            vec![
+                make_rule(s, vec![Nt(a), T(t), T(q)], None, None, 0),
+                priority_rule(s, vec![T(t), T(z)], 3, 1),
+            ],
+        );
+        g.rules.insert(a, vec![priority_rule(a, vec![T(t)], 2, 2)]);
+        let table = build_lr1_automaton(&g, &FirstFollowSets::compute(&g).unwrap()).unwrap();
+        // `S -> t . z` waits here, but skipping an extra `t` does not
+        // advance it. `t t q` needs the reduction.
+        let state = shift(&table, table.initial_state, t);
+        assert_eq!(table.actions(state, t), &[Action::Reduce(RuleId(2))]);
+    }
+
+    #[test]
+    fn external_items_contribute_to_a_shared_shift_level() {
+        let [plus, x, close, paren, n, e] = [1, 2, 3, 4, 5, 6].map(SymbolId);
+        for external_first in [false, true] {
+            let mut g = Grammar::new("external".into());
+            for (id, text) in [(plus, "+"), (x, "x"), (close, "]"), (paren, ")"), (n, "n")] {
+                g.tokens.insert(id, make_token(text));
+            }
+            g.externals.push(adze_ir::ExternalToken {
+                name: "x".into(),
+                symbol_id: x,
+            });
+            let mut suffixes = vec![
+                priority_rule(e, vec![Nt(e), T(x), Nt(e), T(close)], 1, 1),
+                priority_rule(e, vec![Nt(e), Symbol::External(x), Nt(e), T(paren)], 3, 2),
+            ];
+            if external_first {
+                suffixes.reverse();
+            }
+            let mut rules = vec![priority_rule(e, vec![Nt(e), T(plus), Nt(e)], 2, 0)];
+            rules.extend(suffixes);
+            rules.push(make_rule(e, vec![T(n)], None, None, 3));
+            g.rules.insert(e, rules);
+            let table = build_lr1_automaton(&g, &FirstFollowSets::compute(&g).unwrap()).unwrap();
+            let expr = table.goto(table.initial_state, e).unwrap();
+            let sum = table.goto(shift(&table, expr, plus), e).unwrap();
+            let actions = table.actions(sum, x);
+            assert!(matches!(actions, [Action::Shift(_)]), "{actions:?}");
+        }
+    }
+
+    // S -> A x c | a x b [1] [| a x] [| d x [3]], with A -> a [2].
+    // Returns whether the state after a can shift and reduce on x.
+    fn mixed_shift_levels(unranked: bool, default: bool, reverse: bool) -> (bool, bool) {
+        let [a, x, b, c, d, s, reduced] = [1, 2, 3, 4, 5, 6, 7].map(SymbolId);
+        let mut g = Grammar::new("mixed".into());
+        for (id, text) in [(a, "a"), (x, "x"), (b, "b"), (c, "c"), (d, "d")] {
+            g.tokens.insert(id, make_token(text));
+        }
+        let mut starts = vec![
+            make_rule(s, vec![Nt(reduced), T(x), T(c)], None, None, 0),
+            priority_rule(s, vec![T(a), T(x), T(b)], 1, 1),
+        ];
+        if unranked {
+            starts.push(make_rule(s, vec![T(a), T(x)], None, None, 2));
+        }
+        if default {
+            starts.push(priority_rule(s, vec![T(d), T(x)], 3, 3));
+        }
+        if reverse {
+            starts.reverse();
+        }
+        g.rules.insert(s, starts);
+        g.rules
+            .insert(reduced, vec![priority_rule(reduced, vec![T(a)], 2, 4)]);
+        let table = build_lr1_automaton(&g, &FirstFollowSets::compute(&g).unwrap()).unwrap();
+        let actions = table.actions(shift(&table, table.initial_state, a), x);
+        (
+            actions.iter().any(|a| matches!(a, Action::Shift(_))),
+            actions.iter().any(|a| matches!(a, Action::Reduce(_))),
+        )
+    }
+
+    #[test]
+    fn unranked_shift_is_not_hidden_by_a_lower_declared_level() {
+        for reverse in [false, true] {
+            // The unranked rule shifts at the default level 3.
+            assert_eq!(mixed_shift_levels(true, true, reverse), (true, false));
+            // Without it, only level 1 competes and the reduction wins.
+            assert_eq!(mixed_shift_levels(false, true, reverse), (false, true));
+            // With no default to compare, both readings stay.
+            assert_eq!(mixed_shift_levels(true, false, reverse), (true, true));
+            assert_eq!(mixed_shift_levels(false, false, reverse), (false, true));
+        }
+    }
+
+    #[test]
+    fn overloaded_token_still_compares_the_viable_level() {
+        // E -> E - E [left 1] | - E [right 3] | E - E : E | n
+        let [minus, colon, n, e] = [1, 2, 3, 4].map(SymbolId);
+        for reverse in [false, true] {
+            let mut g = Grammar::new("overloaded".into());
+            for (id, text) in [(minus, "-"), (colon, ":"), (n, "n")] {
+                g.tokens.insert(id, make_token(text));
+            }
+            let rank = |level| Some(PrecedenceKind::Static(level));
+            let (left, right) = (Some(Associativity::Left), Some(Associativity::Right));
+            let choice = vec![Nt(e), T(minus), Nt(e), T(colon), Nt(e)];
+            let mut rules = vec![
+                make_rule(e, vec![Nt(e), T(minus), Nt(e)], rank(1), left, 0),
+                make_rule(e, vec![T(minus), Nt(e)], rank(3), right, 1),
+                make_rule(e, choice, None, None, 2),
+                make_rule(e, vec![T(n)], None, None, 3),
+            ];
+            if reverse {
+                rules.reverse();
+            }
+            g.rules.insert(e, rules);
+            let table = build_lr1_automaton(&g, &FirstFollowSets::compute(&g).unwrap()).unwrap();
+            let start = table.initial_state;
+            let left_operand = table.goto(start, e).unwrap();
+            for operator in [
+                shift(&table, left_operand, minus),
+                shift(&table, start, minus),
+            ] {
+                let operand = table.goto(operator, e).unwrap();
+                let actions = table.actions(operand, minus);
+                assert!(matches!(actions, [Action::Reduce(_)]), "{actions:?}");
+            }
+        }
     }
 
     // S -> A d x | B d y | C d z [| E d w]. A and B have equal

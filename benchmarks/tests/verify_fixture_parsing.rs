@@ -206,10 +206,20 @@ fn verify_javascript_fixtures_do_not_parse_with_arithmetic_grammar() {
     }
 }
 
+/// Checks the files embedded in the benchmarks. `cargo xtask validate-fixtures`
+/// also sets `ADZE_ARITHMETIC_FIXTURES` to a directory of files to check.
 #[test]
 fn verify_arithmetic_benchmark_fixtures_parse_with_arithmetic_grammar() {
+    let dir = std::env::var_os("ADZE_ARITHMETIC_FIXTURES").map(std::path::PathBuf::from);
     for fixture in &adze_benchmarks::arithmetic::FIXTURES {
         fixture.validate();
+        if let Some(dir) = &dir {
+            let path = dir.join(format!("{}.expr", fixture.label));
+            let source = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
+            println!("checking {}", path.display());
+            fixture.validate_source(&source);
+        }
     }
 }
 

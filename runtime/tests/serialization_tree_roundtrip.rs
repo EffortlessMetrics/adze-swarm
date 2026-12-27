@@ -96,7 +96,9 @@ fn check_precedence_tree(source: &str) {
 
     // TreeSerializer -> JSON -> SerializedNode must preserve native facts.
     let serializer = TreeSerializer::new(source.as_bytes()).with_max_text_length(None);
-    let serialized = serializer.serialize_node(&root);
+    let serialized = serializer
+        .serialize_node(&root)
+        .expect("fixture is shallow");
     assert_serialized_matches(&root, &serialized, source.as_bytes());
     let json = serde_json::to_string(&serialized).expect("SerializedNode should encode as JSON");
     let restored: SerializedNode =
@@ -171,7 +173,9 @@ fn tree_serializers_preserve_ambiguous_glr_tree_facts() {
         return;
     };
     let serializer = TreeSerializer::new(source.as_bytes()).with_max_text_length(None);
-    let serialized = serializer.serialize_node(&root);
+    let serialized = serializer
+        .serialize_node(&root)
+        .expect("fixture is shallow");
     assert_serialized_matches(&root, &serialized, source.as_bytes());
     let json = serde_json::to_string(&serialized).expect("SerializedNode should encode as JSON");
     let restored: SerializedNode =
