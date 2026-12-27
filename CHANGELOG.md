@@ -135,6 +135,10 @@ for publication and install verification.
   that sum parses up to about 180 operands. A document lists at most 1,024
   alternatives. Direct users of `Forest` can see fewer roots; see
   [API stability](./docs/status/API_STABILITY.md) (#858).
+- Grammars whose rules can start with an empty symbol and then themselves, such
+  as `S -> S S b | b S | <empty>`, parse instead of failing with "reduction
+  cycle". An input with infinitely many parses is still refused, but no longer
+  when only an unused rule is infinitely ambiguous (#858).
 - `adze init` accounts for `--output` in its next steps and handles
   mixed-case and hyphenated project names. [`adze doctor`](./cli/README.md#inspecting-a-project)
   explains what to do when a new project has no lockfile (#1532, #1544).

@@ -6,6 +6,9 @@
 //! actions depend only on the state (and the scanner snapshot), so sharing
 //! neither loses a parse nor adds one.
 //!
+//! Empty symbols can repeat in front of the next token, so a vertex can lie
+//! below itself. A path through such a loop still pops one symbol per link.
+//!
 //! A vertex gains links only during the reduction closure or shift phase that
 //! created it. The driver can therefore keep the heads from before a failed
 //! token and resume recovery from them.
@@ -15,7 +18,7 @@ use crate::parse_forest::{ForestAlternative, ForestNode, ParseForest};
 use crate::{RuleId, StateId, SymbolId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::{SmallVec, smallvec};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Forest node IDs in source order.
 pub(super) type Children = SmallVec<[usize; 4]>;
@@ -140,10 +143,8 @@ pub(super) enum Reduced {
     NewLink(usize, usize),
     /// No stack changed. The forest gained a derivation.
     SameStacks,
-    /// The forest already had this derivation.
+    /// The forest already had this derivation, or it would contain itself.
     Repeat,
-    /// The reductions can repeat without consuming input.
-    Cycle,
 }
 
 /// The rule that built each forest node, by forest node ID.
@@ -153,6 +154,10 @@ pub(super) struct Reductions {
     pub(super) first: Vec<Option<RuleId>>,
     /// Rules of the later alternatives, in order.
     pub(super) later: HashMap<usize, Vec<RuleId>>,
+    /// Nodes with a derivation that contains the node itself. The forest
+    /// leaves that derivation out, so it stays acyclic. A complete parse that
+    /// uses such a node is one of infinitely many.
+    pub(super) cyclic: HashSet<usize>,
 }
 
 impl Reductions {
@@ -241,6 +246,7 @@ impl StackGraph {
             reductions.later.remove(&id);
         }
         reductions.first.truncate(mark.nodes);
+        reductions.cyclic.retain(|&id| id < mark.nodes);
         forest.next_node_id = mark.nodes;
     }
 
@@ -275,12 +281,13 @@ impl StackGraph {
         let mut frames: SmallVec<[(usize, usize); 8]> = smallvec![(vertex, 0)];
         let mut labels = Children::new();
         let mut remaining = rhs_len;
-        let mut used = required.is_none();
+        // How often the path so far takes the required link.
+        let mut uses = 0usize;
         while let Some(frame) = frames.last_mut() {
             let (at, cursor) = *frame;
             let here = self.vertex(at)?;
             let complete = remaining == 0 && !here.skipped;
-            if complete && used {
+            if complete && (uses > 0 || required.is_none()) {
                 if found.len() == limit {
                     return Err(PathError::TooMany);
                 }
@@ -293,28 +300,27 @@ impl StackGraph {
                     available: labels.len(),
                 });
             }
-            // The graph is acyclic, so a path visits the required vertex
-            // once. Below this closure's vertices it can no longer occur.
+            // Below this closure's vertices the link can no longer occur.
             let next = match required {
                 _ if complete => None,
-                Some((from, link)) if from == at => (cursor == 0).then_some(link),
-                Some(_) if !used && at < closure.first_vertex => None,
+                Some(_) if uses == 0 && at < closure.first_vertex => None,
                 _ => Some(cursor),
             };
             if let Some(link) = next.and_then(|index| here.links.get(index)) {
+                uses += usize::from(required == Some((at, cursor)));
                 frame.1 += 1;
-                used |= required.is_some_and(|(from, _)| from == at);
                 labels.push(link.node);
                 remaining -= usize::from(!here.skipped);
                 frames.push((link.to, 0));
             } else {
                 frames.pop();
-                if let Some(&(above, _)) = frames.last() {
+                if let Some(&(above, next)) = frames.last() {
                     labels.pop();
                     remaining += usize::from(!self.vertex(above)?.skipped);
-                    if required.is_some_and(|(from, _)| from == above) {
-                        used = false;
-                    }
+                    // The cursor has already moved past the link taken.
+                    let taken =
+                        required.is_some_and(|(from, link)| (from, link + 1) == (above, next));
+                    uses -= usize::from(taken);
                 }
             }
         }
@@ -350,7 +356,8 @@ impl StackGraph {
         let key = (vertex, below, lhs, span);
         if let Some(&id) = closure.nodes.get(&key) {
             if Self::derives_itself(forest, closure.first_node, id, span, &children) {
-                return Ok(Reduced::Cycle);
+                reductions.cyclic.insert(id);
+                return Ok(Reduced::Repeat);
             }
             if let Some(node) = forest.nodes.get_mut(&id) {
                 // Two new links on one path each report that path. A path can
@@ -380,9 +387,6 @@ impl StackGraph {
             return Ok(Reduced::SameStacks);
         }
         if below >= closure.first_vertex {
-            if self.reaches(closure.first_vertex, below, vertex)? {
-                return Ok(Reduced::Cycle);
-            }
             closure.nested = true;
         }
 
@@ -399,25 +403,6 @@ impl StackGraph {
         } else {
             Reduced::NewLink(vertex, links.len() - 1)
         })
-    }
-
-    /// Would `target` lie below itself? Vertices older than the closure
-    /// cannot point into it.
-    fn reaches(&self, first_vertex: usize, from: usize, target: usize) -> Result<bool, GlrError> {
-        let mut seen = vec![from];
-        let mut next = 0;
-        while let Some(&vertex) = seen.get(next) {
-            if vertex == target {
-                return Ok(true);
-            }
-            for link in &self.vertex(vertex)?.links {
-                if link.to >= first_vertex && !seen.contains(&link.to) {
-                    seen.push(link.to);
-                }
-            }
-            next += 1;
-        }
-        Ok(false)
     }
 
     /// Would these children make `target` its own descendant? A child lies
@@ -583,6 +568,9 @@ impl StackGraph {
             reductions.record(node.id, rule);
         }
         reductions.later.insert(node.id, rules.flatten().collect());
+        if reductions.cyclic.contains(&known) || reductions.cyclic.contains(&link.node) {
+            reductions.cyclic.insert(node.id);
+        }
         node.alternatives = all
             .into_iter()
             .map(|(_, alternative)| alternative)
@@ -628,11 +616,16 @@ impl StackGraph {
                 roots.push(link.node);
             }
             if other.is_none() && !below.links.is_empty() {
+                // The oldest link of a vertex leads to an older one unless
+                // empty symbols repeat, so follow it only while it does.
                 let mut size = 1;
-                let mut at = below;
-                while let Some(link) = at.links.first() {
+                let mut at = link.to;
+                while let Some(link) = self.vertex(at)?.links.first() {
                     size += 1;
-                    at = self.vertex(link.to)?;
+                    if link.to >= at {
+                        break;
+                    }
+                    at = link.to;
                 }
                 other = Some(size);
             }
