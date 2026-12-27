@@ -37,7 +37,6 @@ See `adze-rollout-status.md` for status of each item.
 | `core-tests.yml` | Scheduled/manual core all-features canary | Active scheduled/manual |
 | `windows.yml` | Scheduled/manual full workspace tests, installed-package checks and new user commands on Windows | Active scheduled/manual |
 | `test-policy.yml` | Static policy checks plus manual runtime caps | Dispatch only (#1027); no PR trigger |
-| `clippy-quarantine-report.yml` | Weekly/manual quarantine report | Active advisory |
 | `badge-endpoints.yml` | Manual badge endpoint refresh automation | Active dispatch |
 
 ## xtask commands

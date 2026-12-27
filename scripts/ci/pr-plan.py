@@ -171,7 +171,6 @@ LANE_LEM: dict[str, int] = {
     "smoke-ts-bridge": 4,
     "ts-bridge-smoke": 4,
     "ts-bridge-parity": 8,
-    "clippy-quarantine-report": 4,
     "ci-main": 22,
     "golden-tests": 20,
     "microcrate-ci": 45,

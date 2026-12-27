@@ -2,8 +2,9 @@
 //!
 //! Generated `parse()` and `parse_document()` don't use it. It refuses a table
 //! with conflicts instead of picking one action.
-//! [`ParseNode`](crate::parser_v4::ParseNode) is also the tree that generated
-//! documents are built from.
+//! [`ParseNode`] is also the tree that generated documents are built from.
+//!
+//! [`ParseNode`]: crate::parser_v4::ParseNode
 #![cfg_attr(feature = "strict_docs", allow(missing_docs))]
 
 use crate::arena_allocator::{ArenaMetrics, NodeHandle, TreeArena, TreeNode};

@@ -84,19 +84,6 @@ jobs:
         
       - name: Clippy (tree-sitter-c2rust, per-package)
         run: scripts/clippy-per-package.sh c2rust
-      
-      - name: Clippy - collect per-package outputs
-        shell: bash
-        continue-on-error: true
-        run: |
-          chmod +x ./scripts/clippy-collect.sh
-          ./scripts/clippy-collect.sh || true
-      
-      - name: Upload Clippy reports
-        uses: actions/upload-artifact@v7.0.0
-        with:
-          name: clippy-report
-          path: clippy-report
 
   test:
     if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.run_full_ci)

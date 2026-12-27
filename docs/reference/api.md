@@ -149,6 +149,35 @@ are structured and include spans and expected-token information for the
 documented generated grammar matrix. The structured parse-error surface is
 **Stabilizing**, not yet Stable.
 
+### Depth of typed values
+
+Typed extraction refuses a value that nests more than 1,024 levels and returns
+`ParseErrorReason::RecursionLimit`. Every generated struct or enum inside another
+is a level. A sum such as `1 + 2 + 3` nests at least one level per operator, so a
+sum of thousands of terms reaches the limit. The document from
+`parse_document()` has no such limit.
+
+The limit protects the stack, because Rust drops, prints and compares nested
+values recursively. A program that runs on a thread with enough stack can raise
+it with `adze::extract_budget::with_depth_limit`:
+
+```rust
+use adze::extract_budget::with_depth_limit;
+
+const DEPTH: usize = 20_000;
+std::thread::Builder::new()
+    .stack_size(DEPTH * 2048)
+    .spawn(move || {
+        let value = with_depth_limit(DEPTH, || grammar::parse(&source));
+        // Use and drop the value on this thread.
+    })?;
+```
+
+Plan 2 KiB of stack per level for an unoptimized build. Failed
+conversions need it too, because they drop the part that was already built.
+Types with very large values can need more. A stack that is too small ends the
+process, so keep the default for input that you do not trust.
+
 ## Feature Flags
 
 | Feature | Description | Support |

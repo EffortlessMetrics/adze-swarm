@@ -61,7 +61,6 @@ pub use error::Result as GlrResult;
 /// Back-compat alias: prefer `GlrError`; `GLRError` remains for now.
 pub use GLRError as GlrError;
 
-mod action_utils;
 mod canonical;
 mod grammar_start;
 

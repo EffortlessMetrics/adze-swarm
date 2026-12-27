@@ -842,27 +842,6 @@ review_after = "2027-05-27"
 expires = "2027-06-27"
 
 [[lane]]
-id = "clippy-quarantine-report"
-workflow = ".github/workflows/clippy-quarantine-report.yml"
-job = "quarantine-report"
-display_name = "Clippy Quarantine Report"
-kind = "policy"
-tier = "advisory"
-default_pr = false
-blocking = false
-runner = "ubuntu_latest"
-base_lem = 4
-owner = "release/ci"
-intent = "Report on quarantined clippy lints and ledger drift."
-failure_mode = "Quarantine list grows without owner."
-proof_obligation = "Run quarantine report and upload markdown."
-evidence = ["quarantine-report.md"]
-allowed_triggers = ["schedule", "workflow_dispatch"]
-duplicate_of = []
-review_after = "2027-05-27"
-expires = "2027-06-27"
-
-[[lane]]
 id = "ci-main"
 workflow = ".github/workflows/ci.yml"
 job = "multiple"

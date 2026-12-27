@@ -2,7 +2,7 @@ use super::grammar::{
     self, AdditiveOperator, AssignmentTarget, AssignmentValue, BinaryExpression, EqualityOperator,
     Expression, ExpressionStatement, Identifier, Literal, NumberLiteral, Pattern,
     PostfixExpression, PrimaryExpression, Program, SimpleStatementKind, Statement,
-    StatementExpression, StatementList, VarKind, VariableDeclaration,
+    StatementExpression, VarKind, VariableDeclaration,
 };
 use adze::pure_parser::Parser;
 
@@ -22,13 +22,7 @@ fn program(source: &str) -> Program {
 }
 
 fn statements(program: &Program) -> &[Statement] {
-    match &program.body {
-        Some(StatementList::Statements {
-            statements,
-            unterminated: None,
-        }) => statements,
-        _ => panic!("expected terminated statements"),
-    }
+    &program.body
 }
 
 fn declaration(statement: &Statement) -> &VariableDeclaration {

@@ -6,6 +6,7 @@
 mod ast;
 
 use adze::document::ParseOutcome;
+use adze::extract_budget::with_depth_limit;
 use adze_python::grammar::{self, Module};
 
 fn assert_trees(cases: &[(&str, &str)]) {
@@ -95,6 +96,27 @@ fn operators_of_one_level_group_from_the_left() {
             "(Expr (Attribute (Subscript (Call (Attribute (Name a) b) [(Name c)] []) (Name d)) e))",
         ),
     ]);
+}
+
+/// CPython reads sums of this length. Each operator nests two typed levels.
+#[test]
+fn a_raised_depth_limit_accepts_a_sum_of_five_thousand_terms() {
+    const TERMS: usize = 5_000;
+    const DEPTH: usize = 2 * TERMS + 100;
+    let source = format!("total = {}\n", vec!["a"; TERMS].join(" + "));
+    assert!(grammar::parse(&source).is_err());
+    std::thread::Builder::new()
+        .stack_size(DEPTH * 2048)
+        .spawn(move || {
+            let module = with_depth_limit(DEPTH, || grammar::parse(&source)).unwrap();
+            assert_eq!(
+                ast::render(&source, &module).matches("BinOp").count(),
+                TERMS - 1
+            );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 #[test]

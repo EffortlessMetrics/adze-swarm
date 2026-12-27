@@ -10,16 +10,6 @@ command -v jq >/dev/null 2>&1 || {
   exit 2
 }
 
-# Build quarantine list (normalize whitespace, skip comments and blank lines)
-Q=""
-if [ -f .clippy-quarantine ]; then
-  Q=$(grep -v '^#' .clippy-quarantine 2>/dev/null \
-      | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' \
-      | grep -v '^$' \
-      | tr -d '\r' \
-      | tr '\n' ',' | sed 's/,$//')
-fi
-
 # Get workspace packages - use package names from packages array filtered by workspace membership
 PKGS=$(cargo metadata --format-version 1 | jq -r '
   .workspace_members as $members |
@@ -52,14 +42,6 @@ ran_checks=false
 
 # Run clippy on each package
 for p in $PKGS; do
-  # Skip quarantined packages
-  case ",$Q," in 
-    *,"$p",*) 
-      echo "  skip (quarantined): $p"
-      continue
-      ;;
-  esac
-
   if [ "$mode" = "default" ]; then
     echo "  clippy (default): $p"
     cmd=(cargo clippy -q -p "$p" --all-targets --no-deps -- -D warnings)
@@ -70,7 +52,9 @@ for p in $PKGS; do
     case ",$C2RUST_PKGS," in 
       *,"$p",*) 
         echo "  clippy (c2rust): $p"
-        cmd=(cargo clippy -q -p "$p" --all-targets --no-default-features --features tree-sitter-c2rust --no-deps -- -D warnings)
+        # --all-targets would add dev-dependencies, which turn pure-rust back on
+        # and hide code that only that backend uses.
+        cmd=(cargo clippy -q -p "$p" --lib --no-default-features --features tree-sitter-c2rust --no-deps -- -D warnings)
         "${cmd[@]}" || fail_clippy "$p" "tree-sitter-c2rust" "$(printf '%q ' "${cmd[@]}")"
         ran_checks=true
         ;;
@@ -84,5 +68,5 @@ done
 if [ "$ran_checks" = true ]; then
   echo "✓ clippy-per-package ($mode) OK"
 else
-  echo "⚠ No packages were checked (all quarantined or skipped)"
+  echo "⚠ No packages were checked (none has the feature)"
 fi

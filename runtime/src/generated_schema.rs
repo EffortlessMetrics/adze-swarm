@@ -307,6 +307,10 @@ pub(crate) struct GeneratedVector {
     /// Sequence helper and separator grammar identity for a delimited tail.
     pub(crate) separator: Option<(u16, u16)>,
     /// Whether the list has a second alternative that ends with a separator.
+    #[cfg_attr(
+        not(feature = "pure-rust"),
+        expect(dead_code, reason = "only document conversion reads it")
+    )]
     pub(crate) trailing: bool,
 }
 
