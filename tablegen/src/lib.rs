@@ -74,8 +74,8 @@ pub use error::{Result, TableGenError};
 pub use helpers::{collect_token_indices, eof_accepts_or_reduces};
 
 // Re-export key types
-pub use abi_builder::{AbiLanguageBuilder, MAX_ABI_RHS_LENGTH};
 /// ABI-compatible language struct builder.
+pub use abi_builder::{AbiLanguageBuilder, MAX_ABI_RHS_LENGTH};
 #[doc(hidden)]
 pub use abi_builder::{ScannerSource, c_scanner_log_symbol};
 /// Compressed table types and compressor.
