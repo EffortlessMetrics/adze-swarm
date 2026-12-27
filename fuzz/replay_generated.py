@@ -23,7 +23,7 @@ SUITES = {
     "streaming_replay_invariants": 9,
     "reliability_campaign": 6,
     "reliability_streaming_glr": 7,
-    "reliability_bounded_nesting": 6,
+    "reliability_bounded_nesting": 7,
 }
 
 

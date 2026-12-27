@@ -24,7 +24,7 @@ shared_seams = [
     "docs/status/api-snapshot/adze-ts-compat.json",
     "CHANGELOG.md",
 ]
-forbidden_seams = ["glr-core/src", "tablegen/src", "macro/src", "runtime/src/pure_parser", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+forbidden_seams = ["glr-core/src", "tablegen/src", "macro/src", "runtime/src/pure_parser", "docs/status/SUPPORT_TIERS.md"]
 
 [[requirement_delta]]
 requirement_id = "ADZE-SPEC-0004#fallible-typed-extraction"
