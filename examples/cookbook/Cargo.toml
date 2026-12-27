@@ -20,7 +20,13 @@ default = ["pure-rust"]
 pure-rust = ["adze/pure-rust"]
 serialization = ["adze/serialization"]
 query = ["adze/query"]
+# Experimental. Used only by the external_scanner example.
+external-scanner = ["adze/external_scanners"]
 
 [[example]]
 name = "query"
 required-features = ["query"]
+
+[[example]]
+name = "external_scanner"
+required-features = ["external-scanner"]

@@ -166,7 +166,8 @@ documented generated grammar matrix. The structured parse-error surface is
 With `serialization`, `adze::serialization::parse_sexpr()` parses one top-level
 S-expression, and `SExpr::to_canonical_sexpr()` /
 `SExpr::write_canonical_sexpr()` emit a parseable canonical representation for
-helper values. `Display for SExpr` remains the historical raw/debug formatter,
+helper values. The parser accepts at most 1,024 nested lists and returns an
+error for deeper text, which the writers can still produce. `Display for SExpr` remains the historical raw/debug formatter,
 so use the canonical methods when a roundtrip string is required.
 
 This is a helper surface, not a Stable README product claim. Core parse-table

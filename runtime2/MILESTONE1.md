@@ -108,17 +108,18 @@ cargo test -p adze-runtime
 
 ### Example: GLR Demo
 ```bash
-cargo run -p adze-runtime --features glr-core --example glr_demo
+cargo run -p adze-runtime --features glr --example glr_demo
 ```
 
 Shows integration status and API usage pattern.
 
 ### Example: Simple Parse
 ```bash
-cargo run -p adze-runtime --example simple_parse
+cargo run -p adze-runtime --features test-utils,glr --example simple_parse
 ```
 
-Demonstrates basic API usage without GLR.
+Shows the API with a stub language. It panics today. See the
+[known failures](examples/README.md#known-failures).
 
 ## Integration Status
 

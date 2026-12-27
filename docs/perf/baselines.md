@@ -37,14 +37,14 @@ answer is advisory.
 | parse only | advisory | benchmark inventory and compile-only receipts | compile-only when routed |
 | `parse_document` | advisory | `document_projection` compile-only benchmark fixture | compile-only when routed |
 | typed AST projection | advisory | `document_projection` compile-only benchmark fixture | compile-only when routed |
-| typed CST projection | future | needs projection fixture benchmark | not run |
-| Tree-sitter projection | future | needs selected-tree projection benchmark | not run |
-| query matching | future | needs supported-subset query fixtures | not run |
+| typed CST projection | advisory | `product-paths` checked field traversal | manual |
+| Tree-sitter projection | advisory | `product-paths` selected-tree construction and field access | manual |
+| query matching | advisory | `product-paths` field query compilation and matching | manual |
 | JSON projection | advisory | `document_projection` compile-only benchmark fixture | compile-only when routed |
-| GLR ambiguity summary | future | needs ambiguity fixture benchmark | not run |
-| diagnostics rendering | future | needs recovery fixture benchmark | not run |
-| tablegen codegen | advisory | compile/test receipts only | not run |
-| TSLanguage ABI decode | advisory | tablegen ABI tests, no runtime threshold | not run |
+| GLR ambiguity summary | advisory | `product-paths` generated streaming documents with tied alternatives | manual |
+| diagnostics rendering | advisory | `product-paths` recovered document and separate UTF-8 error display | manual |
+| tablegen codegen | advisory | `product-paths` table construction, compression and ABI emission | manual |
+| TSLanguage ABI decode | advisory | `product-paths` checked generated language decode | manual |
 
 ## Product Smoke Receipt
 
@@ -67,6 +67,74 @@ incremental performance, and release-blocking thresholds until each surface has
 dedicated fixtures and support-tier proof.
 
 ## Measured Receipt (`--run`, #869)
+
+### Measure generated product paths
+
+Use `--profile product-paths` for the wider schema 2 run. The default
+`product-smoke` profile writes schema 1 and reads its historical formats.
+Keep the two series separate. Choose a clean committed source and a quiet
+machine. Use a runner class that identifies the actual host configuration.
+Run from the workspace root and save all three JSON files outside the checkout.
+
+```bash
+(
+  set -e
+  results=$(mktemp -d)
+  printf 'Results in %s\n' "$results"
+  runner=developer-workstation
+  cargo test --locked -p adze-benchmarks --features product-paths \
+    --bin perf_runner
+  for run in first second third; do
+    compare=()
+    if [ "$run" != first ]; then
+      compare=(--compare "$results/first.json")
+    fi
+    cargo run --locked -q -p xtask -- perf-receipt \
+      --profile product-paths --run --runner-class "$runner" \
+      --warmup 3 --iterations 30 --output "$results/$run.json" "${compare[@]}"
+  done
+)
+```
+
+Each invocation checks the three arithmetic expressions in release mode.
+It verifies the generated engine selection, typed values, field edges,
+selected alternatives, diagnostics and table facts before timing. The
+runner checks all arithmetic JSON nodes against their source document.
+Each timed operation includes disposal of its result. Read `origin` as
+the fixture's source. A query on an LR document does not time the parser.
+
+| Origin | Cases | Timed work |
+| --- | ---: | --- |
+| `deterministic-lr` | 18 | Four operations per arithmetic fixture, typed field access, selected-tree adapter, query compilation and matching, keyword parse and object conversion |
+| `streaming-glr` | 5 | Required newline, recovered document, rendering an existing UTF-8 diagnostic, selected documents for shift/reduce and reduce/reduce |
+| `grammar-builder` | 3 | Construct a pair table from a prepared grammar, compress the table, emit Rust ABI tokens |
+| `generated-abi` | 1 | Decode the compiled choice grammar with its start identity |
+| `cargo-release-cli` | 1 | One first and three subsequent launches of the Cargo-built `adze --version` |
+
+Schema 2 keeps the ordered nanosecond samples for the 27 in-process cases.
+The reader checks sample counts and recomputes the minimum, maximum, mean,
+median and median absolute deviation. Integer means and midpoints round down.
+Samples below the clock's resolution stay in the distribution as zero.
+If either median is zero, comparison reports it without a percentage or verdict.
+The CLI row keeps first-spawn time and all three later samples separately.
+The reader verifies the case set, commands, fixture sizes and SHA-256 hashes,
+query text, oracle labels and scope. The host record includes available parallelism and,
+where available, Linux kernel release, reported memory and cgroup limits.
+On Linux with cgroup v2 at `/sys/fs/cgroup`, the recorded limits are the
+tightest readable memory cap and CPU quota per period from the current group
+through the visible root. Group names are omitted. Hidden ancestors, competing
+work and CPU affinity can further constrain a run.
+A missing host detail is recorded as null. Use the same settings and compare
+the spread and repeat medians before investigating a change. The 10% review
+threshold is advisory.
+
+These small fixtures exclude full imported-language throughput, alias-heavy
+grammars, peak memory, allocation counts and incremental edits. The pair
+grammar starts at the IR builder. Its emission time excludes Rust compilation.
+Use the [installed starter measurement](#installed-starter-build-and-edit-costs-1128)
+for build and edit costs. An ordinary developer run does not establish the
+fixed-runner release baseline. No parser speed, memory or parity guarantee
+follows from either profile.
 
 ### Measure twice
 
@@ -121,7 +189,7 @@ A failed Git command or a change to HEAD, tree, tracked changes or lockfile
 during measurement prevents receipt generation. Local dirty runs record
 paths and a digest of the tracked diff. Use a clean checkout for the candidate.
 
-`--compare` requires an intact product-smoke receipt. The tool checks the
+In the smoke profile, `--compare` requires an intact product-smoke receipt. The tool checks the
 baseline before timing, including fixture hashes, successful validation
 and consistent sample counts and timing summaries. It recognizes the
 original schema-1 receipts and the later locked receipts that added source
