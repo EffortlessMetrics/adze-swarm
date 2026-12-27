@@ -13,7 +13,7 @@ pub use interference::lexical_interference;
 mod simple;
 
 use adze_glr_core::{Action, ParseTable};
-use adze_ir::{Grammar, LexicalMetadata, SymbolId, TokenPattern};
+use adze_ir::{AFTER_SEPARATOR, Grammar, LexicalMetadata, SymbolId, TokenPattern};
 use byte_pattern::BytePattern;
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -129,6 +129,25 @@ pub(crate) fn try_generate_lexer_with_table(
         .iter()
         .map(|(lex_state, candidates)| generate_mode_arm(*lex_state, candidates))
         .collect::<Vec<_>>();
+
+    let immediate_tokens = mode_candidates
+        .values()
+        .flat_map(|mode| &mode.eligible)
+        .any(|candidate| candidate.metadata.immediate);
+    let (separation, lex_state) = if immediate_tokens {
+        let flag = AFTER_SEPARATOR;
+        if mode_candidates.keys().any(|mode| mode & flag != 0) {
+            return Err(crate::TableGenError::InvalidInput(
+                "too many lexer modes for a grammar with immediate tokens",
+            ));
+        }
+        (
+            quote! { let after_separator = lex_mode.lex_state & #flag != 0; },
+            quote! { lex_mode.lex_state & !#flag },
+        )
+    } else {
+        (quote! {}, quote! { lex_mode.lex_state })
+    };
 
     let unknown_mode_arm = quote! { _ => false, };
     let step = i32::from(LEXICAL_PRECEDENCE_STEP);
@@ -356,7 +375,8 @@ pub(crate) fn try_generate_lexer_with_table(
             }
 
             let lexer = state_ptr as *mut adze::lex::TsLexer;
-            match lex_mode.lex_state {
+            #separation
+            match #lex_state {
                 #(#mode_match_arms)*
                 #unknown_mode_arm
             }
@@ -933,11 +953,18 @@ fn generate_mode_arm(lex_state: u16, mode: &ModeCandidates) -> TokenStream {
             let word_len = ::std::cell::LazyCell::new(|| unsafe { #matcher });
         }
     });
-    let candidate_blocks = mode
+    // The order of the candidates does not decide between them, so those that
+    // allow no whitespace in front can share one condition.
+    let (immediate, ordinary): (Vec<_>, Vec<_>) = mode
         .eligible
         .iter()
-        .map(|candidate| generate_candidate_block(candidate, boundary.is_some()))
-        .collect::<Vec<_>>();
+        .partition(|candidate| candidate.metadata.immediate);
+    let block = |candidate: &&LexCandidate| generate_candidate_block(candidate, boundary.is_some());
+    let mut candidate_blocks = ordinary.iter().map(block).collect::<Vec<_>>();
+    if !immediate.is_empty() {
+        let blocks = immediate.iter().map(block);
+        candidate_blocks.push(quote! { if !after_separator { #(#blocks)* } });
+    }
 
     quote! {
         #lex_state => {

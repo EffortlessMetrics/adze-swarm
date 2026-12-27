@@ -15,6 +15,7 @@ use crate::glr_streaming_lex_contract::{
     fixed_mode_bridge_uses_only_state_zero_lex_mode,
     grammar_requires_stack_aware_streaming_lex_contract,
 };
+use crate::lex::native_callback::Adjacency;
 use crate::pure_parser::TSLanguage;
 use crate::subtree::{ChildEdge, EdgeAlias, FIELD_NONE, Subtree, SubtreeNode};
 use adze_glr_core::parse_forest::ERROR_SYMBOL;
@@ -262,6 +263,7 @@ fn parse_streaming_inner(
     let mut lex_failure_pos = None;
     let mut invalid_candidate = None;
     let mut extras = SkippedExtras::default();
+    let adjacency = Adjacency::new(language);
     let internal_lexer = |source: &str, pos, mode| {
         // An ordinary no-match in one mode can be superseded by another
         // candidate. Invalid ABI output cannot establish trustworthy
@@ -269,7 +271,7 @@ fn parse_streaming_inner(
         if invalid_candidate.is_some() {
             return None;
         }
-        match driver_candidate(language, source, pos, mode, |symbol, span| {
+        match driver_candidate(language, source, pos, mode, adjacency, |symbol, span| {
             extras.record(language, symbol, span)
         }) {
             Ok(token) => {

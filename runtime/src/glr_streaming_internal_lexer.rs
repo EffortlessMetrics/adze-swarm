@@ -6,7 +6,7 @@
 
 #![cfg(all(feature = "glr", feature = "pure-rust"))]
 
-use crate::lex::native_callback::{InvalidToken, LexContext, lex_once};
+use crate::lex::native_callback::{Adjacency, InvalidToken, LexContext, lex_once};
 use crate::pure_parser::{TSLanguage, TSLexState};
 use adze_glr_core::LexMode;
 use adze_glr_core::ts_lexer::NextToken;
@@ -99,6 +99,7 @@ pub fn lex_generated_internal_at(
         pos,
         mode,
         LexContext::SingleStep,
+        Adjacency::new(language),
         |_, _| {},
     )
     .map_err(CandidateError::public_error)
@@ -110,6 +111,7 @@ fn checked_internal_at(
     pos: usize,
     mode: LexMode,
     context: LexContext,
+    mut adjacency: Adjacency,
     mut skipped: impl FnMut(u16, std::ops::Range<usize>),
 ) -> Result<Option<NextToken>, CandidateError> {
     let lex_fn = language
@@ -130,8 +132,8 @@ fn checked_internal_at(
     // input bounds the number of calls even for single-character extras.
     while cursor < source.len() {
         let start = cursor;
-        let Some((symbol, end)) = lex_once(lex_fn, source, start, lex_mode_to_ts_lex_state(mode))
-        else {
+        let ts_mode = adjacency.mode(lex_mode_to_ts_lex_state(mode), start);
+        let Some((symbol, end)) = lex_once(lex_fn, source, start, ts_mode) else {
             return Err(StreamingInternalLexError::NoProgress { pos: start }.into());
         };
         context
@@ -147,6 +149,7 @@ fn checked_internal_at(
             })?;
         if is_extra_symbol(language, symbol) {
             skipped(symbol, start..end);
+            adjacency.skip(source, start..end);
             cursor = end;
             continue;
         }
@@ -161,12 +164,14 @@ fn checked_internal_at(
 
 /// Successful exhaustion after recognized extras proves physical EOF.
 /// A no-match, including at a NUL byte, cannot produce this candidate.
-/// `skipped` receives each extra before the token.
+/// `skipped` receives each extra before the token. `adjacency` is the state
+/// at `pos`, which callers compute once for each language.
 pub(crate) fn driver_candidate(
     language: &TSLanguage,
     input: &str,
     pos: usize,
     mode: LexMode,
+    adjacency: Adjacency,
     skipped: impl FnMut(u16, std::ops::Range<usize>),
 ) -> Result<NextToken, CandidateError> {
     let token = checked_internal_at(
@@ -175,6 +180,7 @@ pub(crate) fn driver_candidate(
         pos,
         mode,
         LexContext::GeneratedDriver,
+        adjacency,
         skipped,
     )?;
     let end = input.len() as u32; // checked_internal_at checked the full range
@@ -200,11 +206,13 @@ pub fn make_generated_internal_streaming_lexer(
     // instead of the pre-extras position the driver reports.
     let failure_pos = std::rc::Rc::new(std::cell::Cell::new(None));
     let recorded = std::rc::Rc::clone(&failure_pos);
+    let adjacency = Adjacency::new(language);
     let lexer = move |input: &str, pos: usize, mode: LexMode| match driver_candidate(
         language,
         input,
         pos,
         mode,
+        adjacency,
         |_, _| {},
     ) {
         Ok(token) => {

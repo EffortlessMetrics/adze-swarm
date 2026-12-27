@@ -192,13 +192,15 @@ impl Lowering<'_> {
         }
         // The parser prefers the lower symbol when two parse stacks lex the
         // same text differently. Literals therefore come first, so that a
-        // keyword is not read as an identifier. Declaration order follows.
+        // keyword is not read as an identifier. Every other token follows in
+        // the order of its first use, because Tree-sitter gives a tie between
+        // two patterns to the earlier one. C relies on that to read `#include`
+        // as itself and not as any directive.
         for literal in [true, false] {
             for (name, body) in &self.source.rules {
                 if self.rules.contains_key(name) || self.inline.contains(name) {
-                    if literal {
-                        self.literals(body)?;
-                    }
+                    self.parts(body, literal)
+                        .with_context(|| format!("in rule '{name}'"))?;
                 } else if literal == is_literal(body) {
                     let id = if is_token(body) {
                         self.token(body, Some(name))?
@@ -375,17 +377,18 @@ impl Lowering<'_> {
         ))
     }
 
-    /// Register the literals that `rule` uses.
-    fn literals(&mut self, rule: &JsRule) -> Result<()> {
+    /// Register the tokens written inside `rule`, either its literals or the
+    /// rest.
+    fn parts(&mut self, rule: &JsRule, literal: bool) -> Result<()> {
         if is_token(rule) {
             let empty = matches!(rule, JsRule::String { value } if value.is_empty());
-            if is_literal(rule) && !empty {
+            if is_literal(rule) == literal && !empty {
                 self.token(rule, None)?;
             }
             return Ok(());
         }
         for child in children(rule) {
-            self.literals(child)?;
+            self.parts(child, literal)?;
         }
         Ok(())
     }

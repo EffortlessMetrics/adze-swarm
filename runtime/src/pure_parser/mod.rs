@@ -28,7 +28,7 @@ mod types;
 #[cfg(test)]
 pub(crate) mod work_budget_tests;
 
-use crate::lex::native_callback::{InvalidToken, LexContext, lex_once};
+use crate::lex::native_callback::{Adjacency, InvalidToken, LexContext, lex_once};
 use helpers::{advance_point, append_sentinel, subtree_to_node};
 use progress::ProgressBudget;
 use timeout::ParseTimeout;
@@ -490,6 +490,7 @@ impl Parser {
         self.lexer = Some(Lexer {
             input: append_sentinel(source),
             context,
+            adjacency: Adjacency::new(language),
             position: 0,
             external_scanner: None,
         });
@@ -591,6 +592,9 @@ impl Parser {
 
                 // Create a subtree for the extra token
                 let token_end = position + token.length;
+                if let Some(lexer) = &mut self.lexer {
+                    lexer.adjacency.skip(source, position..token_end);
+                }
                 let end_point = advance_point(point, &source[position..token_end]);
                 let extra = Subtree {
                     symbol: token.symbol,
@@ -958,7 +962,12 @@ impl Parser {
             // The parser's sentinel is outside the callback's source. A
             // real trailing NUL remains available to the generated lexer.
             let source = &lexer.input[..lexer.input.len() - 1];
-            let Some((symbol, end)) = lex_once(lex_fn, source, position, lex_mode) else {
+            let Some((symbol, end)) = lex_once(
+                lex_fn,
+                source,
+                position,
+                lexer.adjacency.mode(lex_mode, position),
+            ) else {
                 return Token::invalid(language.eof_symbol, &source[position..]);
             };
             if let Err(error) = lexer.context.check(language, source, position, symbol, end) {
@@ -2335,6 +2344,7 @@ mod tests {
             parser.lexer = Some(Lexer {
                 input: append_sentinel(source.as_bytes()),
                 context: LexContext::GeneratedDriver,
+                adjacency: Adjacency::new(language),
                 position: 0,
                 external_scanner: None,
             });
