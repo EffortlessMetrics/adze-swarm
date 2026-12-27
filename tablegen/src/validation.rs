@@ -383,16 +383,30 @@ impl<'a> LanguageValidator<'a> {
         }
     }
 
-    fn validate_table_dimensions(&self, _errors: &mut Vec<ValidationError>) {
-        // Validate based on whether we have small or large tables
-        if !self.language.small_parse_table.is_null() {
-            // Small table validation
-            let _expected_entries =
-                self.language.state_count as usize * self.language.symbol_count as usize;
-            // Additional validation would require accessing the actual table data
-        } else if !self.language.parse_table.is_null() {
-            // Large table validation
-            // Would need to check parse_actions array length matches compressed data
+    /// States below `large_state_count` index `parse_table`. The rest go through
+    /// `small_parse_table_map` into `small_parse_table`. Table lengths are not
+    /// stored in the language, so their contents cannot be checked here.
+    fn validate_table_dimensions(&self, errors: &mut Vec<ValidationError>) {
+        let language = self.language;
+        if language.large_state_count > language.state_count {
+            errors.push(ValidationError::TableDimensionMismatch {
+                expected: language.state_count as usize,
+                actual: language.large_state_count as usize,
+            });
+        }
+        if language.parse_table.is_null() && language.small_parse_table.is_null() {
+            return; // `validate_pointers` reports this.
+        }
+        if language.large_state_count > 0 && language.parse_table.is_null() {
+            errors.push(ValidationError::NullPointer("parse_table"));
+        }
+        if language.large_state_count < language.state_count {
+            if language.small_parse_table.is_null() {
+                errors.push(ValidationError::NullPointer("small_parse_table"));
+            }
+            if language.small_parse_table_map.is_null() {
+                errors.push(ValidationError::NullPointer("small_parse_table_map"));
+            }
         }
     }
 }
@@ -510,6 +524,7 @@ mod tests {
         language.state_count = 1;
         language.field_count = 1;
         language.production_id_count = 0;
+        language.large_state_count = 1;
         language.parse_table = parse_table.as_ptr();
         language.symbol_names = symbol_names.as_ptr();
         language.symbol_metadata = symbol_metadata.as_ptr();
@@ -538,6 +553,7 @@ mod tests {
         language.state_count = 1;
         language.field_count = 1;
         language.production_id_count = 0;
+        language.large_state_count = 1;
         language.parse_table = parse_table.as_ptr();
         language.symbol_names = symbol_names.as_ptr();
         language.symbol_metadata = symbol_metadata.as_ptr();
@@ -571,6 +587,7 @@ mod tests {
         language.state_count = 1;
         language.field_count = 2;
         language.production_id_count = 0;
+        language.large_state_count = 1;
         language.parse_table = parse_table.as_ptr();
         language.symbol_names = symbol_names.as_ptr();
         language.symbol_metadata = symbol_metadata.as_ptr();
@@ -595,6 +612,7 @@ mod tests {
         let mut language = create_test_language();
         language.symbol_count = 1;
         language.state_count = 1;
+        language.large_state_count = 1;
         language.parse_table = parse_table.as_ptr();
         language.symbol_names = symbol_names.as_ptr();
         language.symbol_metadata = symbol_metadata.as_ptr();
@@ -615,6 +633,7 @@ mod tests {
         let mut language = create_test_language();
         language.symbol_count = 0;
         language.state_count = 1;
+        language.large_state_count = 1;
         language.parse_table = parse_table.as_ptr();
         language.symbol_names = symbol_names.as_ptr();
         language.symbol_metadata = symbol_metadata.as_ptr();
@@ -647,6 +666,7 @@ mod tests {
         language.state_count = 1;
         language.field_count = 1;
         language.production_id_count = 1;
+        language.large_state_count = 1;
         language.parse_table = parse_table.as_ptr();
         language.symbol_names = symbol_names.as_ptr();
         language.symbol_metadata = symbol_metadata.as_ptr();

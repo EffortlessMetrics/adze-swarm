@@ -14,6 +14,9 @@ use adze_tablegen::{CompressedParseTable, LanguageBuilder, LanguageValidator, Va
 // Helpers
 // ---------------------------------------------------------------------------
 
+/// The validator checks only that this map is present, not its contents.
+static SMALL_TABLE_MAP: [u32; 1] = [0];
+
 /// Build a `TSLanguage` with all-null pointers and sensible defaults.
 fn bare_language(symbol_count: u32, state_count: u32) -> TSLanguage {
     TSLanguage {
@@ -289,6 +292,72 @@ fn null_symbol_metadata_detected() {
         e,
         ValidationError::NullPointer("symbol_metadata")
     )));
+}
+
+/// The table errors for a language with 3 states and the given tables.
+fn table_errors(
+    large_state_count: u32,
+    large: bool,
+    small: bool,
+    map: bool,
+) -> Vec<ValidationError> {
+    let table = [0u16];
+    let mut lang = bare_language(10, 3);
+    lang.large_state_count = large_state_count;
+    if large {
+        lang.parse_table = table.as_ptr();
+    }
+    if small {
+        lang.small_parse_table = table.as_ptr();
+    }
+    if map {
+        lang.small_parse_table_map = SMALL_TABLE_MAP.as_ptr();
+    }
+    let tables = CompressedParseTable::new_for_testing(10, 3);
+    LanguageValidator::new(&lang, &tables)
+        .validate()
+        .unwrap_err()
+        .into_iter()
+        .filter(|error| {
+            *error != ValidationError::NullPointer("symbol_names")
+                && *error != ValidationError::NullPointer("symbol_metadata")
+        })
+        .collect()
+}
+
+#[test]
+fn each_state_needs_the_table_that_holds_it() {
+    let null = ValidationError::NullPointer;
+    let none: Vec<ValidationError> = vec![];
+
+    // All small, all large, and both.
+    assert_eq!(table_errors(0, false, true, true), none);
+    assert_eq!(table_errors(3, true, false, false), none);
+    assert_eq!(table_errors(1, true, true, true), none);
+
+    assert_eq!(
+        table_errors(0, false, true, false),
+        vec![null("small_parse_table_map")]
+    );
+    assert_eq!(
+        table_errors(1, true, false, true),
+        vec![null("small_parse_table")]
+    );
+    assert_eq!(
+        table_errors(1, false, true, true),
+        vec![null("parse_table")]
+    );
+}
+
+#[test]
+fn large_states_cannot_outnumber_all_states() {
+    assert_eq!(
+        table_errors(4, true, false, false),
+        vec![ValidationError::TableDimensionMismatch {
+            expected: 3,
+            actual: 4
+        }]
+    );
 }
 
 #[test]
@@ -621,6 +690,7 @@ fn fully_wired_minimal_language_validates() {
 
     let mut lang = bare_language(1, 1);
     lang.small_parse_table = spt.as_ptr();
+    lang.small_parse_table_map = SMALL_TABLE_MAP.as_ptr();
     lang.symbol_names = sym_names.as_ptr();
     lang.symbol_metadata = metadata.as_ptr();
 

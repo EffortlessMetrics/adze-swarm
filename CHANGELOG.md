@@ -59,6 +59,9 @@ for publication and install verification.
   to return a table of errors that passed validation but could not parse. Use
   `generate_language_code`. See the
   [migration notes](./tablegen/MIGRATING.md#stop-reading-parse-tables-from-languagebuildergenerate_language).
+- `adze_tablegen::LanguageValidator` reports a missing `parse_table`,
+  `small_parse_table` or `small_parse_table_map` that some state needs, and a
+  `large_state_count` above `state_count`. It used to accept them.
 - Build scripts now write [diagnostic logs](./tool/README.md#inspect-a-build)
   only when `ADZE_DEBUG_FILE` is `1` or `true`. Look for `adze-debug-*.log`
   in Cargo's `OUT_DIR`. Scripts that read `adze_debug.txt` in the project
