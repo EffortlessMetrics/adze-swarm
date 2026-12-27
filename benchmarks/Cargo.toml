@@ -5,6 +5,9 @@ license = "MIT OR Apache-2.0"
 edition = "2024"
 publish = false
 
+[features]
+product-paths = ["adze/glr", "adze/ts-compat", "adze/query"]
+
 # Benchmark classification metadata.
 # Each entry maps a bench name to its classification, status, fixture family,
 # and CI coverage.
