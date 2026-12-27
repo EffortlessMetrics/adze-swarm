@@ -102,6 +102,7 @@ fn selection_entries(node: &Subtree) -> impl Iterator<Item = SelectionEntry> + '
 }
 
 /// Compare the same keys as [`subtree_selection_key`] without storing them.
+#[cfg(all(feature = "glr", feature = "pure-rust"))]
 pub(crate) fn compare_subtrees(left: &Subtree, right: &Subtree) -> std::cmp::Ordering {
     // Derivations of one node usually part at their first child. Settle those
     // from the same leading entries without the traversal's allocations.

@@ -760,7 +760,7 @@ impl<'t> Driver<'t> {
                 if candidates.is_empty() {
                     if let Some(original) = checkpoint.take() {
                         original.restore(&mut state, &mut pos);
-                        if self.try_skip_character(&mut state, input, &mut pos) {
+                        if self.try_skip_character(&mut state, input, &mut pos)? {
                             inserts_at_pos = 0;
                             zero_width_shifts = 0;
                             continue;
@@ -897,7 +897,7 @@ impl<'t> Driver<'t> {
                     original.restore(&mut state, &mut pos);
                     eof_expected = None;
                 }
-                if self.try_skip_character(&mut state, input, &mut pos) {
+                if self.try_skip_character(&mut state, input, &mut pos)? {
                     inserts_at_pos = 0; // Reset counter after skip
                     zero_width_shifts = 0;
                     continue;
@@ -1423,8 +1423,12 @@ impl<'t> Driver<'t> {
     }
 
     /// If insertion cannot help, consume one character into an ERROR chunk.
-    #[must_use]
-    fn try_skip_character(&self, state: &mut GlrState, input: &str, pos: &mut usize) -> bool {
+    fn try_skip_character(
+        &self,
+        state: &mut GlrState,
+        input: &str,
+        pos: &mut usize,
+    ) -> Result<bool, GlrError> {
         if let Some(ch) = input.get(*pos..).and_then(|s| s.chars().next()) {
             let start = *pos;
             *pos += ch.len_utf8();
@@ -1433,11 +1437,11 @@ impl<'t> Driver<'t> {
             let node_id = state.forest.push_error_chunk((start, *pos));
 
             for head in &mut state.heads {
-                state.graph.skip(head, node_id);
+                state.graph.skip(head, node_id)?;
             }
-            true
+            Ok(true)
         } else {
-            false
+            Ok(false)
         }
     }
 
