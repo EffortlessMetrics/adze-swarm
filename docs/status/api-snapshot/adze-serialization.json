@@ -21,7 +21,7 @@
     "constant adze::concurrency_caps::normalize::MIN_CONCURRENCY {\"constant\":{\"type\":{\"primitive\":\"usize\"},\"const\":{\"expr\":\"1\",\"value\":\"1usize\",\"is_literal\":true}}}",
     "constant adze::concurrency_caps::plan::DIRECT_PARALLEL_THRESHOLD_MULTIPLIER {\"constant\":{\"type\":{\"primitive\":\"usize\"},\"const\":{\"expr\":\"2\",\"value\":\"2usize\",\"is_literal\":true}}}",
     "constant adze::document::ADZE_DOCUMENT_JSON_SCHEMA {\"constant\":{\"type\":{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"primitive\":\"str\"}}},\"const\":{\"expr\":\"\\\"adze.document.v1\\\"\",\"value\":null,\"is_literal\":true}}}",
-    "constant adze::extract_budget::TYPED_EXTRACTION_DEPTH_LIMIT {\"constant\":{\"type\":{\"primitive\":\"usize\"},\"const\":{\"expr\":\"256\",\"value\":\"256usize\",\"is_literal\":true}}}",
+    "constant adze::extract_budget::TYPED_EXTRACTION_DEPTH_LIMIT {\"constant\":{\"type\":{\"primitive\":\"usize\"},\"const\":{\"expr\":\"1024\",\"value\":\"1_024usize\",\"is_literal\":true}}}",
     "constant adze::generated_schema::FIELD_SCHEMA_FORMAT_VERSION {\"constant\":{\"type\":{\"primitive\":\"u32\"},\"const\":{\"expr\":\"1\",\"value\":\"1u32\",\"is_literal\":true}}}",
     "constant adze::glr_parser::config::DEFAULT_SAFE_DEDUP_THRESHOLD {\"constant\":{\"type\":{\"primitive\":\"usize\"},\"const\":{\"expr\":\"10\",\"value\":\"10usize\",\"is_literal\":true}}}",
     "constant adze::pure_parser::TREE_SITTER_LANGUAGE_VERSION {\"constant\":{\"type\":{\"primitive\":\"u32\"},\"const\":{\"expr\":\"15\",\"value\":\"15u32\",\"is_literal\":true}}}",

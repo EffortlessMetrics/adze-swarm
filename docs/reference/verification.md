@@ -388,7 +388,7 @@ failed initialization, crash or truncated run cannot establish a pass.
 | `streaming_replay_invariants` | 9 | Batch boundaries, actual streaming driver, malformed input, EOF and multiparse selection |
 | `reliability_campaign` | 6 | 39 rows, ten observations per row, typed values, document structure, points, fields, optional and repeated elements |
 | `reliability_streaming_glr` | 7 | Dispatch, ambiguous growth, parser reuse after failure and constructed aliases with matching and distinct visible IDs |
-| `reliability_bounded_nesting` | 6 | Typed depth 256, refusal above it, flat documents through depth 4096 and drop |
+| `reliability_bounded_nesting` | 7 | Typed depth 1024, a 1,000-term sum, refusal above it, flat documents through depth 4096 and drop |
 
 For the [generated controls](../../runtime/tests/support/generated_corpus.rs),
 look for 11 rows each on arithmetic LR and conflicted streaming GLR.

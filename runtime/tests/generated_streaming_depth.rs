@@ -30,12 +30,12 @@ fn check_depth(depth: usize) {
             assert!(matches!(
                 refusal.reason,
                 ParseErrorReason::RecursionLimit {
-                    depth: 257,
-                    limit: 256
+                    depth: 1025,
+                    limit: 1024
                 }
             ));
-            // The expression on the 257th 'if' comes before its statement.
-            let byte = PREFIX.len() * 256 + "if ".len();
+            // The expression on the 1025th 'if' comes before its statement.
+            let byte = PREFIX.len() * TYPED_EXTRACTION_DEPTH_LIMIT + "if ".len();
             assert_eq!(refusal.byte_span(), byte..byte);
             assert!(refusal.expected.is_empty());
             return;
@@ -68,7 +68,7 @@ fn check_depth(depth: usize) {
 
 #[test]
 fn test_generated_streaming_typed_boundary() {
-    assert_eq!(TYPED_EXTRACTION_DEPTH_LIMIT, 256);
+    assert_eq!(TYPED_EXTRACTION_DEPTH_LIMIT, 1024);
     assert_eq!(
         engine_dispatch_for_language(grammar::language()),
         EngineDispatch::StreamingGlr
@@ -76,7 +76,7 @@ fn test_generated_streaming_typed_boundary() {
     std::thread::Builder::new()
         .stack_size(256 * 1024)
         .spawn(|| {
-            for depth in [1, 64, 256, 257, 512, 1024, 256] {
+            for depth in [1, 64, 256, 1024, 1025, 2048, 1024] {
                 check_depth(depth);
             }
         })
