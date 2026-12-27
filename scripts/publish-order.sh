@@ -6,7 +6,7 @@ set -euo pipefail
 #
 # Usage:
 #   scripts/publish-order.sh              # Show publish order
-#   scripts/publish-order.sh --dry-run    # Also run cargo publish --dry-run
+#   scripts/publish-order.sh --dry-run    # Also package and build every crate
 #   scripts/publish-order.sh --validate   # Validate metadata only
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -26,7 +26,7 @@ Usage: publish-order.sh [OPTIONS]
 Read the ledger-selected release graph and output correct crates.io publish order.
 
 Options:
-  --dry-run     Run cargo publish --dry-run for each crate in order
+  --dry-run     Package and build every crate with dry-run-publish.sh
   --validate    Only validate metadata, don't show order
   -h, --help    Show this help
 EOF
@@ -66,23 +66,5 @@ done
 # --- Dry run ---
 if [[ "$DRY_RUN" -eq 1 ]]; then
   echo ""
-  echo "=== Running cargo publish --dry-run ==="
-  echo ""
-  failures=0
-  for c in "${ORDERED[@]}"; do
-    echo ">>> [$c] cargo publish --dry-run ..."
-    if cargo publish -p "$c" --dry-run 2>&1; then
-      echo "  ✓ $c OK"
-    else
-      echo "  ✗ $c FAILED"
-      failures=$(( failures + 1 ))
-    fi
-    echo ""
-  done
-
-  if [[ "$failures" -gt 0 ]]; then
-    echo "FAIL: $failures crate(s) failed dry-run publish."
-    exit 1
-  fi
-  echo "=== All dry-run publishes succeeded ==="
+  exec "${SCRIPT_DIR}/dry-run-publish.sh"
 fi
