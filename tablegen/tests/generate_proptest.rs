@@ -12,13 +12,13 @@
 //!  9.  symbol_metadata starts with invisible unnamed EOF
 //! 10.  hidden tokens (_prefix) have visible == false
 //! 11.  generate_language_code output is deterministic
-//! 12.  generate_language_code always contains "language" and "TSLanguage"
+//! 12.  generate_language_code defines the language for a table built from the grammar
 //! 13.  symbol_metadata length follows the parse-table symbol count
 //! 14.  small_parse_table is non-null after generation
 //! 15.  set_start_can_be_empty does not affect generated ABI version
 //! 16.  multiple externals are all counted
 
-use adze_glr_core::{LexMode, ParseTable};
+use adze_glr_core::{FirstFollowSets, LexMode, ParseTable, build_lr1_automaton};
 use adze_ir::builder::GrammarBuilder;
 use adze_ir::{ExternalToken, FieldId, Grammar, StateId, SymbolId, Token, TokenPattern};
 use adze_tablegen::generate::LanguageBuilder;
@@ -342,16 +342,19 @@ proptest! {
         prop_assert_eq!(c1, c2, "code generation must be deterministic");
     }
 
-    // 12. generate_language_code always contains "language" and "TSLanguage"
+    // 12. generate_language_code defines the language for a table built from the grammar
     #[test]
     fn code_contains_required_tokens(token_count in 1usize..5) {
         let grammar = grammar_with_tokens(token_count);
-        let table = ParseTable::default();
-        let builder = LanguageBuilder::new(grammar, table);
-        let code = builder.generate_language_code().to_string();
+        let sets = FirstFollowSets::compute(&grammar).unwrap();
+        let table = build_lr1_automaton(&grammar, &sets)
+            .unwrap()
+            .normalize_eof_to_zero()
+            .with_detected_goto_indexing();
+        let code = LanguageBuilder::new(grammar, table).generate_language_code().to_string();
 
-        prop_assert!(code.contains("language"), "code must contain 'language'");
-        prop_assert!(code.contains("TSLanguage"), "code must contain 'TSLanguage'");
+        prop_assert!(code.contains("fn tree_sitter_proptest"), "{}", code);
+        prop_assert!(code.contains("TSLanguage"), "{}", code);
     }
 
     // 13. symbol_metadata length >= 1 (at least EOF entry)
