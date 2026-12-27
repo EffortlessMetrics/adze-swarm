@@ -194,27 +194,27 @@ importing aliases or a shared ambiguity policy.
 
 `adze_tool::pure_rust_builder::build_parser_from_grammar_js` and
 `adze-gen generate --grammar grammar.js` evaluate the file and build a parser
-from the result. Four grammars from the Tree-sitter organization were compared
-with their own C parsers on complete source files. A file counts as equal when
-every node kind, field, byte range and anonymous token agrees.
+from the result. Published grammars were compared with their own C parsers on
+complete source files. A file counts as equal when every node kind, field, byte
+range and anonymous token agrees.
 
 | Grammar | Generates | Equal trees | What differs |
 | --- | --- | --- | --- |
-| JSON | yes | 293 of 294 valid files | The root starts at byte 0 when the file starts with a newline. |
+| JSON | yes | 293 of 294 valid files | The root covers the whole file, also a line break in front of the first token. |
 | Go | yes | 145 of 147 files | Empty raw strings have no content node. One tie in dynamic precedence selects another parse. |
 | JavaScript | yes | 120 of 120 files | Nothing in this sample. |
 | Python | yes | 119 of 120 files | The literal `_` keeps quotes in its node kind, and two comments before a closing block are missing. |
 | Java | yes | 118 of 120 files | Two read `>>` at the end of nested generics as a shift ([#928](https://github.com/EffortlessMetrics/adze-swarm/issues/928)). |
 | C | yes | 42 of 47 valid files | Three choose a cast over a call in `(a)(b)`. Two end a preprocessor line before the empty line after it. |
-| CSS | yes | 64 of 107 files | Descendant selectors and the colon of a pseudo-class need the external scanner. |
-| HTML, TOML | yes | none | Tag names and line ends need the external scanner. |
+| TOML | yes | 119 of 119 valid files | Nothing in this sample. |
+| CSS | yes | 104 of 107 files | The start of the root, as for JSON. |
+| HTML | yes | 102 of 109 valid files | The start of the root, as for JSON. |
 | Lua, Rust, C#, PHP | no | | A comment in `extras` consists of several tokens. |
 | Ruby | no | | `extras` as above, and a token that can match nothing. |
 | Bash, YAML | no | | They declare more than 16 external tokens. Ruby, C# and PHP do too. |
 | TypeScript | no | | It needs more than 65,534 parser states before equal states merge. |
 
-The generated Java and C parsers are large, and `rustc` needs more than four
-minutes for each.
+The generated Java and C parsers are large. `rustc` needs over a minute for each.
 
 `cargo test --locked -p adze-tool --test upstream_grammar_import` repeats the
 comparison for JSON and for two grammars that combine the features below. Add
