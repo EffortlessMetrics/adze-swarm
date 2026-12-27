@@ -412,7 +412,10 @@ impl Provenance {
                 && record["bins"] == json!([format!("{bin}{}", std::env::consts::EXE_SUFFIX)])
                 && record["version_req"] == format!("={version}")
                 && record["profile"] == "release"
-                && compiler.lines().any(|line| line == "release: 1.95.0")
+                && compiler.lines().any(|line| {
+                    line.strip_prefix("release: ")
+                        == Some(crate::local_release_receipt::INSTALL_RUST_RELEASE)
+                })
                 && !host.is_empty()
                 && hosts.next().is_none()
                 && record["target"] == host,

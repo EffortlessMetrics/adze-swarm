@@ -164,8 +164,8 @@ runtime2/
 
 ## References
 
-- [PHASE_3_PURE_RUST_GLR_RUNTIME.md](../specs/PHASE_3_PURE_RUST_GLR_RUNTIME.md)
-- [PHASE_3.3_INTEGRATION_TESTING.md](../specs/PHASE_3.3_INTEGRATION_TESTING.md)
+- [PHASE_3_PURE_RUST_GLR_RUNTIME.md](../archive/specs/PHASE_3_PURE_RUST_GLR_RUNTIME.md)
+- [PHASE_3.3_INTEGRATION_TESTING.md](../archive/specs/PHASE_3.3_INTEGRATION_TESTING.md)
 - [CLAUDE.md](../../CLAUDE.md) - Runtime2 architecture
 
 ---
