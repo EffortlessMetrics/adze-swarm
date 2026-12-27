@@ -1,0 +1,25 @@
+schema_version = "2.0"
+id = "adze.slice.875.decimal-boundary.v1"
+generation = 1
+source_issue = "issue:875"
+design_reference = "ADZE-SPEC-0005#invalid-input-diagnostics"
+change_class = "behavior_change"
+claim_boundary = "Stop a generated decimal match before a non-identifier UTF-8 scalar so the next token or error gets its own byte range. Preserve refusal of malformed UTF-8 and glued numbers or identifier continuations."
+non_goals = ["No general regex fallback, scanner change, complete Unicode identifier claim, Python grammar expansion or support promotion."]
+return_conditions = ["Rerun decimal and keyword controls in both engine profiles, the scalar oracle and decimal-only helper emission when matchers or suffix handling change."]
+owned_seams = ["runtime/tests/generated_lexer_contract.rs"]
+shared_seams = ["tablegen/src/lexer_gen.rs", "docs/reference/diagnostics-and-recovery.md"]
+forbidden_seams = ["grammars/python/src", "runtime/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0005#invalid-input-diagnostics"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
