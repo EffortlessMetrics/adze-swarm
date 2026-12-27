@@ -220,6 +220,18 @@ by default, so add it only when you set `default-features = false`. A build
 that needs only Rust parsers can use
 [`pure_rust_parsers`](../../tool/README.md#build-only-rust-parsers).
 
+#### Precedence levels above 32767
+
+The generator now reports an error for these. They used to wrap to a negative
+level and could reverse a grouping. Only the order of levels matters, so
+choose smaller numbers.
+
+#### Imported `prec.dynamic`
+
+It now scores complete trees at run time. It used to settle the conflict when
+the parser was generated. Enable `glr` for such a grammar, or give the rule a
+static level.
+
 ### `Spanned` comparisons
 
 `adze::Spanned<T>` implements `PartialEq`, `Eq` and `Hash` in 0.10.0 when

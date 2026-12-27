@@ -126,10 +126,9 @@ The last step makes the choice repeatable. It has no knowledge of what the
 input means, so add precedence or change the grammar when the choice
 matters.
 
-Dynamic precedence has no effect in generated parsers today. Their tables are
-[decoded without those scores](../reference/parser-engine-ownership.md), and
-Rust grammars have no attribute to set one. It applies only to a table that
-you build with `dynamic_prec_by_rule`.
+Dynamic precedence is the total of the scores that `#[adze::prec_dynamic(n)]`
+gives to the rules in a tree. It needs the `glr` feature. See
+[how to score a rule](../how-to/handle-precedence.md#prefer-one-reading-of-ambiguous-input).
 
 `parse_document()` also summarizes the ambiguity it found.
 See [how to handle precedence](../how-to/handle-precedence.md) and
