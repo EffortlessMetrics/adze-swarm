@@ -26,6 +26,7 @@ shared_seams = [
     "benchmarks/src/arithmetic.rs",
     "benchmarks/tests/verify_fixture_parsing.rs",
     "docs/ci/ci-lane-whitelist.md",
+    "docs/guides/PERFORMANCE_BENCHMARKING.md",
     "xtask/src/main.rs",
     "xtask/src/policy/no_panic.rs",
 ]

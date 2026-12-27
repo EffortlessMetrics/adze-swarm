@@ -140,12 +140,12 @@ fn profile_memory(
 
     let bench_filter = parser_benchmark_filter(size);
     println!("Building benchmark binary...");
-    cmd!(
+    let messages = cmd!(
         sh,
-        "cargo build -p adze-benchmarks --release --bench {PERF_BENCH_NAME}"
+        "cargo build -p adze-benchmarks --release --bench {PERF_BENCH_NAME} --message-format=json-render-diagnostics"
     )
-    .run()?;
-    let bench_binary = resolve_bench_binary(Path::new("target/release/deps"), PERF_BENCH_NAME)?;
+    .read()?;
+    let bench_binary = bench_executable(&messages, PERF_BENCH_NAME)?;
 
     // Check if heaptrack is available
     let heaptrack_available = cmd!(sh, "heaptrack --version")
@@ -169,22 +169,27 @@ fn profile_memory(
 
     println!("Using heaptrack for memory profiling...");
 
-    let output_file = target_dir.join(format!("heaptrack_{}_{}.txt", grammar.name(), size.name()));
+    let captures = tempfile::tempdir_in(&target_dir)?;
+    let capture = captures.path().join("capture");
     let command = format!(
         "heaptrack --output {} {} --bench {}",
-        output_file.display(),
+        capture.display(),
         bench_binary.display(),
         bench_filter
     );
     println!("Running heaptrack...");
     cmd!(
         sh,
-        "heaptrack --output {output_file} {bench_binary} --bench {bench_filter}"
+        "heaptrack --output {capture} {bench_binary} --bench {bench_filter}"
     )
     .run()
     .context("Failed to run heaptrack profile")?;
 
-    println!("⚠️  Heaptrack output written to {}", output_file.display());
+    let output_file = take_capture(
+        captures.path(),
+        &target_dir.join(format!("heaptrack_{}_{}", grammar.name(), size.name())),
+    )?;
+    println!("💾 Heaptrack output written to {}", output_file.display());
 
     if json_output {
         write_profile_metadata(
@@ -257,28 +262,32 @@ fn parser_benchmark_filter(size: FixtureSize) -> String {
     format!("{}/{}", PERF_BENCH_FILTER_PREFIX, size.name())
 }
 
-/// The newest build of the benchmark. Older builds stay next to it under other hashes.
-fn resolve_bench_binary(deps_dir: &Path, bench_name: &str) -> Result<PathBuf> {
-    let prefix = format!("{bench_name}-");
-    let mut newest = None;
-    for entry in std::fs::read_dir(deps_dir)
-        .with_context(|| format!("Failed to read {}", deps_dir.display()))?
-    {
-        let path = entry?.path();
-        let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-        let is_binary = path
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .is_some_and(|stem| stem.starts_with(&prefix))
-            && extension == std::env::consts::EXE_EXTENSION;
-        if is_binary {
-            let modified = path.metadata()?.modified()?;
-            newest = newest.max(Some((modified, path)));
-        }
-    }
-    newest
-        .map(|(_, path)| path)
-        .with_context(|| format!("No {bench_name} benchmark binary in {}", deps_dir.display()))
+/// Find the benchmark binary in Cargo's `--message-format=json` output. Other
+/// builds of it can sit in the same directory, so don't guess from file names.
+fn bench_executable(cargo_messages: &str, bench_name: &str) -> Result<PathBuf> {
+    cargo_messages
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|message| {
+            message["reason"] == "compiler-artifact" && message["target"]["name"] == bench_name
+        })
+        .find_map(|message| message["executable"].as_str().map(PathBuf::from))
+        .with_context(|| format!("Cargo did not report a {bench_name} binary"))
+}
+
+/// Move the one file in `dir` to `target`, keeping its last extension.
+/// heaptrack picks the extension from the compression it supports.
+fn take_capture(dir: &Path, target: &Path) -> Result<PathBuf> {
+    let files = std::fs::read_dir(dir)?
+        .map(|entry| Ok(entry?.path()))
+        .collect::<Result<Vec<_>>>()?;
+    let [capture] = files.as_slice() else {
+        anyhow::bail!("Expected one heaptrack capture, found {}", files.len());
+    };
+    let output = target.with_extension(capture.extension().unwrap_or_default());
+    std::fs::rename(capture, &output)
+        .with_context(|| format!("Failed to write {}", output.display()))?;
+    Ok(output)
 }
 
 #[derive(serde::Serialize)]
@@ -327,27 +336,33 @@ fn write_profile_metadata(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, SystemTime};
 
     #[test]
-    fn newest_benchmark_binary_is_profiled() {
-        let dir = tempfile::tempdir().unwrap();
-        resolve_bench_binary(dir.path(), "bench").unwrap_err();
-
-        let now = SystemTime::now();
-        let exe = std::env::consts::EXE_SUFFIX;
-        for (name, age) in [
-            (format!("bench-aaa{exe}"), 60),
-            (format!("bench-bbb{exe}"), 10),
-            ("bench-bbb.d".to_string(), 0),
-            (format!("bench_other-ccc{exe}"), 0),
-        ] {
-            let file = std::fs::File::create(dir.path().join(name)).unwrap();
-            file.set_modified(now - Duration::from_secs(age)).unwrap();
-        }
+    fn benchmark_binary_comes_from_cargo() {
+        let messages = r#"
+{"reason":"compiler-artifact","target":{"name":"adze"},"executable":null}
+{"reason":"compiler-artifact","target":{"name":"other"},"executable":"/t/other-1"}
+{"reason":"compiler-artifact","target":{"name":"bench"},"executable":"/t/bench-2"}
+{"reason":"build-finished","success":true}
+"#;
         assert_eq!(
-            resolve_bench_binary(dir.path(), "bench").unwrap(),
-            dir.path().join(format!("bench-bbb{exe}"))
+            bench_executable(messages, "bench").unwrap(),
+            PathBuf::from("/t/bench-2")
         );
+        bench_executable(messages, "adze").unwrap_err();
+        bench_executable("", "bench").unwrap_err();
+    }
+
+    #[test]
+    fn capture_keeps_its_compression_suffix() {
+        let dir = tempfile::tempdir().unwrap();
+        let captures = dir.path().join("new");
+        std::fs::create_dir(&captures).unwrap();
+        take_capture(&captures, &dir.path().join("heaptrack_a_small")).unwrap_err();
+
+        std::fs::write(captures.join("capture.zst"), "new").unwrap();
+        let output = take_capture(&captures, &dir.path().join("heaptrack_a_small")).unwrap();
+        assert_eq!(output, dir.path().join("heaptrack_a_small.zst"));
+        assert_eq!(std::fs::read_to_string(output).unwrap(), "new");
     }
 }

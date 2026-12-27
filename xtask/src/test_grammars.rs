@@ -237,6 +237,22 @@ pub fn download_grammar(test: &GrammarTest, target_dir: &Path) -> Result<PathBuf
     Ok(grammar_dir)
 }
 
+/// Find the `grammar.js` of a grammar in its checkout. A repository with several
+/// grammars keeps each one in its own directory, such as `typescript/`.
+pub fn grammar_js_path(checkout: &Path, name: &str) -> PathBuf {
+    let root = checkout.join("grammar.js");
+    [
+        root.clone(),
+        checkout.join(name).join("grammar.js"),
+        checkout
+            .join(format!("tree-sitter-{name}"))
+            .join("grammar.js"),
+    ]
+    .into_iter()
+    .find(|path| path.is_file())
+    .unwrap_or(root)
+}
+
 /// Read a `grammar.js`, convert it and build its parser tables.
 ///
 /// This does not run the parser.
@@ -308,7 +324,7 @@ pub fn run_corpus_tests(format: OutputFormat) -> Result<()> {
     for test in &grammars {
         println!("Testing {}...", test.name);
         let check = match download_grammar(test, &corpus_dir) {
-            Ok(dir) => check_grammar_js(&dir.join("grammar.js")),
+            Ok(dir) => check_grammar_js(&grammar_js_path(&dir, &test.name)),
             Err(error) => GrammarCheck {
                 error: Some(format!("Download error: {error:#}")),
                 ..GrammarCheck::default()
@@ -471,6 +487,26 @@ mod tests {
 
         let missing = check_grammar_js(Path::new("no/such/grammar.js"));
         assert!(missing.error.unwrap().contains("no/such/grammar.js"));
+    }
+
+    #[test]
+    fn grammar_js_is_found_in_multi_grammar_repositories() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("grammar.js");
+        assert_eq!(grammar_js_path(dir.path(), "php"), root);
+
+        for nested in ["tree-sitter-php", "php"] {
+            let nested = dir.path().join(nested);
+            fs::create_dir(&nested).unwrap();
+            fs::write(nested.join("grammar.js"), BUILDS).unwrap();
+            assert_eq!(
+                grammar_js_path(dir.path(), "php"),
+                nested.join("grammar.js")
+            );
+        }
+        assert_eq!(grammar_js_path(dir.path(), "other"), root);
+        fs::write(&root, BUILDS).unwrap();
+        assert_eq!(grammar_js_path(dir.path(), "php"), root);
     }
 
     /// A grammar that was expected to work must not count as working.

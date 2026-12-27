@@ -12,7 +12,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use xshell::{Shell, cmd};
 
-use crate::test_grammars::{STEPS, check_grammar_js};
+use crate::test_grammars::{STEPS, check_grammar_js, grammar_js_path};
 
 /// Grammars to test (start with a subset)
 const GRAMMARS: &[&str] = &[
@@ -142,7 +142,7 @@ impl CorpusRunner {
 
         let grammar_path = self.corpus_path.join(format!("tree-sitter-{grammar_name}"));
         let (status, steps_passed) = if grammar_path.exists() {
-            let check = check_grammar_js(&grammar_path.join("grammar.js"));
+            let check = check_grammar_js(&grammar_js_path(&grammar_path, grammar_name));
             let steps_passed = check.steps_passed();
             match check.error {
                 None => (TestStatus::Pass, steps_passed),
