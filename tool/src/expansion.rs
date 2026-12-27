@@ -1780,6 +1780,29 @@ mod tests {
     }
 
     #[test]
+    fn test_container_without_an_inner_type_is_a_located_error() {
+        for field in ["Vec<>", "Option<>", "Box<>", "Vec<0>", "Option<'static>"] {
+            let module: syn::ItemMod = syn::parse_str(&format!(
+                "#[adze::grammar(\"policy\")]
+                mod grammar {{
+                    #[adze::language]
+                    pub struct Policy {{
+                        pub unit: {field},
+                    }}
+                }}"
+            ))
+            .expect("module parses");
+            match generate_grammar(&module) {
+                Err(ToolError::SynError { syn_error }) => {
+                    assert_eq!(syn_error.span().start().line, 5, "{field}: {syn_error}")
+                }
+                Err(other) => panic!("expected a located error, got: {other}"),
+                Ok(_) => panic!("{field} expanded without an inner type"),
+            }
+        }
+    }
+
+    #[test]
     fn test_declared_external_and_later_types_are_accepted_as_field_types() {
         let module: syn::ItemMod = parse_quote! {
             #[adze::grammar("policy")]

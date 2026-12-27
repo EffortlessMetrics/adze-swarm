@@ -1,0 +1,29 @@
+schema_version = "2.0"
+id = "adze.slice.1128.container-inner-type.v1"
+generation = 1
+source_issue = "issue:1128"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "Refuse a grammar field whose container names no inner type, such as Vec<>, with a located error during expansion. The shared type helpers return such a type unchanged and no longer panic."
+non_goals = ["No change to accepted grammars, generated symbols, container semantics, runtime behavior or support tiers."]
+return_conditions = ["Rerun the helper and located-error controls when container extraction or field type admission changes."]
+owned_seams = [
+    "crates/common-type-ops-core/src/lib.rs",
+    "crates/common-type-ops-core/src/srp",
+    "common/tests/extract_edge_v7.rs",
+]
+shared_seams = ["tool/src/expansion.rs"]
+forbidden_seams = ["tool/src/grammar_js", "runtime/src", "macro/src", "tablegen", "ir", "glr-core", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
