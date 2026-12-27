@@ -38,6 +38,13 @@ for publication and install verification.
   and the nullable start flag.
 
 ### Added
+- The [JavaScript example grammar](./grammars/javascript/README.md) parses
+  everyday code: member assignment, arrow functions, classes, templates,
+  regular expressions, modules and comments. It still needs a semicolon between
+  statements. Its typed nodes changed shape, for example
+  `Program.statements` is now `Program.body`.
+- Parser tables with more than 65,535 action or goto entries are reduced by
+  merging compatible states before the build reports them as too large.
 - `GrammarLexer::try_next_token` distinguishes end of input from a byte that
   matches no token. Use `LexError.position` to locate the error (#1511).
 - The [configuration sample](./samples/config-dsl/README.md) walks through a
