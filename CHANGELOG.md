@@ -40,6 +40,12 @@ for publication and install verification.
   `query::ast::PatternNode::fields` no longer lists the fields nested inside
   it, so `root.fields["left"].fields["name"]` is absent. Follow
   `PatternChild::Field` in `children`, which holds the complete pattern.
+- **Breaking change for callers of the JSON tree helpers.** In
+  `adze::serialization`, `tree_to_json`, `node_to_json` and
+  `TreeSerializer::serialize_node` return `Result<_, serde_json::Error>`. Add
+  `?` or handle the error, which reports a tree nested deeper than 1,024
+  levels. Dropping such a value could overflow the stack. For deep trees, use
+  `ParseDocument::to_json_string` or `SExpressionSerializer` (#1745).
 
 ### Added
 - On Linux and macOS, `adze parse` keeps its compiled dependencies between
