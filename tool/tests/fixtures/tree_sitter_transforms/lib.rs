@@ -399,6 +399,60 @@ pub mod shapes {
             other: Pair,
             end: Pair,
         },
+        Overlap(Overlap),
+    }
+    // Each input leaves out the part that would tell two variants apart by
+    // their labels alone.
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Overlap {
+        First {
+            #[adze::leaf(text = ":")]
+            start: (),
+            tag: Tag,
+        },
+        Listed {
+            left: Dot,
+            #[adze::repeat(non_empty = true)]
+            #[adze::leaf(text = "!")]
+            marks: Vec<()>,
+            right: Pair,
+        },
+        Plain {
+            left: Dot,
+            right: Pair,
+        },
+        Swapped {
+            left: Pair,
+            right: Dot,
+            #[adze::leaf(text = "?")]
+            end: Option<()>,
+            #[adze::leaf(text = ";")]
+            stop: Option<()>,
+        },
+        Number(
+            #[adze::field("part")]
+            #[adze::leaf(pattern = "[0-9]+", transform = |v| v.parse().unwrap_or(0))]
+            u32,
+        ),
+        Compound {
+            part: Tag,
+            suffix: Option<Pair>,
+            #[adze::leaf(text = "?")]
+            end: Option<()>,
+            #[adze::leaf(text = "!")]
+            mark: Option<()>,
+            last: Option<Dot>,
+        },
+    }
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Dot {
+        #[adze::leaf(text = ".")]
+        pub dot: (),
+    }
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Tag {
+        #[adze::leaf(text = "@")]
+        pub at: (),
     }
     #[derive(Debug, PartialEq, Eq)]
     pub struct Name {
@@ -694,6 +748,48 @@ mod tests {
             assert_eq!(shapes::parse(source).unwrap(), expected, "{source}");
         }
         assert!(shapes::parse("{}f").is_err());
+
+        use super::shapes::{Dot, Overlap, Tag};
+        let dot = || Dot { dot: () };
+        let compound = |suffix| Overlap::Compound {
+            part: Tag { at: () },
+            suffix,
+            end: None,
+            mark: None,
+            last: None,
+        };
+        for (source, expected) in [
+            (
+                ".{}",
+                Overlap::Plain {
+                    left: dot(),
+                    right: pair(),
+                },
+            ),
+            (
+                ".!!{}",
+                Overlap::Listed {
+                    left: dot(),
+                    marks: vec![(), ()],
+                    right: pair(),
+                },
+            ),
+            (
+                "{}.",
+                Overlap::Swapped {
+                    left: pair(),
+                    right: dot(),
+                    end: None,
+                    stop: None,
+                },
+            ),
+            ("42", Overlap::Number(42)),
+            ("@", compound(None)),
+            ("@{}", compound(Some(pair()))),
+        ] {
+            let expected = Item::Overlap(expected);
+            assert_eq!(shapes::parse(source).unwrap(), expected, "{source}");
+        }
     }
 
     #[test]

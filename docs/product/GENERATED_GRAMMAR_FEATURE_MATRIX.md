@@ -143,9 +143,10 @@ without taking a field slot. The measure fixture also names its count field
 `Whitespace` to check that an extra with that kind cannot supply the count.
 
 An inline variant with several parts and no token of its own, such as
-`Two(Name, Pair)`, is recognized by the field labels of its children in
-order. Optional and repeated parts may be absent. The fixture
-`foreign_shapes` covers four lengths on both C backends.
+`Two(Name, Pair)`, is recognized by the field labels and node kinds of its
+children in order. Optional parts and lists that may be empty can be absent.
+The fixture `foreign_shapes` covers different lengths and overlapping labels
+on both C backends.
 
 Regenerate the C parser when updating the macro. The native tree keeps
 `source_file` as the parent of the declared type. Inline tuple regex arms

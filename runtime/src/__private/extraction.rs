@@ -140,9 +140,10 @@ pub fn inline_children<'tree>(
 }
 
 /// Whether the children of `node` are the parts of one inline variant, in order.
-/// Each part has its field label, and `false` when it may be absent.
+/// Each part has its field label, its node kind, and `false` when it may be
+/// absent. The kinds keep variants apart that share labels.
 #[cfg(not(feature = "pure-rust"))]
-pub fn has_shape(node: Node<'_>, name: &str, parts: &[(&str, bool)]) -> bool {
+pub fn has_shape(node: Node<'_>, name: &str, parts: &[(&str, &str, bool)]) -> bool {
     if node.kind() != name {
         return false;
     }
@@ -151,19 +152,20 @@ pub fn has_shape(node: Node<'_>, name: &str, parts: &[(&str, bool)]) -> bool {
     let mut more = cursor.goto_first_child();
     while more {
         if !cursor.node().is_extra() {
-            let label = cursor.field_name();
+            let part = (cursor.field_name(), cursor.node().kind());
+            let is_next = |(label, kind, _): &&(&str, &str, bool)| (Some(*label), *kind) == part;
             // Absent parts may be passed over, required ones may not.
             let Some(_) = parts
                 .by_ref()
-                .find(|(part, required)| *required || Some(*part) == label)
-                .filter(|(part, _)| Some(*part) == label)
+                .find(|next| next.2 || is_next(next))
+                .filter(is_next)
             else {
                 return false;
             };
         }
         more = cursor.goto_next_sibling();
     }
-    parts.all(|(_, required)| !required)
+    parts.all(|(_, _, required)| !required)
 }
 
 /// Strip syntax-only wrappers without recursion or per-level allocation.

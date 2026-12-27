@@ -4,18 +4,20 @@ generation = 1
 source_issue = "issue:864"
 design_reference = "ADZE-SPEC-0004#fallible-typed-extraction"
 change_class = "behavior_change"
-claim_boundary = "On the Tree-sitter backends, recognise an inline variant with several parts and no token of its own by the ordered field labels of its children."
+claim_boundary = "On the Tree-sitter backends, recognise an inline variant with several parts and no token of its own by the ordered field labels and kinds of its children."
 non_goals = ["No change to generated grammars, to the native Rust backend, to independent language providers or to support tiers."]
 return_conditions = ["Run the generated C consumer on both backends after changing inline variant dispatch or field labels."]
 owned_seams = []
 shared_seams = [
+    "common/src/lib.rs",
+    "common/src/alternatives.rs",
     "macro/src/expansion.rs",
     "runtime/src/__private/extraction.rs",
     "tool/tests/generated_tree_sitter_transforms.rs",
     "tool/tests/fixtures/tree_sitter_transforms/lib.rs",
     "docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md",
 ]
-forbidden_seams = ["ir/src", "tablegen/src", "glr-core/src", "tool/src", "common/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+forbidden_seams = ["ir/src", "tablegen/src", "glr-core/src", "tool/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
 
 [[requirement_delta]]
 requirement_id = "ADZE-SPEC-0004#fallible-typed-extraction"
