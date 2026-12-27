@@ -42,6 +42,7 @@ stability claims; rows below link to that file instead of restating tiers.
 | `parse()` / `parse_document().ast()` agreement | `example/src/fielded_precedence_typed_cst_contract.rs` | Document-extracted AST equals the typed `parse()` value for `1 + 2 * 3` | pure-rust | Proved (`test_parse_and_document_when_clean_input_ast_agrees`) |
 | Fallible leaf transforms (`try_transform`, #864) | `example/src/typed_ast_contract.rs`, `example/src/fallible_transforms.rs` | Valid values keep exact typed shape; overflowing digits return `ConversionFailed` over the token byte range from `parse()`, `parse_document().ast()`, and node-targeted extraction | pure-rust | Proved (`test_fallible_transform_overflow_structured_error`; sibling harness `runtime/tests/fallible_transforms.rs`) |
 | Inline operators and same-arity token alternatives | [Generated consumer](../../tool/tests/fixtures/native_dense_actions/alternatives.rs) | Exact values for `1+2`, `1 × 2` and selected mixed operators. The literal `_/[0-9]+/` stays distinct from a digit pattern with that display name. A tie runs no conversions. | pure-rust, GLR | Proved by [three downstream tests](#inline-rust-constructors-with-the-same-number-of-children) in `native_dense_actions` |
+| Optional and repeated parts in same-arity, precedence and single-field variants | [Generated consumer](../../tool/tests/fixtures/native_dense_actions/constructor_shapes.rs) | `[[ ],{}]` yields `Array([Array([]), Object([])])`. `print 1 2;` yields `Print([1, 2])` beside a sibling that ends in `!`. `Option<()>` and `Vec<()>` tokens stay optional in a precedence variant. A `Spanned` value ends at its last token when its last part is absent. | pure-rust, GLR | Proved by the six `constructor_shapes::` tests in `native_dense_actions`, in both consumers |
 | Generated C parser with fallible leaves | [Downstream consumer](../../tool/tests/fixtures/tree_sitter_transforms/lib.rs) | `λ 255 mm` yields a measure with count 255 and unit Mm. `λ 256 mm` fails conversion at bytes 3..6. Lexical newtypes, named and tuple fields, referenced types, enum variants and nested arithmetic preserve their typed values. | `tree-sitter-standard` and `tree-sitter-c2rust` separately | Checked by `cargo test --locked -p adze-tool --test generated_tree_sitter_transforms -- --nocapture` (1 harness, 17 tests on each backend, no ignored or filtered cases). See [C parser details](#generated-c-parser-extraction). |
 | `Option<T>` and optional fields | `example/src/optionals.rs` | Present/absent combinations of `Option<i32>`, `Spanned<Option<Number>>`, and `Option<()>` return exact values; nested span is the value range or zero-width when absent; optional-leaf overflow is `ConversionFailed` over the token range | pure-rust | Proved (`test_optional_fields_exact_values_and_overflow`) |
 | Delimited non-empty repetition (`Spanned<Vec<Spanned<String>>>`, comma) | `example/src/csv_list.rs` | `alpha, beta` yields exact `[("alpha",(0,5)),("beta",(7,11))]`, container `(0,11)`; empty/leading/trailing delimiters rejected | pure-rust | Proved (`test_delimited_nonempty_repetition_exact_values`) |
@@ -63,9 +64,13 @@ three children. In the [operator grammar](../../tool/tests/fixtures/native_dense
 even when the parser keeps both alternatives inline. This preserves the
 tree the parser selected. Use precedence annotations when grouping matters.
 
-Generated Rust extraction compares mandatory token positions shared by
-the alternatives. Whitespace extras and skipped Rust fields do not take
-a position. The comparison uses the selected terminal kind, pattern
+Generated Rust extraction checks every mandatory token that an
+alternative declares and selects the only alternative whose tokens all
+match. The alternatives need no token position in common. An optional or
+repeated part keeps its position when it is empty, so `[1, 2]` and
+`{ a: 1 }` can be `Array((), Vec<Value>, ())` and
+`Object((), Vec<Pair>, ())` in one enum. Whitespace extras and skipped
+Rust fields do not take a position. The comparison uses the selected terminal kind, pattern
 column and literal bytes without trying conversions. If the tokens cannot
 distinguish the alternatives, extraction returns an error. Give the
 variants distinct syntax or use `#[adze::no_inline]` to preserve their
@@ -85,8 +90,11 @@ instrumentation. Each direct or document call must record one engine
 selection followed by one input event on the calling thread. The default
 profile runs LR and the GLR profile runs the streaming driver, including
 when the input ends in a NUL, an emoji or an incomplete expression.
-The discriminator does not cover optional or repeated slots. Separately,
-lexical selection can make a later suffix unreachable when alternatives
+The six `constructor_shapes::` tests in the same consumers cover
+[optional and repeated parts](../../tool/tests/fixtures/native_dense_actions/constructor_shapes.rs).
+The content of such a part never identifies the constructor. An
+alternative without a mandatory token still needs `#[adze::no_inline]`
+beside others with the same number of children. Separately, lexical selection can make a later suffix unreachable when alternatives
 begin with identical regex leaves. Track that producer case in #876.
 
 ## Generated C parser extraction
