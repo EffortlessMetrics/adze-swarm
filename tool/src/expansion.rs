@@ -23,6 +23,8 @@ struct LexicalExpansion {
     // Tuple structs that hold one matched token. A named field that refers
     // to one is identified by its label and token, without a wrapper.
     token_types: HashSet<String>,
+    // The element rule and type of each list with `trailing = true`.
+    trailing_elements: Vec<(Value, Type)>,
 }
 
 fn record_wrapper_token_relation(lexical: &mut LexicalExpansion, wrapper: &str, token: &str) {
@@ -230,6 +232,94 @@ fn missing_matcher_error(attrs: &[Attribute]) -> Option<ToolError> {
         .iter()
         .find(|attr| attr.path() == &syn::parse_quote!(adze::leaf))?;
     Some(syn::Error::new_spanned(attr, MISSING_MATCHER).into())
+}
+
+/// Whether `#[adze::delimited(..., trailing = true)]` accepts one more
+/// delimiter after the last element.
+fn trailing_delimiter(params: &FieldThenParams) -> ToolResult<bool> {
+    let mut trailing = None;
+    for param in &params.params {
+        if param.path != "trailing" {
+            return Err(syn::Error::new(
+                param.path.span(),
+                format!(
+                    "unknown #[adze::delimited] option `{}`. The only option is `trailing`",
+                    param.path
+                ),
+            )
+            .into());
+        }
+        let Expr::Lit(ExprLit {
+            lit: Lit::Bool(value),
+            ..
+        }) = &param.expr
+        else {
+            return Err(
+                syn::Error::new(param.expr.span(), "`trailing` takes `true` or `false`").into(),
+            );
+        };
+        if trailing.replace(value.value).is_some() {
+            return Err(
+                syn::Error::new(param.path.span(), "`trailing` is set twice. Keep one").into(),
+            );
+        }
+    }
+    Ok(trailing.unwrap_or(false))
+}
+
+/// The rules that can match without any text.
+fn nullable_rules(rules: &Map<String, Value>) -> HashSet<&str> {
+    let mut nullable = HashSet::new();
+    loop {
+        let known = nullable.len();
+        for (name, rule) in rules {
+            if is_nullable(rule, &nullable) {
+                nullable.insert(name.as_str());
+            }
+        }
+        if nullable.len() == known {
+            return nullable;
+        }
+    }
+}
+
+fn is_nullable(rule: &Value, nullable: &HashSet<&str>) -> bool {
+    let text = |key| rule.get(key).and_then(Value::as_str);
+    let mut members = rule
+        .get("members")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten();
+    match text("type") {
+        Some("BLANK" | "REPEAT") => true,
+        Some("SYMBOL") => text("name").is_some_and(|name| nullable.contains(name)),
+        Some("SEQ") => members.all(|member| is_nullable(member, nullable)),
+        Some("CHOICE") => members.any(|member| is_nullable(member, nullable)),
+        // Tokens always have text. The other rules wrap one rule.
+        _ => rule
+            .get("content")
+            .is_some_and(|content| is_nullable(content, nullable)),
+    }
+}
+
+/// After an element without text, a trailing delimiter would stand alone.
+fn check_trailing_elements(
+    elements: &[(Value, Type)],
+    rules: &Map<String, Value>,
+) -> syn::Result<()> {
+    if elements.is_empty() {
+        return Ok(());
+    }
+    let nullable = nullable_rules(rules);
+    for (element, ty) in elements {
+        if is_nullable(element, &nullable) {
+            return Err(syn::Error::new_spanned(
+                ty,
+                "`trailing = true` needs an element that always has text. This type can be empty",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn delimiter_fields(attrs: &[Attribute]) -> impl Iterator<Item = syn::Result<FieldThenParams>> {
@@ -450,6 +540,24 @@ fn gen_field(
         )?;
 
         let delimited_params = delimiter_field(&leaf_attrs)?;
+        let trailing = delimited_params
+            .as_ref()
+            .map(trailing_delimiter)
+            .transpose()?
+            .unwrap_or(false);
+        // An absent last element looks the same as a trailing delimiter.
+        if trailing && field_optional {
+            return Err(syn::Error::new_spanned(
+                &leaf_type,
+                "`trailing = true` needs an element that is not an `Option`",
+            )
+            .into());
+        }
+        if trailing {
+            lexical
+                .trailing_elements
+                .push((field_json.clone(), leaf_type.clone()));
+        }
 
         // A named delimiter is a real grammar child. Promoting it would
         // require a corresponding unfielded child grant on the source owner.
@@ -501,11 +609,15 @@ fn gen_field(
                 !optional && rule.get("type").and_then(Value::as_str) == Some("SYMBOL")
             }))
         .then(|| {
-            json!({
+            let mut origin = json!({
                 "element_field": format!("{path}_vec_element"),
                 "item": field_json.get("name"),
                 "delimiter": delimiter_json.as_ref().and_then(|(rule, _)| rule.get("name")),
-            })
+            });
+            if let (true, Some(origin)) = (trailing, origin.as_object_mut()) {
+                origin.insert("trailing".into(), json!(true));
+            }
+            origin
         });
 
         let field_rule_non_optional = json!({
@@ -536,6 +648,7 @@ fn gen_field(
         };
 
         let mut vec_contents = if let Some((delimiter_json, delimiter_optional)) = delimiter_json {
+            let trailing_json = trailing.then(|| delimiter_json.clone());
             let delim_made_optional = if delimiter_optional {
                 json!({
                     "type": "CHOICE",
@@ -550,21 +663,31 @@ fn gen_field(
                 delimiter_json
             };
 
+            let mut members = vec![
+                first_field_rule,
+                json!({
+                    "type": "REPEAT",
+                    "content": {
+                        "type": "SEQ",
+                        "members": [
+                            delim_made_optional,
+                            field_rule,
+                        ]
+                    }
+                }),
+            ];
+            // Keep the last delimiter inside the list's own rule. After it,
+            // the next token tells another element from the end of the list.
+            // A delimiter outside would need that choice one token earlier.
+            if let Some(delimiter) = trailing_json {
+                members.push(json!({
+                    "type": "CHOICE",
+                    "members": [{ "type": "BLANK" }, delimiter]
+                }));
+            }
             json!({
                 "type": "SEQ",
-                "members": [
-                    first_field_rule,
-                    {
-                        "type": "REPEAT",
-                        "content": {
-                            "type": "SEQ",
-                            "members": [
-                                delim_made_optional,
-                                field_rule,
-                            ]
-                        }
-                    }
-                ]
+                "members": members
             })
         } else {
             // Always use REPEAT1 for the rule definition to avoid empty string issues
@@ -1758,6 +1881,25 @@ fn expand_module(
     // A third arm may refer to a terminal type declared after the enum.
     // Resolve every choice against the complete, unmodified matcher map
     // before turning any of its bindings into syntax wrappers.
+    check_trailing_elements(&lexical.trailing_elements, &rules_map).map_err(|error| {
+        let offset = error.span().byte_range().start;
+        let owner = contents
+            .iter()
+            .find(|item| item.span().byte_range().contains(&offset));
+        let (ident, fields) = match owner {
+            Some(Item::Struct(item)) => (&item.ident, &item.fields),
+            Some(Item::Enum(item)) => (&item.ident, &Fields::Unit),
+            _ => return error.into(),
+        };
+        declaration_error(
+            error.into(),
+            root_file,
+            owner.span(),
+            fields,
+            format_args!("grammar `{grammar_name}`, `{ident}`"),
+        )
+    })?;
+
     for (choice, bindings) in &variant_bindings {
         if let Some(members) = rules_map
             .get(choice)
@@ -2023,6 +2165,53 @@ mod tests {
                 Err(other) => panic!("expected a located error, got: {other}"),
                 Ok(_) => panic!("a leaf without a matcher expanded"),
             }
+        }
+    }
+
+    #[test]
+    fn test_delimited_options_are_checked() {
+        for (options, element, message) in [
+            ("trailing = 1", "Word", "`trailing` takes `true` or `false`"),
+            (
+                "trailing = true, trailing = true",
+                "Word",
+                "`trailing` is set twice",
+            ),
+            (
+                "trailling = true",
+                "Word",
+                "unknown #[adze::delimited] option `trailling`",
+            ),
+            (
+                "trailing = true",
+                "Option<Word>",
+                "needs an element that is not an `Option`",
+            ),
+            (
+                "trailing = true",
+                "MaybeWord",
+                "field `words`: `trailing = true` needs an element that always has text",
+            ),
+        ] {
+            let module: syn::ItemMod = syn::parse_str(&format!(
+                "#[adze::grammar(\"words\")]
+                mod grammar {{
+                    #[adze::language]
+                    pub struct Words {{
+                        #[adze::delimited(#[adze::leaf(text = \",\")] (), {options})]
+                        pub words: Vec<{element}>,
+                    }}
+                    pub struct Word {{
+                        #[adze::leaf(text = \"w\")]
+                        _word: (),
+                    }}
+                    pub struct MaybeWord {{
+                        pub word: Option<Word>,
+                    }}
+                }}"
+            ))
+            .expect("module parses");
+            expect_syn_error(&module, message);
         }
     }
 

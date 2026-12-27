@@ -58,6 +58,11 @@ also checks byte ranges. Parsing `alpha, beta` with
 [`csv_list`](../../example/src/csv_list.rs) yields `alpha` at `0..5` and
 `beta` at `7..11`. An empty row, a leading comma or a trailing comma fails.
 
+To accept a comma after the last element, write
+`#[adze::delimited(#[adze::leaf(text = ",")] (), trailing = true)]`. With
+[`trailing_separators`](../../example/src/trailing_separators.rs), `[a, b,] x`
+and `[a, b] x` give the same names. `[,] x` and `[a,,] x` still fail.
+
 ## Object-Like Records
 
 The [single-entry grammar](../../example/src/object_like_contract.rs) uses
