@@ -178,6 +178,7 @@ pub const SPECS: &[Spec] = &[
                         ("p", None),
                     ]),
                     plain(&[("p", None), ("q", None)]),
+                    plain(&[("q", None), ("p", None), ("q", None), ("p", None)]),
                     plain(&[("q", None), ("q", None)]),
                 ],
             ),
@@ -192,7 +193,7 @@ pub const SPECS: &[Spec] = &[
         ],
         inputs: &[
             "aaa", "ab", "abab", "a[aa]ab", "a,a,b", "a,a,[aa]", "aabaa", "aa[aa]aa", "b[aa]",
-            "[aa][aa]",
+            "[aa][aa]", "baba", "[aa]aba",
         ],
     },
 ];

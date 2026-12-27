@@ -360,6 +360,8 @@ fn queries_return_every_match_that_upstream_does() {
         "(row (q)? (p)+ @x)",
         "(row (p)? (p)+ @x)",
         "(row (p) (p)+ @x)",
+        // A required child without a capture keeps its first place.
+        "(row (q) (p)+ @x)",
         "(row (p)+ @x (p) @x)",
         "(row (q) @y (p)* @x)",
         // A predicate checks every match, not only the first.
@@ -379,12 +381,17 @@ fn queries_return_every_match_that_upstream_does() {
             return;
         }
         for pattern in patterns {
-            // A kind of another grammar is unknown to both.
-            let (Ok(native), Ok(upstream)) = (
+            let (native, upstream) = match (
                 native_matches(&case.document, pattern),
                 upstream_matches(case, pattern),
-            ) else {
-                continue;
+            ) {
+                (Ok(native), Ok(upstream)) => (native, upstream),
+                // A kind of another grammar is unknown to both.
+                (Err(_), Err(_)) => continue,
+                (native, upstream) => panic!(
+                    "{} {pattern}: only one parser refuses it: {native:?} {upstream:?}",
+                    case.spec.name
+                ),
             };
             assert_eq!(
                 native, upstream,

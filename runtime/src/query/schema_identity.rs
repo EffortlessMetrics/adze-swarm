@@ -150,10 +150,11 @@ pub enum QuerySchemaError {
     /// A pattern that captures several children matches every combination of
     /// them. Use fields or anchors, or capture fewer children.
     #[error(
-        "query matches hold more than {limit} captured nodes; use fields, anchors or fewer captures"
+        "query went through more than {limit} captured nodes; use fields, anchors or fewer captures"
     )]
     TooManyMatches {
-        /// Captured nodes allowed beyond the first match of each pattern and node.
+        /// The limit that was reached: captured nodes in the matches after the
+        /// first one of each pattern and node, or in dropped shorter forms.
         limit: usize,
     },
 }

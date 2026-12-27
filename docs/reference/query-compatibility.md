@@ -87,6 +87,9 @@ then test each match on its own.
 - A child without a capture adds no match of its own. It can only move the
   start of a later run: `(row (q)? (p)+ @x)` on `p q p` gives one match for
   each `p`, because the second run is the first one after `q`.
+  A required child without a capture keeps its first place, as in Tree-sitter:
+  `(row (q) (p)+ @x)` on `q p q p` gives only the first `p`. Capture `q` to
+  get both.
 - An optional or repeated child can be left out. A match whose captures all
   appear in another match of the same node is dropped, so the longest one
   remains. Tree-sitter does the same, but can keep a shorter match that it

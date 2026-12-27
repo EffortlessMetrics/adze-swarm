@@ -162,6 +162,18 @@ fn test_dense_sibling_search_uses_linear_memory() {
             over.push(("QueryMatcher", format!("{width} {terms}"), peak));
         }
     }
+    // Each repetition keeps its first way. Listing every pair first would
+    // pass the match limit and lose the match.
+    let nested = node(1, vec![node(2, vec![node(3, vec![]); 2_100])]);
+    let query = compile_query("(a (b (c) @x (c) @y)+)", &grammar).unwrap();
+    let peak = peak_bytes(|| {
+        let matches = QueryMatcher::new(&query).matches(&nested);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].captures.len(), 2);
+    });
+    if peak >= 2 * 1024 * 1024 {
+        over.push(("QueryMatcher", "nested pairs".to_owned(), peak));
+    }
     let dense = both.iter().chain(&anchored).map(|case| (case, &tree));
     for ((text, expected), tree) in dense.chain([(&far, &far_tree), (&far_anchored, &far_tree)]) {
         let query = compile_query(text, &grammar).unwrap();
