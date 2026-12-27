@@ -80,15 +80,18 @@ impl SimpleGrammarJsParser {
             return Ok(None);
         }
         let wrapped;
-        let content = if !self.content.contains("module.exports") {
-            let body = self.content.trim_end().trim_end_matches(';');
-            wrapped = format!("module.exports = grammar({body}\n);");
-            &wrapped
-        } else {
-            &self.content
-        };
-        let source = super::parser_v2::grammar_source(content)
-            .context("reading outer inline rules in grammar.js")?;
+        let (content, source) =
+            if let Some(source) = super::parser_v2::exported_grammar(&self.content)? {
+                (&self.content, source)
+            } else {
+                let body = self.content.trim_end().trim_end_matches(';');
+                wrapped = format!("module.exports = grammar({body}\n);");
+                (
+                    &wrapped,
+                    super::parser_v2::grammar_source(&wrapped)
+                        .context("reading outer inline rules in grammar.js")?,
+                )
+            };
         if super::parser_v2::inline_rules(&source.body)?.is_empty() {
             return Ok(None);
         }

@@ -139,6 +139,7 @@ impl BuildPipeline {
     fn prepare_grammar(&mut self) -> Result<FirstFollowSets> {
         // Desugar pattern wrappers into unit productions before computing sets
         // so the LR items expose terminal lookaheads.
+        super::declared_inline::validate_source(&self.grammar)?;
         desugar_pattern_wrappers(&mut self.grammar)?;
         super::declared_inline::lower(&mut self.grammar, &self.vectors)?;
         // A wrapper can add a rule to an existing bucket, changing the

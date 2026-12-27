@@ -359,6 +359,8 @@ fn an_unrelated_word_in_a_legacy_fragment_does_not_require_an_export() {
     for input in [
         fragment.to_owned(),
         format!("// header\n{fragment}"),
+        format!("// module.exports\n{fragment}"),
+        fragment.replace("'inline'", "'module.exports'"),
         format!("{fragment};"),
     ] {
         let parsed = adze_tool::parse_grammar_js(&input).unwrap();
@@ -387,9 +389,27 @@ fn an_unused_declaration_does_not_erase_an_invalid_reference() {
         source.rules.get_mut(&dead).unwrap()[0].rhs = vec![slot];
         let mut ordinary = source.clone();
         ordinary.inline_rules.clear();
-        assert!(build_parser(ordinary, options(&old_dir, true)).is_err());
+        let native = build_parser(ordinary, options(&old_dir, true)).expect_err("invalid source");
         let err =
             build_parser(source, options(&old_dir, true)).expect_err("removed invalid syntax");
+        // FIRST/FOLLOW rejects malformed terminals with a typed error.
+        // Ordinary table construction currently stringifies an unknown goto.
+        // Substitution must retain a typed cause for all three cases.
+        assert!(format!("{native:#}").contains("symbol "), "{native:#}");
+        if role != "nonterminal" {
+            assert!(
+                matches!(
+                    native.downcast_ref::<adze_glr_core::GLRError>(),
+                    Some(adze_glr_core::GLRError::InvalidSymbolState { .. })
+                ),
+                "{native:#}"
+            );
+        }
+        assert!(
+            matches!(err.downcast_ref::<adze_glr_core::GLRError>(),
+            Some(adze_glr_core::GLRError::InvalidSymbolState{operation}) if operation.contains("inlined")&&operation.contains("symbol ")),
+            "{err:#}"
+        );
         let diagnostic = format!("{err:#}");
         for term in ["inline", "dead", role] {
             assert!(diagnostic.contains(term), "{diagnostic}");
@@ -531,4 +551,94 @@ fn json_roles_cannot_disappear_while_an_inline_rule_is_removed() {
         input.as_object_mut().unwrap().remove(role);
     }
     assert!(!dir.path().join("grammar_roles").exists());
+}
+
+#[test]
+fn generated_wrappers_cannot_adopt_dangling_source_aliases() {
+    use adze_ir::Symbol;
+    let mut g = pair();
+    let id = g.find_symbol_by_name("pair").unwrap();
+    let root = g.start_symbol().unwrap();
+    let adze_ir::Symbol::Terminal(token) = g.rules[&id][0].rhs[0] else {
+        panic!("fixture token")
+    };
+    g.rules.get_mut(&id).unwrap().clear();
+    g.wrapper_token_relations.insert(id, token);
+    assert_eq!(g.rules[&root][0].rhs[0], Symbol::NonTerminal(id));
+    let stale = adze_ir::ProductionId(g.rules[&root][0].production_id.0 + 1);
+    g.alias_sequences.insert(
+        stale,
+        adze_ir::AliasSequence {
+            aliases: vec![Some("b".into())],
+        },
+    );
+    g.max_alias_sequence_length = 1;
+    refused(g, &["inline", "alias", "production"]);
+}
+
+#[test]
+fn a_nested_rank_cannot_disappear_before_the_inline_guard() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = r#"module.exports = grammar({name:'ranked',inline:$=>[$.pair],
+        rules:{source_file:$=>$.pair,pair:$=>choice(prec.dynamic(3,'a'),'b')}});"#;
+    let path = dir.path().join("grammar.js");
+    std::fs::write(&path, source).unwrap();
+    let json = json!({"name":"ranked","start_symbol":"source_file","inline":["pair"],"rules":{
+        "source_file":{"type":"SYMBOL","name":"pair"},
+        "pair":{"type":"CHOICE","members":[{"type":"PREC_DYNAMIC","value":3,"content":{"type":"STRING","value":"a"}},{"type":"STRING","value":"b"}]}
+    }});
+    for result in [
+        build_parser_from_grammar_js(&path, options(&dir, true)),
+        build_parser_from_json(json.to_string(), options(&dir, false)),
+    ] {
+        let err = result.expect_err("lost precedence");
+        let diagnostic = format!("{err:#}");
+        for term in ["inline", "pair", "precedence"] {
+            assert!(diagnostic.contains(term), "{diagnostic}");
+        }
+    }
+    assert!(!dir.path().join("grammar_ranked").exists());
+}
+
+#[test]
+fn a_declared_rule_in_the_wrong_bucket_cannot_lose_an_alternative() {
+    let mut g = words()
+        .rule("source_file", vec!["pair", "stop"])
+        .rule("pair", vec!["a"])
+        .rule("pair", vec!["b"])
+        .rule("other", vec!["a"])
+        .inline("pair")
+        .build();
+    let pair = g.find_symbol_by_name("pair").unwrap();
+    let other = g.find_symbol_by_name("other").unwrap();
+    let arm = g.rules.get_mut(&pair).unwrap().pop().unwrap();
+    g.rules.get_mut(&other).unwrap().push(arm);
+    refused(g, &["inline", "pair", "other"]);
+}
+
+#[test]
+fn a_terminal_without_a_native_token_cannot_vanish_with_its_owner() {
+    use adze_ir::{Symbol, SymbolId};
+    let mut g = words()
+        .rule("source_file", vec!["a"])
+        .rule("dead", vec!["b"])
+        .inline("dead")
+        .build();
+    let dead = g.find_symbol_by_name("dead").unwrap();
+    g.rules.get_mut(&dead).unwrap()[0].rhs = vec![Symbol::Terminal(SymbolId(50))];
+    let mut ordinary = g.clone();
+    ordinary.inline_rules.clear();
+    let dir = tempfile::tempdir().unwrap();
+    let err = build_parser(ordinary, options(&dir, false)).expect_err("unregistered terminal");
+    for err in [
+        err,
+        build_parser(g, options(&dir, false)).expect_err("removed invalid terminal"),
+    ] {
+        assert!(
+            matches!(err.downcast_ref::<adze_tablegen::TableGenError>(),
+        Some(adze_tablegen::TableGenError::InvalidTable(detail)) if detail.contains("terminal") && detail.contains("symbol 50")),
+            "{err:#}"
+        );
+    }
+    assert!(!dir.path().join("grammar_inlined").exists());
 }

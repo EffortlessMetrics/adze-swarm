@@ -46,6 +46,33 @@ fn dependencies(rule: &Rule, declared: &BTreeSet<SymbolId>) -> Result<BTreeSet<S
     Ok(edges)
 }
 
+/// An orphaned positional record must not attach to a wrapper created
+/// later. Verify original owners, including buckets with no inline edge.
+pub(super) fn validate_source(grammar: &Grammar) -> Result<()> {
+    if grammar.inline_rules.is_empty() {
+        return Ok(());
+    }
+    let mut unclaimed: BTreeSet<_> = grammar.alias_sequences.keys().copied().collect();
+    for (&owner, rules) in &grammar.rules {
+        for rule in rules {
+            ensure!(
+                rule.lhs == owner,
+                "inline input stores rule '{}' under '{}'",
+                label(grammar, rule.lhs),
+                label(grammar, owner)
+            );
+            unclaimed.remove(&rule.production_id);
+        }
+    }
+    if let Some(id) = unclaimed.first() {
+        bail!(
+            "inline input has alias data for missing production {}",
+            id.0
+        );
+    }
+    Ok(())
+}
+
 fn order(
     grammar: &Grammar,
     declared: &BTreeSet<SymbolId>,
@@ -113,28 +140,58 @@ fn order(
         // This includes declarations without consumers. These slots
         // disappear before the executable table validates symbol roles.
         for symbol in rules.iter().flat_map(|rule| &rule.rhs) {
-            match symbol {
-                Symbol::NonTerminal(child) => ensure!(
-                    owners.contains(child),
-                    "inline rule '{name}' has no nonterminal {}",
-                    child.0
-                ),
-                Symbol::External(child) => ensure!(
-                    scanner_ids.contains(child),
-                    "inline rule '{name}' has no external scanner slot {}",
-                    child.0
-                ),
-                Symbol::Terminal(child) => ensure!(
-                    !owners.contains(child)
-                        && (child.0 != 0
-                            || grammar.tokens.contains_key(child)
-                            || scanner_ids.contains(child)),
-                    "inline rule '{name}' has an invalid terminal {}",
-                    child.0
-                ),
+            let (child, role) = match *symbol {
+                Symbol::NonTerminal(child) if !owners.contains(&child) => (child, "nonterminal"),
+                Symbol::External(child) if !scanner_ids.contains(&child) => {
+                    (child, "external scanner slot")
+                }
+                Symbol::Terminal(child) if owners.contains(&child) => (child, "terminal"),
+                Symbol::Terminal(child)
+                    if !grammar.tokens.contains_key(&child) && !scanner_ids.contains(&child) =>
+                {
+                    if child.0 != 0 {
+                        // FIRST admits RHS-only terminals but the native
+                        // language requires a lexical or scanner declaration.
+                        return Err(adze_tablegen::TableGenError::InvalidTable(format!(
+                            "grammar '{}' inline rule '{name}' has no terminal declaration for symbol {}",grammar.name,child.0
+                        )).into());
+                    }
+                    (child, "terminal")
+                }
                 // Substitution rejects unnormalized composites below.
-                _ => {}
-            }
+                _ => continue,
+            };
+            let operation = format!(
+                "grammar '{}' inline rule '{name}' uses symbol {} as an invalid {role}",
+                grammar.name, child.0
+            );
+            let error = if matches!(symbol, Symbol::NonTerminal(_))
+                && (grammar.tokens.contains_key(&child) || scanner_ids.contains(&child))
+            {
+                adze_glr_core::GLRError::from(GrammarError::SymbolCategoryMismatch {
+                    symbol: child,
+                    referencing_rule: id,
+                    referenced_as: "nonterminal",
+                    defined_as: if grammar.tokens.contains_key(&child) {
+                        "token"
+                    } else {
+                        "external token"
+                    },
+                })
+            } else if matches!(symbol, Symbol::Terminal(_))
+                && owners.contains(&child)
+                && !grammar.tokens.contains_key(&child)
+            {
+                adze_glr_core::GLRError::from(GrammarError::SymbolCategoryMismatch {
+                    symbol: child,
+                    referencing_rule: id,
+                    referenced_as: "terminal",
+                    defined_as: "rule",
+                })
+            } else {
+                adze_glr_core::GLRError::InvalidSymbolState { operation }
+            };
+            return Err(error).with_context(|| format!("invalid inline rule '{name}'"));
         }
     }
 
@@ -170,11 +227,6 @@ fn order(
         ensure!(
             !fixed.contains(&owner),
             "cannot inline through retained field origins on '{}'",
-            label(grammar, owner)
-        );
-        ensure!(
-            rules.iter().all(|rule| rule.lhs == owner),
-            "invalid inline owner '{}'",
             label(grammar, owner)
         );
         if !declared.contains(&owner) {
@@ -388,13 +440,6 @@ impl Productions {
                     id.0
                 );
             }
-        }
-        for id in grammar.alias_sequences.keys() {
-            ensure!(
-                positions.contains_key(id),
-                "inline input has alias data for missing production {}",
-                id.0
-            );
         }
         Ok(Self {
             occupied: positions.into_keys().collect(),

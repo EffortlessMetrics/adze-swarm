@@ -49,6 +49,10 @@ impl GrammarSource<'_> {
 /// The file builder may try either importer. Share lexical boundaries and
 /// scanner ordinals so a retry cannot change the meaning of a declaration.
 pub(super) fn grammar_source(content: &str) -> Result<GrammarSource<'_>> {
+    exported_grammar(content)?.context("Could not find module.exports = grammar(...) pattern")
+}
+
+pub(super) fn exported_grammar(content: &str) -> Result<Option<GrammarSource<'_>>> {
     let declaration = Regex::new(r"^module\.exports\s*=\s*grammar\s*\(\s*")?;
     let mut start = None;
     let mut constants = Vec::new();
@@ -76,7 +80,7 @@ pub(super) fn grammar_source(content: &str) -> Result<GrammarSource<'_>> {
         },
         |span| comments.push(span),
     )?;
-    let start = start.context("Could not find module.exports = grammar(...) pattern")?;
+    let Some(start) = start else { return Ok(None) };
     let preamble = blank_comments(
         content
             .get(..declaration_at)
@@ -89,11 +93,11 @@ pub(super) fn grammar_source(content: &str) -> Result<GrammarSource<'_>> {
     let mut comments = Vec::new();
     let end = ImprovedGrammarJsParser::scan_boundary(body, ')', |span| comments.push(span))?;
     let body = body.get(..end).context("Invalid grammar end")?;
-    Ok(GrammarSource {
+    Ok(Some(GrammarSource {
         body: blank_comments(body, comments)?,
         preamble,
         constants,
-    })
+    }))
 }
 
 fn blank_comments(
