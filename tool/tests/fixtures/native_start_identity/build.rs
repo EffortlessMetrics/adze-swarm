@@ -242,6 +242,7 @@ fn main() {
         ("fork_gaps", "aa;", false, 1),
         ("fork_separator", ";", false, 1),
         ("fork_list", ";", true, 1),
+        ("fork_wrapped", ";", true, 1),
         ("fork_line", ";", true, 1),
         ("fork_pair", ";", false, 2),
         ("fork_list_pair", ";", true, 2),
@@ -261,8 +262,12 @@ fn main() {
             .token(required, required)
             .token("qq", "qq")
             .token("rr", "rr")
-            .token("t", "t")
-            .extra("t");
+            .token("t", "t");
+        let gaps = if name == "fork_wrapped" {
+            gaps.rule("trivia", vec!["t"]).extra("trivia")
+        } else {
+            gaps.extra("t")
+        };
         let gaps = if name == "fork_line" {
             gaps.token("nl", "\n")
         } else {

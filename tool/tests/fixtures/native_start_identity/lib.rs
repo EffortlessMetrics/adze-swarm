@@ -80,6 +80,13 @@ mod candidate_fault {
         ));
     }
 
+    mod fork_wrapped {
+        include!(concat!(
+            env!("OUT_DIR"),
+            "/grammar_fork_wrapped/parser_fork_wrapped.rs"
+        ));
+    }
+
     mod fork_line {
         include!(concat!(
             env!("OUT_DIR"),
@@ -255,62 +262,66 @@ mod candidate_fault {
                 Self(node.start_byte..node.end_byte)
             }
         }
-        let mut id = fork_list::START_IDENTITY;
-        let original = id.language;
-        let mut fixed = *original;
-        fixed.lex_fn = None;
-        let fixed = Box::leak(Box::new(fixed));
-        assert_eq!(
-            engine_dispatch_for_language(fixed),
-            EngineDispatch::LegacyGlrWithoutLexFn
-        );
-        for language in [original, fixed] {
-            id.language = language;
-            for (source, span) in [("x", 0..1), ("tx", 1..2), ("xt", 0..1), ("txtt", 1..2)] {
-                let doc =
-                    parse_document_with_identity(source, language, Some(&id), "fork_list").unwrap();
-                assert_eq!(
+        for (mut id, name) in [
+            (fork_list::START_IDENTITY, "fork_list"),
+            (fork_wrapped::START_IDENTITY, "fork_wrapped"),
+        ] {
+            let original = id.language;
+            let mut fixed = *original;
+            fixed.lex_fn = None;
+            let fixed = Box::leak(Box::new(fixed));
+            assert_eq!(
+                engine_dispatch_for_language(fixed),
+                EngineDispatch::LegacyGlrWithoutLexFn
+            );
+            for language in [original, fixed] {
+                id.language = language;
+                for (source, span) in [("x", 0..1), ("tx", 1..2), ("xt", 0..1), ("txtt", 1..2)] {
+                    let doc =
+                        parse_document_with_identity(source, language, Some(&id), name).unwrap();
+                    assert_eq!(
+                        doc.outcome(),
+                        adze::document::ParseOutcome::Complete,
+                        "{source:?} fixed={}: {doc:?}",
+                        language.lex_fn.is_none()
+                    );
+                    let root = doc.tree().root();
+                    assert_eq!(root.byte_range(), span);
+                    assert_eq!(root.child(0).unwrap().byte_range(), span);
+                    assert!(root.child(1).is_none());
+                    assert!(doc.ambiguities().is_empty());
+                    assert_eq!(
+                        parse_with_identity::<RootSpan>(source, language, Some(&id))
+                            .unwrap()
+                            .0,
+                        span
+                    );
+                    assert_eq!(doc.ast::<RootSpan>().unwrap().0, span);
+                }
+            }
+            id.language = fixed;
+            for (source, span) in [
+                ("x ", 1..2),
+                ("x t", 1..2),
+                ("xt ", 2..3),
+                ("xt t", 2..3),
+                ("xt@", 2..3),
+                ("xt\0", 2..3),
+                ("xt😀", 2..6),
+            ] {
+                let doc = parse_document_with_identity(source, fixed, Some(&id), name).unwrap();
+                assert_ne!(
                     doc.outcome(),
                     adze::document::ParseOutcome::Complete,
-                    "{source:?} fixed={}: {doc:?}",
-                    language.lex_fn.is_none()
+                    "{source:?}"
                 );
-                let root = doc.tree().root();
-                assert_eq!(root.byte_range(), span);
-                assert_eq!(root.child(0).unwrap().byte_range(), span);
-                assert!(root.child(1).is_none());
-                assert!(doc.ambiguities().is_empty());
-                assert_eq!(
-                    parse_with_identity::<RootSpan>(source, language, Some(&id))
-                        .unwrap()
-                        .0,
-                    span
-                );
-                assert_eq!(doc.ast::<RootSpan>().unwrap().0, span);
-            }
-        }
-        id.language = fixed;
-        for (source, span) in [
-            ("x ", 1..2),
-            ("x t", 1..2),
-            ("xt ", 2..3),
-            ("xt t", 2..3),
-            ("xt@", 2..3),
-            ("xt\0", 2..3),
-            ("xt😀", 2..6),
-        ] {
-            let doc = parse_document_with_identity(source, fixed, Some(&id), "fork_list").unwrap();
-            assert_ne!(
-                doc.outcome(),
-                adze::document::ParseOutcome::Complete,
-                "{source:?}"
-            );
-            assert_eq!(doc.diagnostics()[0].byte_span(), span, "{source:?}");
-            for errors in [
-                doc.ast::<RootSpan>().unwrap_err(),
-                parse_with_identity::<RootSpan>(source, fixed, Some(&id)).unwrap_err(),
-            ] {
-                assert_eq!(errors[0].byte_span(), span, "{source:?}");
+                assert_eq!(doc.diagnostics()[0].byte_span(), span, "{source:?}");
+                for errors in [
+                    doc.ast::<RootSpan>().unwrap_err(),
+                    parse_with_identity::<RootSpan>(source, fixed, Some(&id)).unwrap_err(),
+                ] {
+                    assert_eq!(errors[0].byte_span(), span, "{source:?}");
+                }
             }
         }
     }

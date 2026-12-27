@@ -61,8 +61,33 @@ pub(super) fn parse(
     crate::__private::engine_observation::record(
         crate::__private::engine_observation::Event::TokenInput,
     );
+    // An extra declared through a lexical rule can name a terminal with
+    // no parser action. Those tokens belong to the lexer alone. Preserve
+    // every terminal used by the automaton, including extra self-loops
+    // and symbols that are semantic on only some branches.
+    let extras = table
+        .extras
+        .iter()
+        .chain(&table.grammar.extras)
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>();
+    let lexical_extras = extras
+        .iter()
+        .copied()
+        .filter(|symbol| {
+            *symbol != table.eof_symbol
+                && table.is_terminal(*symbol)
+                && table.symbol_to_index.get(symbol).is_some_and(|&col| {
+                    table.action_table.iter().all(|row| {
+                        row.get(col)
+                            .is_some_and(|cell| cell.iter().all(|action| !action.uses_lookahead()))
+                    })
+                })
+        })
+        .collect::<std::collections::BTreeSet<_>>();
     let supplied = tokens
         .iter()
+        .filter(|(symbol, ..)| !lexical_extras.contains(symbol))
         .map(|&(symbol, start, end)| (u32::from(symbol.0), start, end));
     let forest = driver.parse_tokens(supplied.chain([final_token]));
     failure.checkpoint = driver.input_checkpoint();
@@ -76,17 +101,15 @@ pub(super) fn parse(
         return materialize_roots(&forest, roots, language, &table, &table.grammar);
     };
     if furthest != eof {
-        // Same-state extra shifts consume tokens without growing the
-        // semantic span. Require a contiguous suffix of those tokens.
+        // Lexical extras and same-state extra shifts consume tokens without
+        // growing the semantic span. Require a contiguous suffix of extras.
         // Whitespace skipped by the compatibility lexer leaves a gap.
         let mut covered = furthest;
         for &(symbol, start, end) in &tokens {
             if end <= furthest {
                 continue;
             }
-            if start != covered
-                || !(table.extras.contains(&symbol) || table.grammar.extras.contains(&symbol))
-            {
+            if start != covered || !extras.contains(&symbol) {
                 break;
             }
             covered = end;
