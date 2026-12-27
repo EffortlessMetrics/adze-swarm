@@ -27,6 +27,7 @@ shared_seams = [
     "tool/tests/lexer_admission.rs",
     "tool/tests/build_pipeline_edge_cases.rs",
     "tool/tests/test_externals_support.rs",
+    "tool/tests/compiler_identity_import_v1.rs",
     "cli/tests/leaf_diagnostics.rs",
     "cli/tests/grammar_diagnostics.rs",
     "cli/README.md",
