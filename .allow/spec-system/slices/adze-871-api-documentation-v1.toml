@@ -23,6 +23,7 @@ shared_seams = [
     "cli/src/main.rs",
     "glr-core/src/automaton/mod.rs",
     "glr-core/src/conflict_inspection.rs",
+    "glr-core/src/lexical_commitment.rs",
     "glr-core/src/lib.rs",
     "ir/src/lib.rs",
     "tablegen/src/field_projection.rs",

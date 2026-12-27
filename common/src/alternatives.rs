@@ -143,6 +143,15 @@ fn type_syntax(ty: &Type, token: bool) -> String {
     }
 }
 
+/// Whether a list field must have an element, as the generator decides it.
+#[must_use]
+pub fn is_non_empty_list(attrs: &[Attribute]) -> bool {
+    attrs
+        .iter()
+        .find(|attr| attr.path() == &syn::parse_quote!(adze::repeat))
+        .is_some_and(is_non_empty)
+}
+
 /// Lowering treats every value but `true` like the default.
 fn is_non_empty(repeat: &Attribute) -> bool {
     repeat

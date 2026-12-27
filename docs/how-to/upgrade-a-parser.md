@@ -224,6 +224,12 @@ In `adze::query::ast`, `PatternNode::fields` lists only the node's own fields.
 A lookup such as `root.fields["left"].fields["name"]` finds nothing. Follow
 `PatternChild::Field` in `children` instead.
 
+#### Reasons for choosing a reading
+
+`adze::glr_parser::SelectionReason` is now `#[non_exhaustive]`, so that later
+releases can add a reason. Add a `_ =>` arm to a `match` on it. Comparing with
+`==` works as before.
+
 #### `adze-tool` without default features
 
 The `cli` module and the `adze-gen` command need the `cli` feature. It is on
