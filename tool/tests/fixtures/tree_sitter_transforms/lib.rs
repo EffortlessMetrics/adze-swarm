@@ -136,6 +136,19 @@ pub mod separator {
     }
 }
 
+/// The last delimiter can stand after the last element.
+#[adze::grammar("foreign_trailing")]
+pub mod trailing {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub struct List {
+        #[adze::repeat(non_empty = true)]
+        #[adze::delimited(#[adze::leaf(text = ",")] (), trailing = true)]
+        #[adze::leaf(pattern = "[a-z]+", transform = |s| s.to_owned())]
+        pub words: Vec<String>,
+    }
+}
+
 #[adze::grammar("foreign_container_leaf")]
 pub mod container_leaf {
     #[derive(Debug, PartialEq, Eq)]
@@ -279,6 +292,10 @@ mod tests {
     #[test]
     fn exact_value() {
         assert_eq!(super::separator::parse("a,b,c").unwrap().words, ["a", "b", "c"]);
+        for source in ["a,b", "a,b,"] {
+            assert_eq!(super::trailing::parse(source).unwrap().words, ["a", "b"]);
+        }
+        assert!(super::trailing::parse("a,b,,").is_err());
         for (source, count, unit) in [
             ("λ 255 mm", 255, Unit::Mm),
             ("λ0cm", 0, Unit::Cm),

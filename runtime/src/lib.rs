@@ -1413,7 +1413,21 @@ fn repeat_inputs(
                             ));
                             pending.push(Work::Contents(first, at));
                         }
-                        _ => pending.push(Work::Siblings(&node.children, at, Selection::Top)),
+                        // Once one child carries the element field, every
+                        // element does. The rest are delimiters, including
+                        // one after the last element.
+                        _ => {
+                            let fielded = node
+                                .children
+                                .iter()
+                                .any(|n| !n.is_extra && n.field_id.is_some());
+                            let selection = if fielded {
+                                Selection::Tail
+                            } else {
+                                Selection::Top
+                            };
+                            pending.push(Work::Siblings(&node.children, at, selection));
+                        }
                     }
                 }
                 Work::Siblings(children, at, selection) => {

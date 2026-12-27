@@ -137,6 +137,14 @@ pub fn prec_right(
 /// with the numbers in that order and `visited` set to `false`. An empty
 /// string or a trailing comma fails.
 ///
+/// Add `trailing = true` after the separator to accept one more after the
+/// last element, as in `9,0,42,`. The list has the same elements either way.
+/// A lone or doubled separator still fails.
+///
+/// ```rust,ignore
+/// #[adze::delimited(#[adze::leaf(text = ",")] (), trailing = true)]
+/// ```
+///
 /// ```rust,ignore
 /// #[adze::grammar("readings")]
 /// pub mod readings {

@@ -39,6 +39,7 @@ pub mod right_associative_power;
 pub mod streaming_lex_modes;
 pub mod test_precedence;
 pub mod test_whitespace;
+pub mod trailing_separators;
 pub mod typed_ast_contract;
 pub mod words;
 

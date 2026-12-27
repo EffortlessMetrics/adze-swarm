@@ -48,6 +48,9 @@ for publication and install verification.
   for the location, the size limit and how to turn it off (#1067).
 - `GrammarLexer::try_next_token` distinguishes end of input from a byte that
   matches no token. Use `LexError.position` to locate the error (#1511).
+- `#[adze::delimited(#[adze::leaf(text = ",")] (), trailing = true)]` accepts
+  one separator after the last element of a list, as in `[a, b,]`. Any other
+  option there is now a build error (#876).
 - The [configuration sample](./samples/config-dsl/README.md) walks through a
   grammar edit, a failed build and a repair. The [parser cookbook](./docs/reference/parser-cookbook.md)
   shows when to use a typed value or a syntax document. Run the recipes with

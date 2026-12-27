@@ -25,6 +25,8 @@ pub(super) struct Group {
     position: usize,
     count: usize,
     separator: Option<SymbolId>,
+    /// The list ends with a separator that no element follows.
+    trailing: bool,
     pub(super) children: Range<usize>,
     pub(super) symbol: SymbolId,
     pub(super) field: &'static str,
@@ -61,6 +63,9 @@ impl Selection {
                     field.position = rule.rhs.len();
                     rule.rhs.push(field.target);
                     rule.fields.push(field.clone());
+                }
+                if group.trailing {
+                    rule.rhs.push(group.separator?);
                 }
             } else {
                 for field in fields {
@@ -174,12 +179,12 @@ fn promote(
     {
         let vector = GeneratedVector::checked(owner.owner, field, programs)?;
         let (index, child) = *children.get(field.position)?;
-        let steps = steps(child, field, vector, language)?;
-        plans.insert(index, (field, vector, steps));
+        let (steps, trailing) = steps(child, field, vector, language)?;
+        plans.insert(index, (field, vector, steps, trailing));
     }
     let mut groups = Vec::new();
     for (index, child) in std::mem::take(&mut node.children).into_iter().enumerate() {
-        let Some((field, vector, steps)) = plans.remove(&index) else {
+        let Some((field, vector, steps, trailing)) = plans.remove(&index) else {
             node.children.push(child);
             continue;
         };
@@ -208,6 +213,7 @@ fn promote(
             position: field.position,
             count,
             separator: vector.separator.map(|(_, id)| SymbolId(id)),
+            trailing,
             children: start..node.children.len(),
             // Reconstructed nonempty groups contain elements directly.
             // Retain the optional helper only when absence was selected.
@@ -246,7 +252,7 @@ fn steps(
     field: &GeneratedFieldOccurrence,
     vector: GeneratedVector,
     language: &LanguageMetadata,
-) -> Option<Vec<Step>> {
+) -> Option<(Vec<Step>, bool)> {
     let entry = vector.repeat.entry;
     let helper = vector.repeat.helper;
     let first = (field.target, Some(vector.element), Role::Element);
@@ -259,6 +265,7 @@ fn steps(
     };
     let mut pending = vec![(root, start)];
     let mut steps = Vec::new();
+    let mut trailing = false;
     while let Some((node, (expected, tag, role))) = pending.pop() {
         if node.symbol_id.0 != expected || node.field_name.as_deref() != tag {
             return None;
@@ -289,6 +296,14 @@ fn steps(
                 (field.target, None, Role::Element),
             ],
             (Role::Entry, Some(_), 2) => &[first, (helper, None, Role::Loop)],
+            (Role::Entry, Some((_, separator)), 3) if vector.trailing => {
+                trailing = true;
+                &[
+                    first,
+                    (helper, None, Role::Loop),
+                    (separator, None, Role::Preserve),
+                ]
+            }
             (Role::Loop, Some((pair, _)), 2) => {
                 &[(helper, None, Role::Loop), (pair, None, Role::Pair)]
             }
@@ -307,7 +322,7 @@ fn steps(
         }
         steps.push(Step::Expand);
     }
-    Some(steps)
+    Some((steps, trailing))
 }
 
 #[cfg(test)]

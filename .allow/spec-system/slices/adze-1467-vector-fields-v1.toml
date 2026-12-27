@@ -12,7 +12,6 @@ owned_seams = [
     "macro/tests/fixtures/pattern_leaf_native/build.rs",
     "macro/tests/fixtures/pattern_leaf_native/lib.rs",
     "runtime/src/document/runtime_metadata.rs",
-    "runtime/src/document/vector_fields.rs",
     "runtime/tests/generated_parse_errors.rs",
     "runtime/tests/generated_schema_transport.rs",
     "runtime/tests/generated_streaming_extra_eof.rs",
@@ -26,6 +25,7 @@ owned_seams = [
     "tool/src/snapshots/adze_tool__tests__spanned_in_vec.snap",
 ]
 shared_seams = [
+    "runtime/src/document/vector_fields.rs",
     "macro/tests/pattern_leaf_native.rs",
     "common/src/lib.rs",
     "runtime/src/document/tree_builder.rs",

@@ -215,6 +215,39 @@ fn missing_matcher_error(attrs: &[Attribute]) -> Option<ToolError> {
     Some(syn::Error::new_spanned(attr, MISSING_MATCHER).into())
 }
 
+/// Whether `#[adze::delimited(..., trailing = true)]` accepts one more
+/// delimiter after the last element.
+fn trailing_delimiter(params: &FieldThenParams) -> ToolResult<bool> {
+    let mut trailing = None;
+    for param in &params.params {
+        if param.path != "trailing" {
+            return Err(syn::Error::new(
+                param.path.span(),
+                format!(
+                    "unknown #[adze::delimited] option `{}`. The only option is `trailing`",
+                    param.path
+                ),
+            )
+            .into());
+        }
+        let Expr::Lit(ExprLit {
+            lit: Lit::Bool(value),
+            ..
+        }) = &param.expr
+        else {
+            return Err(
+                syn::Error::new(param.expr.span(), "`trailing` takes `true` or `false`").into(),
+            );
+        };
+        if trailing.replace(value.value).is_some() {
+            return Err(
+                syn::Error::new(param.path.span(), "`trailing` is set twice. Keep one").into(),
+            );
+        }
+    }
+    Ok(trailing.unwrap_or(false))
+}
+
 fn delimiter_field(attrs: &[Attribute]) -> Option<FieldThenParams> {
     attrs
         .iter()
@@ -417,6 +450,19 @@ fn gen_field(
         )?;
 
         let delimited_params = delimiter_field(&leaf_attrs);
+        let trailing = delimited_params
+            .as_ref()
+            .map(trailing_delimiter)
+            .transpose()?
+            .unwrap_or(false);
+        // An absent last element looks the same as a trailing delimiter.
+        if trailing && field_optional {
+            return Err(syn::Error::new_spanned(
+                &leaf_type,
+                "`trailing = true` needs an element that is not an `Option`",
+            )
+            .into());
+        }
 
         // A named delimiter is a real grammar child. Promoting it would
         // require a corresponding unfielded child grant on the source owner.
@@ -468,11 +514,15 @@ fn gen_field(
                 !optional && rule.get("type").and_then(Value::as_str) == Some("SYMBOL")
             }))
         .then(|| {
-            json!({
+            let mut origin = json!({
                 "element_field": format!("{path}_vec_element"),
                 "item": field_json.get("name"),
                 "delimiter": delimiter_json.as_ref().and_then(|(rule, _)| rule.get("name")),
-            })
+            });
+            if trailing {
+                origin["trailing"] = json!(true);
+            }
+            origin
         });
 
         let field_rule_non_optional = json!({
@@ -503,6 +553,7 @@ fn gen_field(
         };
 
         let mut vec_contents = if let Some((delimiter_json, delimiter_optional)) = delimiter_json {
+            let trailing_json = trailing.then(|| delimiter_json.clone());
             let delim_made_optional = if delimiter_optional {
                 json!({
                     "type": "CHOICE",
@@ -517,21 +568,31 @@ fn gen_field(
                 delimiter_json
             };
 
+            let mut members = vec![
+                first_field_rule,
+                json!({
+                    "type": "REPEAT",
+                    "content": {
+                        "type": "SEQ",
+                        "members": [
+                            delim_made_optional,
+                            field_rule,
+                        ]
+                    }
+                }),
+            ];
+            // Keep the last delimiter inside the list's own rule. After it,
+            // the next token tells another element from the end of the list.
+            // A delimiter outside would need that choice one token earlier.
+            if let Some(delimiter) = trailing_json {
+                members.push(json!({
+                    "type": "CHOICE",
+                    "members": [{ "type": "BLANK" }, delimiter]
+                }));
+            }
             json!({
                 "type": "SEQ",
-                "members": [
-                    first_field_rule,
-                    {
-                        "type": "REPEAT",
-                        "content": {
-                            "type": "SEQ",
-                            "members": [
-                                delim_made_optional,
-                                field_rule,
-                            ]
-                        }
-                    }
-                ]
+                "members": members
             })
         } else {
             // Always use REPEAT1 for the rule definition to avoid empty string issues
@@ -1719,6 +1780,45 @@ mod tests {
                 Err(other) => panic!("expected a located error, got: {other}"),
                 Ok(_) => panic!("a leaf without a matcher expanded"),
             }
+        }
+    }
+
+    #[test]
+    fn test_delimited_options_are_checked() {
+        for (options, element, message) in [
+            ("trailing = 1", "Word", "`trailing` takes `true` or `false`"),
+            (
+                "trailing = true, trailing = true",
+                "Word",
+                "`trailing` is set twice",
+            ),
+            (
+                "trailling = true",
+                "Word",
+                "unknown #[adze::delimited] option `trailling`",
+            ),
+            (
+                "trailing = true",
+                "Option<Word>",
+                "needs an element that is not an `Option`",
+            ),
+        ] {
+            let module: syn::ItemMod = syn::parse_str(&format!(
+                "#[adze::grammar(\"words\")]
+                mod grammar {{
+                    #[adze::language]
+                    pub struct Words {{
+                        #[adze::delimited(#[adze::leaf(text = \",\")] (), {options})]
+                        pub words: Vec<{element}>,
+                    }}
+                    pub struct Word {{
+                        #[adze::leaf(text = \"w\")]
+                        _word: (),
+                    }}
+                }}"
+            ))
+            .expect("module parses");
+            expect_syn_error(&module, message);
         }
     }
 
