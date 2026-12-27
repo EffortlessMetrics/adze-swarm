@@ -428,7 +428,6 @@ fn gen_field(
                 .any(|attr| attr.path() == &syn::parse_quote!(adze::leaf))
         });
         let delimiter_json = if let Some(p) = delimited_params {
-            check_container_inner_type(&p.field.ty)?;
             Some(gen_field(
                 format!("{path}_vec_delimiter"),
                 p.field.ty,
@@ -761,13 +760,31 @@ fn repeated_field_labels(fields: &Fields) -> Vec<String> {
 /// Rust parses these. The type helpers return them unchanged, so a field with
 /// a matcher would otherwise be read as a plain token.
 fn check_container_inner_type(mut ty: &Type) -> ToolResult<()> {
-    while let Type::Path(path) = ty
-        && let Some(segment) = path.path.segments.last()
-        && let syn::PathArguments::AngleBracketed(arguments) = &segment.arguments
-        && ["Vec", "Option", "Box", "Spanned"]
+    loop {
+        let path = match ty {
+            Type::Paren(inner) => {
+                ty = &inner.elem;
+                continue;
+            }
+            Type::Group(inner) => {
+                ty = &inner.elem;
+                continue;
+            }
+            Type::Path(path) => path,
+            _ => return Ok(()),
+        };
+        let Some(segment) = path.path.segments.last() else {
+            return Ok(());
+        };
+        let syn::PathArguments::AngleBracketed(arguments) = &segment.arguments else {
+            return Ok(());
+        };
+        if !["Vec", "Option", "Box", "Spanned"]
             .iter()
             .any(|container| segment.ident == container)
-    {
+        {
+            return Ok(());
+        }
         let Some(syn::GenericArgument::Type(inner)) = arguments.args.first() else {
             return Err(syn::Error::new(
                 segment.ident.span(),
@@ -780,7 +797,15 @@ fn check_container_inner_type(mut ty: &Type) -> ToolResult<()> {
         };
         ty = inner;
     }
-    Ok(())
+}
+
+/// Check a field's containers, and those of a delimiter nested in its attributes.
+fn check_field_containers(field: &syn::Field) -> ToolResult<()> {
+    check_container_inner_type(&field.ty)?;
+    match delimiter_field(&field.attrs) {
+        Some(delimiter) => check_field_containers(&delimiter.field),
+        None => Ok(()),
+    }
 }
 
 fn gen_struct_or_variant(
@@ -795,7 +820,7 @@ fn gen_struct_or_variant(
     // Single-token rules return early below, so validate their annotations too.
     let precedence = Precedence::from_attrs(&attrs)?;
     for field in fields.iter().filter(|field| !is_skipped_field(field)) {
-        check_container_inner_type(&field.ty)?;
+        check_field_containers(field)?;
     }
 
     // Check if this is a single-leaf variant (enum variant with a single leaf field)
@@ -1820,6 +1845,8 @@ mod tests {
             ("Option<'static>", "Option"),
             ("std::vec::Vec<>", "Vec"),
             ("Option<Box<>>", "Box"),
+            ("(Vec<>)", "Vec"),
+            ("Option<(Box<>)>", "Box"),
         ] {
             // A matcher makes the field a token, so its type is not looked up.
             for matcher in ["", "#[adze::leaf(text = \"x\")]"] {
@@ -1827,6 +1854,10 @@ mod tests {
                     format!("pub struct Policy {{\n{matcher} pub unit:\n{ty}, }}"),
                     format!("pub enum Policy {{\nUnit({matcher}\n{ty}), }}"),
                     format!("pub enum Policy {{\nUnit {{ {matcher} unit:\n{ty} }}, }}"),
+                    format!(
+                        "pub struct Policy(#[adze::delimited({matcher}\n\n{ty})]
+                        #[adze::leaf(pattern = \"a\")] Vec<String>);"
+                    ),
                     format!(
                         "pub struct Policy {{ #[adze::delimited({matcher}\n\n{ty})]
                         #[adze::leaf(pattern = \"a\")] units: Vec<String>, }}"

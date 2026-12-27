@@ -285,8 +285,15 @@ fn test_ambiguous_inlined_declarations_never_guess_a_filename() {
 fn test_check_reports_a_container_without_an_inner_type() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("grammar.rs");
+    let check_source = |grammar: String| {
+        fs::write(&source, grammar).unwrap();
+        cargo_bin_cmd!("adze")
+            .current_dir(dir.path())
+            .args(["check", "grammar.rs"])
+            .assert()
+    };
     let check = |unit: &str, delimiter: &str| {
-        let grammar = format!(
+        check_source(format!(
             r#"#[adze::grammar("series")]
 mod grammar {{
     #[adze::language]
@@ -299,20 +306,36 @@ mod grammar {{
     }}
 }}
 "#
-        );
-        fs::write(&source, grammar).unwrap();
-        cargo_bin_cmd!("adze")
-            .current_dir(dir.path())
-            .args(["check", "grammar.rs"])
-            .assert()
+        ))
+    };
+    // A tuple with one matched field is read as a single token.
+    let check_tuple = |delimiter: &str| {
+        check_source(format!(
+            r#"#[adze::grammar("series")]
+mod grammar {{
+    #[adze::language]
+    pub struct Series(
+        #[adze::delimited({delimiter})]
+        #[adze::leaf(pattern = r"\d+")]
+        Vec<String>,
+    );
+}}
+"#
+        ))
     };
     let comma = "#[adze::leaf(text = \",\")] ";
 
     check("()", &format!("{comma}()")).success();
+    check_tuple(&format!("{comma}()")).success();
     for (assert, line) in [
         (check("Vec<>", &format!("{comma}()")), 6),
         (check("()", &format!("{comma}Vec<>")), 7),
         (check("()", "Vec<>"), 7),
+        (check("(Vec<>)", &format!("{comma}()")), 6),
+        (check("()", &format!("{comma}(Vec<>)")), 7),
+        (check_tuple(&format!("{comma}Vec<>")), 5),
+        (check_tuple(&format!("{comma}(Vec<>)")), 5),
+        (check_tuple("Vec<>"), 5),
     ] {
         let failed = assert.failure();
         let stderr = String::from_utf8_lossy(&failed.get_output().stderr);
