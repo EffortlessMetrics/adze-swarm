@@ -7,8 +7,8 @@ change_class = "behavior_change"
 claim_boundary = "Share the no-lexer compatibility token stream and finish boundary. Refuse invalid suffixes through the callback and both projections with UTF-8 byte offsets. Contextual empty matches cannot consume input."
 non_goals = ["No API rename, generated route, precedence, external scanner, recovery policy or support tier change."]
 return_conditions = ["Recheck lexer progress, first invalid scalar, route observations and the generated conflict fixture if dispatch or token recognition changes."]
-owned_seams = ["runtime/src/glr_lexer.rs","runtime/tests/test_glr_lexer_integration.rs"]
-shared_seams = ["runtime/src/__private.rs","runtime/tests/generated_engine_execution.rs","docs/reference/parser-engine-ownership.md"]
+owned_seams = ["runtime/tests/test_glr_lexer_integration.rs"]
+shared_seams = ["runtime/src/glr_lexer.rs","runtime/src/__private.rs","runtime/tests/generated_engine_execution.rs","docs/reference/parser-engine-ownership.md"]
 forbidden_seams = ["glr-core","runtime/src/glr_parser.rs","runtime/src/glr_streaming_runtime.rs","macro","tool",".github/workflows"]
 
 [[requirement_delta]]

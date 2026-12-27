@@ -933,6 +933,39 @@ pub mod tokens {
         pub name: Spanned<String>,
     }
 }
+#[adze::grammar("classes")]
+pub mod classes {
+    #[derive(Debug, PartialEq)]
+    #[adze::language]
+    pub enum Item {
+        Digits(#[adze::leaf(text = "a:")] (), #[adze::leaf(pattern = r"\d+")] String),
+        Signed(#[adze::leaf(text = "b:")] (), #[adze::leaf(pattern = r"-?\d+")] String),
+        Bracketed(#[adze::leaf(text = "c:")] (), #[adze::leaf(pattern = r"[\d,]+")] String),
+        Word(#[adze::leaf(text = "d:")] (), #[adze::leaf(pattern = r"\w+")] String),
+        Dollar(#[adze::leaf(text = "e:")] (), #[adze::leaf(pattern = r"\$?\w+")] String),
+        Space(#[adze::leaf(text = "f:")] (), #[adze::leaf(pattern = r"\s+")] String),
+        Comma(#[adze::leaf(text = "g:")] (), #[adze::leaf(pattern = r",?\s+")] String),
+        NotDigit(#[adze::leaf(text = "h:")] (), #[adze::leaf(pattern = r"\D+")] String),
+        Named(#[adze::leaf(text = "i:")] (), #[adze::leaf(pattern = r"(?P<id>[a-z]+)=")] String),
+        Class(#[adze::leaf(text = "j:")] (), #[adze::leaf(pattern = r"\p{Nd}+")] String),
+    }
+}
+// `\d`, `\w` and `\s` are ASCII whether or not the whole pattern has a
+// specialized matcher. `\p{Nd}` stays Unicode.
+fn classes_check() {
+    for input in [
+        "a:12", "b:-12", "c:1,2", "d:a_1", "e:$a_1", "f: \t\u{b}\u{c}\r\n", "g:, \u{b}",
+        "h:x٣", "i:key=", "j:٣4",
+    ] {
+        assert!(classes::parse(input).is_ok(), "refused {input:?}");
+    }
+    for input in [
+        "a:٣", "a:1٣", "a:４", "b:٣", "b:-1٣", "c:1,٣", "d:é", "d:aé", "e:$é", "e:aé",
+        "f:\u{a0}", "f: \u{a0}", "g:,\u{a0}", "h:3", "i:=", "j:x",
+    ] {
+        assert!(classes::parse(input).is_err(), "accepted {input:?}");
+    }
+}
 // Compound, lazy, counted, case-insensitive and Unicode tokens have no
 // specialized matcher. Each is compiled to an automaton.
 fn tokens_check() {
@@ -999,6 +1032,7 @@ fn operators_check() {
 pub fn exercise() {
     operators_check();
     tokens_check();
+    classes_check();
     let input = "A_:09af";
     let doc = record::parse_document(input).unwrap();
     assert!(doc.diagnostics().is_empty());
@@ -1083,5 +1117,49 @@ fn grammar_js_refusal_names_the_authored_file() -> anyhow::Result<()> {
     fs::write(&path, source.replace(BAD, "[0-9a-f]+"))?;
     let result = build_parser_from_grammar_js(&path, options(&output, false))?;
     assert!(Path::new(&result.parser_path).is_file());
+    Ok(())
+}
+
+#[test]
+fn named_groups_build_in_a_named_rule_and_inline() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let build = |pattern: &str, inline: bool, compress_tables: bool| {
+        let token = serde_json::json!({"type": "PATTERN", "value": pattern});
+        let mark = serde_json::json!({"type": "STRING", "value": "!"});
+        let mut rules = serde_json::Map::new();
+        let first = if inline {
+            token
+        } else {
+            rules.insert("id".to_string(), token);
+            serde_json::json!({"type": "SYMBOL", "name": "id"})
+        };
+        // The first rule is the start rule.
+        let mut all = serde_json::Map::new();
+        all.insert(
+            "source_file".to_string(),
+            serde_json::json!({"type": "SEQ", "members": [first, mark]}),
+        );
+        all.append(&mut rules);
+        let grammar = serde_json::json!({"name": "groups", "rules": all}).to_string();
+        adze_tool::pure_rust_builder::build_parser_from_json(
+            grammar,
+            options(dir.path(), compress_tables),
+        )
+    };
+    for inline in [false, true] {
+        for compress_tables in [false, true] {
+            for pattern in ["(?:a)", "(?P<id>a)", "(?<id>a)", "(?P<code>[A-Z]+)"] {
+                if let Err(error) = build(pattern, inline, compress_tables) {
+                    panic!("{pattern} inline={inline}: {error:#}");
+                }
+            }
+            for pattern in ["a(?=b)", "^a", "(?P<id>a)(?P<id>b)"] {
+                assert!(
+                    build(pattern, inline, compress_tables).is_err(),
+                    "accepted {pattern} inline={inline}"
+                );
+            }
+        }
+    }
     Ok(())
 }
