@@ -8,8 +8,6 @@ claim_boundary = "Evaluate a grammar.js file within fixed limits, lower it to th
 non_goals = ["No external scanner callbacks, immediate-token boundary checks, reserved word sets, incremental parsing, canonical state changes for annotated Rust grammars or support tier changes."]
 return_conditions = ["Rerun the upstream comparison, including the ignored Go case, when changing grammar import, conflict resolution, state merging, lexical selection or tree projection."]
 owned_seams = [
-    "glr-core/src/automaton/merge.rs",
-    "glr-core/src/automaton/steps.rs",
     "glr-core/tests/merge_shared_tokens.rs",
     "glr-core/tests/step_precedence.rs",
     "runtime/src/glr_streaming_runtime/extras.rs",
@@ -43,8 +41,10 @@ shared_seams = [
     "docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md",
     "docs/reference/diagnostics-and-recovery.md",
     "docs/reference/tree-sitter-compatibility.md",
+    "glr-core/src/automaton/merge.rs",
     "glr-core/src/automaton/metadata.rs",
     "glr-core/src/automaton/mod.rs",
+    "glr-core/src/automaton/steps.rs",
     "glr-core/src/lexical_commitment.rs",
     "glr-core/src/lib.rs",
     "glr-core/tests/streaming_lexer_commitment.rs",
