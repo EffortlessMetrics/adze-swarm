@@ -216,6 +216,8 @@ pub(crate) fn cache_root() -> Option<PathBuf> {
         Some(root) => PathBuf::from(root),
         None => user_cache_dir()?.join("adze"),
     };
+    // Check the same path that Cargo later builds in.
+    let root = std::path::absolute(root).ok()?;
     if !prepare_private_root(&root) {
         log::debug!("runner cache skipped: cache root is not private and trusted");
         return None;
@@ -231,6 +233,9 @@ fn user_cache_dir() -> Option<PathBuf> {
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
     };
+    if cfg!(windows) {
+        return absolute("LOCALAPPDATA");
+    }
     absolute("XDG_CACHE_HOME").or_else(|| {
         let home = absolute("HOME")?;
         Some(home.join(if cfg!(target_os = "macos") {
@@ -257,7 +262,7 @@ fn cache_config() -> Option<CacheConfig> {
 
 /// Cache contents are executable code. A self-consistent manifest is not
 /// authentication: require a private root owned by this user, reached through
-/// trusted ancestors. Unsupported ACL platforms refuse reuse until checked.
+/// trusted ancestors. Platforms without a check refuse reuse.
 #[cfg(unix)]
 fn prepare_private_root(root: &Path) -> bool {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
@@ -304,7 +309,18 @@ fn prepare_private_root(root: &Path) -> bool {
     true
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn prepare_private_root(root: &Path) -> bool {
+    match crate::runner_private_root_windows::prepare(root) {
+        Ok(()) => true,
+        Err(error) => {
+            log::debug!("runner cache root: {error}");
+            false
+        }
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn prepare_private_root(_root: &Path) -> bool {
     false
 }

@@ -556,21 +556,21 @@ fn test_document_status_recovered_parse_is_recovered_and_ast_returns_diagnostics
 }
 
 #[test]
-fn test_document_status_synthetic_eof_tree_is_failed_and_ast_returns_diagnostics() {
+fn test_document_status_unfinished_input_is_recovered_and_ast_returns_diagnostics() {
     use adze::document::ParseOutcome;
     use adze_example::fielded_precedence_typed_cst_contract::grammar::{self, Expr};
 
-    // This grammar's document path retains only a synthetic missing node
-    // for "1 +": no trustworthy selected-tree facts exist, so the outcome
-    // is Failed rather than Recovered.
-    let document = grammar::parse_document("1 +").expect("failed document should parse");
-    assert_eq!(document.outcome(), ParseOutcome::Failed);
-    assert!(!document.diagnostics().is_empty());
+    // "1 +" keeps the first operand. Empty input has nothing to keep.
+    for (source, outcome) in [("1 +", ParseOutcome::Recovered), ("", ParseOutcome::Failed)] {
+        let document = grammar::parse_document(source).expect("invalid input has a document");
+        assert_eq!(document.outcome(), outcome, "{source:?}");
+        assert!(!document.diagnostics().is_empty());
 
-    let errors = document
-        .ast::<Expr>()
-        .expect_err("failed documents must not extract as if clean");
-    assert!(!errors.is_empty());
+        let errors = document
+            .ast::<Expr>()
+            .expect_err("invalid documents must not extract as if clean");
+        assert!(!errors.is_empty());
+    }
 }
 
 #[test]

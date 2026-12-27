@@ -128,7 +128,7 @@ pure-rust = ["adze/pure-rust"]
                     changed.unlink()
             verify(outer)
 
-    def test_installed_cli_checks_the_repaired_token_and_both_diagnostics(self):
+    def test_installed_cli_checks_the_repaired_token_and_the_diagnostic(self):
         def point(column):
             return {"row": 0, "column": column}
 
@@ -138,7 +138,7 @@ pure-rust = ["adze/pure-rust"]
                 "children": [{"node": child} for child in children],
                 "range": {"start_byte": start, "end_byte": end,
                           "start_point": point(start), "end_point": point(end)},
-                "flags": {"extra": text == " ", "terminal": text is not None, "missing": False,
+                "flags": {"extra": text == " ", "terminal": text is not None, "missing": text == "",
                           "error": error, "has_error": error or any(c["flags"]["has_error"] for c in children)},
             }
 
@@ -170,26 +170,25 @@ pure-rust = ["adze/pure-rust"]
                 check("9 ~ 2")
             obj[key] = original
 
-        def diagnostic(found, start):
-            return {"found": found, "expected": ["number"], "start_byte": start, "end_byte": 5,
-                    "point_range": {"start": point(start), "end": point(5)},
-                    "message": f"{found}; expected one of: number", "related_nodes": [1]}
-
-        first, last = diagnostic("@", 4), diagnostic("end of input", 5)
-        document["metadata"] = {"outcome": "failed", "error_count": 2}
-        document["diagnostics"] = [first, last]
+        only = {"found": "@", "expected": ["number"], "start_byte": 4, "end_byte": 5,
+                "point_range": {"start": point(4), "end": point(5)},
+                "message": "@; expected one of: number", "related_nodes": [1]}
+        document["metadata"] = {"outcome": "recovered", "error_count": 1}
+        document["diagnostics"] = [only]
         root["flags"]["has_error"] = True
         with self.assertRaises(ValueError):
             check("1 + @")  # Same length and error flag, but still the old subtraction tree.
         bad = node("end", 4, 5, text="@", error=True)
-        bad["id"] = 1
-        document["tree"]["root"] = node("source_file", 0, 5, bad)
+        absent = node("end", 5, 5, text="", error=True)
+        bad["id"], absent["id"] = 1, 2
+        addition = node("Expr_Add", 0, 5, number(0, "1"), node(r"_/\s+/", 1, 2, text=" "), node('"+"', 2, 3, text="+"),
+                        node(r"_/\s+/", 3, 4, text=" "), bad, node("Expr", 5, 5, absent))
+        document["tree"]["root"] = node("source_file", 0, 5, node("Expr", 0, 5, addition))
         check("1 + @")
         for errors in [
-            [first], [last, first], [first, first], [first, last, last],
-            [{**first, "start_byte": 3}, last], [first, {**last, "expected": []}],
-            [first, {**last, "message": ""}], [first, {**last, "related_nodes": []}],
-            [{**first, "point_range": last["point_range"]}, last],
+            [], [only, only], [{**only, "start_byte": 3}], [{**only, "expected": []}],
+            [{**only, "message": ""}], [{**only, "related_nodes": []}], [{**only, "related_nodes": [2]}],
+            [{**only, "point_range": {"start": point(5), "end": point(5)}}],
         ]:
             with self.subTest(errors=errors), self.assertRaises(ValueError):
                 document["diagnostics"] = errors
@@ -214,10 +213,7 @@ pure-rust = ["adze/pure-rust"]
 
     def test_invalid_parse_cannot_emit_a_value_or_point_at_the_wrong_token(self):
         parse = proof["expected_parse"]
-        error = (
-            b'unexpected token "@", expected one of: number at 1:5 (bytes 4..5)\r\n1 + @\r\n    ^\r\n'
-            b'unexpected end of input, expected one of: number at 1:6 (bytes 5..5)\r\n1 + @\r\n     ^\r\n'
-        )
+        error = b'unexpected token "@", expected one of: number at 1:5 (bytes 4..5)\r\n1 + @\r\n    ^\r\n'
         parse("1 + @", b"", error, None)
         for stdout, stderr in [
             (b"Number(1)", error),
@@ -225,30 +221,28 @@ pure-rust = ["adze/pure-rust"]
             (b"", error.replace(b"@", b"~", 1)),
             (b"", error.replace(b"    ^", b"^")),
             (b"", b"cargo failed"),
-            (b"", error.split(b"unexpected end")[0]),
+            (b"", error + error),
             (b"", error + b"unrelated failure\n"),
-            (b"", error.replace(b"5..5", b"5..6")),
+            (b"", error.replace(b"4..5", b"4..6")),
             (b"", error.replace(b"number", b"other")),
-
         ]:
             with self.subTest(stderr=stderr), self.assertRaises(ValueError):
                 parse("1 + @", stdout, stderr, None)
         with self.assertRaises(ValueError):
             parse("9 ~ 2", proof["PRECEDENCE"], b"", proof["SUBTRACTION"])
 
-    def test_rejected_operators_require_both_exact_diagnostics(self):
+    def test_rejected_operators_require_the_exact_diagnostic(self):
         parse = proof["expected_parse"]
-        for symbol, expected in [("-", '"*", "+", end'), ("~", '"*", "+", "-", end')]:
+        for symbol, expected in [("-", "*, +, end of input"), ("~", "*, +, -, end of input")]:
             source = f"9 {symbol} 2"
-            first = f'unexpected token "{symbol}", expected one of: {expected} at 1:3 (bytes 2..3)\n{source}\n  ^\n'
-            second = f'unexpected token "2", expected one of: {expected} at 1:5 (bytes 4..5)\n{source}\n    ^\n'
-            output = (first + second).encode()
+            text = f'unexpected token "{symbol}", expected one of: {expected} at 1:3 (bytes 2..3)\n{source}\n  ^\n'
+            output = text.encode()
             parse(source, b"", output, None)
             parse(source, b"", output.replace(b"\n", b"\r\n"), None)
             for wrong in [
-                first.encode(), output + b"unrelated error\n",
-                output.replace(b"4..5", b"5..6"), output.replace(b"    ^", b"  ^"),
-                output.replace(b'"2"', b'"3"'), output.replace(b"end", b"other"),
+                output + output, output + b"unrelated error\n",
+                output.replace(b"2..3", b"3..4"), output.replace(b"  ^", b"   ^"),
+                output.replace(f'"{symbol}"'.encode(), b'"3"'), output.replace(b"end", b"other"),
                 output.rstrip(b"\n"),
             ]:
                 with self.subTest(source=source, wrong=wrong), self.assertRaises(ValueError):

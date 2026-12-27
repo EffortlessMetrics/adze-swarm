@@ -74,6 +74,14 @@ The second shape is the preferred product model for Adze-native tooling:
 parse once into `AdzeDocument`, then project the selected Tree-sitter-shaped
 view from that document.
 
+The view leaves out hidden rules: repetition helpers, supertypes and rules
+whose name starts with an underscore. Their children take their place and their
+field, as in Tree-sitter. The document keeps all of them, so
+`document.tree()` can show helper nodes such as `_object_repeat1`. Skip a node
+there when `is_visible()` is false. One difference remains: hidden tokens and
+skipped whitespace stay in the view as anonymous children. Named children are
+the same in both, so prefer `named_child` to a child's position.
+
 Keep the native document when the workflow needs diagnostics, ambiguity
 summaries, JSON projection, typed CST, or typed AST extraction. The
 Tree-sitter-shaped `Tree` is a view over one selected document tree; it is not a
@@ -132,6 +140,46 @@ subset:
 | Node flags | `is_named()`, `is_extra()`, `is_error()`, `has_error()`, `is_missing()` where facts exist |
 | S-expression | named-node S-expression output using alias-visible identity |
 | Language metadata | field-name/id lookup and node-kind metadata lookup |
+
+### Every method
+
+`ts_compat` has the methods below, with the names of the Tree-sitter Rust
+binding. [A test](../../runtime/tests/ts_compat_method_table.rs) fails when this
+table and the source differ.
+
+| Type | Methods |
+| --- | --- |
+| `Language` | `from_generated`, `from_ts_language`, `new`, `node_kind_count`, `node_kind_for_id`, `id_for_node_kind`, `node_kind_is_named`, `node_kind_is_visible`, `node_kind_is_supertype`, `field_count`, `field_name_for_id`, `field_id_for_name`, `node_types_json` |
+| `Parser` | `new`, `set_language`, `language`, `parse` |
+| `Tree` | `from_document`, `language`, `root_node`, `root_kind`, `edit`, `error_count`, `has_errors` |
+| `Node` | `language`, `kind`, `kind_id`, `grammar_id`, `grammar_name`, `start_byte`, `end_byte`, `start_position`, `end_position`, `range`, `byte_range`, `child_count`, `named_child_count`, `descendant_count`, `child`, `named_child`, `first_child_for_byte`, `first_named_child_for_byte`, `parent`, `next_sibling`, `prev_sibling`, `next_named_sibling`, `prev_named_sibling`, `descendant_for_byte_range`, `named_descendant_for_byte_range`, `descendant_for_point_range`, `named_descendant_for_point_range`, `child_by_field_name`, `child_by_field_id`, `field_name`, `field_name_for_child`, `field_id_for_child`, `is_named`, `is_extra`, `is_error`, `is_missing`, `has_error`, `to_sexp`, `walk`, `utf8_text`, `text` |
+| `TreeCursor` | `node`, `depth`, `descendant_index`, `goto_descendant`, `goto_first_child`, `goto_last_child`, `goto_first_child_for_byte`, `goto_first_child_for_point`, `goto_next_sibling`, `goto_previous_sibling`, `goto_parent`, `field_name`, `field_id`, `reset`, `reset_to` |
+
+`from_generated`, `from_ts_language`, `Language::new`, `node_types_json`,
+`from_document`, `root_kind`, `error_count`, `has_errors`, `text`,
+`Node::field_name` and `Node::field_id_for_child` are Adze additions.
+
+These methods exist but behave differently:
+
+- `Tree::edit` only records the edit. The nodes keep their old positions, and
+  `parse` ignores the old tree and reads the whole source.
+- `is_error` is also true for a missing node. In Tree-sitter it is false.
+- `to_sexp` writes `(ERROR)` for an error leaf and `(MISSING)` for a missing
+  one, without the token's name. Tree-sitter writes `(MISSING "}")`. Both
+  parsers give the same text each time for the same input.
+
+These methods of the Tree-sitter Rust binding 0.25 do not exist here, so code
+that calls them does not compile:
+
+| Area | Missing methods |
+| --- | --- |
+| Parse states and lookahead | `parse_state`, `next_parse_state`, `next_state`, `parse_state_count`, `lookahead_iterator` |
+| Changes after an edit | `changed_ranges`, `has_changes`, `Node::edit` |
+| Partial and other input | `included_ranges`, `set_included_ranges`, `parse_with_options`, `parse_custom_encoding`, the UTF-16 functions, `root_node_with_offset` |
+| Time limits and cancellation | `set_timeout_micros`, `timeout_micros`, `set_cancellation_flag`, `cancellation_flag`, `Parser::reset` |
+| Logging and graphs | `set_logger`, `logger`, `print_dot_graph`, `print_dot_graphs`, `stop_printing_dot_graphs` |
+| Other node access | `Node::id`, `children`, `named_children`, `children_by_field_name`, `children_by_field_id`, `field_name_for_named_child`, `child_with_descendant`, `Tree::walk` |
+| Language details | `abi_version`, `metadata`, `name`, `supertypes`, `subtypes_for_supertype` |
 
 ### Generated compatibility matrix
 
@@ -239,36 +287,62 @@ derivations than it lists.
 
 `adze_tool::pure_rust_builder::build_parser_from_grammar_js` and
 `adze-gen generate --grammar grammar.js` evaluate the file and build a parser
-from the result. Four grammars from the Tree-sitter organization were compared
-with their own C parsers on complete source files. A file counts as equal when
-every node kind, field, byte range and anonymous token agrees.
+from the result. Published grammars were compared with their own C parsers on
+complete source files. A file counts as equal when every node kind, field, byte
+range and anonymous token agrees.
 
 | Grammar | Generates | Equal trees | What differs |
 | --- | --- | --- | --- |
-| JSON | yes | 293 of 294 valid files | The root starts at byte 0 when the file starts with a newline. |
+| JSON | yes | 293 of 294 valid files | The root covers the whole file, also a line break in front of the first token. |
 | Go | yes | 145 of 147 files | Empty raw strings have no content node. One tie in dynamic precedence selects another parse. |
 | JavaScript | yes | 120 of 120 files | Nothing in this sample. |
 | Python | yes | 119 of 120 files | The literal `_` keeps quotes in its node kind, and two comments before a closing block are missing. |
+| Java | yes | 118 of 120 files | Two read `>>` at the end of nested generics as a shift ([#928](https://github.com/EffortlessMetrics/adze-swarm/issues/928)). |
+| C | yes | 42 of 47 valid files | Three choose a cast over a call in `(a)(b)`. Two end a preprocessor line before the empty line after it. |
+| TOML | yes | 119 of 119 valid files | Nothing in this sample. |
+| CSS | yes | 104 of 107 files | The start of the root, as for JSON. |
+| HTML | yes | 102 of 109 valid files | The start of the root, as for JSON. |
+| Lua, Rust, C#, PHP | no | | A comment in `extras` consists of several tokens. |
+| Ruby | no | | `extras` as above, and a token that can match nothing. |
+| Bash | no | | It has more than 32,767 parser states, the most that a parse table can shift to. |
+| C++, TypeScript | no | | They need more than 65,534 parser states before equal states merge. |
+| YAML | no | | Reading its field names takes minutes, because its rules refer to each other in many ways. |
+
+The generated Java and C parsers are large. `rustc` needs over a minute for each.
 
 `cargo test --locked -p adze-tool --test upstream_grammar_import` repeats the
-comparison for JSON and for a grammar that combines the features below. Add
+comparison for JSON and for two grammars that combine the features below. Add
 `-- --ignored` to compare Go, which downloads the published grammar.
 
 - The evaluator covers the subset of JavaScript that grammars use: constants,
   functions, `if`, `for…of`, spread, destructuring, template strings, `RegExp`
-  and common array, string and `Object` methods. It cannot load modules or
-  extend a base grammar. Anything else is an error that names the line.
+  and common array, string and `Object` methods. Anything else, including a
+  change to an object after its construction, is an error that names the line.
+- `require` loads other `.js` files, and `grammar(base, { ... })` extends the
+  grammar that one of them exports. A relative name starts at the requiring
+  file. Any other name is looked up in `node_modules` of each parent directory
+  and then beside the grammar's package. `import` is not supported.
+- A build script should watch every file that the grammar reads. The function
+  `adze_tool::grammar_js::evaluate_grammar_js_file` returns the list.
 - Precedence follows Tree-sitter, including named levels, `precedences` lists
   and levels below the production. A conflict that remains is kept for the
   GLR driver even if `conflicts` does not list it. Tree-sitter reports it.
 - Enable the `glr` feature for a grammar with remaining conflicts.
-- A C scanner in `src/scanner.c` beside `grammar.js` is called. A Cargo build
+- A C scanner beside the grammar file or in its `src` is called. A Cargo build
   script that uses the `build_parsers` feature also compiles and links it. After
   `adze-gen generate`, compile and link the scanner yourself. JavaScript and Python
   need theirs. External scanners remain
   [Experimental](https://github.com/EffortlessMetrics/adze-swarm/issues/931).
-- `token.immediate` keeps its lexical precedence. The generated lexer does not
-  yet refuse whitespace before it. `reserved` word sets are ignored.
+- `token.immediate` allows no whitespace and no line continuation in front.
+  Tree-sitter ignores it for a pattern that matches exactly what the `word`
+  token matches. Adze does not. `reserved` word sets are ignored.
+- Of two tokens that match the same text, the one with the higher precedence
+  wins, then a string, then an immediate token, then the token that the grammar
+  uses first. Whitespace yields to tokens, except those below precedence zero.
+  At `prec(-1)` the longer of a token and whitespace wins, as in Tree-sitter.
+  Below that, adze skips the whitespace first even if the token is longer.
+- `build_parser_from_grammar_json` builds the same parser from the
+  `grammar.json` that `tree-sitter generate` writes.
 - A newline written as the string `'\n'` ends at the first line break. The
   pattern `/\n/` also takes the empty lines after it when `extras` contains
   `/\s/` and the token is not immediate, as in Tree-sitter.

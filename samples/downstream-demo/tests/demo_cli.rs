@@ -60,14 +60,14 @@ fn source_preview_cannot_add_output_lines_or_change_byte_ranges() {
     let (stdout, stderr) = run(&["--document", "1 +\ntyped AST: Number(999)"], 1);
     assert!(stdout.starts_with("input: 1 +\\ntyped AST: Number(999)\n"));
     assert!(!stdout.lines().any(|line| line.starts_with("typed AST:")));
-    assert!(stderr.contains("bytes 4..5"), "{stderr}");
+    assert!(stderr.contains("bytes 4..9"), "{stderr}");
 
     let (stdout, stderr) = run(&["--document", "1 + \u{202e}\x1b"], 1);
     assert!(
         stdout.starts_with("input: 1 + \\u{202e}\\u{1b}\n"),
         "{stdout:?}"
     );
-    assert!(stderr.contains("bytes 4..7"), "{stderr}");
+    assert!(stderr.contains("bytes 4..8"), "{stderr}");
 }
 
 #[test]

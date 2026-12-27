@@ -59,13 +59,13 @@ fn clean_typed_value_and_document_agree() {
 
 #[test]
 fn invalid_and_recovered_syntax_do_not_return_a_prefix() {
-    use ParseOutcome::{Failed, Recovered};
+    use ParseOutcome::Recovered;
     for (source, outcome, found, span, position, expected) in [
-        ("17@", Recovered, "@", 2..3, (0, 2), "end"),
-        ("1 + @", Failed, "@", 4..5, (0, 4), "number"),
-        ("1 +", Failed, "end of input", 3..3, (0, 3), "number"),
-        ("1 +\n🌳", Failed, "🌳", 4..8, (1, 0), "number"),
-        ("1 +\r\n🌳", Failed, "🌳", 5..9, (1, 0), "number"),
+        ("17@", Recovered, "@", 2..3, (0, 2), "end of input"),
+        ("1 + @", Recovered, "@", 4..5, (0, 4), "number"),
+        ("1 +", Recovered, "end of input", 3..3, (0, 3), "number"),
+        ("1 +\n🌳", Recovered, "🌳", 4..8, (1, 0), "number"),
+        ("1 +\r\n🌳", Recovered, "🌳", 5..9, (1, 0), "number"),
     ] {
         let doc = grammar::parse_document(source).expect("diagnostic document");
         assert_eq!(doc.outcome(), outcome, "{source:?}");

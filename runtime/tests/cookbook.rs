@@ -97,10 +97,13 @@ fn cookbook_document_status_range_and_slice_recipe_distinguishes_clean_and_recov
     assert!(recovered.tree().has_errors());
     assert!(recovered.metadata().error_count > 0);
 
-    // The fielded grammar retains only a synthetic missing node for "1 +",
-    // so that document is Failed rather than Recovered.
-    let failed =
-        grammar::parse_document("1 +").expect("failed input should still return a document");
+    // Unfinished input keeps what came before its end.
+    let unfinished =
+        grammar::parse_document("1 +").expect("unfinished input should still return a document");
+    assert_eq!(unfinished.outcome(), ParseOutcome::Recovered);
+
+    // Nothing here is a token, so that document is Failed.
+    let failed = grammar::parse_document("@").expect("failed input should still return a document");
     assert_eq!(failed.outcome(), ParseOutcome::Failed);
     assert!(!failed.diagnostics().is_empty());
 }

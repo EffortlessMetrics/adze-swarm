@@ -180,7 +180,9 @@ fn readme_inventory_status(name: &str) -> Option<String> {
 fn reject_unrelated_fixture(label: &str, source: &str) {
     let errors = parse(source).expect_err("arithmetic accepted a foreign fixture");
     let first = errors.first().expect("missing rejection diagnostic");
-    assert_eq!((first.start, first.end), (0, 1), "{label}");
+    // The comment sign, `#` or `//`, is one unexpected word.
+    let word = source.split_whitespace().next().map_or(0, str::len);
+    assert_eq!((first.start, first.end), (0, word), "{label}");
     assert_eq!(first.expected, ["number"], "{label}");
 }
 
