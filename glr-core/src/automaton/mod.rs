@@ -36,7 +36,24 @@ pub fn build_lr1_automaton(
     grammar: &Grammar,
     first_follow: &FirstFollowSets,
 ) -> Result<ParseTable, GLRError> {
-    build_table(grammar, first_follow, None)
+    build_table(grammar, first_follow, None, |_| None::<LexicalInterference>)
+}
+
+/// Build an LR(1) parse table as [`build_lr1_automaton`] does, and merge its
+/// states only if it has more than `max_entries` actions.
+///
+/// A table within the limit is returned unchanged. For a larger one, states
+/// that differ only in their lookaheads are merged where `interference` shows
+/// that the lexer cannot notice. It is called at most once.
+pub fn build_lr1_automaton_within(
+    grammar: &Grammar,
+    first_follow: &FirstFollowSets,
+    max_entries: usize,
+    interference: impl FnOnce() -> LexicalInterference,
+) -> Result<ParseTable, GLRError> {
+    build_table(grammar, first_follow, None, |entries| {
+        (entries > max_entries).then(interference)
+    })
 }
 
 /// Build an LR(1) parse table and resolve its conflicts as Tree-sitter does.
@@ -53,13 +70,15 @@ pub fn build_lr1_automaton_with_steps(
     steps: &StepPrecedences,
     interference: &LexicalInterference,
 ) -> Result<ParseTable, GLRError> {
-    build_table(grammar, first_follow, Some((steps, interference)))
+    build_table(grammar, first_follow, Some(steps), |_| Some(interference))
 }
 
-fn build_table(
+/// `merge` receives the number of actions and decides whether to merge states.
+fn build_table<I: std::borrow::Borrow<LexicalInterference>>(
     grammar: &Grammar,
     first_follow: &FirstFollowSets,
-    imported: Option<(&StepPrecedences, &LexicalInterference)>,
+    steps: Option<&StepPrecedences>,
+    merge: impl FnOnce(usize) -> Option<I>,
 ) -> Result<ParseTable, GLRError> {
     if grammar.externals.len() > u16::BITS as usize {
         return Err(GLRError::StateMachine(format!(
@@ -69,7 +88,6 @@ fn build_table(
             u16::BITS
         )));
     }
-    let steps = imported.map(|(steps, _)| steps);
     let partitions = SymbolPartitions::collect(grammar)?;
     let nonterminal_symbols = &partitions.nonterminal_symbols;
     let eof_symbol = partitions.eof_symbol;
@@ -444,7 +462,8 @@ fn build_table(
         }
     }
 
-    let state_count = if let Some((_, interference)) = imported {
+    let entries = action_table.iter().flatten().map(Vec::len).sum();
+    let state_count = if let Some(interference) = merge(entries) {
         let externals = ext_tokens.iter().copied().collect();
         let extras = grammar.extras.iter().copied().collect();
         let merged = Merger {
@@ -454,7 +473,7 @@ fn build_table(
             symbols: &column_symbols,
             externals: &externals,
             extras: &extras,
-            interference,
+            interference: interference.borrow(),
         }
         .run();
         (action_table, goto_table) = merged.apply(&action_table, &goto_table);

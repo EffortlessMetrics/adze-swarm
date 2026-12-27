@@ -3,8 +3,8 @@ use super::open_builder_debug_file;
 use super::vector_fields::{PreparedFields, VectorOrigins};
 use super::{BuildOptions, BuildResult, compute_build_stats, desugar_pattern_wrappers};
 use adze_glr_core::{
-    FirstFollowSets, ParseTable, StepPrecedences, build_lr1_automaton,
-    build_lr1_automaton_with_steps,
+    FirstFollowSets, ParseTable, StepPrecedences, build_lr1_automaton_with_steps,
+    build_lr1_automaton_within,
 };
 use adze_ir::{Grammar, Symbol, SymbolId};
 use adze_tablegen::{AbiLanguageBuilder, NodeTypesGenerator, TypedCstGenerator};
@@ -194,7 +194,13 @@ impl BuildPipeline {
                 steps,
                 &adze_tablegen::lexer_gen::lexical_interference(&self.grammar),
             ),
-            None => build_lr1_automaton(&self.grammar, first_follow),
+            // The canonical table of a small grammar is kept as it is.
+            None => build_lr1_automaton_within(
+                &self.grammar,
+                first_follow,
+                usize::from(u16::MAX),
+                || adze_tablegen::lexer_gen::lexical_interference(&self.grammar),
+            ),
         };
         match table {
             Ok(table) => {
@@ -474,7 +480,15 @@ impl BuildPipeline {
             .flatten()
             .map(|cell| cell.len())
             .sum();
-        if self.options.compress_tables && entries > usize::from(u16::MAX) {
+        // Each run of equal targets in a GOTO row takes at most two words.
+        let goto_words: usize = parse_table
+            .goto_table
+            .iter()
+            .flat_map(|row| row.chunk_by(|a, b| a == b))
+            .map(|run| run.len().min(2))
+            .sum();
+        let limit = usize::from(u16::MAX);
+        if self.options.compress_tables && (entries > limit || goto_words > limit) {
             Ok(builder.with_packed_states().try_generate_for_module()?)
         } else if self.options.compress_tables {
             use adze_tablegen::compress::TableCompressor;

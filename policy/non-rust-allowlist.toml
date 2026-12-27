@@ -520,8 +520,7 @@ kind = "language_fixture"
 owner = "grammar/fixtures"
 surface = "fixtures"
 classification = "test"
-retired = true
-reason = "Go fixture inputs (grammars/go is registered; entry kept ready for committed fixtures)."
+reason = "Go fixture inputs for grammars/go, and the program that prints the tree Go's own parser builds for them."
 covered_by = ["cargo test", "cargo xtask test-grammars"]
 
 [[allow]]

@@ -1,0 +1,13 @@
+(file generics
+(import (spec _ "cmp"))
+(type (spec Number _ _ (interface (field () (bin | (bin | (un ~ int) (un ~ int64)) float64)))))
+(type (spec Pair (fields (field (K) comparable) (field (V) any)) _ (struct (field (Key) K) (field (Val) V))))
+(type (spec Tree (fields (field (T) (sel cmp Ordered))) _ (struct (field (Left Right) (star (index Tree T))) (field (Value) T) (field (pairs) (array _ (index Pair string T))) (field () (index Embedded T)))))
+(type (spec Vector _ _ (array 3 float64)))
+(type (spec Matrix _ _ (array (bin * size 2) (array size float64))))
+(type (spec Set (fields (field (T) comparable)) = (map T (struct))))
+(func _ Map (fields (field (In Out) any)) (fields (field (in) (array _ In)) (field (convert) (functype (fields (field () In)) (fields (field () Out))))) (fields (field () (array _ Out))) (block (assign := (out) ((call make (array _ Out) 0 (call len in)))) (range (_ value) := in (block (assign = (out) ((call append out (call convert value)))))) (return out)))
+(func _ Sum (fields (field (T) Number)) (fields (field (values) (ellipsis T))) (fields (field (total) T)) (block (range (_ v) := values (block (assign += (total) (v)))) (return)))
+(func (fields (field (t) (star (index Tree T)))) Insert _ (fields (field (value) T)) (fields (field () (star (index Tree T)))) (block (if _ (bin == t nil) (block (return (un & (lit (index Tree T) (kv Value value))))) _) (switch (assign := (c) ((call (sel cmp Compare) value (sel t Value)))) _ (clause ((bin < c 0)) (assign = ((sel t Left)) ((call (sel (sel t Left) Insert) value)))) (clause ((bin > c 0)) (assign = ((sel t Right)) ((call (sel (sel t Right) Insert) value))))) (return t)))
+(func (fields (field (p) (index Pair K _))) With (fields (field (R) any)) (fields (field (value) R)) (fields (field () (index Pair K R))) (block (return (lit (index Pair K R) (sel p Key) value))))
+(func _ use _ (fields) _ (block (assign := (names) ((call (index Map int string) (lit (array _ int) 1 2 3) (funclit (functype (fields (field (i) int)) (fields (field () string))) (block (return (call string (call rune (bin + 'a' i))))))))) (assign := (total) ((call (index Sum float64) 1 2.5))) (assign := (first) ((call Sum 1 2))) (assign := (less more) ((bin < a b) (bin > c (paren d)))) (range (i) := 10 (block (expr (call println i (index names i) total first less more)))) (range () _ 3 (block)))))
