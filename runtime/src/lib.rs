@@ -1903,6 +1903,7 @@ pub mod errors {
         GlrStackLimit {
             /// The driver bound that was reached, either
             /// `Driver::MAX_ACTIVE_STACKS` or `Driver::MAX_SHARED_LINKS`.
+            /// The second one grows with input over 1,024 tokens.
             limit: usize,
         },
         /// The conflicted language has a lexer but no compatible streaming

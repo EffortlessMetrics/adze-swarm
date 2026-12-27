@@ -133,8 +133,9 @@ cube of the operand count, instead of one stack for each. Two bounds remain:
 - `Driver::MAX_ACTIVE_STACKS` (1,024) limits the different parser states
   live at one position. It depends on the grammar more than on input length.
 - `Driver::MAX_SHARED_LINKS` (1,048,576) limits the extra links and
-  derivations that one parse retains. Unambiguous input uses none. The
-  `Expr + Expr` example reaches it at the 185th operand.
+  derivations that one parse of up to 1,024 tokens retains. A longer parse may
+  retain 1,024 for each token. A single live stack uses none. The
+  `Expr + Expr` example reaches the bound at the 185th operand.
 
 `GlrStackLimit { limit }` carries whichever bound was reached. Declaring
 precedence and associativity removes the ambiguity and the cost.

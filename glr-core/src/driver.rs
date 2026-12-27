@@ -181,6 +181,8 @@ pub struct Driver<'t> {
     stack_limit: Option<(usize, usize)>,
     /// [`Self::MAX_SHARED_LINKS`], except in tests of the bound.
     shared_link_limit: usize,
+    /// [`Self::MAX_ACTIVE_STACKS`], except in tests of the bound.
+    shared_links_per_token: usize,
     /// Telemetry instance for performance monitoring
     #[cfg(feature = "glr_telemetry")]
     telemetry: Option<&'t Telemetry>,
@@ -195,6 +197,8 @@ struct GlrState {
     reductions: Reductions,
     /// Links and packed derivations retained beyond the first of each kind.
     shared_links: usize,
+    /// Supplied tokens that some stack has shifted.
+    shifted_tokens: usize,
     tried_insertions: bool,
     // One branch can reach EOF with an incomplete stack while its sibling
     // reduces the entire input. Keep the first rejection until all branches
@@ -222,6 +226,7 @@ impl GlrState {
             },
             reductions: Reductions::default(),
             shared_links: 0,
+            shifted_tokens: 0,
             tried_insertions: false,
             rejected_accept: None,
         }
@@ -369,10 +374,14 @@ impl<'t> Driver<'t> {
     /// Parses in the same state share one stack top, so this bounds the
     /// grammar's nondeterminism, not the number of parse trees.
     pub const MAX_ACTIVE_STACKS: usize = 1024;
-    /// Most alternative stack links and packed derivations in one parse.
+    /// Most alternative stack links and packed derivations in one parse of
+    /// up to 1,024 tokens. A longer parse may retain
+    /// [`Self::MAX_ACTIVE_STACKS`] for each token instead.
     ///
     /// Shared stacks keep ambiguity polynomial, but it still grows with the
-    /// input. An unambiguous stretch of input uses none of this allowance.
+    /// input. A single live stack uses none of this allowance. Several
+    /// contexts that wait for later input can add a link each per token, even
+    /// when only one of them succeeds, so long input needs the larger bound.
     pub const MAX_SHARED_LINKS: usize = 1 << 20;
 
     /// Create a new driver with the given parse tables
@@ -398,14 +407,16 @@ impl<'t> Driver<'t> {
             last_token_end: 0,
             stack_limit: None,
             shared_link_limit: Self::MAX_SHARED_LINKS,
+            shared_links_per_token: Self::MAX_ACTIVE_STACKS,
             #[cfg(feature = "glr_telemetry")]
             telemetry: None,
         }
     }
 
     /// Return `(byte_checkpoint, limit)` when the last parse refused to
-    /// retain more ambiguity. `limit` is [`Self::MAX_ACTIVE_STACKS`] or
-    /// [`Self::MAX_SHARED_LINKS`], whichever was reached. The checkpoint is
+    /// retain more ambiguity. `limit` is the bound that was reached:
+    /// [`Self::MAX_ACTIVE_STACKS`], [`Self::MAX_SHARED_LINKS`], or the larger
+    /// link bound of a parse over 1,024 tokens. The checkpoint is
     /// the refused stack's input cursor. It does not identify an offending
     /// input token.
     ///
@@ -930,6 +941,7 @@ impl<'t> Driver<'t> {
                 }
                 // Commit the new frontier
                 state.heads = next;
+                state.shifted_tokens += 1;
                 // Leave the shared scanner at a surviving frontier state,
                 // not a rejected/dead branch's snapshot.
                 if branch_capable
@@ -980,6 +992,14 @@ impl<'t> Driver<'t> {
         ))
     }
 
+    /// Links that one parse may retain after the tokens it has shifted.
+    fn link_limit(&self, state: &GlrState) -> usize {
+        let grown = state
+            .shifted_tokens
+            .saturating_mul(self.shared_links_per_token);
+        self.shared_link_limit.max(grown)
+    }
+
     /// Bound the links that make stacks share a head or a derivation.
     fn retain_links(
         &mut self,
@@ -989,8 +1009,9 @@ impl<'t> Driver<'t> {
         context: &str,
     ) -> Result<(), GlrError> {
         state.shared_links += added;
-        if state.shared_links > self.shared_link_limit {
-            return Err(self.refuse_stacks(checkpoint, self.shared_link_limit, context));
+        let limit = self.link_limit(state);
+        if state.shared_links > limit {
+            return Err(self.refuse_stacks(checkpoint, limit, context));
         }
         Ok(())
     }
@@ -1159,6 +1180,7 @@ impl<'t> Driver<'t> {
                 })));
             } else {
                 state.heads = next;
+                state.shifted_tokens += 1;
                 self.last_token_end = end as usize;
                 pending = tokens.next();
                 insertions = 0;
@@ -1220,6 +1242,7 @@ impl<'t> Driver<'t> {
             Link(usize, usize, usize),
         }
 
+        let link_limit = self.link_limit(state);
         let mut ready = Vec::new();
         let mut closure = state.graph.begin_closure(&state.forest);
         let mut work = VecDeque::new();
@@ -1275,8 +1298,9 @@ impl<'t> Driver<'t> {
                     };
                     // All rules draw on one allowance. At least one result
                     // may be free.
-                    let allowance =
-                        (self.shared_link_limit + 1).saturating_sub(state.shared_links + results);
+                    let allowance = link_limit
+                        .saturating_add(1)
+                        .saturating_sub(state.shared_links + results);
                     let paths = state
                         .graph
                         .paths(&closure, source, usize::from(rhs_len), required, allowance)
@@ -1286,7 +1310,7 @@ impl<'t> Driver<'t> {
                                 graph::underflow(rule, usize::from(rhs_len), available)
                             }
                             PathError::TooMany => {
-                                self.refuse_stacks(lookahead_start, self.shared_link_limit, CONTEXT)
+                                self.refuse_stacks(lookahead_start, link_limit, CONTEXT)
                             }
                         })?;
                     results += paths.len();

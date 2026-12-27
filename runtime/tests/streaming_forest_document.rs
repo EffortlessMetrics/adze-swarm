@@ -1856,3 +1856,61 @@ fn test_summary_size_is_bounded_when_losing_trees_are_larger() {
     assert!(summary.alternatives.len() > 1);
     assert!(nodes <= 1 << 20, "summary visited {nodes} nodes");
 }
+
+#[test]
+fn test_selection_among_many_derivations_of_one_node_is_not_quadratic() {
+    // 27 tokens split into six runs: C(26, 5) derivations of one node.
+    let grammar = GrammarBuilder::new("six_runs")
+        .token("a", "a")
+        .rule("s", vec!["l"; 6])
+        .rule("l", vec!["a"])
+        .rule("l", vec!["a", "l"])
+        .start("s")
+        .build();
+    let table = table_for(grammar);
+    let forest = parse_letters(&table, &"a".repeat(27));
+    let root = forest.view().roots()[0];
+    assert_eq!(forest.later_derivations(root).len() + 1, 65_780);
+
+    let started = std::time::Instant::now();
+    let parsed =
+        materialize_streaming_forest(&forest, &TEST_LANGUAGE, &table, &table.grammar).unwrap();
+    let elapsed = started.elapsed();
+    let widths: Vec<_> = parsed
+        .root
+        .children
+        .iter()
+        .map(|edge| {
+            let range = &edge.subtree.node.byte_range;
+            range.end - range.start
+        })
+        .collect();
+    // Shorter spans come first in canonical order.
+    assert_eq!(widths, [1, 1, 1, 1, 1, 22]);
+    // Comparing every pair took over 15 seconds in an optimized build.
+    assert!(elapsed.as_secs() < 30, "{elapsed:?}");
+}
+
+#[test]
+fn test_selection_does_not_walk_shared_subtrees_again() {
+    // A left-recursive list whose every element has two readings.
+    let grammar = GrammarBuilder::new("two_readings")
+        .token("a", "a")
+        .rule("s", vec!["s", "x"])
+        .rule("s", vec!["s", "y"])
+        .rule("s", vec!["x"])
+        .rule("x", vec!["a"])
+        .rule("y", vec!["a"])
+        .start("s")
+        .build();
+    let table = table_for(grammar);
+    let forest = parse_letters(&table, &"a".repeat(20_000));
+
+    let started = std::time::Instant::now();
+    let parsed =
+        materialize_streaming_forest(&forest, &TEST_LANGUAGE, &table, &table.grammar).unwrap();
+    let elapsed = started.elapsed();
+    assert_eq!(parsed.root.node.byte_range, 0..20_000);
+    // Walking both prefixes at each element took 38 seconds when optimized.
+    assert!(elapsed.as_secs() < 30, "{elapsed:?}");
+}

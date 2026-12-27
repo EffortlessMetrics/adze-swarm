@@ -13,7 +13,7 @@
 use super::{ExternalScannerSnapshot, GlrError};
 use crate::parse_forest::{ForestAlternative, ForestNode, ParseForest};
 use crate::{RuleId, StateId, SymbolId};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::{SmallVec, smallvec};
 use std::collections::HashMap;
 
@@ -83,6 +83,8 @@ pub(super) struct Closure {
     /// An empty reduction stacked one vertex of this closure on another.
     /// Only then can a new link extend the paths of some other vertex.
     nested: bool,
+    /// Derivations of a node, once `nested` makes a repeat possible.
+    known: FxHashMap<usize, FxHashSet<(Option<RuleId>, Children)>>,
 }
 
 impl Closure {
@@ -243,6 +245,7 @@ impl StackGraph {
             vertices: FxHashMap::default(),
             nodes: FxHashMap::default(),
             nested: false,
+            known: FxHashMap::default(),
         }
     }
 
@@ -346,10 +349,19 @@ impl StackGraph {
                 // Two new links on one path each report that path. A path can
                 // only hold two when one vertex of the closure is on another.
                 let known = closure.nested
-                    && node.alternatives.iter().enumerate().any(|(index, known)| {
-                        known.children == children.as_slice()
-                            && reductions.rule(id, index) == Some(rule)
-                    });
+                    && !closure
+                        .known
+                        .entry(id)
+                        .or_insert_with(|| {
+                            let alternatives = node.alternatives.iter().enumerate();
+                            alternatives
+                                .map(|(index, known)| {
+                                    let children = Children::from_slice(&known.children);
+                                    (reductions.rule(id, index), children)
+                                })
+                                .collect()
+                        })
+                        .insert((Some(rule), children.clone()));
                 if !known {
                     node.alternatives.push(ForestAlternative {
                         children: children.into_vec(),
@@ -539,11 +551,13 @@ impl StackGraph {
             };
         let mut all: Vec<_> = derivations(known)?.collect();
         let before = all.len();
-        for (rule, alternative) in derivations(link.node)? {
-            if !all.iter().any(|(known_rule, known)| {
-                *known_rule == rule && known.children == alternative.children
-            }) {
-                all.push((rule, alternative));
+        let key = |(rule, alternative): &(Option<RuleId>, ForestAlternative)| {
+            (*rule, Children::from_slice(&alternative.children))
+        };
+        let mut seen: FxHashSet<_> = all.iter().map(key).collect();
+        for derivation in derivations(link.node)? {
+            if seen.insert(key(&derivation)) {
+                all.push(derivation);
             }
         }
         if all.len() == before {

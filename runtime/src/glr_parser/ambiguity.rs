@@ -110,9 +110,9 @@ pub(crate) fn compare_subtrees(
     right: &Subtree,
     aliases_follow: bool,
 ) -> std::cmp::Ordering {
-    // Derivations of one node usually part at their first child. Settle those
-    // from the same leading entries without the traversal's allocations.
-    let shape = |tree: &Subtree| {
+    use std::cmp::Ordering;
+
+    let entry = |tree: &Subtree| {
         (
             tree.node.byte_range.start,
             tree.node.byte_range.end,
@@ -121,19 +121,53 @@ pub(crate) fn compare_subtrees(
             tree.children.len(),
         )
     };
-    let prefix = |tree: &Subtree| {
-        let first = tree.children.first();
-        (
-            shape(tree),
-            first.map(|edge| (edge.field_id, shape(&edge.subtree))),
-        )
-    };
-    // A later edge has a higher position than every edge of these trees.
-    let later = aliases_follow.then_some((usize::MAX, usize::MAX, 0, 2, 0));
-    prefix(left).cmp(&prefix(right)).then_with(|| {
-        let left = selection_entries(left).chain(later);
-        left.cmp(selection_entries(right).chain(later))
-    })
+    // Equal structure so far keeps both preorders in step, so walk them
+    // together. Derivations of one node share most subtrees, and a shared one
+    // has equal entries at equal positions.
+    let mut pending = vec![(left, right)];
+    let mut rows = Vec::new();
+    // The first edge whose aliases differ, compared only after all structure.
+    let mut aliases = Ordering::Equal;
+    let mut one_sided = false;
+    loop {
+        if let Some((left, right)) = pending.pop()
+            && !std::ptr::eq(left, right)
+        {
+            let order = entry(left).cmp(&entry(right));
+            if order.is_ne() {
+                return order;
+            }
+            rows.push(left.children.iter().zip(&right.children));
+        }
+        let Some(row) = rows.last_mut() else {
+            break;
+        };
+        let Some((left, right)) = row.next() else {
+            rows.pop();
+            continue;
+        };
+        let order = left.field_id.cmp(&right.field_id);
+        if order.is_ne() {
+            return order;
+        }
+        if aliases.is_eq() {
+            let shown = (left.display_alias(), right.display_alias());
+            (aliases, one_sided) = match shown {
+                (Some(left), Some(right)) => (left.0.cmp(&right.0), false),
+                // The other key goes on with a later edge's alias, if any.
+                (Some(_), None) => (Ordering::Less, true),
+                (None, Some(_)) => (Ordering::Greater, true),
+                (None, None) => (Ordering::Equal, false),
+            };
+        }
+        pending.push((&*left.subtree, &*right.subtree));
+    }
+    if one_sided && !aliases_follow {
+        // Without a later alias the other key ends here and sorts first.
+        // Only the complete keys tell.
+        return selection_entries(left).cmp(selection_entries(right));
+    }
+    aliases
 }
 
 pub(super) fn precedes(left: &Subtree, right: &Subtree) -> bool {
@@ -322,5 +356,59 @@ mod tests {
 
         assert_eq!(alternatives.len(), 1);
         assert_eq!(selected, Some(0));
+    }
+
+    #[cfg(all(feature = "glr", feature = "pure-rust"))]
+    #[test]
+    fn lock_step_comparison_matches_the_complete_keys() {
+        use crate::subtree::{ChildEdge, EdgeAlias, FIELD_NONE, SubtreeNode};
+        use std::sync::Arc;
+
+        fn node(symbol: u16, children: Vec<ChildEdge>) -> Arc<Subtree> {
+            let node = SubtreeNode {
+                symbol_id: SymbolId(symbol),
+                is_error: false,
+                byte_range: 0..1,
+            };
+            Arc::new(Subtree::new_with_fields(node, children))
+        }
+        fn edge(subtree: Arc<Subtree>, field: u16, alias: u16) -> ChildEdge {
+            let mut edge = ChildEdge::new(subtree, field);
+            edge.alias = EdgeAlias::Resolved((alias > 0).then_some(SymbolId(alias)));
+            edge
+        }
+
+        // Every choice of alias for three edges, over a few structures. One
+        // subtree is shared between trees, as in a packed forest.
+        let shared = node(3, vec![edge(node(1, vec![]), FIELD_NONE, 7)]);
+        let mut trees = Vec::new();
+        for (symbol, field) in [(1, FIELD_NONE), (2, FIELD_NONE), (1, 5)] {
+            for aliases in 0..27 {
+                let inner = edge(node(symbol, vec![]), FIELD_NONE, aliases / 3 % 3);
+                let first = edge(node(4, vec![inner]), FIELD_NONE, aliases / 9);
+                let last = edge(shared.clone(), field, aliases % 3);
+                trees.push(node(6, vec![first, last]));
+            }
+        }
+        trees.push(node(6, vec![]));
+        let followed = |tree: &Arc<Subtree>| {
+            let last = edge(node(1, vec![]), FIELD_NONE, 1);
+            node(9, vec![edge(tree.clone(), FIELD_NONE, 0), last])
+        };
+        for left in &trees {
+            for right in &trees {
+                assert_eq!(
+                    compare_subtrees(left, right, false),
+                    subtree_selection_key(left).cmp(&subtree_selection_key(right)),
+                    "{left:?} {right:?}"
+                );
+                assert_eq!(
+                    compare_subtrees(left, right, true),
+                    subtree_selection_key(&followed(left))
+                        .cmp(&subtree_selection_key(&followed(right))),
+                    "{left:?} {right:?}"
+                );
+            }
+        }
     }
 }

@@ -1920,8 +1920,9 @@ impl ParseDiagnostic {
         }
         #[cfg(all(feature = "pure-rust", feature = "glr"))]
         if self.found.is_none() && self.expected.is_empty() && self.start_byte == self.end_byte {
-            use adze_glr_core::Driver;
-            for limit in [Driver::MAX_ACTIVE_STACKS, Driver::MAX_SHARED_LINKS] {
+            // The link bound grows with long input, so read the number back.
+            let numbers = self.message.split(|c: char| !c.is_ascii_digit());
+            for limit in numbers.filter_map(|number| number.parse().ok()) {
                 let refusal = crate::errors::ParseError::glr_stack_limit(self.start_byte, limit);
                 if self.message == refusal.to_string() {
                     return Some(refusal);
@@ -3127,6 +3128,35 @@ mod tests {
             "EOF diagnostic should convert to the explicit EOF reason, got: {:?}",
             parse_error.reason
         );
+    }
+
+    #[cfg(all(feature = "pure-rust", feature = "glr"))]
+    #[test]
+    fn test_capacity_diagnostic_keeps_its_reason_for_every_limit() {
+        use crate::errors::{ParseError, ParseErrorReason};
+        for bound in [1_024, 1_048_576, 2_000_896] {
+            let message = ParseError::glr_stack_limit(7, bound).to_string();
+            let mut diagnostic = ParseDiagnostic {
+                message,
+                start_byte: 7,
+                end_byte: 7,
+                point_range: PointRange::default(),
+                found: None,
+                expected: Vec::new(),
+                related_nodes: Vec::new(),
+            };
+            assert!(matches!(
+                diagnostic.display_error().map(|error| error.reason),
+                Some(ParseErrorReason::GlrStackLimit { limit }) if limit == bound
+            ));
+            // The text alone is not enough: it must name this position.
+            diagnostic.start_byte = 8;
+            diagnostic.end_byte = 8;
+            assert!(!matches!(
+                diagnostic.display_error().map(|error| error.reason),
+                Some(ParseErrorReason::GlrStackLimit { .. })
+            ));
+        }
     }
 
     #[test]
