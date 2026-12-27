@@ -1,4 +1,5 @@
-//! Route conflicted generated grammars through the stack-aware streaming driver (#857 / #891).
+//! Run conflicted grammars on the core driver. Generated lexers stream
+//! per stack. Synthetic languages without a lexer supply fixed tokens.
 
 #![cfg(all(feature = "glr", feature = "pure-rust"))]
 
@@ -25,6 +26,7 @@ use adze_ir::{Grammar, SymbolId};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
+mod fixed_tokens;
 mod forest_symbols;
 pub(crate) use forest_symbols::forest_rule_id;
 #[cfg(test)]
@@ -39,7 +41,7 @@ use crate::glr_streaming_external_scanner::{
 /// Which engine executed the most recent true-GLR parse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrueGlrParseRoute {
-    /// Legacy whole-input state-0 pretokenization bridge.
+    /// Whole-input token bridge for synthetic languages without a lexer.
     FixedPretokenizationBridge,
     /// Stack-aware `Driver::parse_streaming` path.
     StreamingDriver,
@@ -68,7 +70,7 @@ fn record_route(route: TrueGlrParseRoute) {
     LAST_TRUE_GLR_ROUTE.store(encoded, Ordering::SeqCst);
 }
 
-/// Selected parse tree and optional ambiguity summary from the streaming driver.
+/// Selected parse tree and optional ambiguity summary from the driver.
 pub struct StreamingGlrParseResult {
     /// Deterministically selected root subtree.
     pub root: Arc<Subtree>,
@@ -201,17 +203,38 @@ pub(crate) struct StreamingFailure {
     pub(crate) found: Option<String>,
 }
 
-/// Project a selected generated parse exactly once. Public driver callers
-/// still receive GlrError. Capture progress and capacity while it lives.
-pub(crate) fn parse_generated_streaming(
+/// Project the selected driver result once for both generated entry points.
+/// Public driver callers still receive GlrError. Capture progress and
+/// capacity before dropping the driver.
+pub(crate) fn parse_dispatched_glr(
     input: &str,
     language: &'static TSLanguage,
     parse_table: &ParseTable,
     grammar: &Grammar,
+    dispatch: crate::__private::EngineDispatch,
 ) -> Result<StreamingGlrParseResult, StreamingFailure> {
+    use crate::__private::EngineDispatch;
     let mut failure = FailureContext::default();
-    parse_streaming_inner(input, language, parse_table.clone(), grammar, &mut failure)
-        .map_err(|error| project_failure(input, error, language, parse_table, failure))
+    match dispatch {
+        EngineDispatch::StreamingGlr => {
+            parse_streaming_inner(input, language, parse_table.clone(), grammar, &mut failure)
+        }
+        EngineDispatch::LegacyGlrWithoutLexFn if language.lex_fn.is_none() => {
+            fixed_tokens::parse(input, language, parse_table.clone(), grammar, &mut failure)
+        }
+        _ => {
+            return Err(StreamingFailure {
+                error: crate::errors::ParseError {
+                    reason: crate::errors::ParseErrorReason::UnsupportedConflictedTable,
+                    start: 0,
+                    end: 0,
+                    expected: vec![],
+                },
+                found: None,
+            });
+        }
+    }
+    .map_err(|error| project_failure(input, error, language, parse_table, failure))
 }
 
 fn parse_streaming_inner(
@@ -310,8 +333,25 @@ pub fn materialize_streaming_forest(
     parse_table: &ParseTable,
     grammar: &Grammar,
 ) -> Result<StreamingGlrParseResult, GlrError> {
+    materialize_roots(
+        forest,
+        forest.view().roots(),
+        language,
+        parse_table,
+        grammar,
+    )
+}
+
+// Callers supplying fixed tokens know the required physical end. Filter
+// those candidates before projecting, ranking or enumerating ambiguities.
+fn materialize_roots(
+    forest: &adze_glr_core::Forest,
+    roots: &[u32],
+    language: &'static TSLanguage,
+    parse_table: &ParseTable,
+    grammar: &Grammar,
+) -> Result<StreamingGlrParseResult, GlrError> {
     let view = forest.view();
-    let roots = view.roots();
     if roots.is_empty() {
         return Err(GlrError::Parse(
             "streaming forest produced no complete parse roots".to_string(),

@@ -159,6 +159,153 @@ fn parse_with(table: &ParseTable, tokens: &[(u32, u32, u32)]) -> Result<Forest, 
 // 1. Driver creation
 // ═══════════════════════════════════════════════════════════════════════
 
+fn check_invalid_accept(table: &ParseTable, input: &str, expected: &str) {
+    use adze_glr_core::ts_lexer::NextToken;
+    let end = input.len() as u32;
+    let tokens = (0..end).map(|i| (1, i, i + 1)).collect::<Vec<_>>();
+    let streaming = Driver::new(table).parse_streaming(
+        input,
+        |source, pos, _| {
+            let at_end = pos == source.len();
+            Some(NextToken {
+                kind: u32::from(!at_end),
+                start: pos as u32,
+                end: (pos + usize::from(!at_end)) as u32,
+            })
+        },
+        None::<fn(&str, usize, &[bool], LexMode) -> Option<NextToken>>,
+    );
+    let implicit = parse_with(table, &tokens);
+    let mut explicit = tokens;
+    explicit.push((0, end, end));
+    for (route, result) in [
+        ("explicit EOF", parse_with(table, &explicit)),
+        ("implicit EOF", implicit),
+        ("streaming", streaming),
+    ] {
+        match result {
+            Err(GlrError::Parse(reason)) if reason.contains(expected) => {}
+            Err(other) => panic!("{route}: wrong refusal: {other}"),
+            Ok(_) => panic!("{route}: accepted an incomplete parse"),
+        }
+    }
+}
+
+#[test]
+fn declared_extra_self_loop_does_not_hide_a_required_shift() {
+    use adze_glr_core::ts_lexer::NextToken;
+
+    // S → a b. The same b has an extra self-loop at the start and an
+    // ordinary, required transition after a.
+    let mut table = two_token_table();
+    table.extras.push(SymbolId(2));
+    table.action_table[0][2] = vec![Action::Shift(StateId(0))];
+    let source = "bab";
+    let streaming = Driver::new(&table).parse_streaming(
+        source,
+        |input, pos, _| {
+            Some(NextToken {
+                kind: if input.as_bytes()[pos] == b'a' { 1 } else { 2 },
+                start: pos as u32,
+                end: pos as u32 + 1,
+            })
+        },
+        None::<fn(&str, usize, &[bool], LexMode) -> Option<NextToken>>,
+    );
+    let fixed = parse_with(&table, &[(2, 0, 1), (1, 1, 2), (2, 2, 3), (0, 3, 3)]);
+    for result in [streaming, fixed] {
+        let forest = result.unwrap();
+        let view = forest.view();
+        let [root] = view.roots() else {
+            panic!("one root")
+        };
+        assert_eq!(view.span(*root).start, 1);
+        assert_eq!(view.span(*root).end, 3);
+    }
+}
+
+#[test]
+fn nullable_children_follow_the_pending_token_across_skipped_bytes() {
+    use adze_glr_core::ts_lexer::NextToken;
+    // S → P a P b P, P → ε. The lexer skips gaps before both tokens and EOF.
+    let mut actions = vec![vec![vec![]; 5]; 7];
+    let mut gotos = vec![vec![INV; 5]; 7];
+    for (state, lookahead) in [(0, 1), (2, 2), (4, 0)] {
+        actions[state][lookahead].push(Action::Reduce(RuleId(0)));
+        gotos[state][3] = StateId(state as u16 + 1);
+    }
+    actions[1][1].push(Action::Shift(StateId(2)));
+    actions[3][2].push(Action::Shift(StateId(4)));
+    actions[5][0].push(Action::Reduce(RuleId(1)));
+    actions[6][0].push(Action::Accept);
+    gotos[0][4] = StateId(6);
+    let rules = vec![
+        ParseRule {
+            lhs: SymbolId(3),
+            rhs_len: 0,
+        },
+        ParseRule {
+            lhs: SymbolId(4),
+            rhs_len: 5,
+        },
+    ];
+    let table = make_table(actions, gotos, rules, SymbolId(4), SymbolId(0), 3);
+    let fixed = parse_with(&table, &[(1, 1, 2), (2, 3, 4), (0, 5, 5)]);
+    let streaming = Driver::new(&table).parse_streaming(
+        " a b ",
+        |_, pos, _| {
+            let (kind, start, end) = match pos {
+                0 => (1, 1, 2),
+                2 => (2, 3, 4),
+                4 => (0, 5, 5),
+                _ => panic!("unexpected cursor {pos}"),
+            };
+            Some(NextToken { kind, start, end })
+        },
+        None::<fn(&str, usize, &[bool], LexMode) -> Option<NextToken>>,
+    );
+    for result in [fixed, streaming] {
+        let forest = result.unwrap();
+        let view = forest.view();
+        let [root] = view.roots() else {
+            panic!("one root")
+        };
+        let spans: Vec<_> = view
+            .best_children(*root)
+            .iter()
+            .map(|&id| {
+                let span = view.span(id);
+                span.start..span.end
+            })
+            .collect();
+        assert_eq!(spans, [1..1, 1..2, 3..3, 3..4, 5..5]);
+    }
+}
+
+#[test]
+fn invalid_accept_cannot_discard_a_prefix() {
+    let mut table = single_token_table();
+    // Shift two terminals. Only the second reduces to the start symbol.
+    table.action_table[1][1] = vec![Action::Shift(StateId(1))];
+    table.goto_table[1][2] = StateId(2);
+    check_invalid_accept(&table, "aa", "stack");
+}
+
+#[test]
+fn invalid_accept_requires_the_declared_start() {
+    let mut table = single_token_table();
+    table.start_symbol = SymbolId(3);
+    check_invalid_accept(&table, "a", "start");
+}
+
+#[test]
+fn invalid_accept_on_a_real_lookahead_cannot_discard_a_suffix() {
+    let mut table = single_token_table();
+    table.action_table[1][1] = vec![Action::Reduce(RuleId(0))];
+    table.action_table[2][1] = vec![Action::Accept];
+    check_invalid_accept(&table, "aa", "EOF");
+}
+
 #[test]
 fn driver_creation_from_single_token_table() {
     let table = single_token_table();

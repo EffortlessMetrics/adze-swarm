@@ -20,6 +20,8 @@ pub enum Event {
     LrInput,
     /// The generated adapter submitted input to the streaming driver.
     StreamingInput,
+    /// The adapter submitted a fully lexed synthetic input to the common driver.
+    TokenInput,
     /// The legacy GLR parser was instantiated.
     LegacyCreated,
 }

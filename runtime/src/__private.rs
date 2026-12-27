@@ -45,9 +45,9 @@ pub enum EngineDispatch {
     /// semantics, including its native failure facts.
     StreamingGlr,
     /// Genuinely conflicted table for a language with no generated
-    /// `lex_fn`: the legacy `glr_parser::GLRParser` route. Retained only
-    /// for lex-fn-less synthetic languages; not a generated production
-    /// route and not silently interchangeable with `StreamingGlr`.
+    /// `lex_fn`: feed the compatibility lexer's fixed tokens to
+    /// `adze_glr_core::Driver`. This is exclusively for synthetic
+    /// languages. A failed generated lexer cannot select this route.
     LegacyGlrWithoutLexFn,
     /// Conflicted table that cannot run on the compiled GLR engine
     /// (a generated lexer that is not streaming-routable). Callers must
@@ -865,19 +865,21 @@ fn parse_table_has_conflicts(parse_table: &adze_glr_core::ParseTable) -> bool {
 }
 
 #[cfg(all(feature = "glr", feature = "pure-rust"))]
-fn parse_document_with_streaming_true_glr_runtime(
+fn parse_document_with_true_glr_runtime(
     input: &str,
     language: &'static crate::pure_parser::TSLanguage,
     grammar_name: &str,
     field_schema: crate::document::DocumentFieldSchema,
     grammar: adze_ir::Grammar,
     parse_table: adze_glr_core::ParseTable,
+    dispatch: EngineDispatch,
 ) -> core::result::Result<crate::document::AdzeDocument, Vec<crate::errors::ParseError>> {
-    let parsed = match crate::glr_streaming_runtime::parse_generated_streaming(
+    let parsed = match crate::glr_streaming_runtime::parse_dispatched_glr(
         input,
         language,
         &parse_table,
         &grammar,
+        dispatch,
     ) {
         Ok(parsed) => parsed,
         Err(failure) => {
@@ -939,114 +941,83 @@ fn recovery_diagnostics_for_document_root_with_missing(
     root: &crate::parser_v4::ParseNode,
     indexed: &IndexedSource<'_>,
     missing: &[(usize, Vec<String>)],
+    leaves: &[(u16, usize, usize)],
     initial_expected: &[String],
     failure_expected: &[(usize, Vec<String>)],
+    separator: Option<(usize, char)>,
 ) -> Vec<crate::document::ParseDiagnostic> {
-    fn collect(
-        node: &crate::parser_v4::ParseNode,
-        indexed: &IndexedSource<'_>,
-        missing: &[(usize, Vec<String>)],
-        initial_expected: &[String],
-        failure_expected: &[(usize, Vec<String>)],
-        out: &mut Vec<crate::document::ParseDiagnostic>,
-    ) {
-        let source = indexed.text();
-        // Iterative preorder: symbol-0 nodes are outermost errors, so
-        // their descendants are not visited, exactly as recursion did.
-        let mut pending = vec![node];
-        while let Some(node) = pending.pop() {
-            if node.symbol.0 != 0 {
-                pending.extend(node.children.iter().rev());
-                continue;
-            }
-            let mut start_byte = node.start_byte.min(source.len());
-            let mut end_byte = node.end_byte.min(source.len()).max(start_byte);
-            // Missing terminal inserted before a real token: the
-            // diagnostic points at that token, matching parse() (#1097).
-            if start_byte == end_byte
-                && start_byte < source.len()
-                && missing.iter().any(|(byte, _)| *byte == start_byte)
-            {
-                end_byte = diagnostic_end_for_byte(source.as_bytes(), start_byte);
-            }
-            // Trailing-delimiter presentation (#1097), matching parse():
-            // a delimiter at EOF after a complete construct is the
-            // unexpected token; only end-of-input was expected after it.
-            let mut expected_override: Option<Vec<String>> = None;
-            if start_byte == end_byte && start_byte == source.len() {
-                let bytes = source.as_bytes();
-                let mut sep_end = start_byte;
-                while sep_end > 0 && bytes[sep_end - 1].is_ascii_whitespace() {
-                    sep_end -= 1;
-                }
-                let missing_names = missing
-                    .iter()
-                    .find(|(byte, _)| *byte == start_byte)
-                    .map(|(_, names)| names);
-                if sep_end > 0
-                    && (bytes[sep_end - 1] == b',' || bytes[sep_end - 1] == b';')
-                    && missing_names.is_some_and(|names| {
-                        !names.iter().any(|name| name == "end")
-                            && !names
-                                .iter()
-                                .any(|name| name == &(bytes[sep_end - 1] as char).to_string())
-                    })
-                {
-                    start_byte = sep_end - 1;
-                    end_byte = sep_end;
-                    expected_override = Some(vec!["end".to_string()]);
-                }
-            }
-            let (found, message) = if start_byte == end_byte && start_byte == source.len() {
-                (
-                    Some("end of input".to_string()),
-                    "unexpected end of input".to_string(),
-                )
-            } else if start_byte < end_byte {
-                let text = source.get(start_byte..end_byte).unwrap_or("").to_string();
-                (Some(text.clone()), format!("unexpected token {text:?}"))
-            } else {
-                (None, "missing token".to_string())
-            };
-            out.push(crate::document::ParseDiagnostic {
-                start_byte,
-                end_byte,
-                point_range: indexed.positions().point_range(start_byte..end_byte),
-                found,
-                expected: expected_override.unwrap_or_else(|| {
-                    let from_missing = missing
-                        .iter()
-                        .find(|(byte, _)| *byte >= start_byte && *byte <= end_byte.max(start_byte))
-                        .map(|(_, names)| names.clone());
-                    match from_missing {
-                        Some(names) => names,
-                        None => failure_expected
-                            .iter()
-                            .find(|(byte, _)| *byte == start_byte)
-                            .map(|(_, names)| names.clone())
-                            .unwrap_or_else(|| {
-                                if start_byte == 0 {
-                                    initial_expected.to_vec()
-                                } else {
-                                    Vec::new()
-                                }
-                            }),
-                    }
-                }),
-                related_nodes: Vec::new(),
-                message,
-            });
-        }
-    }
     let mut diagnostics = Vec::new();
-    collect(
-        root,
-        indexed,
-        missing,
-        initial_expected,
-        failure_expected,
-        &mut diagnostics,
-    );
+    let source = indexed.text();
+    // Iterative preorder: symbol-0 nodes are outermost errors, so
+    // their descendants are not visited, exactly as recursion did.
+    let mut pending = vec![root];
+    while let Some(node) = pending.pop() {
+        if node.symbol.0 != 0 {
+            pending.extend(node.children.iter().rev());
+            continue;
+        }
+        let mut start_byte = node.start_byte.min(source.len());
+        let mut end_byte = node.end_byte.min(source.len()).max(start_byte);
+        // Missing terminal inserted before a real token: the
+        // diagnostic points at that token, matching parse() (#1097).
+        if start_byte == end_byte
+            && start_byte < source.len()
+            && missing.iter().any(|(byte, _)| *byte == start_byte)
+        {
+            end_byte = recovered_lookahead_end(source.as_bytes(), start_byte, leaves);
+        }
+        // Trailing-delimiter presentation (#1097), matching parse():
+        // a delimiter at EOF after a complete construct is the
+        // unexpected token; only end-of-input was expected after it.
+        let mut expected_override: Option<Vec<String>> = None;
+        if start_byte == end_byte
+            && start_byte == source.len()
+            && let Some((separator, _)) = separator
+        {
+            start_byte = separator;
+            end_byte = separator + 1;
+            expected_override = Some(vec!["end".to_string()]);
+        }
+        let (found, message) = if start_byte == end_byte && start_byte == source.len() {
+            (
+                Some("end of input".to_string()),
+                "unexpected end of input".to_string(),
+            )
+        } else if start_byte < end_byte {
+            let text = source.get(start_byte..end_byte).unwrap_or("").to_string();
+            (Some(text.clone()), format!("unexpected token {text:?}"))
+        } else {
+            (None, "missing token".to_string())
+        };
+        diagnostics.push(crate::document::ParseDiagnostic {
+            start_byte,
+            end_byte,
+            point_range: indexed.positions().point_range(start_byte..end_byte),
+            found,
+            expected: expected_override.unwrap_or_else(|| {
+                let from_missing = missing
+                    .iter()
+                    .find(|(byte, _)| *byte >= start_byte && *byte <= end_byte.max(start_byte))
+                    .map(|(_, names)| names.clone());
+                match from_missing {
+                    Some(names) => names,
+                    None => failure_expected
+                        .iter()
+                        .find(|(byte, _)| *byte == start_byte)
+                        .map(|(_, names)| names.clone())
+                        .unwrap_or_else(|| {
+                            if start_byte == 0 {
+                                initial_expected.to_vec()
+                            } else {
+                                Vec::new()
+                            }
+                        }),
+                }
+            }),
+            related_nodes: Vec::new(),
+            message,
+        });
+    }
     // Match the typed projection: recovery insertions at one byte are one
     // native failure frontier, not one diagnostic per inserted terminal
     // (#1030/#875).
@@ -1117,8 +1088,10 @@ fn adze_document_from_streaming_parse_with_schema(
         &root,
         &indexed,
         &missing,
+        &doc_leaves,
         &initial,
         &failure_expected,
+        trailing_separator(source.as_bytes(), &missing, &doc_leaves, &aligned),
     );
     let error_count = diagnostics.len();
 
@@ -1188,6 +1161,11 @@ fn finish_typed_extract_from_parsed_node<T: Extract<T>>(
         // fuller native set via the streaming failure adapter.
         let mut missing: Vec<(usize, Vec<String>)> = Vec::new();
         collect_missing_token_names(extract_node, _language, &mut missing);
+        let mut leaves = Vec::new();
+        collect_leaf_terminals(extract_node, &mut leaves);
+        let mut table = parse_table.clone();
+        align_true_glr_parse_table_to_language_symbols(_language, &mut table);
+        let separator = trailing_separator(source, &missing, &leaves, &table);
         let mut errors = vec![];
         crate::errors::collect_parsing_errors(extract_node, source, &mut errors);
         for error in &mut errors {
@@ -1206,23 +1184,14 @@ fn finish_typed_extract_from_parsed_node<T: Extract<T>>(
                     // native GLR missing facts: a list delimiter at EOF
                     // after a complete construct is the unexpected token
                     // and only end-of-input was expected after it.
-                    let mut sep_end = source.len();
-                    while sep_end > 0 && source[sep_end - 1].is_ascii_whitespace() {
-                        sep_end -= 1;
-                    }
-                    let trailing_delimiter = byte >= source.len()
-                        && sep_end > 0
-                        && (source[sep_end - 1] == b',' || source[sep_end - 1] == b';')
-                        && !names.iter().any(|name| name == "end")
-                        && !names
-                            .iter()
-                            .any(|name| name == &(source[sep_end - 1] as char).to_string());
-                    error.reason = if trailing_delimiter {
-                        error.start = sep_end - 1;
-                        error.end = sep_end;
+                    error.reason = if byte == source.len()
+                        && let Some((separator, delimiter)) = separator
+                    {
+                        error.start = separator;
+                        error.end = separator + 1;
                         error.expected =
                             vec![symbol_name_for_diagnostic(_language, _language.eof_symbol)];
-                        let found = (source[sep_end - 1] as char).to_string();
+                        let found = delimiter.to_string();
                         crate::errors::ParseErrorReason::UnexpectedToken(
                             crate::diagnostic_format::unexpected_token_message(
                                 found,
@@ -1236,7 +1205,7 @@ fn finish_typed_extract_from_parsed_node<T: Extract<T>>(
                         // that token is the unexpected one (#1097 facts,
                         // derived natively from the GLR recovery tree).
                         error.start = byte;
-                        error.end = diagnostic_end_for_byte(source, byte);
+                        error.end = recovered_lookahead_end(source, byte, &leaves);
                         let found =
                             String::from_utf8_lossy(&source[error.start..error.end]).into_owned();
                         crate::errors::ParseErrorReason::UnexpectedToken(
@@ -1253,8 +1222,6 @@ fn finish_typed_extract_from_parsed_node<T: Extract<T>>(
         // An error chunk at the very start of input carries no missing
         // terminal; the parser was in the initial state there, so the
         // decoded table's initial ACTION row is the native expected set.
-        let mut table = parse_table.clone();
-        align_true_glr_parse_table_to_language_symbols(_language, &mut table);
         if errors.iter().any(|e| e.expected.is_empty() && e.start == 0) {
             let initial = initial_state_expected_names(_language, &table);
             if !initial.is_empty() {
@@ -1272,8 +1239,6 @@ fn finish_typed_extract_from_parsed_node<T: Extract<T>>(
         // `glr_expected_names_at_failure`); leave it empty only when
         // that native replay cannot be performed.
         if errors.iter().any(|error| error.expected.is_empty()) {
-            let mut leaves: Vec<(u16, usize, usize)> = Vec::new();
-            collect_leaf_terminals(extract_node, &mut leaves);
             for error in &mut errors {
                 if error.expected.is_empty() {
                     let names =
@@ -1380,6 +1345,60 @@ fn expected_names_for_tops(
     expected_symbol_names_for_diagnostic(language, &symbols)
 }
 
+/// Present a final separator only when the selected prefix can accept
+/// EOF before it. Otherwise the native missing terminal remains the fact,
+/// including after a mandatory semicolon or a longer token such as "aa;".
+#[cfg(all(feature = "glr", feature = "pure-rust"))]
+fn trailing_separator(
+    source: &[u8],
+    missing: &[(usize, Vec<String>)],
+    leaves: &[(u16, usize, usize)],
+    table: &adze_glr_core::ParseTable,
+) -> Option<(usize, char)> {
+    // One failed EOF frontier can insert several terminals. Earlier
+    // insertions mean the prefix has already needed repair.
+    if missing.is_empty() || missing.iter().any(|(at, _)| *at != source.len()) {
+        return None;
+    }
+    let byte = source.iter().rposition(|b| !b.is_ascii_whitespace())?;
+    let delimiter = *source.get(byte)?;
+    if !matches!(delimiter, b',' | b';')
+        || missing
+            .iter()
+            .flat_map(|(_, names)| names)
+            .any(|name| name == "end" || name.as_bytes() == std::slice::from_ref(&delimiter))
+    {
+        return None;
+    }
+    if !leaves
+        .iter()
+        .rev()
+        .any(|&(_, start, end)| start == byte && end == byte + 1)
+    {
+        return None;
+    }
+    let stacks = diagnostic_prefix_stacks(table, leaves, byte);
+    (!diagnostic_step(table, stacks, table.eof()).is_empty())
+        .then_some((byte, char::from(delimiter)))
+}
+
+/// A zero-width insertion leaves the real lookahead pending. Use its
+/// complete range when it subsequently shifted at the same byte. An
+/// unlexable scalar or an untrusted range has no such token.
+#[cfg(all(feature = "glr", feature = "pure-rust"))]
+fn recovered_lookahead_end(source: &[u8], byte: usize, leaves: &[(u16, usize, usize)]) -> usize {
+    let first = leaves.partition_point(|&(_, start, _)| start < byte);
+    leaves
+        .iter()
+        .skip(first)
+        .take_while(|&&(_, start, _)| start == byte)
+        .find_map(|&(_, _, end)| {
+            let token = source.get(byte..end)?;
+            (!token.is_empty() && std::str::from_utf8(token).is_ok()).then_some(end)
+        })
+        .unwrap_or_else(|| diagnostic_end_for_byte(source, byte))
+}
+
 /// Real (non-missing, non-error, non-extra) leaf terminals of a selected
 /// pure tree, as `(symbol, start_byte, end_byte)` in tree order.
 #[cfg(all(feature = "glr", feature = "pure-rust"))]
@@ -1425,15 +1444,130 @@ fn collect_leaf_terminals_for_subtree(
     }
 }
 
-/// Native GLR expected-token names at a mid-input failure byte.
-///
-/// The selected tree no longer carries driver stacks, so the stack tops
-/// at `failure_byte` are reconstructed from the tree's own consumed
-/// prefix terminals replayed through the aligned parse table: GLR
-/// reduce closure on each lookahead, then shift. The expected set is
-/// then the ACTION-row union over those tops, exactly as the driver
-/// computes it for a hard failure. No deterministic LR parser is run.
-/// Returns empty when the prefix cannot be replayed (no faked set).
+/// Reconstruct the parser states from the selected tree's existing leaves.
+/// No source is lexed and no missing token may be inserted during this
+/// diagnostic query. Keep the incoming symbol to verify an accepting root.
+#[cfg(all(feature = "glr", feature = "pure-rust"))]
+type DiagnosticStack = Vec<(adze_ir::StateId, Option<adze_ir::SymbolId>)>;
+
+#[cfg(all(feature = "glr", feature = "pure-rust"))]
+fn diagnostic_prefix_stacks(
+    table: &adze_glr_core::ParseTable,
+    leaves: &[(u16, usize, usize)],
+    failure_byte: usize,
+) -> Vec<DiagnosticStack> {
+    let mut prefix: Vec<_> = leaves
+        .iter()
+        .copied()
+        .filter(|(_, _, end)| *end <= failure_byte)
+        .collect();
+    prefix.sort_by_key(|(_, start, _)| *start);
+    let mut stacks = vec![vec![(table.initial_state, None)]];
+    for (symbol, _, _) in prefix {
+        let lookahead = adze_ir::SymbolId(symbol);
+        if table.nonterminal_to_index.contains_key(&lookahead) {
+            continue;
+        }
+        if lookahead == table.eof() {
+            return Vec::new();
+        }
+        stacks = diagnostic_step(table, stacks, lookahead);
+        if stacks.is_empty() {
+            break;
+        }
+    }
+    stacks
+}
+
+/// Follow the reduce closure for one lookahead. A real token must shift.
+/// At EOF only an actual accept on the complete start counts. A missing
+/// rule, exhausted bound or dead frontier supplies no diagnostic evidence.
+#[cfg(all(feature = "glr", feature = "pure-rust"))]
+fn diagnostic_step(
+    table: &adze_glr_core::ParseTable,
+    mut pending: Vec<DiagnosticStack>,
+    lookahead: adze_ir::SymbolId,
+) -> Vec<DiagnosticStack> {
+    use adze_glr_core::{Action, Driver};
+
+    // A long unambiguous prefix may have many consecutive shifts.
+    // Advance in place instead of copying the entire stack at each token.
+    if lookahead != table.eof()
+        && let [stack] = pending.as_mut_slice()
+        && let Some(&(top, _)) = stack.last()
+        && let [Action::Shift(target)] = table.actions(top, lookahead)
+    {
+        stack.push((*target, Some(lookahead)));
+        return pending;
+    }
+
+    let mut seen = Vec::new();
+    let mut next = Vec::new();
+    while let Some(stack) = pending.pop() {
+        if seen.contains(&stack) {
+            continue;
+        }
+        if seen.len() >= Driver::MAX_ACTIVE_STACKS {
+            return Vec::new();
+        }
+        let Some(&(top, _)) = stack.last() else {
+            continue;
+        };
+        let mut actions: Vec<_> = table.actions(top, lookahead).iter().rev().collect();
+        while let Some(action) = actions.pop() {
+            match action {
+                Action::Fork(branches) => actions.extend(branches.iter().rev()),
+                Action::Reduce(rule) => {
+                    let Some((lhs, width)) = table.try_rule(*rule) else {
+                        return Vec::new();
+                    };
+                    let Some(remaining) = stack.len().checked_sub(usize::from(width)) else {
+                        continue;
+                    };
+                    let Some(prefix) = stack.get(..remaining) else {
+                        continue;
+                    };
+                    let Some(&(from, _)) = prefix.last() else {
+                        continue;
+                    };
+                    let Some(target) = table.goto(from, lhs) else {
+                        continue;
+                    };
+                    let mut reduced = prefix.to_vec();
+                    reduced.push((target, Some(lhs)));
+                    if !seen.contains(&reduced) && !pending.contains(&reduced) {
+                        if pending.len() >= Driver::MAX_ACTIVE_STACKS {
+                            return Vec::new();
+                        }
+                        pending.push(reduced);
+                    }
+                }
+                Action::Shift(target) if lookahead != table.eof() => {
+                    let mut shifted = stack.clone();
+                    shifted.push((*target, Some(lookahead)));
+                    if !next.contains(&shifted) {
+                        if next.len() >= Driver::MAX_ACTIVE_STACKS {
+                            return Vec::new();
+                        }
+                        next.push(shifted);
+                    }
+                }
+                Action::Accept
+                    if lookahead == table.eof()
+                        && matches!(stack.as_slice(), [_, (_, Some(root))] if *root == table.start_symbol()) =>
+                {
+                    return vec![stack];
+                }
+                _ => {}
+            }
+        }
+        seen.push(stack);
+    }
+    next
+}
+
+/// Compute the native ACTION-row union over the reconstructed stack tops.
+/// If the prefix cannot be replayed, no expected tokens are invented.
 #[cfg(all(feature = "glr", feature = "pure-rust"))]
 fn glr_expected_names_at_failure(
     language: &'static crate::pure_parser::TSLanguage,
@@ -1441,104 +1575,10 @@ fn glr_expected_names_at_failure(
     leaves: &[(u16, usize, usize)],
     failure_byte: usize,
 ) -> Vec<String> {
-    use adze_glr_core::Action;
-    use adze_ir::{StateId, SymbolId};
-
-    let mut prefix: Vec<(u16, usize, usize)> = leaves
+    let tops: Vec<_> = diagnostic_prefix_stacks(parse_table, leaves, failure_byte)
         .iter()
-        .copied()
-        .filter(|(_, _, end)| *end <= failure_byte)
+        .filter_map(|stack| stack.last().map(|&(top, _)| top))
         .collect();
-    prefix.sort_by_key(|(_, start, _)| *start);
-
-    let mut stacks: Vec<Vec<StateId>> = vec![vec![parse_table.initial_state]];
-    for &(symbol, _, _) in &prefix {
-        let lookahead = SymbolId(symbol);
-        if parse_table.nonterminal_to_index.contains_key(&lookahead) {
-            continue;
-        }
-        // Reduce closure: every stack reachable by reductions on this
-        // lookahead is a candidate for shifting it.
-        let mut candidates: Vec<Vec<StateId>> = Vec::new();
-        let mut work: Vec<Vec<StateId>> = stacks.clone();
-        while let Some(stack) = work.pop() {
-            if candidates.contains(&stack) {
-                continue;
-            }
-            candidates.push(stack.clone());
-            if candidates.len() > 1024 {
-                return Vec::new();
-            }
-            let Some(&top) = stack.last() else { continue };
-            let mut reduces: Vec<adze_ir::RuleId> = Vec::new();
-            for action in parse_table.actions(top, lookahead) {
-                match action {
-                    Action::Reduce(rule) => reduces.push(*rule),
-                    Action::Fork(nested) => {
-                        for inner in nested {
-                            if let Action::Reduce(rule) = inner {
-                                reduces.push(*rule);
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            for rule in reduces {
-                let (lhs, rhs_len) = parse_table.rule(rule);
-                let rhs_len = rhs_len as usize;
-                if stack.len() <= rhs_len {
-                    continue;
-                }
-                let mut reduced: Vec<StateId> = stack[..stack.len() - rhs_len].to_vec();
-                let Some(&goto_from) = reduced.last() else {
-                    continue;
-                };
-                if let Some(next_state) = parse_table.goto(goto_from, lhs) {
-                    reduced.push(next_state);
-                    if !candidates.contains(&reduced) && !work.contains(&reduced) {
-                        work.push(reduced);
-                    }
-                }
-            }
-        }
-        let mut next: Vec<Vec<StateId>> = Vec::new();
-        for stack in &candidates {
-            let Some(&top) = stack.last() else { continue };
-            for action in parse_table.actions(top, lookahead) {
-                let shifts: Vec<StateId> = match action {
-                    Action::Shift(next_state) => vec![*next_state],
-                    Action::Fork(nested) => nested
-                        .iter()
-                        .filter_map(|inner| match inner {
-                            Action::Shift(next_state) => Some(*next_state),
-                            _ => None,
-                        })
-                        .collect(),
-                    _ => Vec::new(),
-                };
-                for next_state in shifts {
-                    let mut shifted = stack.clone();
-                    shifted.push(next_state);
-                    if !next.contains(&shifted) {
-                        next.push(shifted);
-                    }
-                }
-            }
-        }
-        if next.is_empty() || next.len() > 1024 {
-            return Vec::new();
-        }
-        stacks = next;
-    }
-
-    let tops: Vec<StateId> = stacks
-        .iter()
-        .filter_map(|stack| stack.last().copied())
-        .collect();
-    if tops.is_empty() {
-        return Vec::new();
-    }
     expected_names_for_tops(language, parse_table, &tops)
 }
 
@@ -1609,192 +1649,6 @@ fn missing_token_names_for_subtree(
     let mut out = Vec::new();
     collect(subtree, language, &mut out);
     out
-}
-
-#[cfg(all(feature = "glr", feature = "pure-rust"))]
-fn unsupported_conflicted_table() -> Vec<crate::errors::ParseError> {
-    vec![crate::errors::ParseError {
-        reason: crate::errors::ParseErrorReason::UnsupportedConflictedTable,
-        start: 0,
-        end: 0,
-        expected: vec![],
-    }]
-}
-
-/// The compatibility adapter alone accepts a synthetic grammar with no
-/// generated lexer. Both projections must reach the same finish boundary.
-#[cfg(all(feature = "glr", feature = "pure-rust"))]
-fn run_legacy_glr(
-    input: &str,
-    aligned: &adze_glr_core::ParseTable,
-) -> core::result::Result<
-    (
-        crate::glr_parser::GLRParser,
-        std::sync::Arc<crate::subtree::Subtree>,
-    ),
-    Vec<crate::errors::ParseError>,
-> {
-    let error = |message, start, end| {
-        vec![crate::errors::ParseError {
-            reason: crate::errors::ParseErrorReason::UnexpectedToken(message),
-            start,
-            end,
-            expected: vec![],
-        }]
-    };
-    let mut parser = crate::glr_parser::GLRParser::new(aligned.clone(), aligned.grammar.clone());
-    let mut lexer = crate::glr_lexer::GLRLexer::new(&aligned.grammar, input.to_owned())
-        .map_err(|message| error(message, 0, input.len()))?;
-    lexer
-        .feed(|symbol, text, offset| parser.process_token(symbol, text, offset))
-        .map_err(|(start, end)| error("unexpected token while lexing".to_string(), start, end))?;
-    parser.process_eof(input.len());
-    let root = parser
-        .finish()
-        .map_err(|message| error(message, 0, input.len()))?;
-    Ok((parser, root))
-}
-
-#[cfg(all(feature = "glr", feature = "pure-rust"))]
-fn parse_document_with_true_glr_runtime(
-    input: &str,
-    language: &'static crate::pure_parser::TSLanguage,
-    grammar_name: &str,
-    field_schema: crate::document::DocumentFieldSchema,
-    grammar: adze_ir::Grammar,
-    parse_table: adze_glr_core::ParseTable,
-    dispatch: EngineDispatch,
-) -> core::result::Result<crate::document::AdzeDocument, Vec<crate::errors::ParseError>> {
-    if dispatch == EngineDispatch::StreamingGlr {
-        return parse_document_with_streaming_true_glr_runtime(
-            input,
-            language,
-            grammar_name,
-            field_schema,
-            grammar,
-            parse_table,
-        );
-    }
-
-    if dispatch == EngineDispatch::UnsupportedConflictedTable {
-        return Err(unsupported_conflicted_table());
-    }
-
-    let source = input.as_bytes();
-    let mut runtime_parse_table = parse_table.clone();
-    align_true_glr_parse_table_to_language_symbols(language, &mut runtime_parse_table);
-    let initial_expected = initial_state_expected_names(language, &runtime_parse_table);
-    let (parser, root_node) = match run_legacy_glr(input, &runtime_parse_table) {
-        Ok(parsed) => parsed,
-        Err(errors) => {
-            return Ok(parse_document_from_glr_errors(
-                input,
-                language,
-                grammar_name,
-                field_schema,
-                &grammar,
-                &parse_table,
-                errors,
-            ));
-        }
-    };
-    let ambiguities = parser
-        .finish_ambiguity_summary()
-        .ok()
-        .flatten()
-        .into_iter()
-        .collect::<Vec<_>>();
-    let root = wrap_root_in_start_symbol(
-        convert_subtree_to_document_node(&root_node, language, &parse_table, &grammar),
-        document_start_symbol(language, &parse_table),
-        source.len(),
-    );
-
-    let missing = missing_token_names_for_subtree(&root_node, language);
-    let mut doc_leaves: Vec<(u16, usize, usize)> = Vec::new();
-    collect_leaf_terminals_for_subtree(&root_node, language, &mut doc_leaves);
-    let failure_expected =
-        failure_expected_for_document_root(&root, language, &runtime_parse_table, &doc_leaves);
-    let indexed = IndexedSource::new(input);
-    let diagnostics = recovery_diagnostics_for_document_root_with_missing(
-        &root,
-        &indexed,
-        &missing,
-        &initial_expected,
-        &failure_expected,
-    );
-    let error_count = diagnostics.len();
-    Ok(
-        crate::document::AdzeDocument::from_parse_result_with_diagnostics_and_ambiguities(
-            &indexed,
-            root,
-            error_count,
-            crate::document::DocumentRuntime {
-                language_name: grammar_name,
-                grammar: &grammar,
-                parse_table: &parse_table,
-                field_schema,
-                pure_language: Some(language),
-            },
-            diagnostics,
-            ambiguities,
-        ),
-    )
-}
-
-#[cfg(all(feature = "glr", feature = "pure-rust"))]
-fn parse_document_from_glr_errors(
-    input: &str,
-    language: &'static crate::pure_parser::TSLanguage,
-    grammar_name: &str,
-    field_schema: crate::document::DocumentFieldSchema,
-    grammar: &adze_ir::Grammar,
-    parse_table: &adze_glr_core::ParseTable,
-    errors: Vec<crate::errors::ParseError>,
-) -> crate::document::AdzeDocument {
-    use crate::errors::ParseErrorReason;
-    // This adapter is only for legacy tables without a generated lexer.
-    // The streaming path supplies structured diagnostics directly.
-    let indexed = IndexedSource::new(input);
-    let diagnostics = errors
-        .iter()
-        .map(|error| {
-            let start_byte = error.start.min(input.len());
-            let end_byte = if error.end > start_byte {
-                error.end.min(input.len())
-            } else {
-                diagnostic_end_for_byte(input.as_bytes(), start_byte)
-            };
-            crate::document::ParseDiagnostic {
-                start_byte,
-                end_byte,
-                point_range: indexed.positions().point_range(start_byte..end_byte),
-                found: match &error.reason {
-                    ParseErrorReason::UnexpectedEof => Some("end of input".to_string()),
-                    ParseErrorReason::UnexpectedToken(inner) => Some(
-                        inner
-                            .split("; expected")
-                            .next()
-                            .unwrap_or(inner)
-                            .to_string(),
-                    ),
-                    _ => Some(error.reason.to_string()),
-                },
-                expected: error.expected.clone(),
-                related_nodes: Vec::new(),
-                message: error.to_string(),
-            }
-        })
-        .collect::<Vec<_>>();
-    glr_failure_document(
-        &indexed,
-        language,
-        grammar_name,
-        field_schema,
-        grammar,
-        parse_table,
-        diagnostics,
-    )
 }
 
 #[cfg(all(feature = "glr", feature = "pure-rust"))]
@@ -2060,41 +1914,21 @@ fn parse_with_pure_parser<T: Extract<T>>(
 fn parse_with_true_glr_runtime<T: Extract<T>>(
     input: &str,
     language: &'static crate::pure_parser::TSLanguage,
-    mut parse_table: adze_glr_core::ParseTable,
+    parse_table: adze_glr_core::ParseTable,
     dispatch: EngineDispatch,
     legacy_wrapper: bool,
 ) -> core::result::Result<T, Vec<crate::errors::ParseError>> {
-    if dispatch == EngineDispatch::StreamingGlr {
-        let grammar = parse_table.grammar.clone();
-        // Selected native failures, including stack refusal, are terminal.
-        // Do not retry LR or invoke extraction to obtain diagnostics.
-        let parsed = crate::glr_streaming_runtime::parse_generated_streaming(
-            input,
-            language,
-            &parse_table,
-            &grammar,
-        )
-        .map_err(|failure| vec![failure.error])?;
-
-        let source = input.as_bytes();
-        let parsed_node = convert_subtree_to_pure(&parsed.root, language, source);
-        return finish_typed_extract_from_parsed_node(
-            parsed_node,
-            source,
-            language,
-            &parse_table,
-            legacy_wrapper,
-        );
-    }
-
-    if dispatch == EngineDispatch::UnsupportedConflictedTable {
-        return Err(unsupported_conflicted_table());
-    }
-
+    // Neither the typed consumer nor diagnostics may replay a failed parse.
+    let parsed = crate::glr_streaming_runtime::parse_dispatched_glr(
+        input,
+        language,
+        &parse_table,
+        &parse_table.grammar,
+        dispatch,
+    )
+    .map_err(|failure| vec![failure.error])?;
     let source = input.as_bytes();
-    align_true_glr_parse_table_to_language_symbols(language, &mut parse_table);
-    let (_, root_node) = run_legacy_glr(input, &parse_table)?;
-    let parsed_node = convert_subtree_to_pure(&root_node, language, source);
+    let parsed_node = convert_subtree_to_pure(&parsed.root, language, source);
     finish_typed_extract_from_parsed_node(
         parsed_node,
         source,

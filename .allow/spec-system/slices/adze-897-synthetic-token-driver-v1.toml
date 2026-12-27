@@ -1,0 +1,49 @@
+schema_version = "2.0"
+id = "adze.slice.897.synthetic-token-driver.v1"
+generation = 1
+source_issue = "issue:897"
+design_reference = "ADZE-SPEC-0012#single-engine-dispatch"
+change_class = "behavior_change"
+claim_boundary = "Route fixed tokens from the synthetic lexer to the core GLR driver. Require one complete start at acceptance, reject early accept and report the full shifted lookahead after an insertion. Prove both projections, real engine entry, ambiguity, sparse identity, recovery and refusal spans."
+non_goals = ["No generated lexer fallback, public parser removal, incremental redesign, change to driver recovery rules or support-tier promotion."]
+return_conditions = ["Repeat entry observations, native sparse symbol and alias consumers, diagnostic and ambiguity checks if driver selection, token spans, symbol alignment or forest materialization changes."]
+owned_seams = ["runtime/src/glr_streaming_runtime/fixed_tokens.rs"]
+shared_seams = [
+    "runtime/src/__private/engine_observation.rs",
+    "runtime/src/__private.rs",
+    "runtime/src/glr_streaming_runtime.rs",
+    "runtime/src/lib.rs",
+    "runtime/tests/generated_engine_execution.rs",
+    "glr-core/src/driver.rs",
+    "glr-core/tests/parser_driver_tests.rs",
+    "tool/tests/native_start_identity.rs",
+    "tool/tests/fixtures/native_start_identity/build.rs",
+    "tool/tests/fixtures/native_start_identity/lib.rs",
+    "docs/reference/parser-engine-ownership.md",
+]
+forbidden_seams = ["runtime/src/glr_lexer.rs","runtime/src/glr_parser.rs","runtime/src/glr_incremental.rs","tool/src","tablegen","macro","policy",".github/workflows"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#single-engine-dispatch"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#streaming-glr"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0003#parse-document-diagnostics"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0005#structured-recovery"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

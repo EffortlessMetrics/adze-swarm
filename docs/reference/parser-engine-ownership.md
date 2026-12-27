@@ -17,7 +17,7 @@ cannot silently select a different engine.
 | --- | --- | --- | --- |
 | Conflict-free / precedence-resolved | any | `DeterministicLr` | `pure_parser::Parser::parse_string` |
 | Genuinely conflicted | generated `lex_fn`, streaming-routable | `StreamingGlr` | `adze_glr_core::Driver::parse_streaming` via `glr_streaming_runtime` |
-| Genuinely conflicted | no generated `lex_fn` | `LegacyGlrWithoutLexFn` | `glr_parser::GLRParser` + `glr_lexer` (legacy, see below) |
+| Genuinely conflicted | no generated `lex_fn` | `LegacyGlrWithoutLexFn` | `glr_lexer` feeds fixed tokens to `adze_glr_core::Driver::parse_tokens` (synthetic languages only) |
 | Genuinely conflicted | lexer not streaming-routable (`glr` on) | `UnsupportedConflictedTable` | none: explicit capability/init error |
 | Any | `glr` feature off | `DeterministicLr` | `pure_parser` (the profile's sole selected engine; upfront capability decision, never a retry — profile-semantics compatibility is owned by #1072) |
 
@@ -115,8 +115,9 @@ The selected child edge retains the field and display identity. Direct
 typed extraction sees the grammar symbol and its field. A document also
 exposes the display alias through `node.identity().alias_symbol_id()`.
 This holds for both forest-to-document conversion and conversion through
-the selected tree. Legacy GLR without a generated lexer retains the
-accepted reduction's alias column until document conversion.
+the selected tree. Both input routes use the same forest conversion.
+The synthetic route preserves the reduction's alias column even when
+public symbol IDs differ from dense execution columns.
 
 The streaming adapter prefers a complete root, then a clean tree, lower
 recovery cost and higher dynamic precedence. When the supplied table
@@ -215,6 +216,22 @@ mapping. External masks alone cannot identify a mode. The same language
 can number two modes in either order. Both orderings must parse with their
 own mapping and refuse a missing mapping before calling the lexer.
 
+The synthetic route reads the token patterns present in the decoded
+grammar. A token without pattern metadata uses its name as the literal.
+Removing a generated lexer cannot reconstruct a differently spelled
+literal or a lexical mode from the token name.
+
+For both GLR inputs an empty production is located at the pending token
+or explicit EOF, including after skipped trivia. An extra that loops in
+the same state advances the cursor without adding a child. A regular
+shift to another state still contributes a grammar child. When recovery
+inserts a token at EOF, the trailing-separator diagnostic applies only
+to a separately shifted comma or semicolon after a prefix that accepts
+EOF without repair. A required separator or a semicolon inside a longer
+terminal stays part of the input. Several insertions at the same EOF
+describe one failure there. For fixed tokens only roots covering
+the physical end participate in selection and ambiguity summaries.
+
 The Python streaming example illustrates why retained syntax matters.
 For `def foo(\n` the parser reports `Failed` at byte 9. Finishing an inline
 function needs at least four more tokens, for example `):x\n`, beyond the
@@ -232,7 +249,7 @@ count from three to zero. Only the complete input yields a typed function.
 | Automaton and writer | The reduction uses the dense rule index. Native generation compares the rule array, the automaton's grammar snapshot when supplied, and both derived maps before encoding actions. |
 | Generated identity and LR | The checked entry requires a complete map. LR reads the syntax row first. Only a legacy language without a rule array uses the production-indexed left side and width. |
 | Decoder and streaming | The decoder rebuilds grammar rules in order, reads field and alias rows by slot, and keeps reductions indexed by syntax rule. The streaming projection follows the driver's rule on each reduction. The rule width alone cannot reconstruct arbitrary RHS symbols. |
-| Synthetic language adapters | A lex-function-free GLR caller without a declared or table start still has a legacy slot-zero start heuristic. It does not choose a generated reduction. #897 owns the remaining adapter. |
+| Synthetic language adapters | The fixed-token route reads the aligned table's start. The legacy slot-zero heuristic remains confined to direct `GLRParser` clients. |
 
 ## Source positions in generated documents
 
@@ -277,7 +294,8 @@ structure and shared storage. Its timings are advisory.
 | `pure_parser::Parser::parse_string` | canonical deterministic LR engine | The `DeterministicLr` engine; also the tree-sitter-shaped `Parser`/`Language` compat surface in `tree_sitter` module aliases. |
 | `adze_glr_core::Driver` (`parse_streaming`) | canonical GLR engine | The one streaming GLR engine for conflicted tables. |
 | `glr_streaming_runtime` | canonical adapter | Lex-mode preparation, forest materialization, native error projection for the streaming driver. |
-| `glr_parser::GLRParser` + `glr_lexer` | legacy adapter | Only the `LegacyGlrWithoutLexFn` route (synthetic languages without a generated lexer). Not a generated production route; retirement owner #897 once lex-fn-less callers are gone or explicitly gated. |
+| `glr_lexer` | compatibility adapter | Tokenizes synthetic input for the core driver and provides a direct token callback. |
+| `glr_parser::GLRParser` | legacy public parser | Direct clients and `glr_incremental` retain this parser. Generated entry points no longer instantiate it. |
 | `parser_v4` (`parser` alias) | adapter / document-tree substrate | Supplies `ParseNode` conversion and document materialization. Its conflict path already refuses ordered first-success fallback; it does not own generated dispatch. The "main GLR parser" wording for it is retired. |
 | `parser_v2`, `parser_v3`, `glr` (legacy), `incremental`, `incremental_v2`, `incremental_v3`, `parallel_parser` | deleted (see #897) | Modules and the former `legacy-parsers` feature were removed by the #897 retirement. These are historical entries, not available engines. |
 | `pure_incremental`, `glr_incremental` | experimental adapters | Incremental/reparse helpers; not selected by the generated dispatch. |
@@ -287,6 +305,38 @@ structure and shared storage. Its timings are advisory.
 | Tree-sitter C (`__private::parse`, non-`pure-rust`) | compatibility surface | Selected by profile, not by table dispatch; unchanged. |
 | Test-only harnesses (`runtime-e2e` helpers such as `lex_with_language_fn`, `glr-test-support`) | test-only | Characterization seams; production routes must not call them. |
 
+## Synthetic grammars without a lexer
+
+`LegacyGlrWithoutLexFn` names the compatibility lexer. It has no generated
+lexical modes or scanner state. The caller lexes the entire input before
+submitting fixed tokens and one final EOF to the same GLR driver that
+handles generated streams. The first unrecognized scalar stops the lexer
+at its UTF-8 byte range. The driver never sees a truncated token stream.
+A zero-width boundary assertion cannot consume a character or hide a
+real token. A complete root must reach the last byte, even when the
+lexer skipped trailing whitespace.
+
+The driver reports the actual offending token. For a grammar accepting
+one `x`, parsing `xx` rejects bytes `1..2`. At EOF the driver can insert
+a missing terminal. For the empty input in this grammar the document
+changes from `Failed` to `Recovered` with a missing `x` at `0..0`.
+Both typed paths still return an error without running conversions.
+This route buffers the input and token offsets. It has no effect on
+generated lexer selection.
+
+The core driver checks accept actions on both input routes. Acceptance
+requires EOF and a single stack node matching the analysis start. A
+contradictory table, remaining prefix or early accept is a runtime error.
+The driver can insert a terminal before a real token and then shift that
+token. In that case the diagnostic spans the entire shifted token. In
+`xqq` with a missing `a`, the diagnostic spans `qq` at `1..3` and links
+to the recovered construct. Its missing child stays at `1..1`.
+
+Direct callers of `GLRLexer::tokenize_all` must check `invalid_span()`
+before accepting the returned prefix. `tokenize_and_parse` returns an
+error with that byte range after delivering any preceding tokens. Discard
+the partial parse on error.
+
 ## Remaining retirement debt (#897)
 
 The implementations listed as deleted above, including `parallel_parser` and
@@ -294,18 +344,9 @@ the experimental `unified_parser` adapter, and the `legacy-parsers` feature
 have been removed. They are no longer remaining retirement work. The following
 boundaries remain:
 
-- `LegacyGlrWithoutLexFn` (`glr_parser`/`glr_lexer`) remains for
-  lex-fn-less synthetic languages. It is explicitly dispatched, never
-  a silent fallback, but it is a second GLR implementation: #897 owns
-  deleting or feature-gating it when its callers are migrated.
-  Both projections run the same compatibility adapter. Only a clean
-  token stream can reach EOF. The first invalid scalar stops the parse
-  at its UTF-8 byte range, even after a valid prefix. A zero-width
-  boundary assertion cannot consume a character or mask a real token.
-  Callers of `GLRLexer::tokenize_all` must check `invalid_span()` before
-  accepting the returned prefix. `tokenize_and_parse` returns an error
-  with that byte range after delivering any preceding tokens. Discard
-  the partial parse on error.
+- `glr_parser::GLRParser` remains public for existing direct clients and
+  the incremental adapter. Removing that API requires a separate migration.
+  The generated routes share the driver's forest and selection policy.
 - `parser_v4` remains as the document/`ParseNode` substrate. Deleting
   it is not dispatch work; #897 owns any further consolidation.
 - `runtime2` remains an experimental, dev-only proving ground. Its non-claim

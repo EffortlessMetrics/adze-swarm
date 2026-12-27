@@ -63,7 +63,7 @@ cc = {{ version = "1", optional = true }}
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| repository.join("target"))
         .join("native-start-identity-consumer");
-    for (features, expected_count) in [(None, 18), (Some("glr"), 26), (Some("selected-trees"), 30)]
+    for (features, expected_count) in [(None, 18), (Some("glr"), 31), (Some("selected-trees"), 35)]
     {
         let mut command = std::process::Command::new(env!("CARGO"));
         command
@@ -116,6 +116,11 @@ cc = {{ version = "1", optional = true }}
             "rule_identity::test_streaming_document_uses_selected_rule",
             "rule_identity::test_legacy_documents_keep_the_alias_from_their_own_reduction",
             "candidate_fault::test_other_mode_cannot_hide_an_early_eof",
+            "candidate_fault::test_declared_extras_do_not_occupy_parse_stack_slots",
+            "candidate_fault::test_nullable_tail_uses_physical_eof_after_skipped_whitespace",
+            "candidate_fault::test_required_token_ending_in_semicolon_is_not_a_separator",
+            "candidate_fault::test_completeness_precedes_ranking_and_ambiguity",
+            "candidate_fault::test_complete_prefix_preserves_trailing_separator_diagnostic",
         ] {
             let expected = format!("test {name} ... ok");
             assert_eq!(

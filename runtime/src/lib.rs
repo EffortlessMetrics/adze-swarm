@@ -197,9 +197,9 @@ pub mod glr_forest;
 pub mod glr_incremental;
 /// Lexer specialized for GLR parsing.
 pub mod glr_lexer;
-/// Legacy GLR parser for lex-fn-less languages (the explicitly
-/// dispatched `LegacyGlrWithoutLexFn` route, #895); not the canonical
-/// streaming GLR engine.
+/// Legacy GLR parser for direct and incremental callers. Generated
+/// entry points use the core driver, including for synthetic languages
+/// without a generated lexer.
 pub mod glr_parser;
 /// Query support for GLR parse forests.
 pub mod glr_query;

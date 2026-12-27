@@ -702,7 +702,7 @@ fn test_synthetic_missing_lexer_is_confined_to_legacy_route() {
     identity.language = language;
     let events = [
         Event::Selected(EngineDispatch::LegacyGlrWithoutLexFn),
-        Event::LegacyCreated,
+        Event::TokenInput,
     ];
     let typed = exactly(&events, || {
         parse_with_identity::<Hint<false>>("x", language, Some(&identity))
@@ -716,6 +716,18 @@ fn test_synthetic_missing_lexer_is_confined_to_legacy_route() {
     assert_eq!(document.tree().root().byte_range(), 0..1);
     assert!(document.diagnostics().is_empty());
 
+    // Older adapters supply a raw language without a checked identity.
+    let raw_value = exactly(&events, || {
+        adze::__private::parse::<Hint<false>>("x", || language)
+    });
+    assert_eq!(raw_value.unwrap(), Hint(0, 1));
+    let raw_doc = exactly(&events, || {
+        adze::__private::parse_document("x", || language, "raw")
+    })
+    .unwrap();
+    assert_eq!(raw_doc.outcome(), ParseOutcome::Complete);
+    assert_eq!(raw_doc.ambiguities(), document.ambiguities());
+
     struct MustNotExtract;
     impl Extract<Self> for MustNotExtract {
         type LeafFn = ();
@@ -724,16 +736,56 @@ fn test_synthetic_missing_lexer_is_confined_to_legacy_route() {
         }
     }
 
-    for (input, span) in [
-        ("xλx", 1..3),
-        ("x\0", 1..2),
-        ("x\r\n🦀", 3..7),
-        ("?x", 0..1),
+    // Keep both branches and the same winning value. The compatibility
+    // lexer skips leading whitespace. The selected span must exclude it.
+    for (input, span) in [("x", 0..1), (" x", 1..2)] {
+        let value = exactly(&events, || {
+            parse_with_identity::<rr::Choice>(input, language, Some(&identity))
+        })
+        .unwrap();
+        assert!(matches!(value, rr::Choice::FromA(_)));
+        let doc = exactly(&events, || {
+            parse_document_with_identity(input, language, Some(&identity), "no_lexer")
+        })
+        .unwrap();
+        assert_eq!(doc.outcome(), ParseOutcome::Complete);
+        assert_eq!(doc.tree().root().byte_range(), 0..input.len());
+        assert_eq!(exactly(&[], || doc.ast::<rr::Choice>()).unwrap(), value);
+        let [summary] = doc.ambiguities() else {
+            panic!("the reduce/reduce conflict must survive the fixed lexer")
+        };
+        assert_eq!(summary.span, span);
+        assert_eq!(summary.selected, Some(0));
+        assert_eq!(
+            summary.selection_reason,
+            adze::glr_parser::SelectionReason::StableStructuralTieBreak
+        );
+        assert_eq!(summary.alternatives.len(), 2);
+        for (index, alternative) in summary.alternatives.iter().enumerate() {
+            assert_eq!(alternative.index, index);
+            assert_eq!(alternative.span, span);
+            assert!(!alternative.in_error);
+            assert_eq!((alternative.cost, alternative.dynamic_precedence), (0, 0));
+        }
+    }
+
+    // A lexical refusal precedes the driver. A second real token and a
+    // short root fail inside the token route. No case may retry a parser.
+    let lex_only = &events[..1];
+    for (input, span, found, observed) in [
+        ("xλx", 1..3, "λ", lex_only),
+        ("x\0", 1..2, "\0", lex_only),
+        ("x\r\n🦀", 3..7, "🦀", lex_only),
+        ("?x", 0..1, "?", lex_only),
+        ("xx", 1..2, "x", &events),
+        ("x x", 2..3, "x", &events),
+        ("x ", 1..2, " ", &events),
+        (" x ", 2..3, " ", &events),
     ] {
-        let Err(errors) = exactly(&events, || {
+        let Err(errors) = exactly(observed, || {
             parse_with_identity::<MustNotExtract>(input, language, Some(&identity))
         }) else {
-            panic!("accepted an invalid suffix");
+            panic!("accepted invalid input {input:?}");
         };
         assert_eq!(errors.len(), 1);
         assert!(matches!(
@@ -741,14 +793,53 @@ fn test_synthetic_missing_lexer_is_confined_to_legacy_route() {
             ParseErrorReason::UnexpectedToken(_)
         ));
         assert_eq!(errors[0].byte_span(), span);
-        let failed = exactly(&events, || {
+        let failed = exactly(observed, || {
             parse_document_with_identity(input, language, Some(&identity), "no_lexer")
         })
         .unwrap();
         assert_eq!(failed.outcome(), ParseOutcome::Failed);
-        assert_eq!(failed.diagnostics().len(), 1);
-        assert_eq!(failed.diagnostics()[0].byte_span(), span);
         assert!(failed.tree().has_errors());
+        let [diagnostic] = failed.diagnostics() else {
+            panic!("one native rejection for {input:?}")
+        };
+        assert_eq!(diagnostic.byte_span(), span);
+        assert_eq!(diagnostic.found.as_deref(), Some(found));
+        assert_eq!(diagnostic.expected, errors[0].expected);
+        let ast = exactly(&[], || failed.ast::<rr::Choice>()).unwrap_err();
+        assert_eq!(ast[0].byte_span(), span);
+    }
+
+    // The driver can insert the missing terminal on EOF. Both typed
+    // callers must reject this recovery without invoking user code.
+    for input in ["", " "] {
+        let end = input.len();
+        let Err(errors) = exactly(&events, || {
+            parse_with_identity::<MustNotExtract>(input, language, Some(&identity))
+        }) else {
+            panic!("empty input yielded a value");
+        };
+        let doc = exactly(&events, || {
+            parse_document_with_identity(input, language, Some(&identity), "no_lexer")
+        })
+        .unwrap();
+        assert_eq!(doc.outcome(), ParseOutcome::Recovered);
+        assert!(doc.tree().has_errors());
+        let [diagnostic] = doc.diagnostics() else {
+            panic!("one missing token")
+        };
+        assert_eq!(diagnostic.byte_span(), end..end);
+        assert_eq!(diagnostic.expected, ["x"]);
+        assert_eq!(diagnostic.related_nodes.len(), 1);
+        let ast = exactly(&[], || doc.ast::<rr::Choice>()).unwrap_err();
+        for rejected in [errors, ast] {
+            assert_eq!(rejected.len(), 1);
+            assert!(matches!(
+                rejected[0].reason,
+                ParseErrorReason::UnexpectedEof
+            ));
+            assert_eq!(rejected[0].byte_span(), end..end);
+            assert_eq!(rejected[0].expected, ["x"]);
+        }
     }
 }
 
