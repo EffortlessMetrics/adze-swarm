@@ -145,6 +145,13 @@ pub mod separator {
     pub struct _Hidden {
         pub inner: Comma,
     }
+    /// Skipped text between elements is a named node here too.
+    #[adze::extra]
+    #[allow(dead_code)]
+    struct Space {
+        #[adze::leaf(pattern = " +")]
+        space: (),
+    }
 }
 
 /// The last delimiter can stand after the last element.
@@ -355,7 +362,7 @@ mod tests {
 
     #[test]
     fn exact_value() {
-        let lists = super::separator::parse("a,b,c|d,e").unwrap();
+        let lists = super::separator::parse("a, b ,c| d , e").unwrap();
         assert_eq!(lists.words, ["a", "b", "c"]);
         assert_eq!(lists.hidden, ["d", "e"]);
         for source in ["a,b", "a,b,"] {
