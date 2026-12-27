@@ -84,15 +84,14 @@ mod grammar {
                 let (node, __adze_kind, child_count) =
                     ::adze::__private::extraction::variant_node(node, stringify!(Expr));
                 if __adze_kind == "Expr_Number" && (!__adze_generated_c || node.is_named()) {
-                    return {
-                        let value = <adze::WithLeaf<u32> as ::adze::Extract<_>>::try_extract(
+                    return ::core::result::Result::Ok(Expr::Number(
+                        <adze::WithLeaf<u32> as ::adze::Extract<_>>::try_extract(
                             ::core::option::Option::Some(node),
                             source,
                             0,
                             ::core::option::Option::Some(&|v| v.parse().unwrap()),
-                        )?;
-                        ::core::result::Result::Ok(Expr::Number(value))
-                    };
+                        )?,
+                    ));
                 }
                 if !__adze_generated_c && __adze_kind == "Expr_Neg" {
                     return {
@@ -128,15 +127,14 @@ mod grammar {
                 }
                 if child_count == 0 {
                     if !__adze_generated_c {
-                        return {
-                            let value = <adze::WithLeaf<u32> as ::adze::Extract<_>>::try_extract(
+                        return ::core::result::Result::Ok(Expr::Number(
+                            <adze::WithLeaf<u32> as ::adze::Extract<_>>::try_extract(
                                 ::core::option::Option::Some(node),
                                 source,
                                 0,
                                 ::core::option::Option::Some(&|v| v.parse().unwrap()),
-                            )?;
-                            ::core::result::Result::Ok(Expr::Number(value))
-                        };
+                            )?,
+                        ));
                     }
                 }
                 ::core::result::Result::Err(::adze::errors::ParseError {

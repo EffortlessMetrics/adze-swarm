@@ -62,10 +62,22 @@ mod flags {
     // The macro must not bind this constant as a generated local pattern.
     #[allow(non_upper_case_globals)]
     pub const value: u8 = 42;
+    #[allow(non_upper_case_globals)]
+    pub const child: u8 = 17;
 
     #[adze::language]
     #[derive(Debug)]
     pub enum Flag {
+        #[adze::no_inline]
+        Direct(#[adze::leaf(text="D", transform=|s| super::remember(s))] String),
+        DifferentField {
+            #[adze::field("state")]
+            #[adze::leaf(text="Flag_Direct", transform=|s| super::remember(s))]
+            word: String,
+        },
+        #[adze::leaf(transform=|s| FlagText(super::remember(s).to_uppercase()))]
+        Outer(#[adze::field("state")] FlagText),
+        Inner(#[adze::leaf(transform=|s| InnerText(super::remember(s).to_uppercase()))] InnerText),
         #[adze::no_inline]
         Wrapped(#[adze::leaf(text="W", transform=|s| super::remember(s))] String),
         SameSpelling {
@@ -105,6 +117,14 @@ mod flags {
         #[adze::leaf(text = "Flag_Wrapped", transform = |s| super::remember(s))] pub String,
     );
     #[derive(Debug)]
+    pub struct FlagText(
+        #[adze::leaf(text = "outer", transform = |s| super::remember(s))] pub String,
+    );
+    #[derive(Debug)]
+    pub struct InnerText(
+        #[adze::leaf(text = "inner", transform = |s| super::remember(s))] pub String,
+    );
+    #[derive(Debug)]
     pub struct Yes(#[adze::leaf(text = "yes", transform = |s| super::remember(s))] pub String);
     #[derive(Debug)]
     pub struct No(#[adze::leaf(text = "no", transform = |s| super::remember(s))] pub String);
@@ -141,44 +161,102 @@ mod duplicate {
 
 #[adze::grammar("mixed_ambiguous")]
 mod ambiguous {
+    // Give each collision its own spelling. No other pair can hide a
+    // missing entry when we count possible converters for that token.
     #[adze::language]
-    #[derive(Debug, PartialEq, Eq)]
+    #[derive(Debug)]
     pub enum Choice {
-        First {
+        #[adze::no_inline]
+        Wrapped(#[adze::leaf(text="W", transform=|s| super::remember(s))] String),
+        A1 {
             #[adze::field("value")]
             first: A,
         },
-        Second {
+        A2 {
             #[adze::field("value")]
             second: A,
         },
-        Wrapped {
+        B1 {
             #[adze::field("value")]
-            wrapped: Box<A>,
+            first: B,
         },
-        Override {
+        B2 {
             #[adze::field("value")]
-            #[adze::leaf(transform = |s| A(super::remember(s).to_uppercase()))]
-            converted: A,
+            second: Box<B>,
+        },
+        C1 {
+            #[adze::field("value")]
+            first: C,
+        },
+        C2 {
+            #[adze::field("value")]
+            #[adze::leaf(transform=|s| C(super::remember(s).to_uppercase()))]
+            second: C,
+        },
+        D1 {
+            #[adze::field("value")]
+            first: D,
+        },
+        D2(
+            #[adze::field("value")]
+            #[adze::leaf(transform=|s| D(super::remember(s).to_uppercase()))]
+            D,
+        ),
+        E1 {
+            #[adze::field("value")]
+            first: E,
+        },
+        #[adze::leaf(transform=|s| E(super::remember(s).to_uppercase()))]
+        E2(#[adze::field("value")] E),
+        F1 {
+            #[adze::field("value")]
+            first: F,
+        },
+        F2 {
+            #[adze::field("value")]
+            second: F,
         },
     }
-    #[derive(Debug, PartialEq, Eq)]
+    #[derive(Debug)]
     pub struct A(#[adze::leaf(pattern = "[a-z]+", transform = |s| super::remember(s))] pub String);
+    #[derive(Debug)]
+    pub struct B(#[adze::leaf(text = "B", transform = |s| super::remember(s))] pub String);
+    #[derive(Debug)]
+    pub struct C(#[adze::leaf(text = "C", transform = |s| super::remember(s))] pub String);
+    #[derive(Debug)]
+    pub struct D(#[adze::leaf(text = "D", transform = |s| super::remember(s))] pub String);
+    #[derive(Debug)]
+    pub struct E(#[adze::leaf(text = "E", transform = |s| super::remember(s))] pub String);
+    #[derive(Debug)]
+    pub struct F(
+        #[adze::leaf(text = "Choice_Wrapped", transform = |s| super::remember(s))] pub String,
+    );
 }
 
 #[test]
 fn test_mixed_ambiguous_binding() {
-    let doc = ambiguous::parse_document("foo").unwrap();
-    assert_eq!(doc.outcome(), adze::document::ParseOutcome::Complete);
-    conversions(&[]);
-    for result in [ambiguous::parse("foo"), doc.ast::<ambiguous::Choice>()] {
-        let errors = result.unwrap_err();
-        assert_eq!(errors.len(), 1);
-        assert_eq!(errors[0].byte_span(), 0..3);
-        assert!(
-            matches!(&errors[0].reason, adze::errors::ParseErrorReason::UnexpectedToken(message) if message.contains("Could not determine enum variant"))
+    for source in ["foo", "B", "C", "D", "E", "Choice_Wrapped"] {
+        let doc = ambiguous::parse_document(source).unwrap();
+        assert_eq!(
+            doc.outcome(),
+            adze::document::ParseOutcome::Complete,
+            "{source}"
         );
         conversions(&[]);
+        for direct in [true, false] {
+            let result = if direct {
+                ambiguous::parse(source)
+            } else {
+                doc.ast::<ambiguous::Choice>()
+            };
+            let errors = result.unwrap_err();
+            assert_eq!(errors.len(), 1);
+            assert_eq!(errors[0].byte_span(), 0..source.len());
+            assert!(
+                matches!(&errors[0].reason, adze::errors::ParseErrorReason::UnexpectedToken(message) if message.contains("Could not determine enum variant"))
+            );
+            conversions(&[]);
+        }
     }
 }
 
@@ -227,7 +305,12 @@ fn test_mixed_reference_and_direct() {
 fn test_mixed_lexical_selection() {
     use flags::Flag;
     assert_eq!(flags::value, 42);
+    assert_eq!(flags::child, 17);
     for input in [
+        "D",
+        "Flag_Direct",
+        "outer",
+        "inner",
         "yes",
         "no",
         "[yes]",
@@ -247,6 +330,12 @@ fn test_mixed_lexical_selection() {
                 doc.ast::<Flag>()
             };
             match (input, result) {
+                ("D", Ok(Flag::Direct(word))) => assert_eq!(word, "D"),
+                ("Flag_Direct", Ok(Flag::DifferentField { word })) => {
+                    assert_eq!(word, "Flag_Direct")
+                }
+                ("outer", Ok(Flag::Outer(word))) => assert_eq!(word.0, "OUTER"),
+                ("inner", Ok(Flag::Inner(word))) => assert_eq!(word.0, "INNER"),
                 ("yes", Ok(Flag::On { yes })) => assert_eq!(yes.0, "yes"),
                 ("no", Ok(Flag::Off { no })) => {
                     assert_eq!(no.span, (0, 2));
