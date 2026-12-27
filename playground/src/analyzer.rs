@@ -176,17 +176,18 @@ fn detect_conflicts(grammar: &Grammar) -> Result<Vec<Conflict>> {
 
     let mut conflicts = Vec::new();
     for detail in count_conflicts(&table).conflict_details {
-        let kinds: &[ConflictKind] = match detail.conflict_type {
-            ConflictType::ShiftReduce => &[ConflictKind::ShiftReduce],
-            ConflictType::ReduceReduce => &[ConflictKind::ReduceReduce],
-            ConflictType::Mixed => &[ConflictKind::ShiftReduce, ConflictKind::ReduceReduce],
+        let kind = match detail.conflict_type {
+            ConflictType::ShiftReduce => ConflictKind::ShiftReduce,
+            // `Mixed` is what is left over, such as accepting versus reducing.
+            // Accepting completes the start rule, so it is a choice of reductions.
+            ConflictType::ReduceReduce | ConflictType::Mixed => ConflictKind::ReduceReduce,
         };
-        conflicts.extend(kinds.iter().map(|kind| Conflict {
-            kind: kind.clone(),
+        conflicts.push(Conflict {
+            kind,
             state: usize::from(detail.state.0),
             symbol: detail.symbol_name.clone(),
             description: detail.to_string(),
-        }));
+        });
     }
     Ok(conflicts)
 }

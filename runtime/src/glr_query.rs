@@ -664,12 +664,15 @@ impl<'a> QueryMatches<'a> {
         None
     }
 
+    /// Match one node. A failed attempt leaves `captures` as it found them.
     fn match_pattern_node(
         &mut self,
         pattern: &PatternNode,
         node: &'a Subtree,
         _depth: usize,
     ) -> bool {
+        let captured = self.captures.len();
+
         // Check symbol match
         if let Some(expected_symbol) = pattern.symbol
             && node.symbol != expected_symbol
@@ -689,6 +692,7 @@ impl<'a> QueryMatches<'a> {
 
         // Match children
         if !self.match_children(&pattern.children, &node.children) {
+            self.captures.truncate(captured);
             return false;
         }
 
@@ -711,7 +715,26 @@ impl<'a> QueryMatches<'a> {
         self.match_children_subsequence(pattern_children, node_children, 0, 0)
     }
 
+    /// Match the remaining pattern children. A failed attempt leaves
+    /// `captures` as it found them, so an abandoned branch cannot reach the
+    /// reported match or its predicates.
     fn match_children_subsequence(
+        &mut self,
+        pattern_children: &[PatternChild],
+        node_children: &'a [Subtree],
+        pattern_idx: usize,
+        node_idx: usize,
+    ) -> bool {
+        let captured = self.captures.len();
+        let matched =
+            self.try_children_subsequence(pattern_children, node_children, pattern_idx, node_idx);
+        if !matched {
+            self.captures.truncate(captured);
+        }
+        matched
+    }
+
+    fn try_children_subsequence(
         &mut self,
         pattern_children: &[PatternChild],
         node_children: &'a [Subtree],
@@ -743,6 +766,7 @@ impl<'a> QueryMatches<'a> {
             }
             Quantifier::ZeroOrOne => {
                 // Try matching, but also try skipping this pattern
+                let captured = self.captures.len();
                 for i in node_idx..node_children.len() {
                     if self.match_pattern_node(&pattern_child.node, &node_children[i], 0)
                         && self.match_children_subsequence(
@@ -754,6 +778,7 @@ impl<'a> QueryMatches<'a> {
                     {
                         return true;
                     }
+                    self.captures.truncate(captured);
                 }
                 // Also try skipping this pattern (zero matches)
                 self.match_children_subsequence(
@@ -1031,6 +1056,47 @@ mod tests {
             node(2, space + 1, source.len(), vec![]),
         ];
         (grammar, node(1, 0, source.len(), words))
+    }
+
+    #[test]
+    fn abandoned_branches_leave_no_captures() {
+        let mut grammar = Grammar::new("groups".to_string());
+        for (id, name) in [(1, "pair"), (2, "grp"), (3, "word"), (4, "sep")] {
+            grammar.rule_names.insert(SymbolId(id), name.to_string());
+        }
+        let node = |symbol, start_byte, end_byte, children| Subtree {
+            symbol: SymbolId(symbol),
+            children,
+            start_byte,
+            end_byte,
+        };
+        let source = "one two;";
+        // The first group has no separator, so only the second one matches.
+        let root = node(
+            1,
+            0,
+            8,
+            vec![
+                node(2, 0, 3, vec![node(3, 0, 3, vec![])]),
+                node(2, 4, 8, vec![node(3, 4, 7, vec![]), node(4, 7, 8, vec![])]),
+            ],
+        );
+        for text in [
+            "(pair (grp (word) @a (sep))) (#match? @a \"^t\")",
+            "(pair (grp (word) @a (sep)))",
+            "(pair (grp (word) @a (sep))?) (#match? @a \"^t\")",
+            "(pair (grp (word) @a? (sep))) (#match? @a \"^t\")",
+        ] {
+            let query = QueryParser::new(&grammar, text).parse().unwrap();
+            let found: Vec<Vec<_>> = QueryCursor::new()
+                .matches_with_source(&query, &root, source)
+                .map(|found| {
+                    let nodes = found.captures.iter().map(|capture| &capture.subtree);
+                    nodes.map(|n| &source[n.start_byte..n.end_byte]).collect()
+                })
+                .collect();
+            assert_eq!(found, [["two"]], "{text}");
+        }
     }
 
     #[test]

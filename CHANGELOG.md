@@ -72,6 +72,8 @@ for publication and install verification.
   `QueryCursor::matches_with_source`. `matches` has no source and now finds
   nothing for a pattern with a predicate. The parser also accepts `#not-eq?`,
   `#not-match?` and `#any-of?`, and refuses an invalid regex (#897).
+- A `glr_query` match no longer includes captures from branches the matcher tried
+  and gave up on.
 - `GLRNode::parent`, `GLRNode::field_name` and `GLRTreeCursor::field_name`
   return the parent and field instead of always `None` (#897).
 - `ConflictAnalyzer::analyze_table` counts the conflicts in the table instead
