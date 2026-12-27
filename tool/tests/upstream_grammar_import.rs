@@ -69,7 +69,7 @@ unexpected_cfgs = {{ level = "allow", check-cfg = ["cfg(feature, values(\"go\"))
 [features]
 {go_feature}
 [dependencies]
-adze = {{ path = {:?}, default-features = false, features = ["pure-rust", "glr"] }}
+adze = {{ path = {:?}, default-features = false, features = ["pure-rust", "glr", "query", "ts-compat"] }}
 tree-sitter = "0.25.10"
 tree-sitter-language = "0.1.7"
 tree-sitter-json = "0.24.8"
@@ -159,7 +159,7 @@ opt-level = 2
         "stdout:\n{stdout}\nstderr:\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let passed = format!("test result: ok. {} passed; 0 failed", 16 + usize::from(go));
+    let passed = format!("test result: ok. {} passed; 0 failed", 17 + usize::from(go));
     anyhow::ensure!(stdout.contains(&passed), "{stdout}");
     Ok(())
 }

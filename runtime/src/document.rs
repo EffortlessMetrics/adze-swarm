@@ -24,6 +24,8 @@ mod tree_builder;
 mod typed_ast;
 pub(crate) mod typed_conversion;
 mod vector_fields;
+#[cfg(feature = "ts-compat")]
+mod visible_tree;
 
 use changed_ranges::conservative_changed_ranges;
 use diagnostics::{attach_related_nodes, build_diagnostics};
@@ -123,6 +125,9 @@ struct DocumentSnapshot {
     syntax: SyntaxTree,
     language: Arc<LanguageMetadata>,
     projection: field_projection::Projection,
+    /// The tree without hidden rules, once the compatibility view asks for it.
+    #[cfg(feature = "ts-compat")]
+    shown: std::sync::OnceLock<Option<SyntaxTree>>,
     diagnostics: Vec<ParseDiagnostic>,
     node_diagnostics: NodeDiagnostics,
     #[cfg(all(feature = "pure-rust", feature = "glr"))]
@@ -253,6 +258,8 @@ impl AdzeDocument {
             snapshot: Arc::new(DocumentSnapshot {
                 source: source.to_owned(),
                 projection: field_projection::Projection::default(),
+                #[cfg(feature = "ts-compat")]
+                shown: std::sync::OnceLock::new(),
                 syntax,
                 language,
                 diagnostics,
@@ -362,6 +369,18 @@ impl AdzeDocument {
     /// cloning or searching a recursive tree.
     pub(crate) fn syntax(&self) -> &SyntaxTree {
         &self.snapshot.syntax
+    }
+
+    /// The selected tree without hidden rules. It has its own node IDs. The
+    /// first call builds it, and every handle of this document shares it.
+    #[cfg(feature = "ts-compat")]
+    pub(crate) fn shown_syntax(&self) -> &SyntaxTree {
+        let syntax = self.syntax();
+        self.snapshot
+            .shown
+            .get_or_init(|| syntax.without_hidden(self.language()))
+            .as_ref()
+            .unwrap_or(syntax)
     }
 
     /// Return parse metadata recorded for this document.
@@ -1100,6 +1119,11 @@ pub struct EdgeRecord {
 }
 
 impl EdgeRecord {
+    #[cfg(feature = "ts-compat")]
+    fn has_field(&self) -> bool {
+        self.field_id.is_some() || self.unresolved_field_name.is_some()
+    }
+
     /// Return the parent node id for this edge.
     pub fn parent_id(&self) -> NodeId {
         self.parent_id
@@ -1525,6 +1549,19 @@ impl LanguageMetadata {
         alias
             .and_then(|id| self.symbol(id))
             .or_else(|| self.symbol(grammar))
+    }
+
+    /// Whether the children of this node stand in its place in a query and in
+    /// the compatibility tree: repetition helpers, supertypes and rules with a
+    /// leading underscore. A hidden token stays, because it can hold text or a
+    /// field that nothing else shows. Damage to the input always stays.
+    #[cfg(any(feature = "query", feature = "ts-compat"))]
+    pub(crate) fn hides(&self, record: &NodeRecord) -> bool {
+        !record.flags().is_error()
+            && !record.flags().is_missing()
+            && self
+                .display_kind(record.grammar_id(), record.alias_symbol_id())
+                .is_some_and(|kind| !kind.is_visible() && !kind.is_terminal())
     }
 
     /// Return the display name for a symbol id.

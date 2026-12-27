@@ -74,6 +74,14 @@ The second shape is the preferred product model for Adze-native tooling:
 parse once into `AdzeDocument`, then project the selected Tree-sitter-shaped
 view from that document.
 
+The view leaves out hidden rules: repetition helpers, supertypes and rules
+whose name starts with an underscore. Their children take their place and their
+field, as in Tree-sitter. The document keeps all of them, so
+`document.tree()` can show helper nodes such as `_object_repeat1`. Skip a node
+there when `is_visible()` is false. One difference remains: hidden tokens and
+skipped whitespace stay in the view as anonymous children. Named children are
+the same in both, so prefer `named_child` to a child's position.
+
 Keep the native document when the workflow needs diagnostics, ambiguity
 summaries, JSON projection, typed CST, or typed AST extraction. The
 Tree-sitter-shaped `Tree` is a view over one selected document tree; it is not a
