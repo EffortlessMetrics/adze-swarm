@@ -197,8 +197,10 @@ impl BytePattern {
                 }
                 let remaining = (*lexer_view(lexer)).input_len.saturating_sub(lexer_pos(lexer));
                 for pos in 3..remaining {
-                    if lexer_byte_at_rel(lexer, pos - 1) == u32::from(b'*')
-                        && lexer_byte_at_rel(lexer, pos) == u32::from(b'/') {
+                    // Read `pos` first, so that an unclosed comment is known
+                    // to depend on the whole rest of the input.
+                    if lexer_byte_at_rel(lexer, pos) == u32::from(b'/')
+                        && lexer_byte_at_rel(lexer, pos - 1) == u32::from(b'*') {
                         return Some(pos + 1);
                     }
                 }

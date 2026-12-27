@@ -15,6 +15,7 @@ pub mod arithmetic;
 pub mod boolean_expr;
 pub mod csv_list;
 pub mod dangling_else;
+pub mod edit_boundaries;
 pub mod external_word_example;
 pub mod fallible_transforms;
 #[cfg(all(test, feature = "pure-rust"))]
@@ -29,7 +30,6 @@ pub mod json_like;
 pub mod lambda_calculus;
 pub mod native_failure_facts_1030;
 pub mod object_like_contract;
-pub mod optional_sign;
 pub mod optionals;
 pub mod performance_test;
 pub mod reduce_reduce;

@@ -192,7 +192,7 @@ edits! {
         "1 2 34 5\n6 78 9 10 11", ["1", " ", "\n", " 2", "3 ", "a"];
     optional_numbers: adze_example::repetitions::grammar3::language(),
         "1,, 2,3,\n,4", ["1", ",", " ", "\n", ",,", ",5"];
-    optional_parts: adze_example::optional_sign::grammar::language(),
+    optional_parts: adze_example::edit_boundaries::optional_sign::language(),
         "-word", ["d", "o", "do", "-", "a", "do", " "];
     named_fields: &adze_example::fielded_repeat_left_recursion_contract::grammar::LANGUAGE,
         "[abc]", ["a", "b", "xyz", "!", "?", "!?", "[", "]", " "];
@@ -270,17 +270,31 @@ fn a_tree_that_does_not_match_its_source_or_language_is_not_used() {
     }
 }
 
-/// Text inserted right after an empty node decides whether that node belongs.
+/// Edits that change a decision made just before them: whether an empty node
+/// belongs there, or where a token that reached the end of the input stops.
 #[test]
-fn an_empty_node_at_the_edit_is_decided_again() {
-    let language = adze_example::optional_sign::grammar::language();
-    let mut parser = incremental(language);
-    for (before, after) in [("oab", "doab"), ("o", "do"), ("do", "o"), ("o", "-o")] {
-        let root = parser.parse(before, None).root.unwrap();
-        let tree = Tree::new(root, language, before.as_bytes());
-        let result = parser.parse(after, Some(&tree));
+fn an_edit_can_change_what_comes_before_it() {
+    use adze_example::edit_boundaries::{comment_or_operators, empty_or_tight, optional_sign};
+    let sign = optional_sign::language();
+    let comment = comment_or_operators::language();
+    let tight = empty_or_tight::language();
+    for (language, before, after) in [
+        (sign, "oab", "doab"),
+        (sign, "o", "do"),
+        (sign, "do", "o"),
+        (sign, "o", "-o"),
+        (comment, "/*a*", "/*a*/"),
+        (tight, "b", "ab"),
+    ] {
         let context = format!("{before} -> {after}");
-        assert_same(&result, &full(language, after), &context);
+        let expected = full(language, after);
+        let mut parser = incremental(language);
+        let seed = parser.parse(before, None);
+        assert!(seed.errors.is_empty(), "{context}");
+        let tree = Tree::new(seed.root.unwrap(), language, before.as_bytes());
+        assert_same(&parser.parse(after, Some(&tree)), &expected, &context);
+        let owned = parser.parse_with_edits(after, Some(tree), &[]);
+        assert_same(&owned, &expected, &context);
     }
 }
 

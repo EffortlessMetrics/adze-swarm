@@ -174,7 +174,9 @@ fn a_failed_edit_cannot_return_or_reuse_a_stale_success() {
     let g = arithmetic();
     let mut p = parser(&g);
     let old = lex(&g, "1+2");
-    for mut bad in [old.clone(), lex(&g, "1++")] {
+    // Invalid text is refused before any work. A syntax error at the third
+    // token still kept the first two.
+    for (mut bad, kept) in [(old.clone(), 0), (lex(&g, "1++"), 2)] {
         let before = p.parse_incremental(&old, &[]).unwrap();
         if bad[2].symbol == old[2].symbol {
             bad[2].text = vec![0xff];
@@ -187,8 +189,8 @@ fn a_failed_edit_cannot_return_or_reuse_a_stale_success() {
             status.invalidated_ranges,
             std::iter::once(2..3).collect::<Vec<_>>()
         );
-        assert!(status.full_reparse_fallback);
-        assert_eq!(status.reused_node_count, 0);
+        assert_eq!(status.full_reparse_fallback, kept == 0);
+        assert_eq!(status.reused_node_count, kept);
 
         let mut retry = change(&old, &before, 2, Some(&old[2]));
         retry.old_forest = None;

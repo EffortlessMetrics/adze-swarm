@@ -171,9 +171,11 @@ full parse of the new source:
   after the edit still need new positions, so an edit near the end of a file
   costs least. A grammar with an external scanner, or a new source that
   leaves nothing to keep, gets a full parse.
-- `IncrementalGLRParser` keeps the parser states from before the first
-  changed token and parses everything from there. An edit at the start saves
-  nothing.
+- `IncrementalGLRParser` returns the previous forest when every token keeps
+  its kind and byte range, wherever the edit is. After any other edit it
+  keeps the parser states from before the first token that changed kind or
+  range and parses everything from there. When that is the first token, it
+  saves nothing.
 
 `AdzeDocument` does not use either of them yet. `grammar::parse_document`
 parses the whole source each time.

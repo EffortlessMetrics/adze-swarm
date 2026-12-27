@@ -522,8 +522,9 @@ impl IncrementalGLRParser {
     /// spelling alone cannot affect the fixed-token parser, which only uses
     /// the length of each UTF-8 token text. After any other edit, keep the
     /// parser state from before the first changed token. When no token can be
-    /// kept, take a full parse and record a fallback, including attempts that
-    /// return an error.
+    /// kept, take a full parse and record a fallback. The status describes an
+    /// attempt that returns an error in the same way, but nothing from it can
+    /// be reused later.
     pub fn parse_incremental(
         &mut self,
         tokens: &[GLRToken],
@@ -567,13 +568,14 @@ impl IncrementalGLRParser {
             trail = Trail::new();
             self.engine.resume(&self.start);
         }
-        let forest = self.parse_from(tokens, kept, &mut trail)?;
+        // The kept tokens saved work even if a later token fails.
         if kept > 0 {
             self.last_parse_status.full_reparse_fallback = false;
             self.last_parse_status.fallback_reason = None;
             self.last_parse_status.reused_node_count = kept;
             SUBTREE_REUSE_COUNT.fetch_add(kept, Ordering::SeqCst);
         }
+        let forest = self.parse_from(tokens, kept, &mut trail)?;
         self.trail = trail;
         self.layout = terminal_layout(&forest, tokens, &self.table);
         self.previous_forest = Some(Arc::clone(&forest));
