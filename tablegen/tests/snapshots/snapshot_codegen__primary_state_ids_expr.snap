@@ -2,4 +2,4 @@
 source: tablegen/tests/snapshot_codegen.rs
 expression: output
 ---
-PRIMARY_STATE_IDS = &[TSStateId (0usize as u16) , TSStateId (1usize as u16) , TSStateId (2usize as u16) , TSStateId (3usize as u16) , TSStateId (4usize as u16)]
+PRIMARY_STATE_IDS = &[0u16 , 1u16 , 2u16 , 3u16 , 4u16]

@@ -10,6 +10,8 @@
 //! `adze_glr_core` to build parse tables, and then verifying invariants
 //! of the generated code and node types JSON.
 
+mod support;
+
 use adze_glr_core::{FirstFollowSets, ParseTable, build_lr1_automaton};
 use adze_ir::Grammar;
 use adze_ir::builder::GrammarBuilder;
@@ -356,7 +358,7 @@ proptest! {
         prop_assert!(!arr.is_empty(), "node types must have at least one entry");
     }
 
-    // 17. Code contains SYMBOL_NAMES or symbol_names
+    // 17. Code contains SYMBOL_NAME_PTRS or symbol_names
     #[test]
     fn prop_code_contains_symbol_names(
         name in grammar_name_strategy(),
@@ -655,11 +657,10 @@ fn test_multiple_rules_same_lhs() {
 }
 
 #[test]
-fn test_code_generation_with_default_table() {
-    // Using default (empty) parse table should still produce code
+fn test_code_generation_with_built_table() {
     let grammar = build_grammar("deftable", 1, 1);
-    let lang_gen = StaticLanguageGenerator::new(grammar, ParseTable::default());
-    let code = lang_gen.generate_language_code().to_string();
+    let lang_gen = support::generator(grammar);
+    let code = support::language_code(&lang_gen);
     assert!(!code.is_empty());
 }
 

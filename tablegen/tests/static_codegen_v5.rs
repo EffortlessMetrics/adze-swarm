@@ -5,6 +5,8 @@
 //! combinations, determinism, real parse tables via `build_lr1_automaton`,
 //! NodeTypesGenerator, LanguageBuilder, and edge cases.
 
+mod support;
+
 use adze_glr_core::{FirstFollowSets, ParseTable, build_lr1_automaton};
 use adze_ir::builder::GrammarBuilder;
 use adze_ir::{Associativity, FieldId, Grammar};
@@ -23,7 +25,7 @@ fn minimal_grammar() -> Grammar {
 }
 
 fn minimal_pair() -> (Grammar, ParseTable) {
-    (minimal_grammar(), ParseTable::default())
+    support::with_table(minimal_grammar())
 }
 
 fn arith_grammar() -> Grammar {
@@ -39,7 +41,7 @@ fn arith_grammar() -> Grammar {
 }
 
 fn arith_pair() -> (Grammar, ParseTable) {
-    (arith_grammar(), ParseTable::default())
+    support::with_table(arith_grammar())
 }
 
 fn stmt_grammar() -> Grammar {
@@ -80,7 +82,7 @@ fn field_grammar() -> (Grammar, ParseTable) {
     g.fields.insert(FieldId(0), "left".to_string());
     g.fields.insert(FieldId(1), "op".to_string());
     g.fields.insert(FieldId(2), "right".to_string());
-    (g, ParseTable::default())
+    support::with_table(g)
 }
 
 fn extra_grammar() -> Grammar {
@@ -113,9 +115,7 @@ fn real_table(grammar: &Grammar) -> ParseTable {
 }
 
 fn gen_code(grammar: Grammar, table: ParseTable) -> String {
-    StaticLanguageGenerator::new(grammar, table)
-        .generate_language_code()
-        .to_string()
+    support::language_code(&StaticLanguageGenerator::new(grammar, table))
 }
 
 fn gen_node_types(grammar: Grammar, table: ParseTable) -> String {
@@ -185,20 +185,20 @@ fn code_is_nonempty() {
 
 #[test]
 fn code_contains_language_keyword() {
-    let code = gen_code(minimal_grammar(), ParseTable::default());
+    let code = support::language_code(&support::generator(minimal_grammar()));
     assert!(code.contains("language"), "must mention `language`");
 }
 
 #[test]
 fn code_contains_version_constant() {
-    let code = gen_code(minimal_grammar(), ParseTable::default());
+    let code = support::language_code(&support::generator(minimal_grammar()));
     assert!(code.contains("LANGUAGE_VERSION"));
 }
 
 #[test]
 fn code_contains_symbol_names() {
-    let code = gen_code(arith_grammar(), ParseTable::default());
-    assert!(code.contains("SYMBOL_NAMES"));
+    let code = support::language_code(&support::generator(arith_grammar()));
+    assert!(code.contains("SYMBOL_NAME_PTRS"));
 }
 
 #[test]
@@ -208,13 +208,13 @@ fn code_embeds_grammar_name() {
         .rule("s", vec!["x"])
         .start("s")
         .build();
-    let code = gen_code(g, ParseTable::default());
+    let code = support::language_code(&support::generator(g));
     assert!(code.contains("foobarbaz"));
 }
 
 #[test]
 fn code_contains_static_or_const() {
-    let code = gen_code(arith_grammar(), ParseTable::default());
+    let code = support::language_code(&support::generator(arith_grammar()));
     assert!(
         code.contains("static") || code.contains("const"),
         "should have static/const declarations"
@@ -235,40 +235,35 @@ fn minimal_code_parses_as_rust() {
 
 #[test]
 fn arith_code_parses_as_rust() {
-    let ts = StaticLanguageGenerator::new(arith_grammar(), ParseTable::default())
-        .generate_language_code();
+    let ts = support::generator(arith_grammar()).generate_language_code();
     let parsed: Result<syn::File, _> = syn::parse2(ts);
     assert!(parsed.is_ok(), "invalid Rust: {:?}", parsed.err());
 }
 
 #[test]
 fn stmt_code_parses_as_rust() {
-    let ts = StaticLanguageGenerator::new(stmt_grammar(), ParseTable::default())
-        .generate_language_code();
+    let ts = support::generator(stmt_grammar()).generate_language_code();
     let parsed: Result<syn::File, _> = syn::parse2(ts);
     assert!(parsed.is_ok(), "invalid Rust: {:?}", parsed.err());
 }
 
 #[test]
 fn external_code_parses_as_rust() {
-    let ts = StaticLanguageGenerator::new(external_grammar(), ParseTable::default())
-        .generate_language_code();
+    let ts = support::generator(external_grammar()).generate_language_code();
     let parsed: Result<syn::File, _> = syn::parse2(ts);
     assert!(parsed.is_ok(), "invalid Rust: {:?}", parsed.err());
 }
 
 #[test]
 fn extra_code_parses_as_rust() {
-    let ts = StaticLanguageGenerator::new(extra_grammar(), ParseTable::default())
-        .generate_language_code();
+    let ts = support::generator(extra_grammar()).generate_language_code();
     let parsed: Result<syn::File, _> = syn::parse2(ts);
     assert!(parsed.is_ok(), "invalid Rust: {:?}", parsed.err());
 }
 
 #[test]
 fn prec_code_parses_as_rust() {
-    let ts = StaticLanguageGenerator::new(prec_grammar(), ParseTable::default())
-        .generate_language_code();
+    let ts = support::generator(prec_grammar()).generate_language_code();
     let parsed: Result<syn::File, _> = syn::parse2(ts);
     assert!(parsed.is_ok(), "invalid Rust: {:?}", parsed.err());
 }
@@ -379,7 +374,7 @@ fn node_types_generator_entries_have_required_fields() {
 fn node_types_generator_and_static_generator_both_produce_valid_json() {
     let g = arith_grammar();
     let standalone = NodeTypesGenerator::new(&g).generate().expect("generate");
-    let via_slg = StaticLanguageGenerator::new(g, ParseTable::default()).generate_node_types();
+    let via_slg = support::generator(g).generate_node_types();
     // Both must parse as JSON arrays.
     let a: serde_json::Value = serde_json::from_str(&standalone).unwrap();
     let b: serde_json::Value = serde_json::from_str(&via_slg).unwrap();
@@ -399,7 +394,7 @@ fn different_names_produce_different_code() {
             .rule("s", vec!["x"])
             .start("s")
             .build();
-        gen_code(g, ParseTable::default())
+        support::language_code(&support::generator(g))
     };
     let a = make("alpha_lang");
     let b = make("beta_lang");
@@ -446,7 +441,7 @@ fn large_grammar_generates_code() {
         .rule("top", vec!["rule_1"])
         .start("top");
     let g = builder.build();
-    let code = gen_code(g, ParseTable::default());
+    let code = support::language_code(&support::generator(g));
     assert!(!code.is_empty());
 }
 
@@ -473,7 +468,7 @@ fn large_grammar_node_types_has_many_entries() {
 
 #[test]
 fn large_code_exceeds_small_code_length() {
-    let small = gen_code(minimal_grammar(), ParseTable::default()).len();
+    let small = support::language_code(&support::generator(minimal_grammar())).len();
     let mut builder = GrammarBuilder::new("big_len");
     for i in 0..20 {
         builder = builder.token(&format!("tok_{i}"), &format!("t{i}"));
@@ -484,7 +479,7 @@ fn large_code_exceeds_small_code_length() {
         builder = builder.rule(&rule, vec![Box::leak(tok.into_boxed_str())]);
     }
     builder = builder.rule("top", vec!["rule_0"]).start("top");
-    let big = gen_code(builder.build(), ParseTable::default()).len();
+    let big = support::language_code(&support::generator(builder.build())).len();
     assert!(big > small, "big {big} should exceed small {small}");
 }
 
@@ -494,7 +489,7 @@ fn large_code_exceeds_small_code_length() {
 
 #[test]
 fn externals_code_generates() {
-    let code = gen_code(external_grammar(), ParseTable::default());
+    let code = support::language_code(&support::generator(external_grammar()));
     assert!(!code.is_empty());
 }
 
@@ -508,13 +503,13 @@ fn fields_node_types_is_valid_json() {
 
 #[test]
 fn extras_code_generates() {
-    let code = gen_code(extra_grammar(), ParseTable::default());
+    let code = support::language_code(&support::generator(extra_grammar()));
     assert!(!code.is_empty());
 }
 
 #[test]
 fn precedence_code_generates() {
-    let code = gen_code(prec_grammar(), ParseTable::default());
+    let code = support::language_code(&support::generator(prec_grammar()));
     assert!(!code.is_empty());
 }
 
@@ -549,7 +544,7 @@ fn multiple_alternatives_code_generates() {
         .rule("s", vec!["c"])
         .start("s")
         .build();
-    let code = gen_code(g, ParseTable::default());
+    let code = support::language_code(&support::generator(g));
     assert!(!code.is_empty());
 }
 
@@ -569,19 +564,19 @@ fn empty_token_grammar_generates() {
 
 #[test]
 fn code_deterministic_minimal() {
-    let make = || gen_code(minimal_grammar(), ParseTable::default());
+    let make = || support::language_code(&support::generator(minimal_grammar()));
     assert_eq!(make(), make());
 }
 
 #[test]
 fn code_deterministic_arith() {
-    let make = || gen_code(arith_grammar(), ParseTable::default());
+    let make = || support::language_code(&support::generator(arith_grammar()));
     assert_eq!(make(), make());
 }
 
 #[test]
 fn code_deterministic_stmt() {
-    let make = || gen_code(stmt_grammar(), ParseTable::default());
+    let make = || support::language_code(&support::generator(stmt_grammar()));
     assert_eq!(make(), make());
 }
 
@@ -702,7 +697,7 @@ fn single_token_grammar_code_generates() {
         .rule("s", vec!["t"])
         .start("s")
         .build();
-    let code = gen_code(g, ParseTable::default());
+    let code = support::language_code(&support::generator(g));
     assert!(!code.is_empty());
 }
 
@@ -717,7 +712,7 @@ fn long_chain_grammar_code_generates() {
         .rule("top", vec!["d"])
         .start("top")
         .build();
-    let code = gen_code(g, ParseTable::default());
+    let code = support::language_code(&support::generator(g));
     assert!(!code.is_empty());
 }
 
@@ -728,7 +723,7 @@ fn grammar_name_with_underscores_embeds_correctly() {
         .rule("s", vec!["x"])
         .start("s")
         .build();
-    let code = gen_code(g, ParseTable::default());
+    let code = support::language_code(&support::generator(g));
     assert!(code.contains("my_test_grammar"));
 }
 
@@ -746,7 +741,7 @@ fn right_associative_precedence_generates() {
         )
         .start("expr")
         .build();
-    let code = gen_code(g, ParseTable::default());
+    let code = support::language_code(&support::generator(g));
     assert!(!code.is_empty());
 }
 
@@ -766,7 +761,7 @@ fn mixed_associativity_generates() {
         )
         .start("expr")
         .build();
-    let code = gen_code(g, ParseTable::default());
+    let code = support::language_code(&support::generator(g));
     assert!(!code.is_empty());
 }
 

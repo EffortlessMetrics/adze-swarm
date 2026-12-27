@@ -181,6 +181,7 @@ enum RecoveryEvent {
 }
 
 /// Parser state between two tokens. The subtrees are shared, not copied.
+#[cfg(feature = "pure-rust")]
 pub(crate) struct Checkpoint {
     stacks: Vec<ParseStack>,
     next_stack_id: usize,
@@ -1194,6 +1195,7 @@ impl GLRParser {
 
     /// Capture everything the tokens so far decided. Without error recovery
     /// the parser carries nothing else from one token to the next.
+    #[cfg(feature = "pure-rust")]
     pub(crate) fn checkpoint(&self) -> Checkpoint {
         Checkpoint {
             stacks: self.stacks.clone(),
@@ -1202,6 +1204,7 @@ impl GLRParser {
     }
 
     /// Continue as if only the tokens before `checkpoint` had been processed.
+    #[cfg(feature = "pure-rust")]
     pub(crate) fn resume(&mut self, checkpoint: &Checkpoint) {
         self.reset();
         self.stacks.clone_from(&checkpoint.stacks);

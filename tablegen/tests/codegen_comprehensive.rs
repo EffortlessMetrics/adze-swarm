@@ -3,14 +3,14 @@
 //! Validates that `LanguageGenerator::generate()` produces Rust token streams
 //! containing all required ABI constants, tables, and arrays.
 
-use adze_glr_core::{Action, GotoIndexing, LexMode, ParseRule, ParseTable, SymbolMetadata};
+mod support;
+
+use adze_glr_core::ParseTable;
 use adze_ir::{
-    ExternalToken, FieldId, Grammar, ProductionId, Rule, StateId, Symbol, SymbolId, Token,
-    TokenPattern,
+    ExternalToken, FieldId, Grammar, ProductionId, Rule, Symbol, SymbolId, Token, TokenPattern,
 };
 use adze_tablegen::StaticLanguageGenerator;
 use adze_tablegen::language_gen::LanguageGenerator;
-use std::collections::BTreeMap;
 
 // ── Helper: minimal grammar (expr -> number) ─────────────────────────
 
@@ -41,106 +41,7 @@ fn make_minimal_grammar() -> (Grammar, ParseTable) {
         .rule_names
         .insert(SymbolId(3), "expression".to_string());
 
-    // Symbol layout: 0=ERROR, 1=number, 2=EOF, 3=expression(NT)
-    let eof_symbol = SymbolId(2);
-    let start_symbol = SymbolId(3);
-    let symbol_count = 4;
-    let state_count = 3;
-
-    let mut symbol_to_index = BTreeMap::new();
-    for i in 0..symbol_count {
-        symbol_to_index.insert(SymbolId(i as u16), i);
-    }
-    let index_to_symbol: Vec<SymbolId> = (0..symbol_count).map(|i| SymbolId(i as u16)).collect();
-
-    let mut actions = vec![vec![vec![]; symbol_count]; state_count];
-    actions[0][1] = vec![Action::Shift(StateId(1))];
-    actions[1][2] = vec![Action::Reduce(adze_ir::RuleId(0))];
-    actions[2][2] = vec![Action::Accept];
-
-    let mut gotos = vec![vec![StateId(u16::MAX); symbol_count]; state_count];
-    gotos[0][3] = StateId(2);
-
-    let mut nonterminal_to_index = BTreeMap::new();
-    nonterminal_to_index.insert(start_symbol, 3);
-
-    let parse_table = ParseTable {
-        action_table: actions,
-        goto_table: gotos,
-        rules: vec![ParseRule {
-            lhs: SymbolId(3),
-            rhs_len: 1,
-        }],
-        state_count,
-        symbol_count,
-        symbol_to_index,
-        index_to_symbol,
-        nonterminal_to_index,
-        symbol_metadata: vec![
-            SymbolMetadata {
-                name: "ERROR".to_string(),
-                is_visible: false,
-                is_named: false,
-                is_supertype: false,
-                is_terminal: true,
-                is_extra: false,
-                is_fragile: false,
-                symbol_id: SymbolId(0),
-            },
-            SymbolMetadata {
-                name: "number".to_string(),
-                is_visible: true,
-                is_named: true,
-                is_supertype: false,
-                is_terminal: true,
-                is_extra: false,
-                is_fragile: false,
-                symbol_id: SymbolId(1),
-            },
-            SymbolMetadata {
-                name: "EOF".to_string(),
-                is_visible: false,
-                is_named: false,
-                is_supertype: false,
-                is_terminal: true,
-                is_extra: false,
-                is_fragile: false,
-                symbol_id: SymbolId(2),
-            },
-            SymbolMetadata {
-                name: "expression".to_string(),
-                is_visible: true,
-                is_named: true,
-                is_supertype: false,
-                is_terminal: false,
-                is_extra: false,
-                is_fragile: false,
-                symbol_id: SymbolId(3),
-            },
-        ],
-        token_count: 2,
-        external_token_count: 0,
-        eof_symbol,
-        start_symbol,
-        grammar: grammar.clone(),
-        initial_state: StateId(0),
-        lex_modes: vec![
-            LexMode {
-                lex_state: 0,
-                external_lex_state: 0,
-            };
-            state_count
-        ],
-        extras: vec![],
-        external_scanner_states: vec![],
-        dynamic_prec_by_rule: vec![0],
-        rule_assoc_by_rule: vec![0],
-        alias_sequences: vec![],
-        field_names: vec![],
-        field_map: BTreeMap::new(),
-        goto_indexing: GotoIndexing::NonterminalMap,
-    };
-
+    let parse_table = support::table_for(&grammar);
     (grammar, parse_table)
 }
 
@@ -189,121 +90,7 @@ fn make_grammar_with_fields() -> (Grammar, ParseTable) {
         .rule_names
         .insert(SymbolId(4), "binary_expr".to_string());
 
-    // Symbol layout: 0=ERROR, 1=number, 2=plus, 3=EOF, 4=binary_expr(NT)
-    let eof_symbol = SymbolId(3);
-    let start_symbol = SymbolId(4);
-    let symbol_count = 5;
-    let state_count = 4;
-
-    let mut symbol_to_index = BTreeMap::new();
-    for i in 0..symbol_count {
-        symbol_to_index.insert(SymbolId(i as u16), i);
-    }
-    let index_to_symbol: Vec<SymbolId> = (0..symbol_count).map(|i| SymbolId(i as u16)).collect();
-
-    let mut actions = vec![vec![vec![]; symbol_count]; state_count];
-    actions[0][1] = vec![Action::Shift(StateId(1))];
-    actions[1][2] = vec![Action::Shift(StateId(2))];
-    actions[2][1] = vec![Action::Shift(StateId(3))];
-    actions[3][3] = vec![Action::Reduce(adze_ir::RuleId(0))];
-
-    let mut gotos = vec![vec![StateId(u16::MAX); symbol_count]; state_count];
-    gotos[0][4] = StateId(3);
-
-    let mut nonterminal_to_index = BTreeMap::new();
-    nonterminal_to_index.insert(start_symbol, 4);
-
-    let parse_table = ParseTable {
-        action_table: actions,
-        goto_table: gotos,
-        rules: vec![ParseRule {
-            lhs: SymbolId(4),
-            rhs_len: 3,
-        }],
-        state_count,
-        symbol_count,
-        symbol_to_index,
-        index_to_symbol,
-        nonterminal_to_index,
-        symbol_metadata: vec![
-            SymbolMetadata {
-                name: "ERROR".to_string(),
-                is_visible: false,
-                is_named: false,
-                is_supertype: false,
-                is_terminal: true,
-                is_extra: false,
-                is_fragile: false,
-                symbol_id: SymbolId(0),
-            },
-            SymbolMetadata {
-                name: "number".to_string(),
-                is_visible: true,
-                is_named: true,
-                is_supertype: false,
-                is_terminal: true,
-                is_extra: false,
-                is_fragile: false,
-                symbol_id: SymbolId(1),
-            },
-            SymbolMetadata {
-                name: "plus".to_string(),
-                is_visible: true,
-                is_named: false,
-                is_supertype: false,
-                is_terminal: true,
-                is_extra: false,
-                is_fragile: false,
-                symbol_id: SymbolId(2),
-            },
-            SymbolMetadata {
-                name: "EOF".to_string(),
-                is_visible: false,
-                is_named: false,
-                is_supertype: false,
-                is_terminal: true,
-                is_extra: false,
-                is_fragile: false,
-                symbol_id: SymbolId(3),
-            },
-            SymbolMetadata {
-                name: "binary_expr".to_string(),
-                is_visible: true,
-                is_named: true,
-                is_supertype: false,
-                is_terminal: false,
-                is_extra: false,
-                is_fragile: false,
-                symbol_id: SymbolId(4),
-            },
-        ],
-        token_count: 3,
-        external_token_count: 0,
-        eof_symbol,
-        start_symbol,
-        grammar: grammar.clone(),
-        initial_state: StateId(0),
-        lex_modes: vec![
-            LexMode {
-                lex_state: 0,
-                external_lex_state: 0,
-            };
-            state_count
-        ],
-        extras: vec![],
-        external_scanner_states: vec![],
-        dynamic_prec_by_rule: vec![0],
-        rule_assoc_by_rule: vec![0],
-        alias_sequences: vec![],
-        field_names: vec![
-            "left".to_string(),
-            "operator".to_string(),
-            "right".to_string(),
-        ],
-        field_map: BTreeMap::new(),
-        goto_indexing: GotoIndexing::NonterminalMap,
-    };
-
+    let parse_table = support::table_for(&grammar);
     (grammar, parse_table)
 }
 
@@ -356,127 +143,7 @@ fn make_external_scanner_grammar() -> (Grammar, ParseTable) {
     );
     grammar.rule_names.insert(SymbolId(5), "block".to_string());
 
-    // Symbol layout: 0=ERROR, 1=identifier, 2=EOF, 3=INDENT(ext), 4=DEDENT(ext), 5=block(NT)
-    let eof_symbol = SymbolId(2);
-    let start_symbol = SymbolId(5);
-    let symbol_count = 6;
-    let state_count = 4;
-
-    let mut symbol_to_index = BTreeMap::new();
-    for i in 0..symbol_count {
-        symbol_to_index.insert(SymbolId(i as u16), i);
-    }
-    let index_to_symbol: Vec<SymbolId> = (0..symbol_count).map(|i| SymbolId(i as u16)).collect();
-
-    let mut actions = vec![vec![vec![]; symbol_count]; state_count];
-    actions[0][3] = vec![Action::Shift(StateId(1))];
-    actions[1][1] = vec![Action::Shift(StateId(2))];
-    actions[2][4] = vec![Action::Shift(StateId(3))];
-    actions[3][2] = vec![Action::Reduce(adze_ir::RuleId(0))];
-
-    let mut gotos = vec![vec![StateId(u16::MAX); symbol_count]; state_count];
-    gotos[0][5] = StateId(3);
-
-    let mut nonterminal_to_index = BTreeMap::new();
-    nonterminal_to_index.insert(start_symbol, 5);
-
-    let parse_table = ParseTable {
-        action_table: actions,
-        goto_table: gotos,
-        rules: vec![ParseRule {
-            lhs: SymbolId(5),
-            rhs_len: 3,
-        }],
-        state_count,
-        symbol_count,
-        symbol_to_index,
-        index_to_symbol,
-        nonterminal_to_index,
-        symbol_metadata: vec![
-            SymbolMetadata {
-                name: "ERROR".to_string(),
-                is_visible: false,
-                is_named: false,
-                is_supertype: false,
-                is_terminal: true,
-                is_extra: false,
-                is_fragile: false,
-                symbol_id: SymbolId(0),
-            },
-            SymbolMetadata {
-                name: "identifier".to_string(),
-                is_visible: true,
-                is_named: true,
-                is_supertype: false,
-                is_terminal: true,
-                is_extra: false,
-                is_fragile: false,
-                symbol_id: SymbolId(1),
-            },
-            SymbolMetadata {
-                name: "EOF".to_string(),
-                is_visible: false,
-                is_named: false,
-                is_supertype: false,
-                is_terminal: true,
-                is_extra: false,
-                is_fragile: false,
-                symbol_id: SymbolId(2),
-            },
-            SymbolMetadata {
-                name: "INDENT".to_string(),
-                is_visible: true,
-                is_named: true,
-                is_supertype: false,
-                is_terminal: true,
-                is_extra: false,
-                is_fragile: false,
-                symbol_id: SymbolId(3),
-            },
-            SymbolMetadata {
-                name: "DEDENT".to_string(),
-                is_visible: true,
-                is_named: true,
-                is_supertype: false,
-                is_terminal: true,
-                is_extra: false,
-                is_fragile: false,
-                symbol_id: SymbolId(4),
-            },
-            SymbolMetadata {
-                name: "block".to_string(),
-                is_visible: true,
-                is_named: true,
-                is_supertype: false,
-                is_terminal: false,
-                is_extra: false,
-                is_fragile: false,
-                symbol_id: SymbolId(5),
-            },
-        ],
-        token_count: 2,
-        external_token_count: 2,
-        eof_symbol,
-        start_symbol,
-        grammar: grammar.clone(),
-        initial_state: StateId(0),
-        lex_modes: vec![
-            LexMode {
-                lex_state: 0,
-                external_lex_state: 0,
-            };
-            state_count
-        ],
-        extras: vec![],
-        external_scanner_states: vec![vec![true; 2]; state_count],
-        dynamic_prec_by_rule: vec![0],
-        rule_assoc_by_rule: vec![0],
-        alias_sequences: vec![],
-        field_names: vec![],
-        field_map: BTreeMap::new(),
-        goto_indexing: GotoIndexing::NonterminalMap,
-    };
-
+    let parse_table = support::table_for(&grammar);
     (grammar, parse_table)
 }
 
@@ -531,127 +198,7 @@ fn make_expression_grammar() -> (Grammar, ParseTable) {
         .rule_names
         .insert(SymbolId(4), "expression".to_string());
 
-    // Symbol layout: 0=ERROR, 1=number, 2=plus, 3=EOF, 4=expression(NT)
-    let eof_symbol = SymbolId(3);
-    let start_symbol = SymbolId(4);
-    let symbol_count = 5;
-    let state_count = 5;
-
-    let mut symbol_to_index = BTreeMap::new();
-    for i in 0..symbol_count {
-        symbol_to_index.insert(SymbolId(i as u16), i);
-    }
-    let index_to_symbol: Vec<SymbolId> = (0..symbol_count).map(|i| SymbolId(i as u16)).collect();
-
-    let mut actions = vec![vec![vec![]; symbol_count]; state_count];
-    actions[0][1] = vec![Action::Shift(StateId(1))];
-    actions[1][3] = vec![Action::Reduce(adze_ir::RuleId(0))];
-    actions[1][2] = vec![Action::Shift(StateId(2))];
-    actions[2][1] = vec![Action::Shift(StateId(3))];
-    actions[3][3] = vec![Action::Reduce(adze_ir::RuleId(1))];
-    actions[3][2] = vec![Action::Reduce(adze_ir::RuleId(1))];
-    actions[4][3] = vec![Action::Accept];
-
-    let mut gotos = vec![vec![StateId(u16::MAX); symbol_count]; state_count];
-    gotos[0][4] = StateId(4);
-    gotos[2][4] = StateId(3);
-
-    let mut nonterminal_to_index = BTreeMap::new();
-    nonterminal_to_index.insert(start_symbol, 4);
-
-    let parse_table = ParseTable {
-        action_table: actions,
-        goto_table: gotos,
-        rules: vec![
-            ParseRule {
-                lhs: SymbolId(4),
-                rhs_len: 1,
-            },
-            ParseRule {
-                lhs: SymbolId(4),
-                rhs_len: 3,
-            },
-        ],
-        state_count,
-        symbol_count,
-        symbol_to_index,
-        index_to_symbol,
-        nonterminal_to_index,
-        symbol_metadata: vec![
-            SymbolMetadata {
-                name: "ERROR".to_string(),
-                is_visible: false,
-                is_named: false,
-                is_supertype: false,
-                is_terminal: true,
-                is_extra: false,
-                is_fragile: false,
-                symbol_id: SymbolId(0),
-            },
-            SymbolMetadata {
-                name: "number".to_string(),
-                is_visible: true,
-                is_named: true,
-                is_supertype: false,
-                is_terminal: true,
-                is_extra: false,
-                is_fragile: false,
-                symbol_id: SymbolId(1),
-            },
-            SymbolMetadata {
-                name: "+".to_string(),
-                is_visible: true,
-                is_named: false,
-                is_supertype: false,
-                is_terminal: true,
-                is_extra: false,
-                is_fragile: false,
-                symbol_id: SymbolId(2),
-            },
-            SymbolMetadata {
-                name: "EOF".to_string(),
-                is_visible: false,
-                is_named: false,
-                is_supertype: false,
-                is_terminal: true,
-                is_extra: false,
-                is_fragile: false,
-                symbol_id: SymbolId(3),
-            },
-            SymbolMetadata {
-                name: "expression".to_string(),
-                is_visible: true,
-                is_named: true,
-                is_supertype: false,
-                is_terminal: false,
-                is_extra: false,
-                is_fragile: false,
-                symbol_id: SymbolId(4),
-            },
-        ],
-        token_count: 3,
-        external_token_count: 0,
-        eof_symbol,
-        start_symbol,
-        grammar: grammar.clone(),
-        initial_state: StateId(0),
-        lex_modes: vec![
-            LexMode {
-                lex_state: 0,
-                external_lex_state: 0,
-            };
-            state_count
-        ],
-        extras: vec![],
-        external_scanner_states: vec![],
-        dynamic_prec_by_rule: vec![0, 0],
-        rule_assoc_by_rule: vec![0, 0],
-        alias_sequences: vec![],
-        field_names: vec![],
-        field_map: BTreeMap::new(),
-        goto_indexing: GotoIndexing::NonterminalMap,
-    };
-
+    let parse_table = support::table_for(&grammar);
     (grammar, parse_table)
 }
 
@@ -820,8 +367,8 @@ fn generated_code_contains_symbol_names_array() {
     let (grammar, table) = make_minimal_grammar();
     let code = generate_code(&grammar, &table);
     assert!(
-        code.contains("SYMBOL_NAMES"),
-        "Generated code must contain SYMBOL_NAMES array"
+        code.contains("SYMBOL_NAME_PTRS"),
+        "Generated code must contain SYMBOL_NAME_PTRS array"
     );
 }
 
@@ -830,8 +377,8 @@ fn symbol_names_include_token_names() {
     let (grammar, table) = make_minimal_grammar();
     let code = generate_code(&grammar, &table);
     assert!(
-        code.contains("\"number\""),
-        "SYMBOL_NAMES should include the 'number' token name"
+        support::has_name(&code, "number"),
+        "SYMBOL_NAME_PTRS should include the 'number' token name"
     );
 }
 
@@ -840,8 +387,8 @@ fn symbol_names_include_end_marker() {
     let (grammar, table) = make_minimal_grammar();
     let code = generate_code(&grammar, &table);
     assert!(
-        code.contains("\"end\""),
-        "SYMBOL_NAMES should include 'end' for EOF"
+        support::has_name(&code, "end"),
+        "SYMBOL_NAME_PTRS should include 'end' for EOF"
     );
 }
 
@@ -850,8 +397,8 @@ fn symbol_names_include_rule_names() {
     let (grammar, table) = make_minimal_grammar();
     let code = generate_code(&grammar, &table);
     assert!(
-        code.contains("\"expression\""),
-        "SYMBOL_NAMES should include the 'expression' rule name"
+        support::has_name(&code, "expression"),
+        "SYMBOL_NAME_PTRS should include the 'expression' rule name"
     );
 }
 
@@ -864,8 +411,8 @@ fn generated_code_contains_field_names_array() {
     let (grammar, table) = make_grammar_with_fields();
     let code = generate_code(&grammar, &table);
     assert!(
-        code.contains("FIELD_NAMES"),
-        "Generated code must contain FIELD_NAMES array"
+        code.contains("FIELD_NAME_PTRS"),
+        "Generated code must contain FIELD_NAME_PTRS array"
     );
 }
 
@@ -874,16 +421,16 @@ fn field_names_include_actual_names() {
     let (grammar, table) = make_grammar_with_fields();
     let code = generate_code(&grammar, &table);
     assert!(
-        code.contains("\"left\""),
-        "FIELD_NAMES should include 'left'"
+        support::has_name(&code, "left"),
+        "FIELD_NAME_PTRS should include 'left'"
     );
     assert!(
-        code.contains("\"operator\""),
-        "FIELD_NAMES should include 'operator'"
+        support::has_name(&code, "operator"),
+        "FIELD_NAME_PTRS should include 'operator'"
     );
     assert!(
-        code.contains("\"right\""),
-        "FIELD_NAMES should include 'right'"
+        support::has_name(&code, "right"),
+        "FIELD_NAME_PTRS should include 'right'"
     );
 }
 
@@ -956,10 +503,10 @@ fn no_fields_grammar_has_zero_field_count() {
 fn no_fields_grammar_field_names_empty() {
     let (grammar, table) = make_grammar_no_fields();
     let code = generate_code(&grammar, &table);
-    // FIELD_NAMES should still exist but be empty
+    // FIELD_NAME_PTRS should still exist but be empty
     assert!(
-        code.contains("FIELD_NAMES"),
-        "FIELD_NAMES array should still be present even with 0 fields"
+        code.contains("FIELD_NAME_PTRS"),
+        "FIELD_NAME_PTRS array should still be present even with 0 fields"
     );
 }
 
@@ -1066,37 +613,17 @@ fn code_changes_when_token_added() {
     let (grammar1, table1) = make_minimal_grammar();
     let code1 = generate_code_static(grammar1, table1);
 
-    let (mut grammar2, mut table2) = make_minimal_grammar();
+    let (mut grammar2, _) = make_minimal_grammar();
     let string_symbol = SymbolId(4);
     grammar2.tokens.insert(
         string_symbol,
         Token {
             name: "string_literal".to_string(),
-            pattern: TokenPattern::Regex(r#""[^"]*""#.to_string()),
+            pattern: TokenPattern::Regex(r"[a-z]+".to_string()),
             fragile: false,
         },
     );
-    table2.symbol_count += 1;
-    table2.token_count += 1;
-    table2.symbol_to_index.insert(string_symbol, 4);
-    table2.index_to_symbol.push(string_symbol);
-    for row in &mut table2.action_table {
-        row.push(vec![]);
-    }
-    for row in &mut table2.goto_table {
-        row.push(StateId(u16::MAX));
-    }
-    table2.symbol_metadata.push(SymbolMetadata {
-        name: "string_literal".to_string(),
-        is_visible: true,
-        is_named: true,
-        is_supertype: false,
-        is_terminal: true,
-        is_extra: false,
-        is_fragile: false,
-        symbol_id: string_symbol,
-    });
-    table2.grammar = grammar2.clone();
+    let table2 = support::table_for(&grammar2);
     let code2 = generate_code_static(grammar2, table2);
 
     assert_ne!(code1, code2, "Adding a token should produce different code");
@@ -1119,12 +646,13 @@ fn code_changes_when_external_token_added() {
     let (grammar1, table1) = make_minimal_grammar();
     let code1 = generate_code_static(grammar1, table1);
 
-    let (mut grammar2, mut table2) = make_minimal_grammar();
+    let (mut grammar2, _) = make_minimal_grammar();
     grammar2.externals.push(ExternalToken {
         name: "NEWLINE".to_string(),
         symbol_id: SymbolId(50),
     });
-    table2.external_token_count = 1;
+    let table2 = support::table_for(&grammar2);
+    assert_eq!(table2.external_token_count, 1);
     let code2 = generate_code_static(grammar2, table2);
 
     assert_ne!(

@@ -1,0 +1,28 @@
+(import (default React) (name useEffect useEffect) (name useState useState) "react")
+(import (name Card Card) (name Menu Menu) "./ui")
+(const (= currency (new (. Intl NumberFormat) "en" (object (prop style "currency") (prop currency "EUR")))))
+(function Empty (params (object (prop message (= message "Nothing here yet")))) (block (return (jsx p (attr className "empty") (expr message)))))
+(export (function OrderRow (params (object (prop order order) (prop selected selected) (prop onSelect onSelect) (... rest))) (block (const (= late (&& (< (. order dueAt) (call (. Date now))) (! (. order shippedAt))))) (return (jsx tr (... rest) (attr className (expr (template «row » (? selected "row--selected" "") «»))) (attr data-order-id (expr (. order id))) (attr aria-selected (expr selected)) (attr onClick (expr (=> (params) (call onSelect (. order id))))) «
+      » (jsx td «#» (expr (. order id))) «
+      » (jsx td (attr style (expr (object (prop color (? late "red" undefined))))) «
+        » (expr (. (. order customer) name)) « &lt;» (expr (. (. order customer) email)) «&gt;
+      ») «
+      » (jsx td (expr (call (. currency format) (/ (. order total) 100)))) «
+      » (expr (&& late (jsx td (attr title "This order is
+late") «Late»))) «
+    »)))))
+(export-default (function Orders (params (object (prop host host) (prop status status))) (block (const (= (array orders setOrders) (call useState (array)))) (const (= (array selected setSelected) (call useState null))) (call useEffect (=> (params) (block (let (= active true)) (call (. (call (. (call fetch (template «/api/orders?status=» status «»)) then) (=> (params response) (call (. response json)))) then) (=> (params data) (&& active (call setOrders (. data orders))))) (return (=> (params) (block (= active false)))))) (array status)) (if (=== (. orders length) 0) (block (return (jsx Empty)))) (return (jsx _ «
+      » (expr) «
+      » (jsx (. Menu Bar) (attr for "orders") (attr icon (jsx svg (attr viewBox "0 0 8 8") (attr xlink:href "#cart"))) «
+        » (jsx (. Menu Item) (attr disabled) «Export // CSV») «
+      ») «
+      » (jsx Card (attr title 'All "open" orders') «
+        » (jsx table «
+          » (jsx tbody «
+            » (expr (call (. orders map) (=> (params order) (jsx OrderRow (attr key (expr (. order id))) (attr order (expr order)) (attr selected (expr (=== (. order id) selected))) (attr onSelect (expr setSelected)))))) «
+          ») «
+        ») «
+        » (jsx a (attr href "/help") «https://» (expr host) «//help/*») «
+        » (expr (? selected (jsx button (attr onClick (expr (=> (params) (call setSelected null)))) «Clear») null)) «
+      ») «
+    »)))))

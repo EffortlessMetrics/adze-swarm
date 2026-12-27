@@ -43,6 +43,10 @@ check-api:
     cargo run --locked -q -p xtask -- api-snapshot --all-profiles --check
     cargo check --locked -p adze --lib --no-default-features
 
+# Compare the release API inventory (Linux x86_64 only, because the file records that host)
+check-api-inventory:
+    cargo run --locked -q -p xtask -- api-inventory --check
+
 # Check contributor tools, book navigation, lint results and package preview
 check-dev-tools: check-book
     python3 -B scripts/test_check_book.py -v

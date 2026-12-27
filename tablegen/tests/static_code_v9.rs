@@ -5,7 +5,9 @@
 //! growth, compactness, state/symbol data, grammar name embedding, precedence,
 //! extras, externals, inlines, alternatives, chain rules, recursion, formatting.
 
-use adze_glr_core::{FirstFollowSets, ParseTable, build_lr1_automaton};
+mod support;
+
+use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
 use adze_ir::Associativity;
 use adze_ir::builder::GrammarBuilder;
 use adze_tablegen::StaticLanguageGenerator;
@@ -353,7 +355,7 @@ fn t11_has_symbol_keyword() {
 fn t11b_has_symbol_names() {
     let code = medium_code();
     assert!(
-        code.contains("SYMBOL_NAMES") || code.contains("symbol_names"),
+        code.contains("SYMBOL_NAME_PTRS") || code.contains("symbol_names"),
         "generated code should contain symbol names"
     );
 }
@@ -886,7 +888,7 @@ fn t25b_parse_table_default_generates() {
         .rule("s", vec!["x"])
         .start("s")
         .build();
-    let slg = StaticLanguageGenerator::new(g, ParseTable::default());
+    let slg = support::generator(g);
     let code = slg.generate_language_code().to_string();
     assert!(!code.is_empty());
 }

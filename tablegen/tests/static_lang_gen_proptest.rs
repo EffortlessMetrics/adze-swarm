@@ -21,8 +21,8 @@
 //! 13.  External tokens appear in node types
 //! 14.  Hidden externals excluded from node types
 //! 15.  Grammar name embedded in generated code
-//! 16.  SYMBOL_NAMES present in generated code
-//! 17.  FIELD_NAMES present when grammar has fields
+//! 16.  SYMBOL_NAME_PTRS present in generated code
+//! 17.  FIELD_NAME_PTRS present when grammar has fields
 //! 18.  LEX_MODES present in generated code
 //! 19.  PARSE_ACTIONS present in generated code
 //! 20.  set_start_can_be_empty does not affect code structure
@@ -36,6 +36,8 @@
 //! 28.  Generated code contains version constant
 //! 29.  Generated code contains language function
 //! 30.  Different grammar names produce different generated code
+
+mod support;
 
 use adze_glr_core::ParseTable;
 use adze_ir::builder::GrammarBuilder;
@@ -130,7 +132,7 @@ proptest! {
     #[test]
     fn generated_code_is_nonempty(n in 1usize..8) {
         let grammar = grammar_with_n_tokens("nonempty", n);
-        let generator = StaticLanguageGenerator::new(grammar, ParseTable::default());
+        let generator = support::generator(grammar);
         let code = generator.generate_language_code();
         prop_assert!(!code.is_empty(), "generated TokenStream must not be empty");
     }
@@ -139,7 +141,7 @@ proptest! {
     #[test]
     fn generated_code_contains_language_constant(n in 1usize..6) {
         let grammar = grammar_with_n_tokens("lang_const", n);
-        let generator = StaticLanguageGenerator::new(grammar, ParseTable::default());
+        let generator = support::generator(grammar);
         let code_str = generator.generate_language_code().to_string();
         prop_assert!(
             code_str.contains("LANGUAGE"),
@@ -150,13 +152,8 @@ proptest! {
     // 3. Generated code is deterministic
     #[test]
     fn generated_code_is_deterministic(n in 1usize..8) {
-        let g1 = grammar_with_n_tokens("det", n);
-        let g2 = grammar_with_n_tokens("det", n);
-        let t1 = ParseTable::default();
-        let t2 = ParseTable::default();
-
-        let gen1 = StaticLanguageGenerator::new(g1, t1);
-        let gen2 = StaticLanguageGenerator::new(g2, t2);
+        let gen1 = support::generator(grammar_with_n_tokens("det", n));
+        let gen2 = support::generator(grammar_with_n_tokens("det", n));
 
         let code1 = gen1.generate_language_code().to_string();
         let code2 = gen2.generate_language_code().to_string();
@@ -167,7 +164,7 @@ proptest! {
     #[test]
     fn generated_code_contains_symbol_metadata(n in 1usize..6) {
         let grammar = grammar_with_n_tokens("meta", n);
-        let generator = StaticLanguageGenerator::new(grammar, ParseTable::default());
+        let generator = support::generator(grammar);
         let code_str = generator.generate_language_code().to_string();
         prop_assert!(
             code_str.contains("SYMBOL_METADATA"),
@@ -179,7 +176,7 @@ proptest! {
     #[test]
     fn generated_code_contains_parse_table(n in 1usize..6) {
         let grammar = grammar_with_n_tokens("ptable", n);
-        let generator = StaticLanguageGenerator::new(grammar, ParseTable::default());
+        let generator = support::generator(grammar);
         let code_str = generator.generate_language_code().to_string();
         prop_assert!(
             code_str.contains("PARSE_TABLE"),
@@ -191,7 +188,7 @@ proptest! {
     #[test]
     fn different_grammar_sizes_produce_output(n in 1usize..20) {
         let grammar = grammar_with_n_tokens("sized", n);
-        let generator = StaticLanguageGenerator::new(grammar, ParseTable::default());
+        let generator = support::generator(grammar);
         let code = generator.generate_language_code();
         prop_assert!(!code.is_empty());
     }
@@ -200,7 +197,7 @@ proptest! {
     #[test]
     fn generated_code_parses_as_valid_rust(n in 1usize..6) {
         let grammar = grammar_with_n_tokens("syncheck", n);
-        let generator = StaticLanguageGenerator::new(grammar, ParseTable::default());
+        let generator = support::generator(grammar);
         let code = generator.generate_language_code();
         let result: Result<syn::File, _> = syn::parse2(code);
         prop_assert!(result.is_ok(), "syn parse failed: {:?}", result.err());
@@ -210,7 +207,7 @@ proptest! {
     #[test]
     fn node_types_is_valid_json(n in 1usize..8) {
         let grammar = grammar_with_n_tokens("ntjson", n);
-        let generator = StaticLanguageGenerator::new(grammar, ParseTable::default());
+        let generator = support::generator(grammar);
         let json_str = generator.generate_node_types();
         let parsed: Result<serde_json::Value, _> = serde_json::from_str(&json_str);
         prop_assert!(parsed.is_ok(), "node types must be valid JSON");
@@ -223,8 +220,8 @@ proptest! {
         let g1 = grammar_with_n_tokens("ntdet", n);
         let g2 = grammar_with_n_tokens("ntdet", n);
 
-        let gen1 = StaticLanguageGenerator::new(g1, ParseTable::default());
-        let gen2 = StaticLanguageGenerator::new(g2, ParseTable::default());
+        let gen1 = support::generator(g1);
+        let gen2 = support::generator(g2);
 
         let json1 = gen1.generate_node_types();
         let json2 = gen2.generate_node_types();
@@ -235,7 +232,7 @@ proptest! {
     #[test]
     fn node_types_entries_have_type_and_named(n in 1usize..6) {
         let grammar = grammar_with_n_tokens("ntfields", n);
-        let generator = StaticLanguageGenerator::new(grammar, ParseTable::default());
+        let generator = support::generator(grammar);
         let json_str = generator.generate_node_types();
         let parsed: serde_json::Value = serde_json::from_str(&json_str).unwrap();
         for entry in parsed.as_array().unwrap() {
@@ -250,8 +247,8 @@ proptest! {
         let small = grammar_with_n_tokens("scale_s", 1);
         let big = grammar_with_n_tokens("scale_b", n + 1);
 
-        let gen_s = StaticLanguageGenerator::new(small, ParseTable::default());
-        let gen_b = StaticLanguageGenerator::new(big, ParseTable::default());
+        let gen_s = support::generator(small);
+        let gen_b = support::generator(big);
 
         let arr_s: serde_json::Value = serde_json::from_str(&gen_s.generate_node_types()).unwrap();
         let arr_b: serde_json::Value = serde_json::from_str(&gen_b.generate_node_types()).unwrap();
@@ -273,7 +270,7 @@ proptest! {
             .rule("visible", vec![Box::leak(hidden.clone().into_boxed_str())])
             .start("visible")
             .build();
-        let generator = StaticLanguageGenerator::new(grammar, ParseTable::default());
+        let generator = support::generator(grammar);
         let json_str = generator.generate_node_types();
         // The hidden rule name should not appear as a quoted type value
         let quoted = format!("\"{}\"", hidden);
@@ -289,7 +286,7 @@ proptest! {
         ext_names in prop::collection::vec(token_name_strategy(), 1..4),
     ) {
         let grammar = grammar_with_externals(1, ext_names.clone());
-        let generator = StaticLanguageGenerator::new(grammar, ParseTable::default());
+        let generator = support::generator(grammar);
         let json_str = generator.generate_node_types();
         for name in &ext_names {
             prop_assert!(
@@ -305,7 +302,7 @@ proptest! {
         hidden in hidden_name_strategy(),
     ) {
         let grammar = grammar_with_externals(1, vec![hidden.clone()]);
-        let generator = StaticLanguageGenerator::new(grammar, ParseTable::default());
+        let generator = support::generator(grammar);
         let json_str = generator.generate_node_types();
         let quoted = format!("\"{}\"", hidden);
         prop_assert!(
@@ -318,7 +315,7 @@ proptest! {
     #[test]
     fn grammar_name_embedded_in_code(name in grammar_name_strategy()) {
         let grammar = grammar_with_n_tokens(&name, 1);
-        let generator = StaticLanguageGenerator::new(grammar, ParseTable::default());
+        let generator = support::generator(grammar);
         let code_str = generator.generate_language_code().to_string();
         prop_assert!(
             code_str.contains(&name),
@@ -326,26 +323,26 @@ proptest! {
         );
     }
 
-    // 16. SYMBOL_NAMES present in generated code
+    // 16. SYMBOL_NAME_PTRS present in generated code
     #[test]
     fn symbol_names_in_generated_code(n in 1usize..6) {
         let grammar = grammar_with_n_tokens("symnames", n);
-        let generator = StaticLanguageGenerator::new(grammar, ParseTable::default());
+        let generator = support::generator(grammar);
         let code_str = generator.generate_language_code().to_string();
-        prop_assert!(code_str.contains("SYMBOL_NAMES"));
+        prop_assert!(code_str.contains("SYMBOL_NAME_PTRS"));
     }
 
-    // 17. FIELD_NAMES present when grammar has fields
+    // 17. FIELD_NAME_PTRS present when grammar has fields
     #[test]
     fn field_names_in_code_when_fields_exist(
         field_names in prop::collection::vec(field_name_strategy(), 1..4),
     ) {
         let grammar = grammar_with_fields(1, field_names);
-        let generator = StaticLanguageGenerator::new(grammar, ParseTable::default());
+        let generator = support::generator(grammar);
         let code_str = generator.generate_language_code().to_string();
         prop_assert!(
-            code_str.contains("FIELD_NAMES"),
-            "FIELD_NAMES must appear when grammar has fields"
+            code_str.contains("FIELD_NAME_PTRS"),
+            "FIELD_NAME_PTRS must appear when grammar has fields"
         );
     }
 
@@ -353,7 +350,7 @@ proptest! {
     #[test]
     fn lex_modes_in_generated_code(n in 1usize..6) {
         let grammar = grammar_with_n_tokens("lexmodes", n);
-        let generator = StaticLanguageGenerator::new(grammar, ParseTable::default());
+        let generator = support::generator(grammar);
         let code_str = generator.generate_language_code().to_string();
         prop_assert!(code_str.contains("LEX_MODES"));
     }
@@ -362,7 +359,7 @@ proptest! {
     #[test]
     fn parse_actions_in_generated_code(n in 1usize..6) {
         let grammar = grammar_with_n_tokens("pactions", n);
-        let generator = StaticLanguageGenerator::new(grammar, ParseTable::default());
+        let generator = support::generator(grammar);
         let code_str = generator.generate_language_code().to_string();
         prop_assert!(code_str.contains("PARSE_ACTIONS"));
     }
@@ -373,8 +370,8 @@ proptest! {
         let g1 = grammar_with_n_tokens("empty_flag", n);
         let g2 = grammar_with_n_tokens("empty_flag", n);
 
-        let mut gen1 = StaticLanguageGenerator::new(g1, ParseTable::default());
-        let gen2 = StaticLanguageGenerator::new(g2, ParseTable::default());
+        let mut gen1 = support::generator(g1);
+        let gen2 = support::generator(g2);
 
         gen1.set_start_can_be_empty(true);
 
@@ -388,7 +385,7 @@ proptest! {
     #[test]
     fn compressed_tables_none_by_default(n in 1usize..6) {
         let grammar = grammar_with_n_tokens("no_compress", n);
-        let generator = StaticLanguageGenerator::new(grammar, ParseTable::default());
+        let generator = support::generator(grammar);
         prop_assert!(generator.compressed_tables.is_none());
     }
 
@@ -404,7 +401,7 @@ proptest! {
         builder = builder.rule("root", vec!["tok0"]).start("root");
         let grammar = builder.build();
 
-        let generator = StaticLanguageGenerator::new(grammar, ParseTable::default());
+        let generator = support::generator(grammar);
         let code = generator.generate_language_code();
         prop_assert!(!code.is_empty());
         let result: Result<syn::File, _> = syn::parse2(code);
@@ -415,7 +412,7 @@ proptest! {
     #[test]
     fn many_tokens_generates_valid_code(n in 5usize..15) {
         let grammar = grammar_with_n_tokens("many_tok", n);
-        let generator = StaticLanguageGenerator::new(grammar, ParseTable::default());
+        let generator = support::generator(grammar);
         let code = generator.generate_language_code();
         prop_assert!(!code.is_empty());
         let result: Result<syn::File, _> = syn::parse2(code);
@@ -426,7 +423,7 @@ proptest! {
     #[test]
     fn many_rules_generates_valid_code(n in 2usize..10) {
         let grammar = grammar_with_n_rules(n);
-        let generator = StaticLanguageGenerator::new(grammar, ParseTable::default());
+        let generator = support::generator(grammar);
         let code = generator.generate_language_code();
         prop_assert!(!code.is_empty());
         let result: Result<syn::File, _> = syn::parse2(code);
@@ -437,7 +434,7 @@ proptest! {
     #[test]
     fn generator_preserves_grammar_name(name in grammar_name_strategy()) {
         let grammar = grammar_with_n_tokens(&name, 1);
-        let generator = StaticLanguageGenerator::new(grammar, ParseTable::default());
+        let generator = support::generator(grammar);
         prop_assert_eq!(&generator.grammar.name, &name);
     }
 
@@ -455,7 +452,7 @@ proptest! {
     #[test]
     fn node_types_array_nonempty(n in 1usize..8) {
         let grammar = grammar_with_n_tokens("ntne", n);
-        let generator = StaticLanguageGenerator::new(grammar, ParseTable::default());
+        let generator = support::generator(grammar);
         let json_str = generator.generate_node_types();
         let parsed: serde_json::Value = serde_json::from_str(&json_str).unwrap();
         let arr = parsed.as_array().unwrap();
@@ -466,7 +463,7 @@ proptest! {
     #[test]
     fn generated_code_contains_version(n in 1usize..6) {
         let grammar = grammar_with_n_tokens("verchk", n);
-        let generator = StaticLanguageGenerator::new(grammar, ParseTable::default());
+        let generator = support::generator(grammar);
         let code_str = generator.generate_language_code().to_string();
         prop_assert!(
             code_str.contains("LANGUAGE_VERSION"),
@@ -478,7 +475,7 @@ proptest! {
     #[test]
     fn generated_code_contains_language_fn(n in 1usize..6) {
         let grammar = grammar_with_n_tokens("langfn", n);
-        let generator = StaticLanguageGenerator::new(grammar, ParseTable::default());
+        let generator = support::generator(grammar);
         let code_str = generator.generate_language_code().to_string();
         prop_assert!(
             code_str.contains("language"),
@@ -496,8 +493,8 @@ proptest! {
         let g1 = grammar_with_n_tokens(&name1, 1);
         let g2 = grammar_with_n_tokens(&name2, 1);
 
-        let gen1 = StaticLanguageGenerator::new(g1, ParseTable::default());
-        let gen2 = StaticLanguageGenerator::new(g2, ParseTable::default());
+        let gen1 = support::generator(g1);
+        let gen2 = support::generator(g2);
 
         let code1 = gen1.generate_language_code().to_string();
         let code2 = gen2.generate_language_code().to_string();

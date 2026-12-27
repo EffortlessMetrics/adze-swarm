@@ -10,6 +10,8 @@
 //! 7. Generated code structure for scanner integration
 //! 8. Edge cases: single external, many externals
 
+#![allow(deprecated)] // `LanguageBuilder::generate_language`
+
 mod test_helpers;
 
 use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
