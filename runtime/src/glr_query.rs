@@ -564,18 +564,28 @@ struct QueryMatches<'a> {
 /// Pairs of pattern and node child from which matching has failed.
 ///
 /// Some patterns can fail from one child and still match from a later one,
-/// so no single limit covers them. A pair costs one bit, and only patterns
-/// that failed have a row.
+/// so no single limit covers them. A pair costs one bit in a dense search,
+/// and a lone failure costs one page wherever its child is.
 #[derive(Default)]
 pub(crate) struct FailedCursors {
-    rows: Vec<Vec<u64>>,
+    /// Each pattern's pages, sorted by page number.
+    rows: Vec<Vec<CursorPage>>,
+}
+
+/// Bits for 256 consecutive children.
+struct CursorPage {
+    number: usize,
+    bits: [u64; 4],
 }
 
 impl FailedCursors {
     pub(crate) fn contains(&self, pattern: usize, cursor: usize) -> bool {
-        self.rows
-            .get(pattern)
-            .and_then(|row| row.get(cursor / 64))
+        let Some(row) = self.rows.get(pattern) else {
+            return false;
+        };
+        row.binary_search_by_key(&(cursor / 256), |page| page.number)
+            .ok()
+            .and_then(|found| row.get(found)?.bits.get(cursor % 256 / 64))
             .is_some_and(|word| word >> (cursor % 64) & 1 == 1)
     }
 
@@ -586,10 +596,23 @@ impl FailedCursors {
         let Some(row) = self.rows.get_mut(pattern) else {
             return;
         };
-        if row.len() <= cursor / 64 {
-            row.resize(cursor / 64 + 1, 0);
-        }
-        if let Some(word) = row.get_mut(cursor / 64) {
+        let number = cursor / 256;
+        let at = row
+            .binary_search_by_key(&number, |page| page.number)
+            .unwrap_or_else(|at| {
+                row.insert(
+                    at,
+                    CursorPage {
+                        number,
+                        bits: [0; 4],
+                    },
+                );
+                at
+            });
+        if let Some(word) = row
+            .get_mut(at)
+            .and_then(|page| page.bits.get_mut(cursor % 256 / 64))
+        {
             *word |= 1 << (cursor % 64);
         }
     }
@@ -1054,16 +1077,16 @@ mod tests {
     }
 
     #[test]
-    fn test_pairs_are_independent_across_word_boundaries() {
+    fn test_pairs_are_independent_across_page_boundaries() {
         let mut failed = FailedCursors::default();
         assert!(!failed.contains(3, 64));
-        for cursor in [0, 63, 64, 200] {
+        for cursor in [600, 0, 63, 256, 64, 255] {
             failed.insert(3, cursor);
         }
-        let found: Vec<_> = (0..300)
+        let found: Vec<_> = (0..700)
             .filter(|&cursor| failed.contains(3, cursor))
             .collect();
-        assert_eq!(found, [0, 63, 64, 200]);
-        assert!((0..300).all(|cursor| !failed.contains(2, cursor) && !failed.contains(4, cursor)));
+        assert_eq!(found, [0, 63, 64, 255, 256, 600]);
+        assert!((0..700).all(|cursor| !failed.contains(2, cursor) && !failed.contains(4, cursor)));
     }
 }

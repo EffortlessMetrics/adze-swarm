@@ -70,8 +70,10 @@ fn subtree(symbol: u16, children: Vec<glr_query::Subtree>) -> glr_query::Subtree
 #[test]
 fn test_dense_sibling_search_uses_linear_memory() {
     const SIBLINGS: usize = 1_000;
-    // A list or memo entry per pair needs at least 4 MB for these rows.
-    const LIMIT: usize = SIBLINGS * 1024;
+    // Visiting the wide tree alone holds about 1.5 MB, so allow for that.
+    const FAR_TERMS: usize = 3_000;
+    // A list or memo entry per pair needs at least 4 MB for the dense rows.
+    const LIMIT_PER_PATTERN: usize = 1024;
 
     let mut grammar = Grammar::new("letters".to_string());
     for (id, name) in [(1, "a"), (2, "b"), (3, "c")] {
@@ -86,8 +88,14 @@ fn test_dense_sibling_search_uses_linear_memory() {
     }
     let tree = node(1, vec![node(2, vec![]); SIBLINGS]);
     let forest = subtree(1, vec![subtree(2, vec![]); SIBLINGS]);
+    // Each term fails only at the last child, far from the first.
+    let kinds = || std::iter::repeat_n(2, 16_384).chain([3, 2]);
+    let far_tree = node(1, kinds().map(|kind| node(kind, vec![])).collect());
+    let far_forest = subtree(1, kinds().map(|kind| subtree(kind, vec![])).collect());
 
     let row = |term: &str, end: &str| format!("(a {}{end})", term.repeat(SIBLINGS));
+    let far_row = |end: &str| format!("(a (c) {}{end})", "(c)? ".repeat(FAR_TERMS));
+    let (far, far_anchored) = ((far_row("(c)+"), 0), (far_row(". (c)"), 0));
     let both = [
         (row("(b) ", ""), 1),
         (row("(b)? ", "(c)"), 0),
@@ -105,23 +113,28 @@ fn test_dense_sibling_search_uses_linear_memory() {
     // The first terms and the last ones, without the repetition between.
     let shape = |text: &str| format!("{}...{}", &text[..12], &text[text.len() - 12..]);
 
+    // Spaces separate the child patterns, anchors included.
+    let limit = |text: &str| text.matches(' ').count() * LIMIT_PER_PATTERN;
+
     let mut over = Vec::new();
-    for (text, expected) in both.iter().chain(&anchored) {
+    let dense = both.iter().chain(&anchored).map(|case| (case, &tree));
+    for ((text, expected), tree) in dense.chain([(&far, &far_tree), (&far_anchored, &far_tree)]) {
         let query = compile_query(text, &grammar).unwrap();
         let peak = peak_bytes(|| {
-            assert_eq!(QueryMatcher::new(&query).matches(&tree).len(), *expected);
+            assert_eq!(QueryMatcher::new(&query).matches(tree).len(), *expected);
         });
-        if peak >= LIMIT {
+        if peak >= limit(text) {
             over.push(("QueryMatcher", shape(text), peak));
         }
     }
-    for (text, expected) in &both {
+    let dense = both.iter().map(|case| (case, &forest));
+    for ((text, expected), forest) in dense.chain([(&far, &far_forest)]) {
         let query = glr_query::QueryParser::new(&grammar, text).parse().unwrap();
         let peak = peak_bytes(|| {
             let cursor = glr_query::QueryCursor::new();
-            assert_eq!(cursor.matches(&query, &forest).count(), *expected);
+            assert_eq!(cursor.matches(&query, forest).count(), *expected);
         });
-        if peak >= LIMIT {
+        if peak >= limit(text) {
             over.push(("glr_query", shape(text), peak));
         }
     }
