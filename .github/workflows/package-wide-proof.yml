@@ -31,6 +31,10 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git show -s --format='Commit %H, tree %T'
           rustup show active-toolchain
+          # Some commands build generated projects outside the checkout, which
+          # have no toolchain pin. The runner's own `stable` can start updating
+          # itself during such a build, so make the pinned toolchain the default.
+          rustup default "$(rustup show active-toolchain | cut -d' ' -f1)"
           rustc -vV
           cargo -V
           cargo fetch --locked
@@ -75,6 +79,17 @@ jobs:
               if not raw or hashlib.sha256(raw).hexdigest() != receipt["raw_output_sha256"]:
                   raise SystemExit(f"Row {row} has an empty or changed log")
           PY
+
+      - name: Show the end of the failing command's log
+        if: ${{ failure() && steps.proof.outcome == 'failure' }}
+        shell: bash
+        run: |
+          # Rows do not run in number order, so take the newest log.
+          log=$(ls -t "$RUNNER_TEMP"/package-wide/*/raw-output.log 2>/dev/null | head -n 1 || true)
+          if [ -n "$log" ]; then
+            echo "$log"
+            tail -n 120 "$log"
+          fi
 
       - name: Upload package-wide evidence
         if: ${{ !cancelled() && steps.proof.outcome != 'skipped' }}
