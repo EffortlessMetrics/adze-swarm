@@ -204,8 +204,8 @@ every node kind, field, byte range and anonymous token agrees.
 | Go | yes | 145 of 147 files | Empty raw strings have no content node. One tie in dynamic precedence selects another parse. |
 | JavaScript | yes | 41 of 120 files | `? :`, omitted semicolons, templates and regular expressions need the external scanner. |
 | Python | yes | none | Every line needs the external scanner. |
-| Java | yes | 116 of 120 files | Two need more parse stacks than allowed. Two read `>>` at the end of nested generics as a shift ([#928](https://github.com/EffortlessMetrics/adze-swarm/issues/928)). |
-| C | yes | 36 of 47 valid files | Seven need more parse stacks. Two choose a cast over a call in `(a)(b)`. Two end a preprocessor line before the empty line after it. |
+| Java | yes | 118 of 120 files | Two read `>>` at the end of nested generics as a shift ([#928](https://github.com/EffortlessMetrics/adze-swarm/issues/928)). |
+| C | yes | 42 of 47 valid files | Three choose a cast over a call in `(a)(b)`. Two end a preprocessor line before the empty line after it. |
 | CSS | yes | 64 of 107 files | Descendant selectors and the colon of a pseudo-class need the external scanner. |
 | HTML, TOML | yes | none | Tag names and line ends need the external scanner. |
 | Lua, Rust, C#, PHP | no | | A comment in `extras` consists of several tokens. |
