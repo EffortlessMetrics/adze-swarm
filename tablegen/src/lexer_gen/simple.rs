@@ -166,13 +166,18 @@ fn scalar(kind: &HirKind) -> Option<TokenStream> {
     } else {
         quote! {None}
     };
+    let compare = if negative {
+        quote! { == }
+    } else {
+        quote! { != }
+    };
     Some(quote! {{
         if pos >= remaining {
             None
         } else {
             let first = lexer_byte_at_rel(lexer, pos);
             if first < 128 {
-                (((#mask & (1u128 << first)) != 0) != #negative).then_some(1usize)
+                ((#mask & (1u128 << first)) #compare 0).then_some(1usize)
             } else {
                 #non_ascii
             }

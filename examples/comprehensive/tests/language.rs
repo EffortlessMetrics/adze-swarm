@@ -1,6 +1,6 @@
 //! Check the values that the mini-language grammar returns.
 
-use comprehensive_example::grammar::{self, Expr, Item, Program, Statement};
+use comprehensive_example::grammar::{self, Expr, Item, Program, Statement, StringLiteral};
 
 const SAMPLE: &str = include_str!("../examples/sample.mini");
 
@@ -128,6 +128,19 @@ fn comment_markers_inside_a_string_are_text() {
         ),
         r#"(s = "a \" // b")"#
     );
+}
+
+#[test]
+fn asking_the_wrong_node_for_a_string_is_an_error() {
+    let document = grammar::parse_document("fn f() {}").expect("document");
+    assert!(document.diagnostics().is_empty());
+    assert!(document.ast::<StringLiteral>().is_err());
+    let root = document.tree().root().node_id();
+    assert!(document.ast_from_node::<StringLiteral>(root).is_err());
+
+    // A lone quote is both a prefix and a suffix of itself.
+    assert!(grammar::parse("fn f() { \"; }").is_err());
+    assert_eq!(grouped(r#"s = """#), r#"(s = "")"#);
 }
 
 #[test]

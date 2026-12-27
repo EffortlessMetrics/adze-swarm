@@ -3,6 +3,22 @@
 //! Run the sample program with
 //! `cargo run --locked --manifest-path examples/comprehensive/Cargo.toml --example outline`.
 
+#![allow(
+    clippy::manual_non_exhaustive,
+    reason = "a private `()` field here is punctuation, not a reserved field"
+)]
+
+/// Remove the quotes around a string token.
+///
+/// A document can be asked for a `StringLiteral` at any node, so the text
+/// might not be a string token at all.
+fn unquote(text: &str) -> Result<String, String> {
+    text.strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .map(str::to_owned)
+        .ok_or_else(|| format!("expected a quoted string, found {text:?}"))
+}
+
 /// The grammar for the mini language in `examples/sample.mini`.
 #[adze::grammar("mini_lang")]
 pub mod grammar {
@@ -274,7 +290,7 @@ pub mod grammar {
     /// Holds the text between the quotes with its escapes unchanged.
     #[derive(Debug, PartialEq)]
     pub struct StringLiteral {
-        #[adze::leaf(pattern = r#""([^"\\]|\\.)*""#, transform = |s| s[1..s.len() - 1].to_owned())]
+        #[adze::leaf(pattern = r#""([^"\\]|\\.)*""#, try_transform = |s| super::unquote(s))]
         pub value: String,
     }
 
