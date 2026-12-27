@@ -1,0 +1,31 @@
+schema_version = "2.0"
+id = "adze.slice.876.nested-operator-precedence.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0012#shared-operator-precedence"
+change_class = "behavior_change"
+claim_boundary = "Compare a shift that starts a nested rule at the declared level of the rule in progress. Warn from build scripts when no level decides which operator takes a shared operand, or when a level is on a rule without operands."
+non_goals = ["No separate levels for operators inside one nested rule, no warning for other ambiguity, no change to dynamic precedence, ABI or support tiers."]
+return_conditions = ["Rerun the generated nested operator tests and the action table tests when rule numbering, LR item construction or conflict resolution changes."]
+owned_seams = [
+    "example/src/nested_operator_precedence.rs",
+    "tool/src/pure_rust_builder/grouping.rs",
+]
+shared_seams = [
+    "glr-core/src/automaton/precedence.rs",
+    "docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md",
+]
+forbidden_seams = ["ir/src", "runtime/src", "macro/src", "tablegen/src", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#shared-operator-precedence"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

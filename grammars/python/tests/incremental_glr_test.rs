@@ -114,8 +114,9 @@ fn compare(old: &str, range: Range<usize>, replacement: &str, kept: usize, forks
     assert_eq!(result.token_range, 0..new_tokens.len());
     assert_eq!(status.invalidated_ranges, [range]);
     assert_eq!(Arc::ptr_eq(&result, &prior), kept == new_tokens.len());
-    assert!(!status.full_reparse_fallback);
-    assert_eq!(status.fallback_reason, None);
+    assert_eq!(status.full_reparse_fallback, kept == 0);
+    let reason = (kept == 0).then_some("token_layout_changed");
+    assert_eq!(status.fallback_reason, reason);
     assert_eq!(status.reused_node_count, kept);
 }
 
@@ -125,7 +126,7 @@ fn test_incremental_edit_simple() {
 }
 #[test]
 fn test_incremental_edit_into_ambiguity() {
-    compare("x = 1 + 2", 9..9, " * 3", 5, 2);
+    compare("x = 1", 0..5, "def foo():\n    return 1", 0, 3);
 }
 #[test]
 fn test_incremental_edit_multi_line() {
@@ -133,7 +134,11 @@ fn test_incremental_edit_multi_line() {
 }
 #[test]
 fn test_incremental_glr_fork_tracking() {
-    compare("x = 1 + 2 * 3 + 4", 16..17, "5", 9, 5);
+    compare("def foo():\n    return 1", 22..23, "2", 8, 3);
+}
+#[test]
+fn operator_chain_has_one_reading() {
+    compare("x = 1 + 2 * 3 + 4", 16..17, "5", 9, 1);
 }
 #[test]
 fn test_incremental_unicode() {

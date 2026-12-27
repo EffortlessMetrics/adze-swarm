@@ -5,41 +5,37 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
 
-/// Dashboard data structure
+use crate::corpus::{CorpusTestResults, TestStatus};
+
+/// Dashboard data structure.
+///
+/// Holds only what `test-corpus` measured. Speed, memory use, query support and
+/// adoption have no measured source here, so the dashboard does not show them.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct DashboardData {
     pub last_updated: String,
+    /// When the corpus results behind this data were produced.
+    pub corpus_tested_at: String,
     pub grammar_status: Vec<GrammarStatus>,
-    pub performance: PerformanceMetrics,
     pub corpus_results: CorpusResults,
-    pub adoption: AdoptionMetrics,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct GrammarStatus {
     pub name: String,
-    pub parse_support: SupportLevel,
-    pub query_support: SupportLevel,
-    pub incremental_support: SupportLevel,
-    pub completion_percentage: u8,
+    pub outcome: Outcome,
+    /// Import steps passed, out of `steps_total`.
+    pub steps_passed: usize,
+    pub steps_total: usize,
     pub issues: Vec<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum SupportLevel {
-    Full,
-    Partial,
-    None,
-    InProgress,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct PerformanceMetrics {
-    pub parse_speed_mb_per_sec: f64,
-    pub memory_bytes_per_node: u32,
-    pub wasm_size_kb: u32,
-    pub comparison_to_c: f64, // Percentage, e.g., 105 means 5% faster
+pub enum Outcome {
+    Builds,
+    Fails,
+    NotTested,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -47,102 +43,87 @@ pub struct CorpusResults {
     pub total_grammars: usize,
     pub passing: usize,
     pub failing: usize,
+    pub not_tested: usize,
     pub pass_rate: f64,
-    pub recent_changes: Vec<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct AdoptionMetrics {
-    pub github_stars: u32,
-    pub crates_io_downloads: u32,
-    pub grammar_prs: u32,
-    pub active_contributors: u32,
 }
 
 /// Generate dashboard data from test results
 pub fn generate_dashboard_data(input_dir: &Path, output_file: &Path) -> Result<()> {
     println!("Generating dashboard data...");
 
-    // Load corpus test results
-    let corpus_results = load_corpus_results(input_dir)?;
+    let data = dashboard_data(&load_corpus_results(input_dir)?);
 
-    // Generate grammar status
-    let grammar_status = generate_grammar_status(&corpus_results);
-
-    // Create dashboard data
-    let data = DashboardData {
-        last_updated: jiff::Timestamp::now().to_string(),
-        grammar_status,
-        performance: PerformanceMetrics {
-            parse_speed_mb_per_sec: 145.0,
-            memory_bytes_per_node: 24,
-            wasm_size_kb: 68,
-            comparison_to_c: 102.0, // 2% faster
-        },
-        corpus_results: CorpusResults {
-            total_grammars: corpus_results.total_grammars,
-            passing: corpus_results.passing_grammars,
-            failing: corpus_results.failing_grammars,
-            pass_rate: corpus_results.pass_rate,
-            recent_changes: vec![
-                "✅ Fixed: Ruby heredoc parsing".to_string(),
-                "✅ Fixed: C++ template syntax".to_string(),
-                "❌ New failure: Swift property wrappers".to_string(),
-            ],
-        },
-        adoption: AdoptionMetrics {
-            github_stars: 523,
-            crates_io_downloads: 1234,
-            grammar_prs: 12,
-            active_contributors: 8,
-        },
-    };
-
-    // Write dashboard data
-    fs::create_dir_all(output_file.parent().unwrap())?;
+    if let Some(parent) = output_file.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("Failed to create {}", parent.display()))?;
+    }
     let json = serde_json::to_string_pretty(&data)?;
-    fs::write(output_file, json)?;
+    fs::write(output_file, json)
+        .with_context(|| format!("Failed to write {}", output_file.display()))?;
 
     println!("Dashboard data generated at: {}", output_file.display());
     Ok(())
 }
 
+fn dashboard_data(results: &CorpusTestResults) -> DashboardData {
+    let grammar_status = generate_grammar_status(results);
+    let count = |outcome| {
+        grammar_status
+            .iter()
+            .filter(|status| status.outcome == outcome)
+            .count()
+    };
+    let corpus_results = CorpusResults {
+        total_grammars: grammar_status.len(),
+        passing: count(Outcome::Builds),
+        failing: count(Outcome::Fails),
+        not_tested: count(Outcome::NotTested),
+        pass_rate: results.pass_rate,
+    };
+    DashboardData {
+        last_updated: jiff::Timestamp::now().to_string(),
+        corpus_tested_at: results.timestamp.clone(),
+        grammar_status,
+        corpus_results,
+    }
+}
+
 /// Load corpus test results
-fn load_corpus_results(input_dir: &Path) -> Result<crate::corpus::CorpusTestResults> {
+fn load_corpus_results(input_dir: &Path) -> Result<CorpusTestResults> {
     let results_file = input_dir.join("corpus_results.json");
-    let json = fs::read_to_string(&results_file).context("Failed to read corpus results")?;
-    serde_json::from_str(&json).context("Failed to parse corpus results")
+    let json = fs::read_to_string(&results_file).with_context(|| {
+        format!(
+            "Failed to read {}. Run `cargo xtask test-corpus` first",
+            results_file.display()
+        )
+    })?;
+    serde_json::from_str(&json)
+        .with_context(|| format!("Failed to parse {}", results_file.display()))
 }
 
 /// Generate grammar status from corpus results
-fn generate_grammar_status(
-    corpus_results: &crate::corpus::CorpusTestResults,
-) -> Vec<GrammarStatus> {
-    let mut status_list = Vec::new();
-
-    for (name, result) in &corpus_results.grammar_results {
-        let (parse_support, completion) = match &result.status {
-            crate::corpus::TestStatus::Pass => (SupportLevel::Full, 85),
-            crate::corpus::TestStatus::Fail(_) => (SupportLevel::Partial, 65),
-            crate::corpus::TestStatus::NotImplemented => (SupportLevel::None, 0),
-        };
-
-        let mut issues = Vec::new();
-        if let Some(error) = &result.error_message {
-            issues.push(error.clone());
-        }
-
-        status_list.push(GrammarStatus {
-            name: name.clone(),
-            parse_support,
-            query_support: SupportLevel::None, // Not implemented yet
-            incremental_support: SupportLevel::None, // Not implemented yet
-            completion_percentage: completion,
-            issues,
-        });
-    }
-
-    status_list.sort_by_key(|s| s.name.clone());
+fn generate_grammar_status(results: &CorpusTestResults) -> Vec<GrammarStatus> {
+    let mut status_list: Vec<_> = results
+        .grammar_results
+        .values()
+        .map(|result| GrammarStatus {
+            name: result.name.clone(),
+            outcome: match result.status {
+                TestStatus::Pass => Outcome::Builds,
+                TestStatus::Fail(_) => Outcome::Fails,
+                TestStatus::NotTested(_) => Outcome::NotTested,
+            },
+            steps_passed: result.steps_passed,
+            steps_total: result.steps_total,
+            issues: result
+                .status
+                .reason()
+                .map(str::to_owned)
+                .into_iter()
+                .collect(),
+        })
+        .collect();
+    status_list.sort_by(|a, b| a.name.cmp(&b.name));
     status_list
 }
 
@@ -182,7 +163,7 @@ pub fn init_dashboard(dir: &Path) -> Result<()> {
     // Create README
     let readme = r#"# Adze Compatibility Dashboard
 
-This dashboard tracks the compatibility status of Adze with various Tree-sitter grammars.
+This dashboard shows which upstream Tree-sitter grammars Adze can build a parser from.
 
 ## Building
 
@@ -200,10 +181,13 @@ Then open http://localhost:8000 in your browser.
 
 ## Updating Data
 
-The dashboard data is generated by the xtask command:
+Test the grammars, then turn the results into dashboard data. `test-corpus`
+exits with an error when any grammar fails. It still writes its results.
 
 ```bash
-cargo xtask dashboard-data
+cargo xtask download-corpus
+cargo xtask test-corpus
+cargo xtask dashboard-data --output dashboard/dist/data.json
 ```
 "#;
     fs::write(dir.join("README.md"), readme)?;
@@ -216,4 +200,91 @@ cargo xtask dashboard-data
     println!("  4. Open http://localhost:8000");
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::corpus::GrammarTestResult;
+
+    fn result(name: &str, status: TestStatus, steps_passed: usize) -> (String, GrammarTestResult) {
+        let result = GrammarTestResult {
+            name: name.to_string(),
+            status,
+            steps_passed,
+            steps_total: 3,
+        };
+        (name.to_string(), result)
+    }
+
+    #[test]
+    fn dashboard_contains_only_corpus_measurements() {
+        let input = tempfile::tempdir().unwrap();
+        let results = CorpusTestResults::new(
+            [
+                result("json", TestStatus::Pass, 3),
+                result("rust", TestStatus::Fail("no scanner".to_string()), 2),
+                result("ruby", TestStatus::NotTested("missing".to_string()), 0),
+            ]
+            .into(),
+        );
+        fs::write(
+            input.path().join("corpus_results.json"),
+            serde_json::to_string(&results).unwrap(),
+        )
+        .unwrap();
+        let output = input.path().join("site/data.json");
+        generate_dashboard_data(input.path(), &output).unwrap();
+
+        let mut data: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(output).unwrap()).unwrap();
+        // Compare the whole document so a new unmeasured field fails here.
+        assert!(
+            data.as_object_mut()
+                .unwrap()
+                .remove("last_updated")
+                .is_some()
+        );
+        let rate = data["corpus_results"]["pass_rate"].take().as_f64().unwrap();
+        assert!((rate - 100.0 / 3.0).abs() < 1e-9);
+        assert_eq!(
+            data,
+            serde_json::json!({
+                "corpus_tested_at": results.timestamp,
+                "grammar_status": [
+                    {"name": "json", "outcome": "builds", "steps_passed": 3, "steps_total": 3, "issues": []},
+                    {"name": "ruby", "outcome": "not_tested", "steps_passed": 0, "steps_total": 3, "issues": ["missing"]},
+                    {"name": "rust", "outcome": "fails", "steps_passed": 2, "steps_total": 3, "issues": ["no scanner"]},
+                ],
+                "corpus_results": {
+                    "total_grammars": 3, "passing": 1, "failing": 1, "not_tested": 1, "pass_rate": null,
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn dashboard_needs_corpus_results() {
+        let input = tempfile::tempdir().unwrap();
+        let output = input.path().join("data.json");
+        let error = generate_dashboard_data(input.path(), &output).unwrap_err();
+        assert!(format!("{error:#}").contains("test-corpus"), "{error:#}");
+        assert!(!output.exists());
+    }
+
+    /// Every element the script fills must exist in the page.
+    #[test]
+    fn dashboard_script_and_page_agree() {
+        let html = include_str!("../../dashboard-template/index.html");
+        let script = include_str!("../../dashboard-template/dashboard.js");
+        let ids: Vec<_> = script
+            .split("getElementById('")
+            .skip(1)
+            .filter_map(|rest| rest.split('\'').next())
+            .collect();
+        assert!(!ids.is_empty());
+        for id in ids {
+            assert!(html.contains(&format!("id=\"{id}\"")), "page lacks #{id}");
+        }
+    }
 }

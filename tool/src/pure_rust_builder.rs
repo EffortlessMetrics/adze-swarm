@@ -70,6 +70,7 @@ macro_rules! debug_file_writeln {
 
 mod build_pipeline;
 mod declared_inline;
+mod grouping;
 mod vector_fields;
 
 pub(crate) fn parser_file_name(grammar: &str) -> String {
@@ -310,7 +311,7 @@ pub fn build_parser_from_grammar_js(
 pub fn build_parser_for_crate(root_file: &Path, options: BuildOptions) -> Result<Vec<BuildResult>> {
     let file = crate::load_grammar_file(root_file, |_, _| {})
         .with_context(|| format!("loading Rust grammar from {}", root_file.display()))?;
-    build_crate_grammars(root_file, file.output(), Some(root_file), options)
+    build_crate_grammars(root_file, file.output(), Some(root_file), options, |_| {})
 }
 
 /// Build parsers from an already expanded Rust source file.
@@ -337,7 +338,7 @@ pub fn build_parser_from_expanded_file(
         );
         return Err(crate::ToolError::from(error).into());
     }
-    build_crate_grammars(root_file, file, None, options)
+    build_crate_grammars(root_file, file, None, options, |_| {})
 }
 
 struct MissingModule<'a>(Option<&'a syn::ItemMod>);
@@ -357,10 +358,17 @@ pub(crate) fn build_parser_for_crate_with_inputs(
     root_file: &Path,
     options: BuildOptions,
     on_inputs: impl FnOnce(&crate::GrammarInputs) -> Result<()>,
+    on_warning: impl FnMut(&str),
 ) -> Result<Vec<BuildResult>> {
     let traced = crate::load_grammar_file_with_inputs(root_file);
     on_inputs(&traced.inputs)?;
-    build_crate_grammars(root_file, &traced.file?, Some(root_file), options)
+    build_crate_grammars(
+        root_file,
+        &traced.file?,
+        Some(root_file),
+        options,
+        on_warning,
+    )
 }
 
 fn build_crate_grammars(
@@ -368,6 +376,7 @@ fn build_crate_grammars(
     file: &syn::File,
     source_root: Option<&Path>,
     options: BuildOptions,
+    mut on_warning: impl FnMut(&str),
 ) -> Result<Vec<BuildResult>> {
     // Validate every module first. An unsupported declaration in the last
     // module must not replace the working parser for the first one.
@@ -378,6 +387,10 @@ fn build_crate_grammars(
         })?
         .into_iter()
         .map(|(module, value)| {
+            if let Some(warning) = grouping::level_without_operands(module) {
+                let name = value.get("name").and_then(Value::as_str).unwrap_or("?");
+                on_warning(&format!("grammar '{name}': {warning}"));
+            }
             build_pipeline::BuildPipeline::from_json(&value, options.clone())
                 .map_err(|error| with_leaf_location(error, module, source_root, &value))
         })
@@ -390,6 +403,12 @@ fn build_crate_grammars(
         .map(build_pipeline::BuildPipeline::generate)
         .collect::<Result<Vec<_>>>()
         .with_context(|| format!("generating grammars in {}", root_file.display()))?;
+    for warning in generated
+        .iter()
+        .filter_map(|parser| parser.warning.as_deref())
+    {
+        on_warning(warning);
+    }
     generated
         .into_iter()
         .map(build_pipeline::GeneratedParser::write)

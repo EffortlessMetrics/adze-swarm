@@ -136,7 +136,8 @@ public symbol IDs differ from dense execution columns.
 The streaming adapter prefers a complete root, then a clean tree, lower
 recovery cost and higher dynamic precedence. When the supplied table
 has `dynamic_prec_by_rule` scores, each reduction contributes its signed
-value once. Generated native tables currently decode with no scores.
+value once. Generated tables carry the scores declared with
+`#[adze::prec_dynamic]`.
 The final tie uses the structural key,
 including display aliases in edge order after syntax and fields.
 The summary records the selected alternative's canonical index. The

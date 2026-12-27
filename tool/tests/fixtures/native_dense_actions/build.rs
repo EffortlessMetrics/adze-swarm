@@ -353,7 +353,7 @@ fn ranked_units(name: &str, ranks: [Option<i32>; 3], nested: bool) -> Grammar {
             content: Box::new(child),
         };
         members.push(match rank {
-            Some(value) if nested => Rule::PrecDynamic {
+            Some(value) if nested => Rule::Prec {
                 value,
                 content: Box::new(Rule::Seq { members: vec![arm] }),
             },
@@ -1370,6 +1370,15 @@ fn main() {
     )
     .unwrap();
     assert_eq!(alternatives.len(), 4);
+    let shapes = adze_tool::build_parser_for_crate(
+        std::path::Path::new("src/constructor_shapes.rs"),
+        BuildOptions {
+            compress_tables: std::env::var_os("CARGO_FEATURE_GLR").is_some(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(shapes.len(), 6);
     let mixed = adze_tool::build_parser_for_crate(
         std::path::Path::new("src/mixed.rs"),
         BuildOptions {
