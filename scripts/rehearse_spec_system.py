@@ -23,15 +23,13 @@ import tempfile
 import tomllib
 
 import spec_graph
+from spec_graph import ADVISORY
 import spec_system_ledger as ledger
 
 BOUNDARY = (
     "Rehearsal of structural rules on a scratch copy. No parser proof, enforcement change, "
     "support promotion or release decision."
 )
-# Two pull requests can each be right and still overlap once both have landed,
-# and no pull request check reports it. Blocking here would only turn main red.
-ADVISORY = {"seam_overlap"}
 PROFILE = ".allow/profiles/spec-system.toml"
 DERIVED = ledger.OUTPUT
 SPEC = "docs/specs/ADZE-SPEC-0003-canonical-parse-document.md"
