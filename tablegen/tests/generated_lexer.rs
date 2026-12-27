@@ -201,6 +201,52 @@ fn main() {
 }
 
 #[test]
+fn test_tokens_shared_by_modes_compete_with_the_tokens_of_one_mode() {
+    // The first mode accepts both keywords, which later modes also accept, and
+    // a letter and a longer text that no other mode accepts.
+    let grammar = GrammarBuilder::new("shared_tokens")
+        .token("keyword", "if")
+        .token("long_keyword", "iffy")
+        .token("letter", "/[a-z]/")
+        .token("longest", "iffy!")
+        .token("comma", ",")
+        .token("name", "[a-z_][a-z0-9_]*")
+        .word_token("name")
+        .rule("S", vec!["keyword", "comma", "keyword"])
+        .rule("S", vec!["long_keyword", "comma", "long_keyword"])
+        .rule("S", vec!["letter", "name"])
+        .rule("S", vec!["longest", "name"])
+        .start("S")
+        .build();
+    let table = build_table(&grammar);
+    let code = codegen(&grammar, Some(&table));
+    for (symbol, shared) in [(1, true), (2, true), (3, false), (4, false)] {
+        assert_eq!(
+            code.contains(&format!("fn match_token_{symbol} ")),
+            shared,
+            "symbol {symbol}"
+        );
+    }
+    run_generated_lexer_control(
+        &grammar,
+        Some(&table),
+        r###"
+fn main() {
+    check("if", Some((1, 2)));
+    check("if,", Some((1, 2)));
+    check("iffy", Some((2, 4)));
+    check("iffy!", Some((4, 5)));
+    check("i", Some((3, 1)));
+    // The word check refuses both keywords, but not the letter.
+    check("ifx", Some((3, 1)));
+    check("iffyx", Some((3, 1)));
+    check("9", None);
+}
+"###,
+    );
+}
+
+#[test]
 fn test_declared_fraction_needs_a_complete_match_to_block_a_literal() {
     for (pattern, control) in [
         (

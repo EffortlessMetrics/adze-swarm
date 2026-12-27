@@ -86,6 +86,26 @@ impl<'a> TypedCstGenerator<'a> {
             }
         });
 
+        // Accessors are small and most callers use few of them. Inline functions
+        // are compiled where they are used, so the rest cost no code
+        // generation. Sharing the lookup keeps each one cheap to check.
+        let field_target = accessors
+            .values()
+            .flatten()
+            .any(|accessor| !accessor.multiple)
+            .then(|| {
+                quote! {
+                    fn field_target<'doc>(
+                        view: &::adze::document::FieldProjectionView<'doc>,
+                        field: &str,
+                        kind: u16,
+                    ) -> Option<::adze::document::ProjectedTarget<'doc>> {
+                        view.nodes(field)
+                            .find(|target| target.grammar_id().map(|id| id.0) == Some(kind))
+                    }
+                }
+            });
+
         let wrappers = specs.iter().map(|(symbol_id, spec)| {
             let symbol_id = symbol_id.0;
             let check_targets = concrete_guard.as_ref().map(|_| quote! {
@@ -130,25 +150,29 @@ impl<'a> TypedCstGenerator<'a> {
                     // The name comes from the grammar, not from a constructor.
                     let lint = (method_ident == "new")
                         .then(|| quote! { #[allow(clippy::new_ret_no_self)] });
-                    let targets = quote! {
-                        self.projection.nodes(#field_name)
-                            .filter(|target| target.grammar_id().map(|id| id.0) == Some(#target_id))
-                            .map(|target| #target_ident {
-                                document: self.document, id: target.node_id(), #target_projection
-                            })
+                    let handle = quote! {
+                        #target_ident {
+                            document: self.document, id: target.node_id(), #target_projection
+                        }
                     };
                     if accessor.multiple {
                         quote! {
                             #lint
+                            #[inline]
                             pub fn #method_ident(&self) -> Vec<#target_ident<'doc>> {
-                                #targets.collect()
+                                self.projection.nodes(#field_name)
+                                    .filter(|target| target.grammar_id().map(|id| id.0) == Some(#target_id))
+                                    .map(|target| #handle)
+                                    .collect()
                             }
                         }
                     } else {
                         quote! {
                             #lint
+                            #[inline]
                             pub fn #method_ident(&self) -> Option<#target_ident<'doc>> {
-                                #targets.next()
+                                let target = field_target(&self.projection, #field_name, #target_id)?;
+                                Some(#handle)
                             }
                         }
                     }
@@ -163,10 +187,12 @@ impl<'a> TypedCstGenerator<'a> {
                 }
 
                 impl<'doc> #ident<'doc> {
+                    #[inline]
                     pub fn cast(document: &'doc AdzeDocument, id: NodeId) -> Option<Self> {
                         Self::try_cast(document, id).ok().flatten()
                     }
 
+                    #[inline]
                     pub fn try_cast(document: &'doc AdzeDocument, id: NodeId) -> Result<Option<Self>, FieldProjectionError> {
                         if !node_has_kind(document, id, #symbol_id) { return Ok(None); }
                         #checked_projection
@@ -177,10 +203,12 @@ impl<'a> TypedCstGenerator<'a> {
                 }
 
                 impl<'doc> SyntaxNode<'doc> for #ident<'doc> {
+                    #[inline]
                     fn document(&self) -> &'doc AdzeDocument {
                         self.document
                     }
 
+                    #[inline]
                     fn node_id(&self) -> NodeId {
                         self.id
                     }
@@ -196,6 +224,8 @@ impl<'a> TypedCstGenerator<'a> {
                 #concrete_guard
 
                 #(#wrappers)*
+
+                #field_target
 
                 fn node_has_kind(document: &AdzeDocument, id: NodeId, expected: u16) -> bool {
                     ::adze::__private::document_matches_language(document, &super::LANGUAGE)
@@ -798,9 +828,9 @@ mod tests {
         assert!(generated.contains("pub fn left"));
         assert!(generated.contains("pub fn operator"));
         assert!(generated.contains("pub fn right"));
-        assert!(generated.contains("nodes (\"left\")"));
-        assert!(generated.contains("nodes (\"operator\")"));
-        assert!(generated.contains("nodes (\"right\")"));
+        assert!(generated.contains("field_target (& self . projection , \"left\" ,"));
+        assert!(generated.contains("field_target (& self . projection , \"operator\" ,"));
+        assert!(generated.contains("field_target (& self . projection , \"right\" ,"));
         assert!(generated.contains("Expression { document : self . document"));
         assert!(generated.contains("MinusToken { document : self . document"));
     }
@@ -812,7 +842,7 @@ mod tests {
 
         assert!(generated.contains("pub struct NumberToken"));
         assert!(generated.contains("pub fn left"));
-        assert!(generated.contains("nodes (\"left\")"));
+        assert!(generated.contains("field_target (& self . projection , \"left\" ,"));
         assert!(generated.contains("NumberToken { document : self . document"));
     }
 
@@ -822,7 +852,7 @@ mod tests {
         let generated = TypedCstGenerator::new(&grammar).generate().to_string();
 
         assert!(generated.contains("pub fn operator"));
-        assert!(generated.contains("nodes (\"operator\")"));
+        assert!(generated.contains("field_target (& self . projection , \"operator\" ,"));
         assert!(generated.contains("Token { document : self . document"));
         assert!(generated.contains("node_has_kind (document , id , 0u16)"));
     }

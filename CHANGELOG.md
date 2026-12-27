@@ -122,6 +122,10 @@ for publication and install verification.
   or cannot start (#1594).
 - Build scripts generate parsers for large grammars in about half the time.
   The generated source is the same (#876).
+- Generated parsers for large grammars are smaller and compile faster. The
+  JavaScript example takes rustc about half as long in a development build.
+  Lexer modes share one table of tokens and typed wrapper methods are inline
+  (#876).
 - Generated typed extraction now accepts up to 256 levels below the root.
   Deeper values return `ParseErrorReason::RecursionLimit` from `parse`,
   `try_extract` and document projections (#1474, #1480). Use the existing

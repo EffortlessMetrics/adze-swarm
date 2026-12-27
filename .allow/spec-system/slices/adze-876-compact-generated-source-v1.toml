@@ -1,0 +1,33 @@
+schema_version = "2.0"
+id = "adze.slice.876.compact-generated-source.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0012#generated-lexer-selection"
+change_class = "behavior_change"
+claim_boundary = "The generated lexer holds each token that several modes accept once, as a row of one table that a single loop reads, and the word check once per length limit. Every mode selects the same token as before. Typed wrapper methods are inline, so unused ones cost no code generation. The generated API is unchanged."
+non_goals = ["No change to token patterns, lexer selection, parse tables, typed wrapper signatures, runtime or support tier."]
+return_conditions = ["Replay the generated lexer tests and the JavaScript tree tests when mode arms, shared tokens or the word check change. Compare optimized parse speed when the matcher call changes."]
+owned_seams = ["tablegen/src/lexer_gen/shared.rs"]
+shared_seams = [
+    ".allow/spec-system/slices/adze-874-mini-language-first-use-v1.toml",
+    "CHANGELOG.md",
+    "tablegen/src/lexer_gen.rs",
+    "tablegen/src/typed_cst.rs",
+    "tablegen/tests/generated_lexer.rs",
+    "tablegen/tests/snapshots",
+    "tool/src/pure_rust_builder.rs",
+]
+forbidden_seams = ["runtime/src", "glr-core/src", "ir/src", "grammars", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#generated-lexer-selection"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
