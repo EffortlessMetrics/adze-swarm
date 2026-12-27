@@ -417,6 +417,38 @@ fn parenthesized_legacy_inline_is_checked_before_fallback() {
 }
 
 #[test]
+fn legacy_wrapper_trivia_does_not_hide_real_declarations() {
+    let object = "{name:'example',rules:{\nsource_file: $ => 'x',\nletter: $ => 'a'\n}}";
+    for text in [
+        format!("module.exports = /* inline */ grammar({object});"),
+        format!("module.exports = grammar(({object}),); // inline"),
+        format!("const desc = {object}; // inline"),
+        format!("const desc = {object};").replace("letter:", "inline:"),
+        format!("const desc = {object};").replace("'x'", "',inline:'"),
+        format!("module.exports = grammar(({object}),);").replace("'example'", "'inline_example'"),
+    ] {
+        let parsed = adze_tool::parse_grammar_js(&text).unwrap();
+        assert!(parsed.rules.contains_key("source_file"));
+        assert!(parsed.inline.is_empty());
+    }
+    for template in [
+        format!("module.exports = /* inline */ grammar({object});"),
+        format!("module.exports = grammar(({object}),);"),
+        format!("const desc = ({object});"),
+        format!("const marker = 2; module.exports = /* header */ grammar({object});"),
+    ] {
+        let valid = template.replace("rules:", "'inline' /* list */ : $ => [$.letter], rules:");
+        assert_eq!(
+            adze_tool::parse_grammar_js(&valid).unwrap().inline,
+            ["letter"]
+        );
+        let malformed = valid.replace("$.letter]", "$.letter, 42]");
+        let err = adze_tool::parse_grammar_js(&malformed).expect_err("invalid member");
+        assert!(format!("{err:#}").contains("inline[1]"), "{err:#}");
+    }
+}
+
+#[test]
 fn an_unused_declaration_does_not_erase_an_invalid_reference() {
     use adze_ir::{Symbol, SymbolId};
     let old_dir = tempfile::tempdir().unwrap();

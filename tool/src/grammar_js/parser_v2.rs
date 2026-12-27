@@ -60,13 +60,33 @@ pub(super) fn legacy_inline_grammar(content: &str) -> Result<Option<GrammarJs>> 
         return Ok(None);
     }
     let source = grammar_declaration(content, true)?;
-    let mut body = source.body.trim().trim_end_matches(';').trim_end();
-    // A legacy object can be wrapped as an expression. The declaration
-    // scanner has already checked delimiters and blanked actual comments.
-    // Use the same object for preflight and parsing, including when only
-    // the name, a rule or a comment contains the word "inline".
-    while let Some(inner) = body.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
-        body = inner.trim();
+    // Match candidate keys only after comment blanking. Names, literal
+    // values and wrapper comments must not require a structured export
+    // from an otherwise readable legacy fragment. The actual declaration
+    // is still read by property() at the outer object level.
+    let candidate = Regex::new(r#"[{,]\s*(?:inline|"inline"|'inline')\s*:"#)?;
+    if !candidate.is_match(&source.body) {
+        return Ok(None);
+    }
+    let mut body = legacy_object(&source.body);
+    let corrected;
+    if !body.starts_with('{') {
+        // A comment between tokens of "module.exports = grammar(" can
+        // hide the header on the first scan. Inspect the blanked source
+        // before treating a candidate declaration as malformed.
+        corrected = grammar_declaration(body, true)?;
+        body = legacy_object(&corrected.body);
+        if !body.starts_with('{') {
+            // The corpus reader also accepts a named fragment. There, an
+            // apparent key can be a nested rule name or text in a token.
+            let binding = Regex::new(&format!(r"^(?:(?:const|let|var)\s+)?{IDENTIFIER}\s*=\s*"))?;
+            if let Some(prefix) = binding.find(body) {
+                body = legacy_object(
+                    body.get(prefix.end()..)
+                        .context("invalid inline fragment")?,
+                );
+            }
+        }
     }
     if inline_rules(body)?.is_empty() {
         return Ok(None);
@@ -74,6 +94,21 @@ pub(super) fn legacy_inline_grammar(content: &str) -> Result<Option<GrammarJs>> 
     ImprovedGrammarJsParser::new(body)?
         .parse_grammar_object(body)
         .map(Some)
+}
+
+fn legacy_object(text: &str) -> &str {
+    let mut body = text
+        .trim()
+        .trim_end_matches(';')
+        .trim_end()
+        .trim_end_matches(',')
+        .trim_end();
+    // Grouping belongs to the expression, inside a trailing argument
+    // comma. Delimiters and comments have already been scanned.
+    while let Some(inner) = body.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+        body = inner.trim();
+    }
+    body
 }
 
 fn grammar_declaration(content: &str, fragment: bool) -> Result<GrammarSource<'_>> {
