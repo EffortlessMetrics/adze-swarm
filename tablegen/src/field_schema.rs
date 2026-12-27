@@ -9,12 +9,15 @@
 //! resolution applies to macro-generated `_`-prefixed helpers, which share
 //! these shapes.
 //!
-//! Consumers (node-types JSON, typed CST accessors, document metadata,
-//! query validation) must derive field facts through this module rather than
-//! reimplementing cardinality analysis, so all projections agree on one
-//! contract. Typed CST accessor shapes, document metadata, and query
-//! validation migrate in follow-up slices; this module only declares and
-//! computes the facts.
+//! Field and child analysis uses an explicit work stack for raw symbols
+//! and prepared rules. Shared acyclic suffixes can reuse their facts. A
+//! cycle cut depends on the path and must be recomputed for each entry.
+//!
+//! Node types, typed CST accessors, document metadata and query validation
+//! use these facts. They describe possible targets and cardinality. Selecting
+//! the actual nodes of a field additionally requires a validated path from
+//! [`crate::field_projection`]. For example, an unnamed helper chain can
+//! describe one required terminal without granting a checked typed cast.
 
 use adze_ir::{Grammar, Symbol, SymbolId};
 use std::collections::{BTreeMap, HashMap};
@@ -69,81 +72,70 @@ pub enum AuxShape {
 
 /// Classify the rules of one helper candidate.
 ///
-/// Only single-symbol right-hand sides participate; anything else is opaque.
-/// `self_id` guards against degenerate self-reference: a helper that can
-/// only derive itself carries no observable child.
+/// Recognize single-symbol alternatives and a two-symbol recursive
+/// step paired with its repeat base. A lone self-reference is opaque.
 pub fn aux_shape(grammar: &Grammar, self_id: SymbolId) -> AuxShape {
-    let Some(rules) = grammar.rules.get(&self_id) else {
-        return AuxShape::Opaque;
-    };
-    if rules.is_empty() {
-        return AuxShape::Opaque;
+    match shape(grammar, self_id) {
+        Shape::Opaque => AuxShape::Opaque,
+        Shape::Repeat { inner, one: true } => AuxShape::RepeatOne {
+            inner: inner.clone(),
+        },
+        Shape::Repeat { inner, one: false } => AuxShape::Repeat {
+            inner: inner.clone(),
+        },
+        Shape::Choice(rules) => AuxShape::Choice {
+            members: rules.iter().flat_map(|rule| &rule.rhs).cloned().collect(),
+        },
     }
-    // Partition alternatives into single symbols (choice members) and the
-    // two-symbol self-recursive form `aux -> [aux, inner] | [inner, aux]`.
-    // Anything else (longer right-hand sides, non-self recursion) is not a
-    // helper shape.
-    let mut singles: Vec<Symbol> = Vec::with_capacity(rules.len());
-    let mut recursive_inners: Vec<Symbol> = Vec::new();
-    for rule in rules {
-        match rule.rhs.as_slice() {
-            [single] => singles.push(single.clone()),
-            [first, second] => {
-                if let Symbol::NonTerminal(id) = first
-                    && *id == self_id
-                {
-                    recursive_inners.push(second.clone());
-                    continue;
-                }
-                if let Symbol::NonTerminal(id) = second
-                    && *id == self_id
-                {
-                    recursive_inners.push(first.clone());
-                    continue;
-                }
-                return AuxShape::Opaque;
-            }
-            _ => return AuxShape::Opaque,
-        }
-    }
-    if !recursive_inners.is_empty() {
-        // Only the two canonical recursive shapes are representable.
-        if recursive_inners.len() == 1 && singles.len() == 1 {
-            if matches!(singles[0], Symbol::Epsilon) {
-                return AuxShape::Repeat {
-                    inner: recursive_inners.pop().expect("one inner"),
-                };
-            }
-            let inner = recursive_inners.pop().expect("one inner");
-            if singles[0] == inner {
-                return AuxShape::RepeatOne { inner };
-            }
-        }
-        return AuxShape::Opaque;
-    }
-    if singles.iter().any(|member| {
-        matches!(
-            member,
-            Symbol::NonTerminal(id) if *id == self_id
-        )
-    }) {
-        // A lone self-reference with no recursive alternative derives
-        // nothing observable.
-        return AuxShape::Opaque;
-    }
-    if singles.len() == 1 && !matches!(singles[0], Symbol::Epsilon) {
-        // A single non-epsilon member is a transparent alias only when the
-        // helper carries no name of its own; named rules keep their identity
-        // and are handled by the caller (opaque here).
-        return AuxShape::Opaque;
-    }
-    // Every remaining shape is a choice over its single-symbol members.
-    // Epsilon members stay in the set so the choice itself records
-    // optionality; resolving them contributes no targets.
-    AuxShape::Choice { members: singles }
 }
 
-/// Cardinality and target kinds resolved for one symbol occurrence.
+// Internal classification borrows the source. Materialize an owned shape
+// only for callers of the public aux_shape API.
+enum Shape<'a> {
+    Opaque,
+    Choice(&'a [adze_ir::Rule]),
+    Repeat { inner: &'a Symbol, one: bool },
+}
+
+fn shape(grammar: &Grammar, owner: SymbolId) -> Shape<'_> {
+    let Some(rules) = grammar.rules.get(&owner) else {
+        return Shape::Opaque;
+    };
+    let mut base = None;
+    let mut recursive = None;
+    let mut mentions_self = false;
+    for rule in rules {
+        match rule.rhs.as_slice() {
+            [single] => {
+                base = Some(single);
+                mentions_self |= matches!(single, Symbol::NonTerminal(id) if *id == owner);
+            }
+            [Symbol::NonTerminal(id), inner] | [inner, Symbol::NonTerminal(id)] if *id == owner => {
+                recursive = Some(inner);
+            }
+            _ => return Shape::Opaque,
+        }
+    }
+    let Some(base) = base else {
+        return Shape::Opaque;
+    };
+    if let Some(inner) = recursive {
+        if rules.len() == 2 {
+            if *base == Symbol::Epsilon {
+                return Shape::Repeat { inner, one: false };
+            }
+            if walk::same_symbol(base, inner) {
+                return Shape::Repeat { inner, one: true };
+            }
+        }
+        return Shape::Opaque;
+    }
+    if mentions_self || (rules.len() == 1 && *base != Symbol::Epsilon) {
+        return Shape::Opaque;
+    }
+    Shape::Choice(rules)
+}
+
 #[derive(Debug, Clone, Default)]
 struct TargetSet {
     optional: bool,
@@ -194,364 +186,7 @@ pub(crate) fn is_anonymous_target(grammar: &Grammar, symbol: &Symbol) -> bool {
     }
 }
 
-/// Resolve one field-position symbol to cardinality and leaf targets,
-/// seeing through helper wrappers produced by normalization.
-///
-/// `visiting` guards against helper cycles: re-entering a helper being
-/// resolved falls back to opaque rather than recursing forever.
-/// Memoized transparent-rule resolutions for one top-level resolution.
-/// Keyed by (symbol, anonymous-exclusion mode). An entry is stored only
-/// when its computation took no cycle fallback, so cached results never
-/// retain a fallback target borrowed from an enclosing `visiting` stack.
-/// This keeps nested hidden-rule expansion linear instead of exponential.
-#[derive(Default)]
-struct ResolveCache {
-    entries: HashMap<(SymbolId, bool), TargetSet>,
-    cycle_fallbacks: usize,
-}
-
-fn resolve_symbol(grammar: &Grammar, symbol: &Symbol, visiting: &mut Vec<SymbolId>) -> TargetSet {
-    resolve_symbol_inner(
-        grammar,
-        symbol,
-        visiting,
-        false,
-        &mut ResolveCache::default(),
-    )
-}
-
-/// Like [`resolve_symbol`], but anonymous tokens are excluded before
-/// cardinality is composed, as `children` metadata describes only named
-/// children without fields.
-fn resolve_child_symbol(
-    grammar: &Grammar,
-    symbol: &Symbol,
-    visiting: &mut Vec<SymbolId>,
-) -> TargetSet {
-    resolve_symbol_inner(
-        grammar,
-        symbol,
-        visiting,
-        true,
-        &mut ResolveCache::default(),
-    )
-}
-
-fn resolve_symbol_inner(
-    grammar: &Grammar,
-    symbol: &Symbol,
-    visiting: &mut Vec<SymbolId>,
-    exclude_anonymous: bool,
-    cache: &mut ResolveCache,
-) -> TargetSet {
-    match symbol {
-        Symbol::Epsilon => TargetSet::empty_optional(),
-        Symbol::Optional(inner) => {
-            let mut inner_set =
-                resolve_symbol_inner(grammar, inner, visiting, exclude_anonymous, cache);
-            inner_set.optional = true;
-            inner_set
-        }
-        Symbol::Repeat(inner) => {
-            let mut inner_set =
-                resolve_symbol_inner(grammar, inner, visiting, exclude_anonymous, cache);
-            if inner_set.targets.is_empty() {
-                return TargetSet::empty_optional();
-            }
-            inner_set.optional = true;
-            inner_set.multiple = true;
-            inner_set
-        }
-        Symbol::RepeatOne(inner) => {
-            let mut inner_set =
-                resolve_symbol_inner(grammar, inner, visiting, exclude_anonymous, cache);
-            if inner_set.targets.is_empty() {
-                return TargetSet::empty_optional();
-            }
-            inner_set.multiple = true;
-            inner_set
-        }
-        Symbol::Choice(choices) => {
-            let mut combined = TargetSet {
-                optional: false,
-                multiple: false,
-                targets: Vec::new(),
-            };
-            let mut any_branch = false;
-            for choice in choices {
-                any_branch = true;
-                combined.union_into(resolve_symbol_inner(
-                    grammar,
-                    choice,
-                    visiting,
-                    exclude_anonymous,
-                    cache,
-                ));
-            }
-            if !any_branch {
-                combined.optional = true;
-            }
-            combined
-        }
-        Symbol::Sequence(seq) => {
-            if seq.is_empty() {
-                return TargetSet::empty_optional();
-            }
-            let mut combined = TargetSet {
-                // A sequence is absent only when every member is absent.
-                optional: true,
-                multiple: false,
-                targets: Vec::new(),
-            };
-            let mut presentable = 0usize;
-            for member in seq {
-                let cardinality =
-                    resolve_symbol_inner(grammar, member, visiting, exclude_anonymous, cache);
-                // Members with no targets contribute no child, but a
-                // recursive occurrence is a targetless marker for the
-                // enclosing rule's targets: it still counts as present
-                // (per its own optionality) and marks repetition, so a
-                // recursive-only sequence is not treated as absent.
-                if cardinality.targets.is_empty() {
-                    combined.multiple |= cardinality.multiple;
-                    if cardinality.multiple {
-                        presentable += 1;
-                        combined.optional &= cardinality.optional;
-                    }
-                    continue;
-                }
-                presentable += 1;
-                combined.optional &= cardinality.optional;
-                combined.multiple |= cardinality.multiple;
-                for target in cardinality.targets {
-                    if !combined.targets.contains(&target) {
-                        combined.targets.push(target);
-                    }
-                }
-            }
-            if presentable == 0 {
-                return TargetSet {
-                    optional: true,
-                    multiple: combined.multiple,
-                    targets: Vec::new(),
-                };
-            }
-            if presentable > 1 {
-                combined.multiple = true;
-            }
-            combined
-        }
-        Symbol::Terminal(_) | Symbol::External(_) => {
-            if exclude_anonymous && is_anonymous_target(grammar, symbol) {
-                TargetSet::empty_optional()
-            } else {
-                TargetSet::leaf(symbol)
-            }
-        }
-        Symbol::NonTerminal(id) => {
-            if let Some(origin) = grammar.optional_origins.get(id) {
-                // A transparent sequence can move an optional several edges
-                // below the visible owner. Its present arm still contributes
-                // only the field, even when the outer rule has no direct
-                // optional-field record for this helper.
-                if exclude_anonymous
-                    && let Some(present) = grammar
-                        .rules
-                        .get(id)
-                        .and_then(|rules| rules.get(origin.present_alternative))
-                    && present.rhs.as_slice() == std::slice::from_ref(&origin.present)
-                    && present.fields.iter().any(|(_, slot)| *slot == 0)
-                {
-                    return TargetSet::empty_optional();
-                }
-                if visiting.contains(id) {
-                    cache.cycle_fallbacks += 1;
-                    // The enclosing frame is already computing this helper's
-                    // targets; a recursive occurrence adds repetition, not a
-                    // leaf reference to a rule that gets no node type.
-                    return TargetSet {
-                        optional: false,
-                        multiple: true,
-                        targets: Vec::new(),
-                    };
-                }
-                visiting.push(*id);
-                let present = origin.present.clone();
-                let mut resolved =
-                    resolve_symbol_inner(grammar, &present, visiting, exclude_anonymous, cache);
-                visiting.pop();
-                resolved.optional = true;
-                return resolved;
-            }
-            // Legacy facts without allocation-time provenance remain readable.
-            // This classifier does not establish runtime projection capability.
-            // Only transparent helpers are resolved through: unnamed rules
-            // with a recognized helper shape, or explicitly hidden (`_`-prefixed)
-            // rules with one. Named language rules keep their node identity:
-            // the runtime tree really contains that node.
-            // Declared supertypes keep their identity even when hidden:
-            // their node type is emitted, so references to them are not
-            // dangling and must not be expanded away.
-            if grammar.supertypes.contains(id) {
-                return TargetSet::leaf(symbol);
-            }
-            let transparent = match grammar.rule_names.get(id) {
-                None => true,
-                Some(name) => name.starts_with('_'),
-            };
-            if !transparent {
-                return TargetSet::leaf(symbol);
-            }
-            if visiting.contains(id) {
-                cache.cycle_fallbacks += 1;
-                // As above: recursion into a transparent rule contributes
-                // the enclosing frame's targets with repetition, never a
-                // dangling leaf for a hidden rule with no node type. A
-                // declared supertype or named rule never reaches here: it
-                // returns as a leaf before this guard.
-                return TargetSet {
-                    optional: false,
-                    multiple: true,
-                    targets: Vec::new(),
-                };
-            }
-            if let Some(cached) = cache.entries.get(&(*id, exclude_anonymous)) {
-                return cached.clone();
-            }
-            let fallbacks_before = cache.cycle_fallbacks;
-            let resolved = match aux_shape(grammar, *id) {
-                AuxShape::Opaque => {
-                    // Hidden rules never create a node, so a multi-symbol
-                    // or single-symbol hidden rule must be expanded through
-                    // its right-hand sides instead of being emitted as a
-                    // dangling leaf reference. The `visiting` check above
-                    // keeps cycles from recursing forever.
-                    // Fielded positions are hoisted to the parent as
-                    // fields (see `hoisted_field_targets`); they must not
-                    // be counted as unfielded children or as targets of
-                    // an enclosing field, so drop them from the expansion.
-                    let alternatives: Vec<Vec<Symbol>> = grammar
-                        .rules
-                        .get(id)
-                        .map(|rules| {
-                            rules
-                                .iter()
-                                .map(|rule| {
-                                    rule.rhs
-                                        .iter()
-                                        .enumerate()
-                                        .filter(|(idx, _)| !rule.fields.iter().any(|f| f.1 == *idx))
-                                        .map(|(_, sym)| sym.clone())
-                                        .collect()
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    if alternatives.is_empty() {
-                        return TargetSet::leaf(symbol);
-                    }
-                    visiting.push(*id);
-                    let mut combined = TargetSet {
-                        optional: false,
-                        multiple: false,
-                        targets: Vec::new(),
-                    };
-                    for rhs in &alternatives {
-                        combined.union_into(resolve_symbol_inner(
-                            grammar,
-                            &Symbol::Sequence(rhs.clone()),
-                            visiting,
-                            exclude_anonymous,
-                            cache,
-                        ));
-                    }
-                    visiting.pop();
-                    combined
-                }
-                AuxShape::Repeat { inner } | AuxShape::RepeatOne { inner } => {
-                    // Both repeat shapes have one base arm and one step.
-                    // A fielded slot is hoisted separately. Only unbound
-                    // items can contribute to a parent child/field target.
-                    let mut base_item = false;
-                    let mut step_item = false;
-                    let mut recurs = false;
-                    for rule in grammar.rules.get(id).into_iter().flatten() {
-                        let unbound = |slot| !rule.fields.iter().any(|f| f.1 == slot);
-                        match rule.rhs.as_slice() {
-                            [base] => base_item = *base != Symbol::Epsilon && unbound(0),
-                            [first, _] => {
-                                let item = usize::from(*first == Symbol::NonTerminal(*id));
-                                step_item = unbound(item);
-                                recurs = unbound(1 - item);
-                            }
-                            _ => {}
-                        }
-                    }
-                    if !base_item && !step_item {
-                        return TargetSet::empty_optional();
-                    }
-                    visiting.push(*id);
-                    let mut resolved =
-                        resolve_symbol_inner(grammar, &inner, visiting, exclude_anonymous, cache);
-                    visiting.pop();
-                    if resolved.targets.is_empty() {
-                        return TargetSet::empty_optional();
-                    }
-                    resolved.optional |= !base_item || (!recurs && !step_item);
-                    resolved.multiple |= recurs && step_item;
-                    resolved
-                }
-                AuxShape::Choice { members } => {
-                    if members.is_empty() {
-                        return TargetSet::empty_optional();
-                    }
-                    // Single-symbol alternatives that bind their symbol
-                    // to a field are hoisted as fields, not children.
-                    let fielded_flags: Vec<bool> = grammar
-                        .rules
-                        .get(id)
-                        .map(|rules| {
-                            rules
-                                .iter()
-                                .filter(|rule| rule.rhs.len() == 1)
-                                .map(|rule| rule.fields.iter().any(|f| f.1 == 0))
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    visiting.push(*id);
-                    let mut combined = TargetSet {
-                        optional: false,
-                        multiple: false,
-                        targets: Vec::new(),
-                    };
-                    for (idx, member) in members.iter().enumerate() {
-                        if fielded_flags.get(idx).copied().unwrap_or(false) {
-                            // This alternative contributes only a named
-                            // binding. No unfielded child is required.
-                            combined.optional = true;
-                            continue;
-                        }
-                        combined.union_into(resolve_symbol_inner(
-                            grammar,
-                            member,
-                            visiting,
-                            exclude_anonymous,
-                            cache,
-                        ));
-                    }
-                    visiting.pop();
-                    combined
-                }
-            };
-            if cache.cycle_fallbacks == fallbacks_before {
-                cache
-                    .entries
-                    .insert((*id, exclude_anonymous), resolved.clone());
-            }
-            resolved
-        }
-    }
-}
+mod walk;
 
 /// Merge `other` into `acc` as co-occurring bindings within one
 /// alternative: a field bound twice is multiple, and it is optional only
@@ -620,112 +255,6 @@ fn combine_across_alternatives(
     combined
 }
 
-/// Fields hoisted from transparent hidden rules reachable through
-/// `symbol`, with cardinality composed across hidden alternatives.
-///
-/// Hidden rules create no node, so tree-sitter splices their fielded
-/// children into the parent under the hidden rule's own field names.
-/// Visible rules and declared supertypes keep their fields to themselves.
-fn hoisted_field_targets(
-    grammar: &Grammar,
-    symbol: &Symbol,
-    visiting: &mut Vec<SymbolId>,
-) -> BTreeMap<String, TargetSet> {
-    match symbol {
-        Symbol::Epsilon | Symbol::Terminal(_) | Symbol::External(_) => BTreeMap::new(),
-        Symbol::Optional(inner) => {
-            let mut map = hoisted_field_targets(grammar, inner, visiting);
-            for set in map.values_mut() {
-                set.optional = true;
-            }
-            map
-        }
-        Symbol::Repeat(inner) => {
-            let mut map = hoisted_field_targets(grammar, inner, visiting);
-            for set in map.values_mut() {
-                set.optional = true;
-                if !set.targets.is_empty() {
-                    set.multiple = true;
-                }
-            }
-            map
-        }
-        Symbol::RepeatOne(inner) => {
-            let mut map = hoisted_field_targets(grammar, inner, visiting);
-            for set in map.values_mut() {
-                if !set.targets.is_empty() {
-                    set.multiple = true;
-                }
-            }
-            map
-        }
-        Symbol::Choice(choices) => {
-            let alternatives = choices
-                .iter()
-                .map(|choice| hoisted_field_targets(grammar, choice, visiting))
-                .collect();
-            combine_across_alternatives(alternatives)
-        }
-        Symbol::Sequence(seq) => {
-            let mut acc = BTreeMap::new();
-            for member in seq {
-                let nested = hoisted_field_targets(grammar, member, visiting);
-                merge_within_alternative(&mut acc, nested);
-            }
-            acc
-        }
-        Symbol::NonTerminal(id) => {
-            if grammar.supertypes.contains(id) {
-                return BTreeMap::new();
-            }
-            let transparent = match grammar.rule_names.get(id) {
-                None => true,
-                Some(name) => name.starts_with('_'),
-            };
-            if !transparent || visiting.contains(id) {
-                return BTreeMap::new();
-            }
-            let Some(rules) = grammar.rules.get(id) else {
-                return BTreeMap::new();
-            };
-            visiting.push(*id);
-            let mut alternatives = Vec::with_capacity(rules.len());
-            for rule in rules {
-                let mut alt_map = BTreeMap::new();
-                for (field_id, position) in &rule.fields {
-                    let (Some(field_name), Some(field_symbol)) =
-                        (grammar.fields.get(field_id), rule.rhs.get(*position))
-                    else {
-                        continue;
-                    };
-                    let mut resolve_visiting = Vec::new();
-                    let resolved = resolve_symbol(grammar, field_symbol, &mut resolve_visiting);
-                    merge_within_alternative(
-                        &mut alt_map,
-                        BTreeMap::from([(field_name.clone(), resolved)]),
-                    );
-                }
-                for member in &rule.rhs {
-                    let nested = hoisted_field_targets(grammar, member, visiting);
-                    merge_within_alternative(&mut alt_map, nested);
-                }
-                // Visiting cuts a transparent self-edge to bound traversal.
-                // Every field emitted on this recursive branch can occur
-                // again in the same visible owner. Keep requiredness tied
-                // to the separate base/empty alternative.
-                if rule.rhs.contains(&Symbol::NonTerminal(*id)) {
-                    for set in alt_map.values_mut() {
-                        set.multiple = true;
-                    }
-                }
-                alternatives.push(alt_map);
-            }
-            visiting.pop();
-            combine_across_alternatives(alternatives)
-        }
-    }
-}
-
 /// Preserve the legacy JSON delimited-list facts (#1061). This producer
 /// binds the first item directly and reuses its field on the delimiter
 /// sequence, without allocating a repeat-field origin. This check never
@@ -782,6 +311,7 @@ pub(crate) fn field_semantics_with_hoists(
     grammar: &Grammar,
     mut record_hoist: impl FnMut(SymbolId, usize),
 ) -> BTreeMap<SymbolId, BTreeMap<String, FieldSemantics>> {
+    let mut resolver = walk::Resolver::default();
     let mut per_owner: BTreeMap<SymbolId, BTreeMap<String, FieldSemantics>> = BTreeMap::new();
 
     for (lhs, rules) in &grammar.rules {
@@ -789,8 +319,8 @@ pub(crate) fn field_semantics_with_hoists(
         // facts belong to the field that references them, not to a public
         // node type. Named rules keep their identity even when they match
         // a helper shape.
-        let is_helper = !grammar.rule_names.contains_key(lhs)
-            && !matches!(aux_shape(grammar, *lhs), AuxShape::Opaque);
+        let is_helper =
+            !grammar.rule_names.contains_key(lhs) && !matches!(shape(grammar, *lhs), Shape::Opaque);
         if is_helper || grammar.optional_origins.contains_key(lhs) {
             continue;
         }
@@ -819,8 +349,7 @@ pub(crate) fn field_semantics_with_hoists(
                 else {
                     continue;
                 };
-                let mut visiting = Vec::new();
-                let resolved = resolve_symbol(grammar, symbol, &mut visiting);
+                let resolved = resolver.resolve(grammar, symbol, false);
                 per_rule
                     .entry(field_name.clone())
                     .or_default()
@@ -830,7 +359,7 @@ pub(crate) fn field_semantics_with_hoists(
             // hidden rule as well as through the direct binding. Match
             // both the slot and name before suppressing that duplicate.
             for (position, symbol) in rule.rhs.iter().enumerate() {
-                let nested = hoisted_field_targets(grammar, symbol, &mut Vec::new());
+                let nested = resolver.hoist(grammar, symbol);
                 for (field_name, set) in nested {
                     if source_fields.iter().any(|(field, slot)| {
                         *slot == position && grammar.fields.get(field) == Some(&field_name)
@@ -890,10 +419,11 @@ pub(crate) fn field_semantics_with_hoists(
 /// one child (a repeat carrier or several child positions). Owners with
 /// no observable child are omitted.
 pub fn child_semantics_for_grammar(grammar: &Grammar) -> BTreeMap<SymbolId, FieldSemantics> {
+    let mut resolver = walk::Resolver::default();
     let mut per_owner = BTreeMap::new();
     for (lhs, rules) in &grammar.rules {
-        let is_helper = !grammar.rule_names.contains_key(lhs)
-            && !matches!(aux_shape(grammar, *lhs), AuxShape::Opaque);
+        let is_helper =
+            !grammar.rule_names.contains_key(lhs) && !matches!(shape(grammar, *lhs), Shape::Opaque);
         if is_helper || grammar.optional_origins.contains_key(lhs) {
             continue;
         }
@@ -916,8 +446,7 @@ pub fn child_semantics_for_grammar(grammar: &Grammar) -> BTreeMap<SymbolId, Fiel
                 if field_positions.contains(&position) {
                     continue;
                 }
-                let mut visiting = Vec::new();
-                let resolved = resolve_child_symbol(grammar, symbol, &mut visiting);
+                let resolved = resolver.resolve(grammar, symbol, true);
                 if !resolved.targets.is_empty() {
                     cards.push(resolved);
                 }
@@ -964,6 +493,7 @@ pub fn child_semantics_for_grammar(grammar: &Grammar) -> BTreeMap<SymbolId, Fiel
 /// of every ancestor. Expansion is cycle-safe. Supertypes with no
 /// resolved target are omitted.
 pub fn subtype_semantics_for_grammar(grammar: &Grammar) -> BTreeMap<SymbolId, Vec<Symbol>> {
+    let mut resolver = walk::Resolver::default();
     let mut direct: BTreeMap<SymbolId, Vec<Symbol>> = BTreeMap::new();
     for supertype in &grammar.supertypes {
         let Some(rules) = grammar.rules.get(supertype) else {
@@ -972,8 +502,7 @@ pub fn subtype_semantics_for_grammar(grammar: &Grammar) -> BTreeMap<SymbolId, Ve
         let mut targets: Vec<Symbol> = Vec::new();
         for rule in rules {
             for symbol in &rule.rhs {
-                let mut visiting = Vec::new();
-                let resolved = resolve_symbol(grammar, symbol, &mut visiting);
+                let resolved = resolver.resolve(grammar, symbol, false);
                 for target in resolved.targets {
                     if !matches!(&target, Symbol::NonTerminal(id) if id == supertype)
                         && !targets.contains(&target)
