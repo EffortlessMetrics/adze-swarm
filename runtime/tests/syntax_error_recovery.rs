@@ -6,6 +6,7 @@ use adze::document::{AdzeDocument, AdzeNode, ParseOutcome};
 use adze_example::statements::{
     far_reading,
     grammar::{self, Statement, Value},
+    quoted_text,
 };
 use std::ops::Range;
 
@@ -198,6 +199,41 @@ fn unreadable_text_is_not_read_again_from_every_byte() {
     let document = far_reading::parse_document(&words).expect("document");
     assert_eq!(document.diagnostics()[0].byte_span(), 0..1);
     assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+}
+
+/// A token for free text matches almost any input. It once named a stray `1`
+/// and took every later statement with it.
+#[test]
+fn free_text_does_not_swallow_the_statements_after_a_mistake() {
+    let valid = "let a = 'x 1; y';\nlet b = 2;\n";
+    assert_eq!(
+        quoted_text::parse(valid).expect("valid").statements.len(),
+        2
+    );
+    let after = "\nlet b = 2;\nlet c = 'it is';\n";
+    for (first, span) in [
+        ("let a 1;", 6..7),
+        ("let a = 1 2;", 10..11),
+        ("let a = ;", 8..9),
+        ("let a = 1; @", 11..12),
+        ("let a = 1; @@ ", 11..13),
+        ("let a = 1; )", 11..12),
+        ("let a = 1;;", 10..11),
+    ] {
+        let source = format!("{first}{after}");
+        let document = quoted_text::parse_document(&source).expect("document");
+        let spans: Vec<_> = document
+            .diagnostics()
+            .iter()
+            .map(|diagnostic| diagnostic.byte_span())
+            .collect();
+        assert_eq!(spans, [span], "{source:?}");
+        let kept = intact(&document, &source);
+        assert!(
+            kept.ends_with(&["let b = 2;", "let c = 'it is';"]),
+            "{source:?}: {kept:?}"
+        );
+    }
 }
 
 #[test]

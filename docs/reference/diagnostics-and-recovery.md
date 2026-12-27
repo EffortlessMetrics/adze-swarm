@@ -222,6 +222,9 @@ and both statements stay in the tree.
 
 - An unexpected token is reported whole. Text that no token matches is
   read up to the next whitespace, so `@@@@` is one error.
+- A token for free text, such as the text inside a template, matches almost
+  anything. It never names an unexpected token elsewhere, because the error
+  would then cover the rest of the file.
 - The parser first tries to leave the token out, then to add one missing
   token before it, then to put a missing token in its place. It accepts the
   first repair after which it can read three more tokens or finish.

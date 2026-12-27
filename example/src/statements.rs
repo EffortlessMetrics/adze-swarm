@@ -73,3 +73,54 @@ pub mod far_reading {
         _whitespace: (),
     }
 }
+
+/// Statements with quoted text. The token for the text inside the quotes reads
+/// anything up to the next quote, so a mistake outside quotes must not be
+/// named by it.
+#[adze::grammar("quoted_text")]
+pub mod quoted_text {
+    /// One or more statements.
+    #[adze::language]
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Program {
+        /// The statements in source order.
+        #[adze::repeat(non_empty = true)]
+        pub statements: Vec<Statement>,
+    }
+
+    /// `let name = value;`
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Statement {
+        #[adze::leaf(text = "let")]
+        _let: (),
+        /// The name before `=`.
+        #[adze::leaf(pattern = r"[a-z]+", transform = |v| v.to_string())]
+        pub name: String,
+        #[adze::leaf(text = "=")]
+        _equals: (),
+        /// The value after `=`.
+        pub value: Value,
+        #[adze::leaf(text = ";")]
+        _end: (),
+    }
+
+    /// A number or quoted text.
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Value {
+        /// Decimal digits.
+        Number(#[adze::leaf(pattern = r"\d+", transform = |v| v.to_string())] String),
+        /// `'text'`
+        Quoted(
+            #[adze::leaf(text = "'")] (),
+            #[adze::leaf(pattern = r"[^']+", transform = |v| v.to_string())] String,
+            #[adze::leaf(text = "'")] (),
+        ),
+    }
+
+    /// Whitespace between tokens.
+    #[adze::extra]
+    pub struct Whitespace {
+        #[adze::leaf(pattern = r"\s")]
+        _whitespace: (),
+    }
+}
