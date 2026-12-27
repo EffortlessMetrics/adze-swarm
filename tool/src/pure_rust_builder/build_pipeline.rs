@@ -263,7 +263,22 @@ impl BuildPipeline {
         let mut schema_fields: Vec<_> = self.grammar.fields.values().collect();
         schema_fields.sort();
         let schema_revision = adze_tablegen::field_schema::FIELD_SCHEMA_REVISION;
+        // A literal can acquire the exact display name and metadata of
+        // a hidden pattern when another declaration interns that literal.
+        // Keep the discriminator in the same column space as ParsedNode.
+        // This private list is read only by ambiguous native bindings.
+        let mut pattern_columns = parse_table
+            .symbol_to_index
+            .iter()
+            .filter_map(|(symbol, &column)| {
+                let token = self.grammar.tokens.get(symbol)?;
+                matches!(&token.pattern, adze_ir::TokenPattern::Regex(_)).then_some(column)
+            })
+            .collect::<Vec<_>>();
+        pattern_columns.sort_unstable();
         let descriptor_code = quote::quote! {
+            const __ADZE_PATTERN_COLUMNS: &[::core::primitive::usize] = &[#(#pattern_columns),*];
+
             /// Native language paired with its canonical generated field schema.
             pub static LANGUAGE_DESCRIPTOR: ::adze::generated_schema::GeneratedLanguageDescriptor =
                 ::adze::generated_schema::GeneratedLanguageDescriptor {

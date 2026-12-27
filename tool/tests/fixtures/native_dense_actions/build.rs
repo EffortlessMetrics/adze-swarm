@@ -1011,7 +1011,16 @@ fn main() {
         },
     )
     .unwrap();
-    assert_eq!(mixed.len(), 7);
+    assert_eq!(mixed.len(), 5);
+    let terminals = adze_tool::build_parser_for_crate(
+        std::path::Path::new("src/mixed_terminals.rs"),
+        BuildOptions {
+            compress_tables: std::env::var_os("CARGO_FEATURE_GLR").is_some(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(terminals.len(), 4);
     let data = mixed
         .iter()
         .find(|it| it.grammar_name == "mixed_fields")

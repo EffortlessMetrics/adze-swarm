@@ -285,13 +285,32 @@ impl FieldBinding {
         })
     }
 
+    // Hidden regexes and interned literals can have identical names and
+    // namedness. In that case even the same source bytes can match both.
+    // Honor the column chosen by the generated lexer, in either arm order.
+    fn column_test(&self, bindings: &HashMap<Self, usize>) -> Option<proc_macro2::TokenStream> {
+        let (other, test) = match &self.token {
+            NativeTerminal::HiddenPattern(name) => {
+                (NativeTerminal::Literal(name.clone()), quote! { .is_ok() })
+            }
+            NativeTerminal::Literal(text) if text.starts_with("_/") => (
+                NativeTerminal::HiddenPattern(text.clone()),
+                quote! { .is_err() },
+            ),
+            _ => return None,
+        };
+        bindings.contains_key(&Self { label: self.label.clone(), token: other }).then(|| quote! {
+            && __ADZE_PATTERN_COLUMNS.binary_search(&::core::primitive::usize::from(node.symbol)) #test
+        })
+    }
+
     // A shared token cannot stand in for a unique wrapper. An actual
     // ambiguity must also stop later kind-only and arity guesses.
     fn selection(
         &self,
         kind: &Ident,
         direct: &Expr,
-        unique_token: bool,
+        bindings: &HashMap<Self, usize>,
         wrapper: Option<(&str, bool)>,
     ) -> proc_macro2::TokenStream {
         let label = &self.label;
@@ -311,7 +330,8 @@ impl FieldBinding {
                 }
             }
         };
-        let inline = select(unique_token);
+        let inline = select(bindings.get(self) == Some(&1));
+        let column = self.column_test(bindings);
         let matches = self.token.matches(kind, wrapper.is_none());
         let wrapped = wrapper.map(|(name, unique)| {
             let token = self.token.spelling();
@@ -330,7 +350,7 @@ impl FieldBinding {
         });
         quote! {
             if node.field_name() == ::core::option::Option::Some(#label) {
-                if child_count == 0 && #matches {
+                if child_count == 0 && #matches #column {
                     #inline
                 }
                 #wrapped
@@ -1173,7 +1193,6 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                             *bindings.entry(binding).or_insert(0usize) += 1;
                         }
                     }
-                    let unique = |key: &FieldBinding| bindings.get(key) == Some(&1);
                     for arity in e.variants.iter().filter_map(shape_arity) {
                         *variant_arity_counts.entry(arity).or_insert(0) += 1;
                     }
@@ -1229,13 +1248,13 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                             let direct = direct_leaf(reference.field, reference.attrs, Some(&v.ident), enum_name)?;
                             let wrapper = references.get(&reference.wrapper_key()) == Some(&1);
                             Some(reference.binding.selection(
-                                &kind, &direct, unique(&reference.binding), Some((&reference.name, wrapper))
+                                &kind, &direct, &bindings, Some((&reference.name, wrapper))
                             ))
                         } else if let Some(binding) = FieldBinding::tuple(v) {
-                            Some(binding.selection(&kind, &extract_expr, unique(&binding), None))
+                            Some(binding.selection(&kind, &extract_expr, &bindings, None))
                         } else if let Some(binding) = FieldBinding::declared(v) {
                             let wrapper = format!("{expected_symbol}_{}", binding.label);
-                            Some(binding.selection(&kind, &extract_expr, unique(&binding), Some((&wrapper, true))))
+                            Some(binding.selection(&kind, &extract_expr, &bindings, Some((&wrapper, true))))
                         } else if !variant_has_explicit_wrapper(&v.attrs)
                             && let Some(field) = single_named_field(&v.fields).filter(|field| vector_field(field))
                             && let Some(label) = named_label(field)

@@ -54,6 +54,11 @@ serde_json = "1"
     )
     .unwrap();
     std::fs::write(
+        dir.join("src/mixed_terminals.rs"),
+        include_str!("fixtures/native_dense_actions/mixed_terminals.rs"),
+    )
+    .unwrap();
+    std::fs::write(
         dir.join("src/sequence.rs"),
         include_str!("fixtures/native_dense_actions/sequence.rs"),
     )
@@ -95,6 +100,8 @@ serde_json = "1"
             "test_mixed_reference_and_direct",
             "test_mixed_terminal_identity",
             "test_mixed_quoted_and_hidden_names",
+            "test_mixed_interned_literal",
+            "test_mixed_lexical_tie_keeps_selected_pattern",
             "test_lr_stateless_scanner_extra_skips_in_both_layouts",
             "test_lr_external_terminals_are_action_columns",
             "test_raw_lr_expected_symbols_exclude_extras_and_gotos",
