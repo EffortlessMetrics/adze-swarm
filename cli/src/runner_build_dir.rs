@@ -38,7 +38,7 @@ pub(crate) struct RunnerBuildDir {
     target: PathBuf,
     package: String,
     /// Shared while in use. Emptying the directory needs an exclusive lock.
-    _lock: File,
+    lock: File,
 }
 
 impl RunnerBuildDir {
@@ -126,7 +126,7 @@ impl RunnerBuildDir {
         Some(Self {
             target,
             package: format!("{package}-{:x}-{nanos:x}", std::process::id()),
-            _lock: lock,
+            lock,
         })
     }
 
@@ -186,6 +186,11 @@ impl Drop for RunnerBuildDir {
                     }
                 }
             }
+        }
+        // Closing the file is not enough: a process another thread is starting
+        // can briefly hold a copy of it, and the lock with it.
+        if let Err(error) = self.lock.unlock() {
+            log::debug!("cannot unlock {}: {error}", self.target.display());
         }
     }
 }
@@ -446,6 +451,17 @@ mod tests {
         drop(claim(root.path(), 1 << 20).unwrap());
         assert_eq!(super::tree_bytes(&target), 1);
         assert!(super::accepts_files(&target.join("absent")).is_err());
+    }
+
+    #[test]
+    fn test_finished_run_unlocks_even_if_another_process_inherited_the_file() {
+        let root = tempfile::tempdir().unwrap();
+        let claimed = claim(root.path(), 10).unwrap();
+        let home = claimed.target.parent().unwrap().to_owned();
+        let _inherited = claimed.lock.try_clone().unwrap();
+        drop(claimed);
+        let next = std::fs::File::open(home.join("lock")).unwrap();
+        next.try_lock().unwrap();
     }
 
     #[test]
