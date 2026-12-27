@@ -28,7 +28,9 @@ fn one_token(pattern: &str) -> Grammar {
 
 #[test]
 fn malformed_and_unsupported_regexes_are_errors() {
-    for pattern in ["[a-z", "a(b", "a{3,1}", r"(?=x)y", r"(a)\1"] {
+    for pattern in [
+        "[a-z", "a(b", "a{3,1}", r"(?=x)y", r"(a)\1", "a*", "x?", "^a", r"a\b",
+    ] {
         let errors = GrammarValidator::new().validate(&one_token(pattern)).errors;
         assert!(
             matches!(&errors[..], [ValidationError::InvalidRegex { pattern: p, .. }] if p == pattern),

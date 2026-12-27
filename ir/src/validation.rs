@@ -592,8 +592,17 @@ impl GrammarValidator {
                 } else if let Err(error) = validate_token_pattern(&token.name, &token.pattern) {
                     Some(error.message)
                 } else {
-                    let parsed = regex_syntax::Parser::new().parse(pattern);
-                    parsed.err().map(|error| error.to_string())
+                    // Lexer generation refuses the last two as well.
+                    match regex_syntax::Parser::new().parse(pattern) {
+                        Err(error) => Some(error.to_string()),
+                        Ok(hir) if hir.properties().minimum_len() == Some(0) => {
+                            Some("the pattern can match empty text".to_string())
+                        }
+                        Ok(hir) if !hir.properties().look_set().is_empty() => {
+                            Some("a token cannot use anchors or word boundaries".to_string())
+                        }
+                        Ok(_) => None,
+                    }
                 };
                 if let Some(error) = error {
                     self.errors.push(ValidationError::InvalidRegex {

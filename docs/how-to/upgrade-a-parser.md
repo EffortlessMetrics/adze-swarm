@@ -319,8 +319,9 @@ These changes affect code that calls `adze_ir::GrammarValidator` itself:
 - `CyclicRule` is reported only when rules can derive themselves without any
   other input, such as `a: b` with `b: a`. Every recursive grammar used to get
   this error.
-- `InvalidRegex` is reported for any regex that adze can't read. Only an empty
-  one used to be.
+- `InvalidRegex` is reported for a malformed regex, and for one that uses
+  lookaround, backreferences or anchors or can match empty text. Only an empty
+  pattern used to be reported.
 - Extras and the word token no longer count as unused.
 
 ### `Spanned` comparisons
