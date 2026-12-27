@@ -571,7 +571,7 @@ impl Parser {
             };
 
             // Lex next token
-            let token = self.lex_token(language, current_state, position, &mut point);
+            let token = self.lex_token(language, current_state, position);
             if self.invalid_lexer_result.is_some() {
                 errors.push(ParseError {
                     work_limit: None,
@@ -857,13 +857,7 @@ impl Parser {
     }
 
     /// Lex a token at the current position
-    fn lex_token(
-        &mut self,
-        language: &TSLanguage,
-        state: TSStateId,
-        position: usize,
-        point: &mut Point,
-    ) -> Token {
+    fn lex_token(&mut self, language: &TSLanguage, state: TSStateId, position: usize) -> Token {
         let lexer = match self.lexer.as_mut() {
             Some(l) => l,
             None => {
@@ -2157,7 +2151,7 @@ mod tests {
 
             let mut point = Point { row: 0, column: 0 };
             for position in [0, 1] {
-                let prefix = parser.lex_token(language, 0, position, &mut point);
+                let prefix = parser.lex_token(language, 0, position);
                 assert!(
                     !prefix.is_invalid,
                     "eof column {eof_symbol}: `1` at {position} is a valid token"
@@ -2169,7 +2163,7 @@ mod tests {
                 );
             }
 
-            let two_byte = parser.lex_token(language, 0, 2, &mut point);
+            let two_byte = parser.lex_token(language, 0, 2);
             assert!(
                 two_byte.is_invalid,
                 "eof column {eof_symbol}: two-byte scalar is not a token"
@@ -2179,7 +2173,7 @@ mod tests {
                 "eof column {eof_symbol}: whole two-byte scalar"
             );
 
-            let four_byte = parser.lex_token(language, 0, 4, &mut point);
+            let four_byte = parser.lex_token(language, 0, 4);
             assert!(
                 four_byte.is_invalid,
                 "eof column {eof_symbol}: four-byte scalar is not a token"
@@ -2386,10 +2380,10 @@ mod tests {
                 .expect("language should validate");
             parser.parse_bytes(source);
             let mut point = Point { row: 0, column: 0 };
-            let first = parser.lex_token(&LANGUAGE, 0, 0, &mut point);
+            let first = parser.lex_token(&LANGUAGE, 0, 0);
             assert_eq!(first.symbol, b'a' as u16);
             assert_eq!(first.length, 1);
-            parser.lex_token(&LANGUAGE, 0, 1, &mut point)
+            parser.lex_token(&LANGUAGE, 0, 1)
         };
 
         let without_nul = second_token(b"a");

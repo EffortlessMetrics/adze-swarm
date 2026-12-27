@@ -300,8 +300,12 @@ pub fn build_parser_from_grammar_js(
     // Keep this aligned with `build_parser_from_json` until that optimizer
     // behavior is fixed.
 
-    // Build the parser
-    build_parser(grammar, options)
+    // Upstream repositories keep `src/scanner.c` beside grammar.js.
+    let directory = grammar_js_path.parent().unwrap_or(Path::new(""));
+    let directories = [directory.join("src"), directory.to_path_buf()];
+    build_pipeline::BuildPipeline::new(grammar, options)
+        .and_then(|pipeline| pipeline.with_c_scanner(&directories, ScannerBuild::Scanner))
+        .and_then(build_pipeline::BuildPipeline::run)
         .with_context(|| format!("building grammar from {}", grammar_js_path.display()))
 }
 
