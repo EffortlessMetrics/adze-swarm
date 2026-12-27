@@ -198,8 +198,47 @@ pub fn external(
 /// `ScanResult::symbol` is an index into that slice.
 ///
 /// ```rust,ignore
-/// #[adze::external_scanner]
-/// type Scanner = crate::scanner::IndentScanner;
+/// use adze::external_scanner::{ExternalScanner, Lexer, ScanResult};
+///
+/// /// Ends a line at a line break or at the end of the input.
+/// #[derive(Default)]
+/// pub struct LineEnds;
+///
+/// impl ExternalScanner for LineEnds {
+///     fn scan(&mut self, lexer: &mut dyn Lexer, _valid: &[bool]) -> Option<ScanResult> {
+///         let length = match lexer.lookahead() {
+///             Some(b'\n') => 1,
+///             Some(_) => return None,
+///             None => 0,
+///         };
+///         Some(ScanResult { symbol: 0, length })
+///     }
+///
+///     // This scanner remembers nothing between tokens.
+///     fn serialize(&self, _buffer: &mut Vec<u8>) {}
+///     fn deserialize(&mut self, _buffer: &[u8]) {}
+/// }
+///
+/// #[adze::grammar("lines")]
+/// pub mod lines {
+///     #[adze::external_scanner]
+///     type Scanner = super::LineEnds;
+///
+///     #[adze::external]
+///     pub struct LineEnd;
+///
+///     #[adze::language]
+///     pub struct Lines {
+///         #[adze::repeat(non_empty = true)]
+///         pub lines: Vec<Line>,
+///     }
+///
+///     pub struct Line {
+///         #[adze::leaf(pattern = r"[a-z]+", transform = |text| text.to_string())]
+///         pub word: String,
+///         pub end: LineEnd,
+///     }
+/// }
 /// ```
 ///
 /// Only the pure-Rust backend uses this scanner. A Tree-sitter backend needs
