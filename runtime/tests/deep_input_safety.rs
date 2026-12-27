@@ -234,6 +234,16 @@ fn test_query_nesting_is_bounded_before_the_stack() {
         let matches = adze::query::matcher::QueryMatcher::new(&query).matches(&tree.unwrap());
         assert_eq!(matches.len(), 1);
 
+        // A bare node counts as a level, as a child and as a field value.
+        let bare = |levels: usize, leaf: &str| {
+            format!("{}{leaf}{}", "(a ".repeat(levels), ")".repeat(levels))
+        };
+        compile_query(&bare(127, "a"), &grammar).unwrap();
+        for leaf in ["a", "f: a"] {
+            let error = compile_query(&bare(128, leaf), &grammar).unwrap_err();
+            assert!(error.to_string().contains("128 levels"), "{leaf}: {error}");
+        }
+
         for levels in [129, 100_000] {
             let error = compile_query(&nested_pattern(levels), &grammar).unwrap_err();
             let QueryError::SyntaxError { position, message } = error else {
@@ -385,6 +395,15 @@ mod serialization {
             ] {
                 assert!(result.unwrap_err().to_string().contains("1024 levels"));
             }
+
+            // Compact output leaves out unnamed branches, however deep.
+            let mut hidden = refused.root.clone();
+            hidden.is_named = false;
+            let shallow = Tree::new(node(0, 1, vec![hidden]), grammar::language(), b"1");
+            let text = compact.serialize_tree(&shallow).unwrap();
+            assert_eq!(text.matches("\"t\"").count(), 1);
+            assert!(full.serialize_tree(&shallow).is_err());
+
             let value = tree_to_json(&accepted.root, b"1", grammar::language());
             assert_eq!(value["children"][0]["end_byte"], 1);
         });

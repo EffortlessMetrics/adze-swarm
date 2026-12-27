@@ -195,13 +195,19 @@ impl<'a> QueryParser<'a> {
         Ok(node)
     }
 
-    /// Parse a pattern node when opening paren already consumed
-    fn parse_pattern_node_no_paren(&mut self, is_root: bool) -> Result<PatternNode, QueryError> {
+    /// Refuse a node, grouped or bare, that would exceed the nesting limit.
+    fn check_depth(&self) -> Result<(), QueryError> {
         if self.depth >= MAX_PATTERN_DEPTH {
             return Err(self.syntax_error(&format!(
                 "Patterns can nest at most {MAX_PATTERN_DEPTH} levels"
             )));
         }
+        Ok(())
+    }
+
+    /// Parse a pattern node when opening paren already consumed
+    fn parse_pattern_node_no_paren(&mut self, is_root: bool) -> Result<PatternNode, QueryError> {
+        self.check_depth()?;
         self.depth += 1;
         let mut node = self.parse_node_head(is_root)?;
 
@@ -249,6 +255,7 @@ impl<'a> QueryParser<'a> {
         self.skip_whitespace();
 
         if !self.consume_char('(') {
+            self.check_depth()?;
             return self.parse_node_head(false);
         }
 

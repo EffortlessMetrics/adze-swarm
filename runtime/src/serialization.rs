@@ -129,6 +129,8 @@ impl SExpr {
     ///
     /// This is the roundtrip-oriented formatter. [`Display`](std::fmt::Display)
     /// remains the historical raw/debug-style formatter for `SExpr`.
+    /// [`parse_sexpr`] reads the result back when lists nest at most 1,024
+    /// levels.
     pub fn to_canonical_sexpr(&self) -> String {
         let mut output = String::new();
         self.write_canonical_sexpr(&mut output)
@@ -165,8 +167,12 @@ impl SExpr {
 const MAX_NESTED_OUTPUT_DEPTH: usize = 1024;
 
 /// Refuse a tree that recursive serialization could not write safely.
+/// `keep` selects the nodes that belong in the output, as in [`build_nested`].
 #[cfg(feature = "pure-rust")]
-fn check_nested_output_depth(root: &Node) -> Result<(), serde_json::Error> {
+fn check_nested_output_depth(
+    root: &Node,
+    keep: impl Fn(&Node) -> bool,
+) -> Result<(), serde_json::Error> {
     let mut pending = vec![(root, 1usize)];
     while let Some((node, depth)) = pending.pop() {
         if depth > MAX_NESTED_OUTPUT_DEPTH {
@@ -174,7 +180,8 @@ fn check_nested_output_depth(root: &Node) -> Result<(), serde_json::Error> {
                 "tree nests deeper than {MAX_NESTED_OUTPUT_DEPTH} levels"
             )));
         }
-        pending.extend(node.children().iter().map(|child| (child, depth + 1)));
+        let children = node.children().iter().filter(|child| keep(child));
+        pending.extend(children.map(|child| (child, depth + 1)));
     }
     Ok(())
 }
@@ -454,7 +461,7 @@ impl<'a> TreeSerializer<'a> {
     /// Returns an error for a pure-Rust tree nested deeper than 1,024 levels.
     pub fn serialize_tree(&self, tree: &Tree) -> Result<String, serde_json::Error> {
         #[cfg(feature = "pure-rust")]
-        check_nested_output_depth(&tree.root)?;
+        check_nested_output_depth(&tree.root, |_| true)?;
         #[cfg(feature = "pure-rust")]
         let root = self.serialize_node(&tree.root);
         #[cfg(not(feature = "pure-rust"))]
@@ -577,10 +584,10 @@ impl<'a> CompactSerializer<'a> {
     ///
     /// # Errors
     ///
-    /// Returns an error for a tree nested deeper than 1,024 levels.
+    /// Returns an error when the named nodes nest deeper than 1,024 levels.
     #[cfg(feature = "pure-rust")]
     pub fn serialize_tree(&self, tree: &Tree) -> Result<String, serde_json::Error> {
-        check_nested_output_depth(tree.root_node())?;
+        check_nested_output_depth(tree.root_node(), |child| child.is_named)?;
         let root = self.serialize_node(tree.root_node());
         serde_json::to_string(&root)
     }
@@ -669,6 +676,10 @@ impl<'a> SExpressionSerializer<'a> {
         self
     }
 
+    /// Write a tree of any depth as an S-expression.
+    ///
+    /// [`parse_sexpr`] reads the result back only when the tree nests at
+    /// most 1,024 levels.
     #[cfg(feature = "pure-rust")]
     pub fn serialize_tree(&self, tree: &Tree) -> String {
         self.serialize_node(tree.root_node())
