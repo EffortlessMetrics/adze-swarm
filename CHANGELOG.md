@@ -30,6 +30,10 @@ for publication and install verification.
 - If you still call `compressor.compress(&table)` in `adze-tablegen`, see the
   [compression example](./tablegen/MIGRATING.md) to supply token columns
   and the nullable start flag.
+- **Breaking change for direct readers of parsed query patterns.** An entry in
+  `query::ast::PatternNode::fields` no longer lists the fields nested inside
+  it, so `root.fields["left"].fields["name"]` is absent. Follow
+  `PatternChild::Field` in `children`, which holds the complete pattern.
 
 ### Added
 - `GrammarLexer::try_next_token` distinguishes end of input from a byte that
@@ -44,10 +48,18 @@ for publication and install verification.
 - **Release graph authority**: explicit Cargo publish metadata, a package-policy checker, and the generated ledger-selected release crate graph consumed by release tooling (#855, #904–#908)
 - **Local-registry testing**: tooling to exercise packaging, installation, and `adze init` against an isolated registry (#856, #909–#912)
 - **Conformance profile**: nullable/FIRST/FOLLOW spec, corpus, independent Python reference, and denominator-complete Rust/Python agreement receipt (#974–#977)
+- **`Spanned` comparisons**: `adze::Spanned<T>` implements `PartialEq`, `Eq` and `Hash` when `T` does, comparing the value and the span, so grammar types with spanned fields can derive them (#871)
 - **Root node path for handwritten `Extract`**: `adze::ParsedNode` and `adze::ParsedNodeBuilder` name the pure-Rust node type without importing `pure_parser`, and a checked manifest classifies every public `adze` item (#871, #1072)
 - **Friendly ABI aliases** for TS-prefixed runtime types and node-types field cardinality derived from grammar structure (#871, #1055, #1032)
 
 ### Changed
+- `adze::Spanned<T>` now has its own `PartialEq`, `Eq` and `Hash`, so
+  method calls that used to reach the value through `Deref` change.
+  `spanned.eq(&value)` and `spanned.ne(&value)` no longer compile.
+  `a.eq(&b)` and `a.ne(&b)` between two spanned values and
+  `spanned.hash(..)` still compile but now include the span. Use
+  `.value.eq(..)`, `.value.ne(..)` and `.value.hash(..)`. See the
+  [upgrade guide](./docs/how-to/upgrade-a-parser.md#spanned-comparisons) (#871)
 - Build scripts now write [diagnostic logs](./tool/README.md#inspect-a-build)
   only when `ADZE_DEBUG_FILE` is `1` or `true`. Look for `adze-debug-*.log`
   in Cargo's `OUT_DIR`. Scripts that read `adze_debug.txt` in the project
@@ -77,6 +89,13 @@ for publication and install verification.
 - Generated builds warn when no level decides which operator takes a shared
   operand, and when a level is on a rule that is only one token. See
   [Choose a grouping](./docs/how-to/handle-precedence.md#choose-a-grouping) (#876).
+- Long lines no longer exhaust memory, time or the call stack. Reparsing with
+  a previous tree stopped copying the subtree of every node, tree walkers for
+  the pure-Rust runtime no longer recurse, and documents with many errors relate them to nodes in one
+  pass. Printing an error past column 65,535 no longer panics. Query patterns
+  nest at most 128 levels, match any number of siblings, and no longer double
+  in size for each nested field. `parse_sexpr` and the JSON tree serializers accept
+  1,024 levels and return an error for deeper input.
 - `adze init` accounts for `--output` in its next steps and handles
   mixed-case and hyphenated project names. [`adze doctor`](./cli/README.md#inspecting-a-project)
   explains what to do when a new project has no lockfile (#1532, #1544).

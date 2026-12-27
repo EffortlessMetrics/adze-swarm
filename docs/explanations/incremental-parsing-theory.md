@@ -48,6 +48,19 @@ let newer = old.reparse(new_source, &[edit], ParseOptions::default())?;
 let changed = old.changed_ranges(&newer);
 ```
 
+`reparse` is planned and doesn't exist yet. Today, parse the new source and
+record that you asked for an incremental result:
+
+```rust
+use adze::document::IncrementalFallbackReason;
+
+let old = grammar::parse_document(old_source)?;
+let newer = grammar::parse_document(new_source)?
+    .with_full_reparse_fallback_metadata(IncrementalFallbackReason::FullReparseOnly);
+assert!(newer.metadata().full_reparse_fallback());
+let changed: Vec<_> = old.changed_ranges(&newer).collect();
+```
+
 The exact API remains experimental. The concept is stable enough for design
 work: edits produce a new document, and any reuse or fallback behavior is exposed
 as document metadata rather than hidden parser state.

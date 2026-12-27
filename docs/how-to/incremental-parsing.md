@@ -68,6 +68,12 @@ on edit:
   replace source and document
 ```
 
+There is no call that takes an edit yet. "Request document for next_source"
+means `parse_document(next_source)`, followed by
+`with_full_reparse_fallback_metadata`. The
+[working example](../explanations/incremental-parsing-theory.md#document-snapshots)
+shows both calls and `changed_ranges`.
+
 This loop remains useful even when every edit falls back to a full reparse,
 because consumers still receive a coherent document and an honest invalidation
 range.
@@ -78,7 +84,7 @@ Code that uses the lifecycle should branch on metadata, not on assumptions about
 reuse:
 
 ```text
-if metadata.full_reparse_fallback:
+if metadata.full_reparse_fallback():
   invalidate broad ranges
   avoid reporting reuse statistics
 else if metadata.incremental_used:

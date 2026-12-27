@@ -1,59 +1,75 @@
-# Adze Governance Model: BDD-Driven Evolution
+# How Adze checks its own behavior
 
-Adze uses a unique **Behavior-Driven Development (BDD)** governance model to ensure the stability and correctness of the parser runtime as it evolves. This model treats grammar specifications as formal contracts that the runtime must satisfy.
+Changing a lexer or a parse table can break a grammar far away from the
+change. Adze guards against that with ordinary Rust tests, a small ledger of
+parser scenarios and a policy that picks the parser backend. This page
+explains how they fit together and where to add a check.
 
-## The Core Problem
+## What decides that a behavior works
 
-Parser runtimes are notoriously difficult to change. A small optimization or "fix" in the lexer or state machine logic can subtly break existing grammars in ways that aren't immediately obvious. In many projects, this leads to:
-- Regressions that only appear in production.
-- Fear of refactoring core components.
-- Inconsistent behavior between different backends (e.g., C vs. pure-Rust).
+A test decides. [Support tiers](../status/SUPPORT_TIERS.md) list the
+supported behaviors and the exact command that tests each one.
+[SPEC_SYSTEM.md](../reference/SPEC_SYSTEM.md) explains how an accepted
+specification states a requirement and names its evidence.
 
-## The BDD Solution
+A scenario marked as implemented in a ledger isn't evidence by itself.
 
-Adze solves this by embedding Gherkin-style feature specifications directly into the codebase. These specifications define the **expected behavior** of the parser in terms of high-level scenarios.
+## The scenario ledger
 
-### 1. Feature Specifications
+[`adze-bdd-governance-core`](../../crates/bdd-governance-core/src/grid/mod.rs)
+holds `GLR_CONFLICT_PRESERVATION_GRID`. It is a list of eight scenarios about
+how the parser keeps and explores grammar conflicts. Each row has:
 
-We define parser features in `.feature` files (using the `adze-bdd-*` crates). For example:
+- a title, such as "Detect shift/reduce conflicts in ambiguous grammars"
+- a link to the scenario text
+- a status for the core crates and one for the runtime, either `Implemented`
+  or `Deferred` with a reason
 
-```gherkin
-Feature: LR(1) Error Recovery
-  Scenario: Recovering from a missing semicolon
-    Given a grammar with rule "statement -> expression ';'"
-    And the input "42"
-    When I parse the input
-    Then the result should contain an error at line 1, column 3
-    And the resulting AST should be "Statement(Number(42))"
+A person sets each status in the code. The crate can count the rows, print a
+report and store the result in parse table metadata. Its tests check that
+the counts, report and metadata agree. They don't run the scenarios.
+
+## Backend policy
+
+The same crate decides which parser a build can use. `ParserFeatureProfile`
+records the enabled Cargo features. `ParserBackend::select` combines them
+with one fact about the grammar: whether its table has conflicts.
+
+For a conflicted grammar in a pure-Rust build without `glr`, this helper panics
+with a message that names the feature to enable. `select_contract` returns the
+same outcome without a panic.
+
+Generated parsers don't use this helper to choose. Without `glr`, they run the
+deterministic LR parser for every table, including a conflicted one. See
+[parser engine ownership](../reference/parser-engine-ownership.md) for their
+rules. Tests in
+[`tests/governance`](../../tests/governance/tests/governance_integration.rs)
+cover the policy and the metadata together.
+
+## Feature files
+
+[`glr_runtime_integration.feature`](../../tests/features/glr_runtime_integration.feature)
+describes parser behavior in Gherkin. It is the only `.feature` file in the
+repository, and **no test runner reads it**. Treat it as a description of
+intended behavior. Running such files against each backend would be new work.
+
+Comparisons with Tree-sitter exist for specific areas. The
+[support tiers](../status/SUPPORT_TIERS.md) say which ones have a test. No
+check compares every scenario on every backend.
+
+## Add a check for a bug
+
+1. Write a Rust test that fails because of the bug. Put it in the crate that
+   owns the behavior.
+2. Fix the bug and run that test.
+3. If the bug is about keeping a GLR conflict, see whether a ledger row
+   describes it. Change the row only if its status changed.
+4. If the fix changes a supported claim, update the support tier and its
+   command.
+
+```bash
+cargo test --locked -p adze-bdd-governance-core
+cargo test --locked -p governance-integration-tests
 ```
 
-### 2. Implementation Contracts
-
-Each major component in Adze (the table generator, the GLR engine, the incremental re-user) has a corresponding **Contract Trait**. These traits formalize the interface between the governance layer and the implementation.
-
-### 3. Automated Verification
-
-During CI, the governance layer runs these feature specifications against EVERY supported backend.
-- If the pure-Rust backend behaves differently than the reference Tree-sitter behavior for a given scenario, the build fails.
-- This ensures **functional parity** across all implementation paths.
-
-## Benefits of BDD Governance
-
-### Confidence in Refactoring
-When we rewritten the core lexer logic to support the pure-Rust backend, we had 100% confidence because the existing governance scenarios verified that all edge cases (like multi-byte UTF-8 handling) remained correct.
-
-### Living Documentation
-The feature files serve as the "ground truth" for how the parser is supposed to behave. Unlike comments, these specifications are guaranteed to be accurate because they are executed as tests.
-
-### Traceability
-Every bug fix in Adze should be accompanied by a new BDD scenario. This ensures that the bug never regresses and provides a clear record of why specific logic exists in the runtime.
-
-## How to Contribute to Governance
-
-If you find a case where Adze behaves incorrectly:
-1. Identify the relevant feature area in `crates/bdd-*`.
-2. Add a new `.feature` file or scenario that reproduces the issue.
-3. Run the governance tests: `cargo test -p adze-bdd-governance-core`.
-4. Fix the bug until the scenario passes.
-
-By following this process, you help ensure that Adze remains the most reliable and safest parser generator for the Rust ecosystem.
+[AGENTS.md](../../AGENTS.md) has the rules for choosing and recording tests.
