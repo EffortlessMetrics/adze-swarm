@@ -378,6 +378,18 @@ fn test_nested_field_patterns_do_not_double_per_level() {
         // Each field keeps one copy of its own subtree: 10 + 9 + ... + 1.
         assert_eq!(owned_pattern_nodes(&nested(10).patterns[0].root), (11, 55));
 
+        // `children` is the complete pattern. A field's own fields are there
+        // and not in its mirror, which is still a usable pattern.
+        let query = nested(2);
+        let root = &query.patterns[0].root;
+        let field = |node: &PatternNode| match node.children.as_slice() {
+            [PatternChild::Field { name, node }] if name == "f" => node.as_ref().clone(),
+            other => panic!("expected one field `f`, got {other:?}"),
+        };
+        assert_eq!(field(&field(root)).symbol, SymbolId(1));
+        assert!(root.fields["f"].fields.is_empty());
+        assert_eq!(field(&root.fields["f"]).symbol, SymbolId(1));
+
         let deepest = nested(127);
         assert_eq!(
             owned_pattern_nodes(&deepest.patterns[0].root),

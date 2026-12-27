@@ -1,0 +1,108 @@
+//! Matching must not hold a value for every pair of pattern and sibling.
+//!
+//! The counting allocator serves this whole binary, so it has one test.
+
+#![cfg(feature = "pure-rust")]
+
+use adze::glr_query;
+use adze::parser_v4::ParseNode;
+use adze::query::compile_query;
+use adze::query::matcher::QueryMatcher;
+use adze_ir::{Grammar, SymbolId, Token, TokenPattern};
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+struct Counting;
+
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+static PEAK: AtomicUsize = AtomicUsize::new(0);
+
+// SAFETY: every call goes to `System` unchanged. The counters do not allocate.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        PEAK.fetch_max(
+            LIVE.fetch_add(layout.size(), Relaxed) + layout.size(),
+            Relaxed,
+        );
+        // SAFETY: the caller upholds the contract of `alloc`.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+        LIVE.fetch_sub(layout.size(), Relaxed);
+        // SAFETY: `pointer` came from `System` with this layout.
+        unsafe { System.dealloc(pointer, layout) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+/// Most bytes held at once by `run`, beyond those held before it.
+fn peak_bytes(run: impl FnOnce()) -> usize {
+    let before = LIVE.load(Relaxed);
+    PEAK.store(before, Relaxed);
+    run();
+    PEAK.load(Relaxed) - before
+}
+
+fn node(symbol: u16, children: Vec<ParseNode>) -> ParseNode {
+    ParseNode {
+        symbol: SymbolId(symbol),
+        symbol_id: SymbolId(symbol),
+        start_byte: 0,
+        end_byte: 1,
+        field_name: None,
+        alias_symbol_id: None,
+        children,
+    }
+}
+
+fn subtree(symbol: u16, children: Vec<glr_query::Subtree>) -> glr_query::Subtree {
+    glr_query::Subtree {
+        symbol: SymbolId(symbol),
+        children,
+        start_byte: 0,
+        end_byte: 1,
+    }
+}
+
+#[test]
+fn test_dense_sibling_search_uses_linear_memory() {
+    const SIBLINGS: usize = 1_000;
+    // A list or memo entry per pair needs at least 4 MB for these rows.
+    const LIMIT: usize = SIBLINGS * 1024;
+
+    let mut grammar = Grammar::new("letters".to_string());
+    for (id, name) in [(1, "a"), (2, "b"), (3, "c")] {
+        grammar.tokens.insert(
+            SymbolId(id),
+            Token {
+                name: name.to_string(),
+                pattern: TokenPattern::String(name.to_string()),
+                fragile: false,
+            },
+        );
+    }
+    let tree = node(1, vec![node(2, vec![]); SIBLINGS]);
+    let forest = subtree(1, vec![subtree(2, vec![]); SIBLINGS]);
+
+    let required = format!("(a {})", "(b) ".repeat(SIBLINGS));
+    let refused = format!("(a {} (c))", "(b)? ".repeat(SIBLINGS));
+    for (text, expected) in [(required, 1), (refused, 0)] {
+        let query = compile_query(&text, &grammar).unwrap();
+        let peak = peak_bytes(|| {
+            assert_eq!(QueryMatcher::new(&query).matches(&tree).len(), expected);
+        });
+        assert!(peak < LIMIT, "{expected} matches held {peak} bytes");
+
+        let query = glr_query::QueryParser::new(&grammar, &text)
+            .parse()
+            .unwrap();
+        let peak = peak_bytes(|| {
+            let cursor = glr_query::QueryCursor::new();
+            assert_eq!(cursor.matches(&query, &forest).count(), expected);
+        });
+        assert!(peak < LIMIT, "{expected} forest matches held {peak} bytes");
+    }
+}

@@ -7,6 +7,7 @@
 use adze_ir::{Grammar, SymbolId};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::ops::Range;
 
 /// A simple tree representation for query matching
 #[derive(Debug, Clone)]
@@ -568,6 +569,8 @@ struct SequenceFrame<'p> {
     node_idx: usize,
     /// First node child not yet tried.
     cursor: usize,
+    /// Every choice from this node child on has already failed.
+    limit: usize,
     /// Set once the choice that a quantifier offers only once was used.
     last_choice_taken: bool,
     /// Capture count when the frame opened.
@@ -685,7 +688,16 @@ impl<'a> QueryMatches<'a> {
         // Captures do not influence the structural search, so a suffix that
         // failed once fails again. Remembering it keeps several optional or
         // repeated children from trying every combination.
+        //
+        // Only a `+` must start exactly at its cursor. Once none remains, a
+        // later cursor has fewer choices, so one limit per pattern records
+        // every failure instead of an entry per pattern and node child.
         let mut failed = HashSet::new();
+        let mut exhausted_from = vec![usize::MAX; pattern_children.len()];
+        let monotonic_from = pattern_children
+            .iter()
+            .rposition(|pattern| pattern.quantifier == Quantifier::OneOrMore)
+            .map_or(0, |last| last + 1);
         let mut open: Vec<SequenceFrame<'_>> = Vec::new();
         let mut next = Some((0, 0));
         loop {
@@ -694,12 +706,21 @@ impl<'a> QueryMatches<'a> {
                 let Some(pattern) = pattern_children.get(pattern_idx) else {
                     return true;
                 };
-                if !failed.contains(&(pattern_idx, node_idx)) {
+                let limit = if pattern_idx < monotonic_from {
+                    usize::MAX
+                } else {
+                    exhausted_from
+                        .get(pattern_idx)
+                        .copied()
+                        .unwrap_or(usize::MAX)
+                };
+                if node_idx < limit && !failed.contains(&(pattern_idx, node_idx)) {
                     open.push(SequenceFrame {
                         pattern,
                         pattern_idx,
                         node_idx,
                         cursor: node_idx,
+                        limit,
                         last_choice_taken: false,
                         captured: self.captures.len(),
                     });
@@ -714,7 +735,11 @@ impl<'a> QueryMatches<'a> {
             if next.is_none() {
                 // Leave the captures as they were before this suffix.
                 self.captures.truncate(frame.captured);
-                failed.insert((frame.pattern_idx, frame.node_idx));
+                if frame.pattern_idx < monotonic_from {
+                    failed.insert((frame.pattern_idx, frame.node_idx));
+                } else if let Some(limit) = exhausted_from.get_mut(frame.pattern_idx) {
+                    *limit = frame.node_idx.min(*limit);
+                }
                 open.pop();
             }
         }
@@ -735,7 +760,7 @@ impl<'a> QueryMatches<'a> {
                     return None;
                 }
                 frame.last_choice_taken = true;
-                self.next_matching_child(pattern, node_children, frame.node_idx)
+                self.next_matching_child(pattern, node_children, frame.node_idx..frame.limit)
             }
             Quantifier::ZeroOrOne => {
                 // Try matching, but also try skipping this pattern
@@ -743,7 +768,9 @@ impl<'a> QueryMatches<'a> {
                 if frame.last_choice_taken {
                     return None;
                 }
-                if let Some(end) = self.next_matching_child(pattern, node_children, frame.cursor) {
+                if let Some(end) =
+                    self.next_matching_child(pattern, node_children, frame.cursor..frame.limit)
+                {
                     frame.cursor = end;
                     return Some(end);
                 }
@@ -766,14 +793,15 @@ impl<'a> QueryMatches<'a> {
         }
     }
 
-    /// Index after the first child from `start` that matches `pattern`.
+    /// Index after the first child in `range` that matches `pattern`.
     fn next_matching_child(
         &mut self,
         pattern: &PatternNode,
         node_children: &'a [Subtree],
-        start: usize,
+        range: Range<usize>,
     ) -> Option<usize> {
-        for (index, child) in node_children.iter().enumerate().skip(start) {
+        let children = node_children.iter().enumerate();
+        for (index, child) in children.take(range.end).skip(range.start) {
             if self.match_pattern_node(pattern, child, 0) {
                 return Some(index + 1);
             }

@@ -395,11 +395,32 @@ struct ChildSearch<'a> {
     // A failed unanchored search has exhausted every nonempty start from
     // its cursor to the end. Empty choices must still use their own cursor.
     exhausted_from: Vec<usize>,
+    // From this pattern on no anchor remains, so a later cursor only has
+    // fewer choices. `exhausted_from` then covers the empty choice too.
+    anchor_free_from: usize,
 }
 
 impl ChildSearch<'_> {
+    fn has_failed(&self, at: Continuation) -> bool {
+        if self.is_monotonic(at) {
+            self.exhausted_from
+                .get(at.pattern_idx)
+                .is_some_and(|&limit| at.node_idx >= limit)
+        } else {
+            self.failed.contains(&at)
+        }
+    }
+
+    /// One limit per pattern records these failures. A set could hold a
+    /// cursor for every pair of pattern and node child.
+    fn is_monotonic(&self, at: Continuation) -> bool {
+        !at.anchored_next && at.pattern_idx >= self.anchor_free_from
+    }
+
     fn record_failure(&mut self, at: Continuation) {
-        self.failed.insert(at);
+        if !self.is_monotonic(at) {
+            self.failed.insert(at);
+        }
         if !at.anchored_next
             && let Some(limit) = self.exhausted_from.get_mut(at.pattern_idx)
         {
@@ -422,10 +443,10 @@ struct SequenceFrame<'p, V> {
     at: Continuation,
     choice: Choice<'p>,
     /// Node children not yet tried as the match or the start of a run.
-    candidates: std::vec::IntoIter<usize>,
+    candidates: Range<usize>,
     /// Starts before this one lie inside a run that was already tried.
     next_start: usize,
-    /// End of the searched node children.
+    /// End of the searched node children, also after the candidates run out.
     limit: usize,
     /// The choice that consumes no node is still available.
     may_skip: bool,
@@ -1044,6 +1065,10 @@ impl<'a> QueryMatcher<'a> {
             failed: HashSet::new(),
             failed_occurrences: HashSet::new(),
             exhausted_from: vec![parent.child_count(); pattern_children.len()],
+            anchor_free_from: pattern_children
+                .iter()
+                .rposition(|pattern| matches!(pattern, PatternChild::Anchor))
+                .map_or(0, |anchor| anchor + 1),
         };
         let mut open: Vec<SequenceFrame<'_, V>> = Vec::new();
         let mut next = Some(Continuation::default());
@@ -1118,7 +1143,7 @@ impl<'a> QueryMatcher<'a> {
             };
         }
 
-        if search.failed.contains(&at) {
+        if search.has_failed(at) {
             return Opened::Failed;
         }
         let (choice, may_skip) = match pattern {
@@ -1138,20 +1163,10 @@ impl<'a> QueryMatcher<'a> {
             .get(at.pattern_idx)
             .copied()
             .unwrap_or(at.node_idx);
-        let candidates = if matches!(choice, Choice::Anchor) {
-            Vec::new()
-        } else {
-            self.candidate_indices(
-                parent,
-                at.node_idx..limit,
-                at.anchored_next,
-                search.consumed,
-            )
-        };
         Opened::Frame(SequenceFrame {
             at,
             choice,
-            candidates: candidates.into_iter(),
+            candidates: at.node_idx..limit,
             next_start: at.node_idx,
             limit,
             may_skip,
@@ -1171,8 +1186,9 @@ impl<'a> QueryMatcher<'a> {
     where
         V: ViewNode<'s>,
     {
+        let pattern_idx = frame.at.pattern_idx + 1;
         let after = |node_idx, anchored_next| Continuation {
-            pattern_idx: frame.at.pattern_idx + 1,
+            pattern_idx,
             node_idx,
             anchored_next,
         };
@@ -1189,21 +1205,18 @@ impl<'a> QueryMatcher<'a> {
                 return satisfied.then(|| after(frame.at.node_idx, true));
             }
             Choice::Token(token) => {
-                let index = frame.candidates.find(|&index| {
-                    parent
-                        .child(index)
-                        .is_some_and(|child| child.is_terminal() && child.text() == Some(token))
-                })?;
-                return Some(after(index + 1, false));
+                while let Some((index, child)) = self.next_candidate(frame, parent, search) {
+                    if child.is_terminal() && child.text() == Some(token) {
+                        return Some(after(index + 1, false));
+                    }
+                }
+                return None;
             }
             Choice::Node { node, field }
                 if matches!(node.quantifier, Quantifier::One | Quantifier::Optional) =>
             {
                 frame.occurrences.clear();
-                for index in frame.candidates.by_ref() {
-                    let Some(child) = parent.child(index) else {
-                        continue;
-                    };
+                while let Some((index, child)) = self.next_candidate(frame, parent, search) {
                     let mut captures = MatchState::empty();
                     if field.is_none_or(|name| child.field_name() == Some(name))
                         && self.match_node_as(node, Quantifier::One, child, &mut captures)
@@ -1225,10 +1238,12 @@ impl<'a> QueryMatcher<'a> {
                     // of these endpoints. The tail does not inspect prior captures.
                     // Likewise, an endpoint beyond the unanchored search limit was
                     // already tried by starting at its final occurrence.
-                    let next_start = frame.next_start;
-                    let Some(start) = frame.candidates.find(|&start| start >= next_start) else {
+                    let Some((start, _)) = self.next_candidate(frame, parent, search) else {
                         break;
                     };
+                    if start < frame.next_start {
+                        continue;
+                    }
                     frame.occurrences = self.repeated_run(
                         node,
                         field,
@@ -1279,33 +1294,35 @@ impl<'a> QueryMatcher<'a> {
         }
     }
 
-    fn candidate_indices<'s, V>(
+    /// Take the frame's next node child that its pattern may use.
+    ///
+    /// Open frames can number as many as the siblings, so each one keeps a
+    /// cursor rather than a list of the children it has left.
+    fn next_candidate<'s, V>(
         &self,
+        frame: &mut SequenceFrame<'_, V>,
         parent: Siblings<'_, V>,
-        range: Range<usize>,
-        anchored_next: bool,
-        consumed: &[usize],
-    ) -> Vec<usize>
+        search: &ChildSearch<'_>,
+    ) -> Option<(usize, V)>
     where
         V: ViewNode<'s>,
     {
-        let mut candidates = Vec::new();
-        for index in range {
+        while let Some(index) = frame.candidates.next() {
             let Some(child) = parent.child(index) else {
                 continue;
             };
-            if consumed.contains(&index) || self.node_is_extra(child) {
+            if search.consumed.contains(&index) || self.node_is_extra(child) {
                 continue;
             }
-            candidates.push(index);
             // Anchors constrain named siblings. Keep punctuation available
             // for explicit literals, but never search past a named sibling.
             // A legacy view without metadata retains strict adjacency.
-            if anchored_next && child.named_sibling() != Some(false) {
-                break;
+            if frame.at.anchored_next && child.named_sibling() != Some(false) {
+                frame.candidates.end = frame.candidates.start;
             }
+            return Some((index, child));
         }
-        candidates
+        None
     }
 
     fn repeated_run<'s, V>(
