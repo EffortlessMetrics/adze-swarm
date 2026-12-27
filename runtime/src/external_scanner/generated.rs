@@ -175,6 +175,13 @@ impl<'a> LanguageScanner<'a> {
         }
     }
 
+    /// Count the next column from the start of its line, for a source that
+    /// can have changed in place since the last scan.
+    #[cfg(feature = "glr")]
+    pub(crate) fn forget_line(&mut self) {
+        self.line = LinePosition::default();
+    }
+
     #[cfg(feature = "glr")]
     pub(crate) fn language(&self) -> &'a TSLanguage {
         self.language

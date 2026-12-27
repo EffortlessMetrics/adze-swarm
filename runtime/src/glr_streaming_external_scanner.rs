@@ -117,6 +117,18 @@ impl<'a> GeneratedExternalStreamingScanner<'a> {
         input: &str,
         pos: usize,
         valid_symbols: &[bool],
+        mode: LexMode,
+    ) -> Result<Option<NextToken>, StreamingExternalScanError> {
+        self.scanner.forget_line();
+        self.scan_next(input, pos, valid_symbols, mode)
+    }
+
+    /// [`Self::scan_at`] for callers whose `input` stays the same.
+    pub(crate) fn scan_next(
+        &mut self,
+        input: &str,
+        pos: usize,
+        valid_symbols: &[bool],
         _mode: LexMode,
     ) -> Result<Option<NextToken>, StreamingExternalScanError> {
         if self.scanner.language().external_scanner.scan.is_none() {
@@ -204,7 +216,7 @@ impl BranchExternalScanner for GeneratedExternalStreamingScanner<'_> {
         valid: &[bool],
         mode: LexMode,
     ) -> Option<NextToken> {
-        self.scan_at(input, pos, valid, mode).ok().flatten()
+        self.scan_next(input, pos, valid, mode).ok().flatten()
     }
 }
 
@@ -320,6 +332,41 @@ mod tests {
         assert_eq!(token.kind, 42);
         assert_eq!(token.start, 0);
         assert_eq!(token.end, 1);
+    }
+
+    #[test]
+    fn a_column_follows_an_edit_in_the_same_buffer() {
+        use crate::external_scanner::generated::hooks;
+        use crate::external_scanner::{ExternalScanner, Lexer, ScanResult};
+
+        /// Reports its column as the length of its token.
+        #[derive(Default)]
+        struct Column;
+        impl ExternalScanner for Column {
+            fn scan(&mut self, lexer: &mut dyn Lexer, _: &[bool]) -> Option<ScanResult> {
+                let length = lexer.column();
+                Some(ScanResult { symbol: 0, length })
+            }
+            fn serialize(&self, _: &mut Vec<u8>) {}
+            fn deserialize(&mut self, _: &[u8]) {}
+        }
+        unsafe extern "C" fn create() -> *mut c_void {
+            hooks::create::<Column>(1)
+        }
+
+        let mut language = stub_language(Some(hooks::scan_rust));
+        language.external_scanner.create = Some(create);
+        language.external_scanner.destroy = Some(hooks::destroy_rust);
+        let mut scanner = GeneratedExternalStreamingScanner::new(&language);
+        let mode = LexMode {
+            lex_state: 0,
+            external_lex_state: 1,
+        };
+        let mut text = String::from("abc def");
+        let before = scanner.scan_at(&text, 3, &[true], mode).unwrap().unwrap();
+        text.replace_range(2..3, "\n");
+        let after = scanner.scan_at(&text, 3, &[true], mode).unwrap().unwrap();
+        assert_eq!((before.end, after.end), (6, 3));
     }
 
     #[test]

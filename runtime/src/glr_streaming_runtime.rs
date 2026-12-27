@@ -544,9 +544,9 @@ fn scan_candidate_isolated(
 ) -> Option<adze_glr_core::ts_lexer::NextToken> {
     let baseline = match scanner.snapshot() {
         Ok(saved) => saved,
-        Err(_) => return scanner.scan_at(input, pos, valid, mode).ok().flatten(),
+        Err(_) => return scanner.scan_next(input, pos, valid, mode).ok().flatten(),
     };
-    let token = scanner.scan_at(input, pos, valid, mode).ok().flatten();
+    let token = scanner.scan_next(input, pos, valid, mode).ok().flatten();
     if scanner.restore(&baseline).is_err() {
         return None;
     }
