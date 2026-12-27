@@ -1369,7 +1369,7 @@ fn main() {
         },
     )
     .unwrap();
-    assert_eq!(alternatives.len(), 4);
+    assert_eq!(alternatives.len(), 7);
     let mixed = adze_tool::build_parser_for_crate(
         std::path::Path::new("src/mixed.rs"),
         BuildOptions {

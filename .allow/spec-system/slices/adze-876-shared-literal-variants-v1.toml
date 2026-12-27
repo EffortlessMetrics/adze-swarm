@@ -4,7 +4,7 @@ generation = 1
 source_issue = "issue:876"
 design_reference = "ADZE-SPEC-0004#fallible-typed-extraction"
 change_class = "behavior_change"
-claim_boundary = "In generated pure-Rust typed extraction, an enum variant holding one literal accepts either native name of its own token, checked against the source bytes. A literal shared with a repetition delimiter or a named field therefore keeps its variant."
+claim_boundary = "In generated pure-Rust typed extraction, an enum variant holding one literal accepts either native name of its own token, checked against the source bytes. A literal shared with a repetition delimiter or a named field therefore keeps its variant. A token from another grammar, or a literal two such variants share, selects none and runs no conversion."
 non_goals = ["No changes to token interning, native symbol names, grammar lowering, the C backend, engine selection or support tiers."]
 return_conditions = ["Rerun the shared literal test when token interning, native literal names or enum variant selection changes."]
 owned_seams = [
@@ -12,13 +12,16 @@ owned_seams = [
     "runtime/tests/shared_literal_variants.rs",
 ]
 shared_seams = [
+    ".allow/spec-system/slices/adze-864-inline-operators-v1.toml",
     "macro/src/expansion.rs",
+    "runtime/src/__private/extraction.rs",
+    "tool/tests/fixtures/native_dense_actions/alternatives.rs",
+    "tool/tests/fixtures/native_dense_actions/build.rs",
     "example/src/lib.rs",
     "docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md",
     "CHANGELOG.md",
 ]
 forbidden_seams = [
-    "runtime/src",
     "tablegen/src",
     "glr-core/src",
     "ir/src",

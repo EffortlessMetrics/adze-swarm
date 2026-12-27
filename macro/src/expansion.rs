@@ -358,6 +358,25 @@ impl FieldBinding {
     }
 }
 
+// The literal an unlabelled one-slot arm declares, on its field or on itself.
+fn tuple_literal(variant: &Variant) -> Option<NativeTerminal> {
+    let Fields::Unnamed(tuple) = &variant.fields else {
+        return None;
+    };
+    let field = tuple.unnamed.first()?;
+    if tuple.unnamed.len() != 1 || variant_has_explicit_wrapper(&variant.attrs) {
+        return None;
+    }
+    let is_leaf = |attr: &Attribute| attr.path() == &syn::parse_quote!(adze::leaf);
+    let attrs = if field.attrs.iter().any(is_leaf) {
+        &field.attrs
+    } else {
+        &variant.attrs
+    };
+    NativeTerminal::from_leaf(attrs, true)
+        .filter(|terminal| matches!(terminal, NativeTerminal::Literal(_)))
+}
+
 // A reference to a lexical tuple struct can lower to the same single
 // token as a direct leaf. The converter belongs to the referenced type.
 fn lexical_newtype(item: &Item) -> Option<(String, NativeTerminal)> {
@@ -1318,6 +1337,10 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                         })
                     }).collect::<Vec<_>>();
 
+                    let mut tuple_literals = HashMap::new();
+                    for literal in e.variants.iter().filter_map(tuple_literal) {
+                        *tuple_literals.entry(literal).or_insert(0usize) += 1;
+                    }
                     let mut native_leaf = Vec::new();
                     let mut leaf_variant_detection = e.variants.iter().filter_map(|v| {
                         // Pure-Rust wrapped variants use their named identity,
@@ -1372,15 +1395,17 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                         };
                         // A literal shared with a named field or a separator
                         // is one token, and either use can give it its name.
-                        // Accept both spellings of this variant's own text.
+                        // Accept both spellings of this variant's own text,
+                        // from this grammar only and for one arm only.
                         if cfg!(feature = "pure-rust")
-                            && named.is_none()
-                            && let Some(literal @ NativeTerminal::Literal(_)) =
-                                NativeTerminal::from_leaf(leaf_attr_source, true)
+                            && let Some(literal) = tuple_literal(v)
                         {
                             let matches = literal.matches(&kind, true);
-                            return Some(quote! {
-                                if #matches {
+                            let unique = tuple_literals.get(&literal) == Some(&1);
+                            return unique.then(|| quote! {
+                                if ::adze::__private::extraction::same_language(node, &LANGUAGE)
+                                    && #matches
+                                {
                                     return #extract_expr;
                                 }
                             });
