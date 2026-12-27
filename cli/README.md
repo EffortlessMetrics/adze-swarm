@@ -213,11 +213,11 @@ produces `expected identifier`, restore the name in `pub enum Expr { ... }`
 and run the same check again. Use `adze stats src/lib.rs` for the resulting
 parser counts.
 
-If changing the starter's number pattern to `r"[0-9]+(-[0-9]+)*"`
+If changing the starter's number pattern to `r"[0-9]+$"`
 produces `unsupported lexical pattern`, follow the location for
-`Expr::Number` to the leaf in `src/grammar.rs`. Restore `r"\d+"` to
-match one number. To parse a subtraction, give the minus sign its own
-literal in the expression grammar. Run `adze check src/lib.rs` and
+`Expr::Number` to the leaf in `src/grammar.rs`. A token cannot use an
+anchor such as `$`. Restore `r"\d+"` to match one number, and let the
+grammar decide what may follow it. Run `adze check src/lib.rs` and
 `adze build .` again. A rejected pattern leaves the previous parser in
 place, so a file already on disk cannot confirm the edit succeeded.
 
@@ -383,9 +383,32 @@ console or installed-package proof.
 
 ## Static runner builds and cache admission
 
-Static parsing currently builds a temporary runner through Cargo on every
-invocation. Changing the input always parses fresh. Progress messages go to
-stderr; document output owns stdout.
+Static parsing builds a temporary runner through Cargo on every invocation.
+The parser is always generated and compiled from the current grammar files,
+so an edited grammar never runs with an earlier parser. Changing the input
+always parses fresh. Progress messages go to stderr; document output owns
+stdout.
+
+The first parse also compiles Adze and its dependencies, which takes most of
+the time. On Linux and macOS the CLI keeps those compiled dependencies for
+later parses, and Cargo checks that each one is current before using it.
+
+- **Location:** `$XDG_CACHE_HOME/adze`, or `~/.cache/adze` on Linux and
+  `~/Library/Caches/adze` on macOS. Set `ADZE_RUNNER_CACHE_DIR` to move it.
+  The directory must be private to you, and other users must not be able to
+  write to its parents. On Linux it must also allow programs to run.
+  Otherwise the CLI compiles everything on each parse.
+- **Size:** about 400 MB for one toolchain. The CLI empties the directory
+  before a parse if it holds more than 2 GiB and no other parse is using it.
+  You can delete it whenever no parse is running.
+- **Turning it off:** set `ADZE_RUNNER_CACHE=off`.
+- **Your own target directory:** if you set `CARGO_TARGET_DIR`,
+  `CARGO_BUILD_TARGET_DIR` or `build.target-dir` in a Cargo configuration
+  file, the CLI builds there instead. A configuration file that uses `include`
+  also turns the kept dependencies off.
+
+Windows compiles the dependencies on each parse, because the CLI cannot yet
+check that a Windows directory is private. `CARGO_TARGET_DIR` works there too.
 
 If the temporary parser fails to build, check the reported grammar file
 with `adze check src/grammar.rs`. For example, an undefined operand in

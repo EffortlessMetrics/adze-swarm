@@ -6,7 +6,7 @@
 #[cfg(feature = "pure-rust")]
 mod forest_converter_unit_tests {
     use adze_glr_core::SymbolId;
-    use adze_runtime::Tree;
+
     use adze_runtime::forest_converter::{
         ConversionError, DisambiguationStrategy, ForestConverter,
     };

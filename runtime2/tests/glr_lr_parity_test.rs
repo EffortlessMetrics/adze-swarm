@@ -12,8 +12,8 @@ use adze_ir::{
     Grammar, ProductionId, Rule, Symbol, Token as IrToken, TokenPattern as IrTokenPattern,
 };
 use adze_runtime::language::SymbolMetadata;
-use adze_runtime::tokenizer::{Matcher, TokenPattern, WhitespaceMode};
-use adze_runtime::{Parser, Token, Tree, node::Node};
+use adze_runtime::tokenizer::{Matcher, TokenPattern};
+use adze_runtime::{Parser, Tree, node::Node};
 
 /// Test helper: Compare two trees for structural equality
 ///
