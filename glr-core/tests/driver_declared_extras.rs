@@ -330,7 +330,10 @@ fn check_required_self_shift(grammar: &adze_ir::Grammar, valid: &str, incomplete
                     let children = view.best_children(node);
                     if children.is_empty() {
                         let span = view.span(node);
-                        leaves.push((view.kind(node), span.start..span.end));
+                        // A rule that read nothing has no tokens to compare.
+                        if span.start < span.end {
+                            leaves.push((view.kind(node), span.start..span.end));
+                        }
                     } else {
                         pending.extend(children.iter().rev());
                     }
@@ -400,5 +403,8 @@ fn precedence_at_a_later_state_does_not_erase_a_required_shift() {
         .rule_with_precedence("pad", vec![], 1, Left)
         .start("root")
         .build();
-    check_required_self_shift(&grammar, "tyt", "ttyt");
+    // `ttytt` reads the first rule around the second, with an empty `pad`.
+    // `ttyt` lacks only its last `t`, which recovery may insert.
+    check_required_self_shift(&grammar, "tyt", "ttt");
+    check_required_self_shift(&grammar, "ttytt", "ttt");
 }

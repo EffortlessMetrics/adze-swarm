@@ -71,9 +71,11 @@ impl LineCol {
     }
 }
 
+/// Shows the zero-based line index and the byte offset where the line starts.
+/// The tracker does not know a column; use [`LineCol::column`] for one.
 impl std::fmt::Display for LineCol {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "line {}, col {}", self.line, self.line_start)
+        write!(f, "line {} (starts at byte {})", self.line, self.line_start)
     }
 }
 

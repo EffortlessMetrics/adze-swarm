@@ -140,6 +140,14 @@ cube of the operand count, instead of one stack for each. Two bounds remain:
 `GlrStackLimit { limit }` carries whichever bound was reached. Declaring
 precedence and associativity removes the ambiguity and the cost.
 
+A rule can begin with an empty symbol and then its own symbol. Any number of
+empty symbols can then precede the next token, so a graph vertex can lie below
+itself. Each reduction still pops a fixed number of symbols, and the forest
+stays acyclic. If a node could contain itself over the same span, the driver
+leaves out that derivation and marks the node. A complete parse that uses a
+marked node has infinitely many trees, and the driver refuses it with
+`parse aborted: reduction cycle`.
+
 ### Streaming rule identity and selected roots
 
 Two rules can have the same left side and width while giving their
@@ -225,17 +233,17 @@ An external extra retains the terminal flag, extra flag and self-loops,
 including the one in state zero. The tool registers wrapped external leaves
 before constructing the automaton. Callers supplying their own automaton
 must declare those leaves as extras so that shifts and scanner slots agree.
-Native lex modes have a 16-bit scanner mask. More than 16 external tokens
-are refused before the tool constructs the automaton.
+With up to 16 external tokens, a native lex mode holds the scanner mask.
+With more, it holds a number for each distinct set of usable tokens, zero
+for none, and both engines read the set from the state's row in the
+language's external scanner table.
 Use distinct terminals for skipped input and required syntax. The native
 builder refuses to emit a parser when an extra also shifts to a new state.
 In each state the scanner mask and lex mode must enable exactly the
 external tokens usable as lookahead. This also applies to executable
 tables supplied without a grammar snapshot. Extra bits can change which
 token a scanner returns. For example, parsing `a!` can require the external
-`!` as lookahead to reduce the prefix `a` before shifting `!`. The
-automaton builder also checks the 16-slot limit. The two low-level mode
-helpers return an empty vector for a wider mask.
+`!` as lookahead to reduce the prefix `a` before shifting `!`.
 
 The downstream test uses a stateless LR scanner with both a
 required token and a skipped token, alongside a controlled lexer for a

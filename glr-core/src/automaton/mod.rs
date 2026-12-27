@@ -25,18 +25,20 @@ use std::collections::{BTreeMap, BTreeSet};
 ///
 /// Compute `first_follow` from the same grammar. The builder augments the
 /// start rule internally and retains unresolved actions for GLR parsing.
-/// Native lex modes use a 16-bit mask. A grammar declaring more than 16
-/// external tokens returns [`GLRError::StateMachine`] before table construction.
+/// A scanner reports a 16-bit result. A grammar declaring more external
+/// tokens than that can name returns [`GLRError::StateMachine`] before table
+/// construction.
 pub fn build_lr1_automaton(
     grammar: &Grammar,
     first_follow: &FirstFollowSets,
 ) -> Result<ParseTable, GLRError> {
-    if grammar.externals.len() > u16::BITS as usize {
+    // Result zero is reserved, and `u16::MAX` marks a missing result.
+    let most = usize::from(u16::MAX) - 1;
+    if grammar.externals.len() > most {
         return Err(GLRError::StateMachine(format!(
-            "grammar '{}' declares {} external scanner slots. The native lex mode mask supports at most {}",
+            "grammar '{}' declares {} external scanner slots. A scanner result supports at most {most}",
             grammar.name,
             grammar.externals.len(),
-            u16::BITS
         )));
     }
     let partitions = SymbolPartitions::collect(grammar)?;
@@ -266,10 +268,7 @@ pub fn build_lr1_automaton(
 
     // Build precedence tables once
     let rule_count = augmented_grammar.all_rules().count() as u32;
-    // token_count includes EOF (symbol 0 in table) plus all regular tokens.
-    let token_count = (internal_tokens.len() + 1) as u32;
-    let prec_tables =
-        build_prec_tables(augmented_grammar, &symbol_to_index, token_count, rule_count);
+    let prec_tables = build_prec_tables(augmented_grammar, rule_count);
 
     // Calculate the first non-terminal index
     // Terminals are: EOF + internal tokens + external tokens.
@@ -336,9 +335,7 @@ pub fn build_lr1_automaton(
                     rules: &indexed_rules,
                 });
             let mut decisions = cell.iter().filter_map(|a| match a {
-                Action::Reduce(r) => {
-                    Some(decide_with_precedence(symbol_idx, r.0, &prec_tables, shift))
-                }
+                Action::Reduce(r) => Some(decide_with_precedence(r.0, &prec_tables, shift)),
                 _ => None,
             });
             let Some(first) = decisions.next() else {

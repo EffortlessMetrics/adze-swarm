@@ -434,7 +434,9 @@ fn targets(table: &ParseTable, state: usize, symbol: &Symbol) -> Vec<StateId> {
 
 #[cfg(test)]
 mod tests {
-    use crate::pure_rust_builder::{BuildOptions, BuildWarning, build_crate_grammars};
+    use crate::pure_rust_builder::{
+        BuildOptions, BuildWarning, ScannerBuild, build_crate_grammars,
+    };
     use std::path::Path;
 
     /// The conflicts of a grammar as text, and its conflict warning.
@@ -448,11 +450,18 @@ mod tests {
             compress_tables: true,
         };
         let mut found = None;
-        let results = build_crate_grammars(Path::new("lib.rs"), &file, None, options, |warning| {
-            if let BuildWarning::Conflict(text) = warning {
-                assert!(found.replace(text.to_owned()).is_none());
-            }
-        })
+        let results = build_crate_grammars(
+            Path::new("lib.rs"),
+            &file,
+            None,
+            options,
+            ScannerBuild::Scanner,
+            |warning| {
+                if let BuildWarning::Conflict(text) = warning {
+                    assert!(found.replace(text.to_owned()).is_none());
+                }
+            },
+        )
         .unwrap();
         let stats = &results[0].build_stats;
         let cells: usize = stats.conflicts.iter().map(|conflict| conflict.cells).sum();

@@ -92,8 +92,10 @@
 //! Both names denote the same type; new code may prefer the friendly names.
 
 /// Private implementation details exposed for macro use only.
+#[doc(hidden)]
 pub mod __private;
 /// Concurrency caps for thread pools and parallel operations
+#[doc(hidden)]
 pub mod concurrency_caps;
 /// Formatting helpers for parser diagnostics.
 pub(crate) mod diagnostic_format;
@@ -105,31 +107,34 @@ pub mod extract_budget;
 /// FFI bindings and types for Tree-sitter compatibility.
 pub mod ffi;
 /// Field mapping support for parse trees.
+#[doc(hidden)]
 pub mod field_tree;
 /// Lexer abstraction for TokenSource trait
+#[doc(hidden)]
 pub mod lex;
 /// Line and column position tracking utilities.
 pub mod linecol;
 /// Memory pool for efficient allocation and reuse
+#[doc(hidden)]
 pub mod pool;
 /// Tree-sitter format constants and helpers
 pub mod ts_format;
 
-// Stable, documented entry points for public API
-// These re-exports are guaranteed stable across minor versions
+// Compatibility names for the C-shaped symbol type.
 pub use ffi::TSSymbol;
 /// Type alias for symbol identifiers.
 pub type SymbolId = TSSymbol;
 
+// These report which Cargo features were enabled. Generated parsers pick
+// their engine from the decoded table, so these are not a way to learn or
+// choose the engine. Hidden for 0.10.0, still callable (#871).
 /// Parser backend selection, feature profiles, and governance utilities.
+#[doc(hidden)]
 pub use parser_selection::{
     ParserBackend, ParserFeatureProfile, bdd_progress_report_for_current_profile,
     bdd_status_line_for_current_profile, current_backend_for, parser_feature_profile_for_runtime,
     runtime_governance_snapshot,
 };
-
-// Stable re-exports for core functionality
-// Note: ts_compat is already declared below as a module, not a re-export
 
 /// GLR incremental parsing types (requires `pure-rust` feature).
 #[cfg(feature = "pure-rust")]
@@ -168,10 +173,8 @@ pub use glr_incremental::{Edit, GLRToken, IncrementalGLRParser};
 #[cfg(feature = "pure-rust")]
 pub use pure_parser::{ParsedNode, ParsedNodeBuilder};
 
-// Additional stable re-exports can be added here as needed
-// DO NOT move or remove existing re-exports
-
 /// Lexer implementation and token types.
+#[doc(hidden)]
 pub mod lexer;
 /// Registry for managing external scanners.
 pub mod scanner_registry;
@@ -186,37 +189,50 @@ pub mod parser {
     pub use super::parser_v4::*;
 }
 /// Error recovery strategies for parsing.
+#[doc(hidden)]
 pub mod error_recovery;
 /// Error reporting utilities.
+#[doc(hidden)]
 pub mod error_reporting;
 /// GLR parse forest representation.
 #[cfg(feature = "pure-rust")]
+#[doc(hidden)]
 pub mod glr_forest;
 /// Incremental parsing support for GLR.
 #[cfg(feature = "pure-rust")]
 pub mod glr_incremental;
 /// Lexer specialized for GLR parsing.
+#[doc(hidden)]
 pub mod glr_lexer;
 /// Legacy GLR parser for direct and incremental callers. Generated
 /// entry points use the core driver, including for synthetic languages
 /// without a generated lexer.
+#[doc(hidden)]
 pub mod glr_parser;
 /// Query support for GLR parse forests.
+#[doc(hidden)]
 pub mod glr_query;
-#[cfg(all(feature = "glr", feature = "pure-rust", feature = "external_scanners"))]
+#[cfg(all(feature = "glr", feature = "pure-rust"))]
+#[doc(hidden)]
 pub mod glr_streaming_external_scanner;
 #[cfg(all(feature = "glr", feature = "pure-rust"))]
+#[doc(hidden)]
 pub mod glr_streaming_internal_lexer;
 #[cfg(all(feature = "glr", feature = "pure-rust"))]
+#[doc(hidden)]
 pub mod glr_streaming_lex_contract;
 #[cfg(all(feature = "glr", feature = "pure-rust"))]
+#[doc(hidden)]
 pub mod glr_streaming_runtime;
 /// Bridge between GLR parser and Tree-sitter trees.
+#[doc(hidden)]
 pub mod glr_tree_bridge;
 /// Validation utilities for GLR parsing.
+#[doc(hidden)]
 pub mod glr_validation;
 /// Bridge for converting between parse representations.
 #[cfg(feature = "pure-rust")]
+#[doc(hidden)]
 pub mod tree_bridge;
 // pub mod glr_visualization; // TODO: Update for new GLRStack structure
 /// Decoder for compressed parse tables.
@@ -228,8 +244,10 @@ pub mod document;
 
 /// Authoritative native identity for checked generated entrypoints.
 #[cfg(feature = "pure-rust")]
+#[doc(hidden)]
 pub mod generated_identity;
 /// Co-generated Rust language metadata outside the native ABI.
+#[doc(hidden)]
 pub mod generated_schema;
 /// JSON grammar format support.
 #[cfg(feature = "pure-rust")]
@@ -239,10 +257,12 @@ pub mod optimizations;
 
 // Current parser version
 /// Arena allocator for parse tree nodes.
+#[doc(hidden)]
 pub mod arena_allocator;
 /// Arena-allocated parse tree node.
 pub mod node;
 /// Parser backend selection logic.
+#[doc(hidden)]
 pub mod parser_selection;
 /// Version 4 parser: document/`ParseNode` substrate and adapter, not
 /// the canonical GLR engine (that is `adze_glr_core::Driver`, #895).
@@ -262,22 +282,24 @@ pub mod pure_parser;
 #[cfg(feature = "pure-rust")]
 pub mod query;
 /// Stack pooling for efficient parsing.
+#[doc(hidden)]
 pub mod stack_pool;
 /// Tree node data structure for arena allocation.
+#[doc(hidden)]
 pub mod tree_node_data;
 // #[cfg(feature = "serialization")]
 /// Tree serialization utilities.
 #[cfg(feature = "serialization")]
 pub mod serialization;
+/// SIMD-accelerated lexer module.
+#[doc(hidden)]
+#[path = "simd_lexer_v2.rs"]
+pub mod simd_lexer;
 /// Subtree representation and utilities.
+#[doc(hidden)]
 pub mod subtree;
 /// Tree visitor pattern implementations.
 pub mod visitor;
-/// SIMD-accelerated lexer module.
-pub mod simd_lexer {
-    pub use super::simd_lexer_v2::*;
-}
-mod simd_lexer_v2;
 
 // Tree-sitter compatibility API
 #[cfg(feature = "ts-compat")]
@@ -1367,6 +1389,38 @@ fn repeat_child_select(node: &crate::pure_parser::ParsedNode) -> RepeatChild {
     RepeatChild::Element
 }
 
+/// The generated rule `X_vec_contents` labels each of its elements
+/// `X_vec_element`. Both names must agree: a separator can bring a field of its
+/// own, and an independent grammar can label its elements in any way.
+fn is_generated_element(list: &str, field: Option<&str>) -> bool {
+    let list = list.strip_suffix("_vec_contents");
+    list.is_some() && list == field.and_then(|name| name.strip_suffix("_vec_element"))
+}
+
+/// Selection inside a generated list. A separator can be a named node, and a
+/// hidden wrapper around it can leave its own field on that node. Neither
+/// makes it an element.
+#[cfg(feature = "pure-rust")]
+fn generated_child_select(node: &crate::pure_parser::ParsedNode, element: u16) -> RepeatChild {
+    if node.is_extra {
+        RepeatChild::Skip
+    } else if node.field_id == Some(element) {
+        RepeatChild::Element
+    } else if !node.is_named && node.children.iter().any(|child| !child.is_extra) {
+        RepeatChild::Descend
+    } else {
+        RepeatChild::Skip
+    }
+}
+
+#[cfg(feature = "pure-rust")]
+fn generated_element(node: &crate::pure_parser::ParsedNode) -> Option<u16> {
+    node.children
+        .iter()
+        .find(|child| !child.is_extra && is_generated_element(node.kind(), child.field_name()))
+        .and_then(|child| child.field_id)
+}
+
 /// Strict selection inside a delimited tail container (#1062): only fielded
 /// or named non-extra children are elements; delimiters, extras and empty
 /// sentinels are skipped; nested tails descend further.
@@ -1432,6 +1486,8 @@ fn repeat_inputs(
     enum Selection {
         Top,
         Tail,
+        /// Holds the field of the list's elements.
+        Generated(u16),
     }
 
     let mut pending = Vec::new();
@@ -1455,7 +1511,20 @@ fn repeat_inputs(
                             ));
                             pending.push(Work::Contents(first, at));
                         }
-                        _ => pending.push(Work::Siblings(&node.children, at, Selection::Top)),
+                        // The ambiguous parser keeps the anonymous choice
+                        // around a list that can be empty.
+                        (Some(list), None, None)
+                            if !node.is_named
+                                && list.field_id.is_none()
+                                && generated_element(list).is_some() =>
+                        {
+                            pending.push(Work::Contents(list, at));
+                        }
+                        _ => {
+                            let selection = generated_element(node)
+                                .map_or(Selection::Top, Selection::Generated);
+                            pending.push(Work::Siblings(&node.children, at, selection));
+                        }
                     }
                 }
                 Work::Siblings(children, at, selection) => {
@@ -1465,12 +1534,13 @@ fn repeat_inputs(
                     let action = match selection {
                         Selection::Top => repeat_child_select(child),
                         Selection::Tail => repeat_tail_child_select(child),
+                        Selection::Generated(element) => generated_child_select(child, element),
                     };
                     if !rest.is_empty() {
                         // A skipped delimiter or extra never changes the
                         // location supplied to an absent tail element.
                         let next = if child.is_extra
-                            || (matches!(selection, Selection::Tail) && action == RepeatChild::Skip)
+                            || (!matches!(selection, Selection::Top) && action == RepeatChild::Skip)
                         {
                             at
                         } else {
@@ -1481,7 +1551,11 @@ fn repeat_inputs(
                     match action {
                         RepeatChild::Element => return Some(repeat_element_input(child, at)),
                         RepeatChild::Descend => {
-                            pending.push(Work::Siblings(&child.children, at, Selection::Tail));
+                            let inside = match selection {
+                                Selection::Top | Selection::Tail => Selection::Tail,
+                                generated => generated,
+                            };
+                            pending.push(Work::Siblings(&child.children, at, inside));
                         }
                         RepeatChild::Skip => {}
                     }
@@ -1499,11 +1573,18 @@ fn repeat_inputs(
 ) -> impl Iterator<Item = (Option<crate::tree_sitter::Node<'_>>, usize)> {
     let mut cursor = node.map(|n| n.walk());
     let mut more = cursor.as_mut().is_some_and(|c| c.goto_first_child());
+    let mut generated = false;
     std::iter::from_fn(move || {
         let c = cursor.as_mut()?;
         while more {
             let child = c.node();
-            let keep = c.field_name().is_some() || child.is_named();
+            // A generated list starts with an element. From there on, a named
+            // node without the element field is a separator.
+            let field = c.field_name();
+            let element = node.is_some_and(|list| is_generated_element(list.kind(), field));
+            generated |= element;
+            let keep = !child.is_extra()
+                && (element || (!generated && (field.is_some() || child.is_named())));
             let at = last_idx;
             last_idx = child.end_byte();
             more = c.goto_next_sibling();
@@ -1923,6 +2004,10 @@ impl_extract_for_primitive!(bool);
 pub mod errors {
     // Note: All tree_sitter types are accessed via crate::tree_sitter::
     // The crate-level re-exports handle the feature-gated backend selection.
+
+    /// Payload of [`ParseErrorReason::InvalidLanguageIdentity`].
+    #[cfg(feature = "pure-rust")]
+    pub use crate::generated_identity::NativeIdentityError;
 
     /// The deterministic LR parser exhausted its credit without admitted progress.
     ///

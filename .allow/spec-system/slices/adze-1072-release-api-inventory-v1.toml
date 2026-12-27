@@ -11,10 +11,10 @@ owned_seams = [
     "xtask/src/release_api.rs",
     "xtask/src/release_api",
     "xtask/tests/api_consumer.rs",
-    "xtask/tests/api_consumer",
-    "policy/release-api.toml",
 ]
 shared_seams = [
+    "policy/release-api.toml",
+    "xtask/tests/api_consumer",
     "runtime/src/optimizations.rs",
     "docs/status/api-snapshot/release-index.json",
     "docs/status/api-snapshot/adze-default.json",

@@ -176,6 +176,20 @@ impl ForestNode {
     }
 }
 
+// Free descendants in a loop. The derived drop uses a call frame per level.
+impl Drop for ForestNode {
+    fn drop(&mut self) {
+        let mut pending = std::mem::take(&mut self.alternatives);
+        while let Some(alternative) = pending.pop() {
+            for child in alternative.children {
+                if let Some(mut node) = Arc::into_inner(child) {
+                    pending.append(&mut node.alternatives);
+                }
+            }
+        }
+    }
+}
+
 /// An alternative parse for a forest node
 #[derive(Debug, Clone)]
 pub struct ForkAlternative {
@@ -638,30 +652,44 @@ fn forest_from_subtree(
     fork_id: usize,
     tokens: &[GLRToken],
 ) -> Arc<ForestNode> {
+    struct Open<'a> {
+        subtree: &'a Arc<Subtree>,
+        first_token: usize,
+        children: Vec<Arc<ForestNode>>,
+    }
+    let open = |subtree, first_token| Open {
+        subtree,
+        first_token,
+        children: Vec::new(),
+    };
+
     // Adjacent terminals can share a byte boundary, and synthetic tokens can
     // have zero width. Track terminal order separately for each derivation.
-    fn walk(
-        subtree: &Arc<Subtree>,
-        fork_id: usize,
-        tokens: &[GLRToken],
-        cursor: &mut usize,
-    ) -> Arc<ForestNode> {
-        let start = *cursor;
-        let children = subtree
-            .children
-            .iter()
-            .map(|edge| walk(&edge.subtree, fork_id, tokens, cursor))
-            .collect();
+    let mut cursor = 0;
+    let mut current = open(subtree, cursor);
+    // The ancestors of `current`. A left-recursive rule adds a level per
+    // item, so long input must not use the call stack.
+    let mut ancestors: Vec<Open<'_>> = Vec::new();
+    loop {
+        if let Some(edge) = current.subtree.children.get(current.children.len()) {
+            ancestors.push(std::mem::replace(&mut current, open(&edge.subtree, cursor)));
+            continue;
+        }
+        let Open {
+            subtree,
+            first_token,
+            children,
+        } = current;
         let byte_range = subtree.node.byte_range.clone();
         if subtree.children.is_empty()
-            && tokens.get(start).is_some_and(|token| {
+            && tokens.get(first_token).is_some_and(|token| {
                 token.symbol == subtree.node.symbol_id
                     && byte_range == (token.start_byte..token.end_byte)
             })
         {
-            *cursor += 1;
+            cursor += 1;
         }
-        Arc::new(ForestNode {
+        let node = Arc::new(ForestNode {
             symbol: subtree.node.symbol_id,
             alternatives: vec![ForkAlternative {
                 fork_id,
@@ -670,11 +698,15 @@ fn forest_from_subtree(
                 subtree: Arc::clone(subtree),
             }],
             byte_range,
-            token_range: start..*cursor,
+            token_range: first_token..cursor,
             cached_subtree: Some(Arc::clone(subtree)),
-        })
+        });
+        let Some(parent) = ancestors.pop() else {
+            return node;
+        };
+        current = parent;
+        current.children.push(node);
     }
-    walk(subtree, fork_id, tokens, &mut 0)
 }
 
 #[cfg(test)]

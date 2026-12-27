@@ -110,7 +110,12 @@ class PinnedGraph(unittest.TestCase):
         self.assertEqual("failed", report["status"])
         self.assertEqual(report["findings"], worklist["findings"])
         self.assertIn(code, [f["code"] for f in report["findings"]], report["findings"])
-        self.assertEqual({"repair"}, {item["kind"] for item in worklist["work_items"]})
+        kinds = {item["kind"] for item in worklist["work_items"]}
+        if {f["code"] for f in report["findings"]} <= graph.ADVISORY:
+            # An overlap leaves the requirements readable, so open work stays listed.
+            self.assertLess({"repair"}, kinds)
+        else:
+            self.assertEqual({"repair"}, kinds)
 
     def test_actual_explanation_preserves_native_artifact_and_spec_requirements(self):
         self.assertEqual(["ADZE-SPEC-0003"], [a["id"] for a in self.actual["artifacts"]])
@@ -135,7 +140,7 @@ class PinnedGraph(unittest.TestCase):
     def test_real_pilots_share_a_requirement_without_promoting_it(self):
         name = "ADZE-SPEC-0003#canonical-parse-product"
         report, work = graph.inspect(ROOT, ROOT / graph.ADAPTER, self.revision)
-        self.assertFalse(report["findings"])
+        self.assertLessEqual({f["code"] for f in report["findings"]}, graph.ADVISORY)
         pilots = {"adze.slice.870.query-captures.v1", "adze.slice.875.typed-diagnostics.v1"}
         view = graph.explain(report, name)
         self.assertEqual([name], [r["id"] for r in view["requirements"]])
@@ -145,7 +150,7 @@ class PinnedGraph(unittest.TestCase):
             self.assertEqual(identity, item["id"])
             self.assertTrue((ROOT / item["path"]).is_file())
             self.assertEqual("unchanged", item["support_claim"]["state"])
-        [row] = [w for w in work["work_items"] if w["requirement_id"] == name]
+        [row] = [w for w in work["work_items"] if w.get("requirement_id") == name]
         self.assertEqual("implementation_outstanding", row["kind"])
         self.assertTrue(pilots <= set(row["slice_ids"]))
 
@@ -187,6 +192,27 @@ class PinnedGraph(unittest.TestCase):
         self.assertEqual(native, graph.explain(report, "ADZE-SPEC-0011", native))
         with self.assertRaisesRegex(ValueError, "no spec graph"):
             graph.explain(report, f"{SPEC}#missing")
+
+    def test_explain_reports_an_overlap_but_refuses_a_broken_graph(self):
+        adapter = self.root / graph.ADAPTER
+        adapter.parent.mkdir(parents=True)
+        shutil.copy2(ROOT / graph.ADAPTER, adapter)
+
+        def run(*args):
+            return subprocess.run([sys.executable, "-B", ROOT / "scripts/spec_graph.py", self.revision, *args],
+                                  cwd=self.root, capture_output=True, text=True)
+
+        self.second.write_text(self.right.replace("runtime/src/diagnostic.rs", "runtime/tests/query.rs"))
+        result = run("--explain", REQ)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("seam_overlap", result.stderr)
+        self.assertEqual(REQ, json.loads(result.stdout)["id"])
+        self.assertEqual(1, run().returncode)
+        self.second.write_text(self.right.replace(f'requirement_id = "{REQ}"', f'requirement_id = "{SPEC}#none"'))
+        result = run("--explain", REQ)
+        self.assertEqual(1, result.returncode)
+        self.assertIn("unknown_requirement", result.stderr)
+        self.assertEqual("", result.stdout)
 
     def test_one_slice_can_link_two_specs_and_input_identity_covers_text(self):
         other = "ADZE-SPEC-0043"

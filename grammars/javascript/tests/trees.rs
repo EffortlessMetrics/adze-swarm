@@ -293,6 +293,64 @@ fn test_modules_match_the_expected_tree() {
 }
 
 #[test]
+fn test_number_forms_match_the_expected_tree() {
+    assert_trees(&[
+        ("a = 10n + 0xFFn;", "(= a (+ 10n 0xFFn))"),
+        ("a = 1_000n;", "(= a 1_000n)"),
+        ("a = 0XFF + 0B11 + 0O17;", "(= a (+ (+ 0XFF 0B11) 0O17))"),
+        (
+            "a = 1_000.5 + 1_0e1_0 + 1_0.0_1;",
+            "(= a (+ (+ 1_000.5 1_0e1_0) 1_0.0_1))",
+        ),
+        (
+            "x = 1..toFixed() + 1.5.toFixed();",
+            "(= x (+ (call (. 1. toFixed)) (call (. 1.5 toFixed))))",
+        ),
+        (
+            "a = { 1n: b, 0XA: c };",
+            "(= a (object (prop 1n b) (prop 0XA c)))",
+        ),
+    ]);
+}
+
+#[test]
+fn test_names_and_spaces_outside_ascii_match_the_expected_tree() {
+    assert_trees(&[
+        ("var é = 名前.ключ;", "(var (= é (. 名前 ключ)))"),
+        ("class B { #é = 1; }", "(class B _ (field #é 1))"),
+        ("a =\u{a0}1;", "(= a 1)"),
+        ("\u{feff}a;", "a"),
+        ("x = `é${é}`;", "(= x (template «é» é «»))"),
+        ("if (éa) in_;", "(if éa in_)"),
+        ("\u{2003}a\u{2028}+ b;", "(+ a b)"),
+    ]);
+}
+
+#[test]
+fn test_private_checks_new_target_and_module_strings_match_the_expected_tree() {
+    assert_trees(&[
+        (
+            "function F() { if (!new.target) return new F(); }",
+            "(function F (params) (block (if (! (. new target)) (return (new F)))))",
+        ),
+        (
+            "class A { #x = 1; static is(o) { return #x in o && !(#x in this); } }",
+            "(class A _ (field #x 1) (static-method is (params o) (block (return (&& (in #x o) (! (in #x this)))))))",
+        ),
+        (
+            r#"import { "a-b" as b } from "m";"#,
+            r#"(import (name "a-b" b) "m")"#,
+        ),
+        (
+            r#"import { b } from "m"; export { b as "c d" };"#,
+            r#"(import (name b b) "m")
+(export (name b "c d"))"#,
+        ),
+        (r#"export * as "x y" from "m";"#, r#"(export* "x y" "m")"#),
+    ]);
+}
+
+#[test]
 fn test_malformed_programs_are_rejected() {
     for source in [
         "a b;",
@@ -318,6 +376,10 @@ fn test_malformed_programs_are_rejected() {
         "-a = 1;",
         "a++ = 1;",
         "break a b;",
+        "a = 1_000m;",
+        "a = 1.5n;",
+        "a = #x;",
+        "a = #x + b;",
         "for (const x ofitems) {}",
         "for (x of a, b) {}",
         "f() of;",
@@ -332,16 +394,10 @@ fn test_malformed_programs_are_rejected() {
 #[test]
 fn test_documented_unsupported_forms_are_rejected() {
     for source in [
-        "a = new.target;",
-        "a = 10n;",
         "async = 1;",
-        "var é = 1;",
         "x = {} + 1;",
         "a = class {} || b;",
-        "import { \"a\" as b } from \"m\";",
         "a = <b>c</b>;",
-        "a = 0XFF;",
-        "a = 1_000.5;",
         "a = b?.5:0;",
         "a = b && {} || c;",
         "{ if (a) b }",

@@ -28,15 +28,14 @@ fn build_lex_modes_matching(
     external_scanner_states: &[Vec<bool>],
     eligible: impl Fn(&Action) -> bool,
 ) -> Vec<LexMode> {
-    // The fallible automaton builder diagnoses excessive width before
-    // constructing rows. Legacy callers can also supply masks directly.
-    // Never return a partial vector or wrap a high bit into another slot.
-    if external_scanner_states
+    // A mask has one bit per scanner slot. A grammar with more slots gets a
+    // number for each distinct set instead, and readers take the slots from
+    // `external_scanner_states`. Use one form for all states, so that a
+    // number is never mistaken for a mask.
+    let masked = external_scanner_states
         .iter()
-        .any(|slots| slots.len() > u16::BITS as usize)
-    {
-        return Vec::new();
-    }
+        .all(|slots| slots.len() <= u16::BITS as usize);
+    let mut sets: BTreeMap<&[bool], u16> = BTreeMap::new();
     let mut signature_to_lex_state: BTreeMap<Vec<u16>, u16> = BTreeMap::new();
     let mut next_lex_state = 0u16;
 
@@ -57,16 +56,20 @@ fn build_lex_modes_matching(
                 id
             });
 
-            let external_lex_state =
+            let external_lex_state = if masked {
                 ext_states
                     .iter()
                     .enumerate()
-                    .fold(
-                        0u16,
-                        |mask, (idx, active)| {
-                            if *active { mask | (1u16 << idx) } else { mask }
-                        },
-                    );
+                    .filter(|(_, active)| **active)
+                    .fold(0u16, |mask, (slot, _)| mask | (1u16 << slot))
+            } else if ext_states.contains(&true) {
+                // Zero means that no slot is usable. State IDs are 16-bit,
+                // so only a table without a valid state could saturate.
+                let next = u16::try_from(sets.len() + 1).unwrap_or(u16::MAX);
+                *sets.entry(ext_states).or_insert(next)
+            } else {
+                0
+            };
 
             LexMode {
                 lex_state,

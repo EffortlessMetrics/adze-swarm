@@ -145,28 +145,26 @@ fn node(start: usize, end: usize, children: Vec<ParsedNode>) -> ParsedNode {
 
 #[test]
 fn test_walkers_keep_visit_order_and_actions() {
-    let error = ParsedNode::builder(1, vec![], 5, 6).is_error(true).build();
-    // Skip the children at 2, stop at 4 without leaving it, report the error.
+    let error = ParsedNode::builder(1, vec![], 1, 2).is_error(true).build();
+    // Skip the children at 2, report the error, stop the walk at 4.
     let root = node(
         0,
         6,
         vec![
             node(0, 1, vec![]),
+            error,
             node(2, 4, vec![node(3, 4, vec![])]),
             node(4, 5, vec![node(4, 5, vec![])]),
-            error,
+            node(5, 6, vec![]),
         ],
     );
     let source = b"abcdef";
     let mut trace = Trace::default();
     TreeWalker::new(source).walk(&root, &mut trace);
-    assert_eq!(
-        trace.0,
-        ["+0", "+0", "a", "-0", "+2", "-2", "+4", "error", "-0"]
-    );
+    assert_eq!(trace.0, ["+0", "+0", "a", "-0", "error", "+2", "-2", "+4"]);
     assert_eq!(
         TransformWalker::new(source).walk(&root, &mut Text),
-        "(a (d) (e) error)"
+        "(a error (d) (e) f)"
     );
 }
 

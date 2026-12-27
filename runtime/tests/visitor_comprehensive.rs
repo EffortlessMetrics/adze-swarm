@@ -225,10 +225,8 @@ fn tree_walker_stop_action() {
     let walker = TreeWalker::new(&source);
     let mut v = StopAt2 { count: 0 };
     walker.walk(&root, &mut v);
-    // In the DFS walker, Stop returns from walk_node for the current node
-    // but the parent's child loop continues with remaining siblings.
-    // root(6)→count=1→Continue, a(1)→count=2→Stop, mid(4)→count=3→Stop, d(5)→count=4→Stop
-    assert_eq!(v.count, 4);
+    // root(6)→count=1→Continue, a(1)→count=2→Stop
+    assert_eq!(v.count, 2);
 }
 
 #[test]

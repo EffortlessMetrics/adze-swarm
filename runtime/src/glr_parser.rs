@@ -1230,24 +1230,32 @@ impl GLRParser {
         }
     }
 
-    /// Get expected symbols at current parse state
+    /// Get the symbols that at least one live stack has an action for.
+    ///
+    /// The result is sorted by symbol ID.
     pub fn expected_symbols(&self) -> Vec<SymbolId> {
-        let mut symbols = Vec::new();
-
-        for stack in &self.stacks {
-            let state = stack.current_state();
-
-            // Check all possible actions from this state
-            for symbol in self.table.symbol_to_index.keys() {
-                if let Some(_action) = self.get_action(state, *symbol)
-                    && !symbols.contains(symbol)
-                {
-                    symbols.push(*symbol);
-                }
-            }
-        }
-
+        let mut symbols: Vec<SymbolId> = self
+            .table
+            .symbol_to_index
+            .iter()
+            .filter(|&(_, &column)| {
+                self.stacks.iter().any(|stack| {
+                    self.table
+                        .action_table
+                        .get(stack.current_state().0 as usize)
+                        .and_then(|row| row.get(column))
+                        .is_some_and(|cell| cell.iter().any(Action::uses_lookahead))
+                })
+            })
+            .map(|(&symbol, _)| symbol)
+            .collect();
+        symbols.sort_unstable();
         symbols
+    }
+
+    /// Whether the parse table has an action column for `symbol`.
+    pub(crate) fn knows_symbol(&self, symbol: SymbolId) -> bool {
+        self.table.symbol_to_index.contains_key(&symbol)
     }
 
     /// Return the grammar name for a symbol when one is available.

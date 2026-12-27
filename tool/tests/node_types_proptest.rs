@@ -608,8 +608,8 @@ proptest! {
         let unnamed_count = entries.iter().filter(|e| {
             e.get("named").and_then(|n| n.as_bool()) == Some(false)
         }).count();
-        // nr named rules + nt unnamed string tokens
-        prop_assert_eq!(named_count, nr, "Named entry count mismatch");
+        // nr rules + the named IDENT token + nt unnamed string tokens
+        prop_assert_eq!(named_count, nr + 1, "Named entry count mismatch");
         prop_assert_eq!(unnamed_count, nt, "Unnamed entry count mismatch");
     }
 

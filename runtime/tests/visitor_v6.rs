@@ -55,9 +55,8 @@ fn stop_dfs_at_first_child() {
     }
     let mut v = V(0);
     TreeWalker::new(&src).walk(&root, &mut v);
-    // DFS Stop returns from current walk_node; parent's sibling loop continues.
-    // root→Continue, a→Stop, mid→Stop, d→Stop  ⇒  4
-    assert_eq!(v.0, 4);
+    // root→Continue, a→Stop  ⇒  2
+    assert_eq!(v.0, 2);
 }
 
 #[test]
@@ -81,7 +80,7 @@ fn stop_bfs_at_first_child() {
 }
 
 #[test]
-fn stop_prevents_leave_on_stopped_node_dfs() {
+fn stop_prevents_every_later_leave_dfs() {
     let (root, src) = sample_tree();
     struct V {
         left: usize,
@@ -100,9 +99,8 @@ fn stop_prevents_leave_on_stopped_node_dfs() {
     }
     let mut v = V { left: 0 };
     TreeWalker::new(&src).walk(&root, &mut v);
-    // leave_node NOT called for the node that returned Stop.
-    // Leaves called for: root, mid, b, c, d ⇒ count depends on DFS traversal.
-    assert!(v.left > 0);
+    // leave_node is not called for the node that returned Stop, nor for root.
+    assert_eq!(v.left, 0);
 }
 
 #[test]
