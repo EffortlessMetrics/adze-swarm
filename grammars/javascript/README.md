@@ -17,9 +17,10 @@ and [the support matrix](../../docs/status/SUPPORT_TIERS.md).
   blocks. Object literals with shorthand, computed names and methods.
 - `if`, `for`, `for-in`, `for-of`, `for await`, `while`, `do`, `switch`, `try`,
   labels, `break`, `continue`, `return` and `throw`.
-- `import` and `export` declarations, `import()` and `import.meta`.
-- Template literals, regular expression literals, numbers in every base, and
-  line and block comments.
+- `import` and `export` declarations, `import()`, `import.meta`
+  and `new.target`.
+- Template literals, regular expression literals, numbers and BigInts in every
+  base, and line and block comments. Names can use letters outside ASCII.
 
 The last semicolon can be left out before a closing brace and at the end of the
 file, unless it belongs to the body of an `if` or loop without braces.
@@ -37,11 +38,9 @@ return a recovered root beside its errors.
 - **A newline does not end a statement.** `a = 1` followed by `b = 2` on the
   next line is a syntax error. Automatic semicolon insertion depends on the line
   break, which needs an external scanner.
-- These forms are rejected: JSX, `new.target`, BigInt literals, a class or
-  object literal as the left operand of a binary operator, string names in
-  `import` and `export` lists, `async` used as an ordinary name, identifiers
-  outside ASCII, uppercase number prefixes such as `0XFF`, fractions with
-  separators such as `1_000.5`, and `a?.5:b` without a space after `?`.
+- These forms are rejected: JSX, a class or object literal as the left operand
+  of a binary operator, `async` used as an ordinary name, `\u` escapes in names,
+  and `a?.5:b` without a space after `?`.
 - Some invalid programs are accepted. The `Identifier` token does not exclude
   every reserved word. Patterns such as `(a + b) => 1` and targets such as `a?.b
   = 1` are not checked after parsing. The last statement of a `case` may omit
