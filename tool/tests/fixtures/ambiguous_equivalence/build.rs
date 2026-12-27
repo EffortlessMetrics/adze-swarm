@@ -96,12 +96,13 @@ fn upstream(spec: &Spec) -> String {
                         })
                         .collect();
                     let sequence = json!({"type": "SEQ", "members": members});
-                    match production.level {
-                        Some(level) => {
-                            json!({"type": "PREC_LEFT", "value": level, "content": sequence})
-                        }
-                        None => sequence,
-                    }
+                    let (kind, value) = match (production.level, production.score) {
+                        (Some(level), None) => ("PREC_LEFT", level),
+                        (None, Some(score)) => ("PREC_DYNAMIC", score),
+                        (None, None) => return sequence,
+                        (Some(_), Some(_)) => panic!("{owner}: a level and a score"),
+                    };
+                    json!({"type": kind, "value": value, "content": sequence})
                 })
                 .collect();
             let choice = json!({"type": "CHOICE", "members": members});
@@ -181,7 +182,10 @@ fn native(spec: &Spec) -> Grammar {
                     None => Symbol::Terminal(ids[symbol]),
                 })
                 .collect(),
-            precedence: production.level.map(PrecedenceKind::Static),
+            precedence: production
+                .level
+                .map(PrecedenceKind::Static)
+                .or(production.score.map(PrecedenceKind::Dynamic)),
             associativity: production.level.map(|_| Associativity::Left),
             fields: production
                 .rhs

@@ -54,10 +54,15 @@ impl AbiLanguageBuilder<'_> {
     /// agreeing on a score have none in this layout.
     fn dynamic_precedences(&self) -> crate::Result<BTreeMap<u16, i8>> {
         let mut scores: BTreeMap<u16, Option<i16>> = BTreeMap::new();
-        for rule in self.grammar.all_rules() {
+        for (index, rule) in self.grammar.all_rules().enumerate() {
             let score = match rule.precedence {
                 Some(PrecedenceKind::Dynamic(level)) => level,
-                _ => 0,
+                Some(PrecedenceKind::Static(_)) => 0,
+                // Only a `StepPrecedences` score reaches the table this way.
+                None => {
+                    let scores = &self.parse_table.dynamic_prec_by_rule;
+                    scores.get(index).copied().unwrap_or(0)
+                }
             };
             scores
                 .entry(rule.production_id.0)
@@ -86,13 +91,18 @@ impl AbiLanguageBuilder<'_> {
             .all_rules()
             .map(|rule| self.checked_rhs_len(rule))
             .collect::<crate::Result<Vec<_>>>()?;
+        let mut scores = self.dynamic_precedences()?;
         let mut out = NativeActions::default();
         // The explicit uncompressed module path owns dense rows. Do not
         // reinterpret a supplied compressed stream, or turn an incomplete
-        // hand-built table into a large rectangular allocation.
-        // Dense records are indexed by action, so they cannot carry a score.
-        let mut scores = self.dynamic_precedences()?;
-        if embedded && self.compressed_tables.is_none() && !widths.is_empty() && scores.is_empty() {
+        // hand-built table into a large rectangular allocation. A dense record
+        // has no room for a score, so a scored grammar keeps the pair stream.
+        if embedded
+            && !self.pair_stream
+            && self.compressed_tables.is_none()
+            && !widths.is_empty()
+            && scores.is_empty()
+        {
             out.states = table
                 .action_table
                 .iter()

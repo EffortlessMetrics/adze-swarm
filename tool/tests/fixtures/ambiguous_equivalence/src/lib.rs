@@ -8,6 +8,7 @@
 mod grammars;
 
 use adze::document::{AdzeDocument, AdzeNode, ParseOutcome};
+use adze::glr_parser::SelectionReason;
 use adze::ts_compat::{Language, Parser, Tree};
 use grammars::{SPECS, Spec};
 use std::sync::Arc;
@@ -115,23 +116,27 @@ fn open(field: Option<&str>, out: &mut String) {
     }
 }
 
-/// List every derivation of `text` from `symbol`, straight from the rules.
-fn derivations(spec: &Spec, symbol: &str, text: &str) -> Vec<String> {
+/// List every derivation of `text` from `symbol` with its total score,
+/// straight from the rules.
+fn derivations(spec: &Spec, symbol: &str, text: &str) -> Vec<(String, i32)> {
     let Some(productions) = spec.productions(symbol) else {
         return if symbol == text {
-            vec![text.to_owned()]
+            vec![(text.to_owned(), 0)]
         } else {
             Vec::new()
         };
     };
     productions
         .iter()
-        .flat_map(|production| sequences(spec, production.rhs, text))
-        .map(|children| format!("{symbol}({children})"))
+        .flat_map(|production| {
+            let own = i32::from(production.score.unwrap_or(0));
+            let found = sequences(spec, production.rhs, text).into_iter();
+            found.map(move |(children, score)| (format!("{symbol}({children})"), own + score))
+        })
         .collect()
 }
 
-fn sequences(spec: &Spec, rhs: &[(&str, Option<&str>)], text: &str) -> Vec<String> {
+fn sequences(spec: &Spec, rhs: &[(&str, Option<&str>)], text: &str) -> Vec<(String, i32)> {
     let Some(((symbol, field), rest)) = rhs.split_first() else {
         return Vec::new();
     };
@@ -139,7 +144,7 @@ fn sequences(spec: &Spec, rhs: &[(&str, Option<&str>)], text: &str) -> Vec<Strin
     if rest.is_empty() {
         return derivations(spec, symbol, text)
             .into_iter()
-            .map(|child| format!("{label}{child}"))
+            .map(|(child, score)| (format!("{label}{child}"), score))
             .collect();
     }
     // Every symbol covers at least one byte.
@@ -149,9 +154,9 @@ fn sequences(spec: &Spec, rhs: &[(&str, Option<&str>)], text: &str) -> Vec<Strin
         if heads.is_empty() {
             continue;
         }
-        for tail in sequences(spec, rest, &text[end..]) {
-            for head in &heads {
-                found.push(format!("{label}{head} {tail}"));
+        for (tail, tail_score) in sequences(spec, rest, &text[end..]) {
+            for (head, score) in &heads {
+                found.push((format!("{label}{head} {tail}"), score + tail_score));
             }
         }
     }
@@ -163,19 +168,27 @@ fn both_parsers_choose_a_derivation_and_adze_reports_all() {
     each_input(|case| {
         let (name, source) = (case.spec.name, case.source);
         let mut all = derivations(case.spec, "source_file", source);
+        // The best total wins before any tie is broken.
+        let best = all.iter().map(|(_, score)| *score).max().unwrap();
+        let best: Vec<_> = all
+            .iter()
+            .filter(|(_, score)| *score == best)
+            .cloned()
+            .collect();
         let ranked =
             |rules: &(_, &[grammars::Production])| rules.1.iter().any(|p| p.level.is_some());
         if case.spec.rules.iter().any(ranked) {
             // Levels remove all but one, and both parsers find that one.
             let chosen = case.native_tree();
-            assert!(all.contains(&chosen), "{name} {source}: {chosen}");
-            all = vec![chosen];
-            assert_eq!(all, [case.upstream_tree()], "{name} {source}");
+            all.retain(|(tree, _)| *tree == chosen);
+            assert_eq!(all.len(), 1, "{name} {source}: {chosen}");
+            assert_eq!(chosen, case.upstream_tree(), "{name} {source}");
         }
         assert_eq!(case.document.outcome(), ParseOutcome::Complete);
         assert!(!case.upstream.root_node().has_error(), "{name} {source}");
         for tree in [case.native_tree(), case.upstream_tree()] {
-            assert!(all.contains(&tree), "{name} {source}: {tree}");
+            let chosen = best.iter().any(|(best, _)| *best == tree);
+            assert!(chosen, "{name} {source}: {tree} is not among {best:?}");
         }
 
         // One summary covers the whole input and lists every derivation.
@@ -188,11 +201,12 @@ fn both_parsers_choose_a_derivation_and_adze_reports_all() {
             panic!("{name} {source}: {ambiguities:?}");
         };
         assert_eq!(ambiguity.alternatives.len(), all.len(), "{name} {source}");
-        assert_eq!(
-            ambiguity.selection_reason,
-            adze::glr_parser::SelectionReason::StableStructuralTieBreak,
-            "{name} {source}"
-        );
+        let reason = if best.len() == 1 {
+            SelectionReason::DynamicPrecedence
+        } else {
+            SelectionReason::StableStructuralTieBreak
+        };
+        assert_eq!(ambiguity.selection_reason, reason, "{name} {source}");
         assert!(ambiguity.selected.is_some(), "{name} {source}");
     });
 }

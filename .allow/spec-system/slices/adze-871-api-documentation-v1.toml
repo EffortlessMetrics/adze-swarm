@@ -15,6 +15,7 @@ owned_seams = [
 ]
 shared_seams = [
     "tool/src/cli.rs",
+    "glr-core/src/lexical_commitment.rs",
     "tablegen/src/compress.rs",
     "CONTRIBUTING.md",
     "cli/Cargo.toml",

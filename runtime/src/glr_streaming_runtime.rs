@@ -26,9 +26,11 @@ use adze_ir::{Grammar, SymbolId};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
+mod extras;
 mod fixed_tokens;
 mod forest_symbols;
 mod packed;
+use extras::SkippedExtras;
 pub(crate) use forest_symbols::forest_rule_id;
 #[cfg(test)]
 pub(crate) use forest_symbols::match_rule_id;
@@ -259,13 +261,14 @@ fn parse_streaming_inner(
     let mut driver = Driver::new(&parse_table);
     let mut lex_failure_pos = None;
     let mut invalid_candidate = None;
+    let mut extras = SkippedExtras::default();
     let external_scanner = language
         .external_scanner
         .scan
         .map(|_| make_generated_external_streaming_scanner(language));
     // A scanner may recognize a token right after a comment, so the driver
     // has to see each extra. Only its branch scanner takes them as tokens.
-    let extras = match &external_scanner {
+    let policy = match &external_scanner {
         Some(scanner) if scanner.snapshot().is_ok() => Extras::Return,
         _ => Extras::Skip,
     };
@@ -276,7 +279,9 @@ fn parse_streaming_inner(
         if invalid_candidate.is_some() {
             return None;
         }
-        match driver_candidate(language, source, pos, mode, extras) {
+        match driver_candidate(language, source, pos, mode, policy, |symbol, span| {
+            extras.record(language, symbol, span)
+        }) {
             Ok(token) => {
                 lex_failure_pos = None;
                 Some(token)
@@ -327,7 +332,16 @@ fn parse_streaming_inner(
         }
     };
 
-    materialize_streaming_forest(&forest, language, &parse_table, &parse_table.grammar)
+    let mut parsed = materialize_roots_with_extras(
+        &forest,
+        forest.view().roots(),
+        language,
+        &parse_table,
+        &parse_table.grammar,
+        &extras,
+    )?;
+    parsed.root = extras.around(parsed.root, input.len());
+    Ok(parsed)
 }
 
 /// Select a complete alternative from an already-produced streaming
@@ -368,6 +382,19 @@ fn materialize_roots(
     parse_table: &ParseTable,
     grammar: &Grammar,
 ) -> Result<StreamingGlrParseResult, GlrError> {
+    let extras = SkippedExtras::default();
+    materialize_roots_with_extras(forest, roots, language, parse_table, grammar, &extras)
+}
+
+/// Also place the visible extras that the lexer skipped back into the trees.
+fn materialize_roots_with_extras(
+    forest: &adze_glr_core::Forest,
+    roots: &[u32],
+    language: &'static TSLanguage,
+    parse_table: &ParseTable,
+    grammar: &Grammar,
+    extras: &SkippedExtras,
+) -> Result<StreamingGlrParseResult, GlrError> {
     let view = forest.view();
     if roots.is_empty() {
         return Err(GlrError::Parse(
@@ -378,7 +405,7 @@ fn materialize_roots(
     let mut forests = roots
         .iter()
         .map(|&root| {
-            let trees = RootTrees::new(forest, root, language, parse_table, grammar)?;
+            let trees = RootTrees::new(forest, root, language, parse_table, grammar, extras)?;
             let best = trees.best()?.clone();
             Ok((root, best, trees))
         })

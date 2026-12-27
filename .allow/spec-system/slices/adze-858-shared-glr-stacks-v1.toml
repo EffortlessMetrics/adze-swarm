@@ -11,9 +11,9 @@ owned_seams = [
     "glr-core/src/driver/graph.rs",
     "glr-core/src/driver/tests.rs",
     "glr-core/tests/support/trees.rs",
-    "runtime/src/glr_streaming_runtime/packed.rs",
 ]
 shared_seams = [
+    "runtime/src/glr_streaming_runtime/packed.rs",
     "glr-core/src/forest_view.rs",
     "runtime/src/glr_parser/ambiguity.rs",
     "runtime/tests/streaming_forest_document.rs",

@@ -15,8 +15,10 @@ owned_seams = [
 ]
 shared_seams = [
     "example/src/lib.rs",
+    "glr-core/src/automaton/merge.rs",
     "glr-core/src/driver.rs",
     "glr-core/src/lexical_commitment.rs",
+    "glr-core/tests/merge_shared_tokens.rs",
     "docs/reference/parser-engine-ownership.md",
     "docs/status/api-snapshot/release-index.json",
     ".allow/spec-system/slices/adze-871-api-documentation-v1.toml",

@@ -8,6 +8,7 @@
 
 mod byte_pattern;
 mod dfa;
+mod interference;
 mod shared;
 mod shorthand;
 mod simple;
@@ -20,8 +21,25 @@ use quote::quote;
 use shared::{generate_shared_tokens, generate_word_matchers, shared_tokens, word_matcher_name};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub use interference::lexical_interference;
 #[doc(hidden)]
 pub use shorthand::ascii_shorthand_classes;
+
+/// Distance between the priorities of consecutive explicit lexical precedences.
+///
+/// `token(prec(1, ...))` wins over a longer match of precedence zero, whereas
+/// the priority of an ordinary `token(...)` only breaks a tie in length. A
+/// producer stores an explicit precedence `n` as `n * LEXICAL_PRECEDENCE_STEP`
+/// plus the tie-breaking part, which must stay below half a step.
+pub const LEXICAL_PRECEDENCE_STEP: i16 = 256;
+
+/// Pattern prefix that selects the longest match among all alternatives.
+///
+/// A regex normally prefers its first matching alternative, so `0|0x[0-9]+`
+/// stops after the zero of `0x1`. Tree-sitter tokens instead consume as much
+/// as any alternative allows. The prefix is a no-op flag group in regex
+/// syntax. Lazy repetition has no effect under it.
+pub const LONGEST_MATCH_PREFIX: &str = "(?-U)";
 
 /// A word that cannot be shifted in this mode can still delimit a keyword.
 /// It must never be registered as an eligible candidate in that mode.
@@ -122,6 +140,8 @@ pub(crate) fn try_generate_lexer_with_table(
         .collect::<Vec<_>>();
 
     let unknown_mode_arm = quote! { _ => false, };
+    let step = i32::from(LEXICAL_PRECEDENCE_STEP);
+    let half_step = step / 2;
 
     let is_word_char_fn = if helper_needs.word_char {
         quote! {
@@ -333,6 +353,11 @@ pub(crate) fn try_generate_lexer_with_table(
         #(#regex_token_fns)*
 
         #[inline]
+        fn lexical_band(priority: i16) -> i32 {
+            (i32::from(priority) + #half_step).div_euclid(#step)
+        }
+
+        #[inline]
         fn better_match(
             new_sym: u16,
             new_len: usize,
@@ -341,6 +366,12 @@ pub(crate) fn try_generate_lexer_with_table(
             old_len: usize,
             old_pri: i16,
         ) -> bool {
+            // An explicit lexical precedence outranks length. The priority
+            // of a plain `token(...)` stays inside one band and breaks ties.
+            let (new_band, old_band) = (lexical_band(new_pri), lexical_band(old_pri));
+            if new_band != old_band {
+                return new_band > old_band;
+            }
             if new_len != old_len {
                 return new_len > old_len;
             }
@@ -558,7 +589,7 @@ fn collect_candidates(
             symbol_index: idx as u16,
             text_len: match &token.pattern {
                 TokenPattern::String(text) => Some(text.len()),
-                TokenPattern::Regex(_) => None,
+                TokenPattern::Regex(text) => fixed_text_len(text),
             },
             is_word,
             pattern,
@@ -600,6 +631,34 @@ fn validated_extras(
         checked_candidate(grammar, token, word == Some(*id))?;
     }
     Ok(extras)
+}
+
+/// Longest text of an imported token that is built from literals only, such as
+/// `true: $ => 'true'` or `token(choice('if', 'for'))`. It obeys the word
+/// boundary. The importer captures authored patterns, which do not. Neither
+/// does a pattern with a character class, whoever wrote it.
+fn fixed_text_len(pattern: &str) -> Option<usize> {
+    fn is_text(ast: &Ast) -> bool {
+        match ast {
+            Ast::Empty(_) | Ast::Literal(_) => true,
+            Ast::Repetition(repeated) => is_text(&repeated.ast),
+            Ast::Group(group) => is_text(&group.ast),
+            Ast::Alternation(members) => members.asts.iter().all(is_text),
+            Ast::Concat(parts) => parts.asts.iter().all(is_text),
+            _ => false,
+        }
+    }
+    use regex_syntax::ast::Ast;
+    let text = pattern.strip_prefix(LONGEST_MATCH_PREFIX)?;
+    let ast = regex_syntax::ast::parse::Parser::new().parse(text).ok()?;
+    if !is_text(&ast) {
+        return None;
+    }
+    let hir = regex_syntax::Parser::new().parse(text).ok()?;
+    let properties = hir.properties();
+    (properties.explicit_captures_len() == 0)
+        .then(|| properties.maximum_len())
+        .flatten()
 }
 
 fn checked_candidate(
@@ -694,6 +753,17 @@ pub fn unsupported_pattern_reason(pattern: &TokenPattern, is_word_token: bool) -
         return None;
     }
     Some(pattern_error("token", pattern).to_string())
+}
+
+/// Return the error for a pattern that the emitter cannot represent.
+/// `owner` names the token or rule in the message.
+pub fn unsupported_pattern(
+    owner: &str,
+    pattern: &TokenPattern,
+) -> Option<adze_ir::LexicalPatternError> {
+    pattern_to_candidate(pattern, false)
+        .is_none()
+        .then(|| pattern_error(owner, pattern))
 }
 
 fn pattern_error(owner: &str, pattern: &TokenPattern) -> adze_ir::LexicalPatternError {
