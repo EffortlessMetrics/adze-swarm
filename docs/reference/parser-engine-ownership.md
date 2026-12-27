@@ -236,9 +236,13 @@ Removing a generated lexer cannot reconstruct a differently spelled
 literal or a lexical mode from the token name.
 
 For both GLR inputs an empty production is located at the pending token
-or explicit EOF, including after skipped trivia. An extra that loops in
-the same state advances the cursor without adding a child. A regular
-shift to another state still contributes a grammar child. When recovery
+or explicit EOF, including after skipped trivia. An automatic extra shift
+advances the cursor without adding a child. With either core LR builder,
+an ordinary shift contributes a child even when recursion returns to the
+same state. The driver uses the retained terminal edge to distinguish the
+two. A hand-built table without these edges treats a same-state shift on
+a declared extra as trivia. The native builder still requires separate
+terminals for syntax and skipped input. When recovery
 inserts a token at EOF, the trailing-separator diagnostic applies only
 to a separately shifted comma or semicolon after a prefix that accepts
 EOF without repair. It must be the final nonempty terminal after

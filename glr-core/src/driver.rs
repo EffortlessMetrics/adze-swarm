@@ -420,9 +420,46 @@ impl<'t> Driver<'t> {
         self.last_token_end
     }
 
-    /// Terminals with a real action on at least one of the given stack
-    /// tops. Extras are excluded: they are always lexable and listing them
-    /// as expected tokens would mislead diagnostics.
+    /// The LR builder adds a same-state shift where an extra has no
+    /// ordinary shift. A recursive production can also shift to itself.
+    /// Only the latter has an LR item-set edge in the builder's full
+    /// transition rows. These rows use the ACTION columns (including in
+    /// v2) and zero for absent edges. Never treat a compact or direct
+    /// nonterminal GOTO slot as evidence for a terminal transition.
+    fn automatic_extra_shift(&self, from: StateId, symbol: SymbolId, to: StateId) -> bool {
+        let table = self.tables;
+        if to != from
+            || !(table.extras.contains(&symbol) || table.grammar().extras.contains(&symbol))
+        {
+            return false;
+        }
+        let (Some(&column), Some(row)) = (
+            table.symbol_to_index.get(&symbol),
+            table.goto_table.get(usize::from(from.0)),
+        ) else {
+            return true;
+        };
+        let retained_shift = to.0 != 0
+            && table.goto_indexing == crate::GotoIndexing::NonterminalMap
+            && table.index_to_symbol.get(column) == Some(&symbol)
+            && row.len() == table.index_to_symbol.len()
+            && row.get(column) == Some(&to)
+            && !table.nonterminal_to_index.values().any(|&c| c == column);
+        !retained_shift
+    }
+
+    fn expects_lookahead(&self, state: StateId, symbol: SymbolId, action: &Action) -> bool {
+        match action {
+            Action::Shift(to) => !self.automatic_extra_shift(state, symbol, *to),
+            Action::Fork(actions) => actions
+                .iter()
+                .any(|branch| self.expects_lookahead(state, symbol, branch)),
+            _ => action.uses_lookahead(),
+        }
+    }
+
+    /// Require a real action on at least one stack top. Automatic extras
+    /// alone would mislead diagnostics. A required shift is still expected.
     fn expected_terminals_for_tops(&self, tops: &[StateId]) -> Vec<SymbolId> {
         let mut expected = Vec::new();
         // Symbol ids can be sparse in hand-built tables, so visit the
@@ -430,17 +467,14 @@ impl<'t> Driver<'t> {
         let mut symbols: Vec<SymbolId> = self.tables.symbol_to_index.keys().copied().collect();
         symbols.sort_unstable();
         for sym in symbols {
-            if sym == ERROR_SYMBOL
-                || self.tables.nonterminal_to_index.contains_key(&sym)
-                || self.tables.extras.contains(&sym)
-            {
+            if sym == ERROR_SYMBOL || self.tables.nonterminal_to_index.contains_key(&sym) {
                 continue;
             }
             let actionable = tops.iter().any(|top| {
                 self.tables
                     .actions(*top, sym)
                     .iter()
-                    .any(Action::uses_lookahead)
+                    .any(|action| self.expects_lookahead(*top, sym, action))
             });
             if actionable {
                 expected.push(sym);
@@ -990,8 +1024,8 @@ impl<'t> Driver<'t> {
 
     /// Parse from a token stream.
     ///
-    /// Filter whitespace and comments before parsing. A declared extra
-    /// shifted by an automaton self-loop also consumes no grammar slot.
+    /// Filter whitespace and comments before parsing. A synthetic extra
+    /// shift consumes no grammar slot. Required recursive shifts do.
     /// For Tree-sitter compatibility, use parse_streaming instead which handles per-position lexing.
     pub fn parse_tokens<I>(&mut self, tokens: I) -> Result<Forest, GlrError>
     where
@@ -1186,13 +1220,8 @@ impl<'t> Driver<'t> {
     ) -> Result<ParseStack, GlrError> {
         let mut next = stack.clone();
         next.pos = span.1;
-        // The automaton installs self-loops for extras in states with no
-        // specific action. Consume the input and scanner update, without
-        // adding an RHS child. Preserve ordinary transitions on this symbol.
-        if target == stack.top_state()?
-            && (self.tables.extras.contains(&symbol)
-                || self.tables.grammar().extras.contains(&symbol))
-        {
+        // Preserve the scanner update and cursor even without an RHS child.
+        if self.automatic_extra_shift(stack.top_state()?, symbol, target) {
             return Ok(next);
         }
         let node = Self::push_terminal_with_meta_static(state, symbol, span, Default::default());

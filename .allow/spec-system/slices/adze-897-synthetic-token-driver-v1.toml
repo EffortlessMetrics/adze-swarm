@@ -7,7 +7,10 @@ change_class = "behavior_change"
 claim_boundary = "Route fixed tokens from the synthetic lexer to the core GLR driver. Require one complete start at acceptance, reject early accept and report the full shifted lookahead after an insertion. Prove both projections, real engine entry, ambiguity, sparse identity, recovery and refusal spans."
 non_goals = ["No generated lexer fallback, public parser removal, incremental redesign, change to driver recovery rules or support-tier promotion."]
 return_conditions = ["Repeat entry observations, native sparse symbol and alias consumers, diagnostic and ambiguity checks if driver selection, token spans, symbol alignment or forest materialization changes."]
-owned_seams = ["runtime/src/glr_streaming_runtime/fixed_tokens.rs"]
+owned_seams = [
+    "runtime/src/glr_streaming_runtime/fixed_tokens.rs",
+    "glr-core/tests/driver_declared_extras.rs",
+]
 shared_seams = [
     "runtime/src/__private/engine_observation.rs",
     "runtime/src/__private.rs",

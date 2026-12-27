@@ -232,6 +232,34 @@ fn declared_extra_self_loop_does_not_hide_a_required_shift() {
 }
 
 #[test]
+fn a_nonterminal_goto_at_the_same_column_is_not_a_required_extra() {
+    // S → a b, with an extra a between the tokens. A compact GOTO table
+    // may assign S the column used by a in the independent ACTION table.
+    let mut table = two_token_table();
+    table.extras.push(SymbolId(1));
+    table.action_table[1][1] = vec![Action::Shift(StateId(1))];
+    table.nonterminal_to_index.insert(SymbolId(3), 1);
+    table.goto_indexing = adze_glr_core::GotoIndexing::NonterminalMap;
+    table.goto_table[0][1] = StateId(3);
+    table.goto_table[1][1] = StateId(1);
+    table.index_to_symbol.push(SymbolId(3));
+    let forest = parse_with(&table, &[(1, 0, 1), (1, 1, 2), (2, 2, 3)]).unwrap();
+    let view = forest.view();
+    let [root] = view.roots() else {
+        panic!("one root")
+    };
+    let spans = view
+        .best_children(*root)
+        .iter()
+        .map(|&id| {
+            let span = view.span(id);
+            span.start..span.end
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(spans, [0..1, 2..3]);
+}
+
+#[test]
 fn nullable_children_follow_the_pending_token_across_skipped_bytes() {
     use adze_glr_core::ts_lexer::NextToken;
     // S → P a P b P, P → ε. The lexer skips gaps before both tokens and EOF.
