@@ -33,29 +33,34 @@ pub(crate) struct RunnerBuildDir {
 impl RunnerBuildDir {
     /// Claim the directory below `root` for a build derived from `package`.
     pub(crate) fn claim(root: &Path, package: &str) -> Option<Self> {
-        Self::claim_within(root, package, MAX_BYTES)
+        Self::claim_within(root, package, MAX_BYTES, accepts_files)
     }
 
     /// Whether the user has not already told Cargo where to build.
     pub(crate) fn is_unclaimed_by_user() -> bool {
-        TARGET_DIR_VARIABLES
+        let unclaimed = TARGET_DIR_VARIABLES
             .iter()
             .all(|name| std::env::var_os(name).is_none())
             && !cargo_config_files()
                 .iter()
-                .any(|path| may_set_target_dir(path))
+                .any(|path| may_set_target_dir(path));
+        if !unclaimed {
+            log::debug!("runner target directory is left to the user's Cargo settings");
+        }
+        unclaimed
     }
 
-    fn claim_within(root: &Path, package: &str, max_bytes: u64) -> Option<Self> {
+    fn claim_within(
+        root: &Path,
+        package: &str,
+        max_bytes: u64,
+        accepts_files: impl Fn(&Path) -> std::io::Result<()>,
+    ) -> Option<Self> {
         // A new CLI version resolves different Adze packages.
         let home = root.join(concat!("runner-deps-", env!("CARGO_PKG_VERSION")));
         let target = home.join("target");
         let claimed = (|| -> std::io::Result<Option<File>> {
             std::fs::create_dir_all(&home)?;
-            if !allows_execution(&home) {
-                // Cargo runs build scripts and the parser from its target.
-                return Err(std::io::Error::other("the filesystem is mounted noexec"));
-            }
             // Cargo fails on a target that is a file, and a link could lead
             // outside the private root. Leave either one as we found it.
             match std::fs::symlink_metadata(&target) {
@@ -78,7 +83,23 @@ impl RunnerBuildDir {
                 removed?;
             }
             // Another run may be emptying the directory. Do not wait for it.
-            Ok(lock.try_lock_shared().is_ok().then_some(lock))
+            if lock.try_lock_shared().is_err() {
+                return Ok(None);
+            }
+            // A failed Cargo run is never repeated elsewhere, so find out now
+            // whether it can write and run files here.
+            std::fs::create_dir_all(&target)?;
+            if !allows_execution(&target) {
+                return Err(std::io::Error::other("the filesystem is mounted noexec"));
+            }
+            accepts_files(&target)?;
+            for dir in subdirectories(&target) {
+                accepts_files(&dir)?;
+                for dir in subdirectories(&dir) {
+                    accepts_files(&dir)?;
+                }
+            }
+            Ok(Some(lock))
         })();
         let lock = match claimed {
             Ok(Some(lock)) => lock,
@@ -207,6 +228,17 @@ fn allows_execution(_dir: &Path) -> bool {
     true
 }
 
+/// Create, write and remove a file, which also catches a full disk or quota
+/// that a permission check would miss.
+fn accepts_files(dir: &Path) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut probe = tempfile::Builder::new()
+        .prefix(".adze-probe-")
+        .tempfile_in(dir)?;
+    probe.write_all(b"adze")?;
+    probe.close()
+}
+
 fn subdirectories(dir: &Path) -> Vec<PathBuf> {
     std::fs::read_dir(dir)
         .into_iter()
@@ -232,6 +264,10 @@ fn tree_bytes(dir: &Path) -> u64 {
 mod tests {
     use super::RunnerBuildDir;
 
+    fn claim(root: &std::path::Path, max_bytes: u64) -> Option<RunnerBuildDir> {
+        RunnerBuildDir::claim_within(root, "runner", max_bytes, super::accepts_files)
+    }
+
     fn write(path: std::path::PathBuf, len: usize) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, vec![0; len]).unwrap();
@@ -240,8 +276,8 @@ mod tests {
     #[test]
     fn test_concurrent_claims_use_distinct_packages_and_remove_only_their_own_files() {
         let root = tempfile::tempdir().unwrap();
-        let first = RunnerBuildDir::claim_within(root.path(), "runner-a", 1 << 20).unwrap();
-        let second = RunnerBuildDir::claim_within(root.path(), "runner-a", 1 << 20).unwrap();
+        let first = claim(root.path(), 1 << 20).unwrap();
+        let second = claim(root.path(), 1 << 20).unwrap();
         assert_ne!(first.package(), second.package());
 
         let debug = first.target.join("debug");
@@ -270,15 +306,15 @@ mod tests {
     #[test]
     fn test_oversized_directory_is_emptied_only_when_unused() {
         let root = tempfile::tempdir().unwrap();
-        let active = RunnerBuildDir::claim_within(root.path(), "runner", 10).unwrap();
+        let active = claim(root.path(), 10).unwrap();
         let dependency = active.target.join("debug/deps/libadze-01.rlib");
         write(dependency.clone(), 11);
 
-        let joined = RunnerBuildDir::claim_within(root.path(), "runner", 10).unwrap();
+        let joined = claim(root.path(), 10).unwrap();
         assert!(dependency.exists(), "another run still uses this directory");
         drop((active, joined));
 
-        let emptied = RunnerBuildDir::claim_within(root.path(), "runner", 10).unwrap();
+        let emptied = claim(root.path(), 10).unwrap();
         assert!(!dependency.exists());
         drop(emptied);
     }
@@ -319,12 +355,13 @@ mod tests {
     #[test]
     fn test_target_that_is_not_a_directory_is_refused_and_kept() {
         let root = tempfile::tempdir().unwrap();
-        let claim = RunnerBuildDir::claim_within(root.path(), "runner", 1).unwrap();
-        let target = claim.target.clone();
-        drop(claim);
+        let claimed = claim(root.path(), 1).unwrap();
+        let target = claimed.target.clone();
+        drop(claimed);
+        std::fs::remove_dir(&target).unwrap();
         // Over the size limit too, so clearing would otherwise remove it.
         std::fs::write(&target, "mine").unwrap();
-        assert!(RunnerBuildDir::claim_within(root.path(), "runner", 1).is_none());
+        assert!(claim(root.path(), 1).is_none());
         assert_eq!(std::fs::read(&target).unwrap(), b"mine");
 
         #[cfg(unix)]
@@ -334,19 +371,48 @@ mod tests {
             let file = elsewhere.path().join("keep");
             std::fs::write(&file, "mine").unwrap();
             std::os::unix::fs::symlink(elsewhere.path(), &target).unwrap();
-            assert!(RunnerBuildDir::claim_within(root.path(), "runner", 1).is_none());
+            assert!(claim(root.path(), 1).is_none());
             assert_eq!(std::fs::read(&file).unwrap(), b"mine");
         }
     }
 
     #[test]
+    fn test_directory_that_rejects_files_is_refused_at_every_level() {
+        let root = tempfile::tempdir().unwrap();
+        let claimed = claim(root.path(), 1 << 20).unwrap();
+        let target = claimed.target.clone();
+        drop(claimed);
+        let dependency = target.join("debug/deps/libadze-01.rlib");
+        write(dependency.clone(), 1);
+        for rejected in [
+            target.clone(),
+            target.join("debug"),
+            target.join("debug/deps"),
+        ] {
+            // Injected, because root can write to a directory in any mode.
+            let result = RunnerBuildDir::claim_within(root.path(), "runner", 1 << 20, |dir| {
+                if dir == rejected {
+                    return Err(std::io::ErrorKind::PermissionDenied.into());
+                }
+                super::accepts_files(dir)
+            });
+            assert!(result.is_none(), "{}", rejected.display());
+            assert!(dependency.exists());
+        }
+        // The refusals released the lock and the probes left nothing behind.
+        drop(claim(root.path(), 1 << 20).unwrap());
+        assert_eq!(super::tree_bytes(&target), 1);
+        assert!(super::accepts_files(&target.join("absent")).is_err());
+    }
+
+    #[test]
     fn test_directory_being_emptied_is_not_used() {
         let root = tempfile::tempdir().unwrap();
-        let claim = RunnerBuildDir::claim_within(root.path(), "runner", 10).unwrap();
-        let home = claim.target.parent().unwrap().to_owned();
-        drop(claim);
+        let claimed = claim(root.path(), 10).unwrap();
+        let home = claimed.target.parent().unwrap().to_owned();
+        drop(claimed);
         let clearing = std::fs::File::open(home.join("lock")).unwrap();
         clearing.try_lock().unwrap();
-        assert!(RunnerBuildDir::claim_within(root.path(), "runner", 10).is_none());
+        assert!(claim(root.path(), 10).is_none());
     }
 }

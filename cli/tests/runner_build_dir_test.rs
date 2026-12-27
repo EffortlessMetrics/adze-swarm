@@ -5,6 +5,8 @@ use predicates::prelude::*;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+const USER_TARGET: &str = "left to the user's Cargo settings";
+
 /// Never written: the CLI must keep intermediate files in its own directory.
 fn external_build_dir(cache: &Path) -> PathBuf {
     cache.with_file_name("external build")
@@ -13,11 +15,17 @@ fn external_build_dir(cache: &Path) -> PathBuf {
 fn parse(grammar: &Path, input: &Path, cache: &Path) -> assert_cmd::assert::Assert {
     let mut command = cargo_bin_cmd!("adze");
     command
+        // Cargo reads configuration above the working directory. Do not inherit
+        // the checkout's.
+        .current_dir(cache.parent().unwrap())
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("CARGO_BUILD_TARGET_DIR")
         .env_remove("ADZE_RUNNER_CACHE")
         .env("ADZE_RUNNER_CACHE_DIR", cache)
-        .env("RUST_LOG", "adze::runner_cache=debug")
+        .env(
+            "RUST_LOG",
+            "adze::runner_cache=debug,adze::runner_build_dir=debug",
+        )
         .env("CARGO_BUILD_BUILD_DIR", external_build_dir(cache))
         .arg("parse")
         .arg(grammar)
@@ -97,14 +105,16 @@ fn test_repeated_parse_keeps_dependencies_and_follows_every_grammar_edit() {
     let first = parse(&grammar, &input, &cache)
         .success()
         .stdout(predicate::str::contains("Expr_Add"));
-    if String::from_utf8_lossy(&first.get_output().stderr)
-        .contains("cache root is not private and trusted")
-    {
-        // For example, a container can map `/` to an owner other than root.
-        // The fallback test covers this host; reuse needs an eligible one.
-        assert!(files_below(&cache).is_empty());
-        eprintln!("NOT TESTED: this host refuses the kept-dependency directory");
-        return;
+    // Two properties of a host rule out reuse here: a container can map `/` to
+    // an owner other than root, and Cargo home can set a target directory. The
+    // tests below cover both fallbacks; reuse itself needs an eligible host.
+    let log = String::from_utf8_lossy(&first.get_output().stderr);
+    for reason in ["cache root is not private and trusted", USER_TARGET] {
+        if log.contains(reason) {
+            assert!(files_below(&cache).is_empty());
+            eprintln!("NOT TESTED: kept dependencies are unavailable on this host: {reason}");
+            return;
+        }
     }
     let runtime = compiled_runtime(&cache);
     assert_eq!(runtime.len(), 1, "one compiled runtime: {runtime:?}");
@@ -158,8 +168,20 @@ fn test_repeated_parse_keeps_dependencies_and_follows_every_grammar_edit() {
         "compiled parsers must not be kept: {runners:?}"
     );
     assert!(!external_build_dir(&cache).exists());
+}
 
-    // A target directory set only in the caller's Cargo configuration wins.
+/// A target directory set only in the caller's Cargo configuration wins.
+#[test]
+fn test_configured_target_directory_is_left_to_cargo() {
+    let temp = tempfile::tempdir().unwrap();
+    cargo_bin_cmd!("adze")
+        .args(["init", "calc", "--output"])
+        .arg(temp.path())
+        .assert()
+        .success();
+    let grammar = temp.path().join("calc/src/grammar.rs");
+    let input = temp.path().join("input.txt");
+    std::fs::write(&input, "1 + 2").unwrap();
     let project = temp.path().join("configured");
     let configured = temp.path().join("configured-target");
     std::fs::create_dir_all(project.join(".cargo")).unwrap();
@@ -177,13 +199,15 @@ fn test_repeated_parse_keeps_dependencies_and_follows_every_grammar_edit() {
         .env_remove("CARGO_BUILD_TARGET_DIR")
         .env_remove("ADZE_RUNNER_CACHE")
         .env("ADZE_RUNNER_CACHE_DIR", &unused)
+        .env("RUST_LOG", "adze::runner_build_dir=debug")
         .env("RUSTC", temp.path().join("no-compiler"))
         .arg("parse")
         .arg(&grammar)
         .arg(&input)
         .assert()
-        .failure();
-    assert!(files_below(&unused).is_empty());
+        .failure()
+        .stderr(predicate::str::contains(USER_TARGET));
+    assert!(!unused.exists());
 }
 
 /// Every host builds in a temporary directory here: either the root is refused
