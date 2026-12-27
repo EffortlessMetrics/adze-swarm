@@ -203,7 +203,7 @@ pub mod glr_lexer;
 pub mod glr_parser;
 /// Query support for GLR parse forests.
 pub mod glr_query;
-#[cfg(all(feature = "glr", feature = "pure-rust", feature = "external_scanners"))]
+#[cfg(all(feature = "glr", feature = "pure-rust"))]
 pub mod glr_streaming_external_scanner;
 #[cfg(all(feature = "glr", feature = "pure-rust"))]
 pub mod glr_streaming_internal_lexer;
@@ -1557,11 +1557,12 @@ fn repeat_inputs(
         while more {
             let child = c.node();
             // A generated list starts with an element. From there on, a named
-            // node without the element field is a separator or an extra.
+            // node without the element field is a separator.
             let field = c.field_name();
             let element = node.is_some_and(|list| is_generated_element(list.kind(), field));
             generated |= element;
-            let keep = element || (!generated && (field.is_some() || child.is_named()));
+            let keep = !child.is_extra()
+                && (element || (!generated && (field.is_some() || child.is_named())));
             let at = last_idx;
             last_idx = child.end_byte();
             more = c.goto_next_sibling();

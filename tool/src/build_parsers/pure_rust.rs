@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use crate::pure_rust_builder::ScannerBuild;
 use anyhow::Context;
 
 pub(super) fn build_required_or_panic(root_file: &Path) {
@@ -13,7 +14,7 @@ pub(super) fn build_required_or_panic(root_file: &Path) {
 pub(super) fn build_required(root_file: &Path) -> anyhow::Result<()> {
     // The installed starter and the configuration DSL use this first
     // diagnostic to identify the offending field in the authored source.
-    run_pure_rust_builder(root_file)
+    run_pure_rust_builder(root_file, ScannerBuild::Scanner)
         .inspect_err(|error| {
             eprintln!("Failed to build pure-Rust parser: {error}");
             // The CLI uses these lines to select the deepest grammar
@@ -85,7 +86,7 @@ pub(super) fn invalidate_stale_module(
     Ok(())
 }
 
-pub(super) fn run_pure_rust_builder(root_file: &Path) -> anyhow::Result<()> {
+pub(super) fn run_pure_rust_builder(root_file: &Path, scanner: ScannerBuild) -> anyhow::Result<()> {
     use crate::pure_rust_builder::{
         BuildOptions, BuildWarning, build_parser_for_crate_with_inputs,
     };
@@ -111,8 +112,12 @@ pub(super) fn run_pure_rust_builder(root_file: &Path) -> anyhow::Result<()> {
         }
         Ok(())
     };
-    let results =
-        build_parser_for_crate_with_inputs(root_file, options.clone(), watch, |warning| {
+    let results = build_parser_for_crate_with_inputs(
+        root_file,
+        options.clone(),
+        scanner,
+        watch,
+        |warning| {
             let text = match warning {
                 BuildWarning::Grouping(text) => text,
                 // GLR follows every reading, so these conflicts reject nothing.
@@ -120,7 +125,8 @@ pub(super) fn run_pure_rust_builder(root_file: &Path) -> anyhow::Result<()> {
                 BuildWarning::Conflict(text) => text,
             };
             println!("cargo:warning={}", text.replace(['\r', '\n'], " "));
-        })?;
+        },
+    )?;
     if std::env::var("RUST_LOG").is_ok_and(|log| log.contains("debug")) {
         for result in results {
             println!("Built pure-Rust parser for {}", result.grammar_name);

@@ -174,7 +174,8 @@ fn build_once(fixture: &Path) -> (PathBuf, Vec<u8>) {
         format!("adze-cli-parse-runner-{}", digest(&identity))
     );
     let manifest =
-        super::parse_runner_cargo_toml(&package_name, None).expect("actual runner manifest helper");
+        super::parse_runner_cargo_toml(&package_name, std::path::Path::new("grammar.rs"), None)
+            .expect("actual runner manifest helper");
     let build = super::parse_runner_build_rs(&grammar);
     let main = super::parse_runner_main_rs(&grammar, &selected.module, None);
     fs::create_dir(fixture.join("src")).expect("create generated source directory");

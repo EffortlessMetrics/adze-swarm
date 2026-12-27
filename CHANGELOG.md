@@ -57,6 +57,10 @@ for publication and install verification.
   `ParseDocument::to_json_string` or `SExpressionSerializer` (#1745).
 
 ### Added
+- **Experimental:** `AdzeDocument::reparse` takes the new source and a list of
+  `adze::document::SourceEdit`, and returns the next document. It parses the
+  whole source for now and records that in the metadata. Documents from parsers
+  that were generated earlier return an error, so generate them again.
 - The [JavaScript example grammar](./grammars/javascript/README.md) parses
   everyday code: member assignment, arrow functions, classes, templates,
   regular expressions, modules and comments. It still needs a semicolon between
@@ -128,7 +132,7 @@ for publication and install verification.
   or cannot start (#1594).
 - Build scripts generate parsers for large grammars in about half the time.
   The generated source is the same (#876).
-- Generated typed extraction now accepts up to 256 levels below the root.
+- Generated typed extraction now accepts up to 1,024 levels below the root.
   Deeper values return `ParseErrorReason::RecursionLimit` from `parse`,
   `try_extract` and document projections (#1474, #1480). Use the existing
   syntax document for deeper inputs. The legacy `Extract::extract` method

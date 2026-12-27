@@ -19,6 +19,9 @@ use crate::document::IndexedSource;
 pub use crate::document::typed_conversion::selected_vector;
 #[cfg(feature = "pure-rust")]
 #[doc(hidden)]
+pub use crate::external_scanner::generated::hooks as scanner_hooks;
+#[cfg(feature = "pure-rust")]
+#[doc(hidden)]
 pub use crate::pure_parser::dense::dense_action_header_v1;
 #[cfg(feature = "pure-rust")]
 use core::ffi::{CStr, c_char};
@@ -706,6 +709,17 @@ pub fn parse_document_with_descriptor_v2_and_identity(
     )?;
     document.bind_field_projection(descriptor.field_projection.as_ref());
     Ok(document)
+}
+
+/// Let a document parse its next version. Generated `parse_document` passes
+/// itself.
+#[cfg(feature = "pure-rust")]
+pub fn with_document_parser(
+    mut document: crate::document::AdzeDocument,
+    parser: fn(&str) -> Result<crate::document::AdzeDocument, Vec<crate::errors::ParseError>>,
+) -> crate::document::AdzeDocument {
+    document.bind_parser(parser);
+    document
 }
 
 #[cfg(feature = "pure-rust")]

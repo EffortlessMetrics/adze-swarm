@@ -168,7 +168,9 @@ fn unit_closure(grammar: &Grammar, symbol: SymbolId) -> BTreeSet<SymbolId> {
 
 #[cfg(test)]
 mod tests {
-    use crate::pure_rust_builder::{BuildOptions, BuildWarning, build_crate_grammars};
+    use crate::pure_rust_builder::{
+        BuildOptions, BuildWarning, ScannerBuild, build_crate_grammars,
+    };
     use std::path::Path;
 
     fn warnings(items: &str) -> Vec<String> {
@@ -181,11 +183,18 @@ mod tests {
             compress_tables: true,
         };
         let mut found = Vec::new();
-        build_crate_grammars(Path::new("lib.rs"), &file, None, options, |warning| {
-            if let BuildWarning::Grouping(text) = warning {
-                found.push(text.to_owned());
-            }
-        })
+        build_crate_grammars(
+            Path::new("lib.rs"),
+            &file,
+            None,
+            options,
+            ScannerBuild::Scanner,
+            |warning| {
+                if let BuildWarning::Grouping(text) = warning {
+                    found.push(text.to_owned());
+                }
+            },
+        )
         .unwrap();
         found
     }
