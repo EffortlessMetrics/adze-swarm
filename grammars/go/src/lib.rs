@@ -1303,3 +1303,31 @@ pub mod grammar {
         _text: (),
     }
 }
+
+/// Return the selected syntax tree without converting Go values.
+///
+/// The root starts at the first token. [`grammar::parse`] returns the typed
+/// tree and [`grammar::parse_document`] keeps the diagnostics of broken source.
+pub fn parse(source: &str) -> Result<adze::pure_parser::ParsedNode, Box<dyn std::error::Error>> {
+    use adze::pure_parser::ParsedNode;
+
+    struct Syntax(Option<ParsedNode>);
+    impl adze::Extract<Syntax> for Syntax {
+        type LeafFn = ();
+        fn extract(node: Option<&ParsedNode>, _: &[u8], _: usize, _: Option<&()>) -> Self {
+            Self(node.cloned())
+        }
+    }
+    let Syntax(root) = adze::__private::parse_with_identity::<Syntax>(
+        source,
+        grammar::language(),
+        Some(&grammar::START_IDENTITY),
+    )
+    .map_err(|errors| -> Box<dyn std::error::Error> {
+        match errors.into_iter().next() {
+            Some(error) => Box::new(error),
+            None => "Go parser returned no syntax or diagnostic".into(),
+        }
+    })?;
+    root.ok_or_else(|| "Go parser returned no root".into())
+}

@@ -18,7 +18,7 @@ and [`docs/reference/known-limitations.md`](../docs/reference/known-limitations.
 |-------|------|--------------------|
 | `adze-python` | External-scanner and indentation-sensitive fixture. | Advisory; external scanner API is experimental. |
 | `adze-javascript` | [Everyday JavaScript with explicit semicolons](javascript/README.md#tested-syntax). | Advisory fixture without newline semicolon insertion or JSX. |
-| `adze-go` | Standard grammar-shape smoke fixture. | Advisory; see `grammars/go/STATUS.md` for current blockers. |
+| `adze-go` | [Everyday Go](go/STATUS.md#tested-syntax). | Advisory fixture; see its [limits](go/STATUS.md#limits). |
 | `adze-python-simple` | Small Python-like subset for parser experiments. | Advisory fixture only. |
 | `test-vec-wrapper` | Tiny parser smoke and recovery canary. | Canary-level proof; see `grammars/test-vec-wrapper/SMOKE_STATUS.md`. |
 

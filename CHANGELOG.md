@@ -43,7 +43,11 @@ for publication and install verification.
   regular expressions, modules and comments. It still needs a semicolon between
   statements. Its typed nodes changed shape, for example
   `Program.statements` is now `Program.body`.
-- Parser tables with more than 65,535 action or goto entries are reduced by
+- The [Go example grammar](./grammars/go/STATUS.md) parses everyday code:
+  imports, functions, methods, generics, all types, and nearly all statements
+  and expressions. It now enables `glr`, and its typed nodes changed shape.
+  `adze_go::parse` returns the syntax tree without typed values.
+- Parser tables with more than 65,535 actions are reduced by
   merging compatible states before the build reports them as too large.
 - `GrammarLexer::try_next_token` distinguishes end of input from a byte that
   matches no token. Use `LexError.position` to locate the error (#1511).

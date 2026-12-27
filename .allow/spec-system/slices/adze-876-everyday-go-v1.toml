@@ -1,0 +1,42 @@
+schema_version = "2.0"
+id = "adze.slice.876.everyday-go.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0012#streaming-glr"
+change_class = "behavior_change"
+claim_boundary = "The Go fixture parses everyday source into the tree that Go's own parser builds. An annotated grammar whose table has more than 65,535 actions merges compatible states in glr-core. A smaller table is unchanged."
+non_goals = ["No runtime, lexer, table format, external scanner, imported grammar or support tier change. No empty statements, no label before a closing brace and no semantic checks in the Go fixture."]
+return_conditions = ["Replay the Go tree tests, the JavaScript tree tests and the state merging tests when conflict resolution, state merging, lexer selection or line-end handling changes."]
+owned_seams = [
+    "grammars/go",
+    "glr-core/tests/lr1_state_merging.rs",
+    "golden-tests/go",
+]
+shared_seams = [
+    ".allow/spec-system/slices/adze-876-everyday-javascript-v1.toml",
+    "CHANGELOG.md",
+    "book/src/reference/language-support.md",
+    "docs/reference/language-support.md",
+    "glr-core/src/automaton/mod.rs",
+    "glr-core/src/lib.rs",
+    "golden-tests/python/expected",
+    "golden-tests/src/lib.rs",
+    "grammars/README.md",
+    "policy/non-rust-allowlist.toml",
+    "tablegen/src/compress.rs",
+    "tool/src/pure_rust_builder/build_pipeline.rs",
+]
+forbidden_seams = ["runtime/src", "ir/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#streaming-glr"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

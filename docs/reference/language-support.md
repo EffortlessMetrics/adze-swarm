@@ -14,7 +14,7 @@ reference implementations and integration fixtures:
 |----------|----------|-----------------------|
 | **Python** | [`grammars/python`](../../grammars/python) | Indentation scanner and assignment statements |
 | **JavaScript** | [`grammars/javascript`](../../grammars/javascript) | [Declarators and right-associative assignments](../../grammars/javascript/README.md#tested-syntax) |
-| **Go** | [`grammars/go`](../../grammars/go) | Standard grammar structure |
+| **Go** | [`grammars/go`](../../grammars/go) | [Everyday Go, with trees compared to Go's own parser](../../grammars/go/STATUS.md#tested-syntax) |
 | **Python (Simple)** | [`grammars/python-simple`](../../grammars/python-simple) | Simplified subset for testing |
 | **Vector wrapper** | [`grammars/test-vec-wrapper`](../../grammars/test-vec-wrapper) | [Grammar construction check](../../grammars/test-vec-wrapper/SMOKE_STATUS.md) |
 
