@@ -166,6 +166,23 @@ fn split_trailing(grammar: &mut Grammar, entry: SymbolId, declared: &Declaration
         .get(&delimiter)
         .copied()
         .context("delimiter is not a token")?;
+    let [.., Symbol::NonTerminal(helper)] = grammar
+        .rules
+        .get(&entry)
+        .and_then(|rules| rules.first())
+        .context("missing list rule")?
+        .rhs
+        .as_slice()
+    else {
+        bail!("expected an optional delimiter");
+    };
+    let helper = *helper;
+    ensure!(
+        grammar.optional_origins.get(&helper).is_some_and(|origin| {
+            [Symbol::NonTerminal(delimiter), Symbol::Terminal(separator)].contains(&origin.present)
+        }),
+        "the last delimiter differs from the declared one"
+    );
     let production_id = super::alloc_production_id(grammar)?;
     let rules = grammar.rules.get_mut(&entry).context("missing list rule")?;
     let [list] = rules.as_mut_slice() else {
@@ -173,15 +190,14 @@ fn split_trailing(grammar: &mut Grammar, entry: SymbolId, declared: &Declaration
     };
     ensure!(list.rhs.len() == 3, "expected an optional delimiter");
     let mut ended = list.clone();
-    let end = list.rhs.pop();
+    list.rhs.pop();
     ended.rhs[2] = Symbol::Terminal(separator);
     ended.production_id = production_id;
     rules.push(ended);
-    if let Some(Symbol::NonTerminal(helper)) = end {
-        grammar.rules.shift_remove(&helper);
-        grammar.rule_names.shift_remove(&helper);
-        grammar.optional_origins.shift_remove(&helper);
-    }
+    // The converter made this helper for the list alone.
+    grammar.rules.shift_remove(&helper);
+    grammar.rule_names.shift_remove(&helper);
+    grammar.optional_origins.shift_remove(&helper);
     Ok(())
 }
 
@@ -417,5 +433,22 @@ mod tests {
                 "{key}: {error}"
             );
         }
+    }
+
+    #[test]
+    fn reject_a_trailing_delimiter_that_differs_from_its_declaration() {
+        let comma = quote::quote!(
+            #[adze::delimited(#[adze::leaf(text = ",")] (), trailing = true)]
+        );
+        let mut source = list_with(Some(comma));
+        nodes(&source).unwrap();
+        let last = &mut source["rules"]["List_item_vec_contents"]["members"][2]["members"][1];
+        assert_eq!(last["type"], "SYMBOL");
+        *last = json!({ "type": "STRING", "value": ";" });
+        let error = nodes(&source).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("stale trailing delimiter"),
+            "{error:#}"
+        );
     }
 }
