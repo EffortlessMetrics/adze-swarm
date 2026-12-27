@@ -202,7 +202,7 @@ pub(super) struct Resolver<'g> {
     hoists: Memo<SymbolId, Rc<Fields<'g>>>,
     // Facts so far about the recursive group that is being solved.
     open_symbols: HashMap<SymbolId, TargetSet>,
-    open_hoists: HashMap<SymbolId, Fields<'g>>,
+    open_hoists: HashMap<SymbolId, Rc<Fields<'g>>>,
     #[cfg(test)]
     peak_fields: usize,
     #[cfg(test)]
@@ -337,7 +337,8 @@ impl Resolver<'_> {
     }
 
     /// Settle helpers that all reach each other. They share one set of
-    /// targets, and another pass through the group can repeat any of them.
+    /// targets, and another pass through the group can repeat any of them. A
+    /// group without targets has nothing to repeat.
     /// Whether one can be left out starts as no and is raised until it holds.
     fn solve_targets(&mut self, grammar: &Grammar, group: &[SymbolId], exclude_anonymous: bool) {
         let fold = |resolver: &mut Self, id| {
@@ -345,16 +346,14 @@ impl Resolver<'_> {
                 .map(|tasks| resolver.fold_targets(grammar, tasks, exclude_anonymous))
                 .unwrap_or_else(|value| value)
         };
-        let mut shared = TargetSet {
-            multiple: true,
-            ..Default::default()
-        };
+        let mut shared = TargetSet::default();
         self.open_symbols = group.iter().map(|id| (*id, shared.clone())).collect();
         for id in group {
             shared.targets.extend(fold(self, *id).targets);
         }
+        shared.multiple = !shared.targets.is_empty();
         for value in self.open_symbols.values_mut() {
-            value.targets = shared.targets.clone();
+            value.clone_from(&shared);
         }
         let mut changed = true;
         while changed {
@@ -526,10 +525,9 @@ pub(super) fn add_binding<'g>(acc: &mut Fields<'g>, name: &'g str, mut value: Ta
 enum Lift<'a> {
     Start,
     Visit(&'a Symbol),
-    Alternative(SymbolId, &'a Rule),
+    Alternative(&'a Rule),
     MergeMember,
     MergeArm(bool),
-    Recursive,
     Adjust { optional: bool, multiple: bool },
     Leave(SymbolId),
 }
@@ -541,10 +539,10 @@ fn helper_rules(grammar: &Grammar, id: SymbolId) -> Option<&[Rule]> {
 }
 
 /// The tasks that compute a helper's fields, last one first.
-fn field_tasks(id: SymbolId, rules: &[Rule]) -> Vec<Lift<'_>> {
+fn field_tasks(rules: &[Rule]) -> Vec<Lift<'_>> {
     let mut tasks = Vec::with_capacity(1 + 2 * rules.len());
     for (i, rule) in rules.iter().enumerate().rev() {
-        tasks.extend([Lift::MergeArm(i == 0), Lift::Alternative(id, rule)]);
+        tasks.extend([Lift::MergeArm(i == 0), Lift::Alternative(rule)]);
     }
     tasks.push(Lift::Start);
     tasks
@@ -674,10 +672,10 @@ impl<'g> Resolver<'g> {
         group: &[SymbolId],
         space: &mut Workspace<'_, 'g>,
     ) -> Option<()> {
-        self.open_hoists = group.iter().map(|id| (*id, Fields::new())).collect();
+        self.open_hoists = group.iter().map(|id| (*id, Rc::default())).collect();
         let mut shared = Fields::new();
         for id in group {
-            let tasks = field_tasks(*id, helper_rules(grammar, *id)?);
+            let tasks = field_tasks(helper_rules(grammar, *id)?);
             for (name, found) in self.fold_fields(grammar, tasks, space)? {
                 let known = shared.entry(name).or_insert_with(|| TargetSet {
                     optional: true,
@@ -686,31 +684,47 @@ impl<'g> Resolver<'g> {
                 known.targets.extend(found.targets);
             }
         }
+        // Equal maps share storage from the start, because a large group can
+        // have as many fields as helpers.
+        let shared = self.keep_fields(&shared, space)?;
         for fields in self.open_hoists.values_mut() {
-            fields.clone_from(&shared);
+            *fields = Rc::clone(&shared);
         }
         let mut changed = true;
         while changed {
             changed = false;
             for id in group {
-                let tasks = field_tasks(*id, helper_rules(grammar, *id)?);
+                let tasks = field_tasks(helper_rules(grammar, *id)?);
                 let fields = self.fold_fields(grammar, tasks, space)?;
-                if let Some(known) = self.open_hoists.get_mut(id)
-                    && *known != fields
+                if self
+                    .open_hoists
+                    .get(id)
+                    .is_some_and(|known| **known != fields)
                 {
-                    *known = fields;
+                    let fields = self.keep_fields(&fields, space)?;
+                    self.open_hoists.insert(*id, fields);
                     changed = true;
                 }
             }
         }
         for (id, fields) in std::mem::take(&mut self.open_hoists) {
-            let weight = weight(&fields);
-            self.hoists.insert(id, weight, space.share(&fields));
-            if space.is_full() {
-                return None;
-            }
+            self.hoists.insert(id, weight(&fields), fields);
         }
         Some(())
+    }
+
+    /// Store a map once in the workspace, unless that is full.
+    fn keep_fields(
+        &mut self,
+        fields: &Fields<'g>,
+        space: &mut Workspace<'_, 'g>,
+    ) -> Option<Rc<Fields<'g>>> {
+        let shared = space.share(fields);
+        #[cfg(test)]
+        {
+            self.peak_fields = self.peak_fields.max(space.entries);
+        }
+        (!space.is_full()).then_some(shared)
     }
 
     fn fold_fields<'a>(
@@ -755,7 +769,7 @@ impl<'g> Resolver<'g> {
                     }
                     Symbol::NonTerminal(id) => {
                         if let Some(open) = self.open_hoists.get(id) {
-                            results.push(open.clone());
+                            results.push(open.as_ref().clone());
                         } else if let Some(known) = self.hoists.get(id) {
                             results.push(known.as_ref().clone());
                         } else if let Some(rules) = helper_rules(grammar, *id) {
@@ -764,14 +778,14 @@ impl<'g> Resolver<'g> {
                                 self.visits += 1;
                             }
                             tasks.push(Leave(*id));
-                            tasks.extend(field_tasks(*id, rules));
+                            tasks.extend(field_tasks(rules));
                         } else {
                             results.push(Fields::new());
                         }
                     }
                 },
                 Start => results.push(Fields::new()),
-                Alternative(id, rule) => {
+                Alternative(rule) => {
                     let mut direct = Fields::new();
                     for (field, position) in &rule.fields {
                         if let (Some(name), Some(member)) =
@@ -784,9 +798,6 @@ impl<'g> Resolver<'g> {
                         }
                     }
                     results.push(direct);
-                    if rule.rhs.contains(&Symbol::NonTerminal(id)) {
-                        tasks.push(Recursive);
-                    }
                     for member in rule.rhs.iter().rev() {
                         tasks.extend([MergeMember, Visit(member)]);
                     }
@@ -801,13 +812,6 @@ impl<'g> Resolver<'g> {
                             for (name, member) in value {
                                 add_binding(acc, name, member);
                             }
-                        }
-                    }
-                }
-                Recursive => {
-                    if let Some(map) = results.last_mut() {
-                        for field in map.values_mut() {
-                            field.multiple = true;
                         }
                     }
                 }
@@ -1405,5 +1409,65 @@ mod tests {
             assert_eq!(facts["f0"].targets.to_vec(), [token(1)]);
             assert!(facts["f0"].multiple, "{id}");
         }
+    }
+
+    // Every helper of the ring binds its own field and passes on the others.
+    #[test]
+    fn a_ring_of_helpers_shares_its_field_maps() {
+        use Symbol::{NonTerminal, Terminal};
+        const SIZE: u16 = 200;
+        let helper = |i| NonTerminal(SymbolId(1000 + i % SIZE));
+        let mut rules = vec![];
+        for i in 0..SIZE {
+            let own = vec![Terminal(SymbolId(i))];
+            rules.push((1000 + i, own, vec![(FieldId(i), 0)]));
+            rules.push((1000 + i, vec![helper(i + 1)], vec![]));
+        }
+        let g = grammar_of(SIZE, rules);
+        let mut resolver = Resolver::default();
+        let facts = resolver.hoist(&g, &helper(0));
+        assert_eq!(facts.len(), usize::from(SIZE));
+        assert!(facts.values().all(|f| f.optional && !f.multiple));
+        assert_eq!(resolver.peak_fields, usize::from(SIZE));
+    }
+
+    // `_value: value:'x' | '(' _value ')'` always holds one value, and
+    // `_mark: '(' | '(' _mark* '('` holds no named child to repeat.
+    #[test]
+    fn a_recursive_wrapper_repeats_nothing() {
+        use Symbol::{NonTerminal, Terminal};
+        use adze_ir::{Token, TokenPattern};
+        let helper = |id| NonTerminal(SymbolId(id));
+        let token = |id| Terminal(SymbolId(id));
+        let mut g = grammar_of(
+            1,
+            vec![
+                (10, vec![token(1)], vec![(FieldId(0), 0)]),
+                (10, vec![token(2), helper(10), token(2)], vec![]),
+                (20, vec![helper(21), token(1)], vec![]),
+                (21, vec![token(2)], vec![]),
+                (21, vec![token(2), helper(22), token(2)], vec![]),
+                (22, vec![Symbol::Epsilon], vec![]),
+                (22, vec![helper(22), helper(21)], vec![]),
+            ],
+        );
+        for (id, pattern) in [
+            (1, TokenPattern::Regex("x".into())),
+            (2, TokenPattern::String("(".into())),
+        ] {
+            let name = format!("t{id}");
+            let fragile = false;
+            let token = Token {
+                name,
+                pattern,
+                fragile,
+            };
+            g.tokens.insert(SymbolId(id), token);
+        }
+        let mut resolver = Resolver::default();
+        assert!(!resolver.hoist(&g, &helper(10))["f0"].multiple);
+        let facts = resolver.resolve(&g, &helper(20), true);
+        assert_eq!(facts.targets.to_vec(), [token(1)]);
+        assert!(!facts.multiple && !facts.optional, "{facts:?}");
     }
 }
