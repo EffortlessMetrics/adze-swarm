@@ -160,30 +160,32 @@ pub(crate) fn lower(source: &GrammarJs, ranks: &NamedPrecedences) -> Result<Flat
     })
 }
 
+/// Add the name of every rule that `rule` refers to.
+pub(super) fn collect_references<'a>(rule: &'a JsRule, names: &mut Vec<&'a str>) {
+    if let JsRule::Symbol { name } = rule {
+        names.push(name);
+    }
+    for child in children(rule) {
+        collect_references(child, names);
+    }
+}
+
 /// Drop the rules that nothing refers to, and every role that names one, as
 /// `tree-sitter generate` does. They would otherwise affect which tokens have
 /// a name of their own.
 fn without_unused_rules(source: &GrammarJs) -> GrammarJs {
-    fn visit<'a>(rule: &'a JsRule, pending: &mut Vec<&'a str>) {
-        if let JsRule::Symbol { name } = rule {
-            pending.push(name);
-        }
-        for child in children(rule) {
-            visit(child, pending);
-        }
-    }
     let mut pending: Vec<&str> = Vec::new();
     pending.extend(source.rules.keys().next().map(String::as_str));
     pending.extend(source.word.as_deref());
     for extra in &source.extras {
-        visit(extra, &mut pending);
+        collect_references(extra, &mut pending);
     }
     let mut used = IndexSet::new();
     while let Some(name) = pending.pop() {
         if used.insert(name)
             && let Some(body) = source.rules.get(name)
         {
-            visit(body, &mut pending);
+            collect_references(body, &mut pending);
         }
     }
     let mut result = source.clone();
