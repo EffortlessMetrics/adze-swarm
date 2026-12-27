@@ -64,7 +64,11 @@ mod tests {
             Expr::Name(name) => name.clone(),
             Expr::Assign(a, _, b) => format!("({} = {})", show(a), show(b)),
             Expr::Sum(a, op, b) => {
-                let op = if matches!(op, SumOp::Add(_)) { '+' } else { '-' };
+                let op = if matches!(op, SumOp::Add(_)) {
+                    '+'
+                } else {
+                    '-'
+                };
                 format!("({} {op} {})", show(a), show(b))
             }
             Expr::Product(a, op, b) => {

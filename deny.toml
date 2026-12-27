@@ -34,7 +34,10 @@ confidence-threshold = 0.93
 # NOTE: Any license NOT in the allow list above is automatically denied.
 # This means copyleft licenses (GPL, AGPL, LGPL, SSPL, etc.) are blocked.
 
-exceptions = []
+exceptions = [
+    # Permissive and OSI approved. Reached through serde_json -> foldhash.
+    { crate = "foldhash", allow = ["Zlib"] },
+]
 
 [[licenses.clarify]]
 name = "ring"
