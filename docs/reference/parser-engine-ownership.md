@@ -28,6 +28,14 @@ For generated pure-Rust calls with valid language identity
 - The selected engine's result, recovery document, or error is
   returned as-is. No public path silently retries another engine after
   a selected-engine failure (#897).
+- Only terminals resolved from grammar extras carry the native extra
+  bit. A name containing `whitespace` or a pattern matching a space
+  does not declare trivia. Regenerate existing parsers to pick up the
+  corrected metadata. On synthetic input a declared terminal without a
+  parser action stays in the lexical record. After the last semantic
+  child, declared extras must cover every remaining byte. An unaccounted
+  gap still fails. A fixed lexer can identify an entire unexpected token
+  where a generated mode can identify only the first unlexable scalar.
 - A generated lexer assigns a specific meaning to each mode number.
   When the language supplies one mode per parser state, streaming
   preparation preserves the internal mode and external scanner mask

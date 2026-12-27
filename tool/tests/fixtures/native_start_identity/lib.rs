@@ -244,24 +244,27 @@ mod candidate_fault {
         }
     }
 
+    include!("declared_extras.rs");
+
+    #[derive(Debug)]
+    struct RootSpan(std::ops::Range<usize>);
+    impl adze::Extract<RootSpan> for RootSpan {
+        type LeafFn = ();
+        fn extract(
+            node: Option<&adze::pure_parser::ParsedNode>,
+            _: &[u8],
+            _: usize,
+            _: Option<&()>,
+        ) -> Self {
+            let node = node.expect("complete start");
+            Self(node.start_byte..node.end_byte)
+        }
+    }
+
     #[test]
     fn test_declared_trailing_extras_require_contiguous_token_coverage() {
         // A declared extra can also come after the last semantic child.
         // The accepted start has no nullable pad on this branch.
-        #[derive(Debug)]
-        struct RootSpan(std::ops::Range<usize>);
-        impl adze::Extract<RootSpan> for RootSpan {
-            type LeafFn = ();
-            fn extract(
-                node: Option<&adze::pure_parser::ParsedNode>,
-                _: &[u8],
-                _: usize,
-                _: Option<&()>,
-            ) -> Self {
-                let node = node.expect("complete start");
-                Self(node.start_byte..node.end_byte)
-            }
-        }
         for (mut id, name) in [
             (fork_list::START_IDENTITY, "fork_list"),
             (fork_wrapped::START_IDENTITY, "fork_wrapped"),

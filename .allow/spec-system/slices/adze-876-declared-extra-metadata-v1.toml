@@ -1,0 +1,30 @@
+schema_version = "2.0"
+id = "adze.slice.876.declared-extra-metadata.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0012#generated-lexer-selection"
+change_class = "behavior_change"
+claim_boundary = "Only resolved grammar extras set the native extra bit for terminals. Decode a required literal and an unused whitespace-like name, a single-whitespace regex and actual direct and wrapped extras. Exercise the emitted grammar with and without its native lexer."
+non_goals = ["No ABI layout change, new lexical mode or support promotion. The consumer driver belongs to issue 897."]
+return_conditions = ["Repeat the generated grammar decode and both public parse views when changing terminal metadata, extra resolution or token alignment."]
+owned_seams = ["tool/tests/fixtures/native_start_identity/declared_extras.rs"]
+shared_seams = [
+    "tablegen/src/abi_builder/metadata.rs",
+    "tool/tests/native_start_identity.rs",
+    "tool/tests/fixtures/native_start_identity/build.rs",
+    "tool/tests/fixtures/native_start_identity/lib.rs",
+]
+forbidden_seams = ["runtime/src", "macro", "tool/src", "glr-core", "policy", ".github/workflows"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#generated-lexer-selection"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
