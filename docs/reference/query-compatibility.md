@@ -131,13 +131,26 @@ then test each match on its own.
   pattern and node. That is every pair of about 2,000 children. Past the limit,
   the checked calls return `QuerySchemaError::TooManyMatches`. The unchecked
   calls and the `ParseNode` matchers cannot return an error. They log a warning
-  and return the matches found so far. On long rows, write an anchor
+  and leave out matches of the pattern that passed the limit, from the node
+  where it did so on. The other patterns keep theirs, but share what is left of
+  the limit. On long rows, write an anchor
   (`(p) @x . (p) @y`), use fields, or capture one child and compare in your own
   code. A predicate does not help, because it runs on the listed matches.
 - The same error ends a search that drops far too many shorter forms of its
   matches, more than 16,777,216 captured nodes on one run beyond a small
   allowance for each child. `(row (p)+ @x (p) @x)` reaches it between 5,000
   and 6,000 children, although it has one match. Write `(p)+ @x` instead.
+  `(row (p)* . (p)* @x)` does the same.
+- A search also ends with this error after 67,108,864 visits to child nodes,
+  beyond eight for each child and pattern child. Common patterns stay far below
+  that on rows of 100,000 children. `(row (p) @x . (p)* .)` reaches it between
+  10,000 and 20,000, because each `@x` starts a run of its own up to the end.
+- The first match of each pattern and node is always listed. Memory for the
+  result therefore grows with the number of nodes times the number of patterns:
+  about 250 bytes for each match with one capture.
+- `ParseNode` matchers return each captured node as a copy with everything below
+  it. `(row (p) @x) @y` on a row of 6,000 children copies the row 6,000 times
+  and needs gigabytes. The document calls return node IDs instead.
 - A child without a capture adds no match of its own. It can only move the
   start of a later run: `(row (q)? (p)+ @x)` on `p q p` gives one match for
   each `p`, because the second run is the first one after `q`.

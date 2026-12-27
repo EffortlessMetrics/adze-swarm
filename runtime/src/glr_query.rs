@@ -612,6 +612,7 @@ impl QueryCursor {
             node_stack: vec![(root, 0)],
             max_depth: self.max_depth,
             captures: Vec::new(),
+            regexes: HashMap::new(),
         }
     }
 }
@@ -624,7 +625,10 @@ struct QueryMatches<'a> {
     pattern_index: usize,
     node_stack: Vec<(&'a Subtree, usize)>,
     max_depth: Option<usize>,
-    captures: Vec<QueryCapture>,
+    /// The nodes captured so far. A match copies them once it is complete.
+    captures: Vec<(u32, &'a Subtree)>,
+    /// Compiled `#match?` patterns. One that is not valid has no regex.
+    regexes: HashMap<&'a str, Option<regex::Regex>>,
 }
 
 /// Pairs of pattern and node child from which matching has failed.
@@ -742,7 +746,14 @@ impl<'a> QueryMatches<'a> {
                     // Found a match!
                     let result = QueryMatch {
                         pattern_index: self.pattern_index,
-                        captures: self.captures.clone(),
+                        captures: self
+                            .captures
+                            .iter()
+                            .map(|&(index, subtree)| QueryCapture {
+                                index,
+                                subtree: subtree.clone(),
+                            })
+                            .collect(),
                     };
 
                     // Continue searching from children
@@ -779,10 +790,7 @@ impl<'a> QueryMatches<'a> {
         if let Some(ref capture_name) = pattern.capture
             && let Some(&capture_id) = self.query.capture_names.get(capture_name)
         {
-            self.captures.push(QueryCapture {
-                index: capture_id,
-                subtree: node.clone(),
-            });
+            self.captures.push((capture_id, node));
         }
 
         // Match children
@@ -954,14 +962,15 @@ impl<'a> QueryMatches<'a> {
 
     /// Whether every predicate the pattern names holds. An index with no
     /// predicate behind it is a malformed query, and never holds.
-    fn check_predicates(&self, pattern: &Pattern) -> bool {
+    fn check_predicates(&mut self, pattern: &Pattern) -> bool {
+        let query = self.query;
         pattern.predicate_indices.iter().all(|&index| {
-            let predicate = self.query.predicates.get(index);
+            let predicate = query.predicates.get(index);
             predicate.is_some_and(|predicate| self.check_predicate(predicate))
         })
     }
 
-    fn check_predicate(&self, predicate: &Predicate) -> bool {
+    fn check_predicate(&mut self, predicate: &'a Predicate) -> bool {
         match predicate {
             Predicate::Equal(capture_ids) => self.all_equal(capture_ids) == Some(true),
             Predicate::NotEqual(capture_ids) => self.all_equal(capture_ids) == Some(false),
@@ -997,9 +1006,13 @@ impl<'a> QueryMatches<'a> {
     /// Whether every occurrence matches in full, or `None` when any text is
     /// unavailable. The parser refuses an invalid pattern. A hand-built one
     /// is unavailable too.
-    fn all_match(&self, capture_id: u32, pattern: &str) -> Option<bool> {
+    fn all_match(&mut self, capture_id: u32, pattern: &'a str) -> Option<bool> {
         let texts = self.capture_texts(capture_id)?;
-        let regex = regex::Regex::new(pattern).ok()?;
+        let regex = self
+            .regexes
+            .entry(pattern)
+            .or_insert_with(|| regex::Regex::new(pattern).ok())
+            .as_ref()?;
         Some(texts.iter().all(|text| regex.is_match(text)))
     }
 
@@ -1010,8 +1023,8 @@ impl<'a> QueryMatches<'a> {
         let texts: Vec<_> = self
             .captures
             .iter()
-            .filter(|capture| capture.index == capture_id)
-            .map(|capture| source.get(capture.subtree.start_byte..capture.subtree.end_byte))
+            .filter(|(index, _)| *index == capture_id)
+            .map(|(_, subtree)| source.get(subtree.start_byte..subtree.end_byte))
             .collect::<Option<_>>()?;
         (!texts.is_empty()).then_some(texts)
     }

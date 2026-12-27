@@ -1,5 +1,6 @@
 // Syntax highlighting support using queries
-use super::{Query, QueryCursor};
+use super::Query;
+use super::matcher_v2::QueryMatcher;
 use crate::parser_v4::ParseNode;
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -77,25 +78,18 @@ impl Highlighter {
     ///
     /// There is no source text here, so a pattern with a literal token or a
     /// text predicate such as `#eq?` or `#match?` matches nothing. See
-    /// [`QueryCursor::matches`].
+    /// [`QueryCursor::matches`](super::QueryCursor::matches).
     pub fn highlight(&self, root: &ParseNode) -> Vec<Highlight> {
         let mut highlights = Vec::new();
-        let mut cursor = QueryCursor::new();
 
-        // Execute query and collect matches, in the order the patterns are written
-        let mut matches = cursor.collect_matches(&self.query, root);
-        matches.sort_by_key(|query_match| query_match.pattern_index);
-
-        // Convert matches to highlights
-        for query_match in matches {
-            for capture in query_match.captures {
-                if let Some(highlight_name) = self.highlight_map.get(&capture.index) {
-                    highlights.push(Highlight {
-                        start_byte: capture.node.start_byte,
-                        end_byte: capture.node.end_byte,
-                        highlight: highlight_name.clone(),
-                    });
-                }
+        // The captures come in the order the patterns are written
+        for (index, range) in QueryMatcher::source_free(&self.query).capture_ranges(root) {
+            if let Some(highlight_name) = self.highlight_map.get(&index) {
+                highlights.push(Highlight {
+                    start_byte: range.start,
+                    end_byte: range.end,
+                    highlight: highlight_name.clone(),
+                });
             }
         }
 

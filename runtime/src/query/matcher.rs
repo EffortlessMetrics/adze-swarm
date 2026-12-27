@@ -95,8 +95,7 @@ pub struct QueryMatches<'a> {
     root: &'a ParseNode,
     #[allow(dead_code)]
     pattern_index: usize,
-    matches: Vec<QueryMatch>,
-    current_index: usize,
+    matches: std::vec::IntoIter<QueryMatch>,
 }
 
 impl<'a> QueryMatches<'a> {
@@ -118,8 +117,7 @@ impl<'a> QueryMatches<'a> {
             matcher,
             root,
             pattern_index: 0,
-            matches,
-            current_index: 0,
+            matches: matches.into_iter(),
         }
     }
 }
@@ -128,12 +126,6 @@ impl<'a> Iterator for QueryMatches<'a> {
     type Item = QueryMatch;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.current_index < self.matches.len() {
-            let match_item = self.matches[self.current_index].clone();
-            self.current_index += 1;
-            Some(match_item)
-        } else {
-            None
-        }
+        self.matches.next()
     }
 }
