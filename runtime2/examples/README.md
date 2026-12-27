@@ -10,11 +10,11 @@ its status.
 
 | Example | What it does | Features |
 | --- | --- | --- |
-| [`arithmetic`](arithmetic.rs) | Builds a grammar with precedence and parses inputs such as `1-2*3` and `1-2-3`. It prints the root node and source. Its tests check the root, not how the operators group. | `pure-rust,test-utils` |
+| [`arithmetic`](arithmetic.rs) | Builds a grammar with precedence and parses inputs such as `1-2*3` and `1-2-3`. It prints the root node and source. Its tests check how the operators group. | `pure-rust,test-utils` |
 | [`precedence_debug`](precedence_debug.rs) | Parses `1-2*3` five times and prints each tree, so that you can see whether they differ. | `pure-rust` |
 | [`glr_demo`](glr_demo.rs) | Shows the shape of the API. | default |
-| [`simple_parse`](simple_parse.rs) | Calls the API with a stub language. **Panics today**, see below. | `test-utils,glr` |
-| [`manual_tokens`](manual_tokens.rs) | Passes tokens to the parser with a stub language. **Panics today**, see below. | `test-utils,glr` |
+| [`simple_parse`](simple_parse.rs) | Parses a complete and an incomplete input, and shows how the repair is marked. | `test-utils,glr` |
+| [`manual_tokens`](manual_tokens.rs) | Passes a fixed list of tokens to the parser. | `test-utils,glr` |
 
 Run one from the workspace root. Cargo asks for the features if you leave
 them out.
@@ -28,18 +28,6 @@ cargo run --locked -p adze-runtime --features pure-rust,test-utils --example ari
 ```bash
 cargo test --locked -p adze-runtime --features pure-rust,test-utils --example arithmetic
 ```
-
-## Known failures
-
-These were seen on 27 December 2026 with Rust 1.95.0.
-
-- `simple_parse` and `manual_tokens` stop with "EOF symbol 0 must be present
-  in symbol_to_index/action table". Their stub language has an empty parse
-  table, which the GLR driver rejects.
-- Two of the ten `arithmetic` tests fail. `test_whitespace_handling` expects
-  `1- 2` to parse, and the tokenizer rejects the space.
-  `test_performance_simple` requires an average below 1 ms, which a debug
-  build may miss.
 
 ## Examples that don't exist yet
 

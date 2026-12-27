@@ -238,3 +238,53 @@ fn registered_scanner_is_found_by_grammar_name() {
     use registered::End::{Newline, Semicolon};
     assert!(matches!(ends[..], [Newline(_), Semicolon(_), Newline(_)]));
 }
+
+std::thread_local! {
+    static OVERSIZED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Scans one line break and can report more state than the limit.
+#[derive(Default)]
+pub struct Breaks;
+
+impl ExternalScanner for Breaks {
+    fn scan(&mut self, lexer: &mut dyn Lexer, _: &[bool]) -> Option<ScanResult> {
+        (lexer.lookahead() == Some(b'\n')).then_some(ScanResult {
+            symbol: 0,
+            length: 1,
+        })
+    }
+
+    fn serialize(&self, buffer: &mut Vec<u8>) {
+        if OVERSIZED.get() {
+            buffer.resize(1025, 0);
+        }
+    }
+
+    fn deserialize(&mut self, _: &[u8]) {}
+}
+
+#[adze::grammar("breaks")]
+pub mod breaks {
+    #[adze::external_scanner]
+    type Scanner = super::Breaks;
+
+    #[adze::language]
+    #[derive(Debug)]
+    pub struct Line {
+        #[adze::leaf(pattern = r"[a-z]+", transform = |text| text.to_string())]
+        pub name: String,
+        _end: Break,
+    }
+
+    #[adze::external]
+    #[derive(Debug)]
+    pub struct Break;
+}
+
+#[test]
+fn oversized_starting_state_is_an_error() {
+    assert_eq!(breaks::parse("a\n").unwrap().name, "a");
+    OVERSIZED.set(true);
+    assert!(breaks::parse("a\n").is_err());
+}

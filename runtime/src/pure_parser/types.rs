@@ -36,6 +36,8 @@ pub(super) struct ExternalState {
     /// State after the last external token on the stack. `None` when the
     /// scanner has no hooks to save it, so every scan shares one instance.
     pub(super) committed: Option<Vec<u8>>,
+    /// The state before the first scan is too large to save.
+    pub(super) oversized: bool,
     /// State to commit if the current token is shifted.
     pub(super) pending: Option<Vec<u8>>,
 }
@@ -50,6 +52,9 @@ impl ExternalState {
         position: usize,
         enabled: u16,
     ) -> Result<Option<ScannedToken>, InvalidToken> {
+        if self.oversized {
+            return Err(InvalidToken::ScannerState);
+        }
         let slots = self.scanner.language().external_token_count as usize;
         let valid: Vec<bool> = (0..slots)
             .map(|slot| slot < 16 && enabled >> slot & 1 != 0)

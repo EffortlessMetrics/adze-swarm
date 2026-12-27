@@ -89,10 +89,10 @@ fn tree_sitter_backend_runs_the_scanner() -> anyhow::Result<()> {
 
 #[test]
 fn rust_backend_runs_the_scanner() -> anyhow::Result<()> {
-    run("rust", "pure-rust", 7)
+    run("rust", "pure-rust", 8)
 }
 
 #[test]
 fn glr_engine_runs_the_scanner() -> anyhow::Result<()> {
-    run("glr", "glr", 8)
+    run("glr", "glr", 9)
 }

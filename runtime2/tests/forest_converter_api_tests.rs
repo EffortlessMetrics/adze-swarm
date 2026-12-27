@@ -16,6 +16,7 @@ fn single_node_forest() -> ParseForest {
     ParseForest {
         nodes: vec![ForestNode {
             symbol: SymbolId(1),
+            is_token: true,
             children: vec![],
             range: 0..5,
         }],

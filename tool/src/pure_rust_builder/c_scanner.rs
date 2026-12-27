@@ -1,6 +1,7 @@
 //! Tree-sitter C scanners for generated Rust parsers.
 
 use anyhow::{Context, Result};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 /// What a build still has to compile for a grammar's C scanner.
@@ -16,6 +17,8 @@ pub(crate) enum ScannerBuild {
 #[derive(Debug)]
 pub(super) struct CScanner {
     path: PathBuf,
+    /// The scanner and the files beside it that it includes.
+    sources: Vec<PathBuf>,
     grammar: String,
     build: ScannerBuild,
 }
@@ -25,7 +28,7 @@ impl CScanner {
     /// one, with the file names that the Tree-sitter backends accept.
     ///
     /// Crates can hold several grammars. A file belongs to this grammar only
-    /// if it names the grammar's scanner functions.
+    /// if it, or a file it includes, names the grammar's scanner functions.
     pub(super) fn find(
         directories: &[PathBuf],
         grammar: &str,
@@ -39,12 +42,12 @@ impl CScanner {
                     if !path.is_file() {
                         continue;
                     }
-                    let source = std::fs::read(&path)
-                        .with_context(|| format!("reading {}", path.display()))?;
-                    if String::from_utf8_lossy(&source).contains(&prefix) {
+                    let (sources, named) = sources(&path, &prefix)?;
+                    if named {
                         let grammar = grammar.to_owned();
                         return Ok(Some(Self {
                             path,
+                            sources,
                             grammar,
                             build,
                         }));
@@ -67,7 +70,9 @@ impl CScanner {
         if !in_build_script() {
             return Ok(());
         }
-        println!("cargo:rerun-if-changed={}", self.path.display());
+        for source in &self.sources {
+            println!("cargo:rerun-if-changed={}", source.display());
+        }
         self.link(directory)
             .with_context(|| format!("compiling the external scanner {}", self.path.display()))
     }
@@ -124,7 +129,78 @@ impl CScanner {
     }
 }
 
+/// List `scanner` and the files that its quoted includes reach, and report
+/// whether any of them contains `name`.
+///
+/// Conditional includes count too: watching a file that the compiler skips
+/// costs one rebuild, and missing one leaves a stale scanner.
+fn sources(scanner: &Path, name: &str) -> Result<(Vec<PathBuf>, bool)> {
+    let mut files = vec![scanner.to_path_buf()];
+    let mut seen = HashSet::from([std::fs::canonicalize(scanner)?]);
+    let mut named = false;
+    let mut next = 0;
+    while let Some(file) = files.get(next).cloned() {
+        next += 1;
+        let source = std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
+        let source = String::from_utf8_lossy(&source);
+        named |= source.contains(name);
+        for included in source.lines().filter_map(quoted_include) {
+            let path = file.with_file_name(included);
+            // The support headers are not beside the scanner in every crate.
+            if path.is_file() && seen.insert(std::fs::canonicalize(&path)?) {
+                files.push(path);
+            }
+        }
+    }
+    Ok((files, named))
+}
+
+fn quoted_include(line: &str) -> Option<&str> {
+    let directive = line.trim_start().strip_prefix('#')?.trim_start();
+    let path = directive.strip_prefix("include")?.trim_start();
+    Some(path.strip_prefix('"')?.split_once('"')?.0)
+}
+
 /// Cargo sets `TARGET` for build scripts but not for tests or tools.
 fn in_build_script() -> bool {
     std::env::var_os("OUT_DIR").is_some() && std::env::var_os("TARGET").is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scanner_functions_can_be_in_an_included_file() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("src");
+        let common = directory.path().join("common");
+        std::fs::create_dir_all(&source)?;
+        std::fs::create_dir_all(&common)?;
+        std::fs::write(
+            source.join("scanner.c"),
+            "#include \"tree_sitter/parser.h\"\n# include \"../common/scanner.h\"\n",
+        )?;
+        // The second header includes the first one again.
+        std::fs::write(
+            common.join("scanner.h"),
+            "#include \"config.h\"\nbool tree_sitter_demo_external_scanner_scan(void);\n",
+        )?;
+        std::fs::write(common.join("config.h"), "#include \"scanner.h\"\n")?;
+
+        let directories = [source.clone()];
+        let found = CScanner::find(&directories, "demo", ScannerBuild::Scanner)?
+            .context("the scanner is in an included file")?;
+        // Cargo must watch every file that can change the scanner.
+        assert_eq!(
+            found.sources,
+            [
+                source.join("scanner.c"),
+                source.join("../common/scanner.h"),
+                source.join("../common/config.h"),
+            ]
+        );
+        assert!(CScanner::find(&directories, "other", ScannerBuild::Scanner)?.is_none());
+        Ok(())
+    }
 }

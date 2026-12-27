@@ -17,6 +17,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
+#[cfg(feature = "build_parsers")]
 use crate::pure_rust_builder::ScannerBuild;
 #[cfg(not(feature = "build_parsers"))]
 use c_backend::prepare_c;

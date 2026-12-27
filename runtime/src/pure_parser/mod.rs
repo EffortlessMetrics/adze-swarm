@@ -28,7 +28,7 @@ mod types;
 #[cfg(test)]
 pub(crate) mod work_budget_tests;
 
-use crate::external_scanner::generated::LanguageScanner;
+use crate::external_scanner::generated::{LanguageScanner, StateError};
 use crate::lex::native_callback::{InvalidToken, LexContext, lex_once};
 use helpers::{advance_point, append_sentinel, subtree_to_node};
 use progress::ProgressBudget;
@@ -495,8 +495,10 @@ impl Parser {
             position: 0,
             external: language.external_scanner.scan.is_some().then(|| {
                 let scanner = LanguageScanner::new(language);
+                let initial = scanner.save();
                 ExternalState {
-                    committed: scanner.save().ok(),
+                    oversized: matches!(initial, Err(StateError::TooLarge(_))),
+                    committed: initial.ok(),
                     scanner,
                     pending: None,
                 }
@@ -1885,6 +1887,41 @@ impl ParsedNode {
                 _ => "unknown",
             }
         }
+    }
+
+    /// Look through hidden nodes that hold exactly one value.
+    ///
+    /// LR reduction never builds such a node: it returns the child itself.
+    /// The streaming GLR tree keeps it, so a positional constructor slot
+    /// uses this to see the same value for either parser.
+    pub(crate) fn through_hidden_unary(&self) -> &Self {
+        let mut node = self;
+        while node.is_hidden() && !node.is_error && !node.is_missing {
+            let mut values = node.children.iter().filter(|child| !child.is_extra);
+            match (values.next(), values.next()) {
+                (Some(value), None) => node = value,
+                _ => break,
+            }
+        }
+        node
+    }
+
+    fn is_hidden(&self) -> bool {
+        let Some(language) = self.language else {
+            return false;
+        };
+        // SAFETY: `language` outlives this node, as in `kind`. Metadata has
+        // one entry for each symbol and `symbol` is bounds-checked first.
+        let metadata = unsafe {
+            let language = &*language;
+            if language.symbol_metadata.is_null() || u32::from(self.symbol) >= language.symbol_count
+            {
+                return false;
+            }
+            *language.symbol_metadata.add(usize::from(self.symbol))
+        };
+        // The same visibility bits as the parser's `is_hidden_symbol`.
+        metadata & 0x04 != 0 || metadata & 0x01 == 0
     }
 
     /// Returns the field name for this node within its parent, when the

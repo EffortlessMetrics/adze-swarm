@@ -488,6 +488,64 @@ mod tests {
         .unwrap();
     }
 
+    fn scored_statement(attributes: &str) -> super::ToolResult<serde_json::Value> {
+        let source = format!(
+            r#"mod grammar {{
+                #[adze::language]
+                pub enum Statement {{
+                    {attributes}
+                    Declare(Name, #[adze::leaf(text = "*")] (), Name),
+                }}
+                pub struct Name(#[adze::leaf(pattern = r"[a-z]+")] String);
+            }}"#
+        );
+        let mut module: syn::ItemMod = syn::parse_str(&source).expect("test module");
+        module.attrs.push(parse_quote!(#[adze::grammar("test")]));
+        generate_grammar(&module)
+    }
+
+    #[test]
+    fn prec_dynamic_emits_a_signed_score() {
+        for (literal, score) in [("1", 1), ("0", 0), ("-128", -128), ("127", 127)] {
+            let grammar = scored_statement(&format!("#[adze::prec_dynamic({literal})]"))
+                .expect("scored grammar");
+            let rule = &grammar["rules"]["Statement_Declare"];
+            assert_eq!(rule["type"], "PREC_DYNAMIC", "{literal}");
+            assert_eq!(rule["value"], score, "{literal}");
+        }
+    }
+
+    #[test]
+    fn prec_dynamic_refuses_values_it_cannot_store() {
+        for literal in ["128", "-129", "\"1\"", "LEVEL", "!1"] {
+            let error = scored_statement(&format!("#[adze::prec_dynamic({literal})]"))
+                .expect_err(literal)
+                .to_string();
+            assert!(
+                error.contains("score from -128 to 127"),
+                "{literal}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn prec_dynamic_refuses_a_second_precedence_attribute() {
+        for (first, second) in [
+            ("prec_left", "prec_dynamic"),
+            ("prec_dynamic", "prec"),
+            ("prec_dynamic", "prec_dynamic"),
+        ] {
+            let error = scored_statement(&format!("#[adze::{first}(1)] #[adze::{second}(1)]"))
+                .expect_err(first)
+                .to_string();
+            assert!(
+                error.contains("prec_right, and prec_dynamic can be specified")
+                    && error.contains(&format!("found: {first}, {second}")),
+                "{error}"
+            );
+        }
+    }
+
     #[test]
     fn grammar_with_extras() {
         let m = if let syn::Item::Mod(m) = parse_quote! {
@@ -1138,6 +1196,7 @@ mod traced_failure_tests {
                 watched = true;
                 Ok(())
             },
+            |_| {},
         )
         .unwrap_err();
         assert!(watched);

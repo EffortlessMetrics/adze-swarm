@@ -303,3 +303,60 @@ fn zero_width_token_leaves_other_branches_in_place() {
         assert_eq!(spans, children, "{input}");
     }
 }
+
+/// Like `ZeroWidthY`, but skips two spaces before the empty `Y`.
+#[derive(Default)]
+struct PaddedY(ZeroWidthY);
+impl BranchExternalScanner for PaddedY {
+    fn snapshot(&self) -> Option<ExternalScannerSnapshot> {
+        self.0.snapshot()
+    }
+    fn restore(&mut self, state: &ExternalScannerSnapshot) -> bool {
+        self.0.restore(state)
+    }
+    fn scan(
+        &mut self,
+        input: &str,
+        pos: usize,
+        valid: &[bool],
+        mode: LexMode,
+    ) -> Option<NextToken> {
+        let mut token = self.0.scan(input, pos, valid, mode)?;
+        if token.start == token.end {
+            token.start += 2;
+            token.end += 2;
+        }
+        Some(token)
+    }
+}
+
+#[test]
+fn empty_token_after_padding_leaves_other_branches_in_place() {
+    let table = table();
+    // The other branch reads a `Z` that starts inside the padding and ends
+    // after the empty `Y`. Each branch must be able to win.
+    for (input, root, children) in [("x  ", 5, [(0, 1), (3, 3)]), ("x  z", 6, [(0, 1), (1, 4)])] {
+        let lexer = |input: &str, pos: usize, mode: LexMode| {
+            (mode.external_lex_state == 2 && pos == 1 && input.ends_with('z')).then_some(
+                NextToken {
+                    kind: 3,
+                    start: 1,
+                    end: 4,
+                },
+            )
+        };
+        let forest = Driver::new(&table)
+            .parse_streaming_with_branch_scanner(input, lexer, Some(&mut PaddedY::default()))
+            .unwrap_or_else(|error| panic!("{input}: {error}"));
+        let view = forest.view();
+        assert_eq!(view.roots().len(), 1, "{input}");
+        let node = view.best_children(view.roots()[0])[0];
+        assert_eq!(view.kind(node), root, "{input}");
+        let spans: Vec<_> = view
+            .best_children(node)
+            .iter()
+            .map(|&child| (view.span(child).start, view.span(child).end))
+            .collect();
+        assert_eq!(spans, children, "{input}");
+    }
+}

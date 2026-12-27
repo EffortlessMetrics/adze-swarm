@@ -6,16 +6,22 @@
 //! Contract: docs/specs/GLR_ENGINE_CONTRACT.md
 
 use crate::Token;
+use crate::deadline::Deadline;
 use crate::error::{ErrorLocation, ParseError};
 use adze_glr_core::{Action, ParseTable, StateId, SymbolId};
 use adze_ir::RuleId;
-use std::collections::HashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::ops::Range;
 
 /// GLR parsing engine configuration
 #[derive(Debug, Clone)]
 pub struct GLRConfig {
     /// Maximum number of parallel parser stacks
+    ///
+    /// Counts stacks that wait for the next token, stacks that still have to
+    /// reduce for this one, and accepted parses.
+    /// Stacks with different derivations are kept apart, so long ambiguous
+    /// input reaches this limit and is refused instead of losing derivations.
     pub max_forks: usize,
     /// Maximum parse forest nodes
     pub max_forest_nodes: usize,
@@ -40,23 +46,24 @@ pub struct GLREngine {
     stacks: Vec<ParserStack>,
     /// Parse forest accumulator
     forest: ParseForest,
+    /// Forest nodes by content, so that equal derivations share one node
+    interned: FxHashMap<ForestNode, ForestNodeId>,
+    /// End of the last shifted token
+    last_token_end: usize,
     /// Configuration limits
     config: GLRConfig,
+    /// When to give up
+    deadline: Deadline,
 }
 
 /// A single parser stack (represents one parse path)
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct ParserStack {
     /// Stack of LR parser states
     states: Vec<StateId>,
     /// Stack of forest node IDs (corresponding to states)
     nodes: Vec<ForestNodeId>,
-    /// Unique ID for merging detection
-    id: StackId,
 }
-
-/// Stack identifier (for merging)
-type StackId = usize;
 
 /// Parse forest containing all parse tree nodes
 #[derive(Debug)]
@@ -68,14 +75,19 @@ pub struct ParseForest {
 }
 
 /// ID of a node in the parse forest
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ForestNodeId(pub usize);
 
 /// A node in the parse forest
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ForestNode {
     /// Symbol produced by this node
     pub symbol: SymbolId,
+    /// Whether the parser shifted this node as a token
+    ///
+    /// The other nodes are reductions. Children and range do not show this: a
+    /// token can be zero-width, and a rule can match nothing.
+    pub is_token: bool,
     /// Children of this node
     pub children: Vec<ForestNodeId>,
     /// Byte range in input
@@ -96,19 +108,21 @@ impl GLREngine {
         assert!(config.max_forks > 0, "max_forks must be > 0");
         assert!(config.max_forest_nodes > 0, "max_forest_nodes must be > 0");
 
-        // Create initial stack with state 0
-        let initial_stack = ParserStack {
-            states: vec![StateId(0)],
-            nodes: vec![],
-            id: 0,
-        };
-
         Self {
             parse_table,
-            stacks: vec![initial_stack],
+            stacks: vec![ParserStack::initial(parse_table)],
             forest: ParseForest::new(),
+            interned: FxHashMap::default(),
+            last_token_end: 0,
             config,
+            deadline: Deadline::default(),
         }
+    }
+
+    /// Return a timeout error once `deadline` expires
+    pub(crate) fn with_deadline(mut self, deadline: Deadline) -> Self {
+        self.deadline = deadline;
+        self
     }
 
     /// Parse a token stream
@@ -124,14 +138,15 @@ impl GLREngine {
     /// - `ParseError::SyntaxError`: No valid parse
     /// - `ParseError::TooManyForks`: Fork limit exceeded
     /// - `ParseError::ForestTooLarge`: Node limit exceeded
+    /// - `ParseErrorKind::Timeout`: The parser's timeout expired
     ///
     pub fn parse(&mut self, tokens: &[Token]) -> Result<ParseForest, ParseError> {
         if tokens.is_empty() {
             return Err(ParseError::with_msg("Empty token stream"));
         }
 
-        for (token_idx, token) in tokens.iter().enumerate() {
-            self.process_token(token, token_idx)?;
+        for token in tokens {
+            self.process_token(token)?;
 
             // Check if all stacks failed (but only if we haven't accepted)
             if self.stacks.is_empty() && self.forest.roots.is_empty() {
@@ -155,6 +170,9 @@ impl GLREngine {
             return Err(ParseError::with_msg("No parse succeeded"));
         }
 
+        // The next parse must not find nodes of the forest that is handed over
+        self.interned.clear();
+
         // Return the forest (ownership transfer)
         let mut forest = ParseForest::new();
         std::mem::swap(&mut forest, &mut self.forest);
@@ -164,109 +182,110 @@ impl GLREngine {
     /// Process a single token
     ///
     /// This is where fork/merge happens.
-    fn process_token(&mut self, token: &Token, _token_idx: usize) -> Result<(), ParseError> {
+    fn process_token(&mut self, token: &Token) -> Result<(), ParseError> {
         let mut new_stacks = Vec::new();
-        let mut next_stack_id = self.stacks.len();
 
         // Take ownership of old stacks to avoid borrow conflicts
         // (allows us to iterate while mutating self.forest)
-        let old_stacks = std::mem::take(&mut self.stacks);
-
-        for stack in &old_stacks {
-            self.process_stack_with_token(stack, token, &mut new_stacks, &mut next_stack_id)?;
+        for stack in std::mem::take(&mut self.stacks) {
+            self.process_stack_with_token(stack, token, &mut new_stacks)?;
         }
 
-        // Check fork limit
-        if new_stacks.len() > self.config.max_forks {
-            return Err(ParseError::with_msg(&format!(
-                "Fork limit exceeded: {} > {}",
-                new_stacks.len(),
-                self.config.max_forks
-            )));
-        }
-
-        // Merge identical stacks
-        self.stacks = self.merge_identical_stacks(new_stacks);
+        // Equal derivations share their nodes, so equal stacks are duplicates.
+        // The order must not depend on hashing: it decides ties between roots.
+        let mut seen = FxHashSet::default();
+        new_stacks.retain(|stack| seen.insert(stack.clone()));
+        self.stacks = new_stacks;
+        self.last_token_end = token.end as usize;
 
         Ok(())
     }
 
     /// Process a single stack with a token
     ///
-    /// After reduce actions, recursively checks for more actions (like Accept)
+    /// Each reduction leads to a new state, which can have more actions for the
+    /// same token (like Accept).
     fn process_stack_with_token(
         &mut self,
-        stack: &ParserStack,
+        stack: ParserStack,
         token: &Token,
         new_stacks: &mut Vec<ParserStack>,
-        next_stack_id: &mut usize,
     ) -> Result<(), ParseError> {
-        let state = match stack.top_state() {
-            Some(state) => state,
-            None => {
+        let table = self.parse_table;
+        let mut pending = vec![stack];
+
+        while let Some(stack) = pending.pop() {
+            self.deadline.check()?;
+            // Rules that match nothing can repeat without adding a new node.
+            self.check_node_limit(stack.nodes.len())?;
+
+            let Some(state) = stack.top_state() else {
                 return Err(ParseError::with_msg("Parser stack is missing a top state"));
-            }
-        };
-        // Clone actions to avoid holding a borrow of self during iteration
-        let actions = self.get_actions(state, token.kind).to_vec();
+            };
 
-        if actions.is_empty() {
-            // No valid action - this stack fails
-            return Ok(());
-        }
-
-        // Process each action (fork if multiple)
-        for action in &actions {
-            match action {
-                Action::Shift(next_state) => {
-                    let mut new_stack = stack.clone();
-                    new_stack.id = *next_stack_id;
-                    *next_stack_id += 1;
-
-                    // Add terminal node to forest
-                    let node_id = self.forest.add_terminal(token);
-
-                    // Push to stack
-                    new_stack.push(*next_state, node_id);
-
-                    new_stacks.push(new_stack);
-                }
-                Action::Reduce(rule_id) => {
-                    let new_stack = self.perform_reduce(stack.clone(), *rule_id)?;
-
-                    // After reduce, check for more actions in the new state
-                    // This handles Accept actions after reducing to start symbol
-                    self.process_stack_with_token(&new_stack, token, new_stacks, next_stack_id)?;
-                }
-                Action::Accept => {
-                    // Mark this parse as accepted
-                    if let Some(&root_node) = stack.nodes.last() {
-                        self.forest.add_root(root_node);
+            let first_reduction = pending.len();
+            let mut actions: Vec<&Action> = actions(table, state, token).iter().rev().collect();
+            while let Some(action) = actions.pop() {
+                match action {
+                    Action::Shift(next_state) => {
+                        let mut new_stack = stack.clone();
+                        let node_id = self.add_node(ForestNode {
+                            symbol: SymbolId(token.kind as u16),
+                            is_token: true,
+                            children: vec![],
+                            range: (token.start as usize)..(token.end as usize),
+                        })?;
+                        new_stack.push(*next_state, node_id);
+                        new_stacks.push(new_stack);
                     }
+                    Action::Reduce(rule_id) => {
+                        pending.push(self.perform_reduce(stack.clone(), *rule_id)?);
+                    }
+                    Action::Accept => {
+                        // Mark this parse as accepted
+                        if let Some(&root_node) = stack.nodes.last() {
+                            self.forest.add_root(root_node);
+                        }
+                    }
+                    Action::Fork(branches) => actions.extend(branches.iter().rev()),
+                    // Error and Recover cells do not continue this parse
+                    _ => {}
                 }
-                Action::Error => {
-                    // Skip error actions
-                    continue;
-                }
-                _ => {
-                    // Unknown action type (future-proofing for non-exhaustive enum)
-                    continue;
+                let branches = pending.len() + new_stacks.len() + self.forest.roots.len();
+                if branches > self.config.max_forks {
+                    return Err(ParseError::with_msg(&format!(
+                        "Fork limit exceeded: more than {} stacks at position {}",
+                        self.config.max_forks, token.start
+                    )));
                 }
             }
+            // Continue with the first reduction in table order
+            pending[first_reduction..].reverse();
         }
 
         Ok(())
     }
 
-    /// Get actions for a given state and symbol
-    fn get_actions(&self, state: StateId, symbol: u32) -> &[Action] {
-        if (state.0 as usize) < self.parse_table.action_table.len() {
-            let state_actions = &self.parse_table.action_table[state.0 as usize];
-            if (symbol as usize) < state_actions.len() {
-                return &state_actions[symbol as usize];
-            }
+    /// Add a node, or return the equal node that is already in the forest
+    fn add_node(&mut self, node: ForestNode) -> Result<ForestNodeId, ParseError> {
+        if let Some(&id) = self.interned.get(&node) {
+            return Ok(id);
         }
-        &[]
+        let id = ForestNodeId(self.forest.nodes.len());
+        self.check_node_limit(id.0 + 1)?;
+        self.forest.nodes.push(node.clone());
+        self.interned.insert(node, id);
+        Ok(id)
+    }
+
+    fn check_node_limit(&self, count: usize) -> Result<(), ParseError> {
+        let limit = self.config.max_forest_nodes;
+        if count > limit {
+            return Err(ParseError::with_msg(&format!(
+                "Forest node limit exceeded: more than {limit} nodes"
+            )));
+        }
+        Ok(())
     }
 
     /// Perform a reduce action
@@ -300,7 +319,8 @@ impl GLREngine {
 
         // Calculate byte range (span of all children)
         let range = if children.is_empty() {
-            0..0 // Empty production
+            // Empty production: directly after the last token
+            self.last_token_end..self.last_token_end
         } else {
             let first_child = self.forest.nodes.get(children[0].0).ok_or_else(|| {
                 ParseError::with_msg("Malformed parser stack: invalid first child node id")
@@ -318,7 +338,12 @@ impl GLREngine {
         };
 
         // Add nonterminal node to forest
-        let node_id = self.forest.add_nonterminal(lhs, children, range);
+        let node_id = self.add_node(ForestNode {
+            symbol: lhs,
+            is_token: false,
+            children,
+            range,
+        })?;
 
         // Get goto state
         let goto_state = stack.top_state().ok_or_else(|| {
@@ -361,37 +386,43 @@ impl GLREngine {
         )))
     }
 
-    /// Merge stacks with identical state sequences
-    ///
-    /// Two stacks are identical if they have the same state stack.
-    fn merge_identical_stacks(&self, stacks: Vec<ParserStack>) -> Vec<ParserStack> {
-        let mut merged: HashMap<Vec<StateId>, ParserStack> = HashMap::new();
-
-        for stack in stacks {
-            let key = stack.states.clone();
-            if merged.contains_key(&key) {
-                // For now, keep the first one (TODO: implement proper merging)
-                // Proper merging would combine node stacks (packed nodes)
-                continue;
-            }
-            merged.insert(key, stack);
-        }
-
-        merged.into_values().collect()
-    }
-
     /// Reset the engine for reuse
     pub fn reset(&mut self) {
-        self.stacks = vec![ParserStack {
-            states: vec![StateId(0)],
-            nodes: vec![],
-            id: 0,
-        }];
+        self.stacks = vec![ParserStack::initial(self.parse_table)];
         self.forest = ParseForest::new();
+        self.interned.clear();
+        self.last_token_end = 0;
     }
 }
 
+/// Get the actions for a token in the given state
+fn actions<'t>(table: &'t ParseTable, state: StateId, token: &Token) -> &'t [Action] {
+    if table.symbol_to_index.is_empty() {
+        // A table without a symbol map uses the symbol ID as the column.
+        return table
+            .action_table
+            .get(state.0 as usize)
+            .and_then(|row| row.get(token.kind as usize))
+            .map_or(&[], Vec::as_slice);
+    }
+    // The tokenizer always writes the end of input as an empty token of kind 0.
+    let symbol = if token.kind == 0 && token.start == token.end {
+        table.eof_symbol
+    } else {
+        SymbolId(token.kind as u16)
+    };
+    table.actions(state, symbol)
+}
+
 impl ParserStack {
+    /// The stack before the first token
+    fn initial(table: &ParseTable) -> Self {
+        Self {
+            states: vec![table.initial_state],
+            nodes: vec![],
+        }
+    }
+
     /// Get the top state
     fn top_state(&self) -> Option<StateId> {
         self.states.last().copied()
@@ -411,35 +442,6 @@ impl ParseForest {
             nodes: Vec::new(),
             roots: Vec::new(),
         }
-    }
-
-    /// Add a terminal node (leaf)
-    fn add_terminal(&mut self, token: &Token) -> ForestNodeId {
-        let node = ForestNode {
-            symbol: SymbolId(token.kind as u16),
-            children: vec![],
-            range: (token.start as usize)..(token.end as usize),
-        };
-        let id = self.nodes.len();
-        self.nodes.push(node);
-        ForestNodeId(id)
-    }
-
-    /// Add a nonterminal node (internal)
-    fn add_nonterminal(
-        &mut self,
-        symbol: SymbolId,
-        children: Vec<ForestNodeId>,
-        range: Range<usize>,
-    ) -> ForestNodeId {
-        let node = ForestNode {
-            symbol,
-            children,
-            range,
-        };
-        let id = self.nodes.len();
-        self.nodes.push(node);
-        ForestNodeId(id)
     }
 
     /// Add a root node
@@ -626,7 +628,7 @@ mod tests {
     }
 
     #[test]
-    fn given_forked_shifts_when_both_paths_accept_on_eof_then_two_roots_are_preserved() {
+    fn given_forked_shifts_when_both_paths_build_the_same_tree_then_it_is_one_root() {
         // Given
         let table = forking_accept_table();
         let mut engine = GLREngine::new(table, GLRConfig::default());
@@ -647,10 +649,9 @@ mod tests {
         let forest = engine.parse(&tokens).expect("parse should succeed");
 
         // Then
-        assert_eq!(forest.root_count(), 2);
-        assert_eq!(forest.node_count(), 2);
+        assert_eq!(forest.root_count(), 1);
+        assert_eq!(forest.node_count(), 1);
         assert_eq!(forest.nodes[forest.roots[0].0].symbol, SymbolId(1));
-        assert_eq!(forest.nodes[forest.roots[1].0].symbol, SymbolId(1));
     }
 
     #[test]
