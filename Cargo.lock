@@ -30,7 +30,6 @@ dependencies = [
  "adze-python",
  "adze-python-simple",
  "adze-tablegen",
- "ahash",
  "anyhow",
  "criterion",
  "glr-test-support",
@@ -343,6 +342,8 @@ dependencies = [
  "proc-macro2",
  "proptest",
  "quote",
+ "regex",
+ "regex-automata",
  "regex-syntax",
  "rustc-hash 2.1.2",
  "rustc_version",
@@ -352,7 +353,6 @@ dependencies = [
  "syn 2.0.117",
  "thiserror 2.0.18",
  "tree-sitter 0.25.10",
- "tree-sitter-c2rust",
 ]
 
 [[package]]
@@ -394,18 +394,6 @@ dependencies = [
  "console_error_panic_hook",
  "serde_json",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "ahash"
-version = "0.8.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a15f179cd60c4584b8a8c596927aadc462e27f2ca70c04e0071964a73ba7a75"
-dependencies = [
- "cfg-if",
- "once_cell",
- "version_check",
- "zerocopy",
 ]
 
 [[package]]

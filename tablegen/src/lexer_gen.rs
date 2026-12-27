@@ -7,13 +7,14 @@
 // The runtime guarantees the pointer is valid for the duration of `lexer_fn`.
 
 mod byte_pattern;
+mod dfa;
 mod simple;
 
 use adze_glr_core::{Action, ParseTable};
 use adze_ir::{Grammar, LexicalMetadata, SymbolId, TokenPattern};
 use byte_pattern::BytePattern;
-use proc_macro2::TokenStream;
-use quote::quote;
+use proc_macro2::{Ident, TokenStream};
+use quote::{format_ident, quote};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A word that cannot be shifted in this mode can still delimit a keyword.
@@ -52,6 +53,10 @@ enum CandidatePattern {
     ByteClassPlus(&'static [u8]),
     Byte(BytePattern),
     Simple(simple::SimplePattern),
+    /// Any other regex, compiled to an anchored byte DFA.
+    /// Shared so that copying a pattern into each lexer mode copies a
+    /// pointer and not the tables.
+    Dfa(std::sync::Arc<dfa::DfaPattern>),
     Whitespace,
     /// Identifier whose start/continue classes also admit `$`
     /// (`[a-zA-Z_$][a-zA-Z0-9_$]*`, e.g. JavaScript identifiers).
@@ -102,9 +107,11 @@ pub(crate) fn try_generate_lexer_with_table(
     let mode_candidates = build_mode_candidates(grammar, symbol_to_index, parse_table, word_token)?;
     let helper_needs = helper_needs_for(&mode_candidates);
 
+    let shared = shared_matchers(&mode_candidates);
+    let shared_matcher_fns = shared.values();
     let mode_match_arms = mode_candidates
         .iter()
-        .map(|(lex_state, candidates)| generate_mode_arm(*lex_state, candidates))
+        .map(|(lex_state, candidates)| generate_mode_arm(*lex_state, candidates, &shared))
         .collect::<Vec<_>>();
 
     let unknown_mode_arm = quote! { _ => false, };
@@ -227,6 +234,8 @@ pub(crate) fn try_generate_lexer_with_table(
         quote! {}
     };
 
+    let regex_token_fns = helper_needs.regex_tokens.values();
+
     let is_identifier_start_fn = if helper_needs.identifier_start {
         quote! {
             #[inline]
@@ -284,6 +293,8 @@ pub(crate) fn try_generate_lexer_with_table(
 
         #is_unicode_ident_fns
 
+        #(#regex_token_fns)*
+
         #[inline]
         fn better_match(
             new_sym: u16,
@@ -302,11 +313,18 @@ pub(crate) fn try_generate_lexer_with_table(
             new_sym < old_sym
         }
 
+        #(#shared_matcher_fns)*
+
         // SAFETY: Called by the GLR runtime which guarantees `state_ptr` is a valid
         // `*mut TsLexer` for the duration of the call.
         // Candidate matchers run in an immediately-called closure so their
         // `return None` exits only the matcher, not `lexer_fn`.
-        #[allow(clippy::redundant_closure_call)]
+        #[allow(
+            clippy::redundant_closure_call,
+            clippy::bool_comparison,
+            clippy::nonminimal_bool,
+            clippy::overly_complex_bool_expr
+        )]
         unsafe extern "C" fn lexer_fn(
             state_ptr: *mut ::std::ffi::c_void,
             lex_mode: adze::pure_parser::TSLexState,
@@ -329,6 +347,8 @@ struct HelperNeeds {
     word_char: bool,
     identifier_start: bool,
     unicode_ident: bool,
+    /// One shared matcher per distinct regex token, in name order.
+    regex_tokens: BTreeMap<String, TokenStream>,
 }
 
 fn helper_needs_for(mode_candidates: &BTreeMap<u16, ModeCandidates>) -> HelperNeeds {
@@ -348,6 +368,12 @@ fn helper_needs_for(mode_candidates: &BTreeMap<u16, ModeCandidates>) -> HelperNe
                     needs.identifier_start = true;
                 }
                 CandidatePattern::UnicodeIdentifier => needs.unicode_ident = true,
+                CandidatePattern::Dfa(pattern) => {
+                    needs
+                        .regex_tokens
+                        .entry(pattern.name().to_string())
+                        .or_insert_with(|| pattern.helper());
+                }
                 CandidatePattern::Literal(_)
                 | CandidatePattern::DigitPlus
                 | CandidatePattern::LowerPlus
@@ -574,10 +600,22 @@ fn pattern_to_candidate(pattern: &TokenPattern, _is_word_token: bool) -> Option<
                 // Word metadata does not widen a declared character class.
                 _ => BytePattern::ascii_class(regex)
                     .map(CandidatePattern::Byte)
-                    .or_else(|| simple::SimplePattern::lower(regex).map(CandidatePattern::Simple)),
+                    .or_else(|| simple::SimplePattern::lower(regex).map(CandidatePattern::Simple))
+                    .or_else(|| {
+                        dfa::DfaPattern::lower(regex)
+                            .map(|pattern| CandidatePattern::Dfa(std::sync::Arc::new(pattern)))
+                    }),
             }
         }
     }
+}
+
+/// Whether the pattern uses the shared matcher for Unicode identifiers.
+pub(crate) fn is_unicode_identifier(pattern: &TokenPattern) -> bool {
+    matches!(
+        pattern_to_candidate(pattern, false),
+        Some(CandidatePattern::UnicodeIdentifier)
+    )
 }
 
 /// Explain why the emitter cannot represent this exact pattern.
@@ -599,7 +637,9 @@ fn pattern_error(owner: &str, pattern: &TokenPattern) -> adze_ir::LexicalPattern
                 Err(error) => format!("invalid regex: {error}"),
                 Ok(hir) if hir.properties().minimum_len() == Some(0) =>
                     "zero-width token: use a pattern that consumes input".to_string(),
-                Ok(_) => "the pure-Rust lexer cannot emit this regex. Use a supported nonempty class or split the pattern into grammar rules".to_string(),
+                Ok(hir) if !hir.properties().look_set().is_empty() =>
+                    "a token cannot use anchors or word boundaries: remove `^`, `$` or `\\b` and express the boundary in grammar rules".to_string(),
+                Ok(_) => "the pattern needs a larger automaton than the pure-Rust lexer emits. Simplify it or split the pattern into grammar rules".to_string(),
             };
             (text, message)
         }
@@ -713,7 +753,7 @@ fn is_unicode_ident_continue(cp: u32) -> bool {
 /// the cursor fails closed (`None`, cursor never advances). Multi-byte
 /// characters are consumed whole: boundaries always fall on char boundaries.
 #[cfg(test)]
-fn unicode_ident_match_len(input: &[u8]) -> Option<usize> {
+pub(crate) fn unicode_ident_match_len(input: &[u8]) -> Option<usize> {
     let (cp, width) = decode_utf8_at(input, 0)?;
     if !is_unicode_ident_start(cp) {
         return None;
@@ -822,11 +862,52 @@ impl CandidatePattern {
             CandidatePattern::CharClass(_) | CandidatePattern::WhitespaceSingle => 1,
             CandidatePattern::Byte(pattern) => pattern.max_length(),
             CandidatePattern::Simple(pattern) => pattern.max_length,
+            CandidatePattern::Dfa(pattern) => pattern.max_length,
         }
     }
 }
 
-fn generate_mode_arm(lex_state: u16, mode: &ModeCandidates) -> TokenStream {
+fn shared_matcher_name(symbol_index: u16) -> Ident {
+    format_ident!("match_token_{}", symbol_index)
+}
+
+/// Emit the matcher of every token that several lexer modes accept as one
+/// function. Inlining it into each mode would make the generated source grow
+/// with modes times tokens, and compile time with it.
+fn shared_matchers(modes: &BTreeMap<u16, ModeCandidates>) -> BTreeMap<u16, TokenStream> {
+    let mut uses: BTreeMap<u16, (usize, &CandidatePattern)> = BTreeMap::new();
+    for candidate in modes.values().flat_map(|mode| &mode.eligible) {
+        uses.entry(candidate.symbol_index)
+            .or_insert((0, &candidate.pattern))
+            .0 += 1;
+    }
+    uses.into_iter()
+        .filter(|(_, (count, _))| *count > 1)
+        .map(|(symbol_index, (_, pattern))| {
+            let name = shared_matcher_name(symbol_index);
+            let match_expr = generate_match_expr(pattern, None);
+            let matcher = quote! {
+                // SAFETY: `lexer` is the live lexer that `lexer_fn` was called with.
+                // Patterns fill in constants, so a comparison can be redundant.
+                #[allow(
+                    clippy::bool_comparison,
+                    clippy::nonminimal_bool,
+                    clippy::overly_complex_bool_expr
+                )]
+                unsafe fn #name(lexer: *mut adze::lex::TsLexer) -> Option<usize> {
+                    unsafe { #match_expr }
+                }
+            };
+            (symbol_index, matcher)
+        })
+        .collect()
+}
+
+fn generate_mode_arm(
+    lex_state: u16,
+    mode: &ModeCandidates,
+    shared: &BTreeMap<u16, TokenStream>,
+) -> TokenStream {
     if mode.eligible.is_empty() {
         return quote! { #lex_state => false, };
     }
@@ -842,7 +923,10 @@ fn generate_mode_arm(lex_state: u16, mode: &ModeCandidates) -> TokenStream {
     let candidate_blocks = mode
         .eligible
         .iter()
-        .map(|candidate| generate_candidate_block(candidate, boundary.is_some()))
+        .map(|candidate| {
+            let shared = shared.contains_key(&candidate.symbol_index);
+            generate_candidate_block(candidate, boundary.is_some(), shared)
+        })
         .collect::<Vec<_>>();
 
     quote! {
@@ -870,15 +954,25 @@ fn generate_mode_arm(lex_state: u16, mode: &ModeCandidates) -> TokenStream {
     }
 }
 
-fn generate_candidate_block(candidate: &LexCandidate, check_word: bool) -> TokenStream {
+fn generate_candidate_block(
+    candidate: &LexCandidate,
+    check_word: bool,
+    shared: bool,
+) -> TokenStream {
     let sym = candidate.symbol_index;
     let pri = candidate.metadata.lexical_priority;
-    let match_expr = generate_match_expr(&candidate.pattern, None);
+    let matched = if shared {
+        let name = shared_matcher_name(sym);
+        quote! { unsafe { #name(lexer) } }
+    } else {
+        let match_expr = generate_match_expr(&candidate.pattern, None);
+        quote! { (|| unsafe { #match_expr })() }
+    };
     let boundary = (check_word && candidate.text_len.is_some())
         .then(|| quote! { && word_len.is_none_or(|word| word <= len) });
 
     quote! {
-        match (|| unsafe { #match_expr })() {
+        match #matched {
             Some(len) if len > 0 #boundary => {
                 let replace = match best_sym {
                     None => true,
@@ -954,6 +1048,9 @@ fn generate_match_expr(pattern: &CandidatePattern, literal_limit: Option<usize>)
         },
         CandidatePattern::Byte(pattern) => pattern.generate(stop.as_ref()),
         CandidatePattern::Simple(pattern) => pattern.generate(literal_limit),
+        // A DFA may need its whole match to settle a boundary, so it never
+        // stops early at the literal limit.
+        CandidatePattern::Dfa(pattern) => pattern.generate(),
         CandidatePattern::Identifier => quote! {
             if !is_identifier_start(lexer_byte_at_rel(lexer, 0)) {
                 return None;
@@ -1192,6 +1289,7 @@ mod unicode_candidate_tests {
             CandidatePattern::ByteClassPlus(_) => "ByteClassPlus",
             CandidatePattern::Byte(_) => "Byte",
             CandidatePattern::Simple(_) => "Simple",
+            CandidatePattern::Dfa(_) => "Dfa",
             CandidatePattern::Whitespace => "Whitespace",
             CandidatePattern::DollarIdentifier => "DollarIdentifier",
             CandidatePattern::WhitespaceSingle => "WhitespaceSingle",
@@ -1440,9 +1538,16 @@ mod unicode_candidate_tests {
             arm.contains("2u16"),
             "declarator mode must offer the identifier token: {arm}"
         );
+        // Both lex states offer the identifier, so they share its matcher.
+        assert!(arm.contains("match_token_2 (lexer)"), "{arm}");
+        let matcher = tokens
+            .split("unsafe fn match_token_2")
+            .nth(1)
+            .and_then(|rest| rest.split("unsafe extern").next())
+            .expect("the shared identifier matcher must be generated");
         assert!(
-            arm.contains("$"),
-            "declarator mode identifier matcher must admit `$`: {arm}"
+            matcher.contains("$"),
+            "declarator mode identifier matcher must admit `$`: {matcher}"
         );
     }
 
@@ -1535,27 +1640,48 @@ mod unicode_candidate_tests {
                     Some(CandidatePattern::Byte(BytePattern::AsciiClass { .. }))
                 ));
             }
-            for spelling in [r"[A-Z]*", r"[Z-A]", r"[é]+", r"[A-Z]+[0-9]"] {
+            for spelling in [r"[A-Z]*", r"[Z-A]", r"[A-Z]+$"] {
                 let pattern = TokenPattern::Regex(spelling.into());
                 assert!(unsupported_pattern_reason(&pattern, word).is_some());
                 assert!(pattern_to_candidate(&pattern, word).is_none());
             }
+            // Other valid, consuming expressions fall back to a compiled DFA.
+            for spelling in [r"[é]+", r"[A-Z]+[0-9]", r"[0-9a-f]+(-[0-9a-f]+)*"] {
+                let pattern = TokenPattern::Regex(spelling.into());
+                assert_eq!(unsupported_pattern_reason(&pattern, word), None);
+                assert!(matches!(
+                    pattern_to_candidate(&pattern, word),
+                    Some(CandidatePattern::Dfa(_))
+                ));
+            }
+            // Copying a candidate into another lexer mode shares its tables.
+            let pattern = TokenPattern::Regex(r"[A-Z]+[0-9]".into());
+            let Some(CandidatePattern::Dfa(tables)) = pattern_to_candidate(&pattern, word) else {
+                panic!("expected a compiled DFA");
+            };
+            let CandidatePattern::Dfa(copy) = CandidatePattern::Dfa(tables.clone()).clone() else {
+                unreachable!();
+            };
+            assert!(std::sync::Arc::ptr_eq(&tables, &copy));
         }
     }
 
     #[test]
     fn unsupported_regex_is_explicit_never_silent() {
-        let pattern = TokenPattern::Regex(r"[0-9a-f]+(-[0-9a-f]+)*".to_string());
+        let pattern = TokenPattern::Regex(r"[0-9a-f]+$".to_string());
         assert!(
             pattern_to_candidate(&pattern, false).is_none(),
-            "compound hex regex must still have no candidate"
+            "an anchored token must still have no candidate"
         );
         let reason = unsupported_pattern_reason(&pattern, false)
             .expect("skipped patterns must carry an explicit reason");
         assert!(
-            reason.contains("[0-9a-f]+(-[0-9a-f]+)*"),
-            "reason must name the offending pattern: {reason}"
+            reason.contains("[0-9a-f]+$") && reason.contains("anchors or word boundaries"),
+            "reason must name the offending pattern and cause: {reason}"
         );
+        let oversized = TokenPattern::Regex(r"[01]*1[01]{14}".to_string());
+        let reason = unsupported_pattern_reason(&oversized, false).expect("over the limit");
+        assert!(reason.contains("larger automaton"), "{reason}");
         for empty in [r"\s*", r"[ \t]*"] {
             let token = TokenPattern::Regex(empty.into());
             assert!(unsupported_pattern_reason(&token, false).is_some());
@@ -1718,5 +1844,31 @@ mod unicode_candidate_tests {
             !tokens.contains("is_word_char"),
             "Unicode word matching must not add an implicit ASCII word class"
         );
+    }
+
+    #[test]
+    fn test_matcher_used_by_several_modes_is_emitted_once() {
+        let candidate = |symbol_index, text: &str| LexCandidate {
+            symbol_index,
+            text_len: Some(text.len()),
+            is_word: false,
+            pattern: CandidatePattern::Literal(text.as_bytes().to_vec()),
+            metadata: LexicalMetadata::default(),
+        };
+        let mode = |eligible| ModeCandidates {
+            eligible,
+            word_boundary: None,
+        };
+        let modes = BTreeMap::from([
+            (0, mode(vec![candidate(1, "let"), candidate(2, ";")])),
+            (1, mode(vec![candidate(2, ";")])),
+        ]);
+        let shared = shared_matchers(&modes);
+        assert_eq!(shared.keys().copied().collect::<Vec<_>>(), [2]);
+        for (state, mode) in &modes {
+            let arm = generate_mode_arm(*state, mode, &shared).to_string();
+            assert!(arm.contains("match_token_2 (lexer)"), "{arm}");
+            assert!(!arm.contains("match_token_1"), "{arm}");
+        }
     }
 }

@@ -419,7 +419,7 @@ fn unrecognized_regex_produces_no_extra_match() {
     let code = generate(vec![(
         1,
         "custom",
-        TokenPattern::Regex(r"[0-9a-f]+(-[0-9a-f]+)*".into()),
+        TokenPattern::Regex(r"[0-9a-f]+$".into()),
     )]);
     assert!(
         code.contains("compile_error") && code.contains("custom"),

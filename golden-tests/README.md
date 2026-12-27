@@ -34,7 +34,8 @@ contains `;\n`. In the [saved projection](javascript/expected/canary_expression.
 the semicolon is visible. The anonymous whitespace extra is omitted. In the
 native tree the root covers bytes `0..2`, the punctuation `0..1` and the
 newline `1..2`. The second test checks names, flags, parentage and byte
-and point ranges. The statements and the newline are siblings under `Program`.
+and point ranges. The statements and the newline are siblings under
+`StatementList`.
 
 ### Check Go syntax
 
@@ -95,7 +96,7 @@ two parse failures, with different meanings.
   different failure or returning only the first assignment fails the test.
 - [long_expression.py](python/fixtures/long_expression.py) remains a
   `GOLDEN SKIP [parse-failed]`. Streaming GLR reaches its active-stack limit
-  at byte 33. Deterministic LR reaches the unsupported comprehension at
+  at byte 34. Deterministic LR reaches the unsupported comprehension at
   byte 264. The saved input has no successful tree comparison.
 
 Run the three [generated checks](../grammars/python/tests/support/refusal.rs)

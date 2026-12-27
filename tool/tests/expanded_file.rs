@@ -78,7 +78,7 @@ fn an_invalid_later_grammar_still_fails_before_any_output() -> anyhow::Result<()
     let temp = tempfile::tempdir()?;
     let second = GRAMMAR
         .replace("choice", "other")
-        .replace("text = \"yes\"", "pattern = \"[0-9a-f]+(-[0-9a-f]+)*\"");
+        .replace("text = \"yes\"", "pattern = \"[0-9a-f]+$\"");
     let file = syn::parse_file(&format!("{GRAMMAR}\n{second}"))?;
     let output = temp.path().join("generated");
     let error =

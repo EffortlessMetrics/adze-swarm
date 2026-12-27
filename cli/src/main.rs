@@ -18,6 +18,7 @@ mod grammar_docs;
 mod grammar_output;
 mod grammar_source;
 mod parse_diagnostics;
+mod runner_build_dir;
 mod runner_cache;
 mod runner_cache_io;
 mod runner_cache_store;
@@ -1347,7 +1348,17 @@ fn run_static_parse_runner_uncached(
     let runner = tempfile::tempdir()?;
     let src_dir = runner.path().join("src");
     fs::create_dir_all(&src_dir)?;
-    fs::write(runner.path().join("Cargo.toml"), &spec.cargo_toml)?;
+    // Keep compiled dependencies for the next parse. The runner itself is
+    // rebuilt from the current grammar on every run.
+    let build_dir = runner_build_dir::RunnerBuildDir::is_unclaimed_by_user()
+        .then(runner_cache::cache_root)
+        .flatten()
+        .and_then(|root| runner_build_dir::RunnerBuildDir::claim(&root, spec.package));
+    let cargo_toml = match &build_dir {
+        Some(build_dir) => parse_runner_cargo_toml(build_dir.package())?,
+        None => spec.cargo_toml.clone(),
+    };
+    fs::write(runner.path().join("Cargo.toml"), cargo_toml)?;
     fs::write(runner.path().join("build.rs"), &spec.build_rs)?;
     fs::write(src_dir.join("main.rs"), &spec.main_rs)?;
 
@@ -1356,6 +1367,15 @@ fn run_static_parse_runner_uncached(
         std::io::stderr().lock(),
         "compiling temporary parse runner (first run may take a while)..."
     );
+    let mut environment = vec![
+        ("ADZE_USE_PURE_RUST".into(), "1".into()),
+        // These Cargo diagnostics are parsed, never streamed to a terminal.
+        ("CARGO_TERM_COLOR".into(), "never".into()),
+    ];
+    environment.extend(runner_build_dir::rust_version_policy());
+    if let Some(build_dir) = &build_dir {
+        environment.extend(build_dir.environment());
+    }
     let invocation = runner_invocation::RunnerInvocation {
         program: "cargo".into(),
         args: vec![
@@ -1368,11 +1388,7 @@ fn run_static_parse_runner_uncached(
             output_format.into(),
             runner_protocol::request_token().into(),
         ],
-        environment: vec![
-            ("ADZE_USE_PURE_RUST".into(), "1".into()),
-            // These Cargo diagnostics are parsed, never streamed to a terminal.
-            ("CARGO_TERM_COLOR".into(), "never".into()),
-        ],
+        environment,
     };
     let started = std::time::Instant::now();
     let output = process
@@ -1521,8 +1537,14 @@ fn offline_dependency_error<'a>(error: &str, lines: impl Iterator<Item = &'a str
 /// Cargo indents the failing build script's output. Read only our generator's
 /// stderr in this diagnostic, ending before any subsequent top-level error.
 fn grammar_build_cause<'a>(lines: impl Iterator<Item = &'a str>) -> Option<&'a str> {
-    let mut block =
-        lines.take_while(|line| line.is_empty() || line.starts_with(' ') || *line == "Caused by:");
+    // With RUST_BACKTRACE set, Cargo puts an unindented note between its error
+    // and the build script's output.
+    let mut block = lines.take_while(|line| {
+        line.is_empty()
+            || line.starts_with(' ')
+            || line.starts_with("note: ")
+            || *line == "Caused by:"
+    });
     block.by_ref().find(|line| line.trim() == "--- stderr")?;
     let summary = block.by_ref().find_map(|line| {
         line.trim()
@@ -1769,16 +1791,20 @@ fn parse_runner_cargo_toml(package: &str) -> Result<String> {
         format!("{{ version = \"{version}\", features = [\"serialization\", \"glr\"] }}")
     };
     let tool_dependency = if let Some((_, tool_path)) = local_workspace_dependency_paths() {
-        format!("{{ path = {} }}", scaffold_path_literal(&tool_path))
+        format!("path = {}", scaffold_path_literal(&tool_path))
     } else {
-        format!("{{ version = \"{version}\" }}")
+        format!("version = \"{version}\"")
     };
 
+    // The runner always requires a Rust parser, so leave out the C backend and
+    // the `adze-gen` command. Resolver 1 gives the build script and the runner
+    // one set of features, so Cargo compiles the packages they share once.
     Ok(format!(
         r#"[package]
 name = "{package}"
 version = "0.0.0"
 edition = "2024"
+resolver = "1"
 publish = false
 
 [dependencies]
@@ -1786,7 +1812,7 @@ adze = {adze_dependency}
 serde_json = {{ version = "1", features = ["raw_value"] }}
 
 [build-dependencies]
-adze-tool = {tool_dependency}
+adze-tool = {{ {tool_dependency}, default-features = false, features = ["pure_rust_parsers"] }}
 "#
     ))
 }
@@ -2095,6 +2121,8 @@ fn print_version() {
 mod command_tests;
 #[cfg(test)]
 mod generated_runner_argv_tests;
+#[cfg(test)]
+mod runner_manifest_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2346,6 +2374,28 @@ Caused by:
             );
             assert!(cause.contains("adze check"));
             assert!(!cause.contains("build-script-build") && !cause.contains("panicked"));
+        }
+    }
+
+    #[test]
+    fn runner_root_cause_survives_cargos_backtrace_note() {
+        let output = r#"error: failed to run custom build command for `adze-cli-parse-runner-abc v0.0.0 (/tmp/parser)`
+note: To improve backtraces for build dependencies, set the CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG=true environment variable to enable debug information generation.
+
+Caused by:
+  process didn't exit successfully: `build-script-build` (exit status: 1)
+  --- stderr
+  Failed to build pure-Rust parser: grammar.rs:12:17: `Expr::Add`: type `Missing` is not declared
+  Error: adze: failed to generate pure-Rust parsers from grammar.rs
+
+  Stack backtrace:
+     0: adze_tool::pure_rust_builder::build_crate_grammars
+"#;
+        for data in [output.to_owned(), output.replace('\n', "\r\n")] {
+            let cause = super::runner_root_cause(&data).unwrap();
+            assert!(cause.contains("grammar.rs:12:17: `Expr::Add`: type `Missing`"));
+            assert!(cause.contains("adze check"));
+            assert!(!cause.contains("adze-cli-parse-runner-") && !cause.contains("backtrace"));
         }
     }
 

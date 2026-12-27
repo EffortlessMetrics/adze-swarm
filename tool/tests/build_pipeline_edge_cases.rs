@@ -667,17 +667,20 @@ module.exports = grammar({
 });
 "#;
 
-    let supported = grammar_js.replace("/[あ-ん]+/", "'あい'");
-    check_artifacts(&supported, "unicode_safe");
+    check_artifacts(grammar_js, "unicode_safe");
+    let literal = grammar_js.replace("/[あ-ん]+/", "'あい'");
+    check_artifacts(&literal, "unicode_safe");
+    // An anchored token over the same class is still a typed refusal.
+    let anchored = grammar_js.replace("/[あ-ん]+/", "/[あ-ん]+$/");
     for _ in 0..2 {
-        let error = build_from_grammar_js(grammar_js).unwrap_err();
+        let error = build_from_grammar_js(&anchored).unwrap_err();
         let Some(adze_tablegen::TableGenError::UnsupportedLexerPattern { grammar, source }) =
             error.downcast_ref::<adze_tablegen::TableGenError>()
         else {
             panic!("expected a lexing refusal, got {error:#}");
         };
         assert_eq!(grammar, "unicode_safe");
-        assert_eq!(source.pattern, "[あ-ん]+");
+        assert_eq!(source.pattern, "[あ-ん]+$");
         assert!(!source.owner.is_empty());
     }
 }

@@ -488,7 +488,9 @@ run the single-package commands below separately.
 
 The raw syntax tree keeps the selected engine's whitespace policy. For
 `"  x = 1  "` the LR root spans bytes `0..9` and includes six extras.
-Streaming GLR skips the extras and returns the semantic span `2..7`.
+Streaming GLR skips the extras. The assignment spans `2..7`. The absent
+statement terminator is an empty production at EOF, so the root spans
+`2..9`.
 Use `document.source_bytes()` to retain the full input in both profiles.
 
 The advisory grammar allows a missing final newline. The syntax adapter

@@ -207,7 +207,7 @@ pub enum Expression {
 **Analysis Version**: 1.0.0
 **Last Updated**: 2025-11-20
 **Benchmark Source**: `benchmarks/benches/glr_performance_real.rs`
-**Spec**: `docs/specs/REAL_PARSING_BENCHMARKS_SPEC.md`
+**Spec**: `docs/archive/specs/REAL_PARSING_BENCHMARKS_SPEC.md`
 
 ---
 

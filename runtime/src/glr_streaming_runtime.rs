@@ -719,7 +719,7 @@ fn glr_symbol_name(language: &'static TSLanguage, symbol: SymbolId) -> String {
 mod tests {
     use super::*;
     use adze_glr_core::ParseRule;
-    use adze_ir::{ProductionId, Rule, RuleId, Symbol};
+    use adze_ir::{ProductionId, Rule, Symbol};
 
     #[test]
     fn failure_projection_validates_utf8_bounds_and_never_parses_driver_text() {
@@ -847,12 +847,14 @@ mod tests {
             fields: vec![],
             production_id: ProductionId(0),
         });
-        let mut parse_table = ParseTable::default();
-        parse_table.rules = vec![
-            ParseRule { lhs: s, rhs_len: 1 },
-            ParseRule { lhs: a, rhs_len: 1 },
-            ParseRule { lhs: a, rhs_len: 1 },
-        ];
+        let parse_table = ParseTable {
+            rules: vec![
+                ParseRule { lhs: s, rhs_len: 1 },
+                ParseRule { lhs: a, rhs_len: 1 },
+                ParseRule { lhs: a, rhs_len: 1 },
+            ],
+            ..Default::default()
+        };
         (parse_table, grammar)
     }
 
