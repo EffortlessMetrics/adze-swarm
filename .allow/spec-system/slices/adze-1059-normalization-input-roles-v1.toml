@@ -1,0 +1,36 @@
+schema_version = "2.0"
+id = "adze.slice.1059.normalization-input-roles.v1"
+generation = 1
+source_issue = "issue:1059"
+design_reference = "ADZE-SPEC-0010#shared-language-schema"
+change_class = "behavior_change"
+claim_boundary = "Validate declared input roles and rule owners before rewriting the standalone IR. Refuse scanner collisions, rule inputs and undeclared EOF consumption. Preserve metadata-only overlap, partial references and distinct declared zero inputs."
+non_goals = ["No allocator, parser engine, table layout, production or public signature changes. Forward references still require validation before executable use."]
+return_conditions = ["Replay both normalizers, validation, FIRST/FOLLOW and the public compiler with pre-edit grammar equality and distinct scanner, token and owner controls whenever symbol roles change."]
+owned_seams = ["ir/tests/normalize_reference_category_1059.rs"]
+shared_seams = [
+    "docs/explanations/symbol-normalization.md",
+    "ir/src/lib.rs",
+    "ir/tests/conflict_decl_v10.rs",
+    "ir/tests/conflict_declaration_comprehensive.rs",
+    "ir/tests/merge_rules_v6.rs",
+    "ir/tests/normalization_doc_contract.rs",
+    "ir/tests/property_roundtrip.rs",
+    "ir/tests/property_tests.rs",
+    "ir/tests/proptest_symbol_v3.rs",
+    "ir/tests/transformation_tests.rs",
+]
+forbidden_seams = ["glr-core/src", "runtime/src", "tablegen/src", "tool/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#shared-language-schema"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

@@ -7,6 +7,7 @@
 // The runtime guarantees the pointer is valid for the duration of `lexer_fn`.
 
 mod byte_pattern;
+mod dfa;
 mod simple;
 
 use adze_glr_core::{Action, ParseTable};
@@ -52,6 +53,10 @@ enum CandidatePattern {
     ByteClassPlus(&'static [u8]),
     Byte(BytePattern),
     Simple(simple::SimplePattern),
+    /// Any other regex, compiled to an anchored byte DFA.
+    /// Shared so that copying a pattern into each lexer mode copies a
+    /// pointer and not the tables.
+    Dfa(std::sync::Arc<dfa::DfaPattern>),
     Whitespace,
     /// Identifier whose start/continue classes also admit `$`
     /// (`[a-zA-Z_$][a-zA-Z0-9_$]*`, e.g. JavaScript identifiers).
@@ -227,6 +232,8 @@ pub(crate) fn try_generate_lexer_with_table(
         quote! {}
     };
 
+    let regex_token_fns = helper_needs.regex_tokens.values();
+
     let is_identifier_start_fn = if helper_needs.identifier_start {
         quote! {
             #[inline]
@@ -284,6 +291,8 @@ pub(crate) fn try_generate_lexer_with_table(
 
         #is_unicode_ident_fns
 
+        #(#regex_token_fns)*
+
         #[inline]
         fn better_match(
             new_sym: u16,
@@ -329,6 +338,8 @@ struct HelperNeeds {
     word_char: bool,
     identifier_start: bool,
     unicode_ident: bool,
+    /// One shared matcher per distinct regex token, in name order.
+    regex_tokens: BTreeMap<String, TokenStream>,
 }
 
 fn helper_needs_for(mode_candidates: &BTreeMap<u16, ModeCandidates>) -> HelperNeeds {
@@ -348,6 +359,12 @@ fn helper_needs_for(mode_candidates: &BTreeMap<u16, ModeCandidates>) -> HelperNe
                     needs.identifier_start = true;
                 }
                 CandidatePattern::UnicodeIdentifier => needs.unicode_ident = true,
+                CandidatePattern::Dfa(pattern) => {
+                    needs
+                        .regex_tokens
+                        .entry(pattern.name().to_string())
+                        .or_insert_with(|| pattern.helper());
+                }
                 CandidatePattern::Literal(_)
                 | CandidatePattern::DigitPlus
                 | CandidatePattern::LowerPlus
@@ -356,10 +373,11 @@ fn helper_needs_for(mode_candidates: &BTreeMap<u16, ModeCandidates>) -> HelperNe
                 | CandidatePattern::Simple(_)
                 | CandidatePattern::Byte(_)
                 | CandidatePattern::DollarIdentifier
-                | CandidatePattern::DecimalNumber
                 | CandidatePattern::QuotedString(_)
                 | CandidatePattern::Whitespace
                 | CandidatePattern::WhitespaceSingle => {}
+                // Even a decimal-only mode checks the following scalar.
+                CandidatePattern::DecimalNumber => needs.unicode_ident = true,
             }
         }
     }
@@ -573,7 +591,11 @@ fn pattern_to_candidate(pattern: &TokenPattern, _is_word_token: bool) -> Option<
                 // Word metadata does not widen a declared character class.
                 _ => BytePattern::ascii_class(regex)
                     .map(CandidatePattern::Byte)
-                    .or_else(|| simple::SimplePattern::lower(regex).map(CandidatePattern::Simple)),
+                    .or_else(|| simple::SimplePattern::lower(regex).map(CandidatePattern::Simple))
+                    .or_else(|| {
+                        dfa::DfaPattern::lower(regex)
+                            .map(|pattern| CandidatePattern::Dfa(std::sync::Arc::new(pattern)))
+                    }),
             }
         }
     }
@@ -598,7 +620,9 @@ fn pattern_error(owner: &str, pattern: &TokenPattern) -> adze_ir::LexicalPattern
                 Err(error) => format!("invalid regex: {error}"),
                 Ok(hir) if hir.properties().minimum_len() == Some(0) =>
                     "zero-width token: use a pattern that consumes input".to_string(),
-                Ok(_) => "the pure-Rust lexer cannot emit this regex. Use a supported nonempty class or split the pattern into grammar rules".to_string(),
+                Ok(hir) if !hir.properties().look_set().is_empty() =>
+                    "a token cannot use anchors or word boundaries: remove `^`, `$` or `\\b` and express the boundary in grammar rules".to_string(),
+                Ok(_) => "the pattern needs a larger automaton than the pure-Rust lexer emits. Simplify it or split the pattern into grammar rules".to_string(),
             };
             (text, message)
         }
@@ -772,10 +796,12 @@ fn decimal_match_len(input: &[u8]) -> Option<usize> {
     // by a non-digit (member access, `1.5.toString`) stays allowed.
     match input.get(len) {
         Some(b'.') if digit_at(len + 1) => return None,
-        Some(&next)
-            if next.is_ascii_alphabetic() || next == b'_' || next == b'$' || next >= 0x80 =>
-        {
-            return None;
+        Some(&next) if next.is_ascii_alphabetic() || next == b'_' || next == b'$' => return None,
+        Some(&next) if next >= 0x80 => {
+            let (cp, _) = decode_utf8_at(input, len)?;
+            if is_unicode_ident_continue(cp) {
+                return None;
+            }
         }
         _ => {}
     }
@@ -819,6 +845,7 @@ impl CandidatePattern {
             CandidatePattern::CharClass(_) | CandidatePattern::WhitespaceSingle => 1,
             CandidatePattern::Byte(pattern) => pattern.max_length(),
             CandidatePattern::Simple(pattern) => pattern.max_length,
+            CandidatePattern::Dfa(pattern) => pattern.max_length,
         }
     }
 }
@@ -951,6 +978,9 @@ fn generate_match_expr(pattern: &CandidatePattern, literal_limit: Option<usize>)
         },
         CandidatePattern::Byte(pattern) => pattern.generate(stop.as_ref()),
         CandidatePattern::Simple(pattern) => pattern.generate(literal_limit),
+        // A DFA may need its whole match to settle a boundary, so it never
+        // stops early at the literal limit.
+        CandidatePattern::Dfa(pattern) => pattern.generate(),
         CandidatePattern::Identifier => quote! {
             if !is_identifier_start(lexer_byte_at_rel(lexer, 0)) {
                 return None;
@@ -1079,8 +1109,16 @@ fn generate_match_expr(pattern: &CandidatePattern, literal_limit: Option<usize>)
                 if (lexer_byte_at_rel(lexer, len + 1) as u8).is_ascii_digit() {
                     return None;
                 }
-            } else if next.is_ascii_alphabetic() || next == b'_' || next == b'$' || next >= 0x80 {
+            } else if next.is_ascii_alphabetic() || next == b'_' || next == b'$' {
                 return None;
+            } else if next >= 0x80 {
+                // Use the identifier matcher's scalar boundary. Leave a
+                // punctuation mark or other non-identifier for the next
+                // token or its diagnostic. Invalid UTF-8 stays refused.
+                let (width, cp) = lexer_utf8_char_at_rel(lexer, len);
+                if width == 0 || is_unicode_ident_continue(cp) {
+                    return None;
+                }
             }
             Some(len)
         },
@@ -1181,6 +1219,7 @@ mod unicode_candidate_tests {
             CandidatePattern::ByteClassPlus(_) => "ByteClassPlus",
             CandidatePattern::Byte(_) => "Byte",
             CandidatePattern::Simple(_) => "Simple",
+            CandidatePattern::Dfa(_) => "Dfa",
             CandidatePattern::Whitespace => "Whitespace",
             CandidatePattern::DollarIdentifier => "DollarIdentifier",
             CandidatePattern::WhitespaceSingle => "WhitespaceSingle",
@@ -1474,6 +1513,46 @@ mod unicode_candidate_tests {
     }
 
     #[test]
+    fn decimal_boundary_checks_the_next_scalar_without_consuming_it() {
+        for (decimal, suffix) in [("50", "😀"), (".5", "，"), ("1.5e-3", "§"), ("2.", "\0")] {
+            let source = format!("{decimal}{suffix}");
+            assert_eq!(
+                decimal_match_len(source.as_bytes()),
+                Some(decimal.len()),
+                "{source:?}"
+            );
+        }
+        for suffix in ["π", "中", "\u{301}", "٥", "a", "_", "$"] {
+            assert_eq!(decimal_match_len(format!("50{suffix}").as_bytes()), None);
+        }
+        for malformed in [
+            b"50\xFF".as_slice(),
+            b"50\xC2",
+            b"50\xED\xA0\x80",
+            b"50\xF0\x9F",
+        ] {
+            assert_eq!(decimal_match_len(malformed), None);
+        }
+    }
+
+    #[test]
+    fn decimal_without_an_identifier_rule_emits_boundary_helpers() {
+        let mut grammar = Grammar::default();
+        grammar.tokens.insert(
+            SymbolId(1),
+            Token {
+                name: "amount".to_string(),
+                pattern: TokenPattern::Regex(r"(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?".to_string()),
+                fragile: false,
+            },
+        );
+        let emitted =
+            generate_lexer(&grammar, &BTreeMap::from([(SymbolId(1), 0usize)])).to_string();
+        assert!(emitted.contains("fn lexer_utf8_char_at_rel"));
+        assert!(emitted.contains("fn is_unicode_ident_continue"));
+    }
+
+    #[test]
     fn test_class_candidates_and_support_report_agree_for_word_tokens() {
         for word in [false, true] {
             for spelling in [r"[0-9a-f]+", r"[A-Z_]+", r"[a-cX-Z]"] {
@@ -1484,27 +1563,48 @@ mod unicode_candidate_tests {
                     Some(CandidatePattern::Byte(BytePattern::AsciiClass { .. }))
                 ));
             }
-            for spelling in [r"[A-Z]*", r"[Z-A]", r"[é]+", r"[A-Z]+[0-9]"] {
+            for spelling in [r"[A-Z]*", r"[Z-A]", r"[A-Z]+$"] {
                 let pattern = TokenPattern::Regex(spelling.into());
                 assert!(unsupported_pattern_reason(&pattern, word).is_some());
                 assert!(pattern_to_candidate(&pattern, word).is_none());
             }
+            // Other valid, consuming expressions fall back to a compiled DFA.
+            for spelling in [r"[é]+", r"[A-Z]+[0-9]", r"[0-9a-f]+(-[0-9a-f]+)*"] {
+                let pattern = TokenPattern::Regex(spelling.into());
+                assert_eq!(unsupported_pattern_reason(&pattern, word), None);
+                assert!(matches!(
+                    pattern_to_candidate(&pattern, word),
+                    Some(CandidatePattern::Dfa(_))
+                ));
+            }
+            // Copying a candidate into another lexer mode shares its tables.
+            let pattern = TokenPattern::Regex(r"[A-Z]+[0-9]".into());
+            let Some(CandidatePattern::Dfa(tables)) = pattern_to_candidate(&pattern, word) else {
+                panic!("expected a compiled DFA");
+            };
+            let CandidatePattern::Dfa(copy) = CandidatePattern::Dfa(tables.clone()).clone() else {
+                unreachable!();
+            };
+            assert!(std::sync::Arc::ptr_eq(&tables, &copy));
         }
     }
 
     #[test]
     fn unsupported_regex_is_explicit_never_silent() {
-        let pattern = TokenPattern::Regex(r"[0-9a-f]+(-[0-9a-f]+)*".to_string());
+        let pattern = TokenPattern::Regex(r"[0-9a-f]+$".to_string());
         assert!(
             pattern_to_candidate(&pattern, false).is_none(),
-            "compound hex regex must still have no candidate"
+            "an anchored token must still have no candidate"
         );
         let reason = unsupported_pattern_reason(&pattern, false)
             .expect("skipped patterns must carry an explicit reason");
         assert!(
-            reason.contains("[0-9a-f]+(-[0-9a-f]+)*"),
-            "reason must name the offending pattern: {reason}"
+            reason.contains("[0-9a-f]+$") && reason.contains("anchors or word boundaries"),
+            "reason must name the offending pattern and cause: {reason}"
         );
+        let oversized = TokenPattern::Regex(r"[01]*1[01]{14}".to_string());
+        let reason = unsupported_pattern_reason(&oversized, false).expect("over the limit");
+        assert!(reason.contains("larger automaton"), "{reason}");
         for empty in [r"\s*", r"[ \t]*"] {
             let token = TokenPattern::Regex(empty.into());
             assert!(unsupported_pattern_reason(&token, false).is_some());

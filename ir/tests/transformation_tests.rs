@@ -549,13 +549,13 @@ fn normalize_aux_ids_start_above_max_plus_1000() {
 #[test]
 fn normalize_aux_ids_high_existing() {
     let mut g = Grammar::new("high_ids".into());
-    let (tid, tok) = token(5000, "a", "a");
+    let (tid, tok) = token(4999, "a", "a");
     g.tokens.insert(tid, tok);
     g.rules.insert(
         SymbolId(5000),
         vec![simple_rule(
             5000,
-            vec![Symbol::Repeat(Box::new(Symbol::Terminal(SymbolId(5000))))],
+            vec![Symbol::Repeat(Box::new(Symbol::Terminal(tid)))],
             0,
         )],
     );

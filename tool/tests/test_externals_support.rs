@@ -254,22 +254,31 @@ module.exports = grammar({
             "line_break",
         ],
     );
-    // These grammar.js declarations are valid. This particular grammar
-    // still uses a bounded regex outside the pure-Rust emitter's subset.
+    // The bounded `#{1,6}` heading marker compiles to an automaton, so the
+    // whole grammar builds. An anchored marker is still a typed refusal.
     let temp_dir = TempDir::new().unwrap();
     let grammar_path = temp_dir.path().join("grammar.js");
-    fs::write(&grammar_path, grammar_content).unwrap();
-    let options = BuildOptions {
+    let options = || BuildOptions {
         out_dir: temp_dir.path().display().to_string(),
         emit_artifacts: false,
         compress_tables: true,
     };
-    let error = build_parser_from_grammar_js(&grammar_path, options).unwrap_err();
+    fs::write(&grammar_path, grammar_content).unwrap();
+    let built = build_parser_from_grammar_js(&grammar_path, options()).unwrap();
+    assert_eq!(built.grammar_name, "markdown_style");
+    assert!(built.parser_code.contains("adze_regex_token_"));
+
+    assert!(grammar_content.contains("/#{1,6}/"));
+    let anchored = grammar_content.replace("/#{1,6}/", "/#{1,6}$/");
+    fs::write(&grammar_path, anchored).unwrap();
+    let Err(error) = build_parser_from_grammar_js(&grammar_path, options()) else {
+        panic!("an anchored token must be refused")
+    };
     let Some(adze_tablegen::TableGenError::UnsupportedLexerPattern { grammar, source }) =
         error.downcast_ref::<adze_tablegen::TableGenError>()
     else {
         panic!("{error:#}")
     };
     assert_eq!(grammar, "markdown_style");
-    assert_eq!(source.pattern, "#{1,6}");
+    assert_eq!(source.pattern, "#{1,6}$");
 }

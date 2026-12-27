@@ -61,7 +61,7 @@ fn total_productions(g: &Grammar) -> usize {
 }
 
 /// Merge all rules from `src` into `dst` using `add_rule`.
-/// Remaps symbol IDs from `src` into `dst`'s namespace via name matching.
+/// Callers must already have assigned compatible symbol IDs.
 /// Returns the number of rules added.
 fn merge_rules_into(dst: &mut Grammar, src: &Grammar) -> usize {
     let mut count = 0;
@@ -994,11 +994,54 @@ fn merge_roundtrip_merged_grammar_validates() {
     let mut merged = a.clone();
     merge_rules_into(&mut merged, &b);
     merge_tokens_into(&mut merged, &b);
-    // Merge rule_names so validation can resolve symbols
     for (id, name) in &b.rule_names {
         merged.rule_names.insert(*id, name.clone());
     }
-    assert!(merged.validate().is_ok());
+    // The original independent builders give OR and expr the same number.
+    // Copying the names does not give a terminal and a rule separate columns.
+    assert_eq!(tok_id(&b, "OR"), sym(&a, "expr"));
+    assert!(matches!(
+        merged.validate(),
+        Err(adze_ir::GrammarError::ConflictError(_))
+    ));
+
+    // Remap every ID in this flat boolean fixture before using the same
+    // merge helpers. Preserve both grammars' tokens and all alternatives.
+    let remap = |id: SymbolId| SymbolId(id.0 + 100);
+    let mut disjoint = Grammar::new("bool".into());
+    for (&id, token) in &b.tokens {
+        disjoint.tokens.insert(remap(id), token.clone());
+    }
+    for (&id, name) in &b.rule_names {
+        disjoint.rule_names.insert(remap(id), name.clone());
+    }
+    for mut rule in b.all_rules().cloned() {
+        rule.lhs = remap(rule.lhs);
+        for input in &mut rule.rhs {
+            match input {
+                Symbol::Terminal(id) | Symbol::NonTerminal(id) => *id = remap(*id),
+                _ => panic!("expected a flat boolean fixture"),
+            }
+        }
+        disjoint.add_rule(rule);
+    }
+    let mut merged = a.clone();
+    assert_eq!(
+        merge_rules_into(&mut merged, &disjoint),
+        total_productions(&b)
+    );
+    assert_eq!(merge_tokens_into(&mut merged, &disjoint), b.tokens.len());
+    merged.rule_names.extend(disjoint.rule_names);
+    merged.refresh_production_ids().unwrap();
+    merged.validate().unwrap();
+    assert_eq!(merged.tokens.len(), a.tokens.len() + b.tokens.len());
+    assert_eq!(
+        total_productions(&merged),
+        total_productions(&a) + total_productions(&b)
+    );
+    assert_ne!(tok_id(&merged, "OR"), sym(&merged, "expr"));
+    merged.try_normalize().unwrap();
+    merged.validate().unwrap();
 }
 
 #[test]

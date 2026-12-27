@@ -28,7 +28,7 @@ arena.reset();
 
 ## Measurement Boundary
 
-Use `cargo bench --bench arena_vs_box_allocation` when evaluating allocator
+Use `cargo bench -p adze-benchmarks --bench arena_vs_box_allocation` when evaluating allocator
 changes. Record the command, commit, hardware, and benchmark output before
 citing concrete allocation speedup or allocation-reduction numbers.
 
@@ -67,42 +67,24 @@ arena.reset();
 arena.len()           // Node count
 arena.capacity()      // Total capacity
 arena.num_chunks()    // Chunk count
-arena.memory_usage()  // Bytes used
+arena.memory_usage()  // Chunk bytes, without child lists stored elsewhere
 ```
 
-## Node Data: TreeNodeData
+## Node data
 
-The arena stores **TreeNodeData** - a 64-byte struct optimized for parse tree nodes:
+Each arena slot holds a `TreeNode`. Its child handles are in a
+[`TreeNodeData`](../../runtime/src/tree_node_data.rs), a record with a symbol,
+a byte range, flags and up to three child handles inline. A test limits
+`TreeNodeData` to 64 bytes.
 
-```rust
-use adze::tree_node_data::TreeNodeData;
+## Handles and safety
 
-// Create node data
-let leaf = TreeNodeData::leaf(5, 0, 10);  // symbol, start, end
-let branch = TreeNodeData::branch(10, 0, 50, children);
-
-// Access data
-node.symbol();        // Symbol/kind ID
-node.byte_range();    // (start, end)
-node.child_count();   // Number of children
-node.children();      // &[NodeHandle]
-node.is_named();      // Node flags
-```
-
-**Key features**:
-- 64 bytes total (cache-friendly)
-- SmallVec children (0-3 inline, heap for more)
-- Handle-based child references
-- Packed flags (8 in 1 byte)
-
-**See**: archived [`TREE_NODE_DATA_SPEC.md`](../archive/specs/TREE_NODE_DATA_SPEC.md)
-
-## Safety Guarantees
-
-✅ **Miri verified** - No undefined behavior
-✅ **ASan verified** - No memory errors
-✅ **Lifetime safe** - Compile-time prevention of use-after-free
-✅ **Handle validation** - Debug assertions catch invalid handles
+References borrow the arena, so the compiler rejects a `reset()` while one is
+in use. Handles don't. A handle used after `reset()` panics if its position is
+empty, and returns the new node if the position was filled again. Discard
+every handle when you reset. The
+[full guide](../guides/ARENA_ALLOCATOR_GUIDE.md#keep-handles-valid) has the
+details.
 
 ## Documentation
 
@@ -120,12 +102,10 @@ cargo test -p adze arena_allocator
 cargo +nightly miri test -p adze --test arena_allocator_test
 
 # Benchmarks
-cargo bench --bench arena_vs_box_allocation
+cargo bench -p adze-benchmarks --bench arena_vs_box_allocation
 ```
 
 ## Status
 
-- ✅ **Phase 1**: Core implementation
-- 🚧 **Phase 2**: Parser integration and receipts
-- ⏳ **Phase 3**: Product-facing performance claim review
-- ⏳ **Phase 4**: Support-tier promotion if proof warrants it
+`parser_v4` builds its trees in this arena. No product speed or memory claim
+is made for it. That needs a recorded benchmark and a support-tier entry.

@@ -8,13 +8,9 @@ use super::shared::{first_generic_type, last_segment};
 /// containers named in `skip_over` while searching.
 ///
 /// Returns the extracted type plus `true` when a matching container is found.
-/// Returns the original type plus `false` when the shape does not match.
-///
-/// # Panics
-///
-/// Panics when a matching or skipped angle-bracketed type has a first generic
-/// argument that is not a type. This mirrors the existing macro/tool helper
-/// contract for unsupported syntactic shapes.
+/// Returns the original type plus `false` when the shape does not match. That
+/// includes a container whose first generic argument is missing or is not a
+/// type, such as `Vec<>` or `Vec<'a>`.
 pub fn try_extract_inner_type(
     ty: &Type,
     inner_of: &str,

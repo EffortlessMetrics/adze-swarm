@@ -1,198 +1,131 @@
-# Empty Production Rules in adze
+# Rules that can match nothing
 
-Tree-sitter does not support empty production rules. This means that a grammar rule cannot match zero characters without matching at least one token (even if it's an empty string literal).
+An empty file is a valid program in many languages. So is an empty argument
+list. In Adze, `Vec<T>` and `Option<T>` fields can match no input, and the
+parser generator accepts them wherever the rest of the grammar makes the
+empty case clear.
 
-## The Problem
+## What works
 
-When you have a struct with only a `Vec<T>` field that can be empty, adze generates a grammar rule that can match zero tokens, which causes tree-sitter-generate to fail with an `EmptyString` error.
+The pure-Rust generator accepts all four shapes below. A rule may be empty
+even when it is the root of the grammar.
+
+| Shape | Input | Result |
+| --- | --- | --- |
+| A struct whose only field is a `Vec<T>` | the empty string | `[]` |
+| A struct whose only field is an `Option<T>` | the empty string | `None` |
+| A delimited `Vec<T>` between brackets | `[]` or `[ ]` | `[]` |
+| A required field followed by a `Vec<T>` | `foo` | one name and `[]` |
+
+The following grammars cover the root and bracket cases. You don't need an
+extra token to make the rule consume something.
 
 ```rust
-// This will cause an EmptyString error
-#[adze::language]
-pub struct Module {
-    #[adze::repeat]
-    pub statements: Vec<Statement>,
-}
-```
-
-The generated grammar would have a rule like:
-```json
-{
-  "Module": {
-    "type": "FIELD",
-    "name": "statements",
-    "content": {
-      "type": "SYMBOL",
-      "name": "Module_statements_vec_contents"
+#[adze::grammar("module_file")]
+pub mod module_file {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub struct Module {
+        pub names: Vec<Name>,
     }
-  },
-  "Module_statements_vec_contents": {
-    "type": "REPEAT",  // Can match zero occurrences
-    "content": {
-      "type": "SYMBOL",
-      "name": "Statement"
+
+    #[derive(Debug, PartialEq)]
+    pub struct Name {
+        #[adze::leaf(pattern = r"[a-z]+", transform = |s| s.to_owned())]
+        pub text: String,
     }
-  }
-}
-```
 
-## Solutions
-
-### Solution 1: Use `non_empty = true`
-Require at least one element in the Vec:
-
-```rust
-#[adze::language]
-pub struct Module {
-    #[adze::repeat(non_empty = true)]
-    pub statements: Vec<Statement>,
-}
-```
-
-### Solution 2: Add a Token Field
-Add another field that always matches something (even if skipped):
-
-```rust
-#[adze::language]
-pub struct Module {
-    // Match optional whitespace to ensure non-empty rule
-    #[adze::leaf(pattern = r"\s*")]
-    #[adze::skip]
-    _whitespace: (),
-    
-    #[adze::repeat]
-    pub statements: Vec<Statement>,
-}
-```
-
-### Solution 3: Use Enum Variants
-For cases where you need to distinguish between empty and non-empty:
-
-```rust
-#[adze::language]
-pub enum Module {
-    Empty(#[adze::leaf(pattern = r"\s*")] String),
-    WithStatements {
-        #[adze::repeat(non_empty = true)]
-        statements: Vec<Statement>,
+    #[adze::extra]
+    #[allow(dead_code)]
+    struct Whitespace {
+        #[adze::leaf(pattern = r"\s+")]
+        _whitespace: (),
     }
 }
 ```
 
-### Solution 4: Handle Optional Suffixes with Enums
-For structures like dotted names (`foo` vs `foo.bar.baz`):
-
 ```rust
-// Instead of:
-pub struct DottedName {
-    first: Identifier,
-    #[adze::repeat]  // Can be empty!
-    rest: Vec<DottedPart>,
-}
+#[adze::grammar("name_list")]
+pub mod name_list {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub struct List {
+        #[adze::leaf(text = "[")]
+        _open: (),
+        #[adze::delimited(#[adze::leaf(text = ",")] ())]
+        pub names: Vec<Name>,
+        #[adze::leaf(text = "]")]
+        _close: (),
+    }
 
-// Use:
-#[adze::language]
-pub enum DottedName {
-    Single(Identifier),
-    Dotted {
-        first: Identifier,
-        #[adze::repeat(non_empty = true)]
-        rest: Vec<DottedPart>,
+    #[derive(Debug, PartialEq)]
+    pub struct Name {
+        #[adze::leaf(pattern = r"[a-z]+", transform = |s| s.to_owned())]
+        pub text: String,
+    }
+
+    #[adze::extra]
+    #[allow(dead_code)]
+    struct Whitespace {
+        #[adze::leaf(pattern = r"\s+")]
+        _whitespace: (),
     }
 }
 ```
 
-## Best Practices
+`module_file::parse("")` returns an empty module. `name_list::parse("[a,]")`
+fails because a comma must be followed by another name.
 
-1. Always test your grammar with empty inputs to catch EmptyString errors early
-2. Consider whether empty cases are actually needed in your language
-3. Use enums to explicitly model different structural variants
-4. Add delimiter tokens or whitespace patterns when appropriate
+## Require at least one item
 
-## Common Patterns and Examples
-
-### Container Expressions (Lists, Tuples, Dicts)
-When implementing container literals that can be empty:
+Add `non_empty = true` when an empty list is a mistake in your language.
+The parser then reports the missing item.
 
 ```rust
-// Problem: Empty list [] causes EmptyString error
-#[adze::language]
-pub struct ListExpression {
-    #[adze::leaf(text = "[")]
-    _open: (),
-    #[adze::repeat]
-    pub elements: Vec<Expression>,
-    #[adze::leaf(text = "]")]
-    _close: (),
-}
-
-// Solution: Add whitespace tokens
-#[adze::language]
-pub struct ListExpression {
-    #[adze::leaf(text = "[")]
-    _open: (),
-    #[adze::leaf(pattern = r"\s*")]
-    #[adze::skip]
-    _ws1: (),
-    #[adze::repeat]
-    #[adze::delimited(#[adze::leaf(text = ",")] ())]
-    pub elements: Vec<Expression>,
-    #[adze::leaf(pattern = r"\s*")]
-    #[adze::skip]
-    _ws2: (),
-    #[adze::leaf(text = "]")]
-    _close: (),
-}
+#[adze::repeat(non_empty = true)]
+pub names: Vec<Name>,
 ```
 
-### Function Parameters
-```rust
-// Solution for optional parameter lists
-#[adze::language]
-pub struct Parameters {
-    #[adze::leaf(text = "(")]
-    _open: (),
-    #[adze::leaf(pattern = r"\s*")]
-    #[adze::skip]
-    _ws1: (),
-    #[adze::repeat]
-    #[adze::delimited(#[adze::leaf(text = ",")] ())]
-    pub params: Vec<Parameter>,
-    #[adze::leaf(pattern = r"\s*")]
-    #[adze::skip]
-    _ws2: (),
-    #[adze::leaf(text = ")")]
-    _close: (),
-}
+## What fails
+
+**A token that can match nothing.** A lexer that returned an empty token
+could return it forever. The generator refuses patterns such as `\s*` and
+names the token.
+
+```text
+unsupported lexical pattern for '_/\s*/': zero-width token: use a pattern that consumes input (pattern: "\\s*")
 ```
 
-## Debugging Empty Rule Errors
+Use `\s+` in an [`extra`](../reference/api.md#grammar-attributes) to allow
+optional whitespace. Make the field a `Vec<T>` or `Option<T>` to allow an
+optional value.
 
-When you encounter an `EmptyString` error:
+**An empty rule inside a repetition.** `Vec<T>` repeats `T`. If `T` can also
+be empty, the input does not say how many empty items it holds. Put the
+optional part inside a rule that always consumes a token.
 
-1. **Enable artifact emission** to see the generated grammar:
-   ```bash
-   ADZE_EMIT_ARTIFACTS=true cargo build
-   ```
+**`#[adze::skip]` used to hide a token.** `skip` gives a field a value
+without reading input. It takes the value as an argument, for example
+`#[adze::skip(false)]`. To read a token and drop its text, give the field
+type `()` with a `leaf` attribute, as `_open` does above.
 
-2. **Look for the error message** which will indicate the problematic rule:
-   ```
-   Error: EmptyString("Module")
-   ```
+## The other backends
 
-3. **Check the generated grammar** in `target/debug/build/*/out/grammar.json`
+The `tree-sitter-standard` and `tree-sitter-c2rust` features hand the
+grammar to Tree-sitter's generator. Tree-sitter rejects a syntax rule that
+matches the empty string, and the build fails with "The rule `Module` matches
+the empty string". That includes a root such as `Module` above, because the
+generated grammar wraps it in another start rule. The brackets in `List` keep
+that rule non-empty.
 
-4. **Trace back** to find which struct has only empty Vec fields
+## Inspect the generated grammar
 
-## Technical Background
+```sh
+ADZE_EMIT_ARTIFACTS=true cargo build -vv
+```
 
-Tree-sitter's parsing algorithm requires every grammar rule to consume at least one token to make forward progress. Empty rules would cause the parser to get stuck in infinite loops. This is a fundamental limitation of the LR parsing approach used by Tree-sitter.
-
-## Future Work
-
-A future version of adze may automatically handle empty production rules by:
-- Detecting structs with only Vec fields during macro expansion
-- Automatically inserting whitespace tokens or wrapper rules
-- Providing better error messages with suggested fixes
-
-Until then, grammar authors need to be aware of this limitation and design their grammars accordingly.
+Look for `grammar.ir.json` in the crate's `OUT_DIR`, as described in
+[debugging and artifacts](architecture.md#debugging-and-artifacts). An
+optional or repeated field appears as a helper rule with an empty
+alternative. [Symbol normalization](symbol-normalization.md) explains how
+those helpers are made.
