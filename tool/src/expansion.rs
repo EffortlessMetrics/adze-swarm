@@ -428,6 +428,7 @@ fn gen_field(
                 .any(|attr| attr.path() == &syn::parse_quote!(adze::leaf))
         });
         let delimiter_json = if let Some(p) = delimited_params {
+            check_container_inner_type(&p.field.ty)?;
             Some(gen_field(
                 format!("{path}_vec_delimiter"),
                 p.field.ty,
@@ -759,8 +760,7 @@ fn repeated_field_labels(fields: &Fields) -> Vec<String> {
 ///
 /// Rust parses these. The type helpers return them unchanged, so a field with
 /// a matcher would otherwise be read as a plain token.
-fn check_container_inner_type(field: &syn::Field) -> ToolResult<()> {
-    let mut ty = &field.ty;
+fn check_container_inner_type(mut ty: &Type) -> ToolResult<()> {
     while let Type::Path(path) = ty
         && let Some(segment) = path.path.segments.last()
         && let syn::PathArguments::AngleBracketed(arguments) = &segment.arguments
@@ -795,7 +795,7 @@ fn gen_struct_or_variant(
     // Single-token rules return early below, so validate their annotations too.
     let precedence = Precedence::from_attrs(&attrs)?;
     for field in fields.iter().filter(|field| !is_skipped_field(field)) {
-        check_container_inner_type(field)?;
+        check_container_inner_type(&field.ty)?;
     }
 
     // Check if this is a single-leaf variant (enum variant with a single leaf field)
@@ -1827,6 +1827,10 @@ mod tests {
                     format!("pub struct Policy {{\n{matcher} pub unit:\n{ty}, }}"),
                     format!("pub enum Policy {{\nUnit({matcher}\n{ty}), }}"),
                     format!("pub enum Policy {{\nUnit {{ {matcher} unit:\n{ty} }}, }}"),
+                    format!(
+                        "pub struct Policy {{ #[adze::delimited({matcher}\n\n{ty})]
+                        #[adze::leaf(pattern = \"a\")] units: Vec<String>, }}"
+                    ),
                 ] {
                     let source = format!(
                         "#[adze::grammar(\"policy\")] mod grammar {{ #[adze::language]\n{body} }}"

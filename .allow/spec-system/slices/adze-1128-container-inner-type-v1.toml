@@ -12,7 +12,7 @@ owned_seams = [
     "crates/common-type-ops-core/src/srp",
     "common/tests/extract_edge_v7.rs",
 ]
-shared_seams = ["tool/src/expansion.rs"]
+shared_seams = ["tool/src/expansion.rs", "cli/tests/leaf_diagnostics.rs"]
 forbidden_seams = ["tool/src/grammar_js", "runtime/src", "macro/src", "tablegen", "ir", "glr-core", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
 
 [[requirement_delta]]
