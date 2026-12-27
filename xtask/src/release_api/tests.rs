@@ -378,6 +378,18 @@ fn descendants_require_a_hidden_ancestor_in_the_same_selection() -> Result<()> {
                 .is_none()
         );
     }
+    // A glob re-export inside the module carries the module's own path.
+    let glob = "reexport adze::optimizations -> other::*";
+    assert!(
+        policy
+            .classify("adze", &selection, glob, &hidden)?
+            .is_some()
+    );
+    assert!(
+        policy
+            .classify("adze", &selection, glob, &BTreeSet::new())?
+            .is_none()
+    );
     let alias = "reexport adze::NewVisible -> crate::optimizations::PerfStats = adze::optimizations::PerfStats";
     assert!(
         policy

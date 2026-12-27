@@ -297,6 +297,28 @@ module in each selection so a public re-export elsewhere still needs its
 own facade review. See the [signature review](../API_SURFACE_0.10.0.md#optimization-helper-visibility)
 and [upgrade note](../../how-to/upgrade-a-parser.md#runtime-optimization-helpers).
 
+### Internal modules hidden for 0.10.0
+
+The second visibility change under #871 hides the modules listed in the
+[upgrade guide](../../how-to/upgrade-a-parser.md#internal-modules-left-out-of-the-documentation).
+The Rust paths still compile and stay in the release inventory with a
+`hidden-` marker on each module. The documented files shrink as follows.
+
+| Profile | Before | After |
+| --- | ---: | ---: |
+| `default` | 2,078 | 1,225 |
+| `native-glr` | 2,131 | 1,230 |
+| `serialization` | 2,162 | 1,309 |
+| `ts-compat` | 2,185 | 1,332 |
+| `tree-sitter-c2rust` | 1,227 | 457 |
+| `tree-sitter-standard` | 1,227 | 457 |
+
+Two re-exports are new in the pure-Rust profiles, `adze::errors::NativeIdentityError`
+and `adze::document::AmbiguitySummary`. Rustdoc keeps no canonical path for a
+hidden definition, so a few experimental signatures now show the source
+spelling, such as `crate::subtree::Subtree`. The classifier resolves those
+spellings and fails if an intended item names one without a public path.
+
 These files cover the documented runtime API. The
 [package inventory](../API_SURFACE_0.10.0.md) has a separate source and
 scope. The [stability matrix](../API_STABILITY.md) and

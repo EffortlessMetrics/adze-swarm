@@ -1,0 +1,44 @@
+schema_version = "2.0"
+id = "adze.slice.871.internal-module-visibility.v1"
+generation = 1
+source_issue = "issue:871"
+design_reference = "ADZE-SPEC-0010#shared-language-schema"
+change_class = "behavior_change"
+claim_boundary = "Hide implementation modules of the published crates from generated documentation, deprecate adze::optimizations, and give the two payload types that intended signatures name a public path. Every existing Rust path still compiles."
+non_goals = ["No path removal, signature change, support tier change, engine or storage retirement (#897, #901), package publication or release authorization."]
+return_conditions = ["Recheck the documented snapshots, release inventory, facade classification and external consumer when a hidden module gains a caller or an intended signature names a hidden type."]
+owned_seams = [
+    ".allow/spec-system/slices/adze-871-internal-module-visibility-v1.toml",
+]
+shared_seams = [
+    "runtime/src/lib.rs",
+    "runtime/src/document.rs",
+    "runtime/src/optimizations.rs",
+    "glr-core/src/lib.rs",
+    "tablegen/src/lib.rs",
+    "tool/src/lib.rs",
+    "policy/api-facade.toml",
+    "policy/release-api.toml",
+    "xtask/src/api_facade.rs",
+    "xtask/tests/api_facade.rs",
+    "xtask/tests/api_consumer/app.rs",
+    "docs/status/api-snapshot",
+    "docs/status/API_STABILITY.md",
+    "docs/status/API_SURFACE_0.10.0.md",
+    "docs/how-to/upgrade-a-parser.md",
+    "CHANGELOG.md",
+]
+forbidden_seams = ["macro/src", "policy/release-graph.toml", "docs/status/SUPPORT_TIERS.md", ".github/workflows"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#shared-language-schema"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

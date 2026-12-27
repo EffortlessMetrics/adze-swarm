@@ -210,15 +210,42 @@ assert_eq!(hasher.finish(), bare.finish());
 `spanned == other_spanned` is new and needs no change. `*spanned == value`
 and `spanned.value == value` behave as before.
 
+### Internal modules left out of the documentation
+
+Before 0.10.0 the generated documentation listed parser engines, tree
+storage and build steps next to the API meant for applications. 0.10.0
+leaves these out of the documentation. **Existing imports still compile and
+no source change is required.** They carry no stability guarantee, so move
+off them when you can.
+
+| Hidden in 0.10.0 | Use instead |
+| --- | --- |
+| `adze::{glr_parser, glr_lexer, lexer, lex, simd_lexer}`, `adze::{glr_tree_bridge, tree_bridge, glr_forest, glr_validation}` and the `glr_streaming_*` modules | The generated `parse` or `parse_document` |
+| `adze::glr_query` | `adze::query` with a document |
+| `adze::{error_recovery, error_reporting}`, which only work with `GLRParser` | `adze::errors` and the document diagnostics |
+| `adze::{subtree, tree_node_data, field_tree, arena_allocator, pool, stack_pool}` | The nodes of `adze::document` |
+| `adze::parser_selection` and its root names, such as `ParserBackend` and `current_backend_for` | Nothing. They report Cargo features. A generated parser picks its engine from its table |
+| `adze::concurrency_caps` | Your own thread pool settings |
+| `adze::{__private, generated_schema, generated_identity}` | Nothing. Generated code calls them |
+| `adze_glr_core::lib_v2` | `adze_glr_core::Driver` |
+| `adze_tablegen::{helpers, field_projection, field_schema, lexer_gen}` | `adze_tool::build_parsers` |
+| `adze_tool::{cli, scanner_build}` | `adze_tool::build_parsers` or the `adze` command |
+
+Two types that public signatures name have new paths. Import the payload of
+`ParseErrorReason::InvalidLanguageIdentity` as
+`adze::errors::NativeIdentityError`, and the items returned by
+`AdzeDocument::ambiguities` as `adze::document::AmbiguitySummary`.
+
 ### Runtime optimization helpers
 
-In 0.10.0, `adze::optimizations` is hidden from generated documentation.
-Existing imports such as `adze::optimizations::PerfStats` still compile.
-No source change is required. This module contains implementation helpers
-with no stability guarantee. For application metrics, time the generated
-`parse` or `parse_document` call and record the input length in your
-own application. Keep the previous dependency pin if a later version
-removes a helper you still use.
+In 0.10.0, `adze::optimizations` is deprecated and hidden from the
+documentation. No Adze parser uses it, and `optimize_for_workload` only sets
+a timeout. Existing imports such as `adze::optimizations::PerfStats` compile
+with a deprecation warning. The module will be removed in a later
+pre-1.0 release. For application metrics, time the generated `parse` or
+`parse_document` call and record the input length in your own application.
+If your build denies warnings and you can't move yet, put
+`#[allow(deprecated)]` on the code that uses it.
 
 ## 3. Reproduce the checked example
 

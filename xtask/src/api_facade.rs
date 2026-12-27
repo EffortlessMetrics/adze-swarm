@@ -262,7 +262,11 @@ fn covers(prefix: &str, path: &str) -> bool {
 
 /// Crate-local definition paths that a snapshot line names in its signature.
 /// Re-export lines name a target and carry no signature.
-pub fn signature_paths<'a>(krate: &str, line: &'a str) -> Vec<&'a str> {
+///
+/// Rustdoc has no canonical path for a hidden definition, so a snapshot keeps
+/// the source spelling. `crate::` is resolved here. A bare name such as
+/// `Arena` cannot be resolved and is returned as written.
+pub fn signature_paths(krate: &str, line: &str) -> Vec<String> {
     let mut words = line.splitn(3, ' ');
     if words.next() == Some("reexport") {
         return Vec::new();
@@ -270,15 +274,14 @@ pub fn signature_paths<'a>(krate: &str, line: &'a str) -> Vec<&'a str> {
     let Some(signature) = words.nth(1) else {
         return Vec::new();
     };
-    let marker = format!("\"path\":\"{krate}::");
     let mut found = BTreeSet::new();
-    let mut rest = signature;
-    while let Some(at) = rest.find(&marker) {
-        let start = at + "\"path\":\"".len();
-        let tail = &rest[start..];
-        let end = tail.find('"').unwrap_or(tail.len());
-        found.insert(&tail[..end]);
-        rest = &tail[end..];
+    for tail in signature.split("\"path\":\"").skip(1) {
+        let named = tail.split('"').next().unwrap_or_default();
+        if let Some(rest) = named.strip_prefix("crate::") {
+            found.insert(format!("{krate}::{rest}"));
+        } else if !named.contains("::") || covers(krate, named) {
+            found.insert(named.to_owned());
+        }
     }
     found.into_iter().collect()
 }
@@ -438,6 +441,18 @@ pub fn classify_snapshots(manifest: &Manifest, snapshots: &[Snapshot]) -> Result
         let counts = slot.insert(BTreeMap::new());
         snapshot.check_unique_items()?;
         check_profile_bindings(manifest, snapshot)?;
+        // A hidden definition with an intended re-export can be named there.
+        let exported: BTreeSet<String> = snapshot
+            .items
+            .iter()
+            .filter_map(|line| line.strip_prefix("reexport ")?.split_once(" -> crate::"))
+            .filter(|(path, _)| {
+                manifest
+                    .classify(profile, path)
+                    .is_some_and(|rule| rule.class == Class::Intended)
+            })
+            .map(|(_, target)| format!("{}::{target}", manifest.krate))
+            .collect();
         for line in &snapshot.items {
             let path = item_path(line)?;
             match manifest.classify(profile, path) {
@@ -450,14 +465,16 @@ pub fn classify_snapshots(manifest: &Manifest, snapshots: &[Snapshot]) -> Result
                     // A user who names this item must also be able to name
                     // every type in its signature.
                     for named in signature_paths(&manifest.krate, line) {
-                        let class = manifest.classify(profile, named).map(|target| target.class);
-                        if class == Some(Class::Intended) {
+                        let class = manifest
+                            .classify(profile, &named)
+                            .map(|target| target.class);
+                        if class == Some(Class::Intended) || exported.contains(&named) {
                             continue;
                         }
                         let excused = manifest
                             .signature_exception
                             .iter()
-                            .position(|e| covers(&e.item, path) && covers(&e.names, named));
+                            .position(|e| covers(&e.item, path) && covers(&e.names, &named));
                         match excused {
                             Some(index) => {
                                 used_exceptions.insert(index);

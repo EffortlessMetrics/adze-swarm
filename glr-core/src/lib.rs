@@ -145,6 +145,7 @@ pub mod symbol_comparison;
 #[doc(hidden)]
 pub mod version_info;
 
+#[doc(hidden)]
 pub mod lib_v2;
 
 #[cfg(any(test, feature = "test-api"))]

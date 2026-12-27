@@ -2,12 +2,19 @@
 // Keep existing source paths available while removing these implementation
 // helpers from generated documentation for the 0.10.0 facade (#871).
 #![doc(hidden)]
+// The items are deprecated one by one: on the module, the attribute would also
+// reach the test harness, where it cannot be allowed.
+#![allow(deprecated)]
 #![cfg_attr(feature = "strict_docs", allow(missing_docs))]
 
 // Performance optimizations for pure-Rust parser
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Performance statistics collector
+#[deprecated(
+    since = "0.10.0",
+    note = "no Adze parser uses this helper and it will be removed in a later pre-1.0 release"
+)]
 pub struct PerfStats {
     pub parse_calls: AtomicU64,
     pub total_parse_time_ns: AtomicU64,
@@ -79,6 +86,10 @@ impl PerfStats {
 }
 
 /// SIMD-accelerated utilities
+#[deprecated(
+    since = "0.10.0",
+    note = "no Adze parser uses this helper and it will be removed in a later pre-1.0 release"
+)]
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
 pub mod simd {
     use std::arch::x86_64::*;
@@ -229,6 +240,10 @@ pub mod simd {
 }
 
 /// Memory pool for reducing allocations
+#[deprecated(
+    since = "0.10.0",
+    note = "no Adze parser uses this helper and it will be removed in a later pre-1.0 release"
+)]
 pub struct MemoryPool<T> {
     pool: Vec<Box<T>>,
     in_use: Vec<bool>,
@@ -271,6 +286,10 @@ impl<T: Default> MemoryPool<T> {
 }
 
 /// Cache for parsed subtrees
+#[deprecated(
+    since = "0.10.0",
+    note = "no Adze parser uses this helper and it will be removed in a later pre-1.0 release"
+)]
 pub struct SubtreeCache {
     cache: ahash::AHashMap<u64, crate::pure_parser::ParsedNode>,
     max_size: usize,
@@ -304,6 +323,10 @@ impl SubtreeCache {
 }
 
 /// Compute a fast hash for cache keys
+#[deprecated(
+    since = "0.10.0",
+    note = "no Adze parser uses this helper and it will be removed in a later pre-1.0 release"
+)]
 pub fn compute_cache_key(source: &[u8], start: usize, end: usize) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = ahash::AHasher::default();
@@ -316,6 +339,10 @@ pub fn compute_cache_key(source: &[u8], start: usize, end: usize) -> u64 {
 }
 
 /// Optimize parser for specific workloads
+#[deprecated(
+    since = "0.10.0",
+    note = "no Adze parser uses this helper and it will be removed in a later pre-1.0 release"
+)]
 pub fn optimize_for_workload(parser: &mut crate::pure_parser::Parser, workload: Workload) {
     match workload {
         Workload::SmallFiles => {
@@ -337,6 +364,10 @@ pub fn optimize_for_workload(parser: &mut crate::pure_parser::Parser, workload: 
     }
 }
 
+#[deprecated(
+    since = "0.10.0",
+    note = "no Adze parser uses this helper and it will be removed in a later pre-1.0 release"
+)]
 #[derive(Debug, Clone, Copy)]
 pub enum Workload {
     SmallFiles,

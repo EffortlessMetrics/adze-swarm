@@ -337,10 +337,38 @@ The earlier inventory kept these groups visible for the reasons below.
 * **`adze-cli`** — publishing a binary remains correct; only its inventory
   method changes (F4).
 
+### Internal module visibility for 0.10.0
+
+The modules that the policy marks `not-public` or `macro-only` and that no
+guide or public signature needs are now hidden from generated documentation.
+Every path still compiles. Their dispositions moved from
+[`api-facade.toml`](../../policy/api-facade.toml), which covers documented
+items, to [`release-api.toml`](../../policy/release-api.toml). Removing any
+of them still belongs to #897, #901 and the other owning issues.
+
+This settles three open points in section 3.
+
+* `error_recovery` and `error_reporting` were listed as intended. They only
+  configure or read the legacy `GLRParser`, so they are now accidental.
+* The backend selection names at the crate root were still to be chosen.
+  None is kept. They report Cargo features, while a generated parser picks
+  its engine from the decoded table.
+* `ParseErrorReason::InvalidLanguageIdentity` and `AdzeDocument::ambiguities`
+  named types without a facade path. `errors` and `document` now export them.
+
+The facade check resolves `crate::` spellings and reports bare names, so an
+intended signature that names a hidden type still fails.
+
+Still documented, to revisit with their owners: `parser_v4`, its `parser`
+alias and `node` (named by the external scanner guide), `pure_parser` (node
+and point types), and `pure_incremental` and `glr_incremental` (the
+incremental parsing guide).
+
 ### Optimization helper visibility
 
 For 0.10.0, #871 hides [`adze::optimizations`](../../runtime/src/optimizations.rs)
-from generated documentation and preserves the existing Rust paths.
+from generated documentation, deprecates it and preserves the existing Rust
+paths. Removal is due in a later pre-1.0 release.
 The module remains an accidental exposure in the
 [release policy](../../policy/release-api.toml). The earlier inventory in
 this section records the starting point for this change.

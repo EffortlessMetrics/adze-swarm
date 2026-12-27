@@ -41,7 +41,17 @@ for publication and install verification.
   it, so `root.fields["left"].fields["name"]` is absent. Follow
   `PatternChild::Field` in `children`, which holds the complete pattern.
 
+- **Internal modules are no longer in the generated documentation.** Parser
+  engines, tree storage, backend reporting and build steps were listed beside
+  the application API. Existing imports still compile, with no stability
+  guarantee. The [upgrade guide](./docs/how-to/upgrade-a-parser.md#internal-modules-left-out-of-the-documentation)
+  lists each module and what to use instead (#871).
+- **Deprecated:** `adze::optimizations`. No Adze parser uses it. It will be
+  removed in a later pre-1.0 release (#871).
+
 ### Added
+- `adze::errors::NativeIdentityError` and `adze::document::AmbiguitySummary`
+  name types that public signatures already used (#871).
 - On Linux and macOS, `adze parse` keeps its compiled dependencies between
   runs. It still rebuilds the parser from the current grammar each time. See
   [static runner builds](./cli/README.md#static-runner-builds-and-cache-admission)
