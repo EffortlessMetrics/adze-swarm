@@ -19,7 +19,6 @@ shared_seams = [
     "docs/reference/language-support.md",
     "glr-core/src/automaton/mod.rs",
     "glr-core/src/lib.rs",
-    "golden-tests/python/expected",
     "golden-tests/src/lib.rs",
     "grammars/README.md",
     "policy/non-rust-allowlist.toml",

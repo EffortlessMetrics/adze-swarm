@@ -653,14 +653,6 @@ fn pattern_to_candidate(pattern: &TokenPattern, _is_word_token: bool) -> Option<
     }
 }
 
-/// Whether the pattern uses the shared matcher for Unicode identifiers.
-pub(crate) fn is_unicode_identifier(pattern: &TokenPattern) -> bool {
-    matches!(
-        pattern_to_candidate(pattern, false),
-        Some(CandidatePattern::UnicodeIdentifier)
-    )
-}
-
 /// Explain why the emitter cannot represent this exact pattern.
 /// Word metadata does not make arbitrary expressions identifiers.
 pub fn unsupported_pattern_reason(pattern: &TokenPattern, is_word_token: bool) -> Option<String> {

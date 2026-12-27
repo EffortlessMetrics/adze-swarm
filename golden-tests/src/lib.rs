@@ -109,31 +109,7 @@ mod tests {
     fn parse_go(source: &str) -> Result<String> {
         let root =
             adze_go::parse(source).map_err(|error| anyhow::anyhow!("parse failed: {error}"))?;
-        Ok(tree_to_sexp(&without_helpers(&root), source))
-    }
-
-    /// Put the nodes of an unnamed helper rule directly under its parent. The
-    /// projection prints an unnamed node as text, which would hide them.
-    #[cfg(feature = "go-grammar")]
-    fn without_helpers(node: &adze::pure_parser::ParsedNode) -> adze::pure_parser::ParsedNode {
-        fn lift(node: &adze::pure_parser::ParsedNode, out: &mut Vec<adze::pure_parser::ParsedNode>) {
-            for child in node.children() {
-                if child.is_named() || child.child_count() == 0 {
-                    out.push(without_helpers(child));
-                } else {
-                    lift(child, out);
-                }
-            }
-        }
-        let mut children = Vec::new();
-        lift(node, &mut children);
-        adze::pure_parser::ParsedNodeBuilder::new(
-            node.symbol(),
-            children,
-            node.start_byte(),
-            node.end_byte(),
-        )
-        .build()
+        Ok(project(&root, source, true))
     }
 
     #[cfg(not(feature = "go-grammar"))]
@@ -149,10 +125,22 @@ mod tests {
         feature = "go-grammar"
     ))]
     fn tree_to_sexp(node: &adze::pure_parser::ParsedNode, source: &str) -> String {
+        project(node, source, false)
+    }
+
+    /// Print a tree. An unnamed helper rule prints as its text, which hides the
+    /// nodes in it. With `open_helpers` those nodes are printed in its place.
+    #[cfg(any(
+        feature = "python-grammar",
+        feature = "javascript-grammar",
+        feature = "go-grammar"
+    ))]
+    fn project(node: &adze::pure_parser::ParsedNode, source: &str, open_helpers: bool) -> String {
         fn node_to_sexp(
             node: &adze::pure_parser::ParsedNode,
             source: &str,
             indent: usize,
+            open_helpers: bool,
         ) -> String {
             let mut result = String::new();
             let spaces = " ".repeat(indent);
@@ -179,12 +167,19 @@ mod tests {
                             if lexical_whitespace {
                                 continue;
                             }
-                            result.push_str(&node_to_sexp(child, source, indent + 2));
+                            result.push_str(&node_to_sexp(child, source, indent + 2, open_helpers));
                             result.push('\n');
                         }
                     }
                     result.push_str(&format!("{})", spaces));
                 }
+            } else if open_helpers && node.child_count() > 0 {
+                let children: Vec<String> = node
+                    .children()
+                    .iter()
+                    .map(|child| node_to_sexp(child, source, indent, open_helpers))
+                    .collect();
+                result.push_str(&children.join("\n"));
             } else {
                 let text = node.utf8_text(source.as_bytes()).unwrap_or("");
                 result.push_str(&format!("{}\"{}\"", spaces, escape_string(text)));
@@ -193,7 +188,7 @@ mod tests {
             result
         }
 
-        node_to_sexp(node, source, 0)
+        node_to_sexp(node, source, 0, open_helpers)
     }
 
     #[cfg(any(
