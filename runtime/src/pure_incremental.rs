@@ -5,10 +5,14 @@
 //!
 //! The parser finds the edit by comparing the previous source with the new
 //! one. It reuses nodes when the previous tree came from the same language
-//! and an unmodified [`ParseResult`] of [`IncrementalParser`] or of a
-//! [`Parser`] method that accepts a previous tree. Other trees, and languages
-//! with an external scanner, are parsed in full.
-//! [`IncrementalParser::last_parse_status`] reports which happened.
+//! and an unmodified [`ParseResult`](crate::pure_parser::ParseResult) of [`IncrementalParser`]
+//! or of a [`Parser`] method that accepts a previous tree. Other trees, and
+//! languages with an external scanner, are parsed in full.
+//! [`last_parse_status`] reports which happened.
+//!
+//! [`IncrementalParser`]: crate::pure_incremental::IncrementalParser
+//! [`Parser`]: crate::pure_parser::Parser
+//! [`last_parse_status`]: crate::pure_incremental::IncrementalParser::last_parse_status
 #![cfg_attr(feature = "strict_docs", allow(missing_docs))]
 
 use crate::lex::native_callback::LexContext;
@@ -176,9 +180,8 @@ impl IncrementalParser {
 
     fn parse_owned(&mut self, source: &str, old_tree: Option<Tree>) -> ParseResult {
         let requested = old_tree.is_some();
-        let (root, old_source) = old_tree.map_or((None, Vec::new()), |tree| {
-            (Some(tree.root), tree.source)
-        });
+        let (root, old_source) =
+            old_tree.map_or((None, Vec::new()), |tree| (Some(tree.root), tree.source));
         let old = root.map(|root| (root, old_source.as_slice()));
         let (result, reuse) =
             self.parser

@@ -33,7 +33,6 @@ use crate::lex::native_callback::{InvalidToken, LexContext, lex_once};
 use helpers::{advance_point, append_sentinel, subtree_to_node_with};
 use progress::ProgressBudget;
 pub(crate) use reuse::NodeReuse;
-pub(crate) use reuse::ReuseSummary;
 use reuse::{Cursor, Goal};
 use timeout::ParseTimeout;
 pub(crate) use types::Subtree;
@@ -320,7 +319,10 @@ impl Run {
             root.children = children;
             root.include_child_bounds();
             // The root is no longer the node that its production built.
-            let nodes = root.children.iter().filter_map(|child| child.reuse.as_deref());
+            let nodes = root
+                .children
+                .iter()
+                .filter_map(|child| child.reuse.as_deref());
             let nodes = nodes.fold(1u32, |sum, reuse| sum.saturating_add(reuse.nodes));
             if let Some(reuse) = root.reuse.as_deref_mut() {
                 reuse.rebuild_always(nodes);
@@ -673,9 +675,7 @@ impl Parser {
             };
 
             if let Some(goal) = goal {
-                if self.stack.len() == 2
-                    && current_state == goal.state
-                    && position == goal.position
+                if self.stack.len() == 2 && current_state == goal.state && position == goal.position
                 {
                     // Both parses now stand in the same state before the same
                     // text, so everything that follows is already known.

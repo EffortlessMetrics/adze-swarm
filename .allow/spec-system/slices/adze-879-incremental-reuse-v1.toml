@@ -13,7 +13,9 @@ owned_seams = [
     "runtime/tests/incremental_equals_full_parse.rs",
 ]
 shared_seams = [
-    "runtime/src/pure_parser",
+    "runtime/src/pure_parser/mod.rs",
+    "runtime/src/pure_parser/helpers.rs",
+    "runtime/src/pure_parser/types.rs",
     "runtime/src/pure_incremental.rs",
     "runtime/src/glr_incremental.rs",
     "runtime/src/glr_parser.rs",

@@ -23,7 +23,7 @@ use super::types::{ParsedNode, StackEntry, Subtree};
 use super::{Parser, Point, TSLanguage, TSStateId};
 use crate::lex::native_callback::LexContext;
 use std::num::NonZeroU16;
-use std::sync::Arc;
+use std::rc::Rc;
 
 /// A state number that no parser reaches, for a node that must be rebuilt.
 const NEVER: TSStateId = TSStateId::MAX;
@@ -50,7 +50,7 @@ pub(crate) struct NodeReuse {
     /// one-based place among those nodes, which still own their children.
     pub(super) kept: u32,
     /// Present on the root of a finished parse only.
-    pub(super) whole: Option<Arc<WholeParse>>,
+    pub(super) whole: Option<Rc<WholeParse>>,
 }
 
 impl NodeReuse {
@@ -343,7 +343,10 @@ impl<'a> Cursor<'a> {
                 }
                 _ => {}
             }
-            node = node.children.iter().find(|child| child.end_byte > position)?;
+            node = node
+                .children
+                .iter()
+                .find(|child| child.end_byte > position)?;
             unopened += 1;
         };
         for _ in 0..unopened {
@@ -355,7 +358,11 @@ impl<'a> Cursor<'a> {
     /// Open the nearest node and pass its empty children at `position`.
     fn open_at(&mut self, position: usize) {
         self.step(Step::Open);
-        while self.ahead.last().is_some_and(|node| node.end_byte <= position) {
+        while self
+            .ahead
+            .last()
+            .is_some_and(|node| node.end_byte <= position)
+        {
             self.step(Step::Drop);
         }
     }
@@ -388,7 +395,9 @@ impl<'a> Cursor<'a> {
         kept.field_id = reuse.field_id;
         kept.display_alias = reuse.display_alias;
         kept.reuse.as_mut()?.kept = self.kept;
-        let point = pending.last().map_or(kept.end_point, |extra| extra.end_point);
+        let point = pending
+            .last()
+            .map_or(kept.end_point, |extra| extra.end_point);
         let position = kept.end_byte + reuse.gap as usize;
         let settled = if reuse.ahead == u32::MAX {
             usize::MAX
@@ -574,7 +583,7 @@ impl Parser {
         self.start(source, context);
 
         let old = old.and_then(|(root, text)| {
-            let whole = Arc::clone(root.reuse.as_ref()?.whole.as_ref()?);
+            let whole = Rc::clone(root.reuse.as_ref()?.whole.as_ref()?);
             let usable = std::ptr::eq(whole.language, language)
                 && whole.context == context
                 && whole.source() == text;
@@ -675,9 +684,7 @@ impl Parser {
         let Some(piece) = entry.subtree else {
             return Err(Box::new(root));
         };
-        Ok(replace_piece(
-            root, &path, piece, &steps, kept_nodes, change, language,
-        ))
+        replace_piece(root, &path, piece, &steps, kept_nodes, change, language)
     }
 
     fn try_piece(
@@ -701,13 +708,7 @@ impl Parser {
             position: change.moved(old_resume),
         };
         let mut cursor = Cursor::new(piece.node, *change);
-        let run = self.run(
-            language,
-            source,
-            Some(&goal),
-            Some(&mut cursor),
-            timeout,
-        );
+        let run = self.run(language, source, Some(&goal), Some(&mut cursor), timeout);
         let entry = run.piece?;
         if fits(root, piece, &entry, change) {
             Some((entry, cursor.steps, cursor.kept_nodes))
@@ -749,7 +750,7 @@ impl Parser {
         let Some(lexer) = self.lexer.take() else {
             return;
         };
-        let whole = Arc::new(WholeParse {
+        let whole = Rc::new(WholeParse {
             language,
             context,
             input: lexer.input,
@@ -778,7 +779,7 @@ fn replace_piece(
     kept_nodes: usize,
     change: &Change,
     language: &'static TSLanguage,
-) -> (ParsedNode, ReuseSummary) {
+) -> Result<(ParsedNode, ReuseSummary), Box<ParsedNode>> {
     let settled = piece.reuse.as_ref().map_or(usize::MAX, |reuse| {
         if reuse.ahead == u32::MAX {
             usize::MAX
@@ -791,7 +792,7 @@ fn replace_piece(
     let mut replaced = &root;
     for &index in path {
         let Some(child) = replaced.children.get(index) else {
-            break;
+            return Err(Box::new(root));
         };
         replaced = child;
     }
@@ -808,13 +809,17 @@ fn replace_piece(
             reuse.ahead = reuse.ahead.max(NodeReuse::ahead_of(end, settled));
             reuse.nodes = reuse.nodes.saturating_sub(old_nodes) + new_nodes;
         }
-        for later in target.children.iter_mut().skip(index + 1) {
+        let mut children = target.children.iter_mut().skip(index);
+        let Some(child) = children.next() else {
+            // The path was checked above. Reuse nothing from a tree that is
+            // only partly moved.
+            forget(&mut root);
+            return Err(Box::new(root));
+        };
+        for later in children {
             change.move_subtree(later);
         }
-        if index >= target.children.len() {
-            break;
-        }
-        target = &mut target.children[index];
+        target = child;
     }
     let old = std::mem::replace(target, ParsedNode::builder(0, Vec::new(), 0, 0).build());
     let own = old.reuse.as_ref().map(|r| (r.field_id, r.display_alias));
@@ -833,5 +838,5 @@ fn replace_piece(
     let summary = ReuseSummary {
         reused_nodes: kept_around + kept_nodes,
     };
-    (root, summary)
+    Ok((root, summary))
 }

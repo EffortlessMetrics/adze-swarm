@@ -37,14 +37,7 @@ fn deletions(c: &mut Criterion) {
     let mut locations = c.benchmark_group("runtime_delete_location");
     locations.sample_size(10);
     for (label, index) in [("start", 0), ("middle", size / 2), ("end", size - 1)] {
-        fixture.bench(
-            &mut locations,
-            &source,
-            index,
-            "",
-            None,
-            ("delete", label),
-        );
+        fixture.bench(&mut locations, &source, index, "", None, ("delete", label));
     }
     locations.finish();
 }

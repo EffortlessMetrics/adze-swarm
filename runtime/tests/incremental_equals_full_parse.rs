@@ -134,7 +134,11 @@ fn check_edits(name: &str, language: &'static TSLanguage, seed: &str, fragments:
             }
             match owned.root {
                 Some(new) => {
-                    assert!(nodes <= count(&new), "{nodes} of {}: {context}", count(&new));
+                    assert!(
+                        nodes <= count(&new),
+                        "{nodes} of {}: {context}",
+                        count(&new)
+                    );
                     if source == edited && expected.errors.is_empty() {
                         assert_eq!(nodes, count(&new), "{context}");
                     }

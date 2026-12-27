@@ -401,13 +401,18 @@ impl Trail {
         if processed == 0 || !processed.is_multiple_of(self.interval) {
             return;
         }
-        if self.checkpoints.last().is_some_and(|(at, _)| *at >= processed) {
+        if self
+            .checkpoints
+            .last()
+            .is_some_and(|(at, _)| *at >= processed)
+        {
             return;
         }
         if self.checkpoints.len() == Self::MAX_CHECKPOINTS {
             self.interval *= 2;
             let interval = self.interval;
-            self.checkpoints.retain(|(at, _)| at.is_multiple_of(interval));
+            self.checkpoints
+                .retain(|(at, _)| at.is_multiple_of(interval));
             if !processed.is_multiple_of(interval) {
                 return;
             }

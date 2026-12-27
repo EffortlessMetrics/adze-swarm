@@ -129,7 +129,7 @@ fn test_incremental_edit_into_ambiguity() {
 }
 #[test]
 fn test_incremental_edit_multi_line() {
-    compare("def foo():\n    return 1", 8..8, "x", 1, 3);
+    compare("def foo():\n    return 1", 8..8, "x", 3, 3);
 }
 #[test]
 fn test_incremental_glr_fork_tracking() {
