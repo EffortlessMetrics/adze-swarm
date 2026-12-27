@@ -1,5 +1,6 @@
 use adze_tool::grammar_js::{GrammarJsConverter, from_json};
 use serde_json::json;
+mod inline_build;
 #[cfg(feature = "selected-trees")]
 mod reference;
 fn main() {
@@ -26,6 +27,7 @@ fn main() {
         out_dir: out.to_str().unwrap().to_owned(),
         ..Default::default()
     };
+    inline_build::generate(&options);
     let marked =
         adze_tool::pure_rust_builder::build_parser_from_grammar_js(&file, options.clone()).unwrap();
     let old = std::fs::read(&marked.parser_path).unwrap();

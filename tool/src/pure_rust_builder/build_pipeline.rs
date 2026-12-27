@@ -140,6 +140,7 @@ impl BuildPipeline {
         // Desugar pattern wrappers into unit productions before computing sets
         // so the LR items expose terminal lookaheads.
         desugar_pattern_wrappers(&mut self.grammar)?;
+        super::declared_inline::lower(&mut self.grammar, &self.vectors)?;
         // A wrapper can add a rule to an existing bucket, changing the
         // dense RuleId order. Rebuild before the automaton snapshots it.
         self.grammar.refresh_production_ids()?;

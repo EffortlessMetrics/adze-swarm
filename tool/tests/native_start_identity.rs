@@ -10,6 +10,43 @@ fn test_native_start_identity_controls() {
         .unwrap();
     let path = fixture.keep();
     std::fs::create_dir_all(path.join("src")).unwrap();
+    let grammar = path.join("grammar.js");
+    let generate = || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_adze-gen"))
+            .current_dir(&path)
+            .args(["generate", "--grammar", "grammar.js", "--output", "src"])
+            .output()
+            .unwrap()
+    };
+    let source = include_str!("fixtures/native_start_identity/inline.js");
+    std::fs::write(&grammar, source).unwrap();
+    let output = generate();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let generated = path.join("src/grammar_inline_file/parser_inline_file.rs");
+    let original = std::fs::read(&generated).unwrap();
+    std::fs::write(&grammar, source.replace("$.prefix]", "42]")).unwrap();
+    let refused = generate();
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("inline[1]"),
+        "{refused:?}"
+    );
+    assert_eq!(std::fs::read(&generated).unwrap(), original);
+    std::fs::write(&grammar, source).unwrap();
+    std::fs::write(
+        path.join("inline_build.rs"),
+        include_str!("fixtures/native_start_identity/inline_build.rs"),
+    )
+    .unwrap();
+    std::fs::write(
+        path.join("src/inline_rules.rs"),
+        include_str!("fixtures/native_start_identity/inline_rules.rs"),
+    )
+    .unwrap();
     let manifest = format!(
         r#"[package]
 name = "adze-native-start-consumer"
@@ -68,7 +105,7 @@ cc = {{ version = "1", optional = true }}
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| repository.join("target"))
         .join("native-start-identity-consumer");
-    for (features, expected_count) in [(None, 18), (Some("glr"), 34), (Some("selected-trees"), 38)]
+    for (features, expected_count) in [(None, 20), (Some("glr"), 36), (Some("selected-trees"), 40)]
     {
         let mut command = std::process::Command::new(env!("CARGO"));
         command
@@ -100,6 +137,17 @@ cc = {{ version = "1", optional = true }}
             1,
             "all generated native identity controls must execute: {stdout}"
         );
+        for name in [
+            "generated_fields_follow_both_substitutions",
+            "file_and_json_use_the_same_physical_sequence",
+        ] {
+            let expected = format!("test inline_rules::{name} ... ok");
+            assert_eq!(
+                stdout.lines().filter(|line| *line == expected).count(),
+                1,
+                "{stdout}"
+            );
+        }
         for name in [
             "test_lexical_repeat_consumes_one_full_token",
             "test_wrapped_sequences_and_choices_are_one_full_token",

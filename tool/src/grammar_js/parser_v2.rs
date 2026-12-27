@@ -194,6 +194,35 @@ pub(super) fn grammar_name(body: &str) -> Result<String> {
     Ok(name)
 }
 
+/// The file builder may retry with V2. Both readers must consume the
+/// entire outer declaration or report the same unrepresentable member.
+pub(super) fn inline_rules(body: &str) -> Result<Vec<String>> {
+    let Some(value) = property(body, "inline")? else {
+        return Ok(Vec::new());
+    };
+    let mut rows = value
+        .strip_prefix('$')
+        .map(str::trim_start)
+        .and_then(|s| s.strip_prefix("=>"))
+        .map(str::trim_start)
+        .and_then(|s| s.strip_prefix('['))
+        .and_then(|s| s.strip_suffix(']'))
+        .context("inline must be a $ => [$.rule, ...] declaration")?;
+    let reference = reference_matcher()?;
+    let mut result = Vec::new();
+    while !rows.trim_start().is_empty() {
+        let index = result.len();
+        let (entry, tail) = next_entry(rows).with_context(|| format!("invalid inline[{index}]"))?;
+        let name = reference
+            .captures(entry)
+            .and_then(|c| c.get(1))
+            .with_context(|| format!("inline[{index}] must name a rule ($.rule)"))?;
+        result.push(name.as_str().to_owned());
+        rows = tail;
+    }
+    Ok(result)
+}
+
 pub(super) fn word_token(body: &str) -> Result<Option<String>> {
     let Some(word) = property(body, "word")? else {
         return Ok(None);
@@ -348,7 +377,7 @@ impl<'a> ImprovedGrammarJsParser<'a> {
         grammar.word = word_token(content)?;
 
         // Extract inline rules
-        grammar.inline = self.extract_inline_rules(content);
+        grammar.inline = inline_rules(content)?;
 
         // Extract conflicts
         grammar.conflicts = self.extract_conflicts(content);
@@ -370,19 +399,6 @@ impl<'a> ImprovedGrammarJsParser<'a> {
         super::infer_imported_compiler_identity(&mut grammar);
 
         Ok(grammar)
-    }
-
-    fn extract_inline_rules(&self, content: &str) -> Vec<String> {
-        // Match inline: $ => [$.rule1, $.rule2, ...]
-        if let Ok(inline_regex) = Regex::new(r#"inline:\s*\$\s*=>\s*\[([^\]]+)\]"#) {
-            if let Some(caps) = inline_regex.captures(content) {
-                self.parse_symbol_array(&caps[1])
-            } else {
-                Vec::new()
-            }
-        } else {
-            Vec::new()
-        }
     }
 
     fn extract_conflicts(&self, content: &str) -> Vec<Vec<String>> {

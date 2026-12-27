@@ -99,7 +99,7 @@ impl GrammarJsParserV3 {
         grammar.conflicts = self.extract_conflicts(content)?;
 
         // Extract inline rules
-        grammar.inline = self.extract_inline(content)?;
+        grammar.inline = super::parser_v2::inline_rules(content)?;
 
         // Extract supertypes
         grammar.supertypes = self.extract_supertypes(content)?;
@@ -593,32 +593,6 @@ impl GrammarJsParserV3 {
             }
 
             Ok(conflicts)
-        } else {
-            Ok(Vec::new())
-        }
-    }
-
-    fn extract_inline(&self, content: &str) -> Result<Vec<String>> {
-        // Look for inline: $ => [...]
-        let inline_regex = Regex::new(r#"inline:\s*\$\s*=>\s*\["#)?;
-
-        if let Some(mat) = inline_regex.find(content) {
-            let start = mat.end();
-            let end = self.find_matching_bracket(&content[start..], '[', ']')?;
-            let inline_content = &content[start..start + end];
-
-            // Parse the array
-            let args = self.split_args(inline_content, -1)?;
-            let mut inline = Vec::new();
-
-            for arg in args {
-                let trimmed = arg.trim();
-                if trimmed.starts_with("$.") {
-                    inline.push(trimmed[2..].to_string());
-                }
-            }
-
-            Ok(inline)
         } else {
             Ok(Vec::new())
         }

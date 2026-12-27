@@ -255,9 +255,11 @@ impl GrammarJsConverter {
 
         // Handle inline rules
         for inline in &self.grammar_js.inline {
-            if let Some(&symbol_id) = self.symbol_names.get(inline) {
-                grammar.inline_rules.push(symbol_id);
-            }
+            let symbol_id = self
+                .symbol_names
+                .get(inline)
+                .with_context(|| format!("inline rule '{inline}' has no syntax identity"))?;
+            grammar.inline_rules.push(*symbol_id);
         }
 
         // Handle conflicts

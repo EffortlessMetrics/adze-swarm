@@ -30,6 +30,7 @@ stability claims; rows below link to that file instead of restating tiers.
 
 | Construct | Fixture | Expected typed shape | Engine | Status |
 | --- | --- | --- | --- | --- |
+| Explicit acyclic inline rules | [Generated consumer](../../tool/tests/fixtures/native_start_identity/inline_rules.rs) and [refusal controls](../../tool/tests/declared_inline.rs) | `()123!` has four physical children with spans `0..1`, `1..2`, `2..5` and `5..6` from the CLI and JSON. For `(abc)!` and `(123)!` the Rust builder preserves both aliases and selects the correct `part` and `tail` IDs. A bad inline list leaves the generated parser intact. | Dense and compressed deterministic LR, compressed streaming GLR for the Rust builder | Proved by `cargo test --locked -p adze-tool --test declared_inline --test native_start_identity -- --nocapture`. Fifteen generator tests and one harness, with 20 default, 36 GLR and 40 selected-tree consumer tests. Zero ignored. [Declaration limits](#explicit-inline-declarations). |
 | Regex leaf + transform closure (`\d+` -> `i32`) | `example/src/typed_ast_contract.rs` | `parse("42") == Expr::Number(42)` | pure-rust | Proved (`test_regex_leaf_transform_valid_number_exact_value`) |
 | ASCII bracket classes + word-token narrowing (`[A-Z]+`, `[A-Z_]+` with `#[adze::word]`, `[0-9a-f]+`, `[a-cX-Z]`, control classes) | `example/src/character_classes.rs` (`marker`, `record`, `controls`) + downstream `tool/tests/lexer_admission.rs` | `<ADZE>` yields name `ADZE` at `(1,5)`; `A_:09af` yields key `A_` and value `09af` at `(3,7)` through `parse()` and diagnostic-free `parse_document().ast()`; lowercase/digit/underscore/non-ASCII/NUL and widened-identifier inputs (`<a>`, `<_>`, `A2:0/X`, `A:FF/a`, `a:0/X`) rejected | pure-rust | Proved (`character_classes::*` 3 tests via `cargo test --manifest-path example/Cargo.toml --lib -- character_classes`; downstream `downstream_build_rejects_an_unemittable_declaration_then_recovers` asserts the `(3,7)` value span and `parse()`/document agreement via `cargo test -p adze-tool --test lexer_admission`) |
 | Unsupported compound or zero-width lexical pattern | `tool/tests/lexer_admission.rs` | Generation refuses `[0-9a-f]+(-[0-9a-f]+)*` and `\s*` before writing parser files. See [author diagnostics](../reference/diagnostics-and-recovery.md#lexer-errors-during-generation). | shared generation before LR/GLR dispatch | Rejection proved (6 tests via `cargo test -p adze-tool --test lexer_admission`: compound refusal without overwriting, extra/conflicted admission, typed refusal at both native ABI entry points, whitespace-extra refusal, downstream build refusal-then-recovery, grammar.js refusal). General regex syntax remains outside the subset. |
@@ -168,7 +169,38 @@ an unresolved declared start remains in `normalization_start_admission`
 and `compiler_identity_v1` under #1426. These cases cover the listed
 mistakes only.
 
+## Explicit inline declarations
+
+To remove a syntax wrapper, name it in `inline: $ => [$.prefix, $.bridge]`
+in [grammar.js](../../tool/tests/fixtures/native_start_identity/inline.js),
+in the JSON `inline` array of rule names, or in `GrammarBuilder::inline`.
+Use the static list form for JavaScript. A missing rule or malformed list
+stops generation. Removing the declaration preserves the wrapper.
+
+```sh
+adze-gen generate --grammar grammar.js --output src
+```
+
+The generator substitutes each declared syntax rule before computing
+parse tables and node types. An unlabelled sequence can contribute
+multiple children. An outer field requires one child with no inner field.
+An outer alias likewise needs one child with no inner alias. The generator
+moves later fields and aliases to their new positions. If a diagnostic
+names an incompatible role, keep that rule as a wrapper or move the
+annotation to the intended child.
+
+The proved cases exclude recursive inline declarations, start rules,
+scanner or precedence roles, declared supertypes, conflicts and changes to
+retained optional, repeat or vector origins. For raw IR, normalize composite
+symbols first. A substitution can use at most 65,536 intermediate and
+final alternatives in total. The separate work limit of 1,048,576 counts
+slot visits, copied symbols and copied alias bytes. Keep a shared rule
+named when distributing it across choices exceeds either limit.
+
 ## Gap and blocked rows (not supported claims)
+
+The remaining gaps concern cases beyond the exact rows above. The
+explicit inline row covers the listed substitutions and refusals only.
 
 | Construct | Status | Evidence / blocker |
 | --- | --- | --- |

@@ -38,6 +38,22 @@ pub(super) struct PreparedFields<'a> {
 }
 
 impl VectorOrigins {
+    // These declarations name the original carrier and its physical slots.
+    // An unrelated inline declaration need not invalidate the vector.
+    pub(super) fn protect_inline(
+        &self,
+        grammar: &Grammar,
+        fixed: &mut std::collections::BTreeSet<SymbolId>,
+    ) {
+        for (entry, declaration) in &self.0 {
+            fixed.insert(*entry);
+            fixed.extend(grammar.find_symbol_by_name(&declaration.item));
+            if let Some(delimiter) = &declaration.delimiter {
+                fixed.extend(grammar.find_symbol_by_name(delimiter));
+            }
+        }
+    }
+
     pub(super) fn convert_json(
         mut converter: crate::grammar_js::GrammarJsConverter,
         json: &Value,

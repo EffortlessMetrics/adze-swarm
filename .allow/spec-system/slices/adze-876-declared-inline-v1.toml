@@ -1,0 +1,48 @@
+schema_version = "2.0"
+id = "adze.slice.876.declared-inline.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0010#shared-language-schema"
+change_class = "behavior_change"
+claim_boundary = "Expand explicit acyclic inline syntax declarations before native generation. The downstream CLI, JSON and Rust builder controls verify physical children, field and alias positions and malformed input on the selected dense, compressed and streaming paths."
+non_goals = ["No implicit unit elimination, general JavaScript execution, public API changes, optimizer re-enable, runtime layout changes or support-tier promotion."]
+return_conditions = ["Recheck declaration parsing, occurrence metadata, overflow limits and selected generated consumers when import, alias, field, origin or dispatch behavior changes."]
+owned_seams = [
+    "tool/src/pure_rust_builder/declared_inline.rs",
+    "tool/tests/declared_inline.rs",
+    "tool/tests/fixtures/native_start_identity/inline.js",
+    "tool/tests/fixtures/native_start_identity/inline_build.rs",
+    "tool/tests/fixtures/native_start_identity/inline_rules.rs",
+]
+shared_seams = [
+    "tool/src/grammar_js/converter.rs",
+    "tool/src/grammar_js/json_converter.rs",
+    "tool/src/grammar_js/parser.rs",
+    "tool/src/grammar_js/parser_v2.rs",
+    "tool/src/grammar_js/parser_v3.rs",
+    "tool/src/pure_rust_builder.rs",
+    "tool/src/pure_rust_builder/build_pipeline.rs",
+    "tool/src/pure_rust_builder/vector_fields.rs",
+    "tool/tests/fixtures/native_start_identity/build.rs",
+    "tool/tests/fixtures/native_start_identity/lib.rs",
+    "tool/tests/native_start_identity.rs",
+    "docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md",
+]
+forbidden_seams = ["glr-core", "runtime", "ir", "tablegen", "macro", ".github/workflows", "policy", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#shared-language-schema"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#streaming-glr"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

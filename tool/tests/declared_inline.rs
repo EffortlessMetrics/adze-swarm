@@ -1,0 +1,362 @@
+//! The explicit inline list is an instruction to the generated parser.
+use adze_ir::{FieldId, Grammar, builder::GrammarBuilder};
+use adze_tool::pure_rust_builder::{
+    BuildOptions, build_parser, build_parser_from_grammar_js, build_parser_from_json,
+};
+use serde_json::{Value, json};
+
+fn options(dir: &tempfile::TempDir, compressed: bool) -> BuildOptions {
+    BuildOptions {
+        out_dir: dir.path().display().to_string(),
+        emit_artifacts: false,
+        compress_tables: compressed,
+    }
+}
+
+fn words() -> GrammarBuilder {
+    GrammarBuilder::new("inlined")
+        .token("a", "a")
+        .token("b", "b")
+        .token("stop", "!")
+        .start("source_file")
+}
+
+fn pair() -> Grammar {
+    words()
+        .rule("source_file", vec!["pair", "stop"])
+        .rule("pair", vec!["a", "b"])
+        .inline("pair")
+        .build()
+}
+
+#[test]
+fn declaration_removes_only_the_named_production() {
+    let dir = tempfile::tempdir().unwrap();
+    for compressed in [false, true] {
+        let mut ordinary = pair();
+        ordinary.inline_rules.clear();
+        let unchanged = build_parser(ordinary, options(&dir, compressed)).unwrap();
+        assert!(unchanged.node_types_json.contains("\"pair\""));
+        let result = build_parser(pair(), options(&dir, compressed)).unwrap();
+        let schema: Value = serde_json::from_str(&result.node_types_json).unwrap();
+        assert!(
+            schema
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|k| k["type"] == "source_file")
+        );
+        assert!(!result.node_types_json.contains("\"pair\""), "{schema}");
+        assert!(
+            !result.parser_code.contains("struct Pair "),
+            "a wrapper survived substitution"
+        );
+    }
+}
+
+#[test]
+fn unsupported_field_preserves_the_existing_parser() {
+    let dir = tempfile::tempdir().unwrap();
+    let working = build_parser(
+        words().rule("source_file", vec!["stop"]).build(),
+        options(&dir, true),
+    )
+    .unwrap();
+    let old = std::fs::read(&working.parser_path).unwrap();
+    let mut grammar = pair();
+    let root = grammar.start_symbol().unwrap();
+    grammar.fields.insert(FieldId(1), "body".to_owned());
+    grammar.rules.get_mut(&root).unwrap()[0]
+        .fields
+        .push((FieldId(1), 0));
+    let err = build_parser(grammar, options(&dir, true)).expect_err("field on two children");
+    let diagnostic = format!("{err:#}");
+    for expected in ["inline", "pair", "body", "source_file"] {
+        assert!(diagnostic.contains(expected), "{diagnostic}");
+    }
+    assert_eq!(std::fs::read(&working.parser_path).unwrap(), old);
+}
+
+#[test]
+fn wrong_inline_json_shapes_fail_before_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    for bad in [json!("child"), json!([{}]), json!([false]), json!([""])] {
+        let source = json!({"name":"bad_inline","start_symbol":"source_file","inline":bad,"rules":{
+            "source_file":{"type":"SYMBOL","name":"child"},
+            "child":{"type":"STRING","value":"x"}
+        }});
+        let err = build_parser_from_json(source.to_string(), options(&dir, true))
+            .expect_err("bad inline declaration");
+        assert!(format!("{err:#}").contains("inline"), "{err:#}");
+    }
+    assert!(!dir.path().join("grammar_bad_inline").exists());
+}
+
+#[test]
+fn both_static_importers_require_the_same_complete_declaration() {
+    use adze_tool::grammar_js::{GrammarJsParserV3, parse_grammar_js_v2};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("grammar.js");
+    let declaration = |value: &str| {
+        format!(
+            "module.exports = grammar({{name:'inline_file',inline: {value},rules:{{source_file: $ => $.child,child: $ => 'x'}}}});"
+        )
+    };
+    for bad in [
+        "$ => [$.child, 42]",
+        "$ => [,$.child]",
+        "$ => [] + [$.child]",
+        "['child']",
+    ] {
+        let text = declaration(bad);
+        assert!(parse_grammar_js_v2(&text).is_err(), "{bad}");
+        assert!(
+            GrammarJsParserV3::new(text.clone()).parse().is_err(),
+            "{bad}"
+        );
+        std::fs::write(&path, text).unwrap();
+        let err = build_parser_from_grammar_js(&path, options(&dir, false))
+            .expect_err("incomplete inline");
+        assert!(format!("{err:#}").contains("inline"), "{err:#}");
+    }
+    assert!(!dir.path().join("grammar_inline_file").exists());
+    let valid = declaration("$ => [ /* name */ $.child, ]");
+    assert_eq!(parse_grammar_js_v2(&valid).unwrap().inline, ["child"]);
+    assert_eq!(
+        GrammarJsParserV3::new(valid).parse().unwrap().inline,
+        ["child"]
+    );
+}
+
+fn refused(grammar: Grammar, expected: &[&str]) {
+    let dir = tempfile::tempdir().unwrap();
+    let error = build_parser(grammar, options(&dir, true)).expect_err("unsafe inline expansion");
+    let message = format!("{error:#}");
+    for term in expected {
+        assert!(message.contains(term), "{term:?} absent from {message}");
+    }
+    assert!(!dir.path().join("grammar_inlined").exists());
+}
+
+#[test]
+fn preserve_both_starts_and_refuse_recursive_and_missing_rules() {
+    let mut root = pair();
+    root.inline_rules.push(root.start_symbol().unwrap());
+    refused(root, &["inline", "source_file", "start"]);
+    let mut document = pair();
+    document.document_start_symbol = document.find_symbol_by_name("pair");
+    refused(document, &["inline", "pair", "start"]);
+    let cycle = words()
+        .rule("source_file", vec!["one"])
+        .rule("one", vec!["two"])
+        .rule("two", vec!["one"])
+        .rule("two", vec!["a"])
+        .inline("one")
+        .inline("two")
+        .build();
+    refused(cycle, &["recursive inline", "one"]);
+    let missing = words()
+        .rule("source_file", vec!["a"])
+        .inline("typo")
+        .build();
+    refused(missing, &["inline", "typo", "production"]);
+}
+
+#[test]
+fn retain_distinct_roles_and_positions_instead_of_silently_removing_them() {
+    let mut ranked = pair();
+    let id = ranked.find_symbol_by_name("pair").unwrap();
+    ranked.rules.get_mut(&id).unwrap()[0].precedence = Some(adze_ir::PrecedenceKind::Static(2));
+    refused(ranked, &["inline", "pair", "precedence"]);
+    let mut conflict = pair();
+    conflict.conflicts.push(adze_ir::ConflictDeclaration {
+        symbols: vec![id],
+        resolution: adze_ir::ConflictResolution::GLR,
+    });
+    refused(conflict, &["inline", "pair", "conflict"]);
+    let mut aliased = pair();
+    let owner = aliased.start_symbol().unwrap();
+    let key = aliased.rules[&owner][0].production_id;
+    aliased.alias_sequences.insert(
+        key,
+        adze_ir::AliasSequence {
+            aliases: vec![Some("stop".into()), None],
+        },
+    );
+    aliased.max_alias_sequence_length = 2;
+    refused(aliased, &["inline", "pair", "alias"]);
+    let mut sibling = pair();
+    sibling.alias_sequences.insert(
+        key,
+        adze_ir::AliasSequence {
+            aliases: vec![None, Some("pair".into())],
+        },
+    );
+    sibling.max_alias_sequence_length = 2;
+    refused(sibling, &["inline", "pair", "alias"]);
+}
+
+#[test]
+fn reject_nested_labels_before_flattening_a_single_child() {
+    let mut g = words()
+        .rule("source_file", vec!["one", "stop"])
+        .rule("one", vec!["a"])
+        .inline("one")
+        .build();
+    let root = g.start_symbol().unwrap();
+    let id = g.find_symbol_by_name("one").unwrap();
+    for (owner, field, name) in [(root, 1, "body"), (id, 2, "letter")] {
+        g.fields.insert(FieldId(field), name.into());
+        g.rules.get_mut(&owner).unwrap()[0]
+            .fields
+            .push((FieldId(field), 0));
+    }
+    refused(g, &["inline", "one", "body"]);
+}
+
+#[test]
+fn choice_product_is_checked_before_materialization() {
+    let g = words()
+        .rule("source_file", vec!["atom"; 17])
+        .rule("atom", vec!["a"])
+        .rule("atom", vec!["b"])
+        .inline("atom")
+        .build();
+    refused(g, &["inline", "source_file", "65536"]);
+}
+
+#[test]
+fn an_inline_chain_does_not_consume_the_caller_stack() {
+    let mut builder = words().rule("source_file", vec!["link_0", "stop"]);
+    for i in 0..2048 {
+        let name = format!("link_{i}");
+        builder = builder
+            .rule(&name, vec![&format!("link_{}", i + 1)])
+            .inline(&name);
+    }
+    let grammar = builder
+        .rule("link_2048", vec!["a"])
+        .inline("link_2048")
+        .build();
+    let dir = tempfile::tempdir().unwrap();
+    let built = build_parser(grammar, options(&dir, false)).unwrap();
+    assert!(!built.node_types_json.contains("link_"));
+    assert!(!built.parser_code.contains("struct Link"));
+}
+
+#[test]
+fn the_outer_inline_property_ignores_comments_and_decoy_text() {
+    use adze_tool::grammar_js::{GrammarJsParserV3, parse_grammar_js_v2};
+    let input = r#"
+    // inline: $ => [$.wrong]
+    module.exports = grammar({name:'actual', rules: {
+        source_file: $ => seq('inline: $ => [$.decoy]', $.café),
+        café: $ => 'x',
+    }, 'inline': $ => [$.café,]});
+    "#;
+    assert_eq!(parse_grammar_js_v2(input).unwrap().inline, ["café"]);
+    assert_eq!(
+        GrammarJsParserV3::new(input.into()).parse().unwrap().inline,
+        ["café"]
+    );
+}
+
+#[test]
+fn removing_a_production_cannot_mask_conflicting_positions() {
+    let mut shared = pair();
+    let source = shared.start_symbol().unwrap();
+    let pair_id = shared.find_symbol_by_name("pair").unwrap();
+    let production = shared.rules[&source][0].production_id;
+    shared.fields.insert(FieldId(1), "second".into());
+    let item = &mut shared.rules.get_mut(&pair_id).unwrap()[0];
+    item.production_id = production;
+    item.fields.push((FieldId(1), 1));
+    refused(shared, &["inline", "production", "fields"]);
+    let mut stale = pair();
+    stale.alias_sequences.insert(
+        production,
+        adze_ir::AliasSequence {
+            aliases: vec![None],
+        },
+    );
+    refused(stale, &["inline", "alias", "width"]);
+    let mut dangling = pair();
+    dangling.alias_sequences.insert(
+        adze_ir::ProductionId(461),
+        adze_ir::AliasSequence {
+            aliases: vec![None],
+        },
+    );
+    refused(dangling, &["inline", "alias", "461"]);
+}
+
+#[test]
+fn compatible_shared_metadata_remains_valid_after_relocation() {
+    let mut g = words()
+        .rule("source_file", vec!["pair", "stop"])
+        .rule("source_file", vec!["b", "stop"])
+        .rule("pair", vec!["a", "b"])
+        .inline("pair")
+        .build();
+    let root = g.start_symbol().unwrap();
+    let shared = g.rules[&root][0].production_id;
+    g.fields.insert(FieldId(1), "tail".into());
+    for rule in g.rules.get_mut(&root).unwrap() {
+        rule.production_id = shared;
+        rule.fields.push((FieldId(1), 1));
+    }
+    g.alias_sequences.insert(
+        shared,
+        adze_ir::AliasSequence {
+            aliases: vec![None, Some("a".into())],
+        },
+    );
+    g.max_alias_sequence_length = 2;
+    g.validate().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let built = build_parser(g, options(&dir, true)).unwrap();
+    assert!(built.node_types_json.contains("tail"));
+    assert!(!built.node_types_json.contains("\"pair\""));
+}
+
+#[test]
+fn repeated_expansion_work_is_bounded_even_without_choices() {
+    let mut g = words()
+        .rule("source_file", vec!["letter"; 1024])
+        .rule("letter", vec!["a"; 1024])
+        .inline("letter")
+        .build();
+    g.refresh_production_ids().unwrap();
+    refused(g, &["inline", "source_file", "1048576"]);
+}
+
+#[test]
+fn corpus_reader_also_uses_the_outer_inline_list() {
+    let js = r#"// inline: $ => [$.wrong]
+module.exports = grammar({
+    name:'sample',
+    'inline': $ => [$.first],
+    rules: {
+        source_file: $ => $.first,
+        first: $ => 'a'
+    }
+});"#;
+    let parsed = adze_tool::parse_grammar_js(js).unwrap();
+    assert_eq!(parsed.inline, ["first"]);
+    let err = adze_tool::parse_grammar_js(&js.replace("$.first]", "$.first,42]"))
+        .expect_err("not a rule");
+    assert!(format!("{err:#}").contains("inline"), "{err:#}");
+}
+
+#[test]
+fn an_unrelated_word_in_a_legacy_fragment_does_not_require_an_export() {
+    let fragment = r#"{
+        name: 'inline_example',
+        rules: {
+            source_file: $ => 'inline'
+        }
+    }"#;
+    let parsed = adze_tool::parse_grammar_js(fragment).unwrap();
+    assert_eq!(parsed.name, "inline_example");
+    assert!(parsed.inline.is_empty());
+}

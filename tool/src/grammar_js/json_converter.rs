@@ -38,13 +38,16 @@ pub fn from_tree_sitter_json(value: &Value) -> Result<GrammarJs> {
     }
 
     // Parse inline rules
-    if let Some(inline) = obj.get("inline")
-        && let Some(inline_arr) = inline.as_array()
-    {
-        for item in inline_arr {
-            if let Some(s) = item.as_str() {
-                grammar_js.inline.push(s.to_string());
-            }
+    if let Some(inline) = obj.get("inline").filter(|value| !value.is_null()) {
+        let rows = inline
+            .as_array()
+            .context("inline must be an array of rule names or null")?;
+        for (index, item) in rows.iter().enumerate() {
+            let name = item
+                .as_str()
+                .filter(|name| !name.trim().is_empty())
+                .with_context(|| format!("inline[{index}] must be a nonempty rule name"))?;
+            grammar_js.inline.push(name.to_owned());
         }
     }
 

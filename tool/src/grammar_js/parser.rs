@@ -4,7 +4,7 @@
 //! It starts with regex-based parsing for MVP and can be upgraded to a full JS parser later.
 
 use super::{GrammarJs, Rule};
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use indexmap::IndexMap;
 use regex::Regex;
 
@@ -37,7 +37,7 @@ impl SimpleGrammarJsParser {
         grammar.word = self.extract_word();
 
         // Extract inline rules
-        grammar.inline = self.extract_inline();
+        grammar.inline = self.extract_inline()?;
 
         // Extract conflicts
         grammar.conflicts = self.extract_conflicts();
@@ -72,17 +72,22 @@ impl SimpleGrammarJsParser {
             .map(|caps| caps[1].to_string())
     }
 
-    fn extract_inline(&self) -> Vec<String> {
-        let inline_regex = Regex::new(r#"inline:\s*\$\s*=>\s*\[([\s\S]*?)\]"#).ok();
-
-        if let Some(regex) = inline_regex
-            && let Some(caps) = regex.captures(&self.content)
-        {
-            let inline_content = &caps[1];
-            return self.parse_array_of_symbols(inline_content);
+    fn extract_inline(&self) -> Result<Vec<String>> {
+        if !self.content.contains("inline") {
+            return Ok(Vec::new());
         }
-
-        Vec::new()
+        // The legacy reader also accepts a bare object. Reuse the same
+        // lexical boundaries without requiring an export for that input.
+        let wrapped;
+        let content = if self.content.trim_start().starts_with('{') {
+            wrapped = format!("module.exports = grammar({});", self.content);
+            &wrapped
+        } else {
+            &self.content
+        };
+        let source = super::parser_v2::grammar_source(content)
+            .context("reading outer inline rules in grammar.js")?;
+        super::parser_v2::inline_rules(&source.body)
     }
 
     fn extract_conflicts(&self) -> Vec<Vec<String>> {
