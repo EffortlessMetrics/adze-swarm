@@ -8,6 +8,8 @@ use proc_macro2::Span;
 use quote::{ToTokens, quote};
 use syn::{parse::Parse, punctuated::Punctuated, *};
 
+// The diagnostic integration tests import this file by path.
+#[path = "expansion/alternatives.rs"]
 mod alternatives;
 
 /// The `transform` and `try_transform` expressions declared on one leaf.
