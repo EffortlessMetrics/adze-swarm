@@ -417,6 +417,8 @@ impl<'g> Resolver<'g> {
         use Lift::*;
         let mut maps = HashSet::<Rc<Fields>>::new();
         let mut entries = 0usize;
+        let mut slots = 0usize;
+        let mut targets = HashSet::<Rc<Vec<Symbol>>>::new();
         let mut active = HashSet::new();
         let mut cycles = 0;
         let mut tasks = vec![Visit(root)];
@@ -538,7 +540,19 @@ impl<'g> Resolver<'g> {
                             if let Some(shared) = maps.get(fields) {
                                 return Rc::clone(shared);
                             }
-                            let shared = Rc::new(fields.clone());
+                            // Hoisted alternatives may append the same token
+                            // to every field. Account for their actual vectors,
+                            // sharing equal lists even across distinct maps.
+                            let mut shared = fields.clone();
+                            for field in shared.values_mut() {
+                                if let Some(known) = targets.get(&field.targets) {
+                                    field.targets = Rc::clone(known);
+                                } else {
+                                    slots = slots.saturating_add(field.targets.capacity());
+                                    targets.insert(Rc::clone(&field.targets));
+                                }
+                            }
+                            let shared = Rc::new(shared);
                             maps.insert(Rc::clone(&shared));
                             entries = entries.saturating_add(fields.len());
                             shared
@@ -547,7 +561,7 @@ impl<'g> Resolver<'g> {
                         {
                             self.peak_fields = self.peak_fields.max(entries);
                         }
-                        if entries > limit && selected.len() != 1 {
+                        if entries.saturating_add(slots) > limit && selected.len() != 1 {
                             return None;
                         }
                     }
@@ -836,9 +850,91 @@ mod tests {
             [Terminal(SymbolId(30)), Terminal(SymbolId(33))]
         );
         assert!(expected.values().all(|f| f.optional && f.multiple));
-        let split = resolver.hoist_bounded(&g, &NonTerminal(top), 1);
+        // Allow one field and its one target before forcing a split.
+        let split = resolver.hoist_bounded(&g, &NonTerminal(top), 2);
         assert!(resolver.peak_fields > 1);
         assert_eq!(split, expected);
         assert_eq!(resolver.hoist(&g, &NonTerminal(top)), expected);
+    }
+    // Each choice appends the same token to every field of a large
+    // shared bag. Counting only map keys misses all the private vectors.
+    #[test]
+    fn field_workspace_charges_distinct_target_storage() {
+        use Symbol::{NonTerminal, Terminal};
+        let mut g = Grammar::new("pressure".into());
+        let rule = |lhs, rhs, fields| Rule {
+            lhs,
+            rhs,
+            fields,
+            precedence: None,
+            associativity: None,
+            production_id: ProductionId(0),
+        };
+        let group = SymbolId(300);
+        for i in 1..=128 {
+            g.add_rule(rule(group, vec![Terminal(SymbolId(i))], vec![]));
+        }
+        let bag = SymbolId(301);
+        let top = SymbolId(302);
+        let fields = (0..32)
+            .map(|i| {
+                g.fields.insert(FieldId(i), format!("f{i}"));
+                (FieldId(i), usize::from(i))
+            })
+            .collect::<Vec<_>>();
+        g.add_rule(rule(bag, vec![NonTerminal(group); 32], fields.clone()));
+        let mut chunks = vec![];
+        for chunk in 0..4 {
+            let mut alternatives = vec![];
+            for j in 0..8 {
+                let i = chunk * 8 + j;
+                let extra = SymbolId(400 + i);
+                let choice = SymbolId(500 + i);
+                g.add_rule(rule(
+                    extra,
+                    vec![Terminal(SymbolId(200 + i)); 32],
+                    fields.clone(),
+                ));
+                g.add_rule(rule(choice, vec![NonTerminal(bag)], vec![]));
+                g.add_rule(rule(choice, vec![NonTerminal(extra)], vec![]));
+                alternatives.push(NonTerminal(choice));
+            }
+            let id = SymbolId(600 + chunk);
+            g.add_rule(rule(id, alternatives, vec![]));
+            chunks.push(NonTerminal(id));
+        }
+        g.add_rule(rule(top, chunks, vec![]));
+        g.refresh_production_ids().unwrap();
+        let mut resolver = Resolver::default();
+        let root = NonTerminal(top);
+        let facts = resolver.hoist(&g, &root);
+        assert_eq!(facts.len(), 32);
+        assert!(
+            facts
+                .values()
+                .all(|f| !f.optional && f.multiple && f.targets.len() == 160)
+        );
+        // Inspect the second root before its memo gets trimmed.
+        let result = resolver.hoist_part(&g, &root, &[], MEMO_BUDGET);
+        assert_eq!(result.as_ref(), Some(&facts));
+        let mut distinct = HashSet::new();
+        let slots = resolver
+            .hoists
+            .entries
+            .values()
+            .flat_map(|map| map.values())
+            .filter(|v| distinct.insert(Rc::as_ptr(&v.targets)))
+            .map(|v| v.targets.capacity())
+            .sum::<usize>();
+        assert!(
+            slots <= MEMO_BUDGET,
+            "retained {slots} target slots before eviction"
+        );
+        let mut tight = Resolver::default();
+        assert_eq!(tight.hoist(&g, &root), facts);
+        assert!(
+            tight.hoist_part(&g, &root, &[], 4096).is_none(),
+            "distinct target storage must also split a range"
+        );
     }
 }
