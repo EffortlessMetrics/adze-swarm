@@ -143,7 +143,7 @@ impl BuildPipeline {
         let mut source = Vec::new();
         self.write_parser_header(&mut source)?;
         self.write_formatted_language_code(&mut source, &language_code)?;
-        let clashes = super::conflicts::find(&self.grammar, parse_table, &first_follow);
+        let clashes = super::conflicts::find(&self.grammar, parse_table);
         let (grouping_warning, covered) =
             super::grouping::undecided(&self.grammar, parse_table, &first_follow).unzip();
         let conflict_warning =

@@ -8,11 +8,12 @@ use toml::{Table, Value};
 ///
 /// Cargo doesn't tell a build script which features its dependencies have.
 /// Another crate can also enable the feature, and that can't be seen here.
-pub(super) fn enabled(directory: &Path, is_active: impl Fn(&str) -> bool) -> bool {
+/// `environment` reads the variables that Cargo sets for a build script.
+pub(super) fn enabled(directory: &Path, environment: impl Fn(&str) -> Option<String>) -> bool {
     let Some(manifest) = read(directory) else {
         return false;
     };
-    let dependencies = dependency_tables(&manifest);
+    let dependencies = dependency_tables(&manifest, &environment);
     let shared = || {
         directory.ancestors().find_map(|directory| {
             let workspace = read(directory)?.remove("workspace")?;
@@ -49,7 +50,10 @@ pub(super) fn enabled(directory: &Path, is_active: impl Fn(&str) -> bool) -> boo
         .and_then(Value::as_table)
         .into_iter()
         .flatten()
-        .any(|(name, members)| is_active(name) && lists(Some(members), requests))
+        .any(|(name, members)| {
+            let variable = format!("CARGO_FEATURE_{}", variable_name(name));
+            environment(&variable).is_some() && lists(Some(members), requests)
+        })
 }
 
 fn read(directory: &Path) -> Option<Table> {
@@ -57,13 +61,69 @@ fn read(directory: &Path) -> Option<Table> {
     text.parse().ok()
 }
 
-fn dependency_tables(manifest: &Table) -> Vec<&Table> {
+fn dependency_tables<'a>(
+    manifest: &'a Table,
+    environment: &impl Fn(&str) -> Option<String>,
+) -> Vec<&'a Table> {
     let targets = manifest.get("target").and_then(Value::as_table);
-    let targets = targets.into_iter().flat_map(|targets| targets.values());
+    let targets = targets.into_iter().flatten();
+    let targets = targets.filter(|(name, _)| is_target(name, environment));
     std::iter::once(manifest.get("dependencies"))
-        .chain(targets.map(|target| target.get("dependencies")))
+        .chain(targets.map(|(_, target)| target.get("dependencies")))
         .filter_map(|table| table?.as_table())
         .collect()
+}
+
+/// Whether the build is for `target`, a triple or a `cfg(...)` expression.
+fn is_target(target: &str, environment: &impl Fn(&str) -> Option<String>) -> bool {
+    match syn::parse_str::<syn::Meta>(target) {
+        Ok(syn::Meta::List(list)) if list.path.is_ident("cfg") => list
+            .parse_args()
+            .is_ok_and(|predicate| holds(&predicate, environment)),
+        _ => environment("TARGET").is_some_and(|triple| triple == target),
+    }
+}
+
+/// Evaluate a `cfg` predicate. One that can't be read doesn't hold.
+fn holds(predicate: &syn::Meta, environment: &impl Fn(&str) -> Option<String>) -> bool {
+    let value = |path: &syn::Path| {
+        let name = path.get_ident()?.to_string();
+        environment(&format!("CARGO_CFG_{}", variable_name(&name)))
+    };
+    match predicate {
+        syn::Meta::Path(path) if path.is_ident("true") => true,
+        syn::Meta::Path(path) => value(path).is_some(),
+        syn::Meta::NameValue(pair) => {
+            let syn::Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Str(wanted),
+                ..
+            }) = &pair.value
+            else {
+                return false;
+            };
+            // Cargo joins several values, such as target features, with commas.
+            value(&pair.path)
+                .is_some_and(|values| values.split(',').any(|value| value == wanted.value()))
+        }
+        syn::Meta::List(list) => {
+            type Parts = syn::punctuated::Punctuated<syn::Meta, syn::Token![,]>;
+            let Ok(parts) = list.parse_args_with(Parts::parse_terminated) else {
+                return false;
+            };
+            let mut parts = parts.iter().map(|part| holds(part, environment));
+            if list.path.is_ident("all") {
+                parts.all(|part| part)
+            } else if list.path.is_ident("any") {
+                parts.any(|part| part)
+            } else {
+                list.path.is_ident("not") && parts.next() == Some(false)
+            }
+        }
+    }
+}
+
+fn variable_name(name: &str) -> String {
+    name.to_uppercase().replace('-', "_")
 }
 
 fn lists(features: Option<&Value>, wanted: impl Fn(&str) -> bool) -> bool {
@@ -90,7 +150,20 @@ mod tests {
         )
         .unwrap();
         std::fs::write(member.join("Cargo.toml"), manifest).unwrap();
-        enabled(&member, |name| active.contains(&name))
+        let linux = [
+            ("TARGET", "x86_64-unknown-linux-gnu"),
+            ("CARGO_CFG_UNIX", ""),
+            ("CARGO_CFG_TARGET_OS", "linux"),
+            ("CARGO_CFG_TARGET_FEATURE", "fxsr,sse2"),
+        ];
+        enabled(&member, |name| {
+            let feature = name.strip_prefix("CARGO_FEATURE_");
+            if feature.is_some_and(|feature| active.contains(&feature)) {
+                return Some("1".to_owned());
+            }
+            let found = linux.iter().find(|(known, _)| *known == name);
+            found.map(|(_, value)| (*value).to_owned())
+        })
     }
 
     #[test]
@@ -119,9 +192,38 @@ mod tests {
     }
 
     #[test]
+    fn ignores_dependencies_of_other_targets() {
+        let on = |target: &str| {
+            check(
+                &format!(
+                    "[dependencies]\nadze = '1'\n[target.'{target}'.dependencies]\nadze = {{ features = ['glr'] }}"
+                ),
+                &[],
+            )
+        };
+        for target in [
+            "x86_64-unknown-linux-gnu",
+            "cfg(target_os = \"linux\")",
+            "cfg(all(unix, target_feature = \"sse2\"))",
+            "cfg(any(windows, not(target_os = \"macos\")))",
+        ] {
+            assert!(on(target), "{target}");
+        }
+        for target in [
+            "x86_64-pc-windows-msvc",
+            "cfg(windows)",
+            "cfg(not(unix))",
+            "cfg(all(unix, target_os = \"macos\"))",
+            "cfg(target_feature = \"sse\")",
+        ] {
+            assert!(!on(target), "{target}");
+        }
+    }
+
+    #[test]
     fn reads_active_features_of_the_crate() {
         let manifest = "[dependencies]\nadze = '1'\n[features]\nambiguous = ['adze/glr']";
-        assert!(check(manifest, &["ambiguous"]));
+        assert!(check(manifest, &["AMBIGUOUS"]));
         assert!(!check(manifest, &[]));
     }
 }

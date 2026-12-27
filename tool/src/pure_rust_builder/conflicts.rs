@@ -1,8 +1,6 @@
 //! Name the rules and tokens behind each conflict in a parse table.
 
-use adze_glr_core::{
-    Action, FirstFollowSets, ParseTable, StateId, conflict_inspection::effective_actions,
-};
+use adze_glr_core::{Action, ParseTable, StateId, conflict_inspection::effective_actions};
 use adze_ir::{Grammar, PrecedenceKind, Rule, RuleId, Symbol, SymbolId, TokenPattern};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
@@ -48,16 +46,14 @@ impl fmt::Display for GrammarConflict {
 pub(super) struct Clash {
     pub(super) state: usize,
     pub(super) column: usize,
-    token: SymbolId,
+    /// `None` at the end of the input.
+    token: Option<SymbolId>,
     ending: BTreeSet<RuleId>,
     continuing: BTreeSet<RuleId>,
 }
 
-pub(super) fn find(
-    grammar: &Grammar,
-    table: &ParseTable,
-    first_follow: &FirstFollowSets,
-) -> Vec<Clash> {
+pub(super) fn find(grammar: &Grammar, table: &ParseTable) -> Vec<Clash> {
+    let end = table.symbol_to_index.get(&table.eof_symbol).copied();
     let mut kernels = None;
     let mut found = Vec::new();
     for (state, row) in table.action_table.iter().enumerate() {
@@ -80,12 +76,12 @@ pub(super) fn find(
                 .any(|action| matches!(action, Action::Shift(_)))
             {
                 let kernels = kernels.get_or_insert_with(|| Kernels::new(grammar, table));
-                continuing = kernels.continuing(state, token, first_follow);
+                continuing = kernels.continuing(state, token);
             }
             found.push(Clash {
                 state,
                 column,
-                token,
+                token: (Some(column) != end).then_some(token),
                 ending,
                 continuing,
             });
@@ -120,11 +116,10 @@ pub(super) fn describe<'a>(
             (position, conflict)
         });
         conflict.cells += 1;
-        let token = if clash.token == SymbolId(0) {
-            "end of input".to_owned()
-        } else {
-            token_text(grammar, clash.token)
-        };
+        let token = clash.token.map_or_else(
+            || "end of input".to_owned(),
+            |token| token_text(grammar, token),
+        );
         if !conflict.tokens.contains(&token) {
             conflict.tokens.push(token);
         }
@@ -312,6 +307,7 @@ pub(super) fn token_text(grammar: &Grammar, id: SymbolId) -> String {
 /// the same symbols of the same rules, so one path is enough to restore them.
 struct Kernels<'a> {
     rules: BTreeMap<RuleId, &'a Rule>,
+    by_symbol: BTreeMap<SymbolId, Vec<RuleId>>,
     states: Vec<BTreeSet<(RuleId, usize)>>,
 }
 
@@ -359,42 +355,63 @@ impl<'a> Kernels<'a> {
                 }
             }
         }
-        Self { rules, states }
+        Self {
+            rules,
+            by_symbol,
+            states,
+        }
     }
 
-    /// Rules in progress in `state` that can take `token` next.
-    fn continuing(
-        &self,
-        state: usize,
-        token: SymbolId,
-        first_follow: &FirstFollowSets,
-    ) -> BTreeSet<RuleId> {
-        let takes = |&(id, dot): &(RuleId, usize)| {
-            let rest = self.rules.get(&id).into_iter();
-            for symbol in rest.flat_map(|rule| rule.rhs.iter().skip(dot)) {
-                match symbol {
-                    Symbol::Terminal(next) | Symbol::External(next) => return *next == token,
-                    Symbol::NonTerminal(next) => {
-                        if first_follow
-                            .first(*next)
-                            .is_some_and(|first| first.contains(usize::from(token.0)))
-                        {
-                            return true;
-                        }
-                        if !first_follow.is_nullable(*next) {
-                            return false;
-                        }
-                    }
-                    _ => return false,
+    /// Rules in progress in `state` that shift `token` next.
+    fn continuing(&self, state: usize, token: SymbolId) -> BTreeSet<RuleId> {
+        let mut found = BTreeSet::new();
+        let mut seen = BTreeSet::new();
+        let mut pending: Vec<_> = self.states.get(state).into_iter().flatten().collect();
+        let mut opened: Vec<(RuleId, usize)> = Vec::new();
+        loop {
+            let next = pending.pop().copied().or_else(|| opened.pop());
+            let Some((id, dot)) = next else { return found };
+            let Some(rule) = self.rules.get(&id) else {
+                continue;
+            };
+            let Some(symbol) = rule.rhs.get(dot) else {
+                continue;
+            };
+            if !seen.insert((id, dot)) || !self.shifts(symbol, token) {
+                continue;
+            }
+            // Before the first token only the start rule is in progress. If
+            // it stands for another rule, the choice is between that rule's
+            // alternatives.
+            match (dot, rule.rhs.as_slice()) {
+                (0, [Symbol::NonTerminal(target)]) => {
+                    let rules = self.by_symbol.get(target).into_iter().flatten();
+                    opened.extend(rules.map(|&rule| (rule, 0)));
+                }
+                _ => {
+                    found.insert(id);
                 }
             }
-            false
-        };
-        let items = self.states.get(state).into_iter().flatten();
-        items
-            .filter(|item| takes(item))
-            .map(|item| item.0)
-            .collect()
+        }
+    }
+
+    /// Whether `token` can be shifted at the start of `symbol`. An empty rule
+    /// in front of the token must be reduced first, so it doesn't count.
+    fn shifts(&self, symbol: &Symbol, token: SymbolId) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![symbol];
+        while let Some(symbol) = pending.pop() {
+            match symbol {
+                Symbol::Terminal(id) | Symbol::External(id) if *id == token => return true,
+                Symbol::NonTerminal(id) if seen.insert(*id) => {
+                    let rules = self.by_symbol.get(id).into_iter().flatten();
+                    let rules = rules.filter_map(|rule| self.rules.get(rule));
+                    pending.extend(rules.filter_map(|rule| rule.rhs.first()));
+                }
+                _ => {}
+            }
+        }
+        false
     }
 }
 
@@ -480,6 +497,78 @@ mod tests {
         let warning = warning.unwrap();
         assert!(warning.contains(&list[0]), "{warning}");
         assert!(warning.contains("1 more conflict is not shown"));
+    }
+
+    #[test]
+    fn names_the_alternative_that_takes_the_first_token() {
+        let (list, _) = conflicts(
+            r#"
+            #[adze::language]
+            pub struct Root(Choice);
+            pub enum Choice {
+                Marked(Option<Mark>, End),
+                Double(End, End),
+            }
+            pub struct Mark(#[adze::leaf(text = "+")] ());
+            pub struct End(#[adze::leaf(text = ";")] ());
+            "#,
+        );
+        assert_eq!(
+            list,
+            ["empty `\"+\"?` in `Choice` can end, or `Choice: \";\" \";\"` can go on, at `;`"]
+        );
+    }
+
+    #[test]
+    fn grouping_warning_leaves_an_unrelated_rule_to_the_conflict_warning() {
+        let (list, warning) = conflicts(
+            r#"
+            #[adze::language]
+            pub enum Root {
+                Value(Expr),
+                Marked(Other, Minus, #[adze::leaf(text = "!")] ()),
+            }
+            pub enum Expr { Sub(Box<Expr>, Minus, Box<Expr>), Name(Name) }
+            pub struct Other(Expr, Minus, Expr);
+            pub struct Minus(#[adze::leaf(text = "-")] ());
+            pub struct Name(#[adze::leaf(pattern = "[a-z]+")] String);
+            "#,
+        );
+        let warning = warning.unwrap_or_else(|| panic!("no warning for {list:?}"));
+        assert!(warning.contains("`Other`"), "{warning}");
+    }
+
+    #[test]
+    fn end_of_input_need_not_be_symbol_zero() {
+        use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
+        use adze_ir::{SymbolId, builder::GrammarBuilder};
+        // s -> x | y, x -> t, y -> t. Both rules can end after `t`.
+        let mut grammar = GrammarBuilder::new("zero")
+            .token("t", "t")
+            .rule("s", vec!["x"])
+            .rule("s", vec!["y"])
+            .rule("x", vec!["t"])
+            .rule("y", vec!["t"])
+            .start("s")
+            .build();
+        let (&old, _) = grammar.tokens.first().unwrap();
+        let zero = SymbolId(0);
+        let token = grammar.tokens.shift_remove(&old).unwrap();
+        grammar.tokens.insert(zero, token);
+        grammar.rule_names.shift_remove(&old);
+        for rule in grammar.rules.values_mut().flatten() {
+            for symbol in &mut rule.rhs {
+                if *symbol == adze_ir::Symbol::Terminal(old) {
+                    *symbol = adze_ir::Symbol::Terminal(zero);
+                }
+            }
+        }
+        let sets = FirstFollowSets::compute(&grammar).unwrap();
+        let table = build_lr1_automaton(&grammar, &sets).unwrap();
+        assert_ne!(table.eof_symbol, zero);
+        let found = super::describe(&grammar, &super::find(&grammar, &table));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].tokens, ["end of input"]);
     }
 
     #[test]

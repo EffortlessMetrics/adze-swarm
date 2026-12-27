@@ -25,11 +25,10 @@ build_parsers = [
     "dep:tree-sitter",
     "dep:tree-sitter-generate",
     "dep:cc",
-    "dep:toml",
 ]
 # The same functions limited to Rust parsers, without the C generator, the C
 # compiler driver or the Tree-sitter C library.
-pure_rust_parsers = ["dep:tempfile"]
+pure_rust_parsers = ["dep:tempfile", "dep:toml"]
 cli = ["dep:clap"] # The `adze-gen` command and the `cli` module
 no_opt = []   # compile without the optimizer for debugging
 optimize = ["adze-ir/optimize"]
@@ -60,7 +59,7 @@ tempfile = { workspace = true, optional = true }
 tree-sitter = { version = "0.25.2", optional = true }
 tree-sitter-generate = { version = "0.25.1", optional = true }
 cc = { version = "1", optional = true }
-toml = { version = "0.8", default-features = false, features = ["parse"], optional = true }
+toml = { workspace = true, optional = true }
 
 [[bin]]
 name = "adze-gen"
