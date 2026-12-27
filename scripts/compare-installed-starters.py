@@ -290,10 +290,10 @@ def check_starter(check, report, outputs):
         require(evidence_file(check, name + ".rs").read_bytes() == data, f"{name}: wrong grammar")
     lock = evidence_file(check, f"{PARENT}/calc/Cargo.lock")
     require(CHECK["fingerprint"](lock) == report["starter_lock"], "starter lock differs")
-    manifest = tomllib.loads(evidence_file(check, f"{PARENT}/calc/Cargo.toml").read_text("utf-8"))
-    release = {"version": report["version"]}
-    require(manifest["dependencies"]["adze"] == manifest["build-dependencies"]["adze-tool"] == release
-            and manifest["workspace"] == {}, "expected version-only starter")
+    manifest = evidence_file(check, f"{PARENT}/calc/Cargo.toml").read_bytes()
+    require(CHECK["starter_manifest"](manifest, report["version"]) == report["starter_manifest"],
+            "starter manifest digest differs")
+    CHECK["check_starter_metadata"](decode(outputs["dependencies"][0]), report["version"])
 
     documents = {}
     for label in DOCUMENTS:
@@ -505,7 +505,7 @@ def read_host(platform, registry, starter, source):
         commands(check, timing["commands"], TIMING)
     return {
         "platform": platform, "native": link, "installed_cli": image, "tools": versions,
-        "parent_workspace": parent,
+        "parent_workspace": parent, "starter_manifest": report["starter_manifest"],
         "registry": records, "workspace_lock": preparation["workspace_lock"],
         "consumer_fixture": report["consumer_fixture"],
         "preparation_sha256": digest(prepared), "rehearsal_sha256": digest(raw),
@@ -517,7 +517,8 @@ def read_host(platform, registry, starter, source):
 
 def compare(source, linux, windows):
     require((linux["platform"], windows["platform"]) == ("linux", "win32"), "expected both native hosts")
-    for key in ("packages", "tools", "parent_workspace", "grammar", "policy_sources", "documents"):
+    for key in ("packages", "tools", "parent_workspace", "starter_manifest", "grammar",
+                "policy_sources", "documents"):
         require(canonical(linux[key]) == canonical(windows[key]), f"platforms disagree on {key}")
     return {
         "schema": "adze.installed-comparison.v1", "source": source,

@@ -156,7 +156,9 @@ class ComparisonTests(unittest.TestCase):
 
     def test_host_local_images_may_differ_but_sources_and_results_must_match(self):
         left = {"platform": "linux", "installed_cli": "native-image-a"}
-        for key in ("packages", "tools", "parent_workspace", "grammar", "policy_sources", "documents"):
+        compared = ("packages", "tools", "parent_workspace", "starter_manifest", "grammar",
+                    "policy_sources", "documents")
+        for key in compared:
             left[key] = {key: "original"}
         right = dict(left, platform="win32", installed_cli="native-image-b")
         compare = reader["compare"]
@@ -164,7 +166,7 @@ class ComparisonTests(unittest.TestCase):
         self.assertNotIn("package_first_qualified", summary)
         with self.assertRaisesRegex(ValueError, "both native hosts"):
             compare({}, left, left)
-        for key in ("packages", "tools", "parent_workspace", "grammar", "policy_sources", "documents"):
+        for key in compared:
             changed = copy.deepcopy(right)
             changed[key][key] = "altered"
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):

@@ -26,7 +26,11 @@ files and local Git objects. It never launches a downloaded executable.
 Keep the directory `check/starter λ's/` intact, including both its own
 `Cargo.toml` and the child manifest and lock under `calc/`. The enclosing
 workspace is deliberate. The child must remain its own Cargo root on both
-hosts. Older runs without that parent workspace cannot supply this evidence.
+hosts. Keep the generated child manifest byte for byte. Its digest must
+match the starter receipt and agree across hosts. The reader verifies the
+`calc` package, edition, features and two version-only dependencies against
+Cargo metadata. Older runs without that parent workspace or the child
+manifest digest cannot supply this evidence.
 
 ## Run the comparison
 
