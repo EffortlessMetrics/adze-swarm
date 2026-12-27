@@ -1,7 +1,7 @@
 # adze-javascript
 
-This advisory fixture parses everyday JavaScript that ends its statements with
-semicolons. Its support tier is described in [the grammar catalog](../README.md)
+This advisory fixture parses everyday JavaScript, with or without semicolons at
+the end of a line. Its support tier is described in [the grammar catalog](../README.md)
 and [the support matrix](../../docs/status/SUPPORT_TIERS.md).
 
 ## Tested syntax
@@ -23,8 +23,9 @@ and [the support matrix](../../docs/status/SUPPORT_TIERS.md).
 - Template literals, regular expression literals, numbers and BigInts in every
   base, and line and block comments. Names can use letters outside ASCII.
 
-The last semicolon can be left out before a closing brace and at the end of the
-file, unless it belongs to the body of an `if` or loop without braces.
+A missing semicolon is added at a line break, before a closing brace and at the
+end of the file. The [scanner](src/scanner.rs) that finds it uses the external
+scanner support, which is **Experimental**.
 
 `cargo test --locked -p adze-javascript` checks the typed tree. It parses the
 [five source files](tests/fixtures) and the [short programs](tests/trees.rs) and
@@ -38,19 +39,23 @@ return a recovered root beside its errors.
 
 ## Limits
 
-- **A newline does not end a statement.** `a = 1` followed by `b = 2` on the
-  next line is a syntax error. Automatic semicolon insertion depends on the line
-  break, which needs an external scanner.
+- **A line break is ignored if the next token can continue an expression.**
+  `a` followed by `(b)` on the next line is a call, as the language defines. The
+  same check refuses `let a` or `a++` followed by a line that starts with `(`,
+  `[` or another such token, although the language adds a semicolon there.
+  `do a(); while (b) c()` on one line is also refused. After `yield`, a line that
+  starts with such a token is read as its value.
 - These forms are rejected: a class or object literal as the left operand
-  of a binary operator, `async` used as an ordinary name, `\u` escapes in names,
-  and `a?.5:b` without a space after `?`.
+  of a binary operator, or as the right one after a looser operator as in
+  `a || b in {}`; `\u` escapes in names; and `a?.5:b` without a space after `?`.
+- `async` is an ordinary name except in `async(a)`, `async => a` and the
+  shorthand `{ async }`, which are rejected.
 - JSX needs `</` without a space between its two characters. The names of an
   opening and closing tag are not compared. Entities such as `&nbsp;` stay as
   written in the text.
 - Some invalid programs are accepted. The `Identifier` token does not exclude
   every reserved word. Patterns such as `(a + b) => 1` and targets such as `a?.b
-  = 1` are not checked after parsing. The last statement of a `case` may omit
-  its semicolon even when another `case` follows. There are no scope or binding
-  checks, such as requiring a `const` initializer.
+  = 1` are not checked after parsing. A line break after `throw` is allowed.
+  There are no scope or binding checks, such as requiring a `const` initializer.
 - Typed extraction stops at 1,024 nested values. A long chain such as `exports.a =
   exports.b = ...` can reach that limit.

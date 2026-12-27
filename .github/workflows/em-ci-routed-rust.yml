@@ -951,6 +951,15 @@ jobs:
           EXPECTED_HEAD: ${{ github.event.merge_group.head_sha }}
         run: bash scripts/check-config-edit-journey.sh
 
+      # The API records are generated files. Two pull requests can merge cleanly
+      # and still leave them out of date, so compare the combined result.
+      - name: Compare the public API records
+        if: matrix.part == 'checks'
+        timeout-minutes: 10
+        run: |
+          rustup toolchain install nightly-2026-11-12 --profile minimal --no-self-update
+          just check-api check-api-inventory
+
       - name: Run supported proof (fmt + clippy + tests on 7 core crates)
         env:
           SUPPORTED_PROOF_PART: ${{ matrix.part }}

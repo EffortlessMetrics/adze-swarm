@@ -274,7 +274,12 @@ first. For the Cargo commands, individual profiles and how to inspect
 a difference, see [Compare the six profiles](docs/status/api-snapshot/README.md#compare-the-six-profiles).
 
 `just check-dev-tools` runs the offline snapshot tool tests. The full
-comparison needs the pinned compiler and runs separately.
+comparison needs the pinned compiler and runs separately. On Linux
+x86_64, `just check-api-inventory` compares the release API inventory. The
+merge queue runs both. If you change a public item, update the
+[snapshots](docs/status/api-snapshot/README.md#check-a-profile) and the
+[inventory](docs/status/api-snapshot/README.md#check-release-packages) in the
+same pull request.
 
 ## Check API documentation
 

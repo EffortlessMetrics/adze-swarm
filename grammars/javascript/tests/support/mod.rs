@@ -4,9 +4,7 @@
 use adze_javascript::grammar::*;
 
 pub fn render(program: &Program) -> String {
-    let mut out = Vec::new();
-    list(program.body.as_ref(), &mut out);
-    out.join("\n")
+    list(&program.body).collect::<Vec<_>>().join("\n")
 }
 
 fn node(name: &str, parts: impl IntoIterator<Item = String>) -> String {
@@ -19,29 +17,25 @@ fn node(name: &str, parts: impl IntoIterator<Item = String>) -> String {
     out
 }
 
-fn list(body: Option<&StatementList>, out: &mut Vec<String>) {
-    match body {
-        None => {}
-        Some(StatementList::Unterminated(last)) => out.push(simple(last)),
-        Some(StatementList::Statements {
-            statements,
-            unterminated,
-        }) => {
-            out.extend(statements.iter().map(statement));
-            out.extend(unterminated.iter().map(simple));
-        }
-    }
+fn list(body: &[Statement]) -> impl Iterator<Item = String> + '_ {
+    body.iter().map(statement)
 }
 
 fn block(body: &BlockStatement) -> String {
-    let mut out = Vec::new();
-    list(body.body.as_ref(), &mut out);
-    node("block", out)
+    node("block", list(&body.body))
 }
 
 fn statement(value: &Statement) -> String {
     match value {
         Statement::Simple(s) => simple(&s.kind),
+        Statement::Jump(s) => node(
+            match s.keyword {
+                JumpKeyword::Return(_) => "return",
+                JumpKeyword::Break(_) => "break",
+                JumpKeyword::Continue(_) => "continue",
+            },
+            [],
+        ),
         Statement::Function(f) => function_declaration(f),
         Statement::Class(c) => class_declaration(c),
         Statement::If(IfStatement::If {
@@ -96,9 +90,7 @@ fn statement(value: &Statement) -> String {
                         SwitchLabel::Case(c) => values(&c.test),
                         SwitchLabel::Default(_) => "default".into(),
                     };
-                    let mut parts = vec![label];
-                    list(case.body.as_ref(), &mut parts);
-                    node("case", parts)
+                    node("case", [label].into_iter().chain(list(&case.body)))
                 })),
         ),
         Statement::Try(s) => {
@@ -421,8 +413,8 @@ fn method(prefix: &str, m: &MethodDefinition) -> String {
         MethodDefinition::Plain(m) => ("method", m),
         MethodDefinition::Modified(m) => (
             match &m.modifier {
-                MethodModifier::Get(_) => "get",
-                MethodModifier::Set(_) => "set",
+                MethodModifier::Get(_) | MethodModifier::GetBeforeLineBreak(_) => "get",
+                MethodModifier::Set(_) | MethodModifier::SetBeforeLineBreak(_) => "set",
                 MethodModifier::Async(_) => "async-method",
                 MethodModifier::Generator(_) => "method*",
                 MethodModifier::AsyncGenerator(_) => "async-method*",
@@ -498,11 +490,14 @@ fn expression(value: &StatementExpression) -> String {
                 assigned(&c.alternate),
             ],
         ),
-        StatementExpression::LiteralDefault(d) => node(
-            match d.operator {
-                LogicalOperator::Or(_) => "||",
-                LogicalOperator::And(_) => "&&",
-                LogicalOperator::Coalesce(_) => "??",
+        StatementExpression::LiteralOperand(d) => node(
+            match &d.operator {
+                LiteralOperator::Or(_) => "||",
+                LiteralOperator::And(_) => "&&",
+                LiteralOperator::Coalesce(_) => "??",
+                LiteralOperator::Equality(o) => equality(o),
+                LiteralOperator::Relational(o) => relational(o),
+                LiteralOperator::Additive(o) => additive(o),
             },
             [operand(&d.left), literal_head(&d.right)],
         ),
@@ -519,6 +514,7 @@ fn expression(value: &StatementExpression) -> String {
 fn target(value: &AssignmentTarget) -> String {
     match value {
         AssignmentTarget::Identifier(i) => i.name.clone(),
+        AssignmentTarget::Async(_) => "async".into(),
         AssignmentTarget::Member(m) => member(postfix(&m.object), &m.property),
         AssignmentTarget::Array(a) => array(a),
     }
@@ -584,7 +580,6 @@ fn operand(value: &Expression) -> String {
             }
         }
         Expression::BareNew(n) => node("new", [callee(&n.callee)]),
-        Expression::Jsx(e) => jsx(e),
     }
 }
 
@@ -613,16 +608,7 @@ fn binary(value: &BinaryExpression) -> String {
             left,
             operator,
             right,
-        } => (
-            match operator {
-                EqualityOperator::Equal(_) => "==",
-                EqualityOperator::NotEqual(_) => "!=",
-                EqualityOperator::StrictEqual(_) => "===",
-                EqualityOperator::StrictNotEqual(_) => "!==",
-            },
-            left,
-            right,
-        ),
+        } => (equality(operator), left, right),
         BinaryExpression::PrivateIn { left, right, .. } => {
             return node("in", [left.name.clone(), operand(right)]);
         }
@@ -630,18 +616,7 @@ fn binary(value: &BinaryExpression) -> String {
             left,
             operator,
             right,
-        } => (
-            match operator {
-                RelationalOperator::Less(_) => "<",
-                RelationalOperator::Greater(_) => ">",
-                RelationalOperator::LessEqual(_) => "<=",
-                RelationalOperator::GreaterEqual(_) => ">=",
-                RelationalOperator::InstanceOf(_) => "instanceof",
-                RelationalOperator::In(_) => "in",
-            },
-            left,
-            right,
-        ),
+        } => (relational(operator), left, right),
         BinaryExpression::Shift {
             left,
             operator,
@@ -659,14 +634,7 @@ fn binary(value: &BinaryExpression) -> String {
             left,
             operator,
             right,
-        } => (
-            match operator {
-                AdditiveOperator::Add(_) => "+",
-                AdditiveOperator::Subtract(_) => "-",
-            },
-            left,
-            right,
-        ),
+        } => (additive(operator), left, right),
         BinaryExpression::Multiplicative {
             left,
             operator,
@@ -882,6 +850,8 @@ fn jsx(element: &JsxElement) -> String {
 fn primary(value: &PrimaryExpression) -> String {
     match value {
         PrimaryExpression::Identifier(i) => i.name.clone(),
+        PrimaryExpression::Jsx(e) => jsx(e),
+        PrimaryExpression::Async(_) => "async".into(),
         PrimaryExpression::Literal(Literal::String(s)) => string(s),
         PrimaryExpression::Literal(Literal::Number(n)) => number(n),
         PrimaryExpression::Literal(Literal::Boolean(BooleanLiteral::True(_))) => "true".into(),
@@ -972,4 +942,31 @@ fn regex(value: &RegexLiteral) -> String {
         out.push_str(&flags.name);
     }
     out
+}
+
+fn equality(operator: &EqualityOperator) -> &'static str {
+    match operator {
+        EqualityOperator::Equal(_) => "==",
+        EqualityOperator::NotEqual(_) => "!=",
+        EqualityOperator::StrictEqual(_) => "===",
+        EqualityOperator::StrictNotEqual(_) => "!==",
+    }
+}
+
+fn relational(operator: &RelationalOperator) -> &'static str {
+    match operator {
+        RelationalOperator::Less(_) => "<",
+        RelationalOperator::Greater(_) => ">",
+        RelationalOperator::LessEqual(_) => "<=",
+        RelationalOperator::GreaterEqual(_) => ">=",
+        RelationalOperator::InstanceOf(_) => "instanceof",
+        RelationalOperator::In(_) => "in",
+    }
+}
+
+fn additive(operator: &AdditiveOperator) -> &'static str {
+    match operator {
+        AdditiveOperator::Add(_) => "+",
+        AdditiveOperator::Subtract(_) => "-",
+    }
 }

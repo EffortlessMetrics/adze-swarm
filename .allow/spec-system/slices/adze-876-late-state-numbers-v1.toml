@@ -1,0 +1,39 @@
+schema_version = "2.0"
+id = "adze.slice.876.late-state-numbers.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "LR(1) states get 16-bit numbers after equivalent states were merged, so an imported grammar may have more canonical states than a table can number. A grammar that built before gets the same tables. A grammar with too many states after merging, or without merging, is still refused with an error."
+non_goals = ["No change to which states merge, conflict resolution, table format, lexer selection, public API or support tier. No claim that parsers for the grammars that now get a table return Tree-sitter's trees."]
+return_conditions = ["Compare the tables of published grammars with those of the previous construction when changing how rows are built or merged."]
+owned_seams = [
+    "glr-core/src/action_utils.rs",
+    "glr-core/src/automaton/actions.rs",
+    "glr-core/src/automaton/rows.rs",
+    "glr-core/tests/unmerged_state_limit.rs",
+]
+shared_seams = [
+    ".allow/spec-system/slices/adze-876-large-grammar-build-time-v1.toml",
+    ".allow/spec-system/slices/adze-876-upstream-grammar-import-v1.toml",
+    "glr-core/src/automaton/merge.rs",
+    "glr-core/src/automaton/mod.rs",
+    "glr-core/src/automaton/steps.rs",
+    "glr-core/src/canonical.rs",
+    "glr-core/src/lib.rs",
+    "glr-core/src/lr_items.rs",
+]
+forbidden_seams = ["runtime/src", "ir/src", "tablegen/src", "grammars", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

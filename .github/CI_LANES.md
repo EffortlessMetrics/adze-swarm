@@ -137,7 +137,6 @@ These jobs use nightly toolchains, unstable features, or are explicitly marked
 | `product-proof.yml` | `ci-product advisory canaries` | Scheduled (weekly) + dispatch with `lane=all` | Broad advisory lane; `continue-on-error`; skipped on PRs and stable-only manual dispatches |
 | `criterion-smoke.yml` | `benchmark` | Scheduled (weekly) + dispatch | Non-blocking; compile-checks `adze-benchmarks` |
 | `ts-bridge-parity.yml` | `parity` | Scheduled (nightly) + dispatch | Non-blocking; `continue-on-error` |
-| `clippy-quarantine-report.yml` | `quarantine-report` | Scheduled (weekly) + dispatch | Report only |
 
 ---
 
