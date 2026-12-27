@@ -269,10 +269,17 @@ Tabs, combining marks and wide characters can make those numbers differ.
 The classifier matches at the reported position and uses the same package
 and conditional compilation boundaries as the scanner. For example, a
 receipt for an adjacent `unwrap` cannot cover a failed assertion.
+Several indexes in one expression can start at the same column. When the
+log cannot identify which operation failed, the report lists the candidates
+and leaves the receipt unset. The static scan still checks each operation.
+Invalid UTF-8 in a panic header makes that report malformed. The classifier
+accepts Windows separators on Unix only when the path with literal
+backslashes can be ruled out.
 
 | State | Meaning |
 | --- | --- |
 | `receipted` | A reviewed exception in the allowlist covers this call. |
+| `ambiguous_location` | Multiple findings share a position. No individual receipt or debt can be inferred. |
 | `ceiling_debt` | An unreceipted production finding counted by the ceiling. |
 | `advisory` | A finding in test-only or development-only code. |
 | `unscanned_family` | No finding at that position, as can happen with `assert!` or overflow. |

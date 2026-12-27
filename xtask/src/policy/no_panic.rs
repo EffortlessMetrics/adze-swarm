@@ -504,7 +504,7 @@ struct PanicSiteReport {
 }
 
 /// Extract a location from Rust's current or older quoted panic header.
-fn panic_location(rest: &str) -> Option<(String, usize, usize)> {
+fn panic_location(rest: &str) -> Option<(&str, usize, usize)> {
     let rest = rest.trim_end();
     let location = if rest.starts_with('\'') {
         rest.rsplit_once("', ")?.1
@@ -515,7 +515,7 @@ fn panic_location(rest: &str) -> Option<(String, usize, usize)> {
     let column = parts.next()?.parse().ok()?;
     let line = parts.next()?.parse().ok()?;
     let path = parts.next()?;
-    (!path.is_empty()).then(|| (path.replace('\\', "/"), line, column))
+    (!path.is_empty()).then_some((path, line, column))
 }
 
 /// rustc's caller locations use display columns. proc_macro2 spans use
@@ -614,7 +614,6 @@ pub fn run_classify_log(log: &Path) -> Result<()> {
     let allowlist = load_allowlist(&root)?;
     let prefixes = production_prefixes(&root)?;
     let bytes = std::fs::read(log).with_context(|| format!("reading {}", log.display()))?;
-    let text = String::from_utf8_lossy(&bytes);
     let root_prefix = format!("{}/", root.to_string_lossy().replace('\\', "/"));
 
     let mut occurrences: BTreeMap<(String, usize, usize), usize> = BTreeMap::new();
@@ -625,12 +624,38 @@ pub fn run_classify_log(log: &Path) -> Result<()> {
     let headers = regex::Regex::new(
         r#"^\s*(?:[^"'\r\n]*?\bthread '.*?'(?: \([0-9]+\))? )?panicked at(?: (.*))?$"#,
     )?;
-    for captures in text.lines().filter_map(|line| headers.captures(line)) {
+    for bytes in bytes.split(|b| *b == b'\n') {
+        // Ignore arbitrary bytes in the replay payload. A repaired header
+        // could borrow a real file's U+FFFD spelling and its receipt.
+        let text = String::from_utf8_lossy(bytes);
+        let Some(captures) = headers.captures(text.trim_end_matches('\r')) else {
+            continue;
+        };
+        if matches!(text, std::borrow::Cow::Owned(_)) {
+            malformed_reports += 1;
+            continue;
+        }
         let header = captures.get(1).map_or("", |m| m.as_str());
         let Some((path, line, column)) = panic_location(header) else {
             malformed_reports += 1;
             continue;
         };
+        // On Unix a backslash can be a literal filename byte. If this
+        // spelling exists or cannot be ruled out, keep it separate from
+        // Windows log paths and mark it unresolved before source lookup.
+        if cfg!(unix)
+            && path.contains('\\')
+            && !matches!(
+                std::fs::symlink_metadata(root.join(path)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound
+            )
+        {
+            *occurrences
+                .entry((path.to_owned(), line, column))
+                .or_default() += 1;
+            continue;
+        }
+        let path = path.replace('\\', "/");
         let raw = path.strip_prefix(&root_prefix).unwrap_or(&path);
         let rel = if is_absolute_source(raw) {
             raw.to_owned()
@@ -664,7 +689,11 @@ pub fn run_classify_log(log: &Path) -> Result<()> {
             receipt: None,
             findings: Vec::new(),
         };
-        if path.split('/').any(|part| part == "..") || line == 0 || column == 0 {
+        if path.contains('\\')
+            || path.split('/').any(|part| part == "..")
+            || line == 0
+            || column == 0
+        {
             site.scope = "unknown".into();
             site.ledger = "unresolved_source".into();
             sites.push(site);
@@ -754,6 +783,8 @@ pub fn run_classify_log(log: &Path) -> Result<()> {
         };
         site.ledger = if matched.is_empty() {
             "unscanned_family"
+        } else if matched.len() > 1 {
+            "ambiguous_location"
         } else if site.receipt.is_some() {
             "receipted"
         } else if site.scope == "production" {
