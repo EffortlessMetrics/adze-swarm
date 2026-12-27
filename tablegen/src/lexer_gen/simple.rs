@@ -101,7 +101,13 @@ fn run(prefix: Option<&Hir>, tail: &Hir) -> Option<TokenStream> {
         }
         None => quote! { 0usize },
     };
-    let require_one = repetition.min == 1;
+    // Generated parsers compile in the user's crate. Folding this choice into
+    // a constant condition fails Clippy's default `overly_complex_bool_expr`.
+    let accept = if repetition.min == 1 {
+        quote! { (pos > start).then_some(pos) }
+    } else {
+        quote! { Some(pos) }
+    };
     Some(quote! {
         let start = #first;
         let mut pos = start;
@@ -109,7 +115,7 @@ fn run(prefix: Option<&Hir>, tail: &Hir) -> Option<TokenStream> {
             let Some(width) = (#read) else { break };
             pos += width;
         }
-        (!#require_one || pos > start).then_some(pos)
+        #accept
     })
 }
 

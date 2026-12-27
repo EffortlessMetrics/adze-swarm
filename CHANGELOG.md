@@ -94,6 +94,12 @@ for publication and install verification.
 - **Parse-error diagnostics**: GLR CSV parse errors report expected tokens and distinct multi-error diagnostics, and a trailing list delimiter is reported at the delimiter itself (#1097)
 - **CLI build/init**: `adze build` works outside a Cargo build script (no undocumented `OUT_DIR` requirement), `adze-gen init` is retired and points users to `adze init`, and `adze parse` failures surface the runner's root cause instead of an opaque exit code (#1079, #1080, #1099)
 - **Release tooling**: the xtask release-install dry run no longer overflows the Windows main-thread stack (#1098), and the QUICK_START guide's examples compile and are compile-tested (#1100)
+- Generated lexers no longer contain a constant condition that made
+  `cargo clippy` fail in crates with a token such as `//[^\r\n]*`.
+- When C parser generation fails in a crate without a `pure-rust` feature,
+  the build error shows the `Cargo.toml` lines that select the Rust parser.
+- The [mini-language example](./examples/comprehensive/README.md) builds
+  from the checkout and parses its sample program.
 
 ### Known limitations
 - Nested grammar support is bounded: `ALIAS` is rejected rather than implemented, and dynamic precedence (`PREC_DYNAMIC`) is approximated (#1076).
