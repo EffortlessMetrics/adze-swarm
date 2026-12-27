@@ -115,6 +115,7 @@ serde_json = "1"
             "constructor_shapes::one_named_field_keeps_its_constructor",
             "constructor_shapes::a_trailing_absence_does_not_extend_the_span",
             "constructor_shapes::a_present_optional_field_survives_an_unnamed_operator_before_it",
+            "constructor_shapes::variants_of_one_length_need_no_token_of_their_own",
             "test_ranked_single_fields_compete_at_the_completed_rule",
             "test_later_suffix_distinguishes_equal_wrappers_without_an_early_reduction",
             "test_list_starters_cannot_erase_an_unrelated_reduction",

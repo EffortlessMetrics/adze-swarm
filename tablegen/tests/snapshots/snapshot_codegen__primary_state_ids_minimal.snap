@@ -1,6 +1,5 @@
 ---
 source: tablegen/tests/snapshot_codegen.rs
-assertion_line: 1151
 expression: output
 ---
-PRIMARY_STATE_IDS = &[TSStateId (0usize as u16) , TSStateId (1usize as u16) , TSStateId (2usize as u16)]
+PRIMARY_STATE_IDS = &[0u16 , 1u16 , 2u16]

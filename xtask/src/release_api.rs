@@ -194,7 +194,6 @@ struct Record {
 struct Proof {
     args: Vec<String>,
     effective_features: Vec<String>,
-    item_count: usize,
 }
 
 fn library(package: &Package) -> Result<Option<&Target>> {
@@ -301,7 +300,6 @@ impl Inventory {
                     let proof = Proof {
                         args: selection.args,
                         effective_features: result.features,
-                        item_count: count,
                     };
                     ensure!(
                         record
@@ -339,7 +337,7 @@ impl Inventory {
             policy.unused
         );
         Ok(Self {
-            schema_version: 1,
+            schema_version: 2,
             compiler,
             host,
             rustdoc_format: rustdoc_format.context("no release libraries")?,
@@ -366,7 +364,7 @@ fn compare(old: &str, new: &str) -> Result<()> {
             .collect::<String>()
     };
     anyhow::bail!(
-        "release API inventory differs at line {}\n- {}\n+ {}\nGenerate a separate --output file to review the full diff.",
+        "release API inventory differs at line {}\n- {}\n+ {}\nIf the change is intended, run `cargo xtask api-inventory`, review the diff and commit it.",
         first + 1,
         excerpt(old),
         excerpt(new)

@@ -9,7 +9,7 @@ use std::{borrow::Cow, collections::BTreeMap};
 use adze_glr_core::FirstFollowSets;
 use adze_ir::{Grammar, Symbol, SymbolId};
 use adze_tablegen::field_projection::{OwnerProjection, RepeatCarrier, TransparentCarrier};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -19,6 +19,9 @@ struct Declaration {
     element_field: String,
     item: String,
     delimiter: Option<String>,
+    /// The list may end with one more delimiter.
+    #[serde(default)]
+    trailing: bool,
 }
 
 #[derive(Default)]
@@ -76,12 +79,16 @@ impl VectorOrigins {
                 declared.push((name, declaration));
             }
         }
-        let grammar = converter.convert()?;
+        let mut grammar = converter.convert()?;
         let mut declarations = BTreeMap::new();
         for (name, declaration) in declared {
             let entry = grammar
                 .find_symbol_by_name(name)
                 .with_context(|| format!("unknown annotated vector rule '{name}'"))?;
+            if declaration.trailing {
+                split_trailing(&mut grammar, entry, &declaration)
+                    .with_context(|| format!("stale trailing delimiter on '{name}'"))?;
+            }
             declarations.insert(entry, declaration);
         }
         Ok((grammar, Self(declarations)))
@@ -145,6 +152,55 @@ impl VectorOrigins {
     }
 }
 
+/// The converter puts the optional last delimiter in a helper rule. Give the
+/// list one alternative without it and one with it instead, so that every
+/// consumer sees the delimiter as a direct child of the list.
+fn split_trailing(grammar: &mut Grammar, entry: SymbolId, declared: &Declaration) -> Result<()> {
+    let delimiter = declared
+        .delimiter
+        .as_deref()
+        .and_then(|name| grammar.find_symbol_by_name(name))
+        .context("missing delimiter")?;
+    let separator = grammar
+        .wrapper_token_relations
+        .get(&delimiter)
+        .copied()
+        .context("delimiter is not a token")?;
+    let [.., Symbol::NonTerminal(helper)] = grammar
+        .rules
+        .get(&entry)
+        .and_then(|rules| rules.first())
+        .context("missing list rule")?
+        .rhs
+        .as_slice()
+    else {
+        bail!("expected an optional delimiter");
+    };
+    let helper = *helper;
+    ensure!(
+        grammar.optional_origins.get(&helper).is_some_and(|origin| {
+            [Symbol::NonTerminal(delimiter), Symbol::Terminal(separator)].contains(&origin.present)
+        }),
+        "the last delimiter differs from the declared one"
+    );
+    let production_id = super::alloc_production_id(grammar)?;
+    let rules = grammar.rules.get_mut(&entry).context("missing list rule")?;
+    let [list] = rules.as_mut_slice() else {
+        bail!("expected one list rule");
+    };
+    ensure!(list.rhs.len() == 3, "expected an optional delimiter");
+    list.rhs.pop();
+    let mut ended = list.clone();
+    ended.rhs.push(Symbol::Terminal(separator));
+    ended.production_id = production_id;
+    rules.push(ended);
+    // The converter made this helper for the list alone.
+    grammar.rules.shift_remove(&helper);
+    grammar.rule_names.shift_remove(&helper);
+    grammar.optional_origins.shift_remove(&helper);
+    Ok(())
+}
+
 impl Declaration {
     fn bind(&self, grammar: &Grammar, entry: SymbolId) -> Option<(Symbol, VectorCarrier)> {
         let resolve = |name: &str| {
@@ -172,8 +228,16 @@ impl Declaration {
                 let separator @ Symbol::Terminal(_) = resolve(delimiter)? else {
                     return None;
                 };
-                let [_, Symbol::NonTerminal(helper)] = first.rhs.as_slice() else {
+                let [_, rest @ Symbol::NonTerminal(helper)] = first.rhs.as_slice() else {
                     return None;
+                };
+                let ends = match (self.trailing, rules.as_slice()) {
+                    (false, [_]) => true,
+                    (true, [_, last]) => {
+                        last.fields == first.fields
+                            && last.rhs == [item.clone(), rest.clone(), separator.clone()]
+                    }
+                    _ => false,
                 };
                 let [empty, recursive] = grammar.rules.get(helper)?.as_slice() else {
                     return None;
@@ -186,7 +250,7 @@ impl Declaration {
                 let [pair] = grammar.rules.get(tail)?.as_slice() else {
                     return None;
                 };
-                if rules.len() != 1
+                if !ends
                     || !empty.rhs.is_empty()
                     || !empty.fields.is_empty()
                     || !recursive.fields.is_empty()
@@ -250,8 +314,12 @@ mod tests {
     }
 
     fn list_with_delimiter(delimited: bool) -> Value {
-        let delimiter =
-            delimited.then(|| quote::quote!(#[adze::delimited(#[adze::leaf(text = ",")] ())]));
+        list_with(
+            delimited.then(|| quote::quote!(#[adze::delimited(#[adze::leaf(text = ",")] ())])),
+        )
+    }
+
+    fn list_with(delimiter: Option<proc_macro2::TokenStream>) -> Value {
         let module = syn::parse_quote! {
             #[adze::grammar("vector_nodes")]
             mod grammar {
@@ -365,5 +433,22 @@ mod tests {
                 "{key}: {error}"
             );
         }
+    }
+
+    #[test]
+    fn reject_a_trailing_delimiter_that_differs_from_its_declaration() {
+        let comma = quote::quote!(
+            #[adze::delimited(#[adze::leaf(text = ",")] (), trailing = true)]
+        );
+        let mut source = list_with(Some(comma));
+        nodes(&source).unwrap();
+        let last = &mut source["rules"]["List_item_vec_contents"]["members"][2]["members"][1];
+        assert_eq!(last["type"], "SYMBOL");
+        *last = json!({ "type": "STRING", "value": ";" });
+        let error = nodes(&source).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("stale trailing delimiter"),
+            "{error:#}"
+        );
     }
 }

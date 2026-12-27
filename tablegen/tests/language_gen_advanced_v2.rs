@@ -269,7 +269,7 @@ fn code_contains_symbol_names_single() {
     let code = StaticLanguageGenerator::new(g, t)
         .generate_language_code()
         .to_string();
-    assert!(code.contains("SYMBOL_NAMES"));
+    assert!(code.contains("SYMBOL_NAME_PTRS"));
 }
 
 #[test]
@@ -296,7 +296,7 @@ fn code_contains_field_names_chain() {
     let code = StaticLanguageGenerator::new(g, t)
         .generate_language_code()
         .to_string();
-    assert!(code.contains("FIELD_NAMES"));
+    assert!(code.contains("FIELD_NAME_PTRS"));
 }
 
 #[test]
@@ -323,7 +323,7 @@ fn code_contains_external_scanner_prec() {
     let code = StaticLanguageGenerator::new(g, t)
         .generate_language_code()
         .to_string();
-    assert!(code.contains("EXTERNAL_SCANNER"));
+    assert!(code.contains("external_scanner : ExternalScanner"));
 }
 
 #[test]
@@ -561,7 +561,7 @@ fn start_can_be_empty_true_still_generates_valid_code() {
     slg.set_start_can_be_empty(true);
     let code = slg.generate_language_code().to_string();
     assert!(code.contains("TSLanguage"));
-    assert!(code.contains("SYMBOL_NAMES"));
+    assert!(code.contains("SYMBOL_NAME_PTRS"));
 }
 
 #[test]
@@ -626,7 +626,7 @@ fn large_grammar_many_alternatives() {
     let code = StaticLanguageGenerator::new(g, t)
         .generate_language_code()
         .to_string();
-    assert!(code.contains("SYMBOL_NAMES"));
+    assert!(code.contains("SYMBOL_NAME_PTRS"));
     assert!(code.contains("tree_sitter_many_alts"));
 }
 

@@ -3,7 +3,8 @@
 //! Byte fixtures are laid out exactly as `BinarySerializer` writes them:
 //! `u16` node-type id, `u8` flags, optional `u16` field id, `u32` start
 //! byte, `u32` end byte, `u16` child count, then children recursively
-//! (all integers little-endian).
+//! (all integers little-endian). A child count of 65,535 is followed by the
+//! actual count in 32 bits.
 
 #![cfg(feature = "serialization")]
 

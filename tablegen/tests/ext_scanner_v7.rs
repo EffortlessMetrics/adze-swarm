@@ -10,6 +10,8 @@
 //! 7. ext_serialize_* — serialization of externals
 //! 8. ext_edge_*     — edge cases
 
+#![allow(deprecated)] // `LanguageBuilder::generate_language`
+
 mod test_helpers;
 
 use adze_glr_core::{FirstFollowSets, build_lr1_automaton};

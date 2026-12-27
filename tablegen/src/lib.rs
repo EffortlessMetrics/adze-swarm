@@ -111,7 +111,7 @@ use proc_macro2::TokenStream;
 
 // Tree-sitter backend selection will be done in the relevant modules
 
-/// Static Language generator that produces Rust code
+/// Generates the Rust module and node types for a language.
 pub struct StaticLanguageGenerator {
     /// Grammar definition
     pub grammar: Grammar,
@@ -139,12 +139,23 @@ impl StaticLanguageGenerator {
         self.start_can_be_empty = value;
     }
 
-    /// Generate static Rust code for the Language
+    /// Generate the Rust module that defines the language.
+    ///
+    /// Include the output in a module of its own, in a crate that depends on
+    /// `adze`. It defines `language()`, `LANGUAGE` and `tree_sitter_<name>()`.
+    /// [`AbiLanguageBuilder`], the generator that adze's own build uses,
+    /// produces it from the tables stored by [`Self::compress_tables`], or
+    /// from `parse_table` if they are absent.
+    ///
+    /// A grammar and table that it refuses produce a `compile_error!` with the
+    /// reason. Call [`AbiLanguageBuilder::try_generate_for_module`] directly
+    /// to handle the error.
     pub fn generate_language_code(&self) -> TokenStream {
-        // Use the new language generator
-        let generator =
-            crate::language_gen::LanguageGenerator::new(&self.grammar, &self.parse_table);
-        generator.generate()
+        language_gen::language_module(
+            &self.grammar,
+            &self.parse_table,
+            self.compressed_tables.as_ref(),
+        )
     }
 
     /// Generate node types with the static API's named-token inventory.

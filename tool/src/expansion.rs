@@ -23,6 +23,8 @@ struct LexicalExpansion {
     // Tuple structs that hold one matched token. A named field that refers
     // to one is identified by its label and token, without a wrapper.
     token_types: HashSet<String>,
+    // The element rule and type of each list with `trailing = true`.
+    trailing_elements: Vec<(Value, Type)>,
 }
 
 fn record_wrapper_token_relation(lexical: &mut LexicalExpansion, wrapper: &str, token: &str) {
@@ -230,6 +232,94 @@ fn missing_matcher_error(attrs: &[Attribute]) -> Option<ToolError> {
         .iter()
         .find(|attr| attr.path() == &syn::parse_quote!(adze::leaf))?;
     Some(syn::Error::new_spanned(attr, MISSING_MATCHER).into())
+}
+
+/// Whether `#[adze::delimited(..., trailing = true)]` accepts one more
+/// delimiter after the last element.
+fn trailing_delimiter(params: &FieldThenParams) -> ToolResult<bool> {
+    let mut trailing = None;
+    for param in &params.params {
+        if param.path != "trailing" {
+            return Err(syn::Error::new(
+                param.path.span(),
+                format!(
+                    "unknown #[adze::delimited] option `{}`. The only option is `trailing`",
+                    param.path
+                ),
+            )
+            .into());
+        }
+        let Expr::Lit(ExprLit {
+            lit: Lit::Bool(value),
+            ..
+        }) = &param.expr
+        else {
+            return Err(
+                syn::Error::new(param.expr.span(), "`trailing` takes `true` or `false`").into(),
+            );
+        };
+        if trailing.replace(value.value).is_some() {
+            return Err(
+                syn::Error::new(param.path.span(), "`trailing` is set twice. Keep one").into(),
+            );
+        }
+    }
+    Ok(trailing.unwrap_or(false))
+}
+
+/// The rules that can match without any text.
+fn nullable_rules(rules: &Map<String, Value>) -> HashSet<&str> {
+    let mut nullable = HashSet::new();
+    loop {
+        let known = nullable.len();
+        for (name, rule) in rules {
+            if is_nullable(rule, &nullable) {
+                nullable.insert(name.as_str());
+            }
+        }
+        if nullable.len() == known {
+            return nullable;
+        }
+    }
+}
+
+fn is_nullable(rule: &Value, nullable: &HashSet<&str>) -> bool {
+    let text = |key| rule.get(key).and_then(Value::as_str);
+    let mut members = rule
+        .get("members")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten();
+    match text("type") {
+        Some("BLANK" | "REPEAT") => true,
+        Some("SYMBOL") => text("name").is_some_and(|name| nullable.contains(name)),
+        Some("SEQ") => members.all(|member| is_nullable(member, nullable)),
+        Some("CHOICE") => members.any(|member| is_nullable(member, nullable)),
+        // Tokens always have text. The other rules wrap one rule.
+        _ => rule
+            .get("content")
+            .is_some_and(|content| is_nullable(content, nullable)),
+    }
+}
+
+/// After an element without text, a trailing delimiter would stand alone.
+fn check_trailing_elements(
+    elements: &[(Value, Type)],
+    rules: &Map<String, Value>,
+) -> syn::Result<()> {
+    if elements.is_empty() {
+        return Ok(());
+    }
+    let nullable = nullable_rules(rules);
+    for (element, ty) in elements {
+        if is_nullable(element, &nullable) {
+            return Err(syn::Error::new_spanned(
+                ty,
+                "`trailing = true` needs an element that always has text. This type can be empty",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn delimiter_fields(attrs: &[Attribute]) -> impl Iterator<Item = syn::Result<FieldThenParams>> {
@@ -450,6 +540,24 @@ fn gen_field(
         )?;
 
         let delimited_params = delimiter_field(&leaf_attrs)?;
+        let trailing = delimited_params
+            .as_ref()
+            .map(trailing_delimiter)
+            .transpose()?
+            .unwrap_or(false);
+        // An absent last element looks the same as a trailing delimiter.
+        if trailing && field_optional {
+            return Err(syn::Error::new_spanned(
+                &leaf_type,
+                "`trailing = true` needs an element that is not an `Option`",
+            )
+            .into());
+        }
+        if trailing {
+            lexical
+                .trailing_elements
+                .push((field_json.clone(), leaf_type.clone()));
+        }
 
         // A named delimiter is a real grammar child. Promoting it would
         // require a corresponding unfielded child grant on the source owner.
@@ -501,11 +609,15 @@ fn gen_field(
                 !optional && rule.get("type").and_then(Value::as_str) == Some("SYMBOL")
             }))
         .then(|| {
-            json!({
+            let mut origin = json!({
                 "element_field": format!("{path}_vec_element"),
                 "item": field_json.get("name"),
                 "delimiter": delimiter_json.as_ref().and_then(|(rule, _)| rule.get("name")),
-            })
+            });
+            if let (true, Some(origin)) = (trailing, origin.as_object_mut()) {
+                origin.insert("trailing".into(), json!(true));
+            }
+            origin
         });
 
         let field_rule_non_optional = json!({
@@ -536,6 +648,7 @@ fn gen_field(
         };
 
         let mut vec_contents = if let Some((delimiter_json, delimiter_optional)) = delimiter_json {
+            let trailing_json = trailing.then(|| delimiter_json.clone());
             let delim_made_optional = if delimiter_optional {
                 json!({
                     "type": "CHOICE",
@@ -550,21 +663,31 @@ fn gen_field(
                 delimiter_json
             };
 
+            let mut members = vec![
+                first_field_rule,
+                json!({
+                    "type": "REPEAT",
+                    "content": {
+                        "type": "SEQ",
+                        "members": [
+                            delim_made_optional,
+                            field_rule,
+                        ]
+                    }
+                }),
+            ];
+            // Keep the last delimiter inside the list's own rule. After it,
+            // the next token tells another element from the end of the list.
+            // A delimiter outside would need that choice one token earlier.
+            if let Some(delimiter) = trailing_json {
+                members.push(json!({
+                    "type": "CHOICE",
+                    "members": [{ "type": "BLANK" }, delimiter]
+                }));
+            }
             json!({
                 "type": "SEQ",
-                "members": [
-                    first_field_rule,
-                    {
-                        "type": "REPEAT",
-                        "content": {
-                            "type": "SEQ",
-                            "members": [
-                                delim_made_optional,
-                                field_rule,
-                            ]
-                        }
-                    }
-                ]
+                "members": members
             })
         } else {
             // Always use REPEAT1 for the rule definition to avoid empty string issues
@@ -770,6 +893,81 @@ fn should_inline_variant(attrs: &[Attribute], fields: &Fields, delegated: Option
     // a direct token variant nor a multi-child shape. Inlining erases the
     // constructor identity when extraction unwraps the sole child.
     !(fields.len() > 1 && parsed_field_count(fields) == 1)
+}
+
+/// How many declarations may produce a rule of each name: every type, every
+/// variant, and the helpers of every field.
+fn rule_names(contents: &[Item]) -> ToolResult<HashMap<String, usize>> {
+    let mut names = Vec::new();
+    let mut add = |path: String, fields: &Fields| -> ToolResult<()> {
+        for (index, field) in fields.iter().enumerate() {
+            let label = match (declared_field_name(&field.attrs)?, &field.ident) {
+                (Some(label), _) => label,
+                (None, Some(ident)) => ident.to_string(),
+                (None, None) => format!("{path}_{index}"),
+            };
+            let helper = format!("{path}_{label}");
+            names.push(format!("{helper}_{index}"));
+            names.push(format!("{helper}_vec_contents"));
+            names.push(format!("{helper}_vec_delimiter"));
+            names.push(helper);
+        }
+        names.push(path);
+        Ok(())
+    };
+    for item in contents {
+        match item {
+            Item::Struct(item) => add(item.ident.to_string(), &item.fields)?,
+            Item::Enum(item) => {
+                add(item.ident.to_string(), &Fields::Unit)?;
+                for variant in &item.variants {
+                    add(format!("{}_{}", item.ident, variant.ident), &variant.fields)?;
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut uses = HashMap::new();
+    for name in names {
+        *uses.entry(name).or_insert(0) += 1;
+    }
+    Ok(uses)
+}
+
+/// Apply the naming rule that extraction uses, and reject the declarations
+/// for which no rule name can work.
+fn name_variants(contents: &mut [Item]) -> ToolResult<()> {
+    let taken = rule_names(contents)?;
+    for item in contents {
+        let Item::Enum(item) = item else { continue };
+        if let Some((first, second)) = adze_common::identical_variants(item) {
+            let owner = &item.ident;
+            return Err(syn::Error::new_spanned(
+                &second.ident,
+                format!(
+                    "`{owner}::{}` and `{owner}::{}` accept exactly the same input, so a parse can never tell them apart. Remove one of them, or give one a different token or field type",
+                    first.ident, second.ident
+                ),
+            )
+            .into());
+        }
+        let before: Vec<_> = item.variants.iter().map(|v| v.attrs.len()).collect();
+        adze_common::name_indistinct_variants(item);
+        for (variant, attrs) in item.variants.iter().zip(before) {
+            let rule = format!("{}_{}", item.ident, variant.ident);
+            if variant.attrs.len() > attrs && taken.get(&rule).is_some_and(|uses| *uses > 1) {
+                return Err(syn::Error::new_spanned(
+                    &variant.ident,
+                    format!(
+                        "`{}::{}` needs its own node named `{rule}`, because its tokens do not tell it apart from another variant with as many fields, but another type, variant or field already uses that name. Rename one of them, or give the variant a token of its own",
+                        item.ident, variant.ident
+                    ),
+                )
+                .into());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Match the macro's `lexical_newtype`.
@@ -1510,6 +1708,9 @@ fn expand_module(
             "Expected the module to have inline contents (`mod my_module { .. }` syntax)",
         )
     })?;
+    let mut contents = contents.clone();
+    name_variants(&mut contents)?;
+    let contents = &contents;
 
     lexical.declared_types = Some(
         contents
@@ -1758,6 +1959,25 @@ fn expand_module(
     // A third arm may refer to a terminal type declared after the enum.
     // Resolve every choice against the complete, unmodified matcher map
     // before turning any of its bindings into syntax wrappers.
+    check_trailing_elements(&lexical.trailing_elements, &rules_map).map_err(|error| {
+        let offset = error.span().byte_range().start;
+        let owner = contents
+            .iter()
+            .find(|item| item.span().byte_range().contains(&offset));
+        let (ident, fields) = match owner {
+            Some(Item::Struct(item)) => (&item.ident, &item.fields),
+            Some(Item::Enum(item)) => (&item.ident, &Fields::Unit),
+            _ => return error.into(),
+        };
+        declaration_error(
+            error.into(),
+            root_file,
+            owner.span(),
+            fields,
+            format_args!("grammar `{grammar_name}`, `{ident}`"),
+        )
+    })?;
+
     for (choice, bindings) in &variant_bindings {
         if let Some(members) = rules_map
             .get(choice)
@@ -2027,6 +2247,53 @@ mod tests {
     }
 
     #[test]
+    fn test_delimited_options_are_checked() {
+        for (options, element, message) in [
+            ("trailing = 1", "Word", "`trailing` takes `true` or `false`"),
+            (
+                "trailing = true, trailing = true",
+                "Word",
+                "`trailing` is set twice",
+            ),
+            (
+                "trailling = true",
+                "Word",
+                "unknown #[adze::delimited] option `trailling`",
+            ),
+            (
+                "trailing = true",
+                "Option<Word>",
+                "needs an element that is not an `Option`",
+            ),
+            (
+                "trailing = true",
+                "MaybeWord",
+                "field `words`: `trailing = true` needs an element that always has text",
+            ),
+        ] {
+            let module: syn::ItemMod = syn::parse_str(&format!(
+                "#[adze::grammar(\"words\")]
+                mod grammar {{
+                    #[adze::language]
+                    pub struct Words {{
+                        #[adze::delimited(#[adze::leaf(text = \",\")] (), {options})]
+                        pub words: Vec<{element}>,
+                    }}
+                    pub struct Word {{
+                        #[adze::leaf(text = \"w\")]
+                        _word: (),
+                    }}
+                    pub struct MaybeWord {{
+                        pub word: Option<Word>,
+                    }}
+                }}"
+            ))
+            .expect("module parses");
+            expect_syn_error(&module, message);
+        }
+    }
+
+    #[test]
     fn test_unrelated_unicode_declaration_does_not_hide_a_missing_type() {
         let module: syn::ItemMod = parse_quote! {
             #[adze::grammar("policy")]
@@ -2152,6 +2419,102 @@ mod tests {
             }
         };
         generate_grammar(&module).expect("every referenced type is declared");
+    }
+
+    #[test]
+    fn identical_variants_stop_the_build() {
+        expect_syn_error(
+            &parse_quote! {
+                #[adze::grammar("tie")]
+                mod grammar {
+                    #[adze::language]
+                    pub enum Pick {
+                        First(#[adze::leaf(text = "1", transform = |v| v.len())] usize, Pair),
+                        Other(#[adze::leaf(text = "2")] (), Pair),
+                        Second { #[adze::leaf(text = "1")] one: (), pair: Box<Pair> },
+                    }
+                    pub struct Pair {
+                        #[adze::leaf(text = "+")]
+                        plus: (),
+                    }
+                }
+            },
+            "`Pick::First` and `Pick::Second` accept exactly the same input",
+        );
+    }
+
+    #[test]
+    fn indistinct_variants_keep_a_named_rule() {
+        let module = |pair: syn::Ident| -> syn::ItemMod {
+            parse_quote! {
+                #[adze::grammar("same_length")]
+                mod grammar {
+                    #[adze::language]
+                    pub enum Pick {
+                        Left(#pair, Tail),
+                        Right(Tail, #pair),
+                        Long(#pair, Tail, Tail),
+                    }
+                    pub struct #pair {
+                        #[adze::leaf(text = "+")]
+                        plus: (),
+                    }
+                    pub struct Tail {
+                        #[adze::leaf(text = "-")]
+                        minus: (),
+                    }
+                }
+            }
+        };
+        let generated = generate_grammar(&module(parse_quote!(Pair))).unwrap();
+        let members = generated["rules"]["Pick"]["members"].as_array().unwrap();
+        let symbol = |name| serde_json::json!({"type": "SYMBOL", "name": name});
+        assert_eq!(members[..2], [symbol("Pick_Left"), symbol("Pick_Right")]);
+        assert_eq!(members[2]["type"], "SEQ");
+        expect_syn_error(
+            &module(parse_quote!(Pick_Right)),
+            "`Pick::Right` needs its own node named `Pick_Right`",
+        );
+        // A variant of another enum, or the token of a field, has the name.
+        for other in [
+            parse_quote!(
+                pub enum Pick_Left {
+                    #[adze::no_inline]
+                    Side(Tail, Pair),
+                }
+            ),
+            parse_quote!(
+                pub struct Pick_Left {
+                    #[adze::leaf(text = "!")]
+                    Side: (),
+                }
+            ),
+        ] as [syn::Item; 2]
+        {
+            expect_syn_error(
+                &parse_quote! {
+                    #[adze::grammar("same_length")]
+                    mod grammar {
+                        #[adze::language]
+                        pub enum Pick {
+                            Left_Side(Pair, Tail),
+                            Right(Tail, Pair),
+                            Other(Pick_Left),
+                        }
+                        #other
+                        pub struct Pair {
+                            #[adze::leaf(text = "+")]
+                            plus: (),
+                        }
+                        pub struct Tail {
+                            #[adze::leaf(text = "-")]
+                            minus: (),
+                        }
+                    }
+                },
+                "`Pick::Left_Side` needs its own node named `Pick_Left_Side`",
+            );
+        }
     }
 
     #[test]

@@ -1,0 +1,39 @@
+schema_version = "2.0"
+id = "adze.slice.876.static-generator.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0012#generated-lexer-selection"
+change_class = "behavior_change"
+claim_boundary = "StaticLanguageGenerator and LanguageGenerator emit the module that AbiLanguageBuilder produces for adze's own build, or a compile_error with the reason it refused. A separate crate compiles the plain and compressed forms and parses with both. LanguageBuilder::generate_language is deprecated and returns null parse tables, which LanguageValidator refuses, instead of a table of errors that it accepted. LanguageValidator also requires the table and map that each state uses, and bounds large_state_count by state_count."
+non_goals = ["No change to AbiLanguageBuilder's output, lexer or table generation, external scanners or support tiers."]
+return_conditions = ["Recheck the consumer test after changes to the module that AbiLanguageBuilder emits."]
+owned_seams = [
+    "tablegen/src/language_gen.rs",
+    "tablegen/tests/support/mod.rs",
+]
+shared_seams = [
+    "tablegen/src/lib.rs",
+    "tablegen/src/generate.rs",
+    "tablegen/src/validation.rs",
+    "tablegen/src/abi_builder.rs",
+    "tablegen/src/abi_builder/counts.rs",
+    "tablegen/src/abi_builder/metadata.rs",
+    "tablegen/tests",
+    "tool/tests",
+    "tablegen/MIGRATING.md",
+    "docs/status/api-snapshot/release-index.json",
+]
+forbidden_seams = ["glr-core", "runtime/src", "ir", "tablegen/src/lexer_gen.rs", "tablegen/src/compress.rs", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#generated-lexer-selection"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

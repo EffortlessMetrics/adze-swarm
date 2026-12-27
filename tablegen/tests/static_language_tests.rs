@@ -3,6 +3,8 @@
 //! Covers `StaticLanguageGenerator`, `LanguageBuilder`, `LanguageValidator`,
 //! code generation, validation errors, and edge cases.
 
+#![allow(deprecated)] // `LanguageBuilder::generate_language`
+
 use adze_glr_core::{LexMode, ParseTable};
 use adze_ir::builder::GrammarBuilder;
 use adze_ir::{FieldId, Grammar, StateId, SymbolId};
@@ -68,6 +70,9 @@ fn arithmetic_grammar_and_table() -> (Grammar, ParseTable) {
     let table = ParseTable::default();
     (grammar, table)
 }
+
+/// The validator checks only that this map is present, not its contents.
+static SMALL_TABLE_MAP: [u32; 1] = [0];
 
 /// Create a default TSLanguage with all-null pointers for validation testing.
 fn create_test_language() -> TSLanguage {
@@ -454,6 +459,7 @@ fn validator_accepts_null_field_names_when_no_fields() {
     // Provide non-null pointers for required fields
     let dummy_table: Vec<u16> = vec![0xFFFE; 10];
     lang.small_parse_table = dummy_table.as_ptr();
+    lang.small_parse_table_map = SMALL_TABLE_MAP.as_ptr();
     let dummy_name = b"dummy\0";
     let dummy_names: Vec<*const i8> = vec![dummy_name.as_ptr().cast(); 10];
     lang.symbol_names = dummy_names.as_ptr();
