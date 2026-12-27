@@ -49,6 +49,7 @@ cc = "1"
                 ]},
                 {"type":"FIELD","name":"left","content":{"type":"SYMBOL","name":"NativePair"}},
                 {"type":"SYMBOL","name":"Value_Number"},
+                {"type":"SYMBOL","name":"Words"},
                 {"type":"SEQ","members":[
                     {"type":"FIELD","name":"0","content":{"type":"STRING","value":"x"}},
                     {"type":"FIELD","name":"1","content":{"type":"STRING","value":"y"}}
@@ -58,6 +59,11 @@ cc = "1"
             "Value_Number": {"type":"SEQ","members":[
                 {"type":"STRING","value":"@"},
                 {"type":"FIELD","name":"value","content":{"type":"SYMBOL","name":"Word"}}
+            ]},
+            "Words": {"type":"SEQ","members":[
+                {"type":"STRING","value":"w"},
+                {"type":"FIELD","name":"word_vec_element","content":{"type":"SYMBOL","name":"Word"}},
+                {"type":"SYMBOL","name":"Word"}
             ]},
             "Word": {"type":"PATTERN","value":"[0-9]+"},
             "NativePair": {"type":"STRING","value":"solo"}

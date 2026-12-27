@@ -120,10 +120,36 @@ pub(super) fn evaluate(source: &str, path: Option<&Path>) -> Result<EvaluatedGra
     }
 }
 
+/// A scalar member of a rule. Rules share their text, because one long string
+/// can take part in many of them.
+#[derive(Clone)]
+enum Attribute {
+    Text(Rc<str>),
+    Number(i32),
+    Flag(bool),
+}
+
+impl Attribute {
+    fn text(&self) -> Option<&str> {
+        match self {
+            Self::Text(text) => Some(text),
+            Self::Number(_) | Self::Flag(_) => None,
+        }
+    }
+
+    fn to_json(&self) -> Json {
+        match self {
+            Self::Text(text) => json!(&**text),
+            Self::Number(number) => json!(number),
+            Self::Flag(flag) => json!(flag),
+        }
+    }
+}
+
 /// One rule expression in `grammar.json` form.
 struct Node {
     kind: &'static str,
-    attributes: Vec<(&'static str, Json)>,
+    attributes: Vec<(&'static str, Attribute)>,
     children: Children,
     size: usize,
     bytes: usize,
@@ -139,7 +165,7 @@ enum Children {
 impl Node {
     fn rule(
         kind: &'static str,
-        attributes: Vec<(&'static str, Json)>,
+        attributes: Vec<(&'static str, Attribute)>,
         children: Children,
     ) -> Result<Value> {
         let nested = match &children {
@@ -150,7 +176,7 @@ impl Node {
         let size = nested
             .iter()
             .fold(1usize, |sum, child| sum.saturating_add(child.size));
-        let text = attributes.iter().filter_map(|(_, value)| value.as_str());
+        let text = attributes.iter().filter_map(|(_, value)| value.text());
         let own = text.map(str::len).fold(0, usize::saturating_add);
         let bytes = nested
             .iter()
@@ -179,7 +205,7 @@ impl Node {
         let mut object = Map::new();
         object.insert("type".into(), self.kind.into());
         for (name, value) in &self.attributes {
-            object.insert((*name).into(), value.clone());
+            object.insert((*name).into(), value.to_json());
         }
         match &self.children {
             Children::None => {}
@@ -208,16 +234,16 @@ impl Node {
             })),
             _ => match own.map(|(_, value)| value) {
                 None => Value::Undefined,
-                Some(Json::String(text)) => Value::Str(text.as_str().into()),
-                Some(Json::Bool(value)) => Value::Bool(*value),
-                Some(value) => Value::Number(value.as_f64().context("invalid number")?),
+                Some(Attribute::Text(text)) => Value::Str(text.clone()),
+                Some(Attribute::Flag(value)) => Value::Bool(*value),
+                Some(Attribute::Number(value)) => Value::Number(f64::from(*value)),
             },
         })
     }
 
-    fn symbol_name(&self) -> Option<&str> {
+    fn symbol_name(&self) -> Option<&Rc<str>> {
         match self.attributes.first() {
-            Some(("name", name)) if self.kind == "SYMBOL" => name.as_str(),
+            Some(("name", Attribute::Text(name))) if self.kind == "SYMBOL" => Some(name),
             _ => None,
         }
     }
@@ -431,6 +457,12 @@ impl Value {
             // Every `$.name` is a fresh object upstream, so comparing rules
             // there is false even for one name. Refuse the likely mistake.
             (Self::Rule(_), Self::Rule(_)) => bail!("rules cannot be compared"),
+            // The rest have an identity that is not tracked here.
+            _ if std::mem::discriminant(self) == std::mem::discriminant(other)
+                && !matches!(self, Self::Builtin(_) | Self::Closure(..)) =>
+            {
+                bail!("cannot compare {} with another", self.describe())
+            }
             _ => false,
         })
     }
@@ -632,6 +664,15 @@ impl Machine {
             Value::Str(text) => text.len(),
             Value::List(list) => list.len(),
             Value::Record(record) => record.members.len(),
+            // Each member can be a new rule, which takes far more memory than
+            // an array element.
+            Value::Rule(node) => match &node.children {
+                Children::Members(members) => members.len().saturating_mul(STEP_SIZE),
+                // A name is copied from the text that looked it up.
+                Children::None => node.bytes,
+                Children::Content(_) => 0,
+            },
+            Value::Undeclared(name) => name.len(),
             _ => 0,
         };
         self.steps = self.steps.saturating_add(length / STEP_SIZE);
@@ -667,7 +708,7 @@ impl Machine {
         // The parser runs on the stack that the pending calls already use, and
         // one of its levels takes about as much as two of theirs.
         // JavaScript reads every line break as one newline, also in a template.
-        let source = source.replace("\r\n", "\n");
+        let source = source.replace("\r\n", "\n").replace('\r', "\n");
         let program = syntax::parse_program(&lexer::tokenize(&source)?, self.depth / 2)?;
         self.scopes.push(Scope {
             module,
@@ -1028,7 +1069,7 @@ impl Machine {
             ExprKind::Str(value) => Value::Str(value.clone()),
             ExprKind::Regex { source, flags } => Value::Regex {
                 source: source.clone(),
-                flags: flags.clone(),
+                flags: regex_flags(flags)?,
             },
             ExprKind::Template {
                 chunks,
@@ -1373,7 +1414,9 @@ impl Machine {
                     if index > 0 {
                         text.push_str(&separator);
                     }
-                    text.push_str(&item.text()?);
+                    if !matches!(item, Value::Undefined | Value::Null) {
+                        text.push_str(&item.text()?);
+                    }
                     if text.len() > MAX_LENGTH {
                         break;
                     }
@@ -1505,16 +1548,18 @@ impl Machine {
                 at_most(2)?;
                 let implied = matches!(name, "prec.left" | "prec.right") && arguments.len() == 1;
                 let (level, value) = if implied {
-                    (json!(0), argument(0))
+                    (Attribute::Number(0), argument(0))
                 } else {
                     let level = match argument(0) {
                         Value::Number(level)
                             if level.fract() == 0.0
                                 && (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(level) =>
                         {
-                            json!(*level as i32)
+                            Attribute::Number(*level as i32)
                         }
-                        Value::Str(label) if name != "prec.dynamic" => json!(&**label),
+                        Value::Str(label) if name != "prec.dynamic" => {
+                            Attribute::Text(label.clone())
+                        }
                         other => bail!(
                             "`{name}` needs an integer{} precedence, not {}",
                             if name == "prec.dynamic" {
@@ -1538,32 +1583,35 @@ impl Machine {
             "field" => {
                 at_most(2)?;
                 let label = text(0, "name")?;
-                content("FIELD", vec![("name", json!(&*label))], argument(1))
+                content("FIELD", vec![("name", Attribute::Text(label))], argument(1))
             }
             "alias" => {
                 at_most(2)?;
                 let (value, named) = match argument(1) {
-                    Value::Str(value) => (json!(&**value), false),
+                    Value::Str(value) => (value.clone(), false),
                     Value::Rule(node) => {
                         let name = node.symbol_name();
                         (
-                            json!(name.context("`alias` needs a string or `$.name`")?),
+                            name.context("`alias` needs a string or `$.name`")?.clone(),
                             true,
                         )
                     }
-                    Value::Undeclared(name) => (json!(&**name), true),
+                    Value::Undeclared(name) => (name.clone(), true),
                     other => bail!(
                         "`alias` needs a string or `$.name`, not {}",
                         other.describe()
                     ),
                 };
-                let attributes = vec![("named", json!(named)), ("value", value)];
+                let attributes = vec![
+                    ("named", Attribute::Flag(named)),
+                    ("value", Attribute::Text(value)),
+                ];
                 content("ALIAS", attributes, argument(0))
             }
             "reserved" => {
                 at_most(2)?;
                 let context = text(0, "context name")?;
-                let attributes = vec![("context_name", json!(&*context))];
+                let attributes = vec![("context_name", Attribute::Text(context))];
                 content("RESERVED", attributes, argument(1))
             }
             "sym" => {
@@ -1579,7 +1627,7 @@ impl Machine {
                 };
                 let flags = match argument(1) {
                     Value::Undefined => flags,
-                    _ => text(1, "of flags")?,
+                    _ => regex_flags(&text(1, "of flags")?)?,
                 };
                 // An empty literal would be a comment.
                 let source = if source.is_empty() {
@@ -1709,7 +1757,7 @@ impl Machine {
         };
         let external_names = externals.iter().filter_map(|node| node.symbol_name());
         let rule_names = rules.members.keys().chain(base.rules.keys()).cloned();
-        self.declared = Some(rule_names.chain(external_names.map(Rc::from)).collect());
+        self.declared = Some(rule_names.chain(external_names.cloned()).collect());
 
         let mut bodies = base.rules.clone();
         for (rule_name, body) in &rules.members {
@@ -1753,7 +1801,7 @@ impl Machine {
                     .and_then(|word| rule(&word))
                     .context("invalid `word`")?;
                 let word = word.symbol_name().context("`word` must be `$.name`")?;
-                Some(word.to_owned())
+                Some(word.to_string())
             }
             None => base.word.clone(),
         };
@@ -1830,14 +1878,18 @@ fn names(values: &[Value], role: &str) -> Result<Vec<String>> {
     let name = |(index, value): (usize, &Value)| {
         let node = rule(value).with_context(|| format!("invalid {role}[{index}]"))?;
         let name = node.symbol_name();
-        name.map(str::to_owned)
+        name.map(|name| name.to_string())
             .with_context(|| format!("{role}[{index}] must name a rule ($.rule)"))
     };
     values.iter().enumerate().map(name).collect()
 }
 
 fn symbol(name: &str) -> Result<Value> {
-    Node::rule("SYMBOL", vec![("name", name.into())], Children::None)
+    Node::rule(
+        "SYMBOL",
+        vec![("name", Attribute::Text(name.into()))],
+        Children::None,
+    )
 }
 
 /// The `source` of a regular expression built from text. JavaScript escapes
@@ -1884,11 +1936,15 @@ fn rule_rows(values: Vec<Value>) -> Result<Vec<Rc<Node>>> {
 fn rule(value: &Value) -> Result<Rc<Node>> {
     let node = match value {
         Value::Rule(node) => return Ok(node.clone()),
-        Value::Str(text) => Node::rule("STRING", vec![("value", json!(&**text))], Children::None)?,
+        Value::Str(text) => Node::rule(
+            "STRING",
+            vec![("value", Attribute::Text(text.clone()))],
+            Children::None,
+        )?,
         Value::Regex { source, flags } => {
-            let mut attributes = vec![("value", json!(&**source))];
+            let mut attributes = vec![("value", Attribute::Text(source.clone()))];
             if !flags.is_empty() {
-                attributes.push(("flags", json!(&**flags)));
+                attributes.push(("flags", Attribute::Text(flags.clone())));
             }
             Node::rule("PATTERN", attributes, Children::None)?
         }
@@ -1904,6 +1960,20 @@ fn rule(value: &Value) -> Result<Rc<Node>> {
         Value::Rule(node) => Ok(node),
         other => bail!("expected a rule, not {}", other.describe()),
     }
+}
+
+/// Write regular expression flags in the order that JavaScript reports them.
+fn regex_flags(flags: &str) -> Result<Rc<str>> {
+    let mut sorted: Vec<_> = flags.chars().collect();
+    sorted.sort_unstable();
+    let repeated = sorted.windows(2).any(|pair| pair.first() == pair.last());
+    if repeated
+        || sorted.iter().any(|flag| !"dgimsuvy".contains(*flag))
+        || (sorted.contains(&'u') && sorted.contains(&'v'))
+    {
+        bail!("invalid regular expression flags `{flags}`");
+    }
+    Ok(sorted.into_iter().collect::<String>().into())
 }
 
 fn elements(value: &Value) -> Result<Vec<Value>> {
@@ -2016,6 +2086,10 @@ fn string_method(text: &str, name: &str, arguments: &[Value]) -> Result<Value> {
         "split" => {
             let separator = argument()?;
             if separator.is_empty() {
+                // Upstream splits between UTF-16 units, inside such a character.
+                if let Some(ch) = text.chars().find(|ch| ch.len_utf16() > 1) {
+                    bail!("cannot split `{ch}` into single characters");
+                }
                 return Value::list(elements(&Value::Str(text.into()))?);
             }
             Value::list(

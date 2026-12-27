@@ -97,6 +97,43 @@ fn helpers_constants_and_array_methods_run() {
 }
 
 #[test]
+fn text_and_flags_follow_javascript() {
+    assert_eq!(
+        rule("", "['a', null, undefined, 'b'].join('-')"),
+        string("a---b")
+    );
+    assert_eq!(rule("", "`a\rb\\r`"), string("a\nb\r"));
+    for flags in ["/x/ui", "RegExp('x', 'ui')"] {
+        assert_eq!(
+            rule("", flags),
+            json!({"type": "PATTERN", "value": "x", "flags": "iu"})
+        );
+    }
+    for (body, expected) in [
+        ("'\u{1f600}'.split('')", "cannot split"),
+        ("/x/ii", "flags `ii`"),
+        ("RegExp('x', 'uv')", "flags `uv`"),
+        ("$ === $ ? 'a' : 'b'", "cannot compare the rule table"),
+        ("r === r ? 'a' : 'b'", "cannot compare a regular expression"),
+    ] {
+        let error = refusal(&format!(
+            "const r = /x/;\nmodule.exports = grammar({{ name: 't', rules: {{ a: $ => {body} }} }});"
+        ));
+        assert!(error.contains(expected), "{body}: {error}");
+    }
+}
+
+#[test]
+fn rules_share_one_long_string() {
+    // Copying it for every rule would take 32 GiB.
+    let doublings = "s = s + s;\n".repeat(15);
+    let declarations = format!(
+        "let s = 'xxxxxxxxxxxxxxxx';\n{doublings}let all = [s];\nfor (const _ of 'xxxxxxxxxxxxxxxx') {{ all = all.concat(all); }}\nconst unused = all.map(token);"
+    );
+    assert_eq!(rule(&declarations, "'a'"), string("a"));
+}
+
+#[test]
 fn grammar_members_keep_their_grammar_json_form() {
     let document = evaluate_grammar_js(
         "module.exports = grammar({
@@ -280,6 +317,10 @@ fn work_and_nesting_are_bounded() {
         // A built-in callback that copies one large object for each element.
         format!(
             "const d = 'xxxxxxxxxx'.split('');\nconst k = d.flatMap(_ => d).flatMap(_ => d).flatMap(_ => d).flatMap(_ => d);\nconst big = Object.fromEntries(k.map((_, i) => [i, i]));\nk.map(_ => big).map(Object.values);\n{export}"
+        ),
+        // Large rules that nothing uses.
+        format!(
+            "const d = 'xxxxxxxxxx'.split('');\nconst k = d.flatMap(_ => d).flatMap(_ => d).flatMap(_ => d).flatMap(_ => d);\nk.map(_ => seq(...k));\n{export}"
         ),
         // Few nodes that hold much text, in a rule and across many strings.
         format!(

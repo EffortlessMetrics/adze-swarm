@@ -9,14 +9,16 @@
 mod byte_pattern;
 mod dfa;
 mod interference;
+mod shared;
 mod shorthand;
 mod simple;
 
 use adze_glr_core::{Action, ParseTable};
 use adze_ir::{AFTER_SEPARATOR, Grammar, LexicalMetadata, SymbolId, TokenPattern};
 use byte_pattern::BytePattern;
-use proc_macro2::{Ident, TokenStream};
-use quote::{format_ident, quote};
+use proc_macro2::TokenStream;
+use quote::quote;
+use shared::{generate_shared_tokens, generate_word_matchers, shared_tokens, word_matcher_name};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use interference::lexical_interference;
@@ -129,8 +131,9 @@ pub(crate) fn try_generate_lexer_with_table(
     let mode_candidates = build_mode_candidates(grammar, symbol_to_index, parse_table, word_token)?;
     let helper_needs = helper_needs_for(&mode_candidates);
 
-    let shared = shared_matchers(&mode_candidates);
-    let shared_matcher_fns = shared.values();
+    let shared = shared_tokens(&mode_candidates);
+    let shared_token_items = generate_shared_tokens(&shared);
+    let word_matcher_fns = generate_word_matchers(&mode_candidates);
     let mode_match_arms = mode_candidates
         .iter()
         .map(|(lex_state, candidates)| generate_mode_arm(*lex_state, candidates, &shared))
@@ -397,7 +400,26 @@ pub(crate) fn try_generate_lexer_with_table(
             new_sym < old_sym
         }
 
-        #(#shared_matcher_fns)*
+        /// SAFETY: `lexer` is the caller's lexer, not the copy that matchers read.
+        unsafe fn accept_match(
+            lexer: *mut adze::lex::TsLexer,
+            symbol: Option<u16>,
+            len: usize,
+        ) -> bool {
+            let Some(symbol) = symbol else {
+                return false;
+            };
+            unsafe {
+                let start = lexer_pos(lexer);
+                lexer_set_pos(lexer, start + len);
+                (*lexer).result_symbol = symbol;
+                ((*lexer).mark_end)(lexer);
+            }
+            true
+        }
+
+        #(#word_matcher_fns)*
+        #shared_token_items
 
         // SAFETY: Called by the GLR runtime which guarantees `state_ptr` is a valid
         // `*mut TsLexer` for the duration of the call.
@@ -1004,119 +1026,89 @@ impl CandidatePattern {
     }
 }
 
-fn shared_matcher_name(symbol_index: u16) -> Ident {
-    format_ident!("match_token_{}", symbol_index)
-}
-
-/// Emit the matcher of every token that several lexer modes accept as one
-/// function. Inlining it into each mode would make the generated source grow
-/// with modes times tokens, and compile time with it.
-fn shared_matchers(modes: &BTreeMap<u16, ModeCandidates>) -> BTreeMap<u16, TokenStream> {
-    let mut uses: BTreeMap<u16, (usize, &CandidatePattern)> = BTreeMap::new();
-    for candidate in modes.values().flat_map(|mode| &mode.eligible) {
-        uses.entry(candidate.symbol_index)
-            .or_insert((0, &candidate.pattern))
-            .0 += 1;
-    }
-    uses.into_iter()
-        .filter(|(_, (count, _))| *count > 1)
-        .map(|(symbol_index, (_, pattern))| {
-            let name = shared_matcher_name(symbol_index);
-            let match_expr = generate_match_expr(pattern, None);
-            let matcher = quote! {
-                // SAFETY: `lexer` is the live lexer that `lexer_fn` was called with.
-                // Patterns fill in constants, so a comparison can be redundant.
-                #[allow(
-                    clippy::bool_comparison,
-                    clippy::nonminimal_bool,
-                    clippy::overly_complex_bool_expr
-                )]
-                unsafe fn #name(lexer: *mut adze::lex::TsLexer) -> Option<usize> {
-                    unsafe { #match_expr }
-                }
-            };
-            (symbol_index, matcher)
-        })
-        .collect()
-}
-
 fn generate_mode_arm(
     lex_state: u16,
     mode: &ModeCandidates,
-    shared: &BTreeMap<u16, TokenStream>,
+    shared: &BTreeMap<u16, (u16, &LexCandidate)>,
 ) -> TokenStream {
     if mode.eligible.is_empty() {
         return quote! { #lex_state => false, };
     }
-    let boundary = mode.word_boundary.as_ref().map(|(word, longest)| {
-        // A rejected word may be retried at each subsequent byte during
-        // recovery. For greedy runs, one scalar past the longest literal
-        // settles every boundary in this mode without scanning the tail.
-        let matcher = generate_match_expr(word, Some(*longest));
-        quote! {
-            let word_len = ::std::cell::LazyCell::new(|| unsafe { #matcher });
-        }
-    });
-    // The order of the candidates does not decide between them, so those that
-    // allow no whitespace in front can share one condition.
-    let (immediate, ordinary): (Vec<_>, Vec<_>) = mode
+    let word = mode
+        .word_boundary
+        .as_ref()
+        .map(|(_, longest)| word_matcher_name(*longest));
+    // Immediate tokens allow no whitespace in front. They come last, so that
+    // the tokens allowed after whitespace are the start of the same list.
+    let (after_space, immediate): (Vec<_>, Vec<_>) = mode
         .eligible
         .iter()
-        .partition(|candidate| candidate.metadata.immediate);
-    let block = |candidate: &&LexCandidate| {
-        let shared = shared.contains_key(&candidate.symbol_index);
-        generate_candidate_block(candidate, boundary.is_some(), shared)
+        .filter_map(|candidate| shared.get(&candidate.symbol_index))
+        .partition(|(_, candidate)| !candidate.metadata.immediate);
+    let tokens = after_space
+        .iter()
+        .chain(&immediate)
+        .map(|(place, _)| place)
+        .collect::<Vec<_>>();
+    let own = mode
+        .eligible
+        .iter()
+        .filter(|candidate| !shared.contains_key(&candidate.symbol_index))
+        .collect::<Vec<_>>();
+
+    let mutable = (!own.is_empty()).then(|| quote! { mut });
+    let best_shared = if tokens.is_empty() {
+        quote! { (None, 0, i16::MIN) }
+    } else {
+        let word = match &word {
+            Some(word) => quote! { Some(#word) },
+            None => quote! { None },
+        };
+        let list = quote! { &[#(#tokens),*] };
+        let list = if immediate.is_empty() {
+            list
+        } else {
+            let allowed = after_space.len();
+            quote! { if after_separator { &(#list)[..#allowed] } else { #list } }
+        };
+        quote! { unsafe { match_shared_tokens(lexer, #list, #word) } }
     };
-    let mut candidate_blocks = ordinary.iter().map(block).collect::<Vec<_>>();
-    if !immediate.is_empty() {
-        let blocks = immediate.iter().map(block);
-        candidate_blocks.push(quote! { if !after_separator { #(#blocks)* } });
-    }
+    let boundary = word
+        .filter(|_| own.iter().any(|candidate| candidate.text_len.is_some()))
+        .map(|word| {
+            quote! { let word_len = ::std::cell::LazyCell::new(|| unsafe { #word(lexer) }); }
+        });
+    let candidate_blocks = own.iter().map(|candidate| {
+        let block = generate_candidate_block(candidate, boundary.is_some());
+        if candidate.metadata.immediate {
+            quote! { if !after_separator { #block } }
+        } else {
+            block
+        }
+    });
 
     quote! {
         #lex_state => {
-            let mut best_sym: Option<u16> = None;
-            let mut best_len: usize = 0;
-            let mut best_pri: i16 = i16::MIN;
+            let (#mutable best_sym, #mutable best_len, #mutable best_pri): (Option<u16>, usize, i16) = #best_shared;
 
             #boundary
             #(#candidate_blocks)*
 
             let _ = best_pri;
-
-            if let Some(sym) = best_sym {
-                unsafe {
-                    lexer_set_pos(outer, lexer_pos(outer) + best_len);
-                    (*outer).result_symbol = sym;
-                    ((*outer).mark_end)(outer);
-                }
-                true
-            } else {
-                false
-            }
+            unsafe { accept_match(outer, best_sym, best_len) }
         }
     }
 }
 
-fn generate_candidate_block(
-    candidate: &LexCandidate,
-    check_word: bool,
-    shared: bool,
-) -> TokenStream {
+fn generate_candidate_block(candidate: &LexCandidate, check_word: bool) -> TokenStream {
     let sym = candidate.symbol_index;
     let pri = candidate.metadata.lexical_priority;
-    let matched = if shared {
-        let name = shared_matcher_name(sym);
-        quote! { unsafe { #name(lexer) } }
-    } else {
-        let match_expr = generate_match_expr(&candidate.pattern, None);
-        quote! { (|| unsafe { #match_expr })() }
-    };
+    let match_expr = generate_match_expr(&candidate.pattern, None);
     let boundary = (check_word && candidate.text_len.is_some())
         .then(|| quote! { && word_len.is_none_or(|word| word <= len) });
 
     quote! {
-        match #matched {
+        match (|| unsafe { #match_expr })() {
             Some(len) if len > 0 #boundary => {
                 let replace = match best_sym {
                     None => true,
@@ -1684,11 +1676,14 @@ mod unicode_candidate_tests {
             "declarator lex state must not reject every token: {arm}"
         );
         assert!(
-            arm.contains("2u16"),
+            arm.contains("match_shared_tokens (lexer , & [0u16]"),
             "declarator mode must offer the identifier token: {arm}"
         );
-        // Both lex states offer the identifier, so they share its matcher.
-        assert!(arm.contains("match_token_2 (lexer)"), "{arm}");
+        // Both lex states offer the identifier, so it is their shared token.
+        assert!(
+            tokens.contains("[(2u16 , 0i16 , false , match_token_2)]"),
+            "{tokens}"
+        );
         let matcher = tokens
             .split("unsafe fn match_token_2")
             .nth(1)
@@ -2012,12 +2007,21 @@ mod unicode_candidate_tests {
             (0, mode(vec![candidate(1, "let"), candidate(2, ";")])),
             (1, mode(vec![candidate(2, ";")])),
         ]);
-        let shared = shared_matchers(&modes);
+        let shared = shared_tokens(&modes);
         assert_eq!(shared.keys().copied().collect::<Vec<_>>(), [2]);
+        let items = generate_shared_tokens(&shared).to_string();
+        assert_eq!(items.matches("fn match_token_2").count(), 1, "{items}");
+        assert!(
+            items.contains("[(2u16 , 0i16 , true , match_token_2)]"),
+            "{items}"
+        );
         for (state, mode) in &modes {
             let arm = generate_mode_arm(*state, mode, &shared).to_string();
-            assert!(arm.contains("match_token_2 (lexer)"), "{arm}");
-            assert!(!arm.contains("match_token_1"), "{arm}");
+            assert!(
+                arm.contains("match_shared_tokens (lexer , & [0u16] , None)"),
+                "{arm}"
+            );
+            assert!(!arm.contains("match_token_"), "{arm}");
         }
     }
 }

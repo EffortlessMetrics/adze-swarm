@@ -1,8 +1,9 @@
 //! Table-driven LR parser for hand-built grammars and parse tables.
 //!
 //! Generated `parse()` and `parse_document()` don't use it. It refuses a table
-//! with conflicts instead of picking one action. [`ParseNode`] is also the tree
-//! that generated documents are built from.
+//! with conflicts instead of picking one action.
+//! [`ParseNode`](crate::parser_v4::ParseNode) is also the tree that generated
+//! documents are built from.
 #![cfg_attr(feature = "strict_docs", allow(missing_docs))]
 
 use crate::arena_allocator::{ArenaMetrics, NodeHandle, TreeArena, TreeNode};
@@ -1401,7 +1402,10 @@ impl Parser {
         }
     }
 
-    /// Get the GLR parser statistics
+    /// Get the GLR parser statistics.
+    ///
+    /// This parser refuses tables with conflicts and follows one action at a
+    /// time, so it never forks or merges and every count stays zero.
     pub fn get_glr_stats(&self) -> &crate::glr_forest::GLRStats {
         self.glr_state.get_stats()
     }

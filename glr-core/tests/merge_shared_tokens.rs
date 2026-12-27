@@ -86,7 +86,8 @@ fn a_merged_state_does_not_take_text_from_another_stack() {
     let grammar = grammar();
     let (b, bc) = (token(&grammar, "b"), token(&grammar, "bc"));
     let unaware = build(&grammar, &LexicalInterference::new());
-    let aware = build(&grammar, &[(b, bc), (bc, b)].into());
+    // The lexer facts are directed: `bc` takes text from `b`, never the reverse.
+    let aware = build(&grammar, &[(bc, b)].into());
 
     // Without the lexical facts the states join and the valid input fails.
     assert!(!accepts(&grammar, &unaware, "pnbc"));

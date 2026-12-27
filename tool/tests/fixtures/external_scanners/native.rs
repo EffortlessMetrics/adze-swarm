@@ -288,3 +288,123 @@ fn oversized_starting_state_is_an_error() {
     OVERSIZED.set(true);
     assert!(breaks::parse("a\n").is_err());
 }
+
+/// Scans the letter whose place in the alphabet is the token's slot.
+#[derive(Default)]
+pub struct Letters;
+
+impl ExternalScanner for Letters {
+    fn scan(&mut self, lexer: &mut dyn Lexer, valid: &[bool]) -> Option<ScanResult> {
+        assert_eq!(valid.len(), 20);
+        let slot = usize::from(lexer.lookahead()?.checked_sub(b'a')?);
+        valid.get(slot)?.then_some(ScanResult {
+            symbol: slot as u16,
+            length: 1,
+        })
+    }
+
+    fn serialize(&self, _: &mut Vec<u8>) {}
+
+    fn deserialize(&mut self, _: &[u8]) {}
+}
+
+/// More tokens than the 16 bits of a lex mode mask. Tokens that no rule uses
+/// can appear anywhere. The ambiguous operator selects the GLR engine.
+#[adze::grammar("letters")]
+pub mod letters {
+    #[adze::external_scanner]
+    type Scanner = super::Letters;
+
+    #[adze::language]
+    #[derive(Debug)]
+    pub struct Program {
+        _start: T0,
+        pub value: Joined,
+    }
+
+    #[derive(Debug)]
+    pub enum Joined {
+        One(T16),
+        Two(Box<Joined>, T19, Box<Joined>),
+    }
+
+    #[adze::external]
+    #[derive(Debug)]
+    pub struct T0;
+    #[adze::external]
+    #[derive(Debug)]
+    pub struct T1;
+    #[adze::external]
+    #[derive(Debug)]
+    pub struct T2;
+    #[adze::external]
+    #[derive(Debug)]
+    pub struct T3;
+    #[adze::external]
+    #[derive(Debug)]
+    pub struct T4;
+    #[adze::external]
+    #[derive(Debug)]
+    pub struct T5;
+    #[adze::external]
+    #[derive(Debug)]
+    pub struct T6;
+    #[adze::external]
+    #[derive(Debug)]
+    pub struct T7;
+    #[adze::external]
+    #[derive(Debug)]
+    pub struct T8;
+    #[adze::external]
+    #[derive(Debug)]
+    pub struct T9;
+    #[adze::external]
+    #[derive(Debug)]
+    pub struct T10;
+    #[adze::external]
+    #[derive(Debug)]
+    pub struct T11;
+    #[adze::external]
+    #[derive(Debug)]
+    pub struct T12;
+    #[adze::external]
+    #[derive(Debug)]
+    pub struct T13;
+    #[adze::external]
+    #[derive(Debug)]
+    pub struct T14;
+    #[adze::external]
+    #[derive(Debug)]
+    pub struct T15;
+    #[adze::external]
+    #[derive(Debug)]
+    pub struct T16;
+    #[adze::external]
+    #[derive(Debug)]
+    pub struct T17;
+    #[adze::external]
+    #[derive(Debug)]
+    pub struct T18;
+    #[adze::external]
+    #[derive(Debug)]
+    pub struct T19;
+}
+
+#[test]
+fn a_scanner_can_have_more_than_16_tokens() {
+    fn count(value: &letters::Joined) -> usize {
+        match value {
+            letters::Joined::One(_) => 1,
+            letters::Joined::Two(left, _, right) => count(left) + count(right),
+        }
+    }
+    for (source, expected) in [("aq", 1), ("aqtqtq", 3), ("babqctdqb", 2)] {
+        let program = letters::parse(source).unwrap_or_else(|errors| panic!("{errors:?}"));
+        assert_eq!(count(&program.value), expected, "{source}");
+    }
+    // Slot 16 must not stand for slot 0, nor slot 19 for slot 3.
+    for source in ["qq", "aa", "aqd", "aqaq", "aqt"] {
+        let parsed = letters::parse(source);
+        assert_eq!(parsed.is_ok(), source == "aqd", "{source}");
+    }
+}

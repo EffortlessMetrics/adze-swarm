@@ -3,7 +3,7 @@
 use super::dfa::DfaPattern;
 use super::{
     CandidatePattern, LEXICAL_PRECEDENCE_STEP, LONGEST_MATCH_PREFIX, ascii_shorthand_classes,
-    pattern_to_candidate,
+    fixed_text_len, pattern_to_candidate, word_terminal,
 };
 use adze_ir::{Grammar, SymbolId, TokenPattern};
 use std::collections::{BTreeSet, HashSet};
@@ -20,6 +20,11 @@ const MAX_TOTAL_STATES: usize = 1 << 21;
 /// match, then the priority of equal matches. A pattern without an automaton
 /// is assumed to interfere with every token, and so are two patterns that
 /// would take too long to compare.
+///
+/// The declared word token also protects keywords in a mode that does not
+/// offer it: `if` is not found at the start of `iffy`. Offering the word ends
+/// that check. A keyword that outranks the word would then match, so such a
+/// pair is listed too.
 pub fn lexical_interference(grammar: &Grammar) -> BTreeSet<(SymbolId, SymbolId)> {
     let tokens: Vec<_> = grammar
         .tokens
@@ -29,35 +34,51 @@ pub fn lexical_interference(grammar: &Grammar) -> BTreeSet<(SymbolId, SymbolId)>
                 TokenPattern::String(text) => {
                     format!("{LONGEST_MATCH_PREFIX}{}", regex_syntax::escape(text))
                 }
-                // The matcher for these spellings also starts at `_`.
+                // The matcher for these spellings also starts at `_`, and it
+                // accepts every alphanumeric character.
                 TokenPattern::Regex(_)
                     if matches!(
                         pattern_to_candidate(&token.pattern, false),
                         Some(CandidatePattern::UnicodeIdentifier)
                     ) =>
                 {
-                    r"[_\p{XID_Start}][_\p{XID_Continue}]*".to_owned()
+                    r"[_\p{XID_Start}\p{Alphabetic}][_\p{XID_Continue}\p{Alphabetic}\p{N}\x{1AB0}-\x{1AFF}\x{1DC0}-\x{1DFF}\x{20D0}-\x{20FF}\x{FE20}-\x{FE2F}]*".to_owned()
                 }
                 TokenPattern::Regex(pattern) => pattern.clone(),
             };
             // Read the pattern as the generated lexer does.
             let automaton =
                 ascii_shorthand_classes(&pattern).and_then(|pattern| DfaPattern::lower(&pattern));
+            let text = match &token.pattern {
+                TokenPattern::String(_) => true,
+                TokenPattern::Regex(text) => fixed_text_len(text).is_some(),
+            };
             (
                 id,
                 automaton,
                 grammar.lexical_metadata_for(id).lexical_priority,
+                text,
             )
         })
         .collect();
+    let word = word_terminal(grammar);
     let mut pairs = BTreeSet::new();
     let mut budget = MAX_TOTAL_STATES;
-    for (added, added_dfa, added_rank) in &tokens {
-        for (present, present_dfa, present_rank) in &tokens {
+    for (added, added_dfa, added_rank, _) in &tokens {
+        for (present, present_dfa, present_rank, present_is_text) in &tokens {
             let wins = match (added_dfa, present_dfa) {
                 _ if added == present => false,
                 (Some(left), Some(right)) => {
-                    can_win(left, *added_rank, right, *present_rank, &mut budget)
+                    let ends_check = word == Some(*added)
+                        && *present_is_text
+                        && band(*present_rank) > band(*added_rank);
+                    // With these two ranks only a longer word counts.
+                    let (added_rank, present_rank) = if ends_check {
+                        (0, 1)
+                    } else {
+                        (*added_rank, *present_rank)
+                    };
+                    can_win(left, added_rank, right, present_rank, &mut budget)
                 }
                 _ => true,
             };
@@ -69,6 +90,13 @@ pub fn lexical_interference(grammar: &Grammar) -> BTreeSet<(SymbolId, SymbolId)>
     pairs
 }
 
+/// The precedence level of a priority. Rounded as in the generated lexer, so a
+/// small tie-breaking priority never reaches the next level.
+fn band(rank: i16) -> i32 {
+    let step = i32::from(LEXICAL_PRECEDENCE_STEP);
+    (i32::from(rank) + step / 2).div_euclid(step)
+}
+
 /// Whether some input matches both patterns and prefers `added`.
 fn can_win(
     added: &DfaPattern,
@@ -77,12 +105,6 @@ fn can_win(
     present_rank: i16,
     budget: &mut usize,
 ) -> bool {
-    // Rounded as in the generated lexer, so a small tie-breaking priority
-    // never reaches the next level.
-    let band = |rank: i16| {
-        let step = i32::from(LEXICAL_PRECEDENCE_STEP);
-        (i32::from(rank) + step / 2).div_euclid(step)
-    };
     let (added_band, present_band) = (band(added_rank), band(present_rank));
     if added_band < present_band {
         return false;
@@ -209,5 +231,50 @@ mod tests {
     fn test_a_pattern_without_an_automaton_interferes() {
         assert!(wins((r"a\b", 0), ("z", 0)));
         assert!(wins(("z", 0), (r"a\b", 0)));
+    }
+
+    fn token(grammar: &mut Grammar, id: u16, pattern: TokenPattern, lexical_priority: i16) {
+        let token = Token {
+            name: format!("t{id}"),
+            pattern,
+            fragile: false,
+        };
+        grammar.tokens.insert(SymbolId(id), token);
+        let metadata = LexicalMetadata {
+            immediate: false,
+            lexical_priority,
+        };
+        grammar.set_lexical_metadata(SymbolId(id), metadata);
+    }
+
+    #[test]
+    fn test_identifier_facts_follow_the_generated_matcher() {
+        let mut grammar = Grammar::new("identifier".into());
+        let identifier = TokenPattern::Regex(r"\p{XID_Start}\p{XID_Continue}*".into());
+        token(&mut grammar, 1, identifier, 1);
+        for (id, text) in [(2, "a\u{b2}"), (3, "a\u{20d0}"), (4, "\u{b2}")] {
+            token(&mut grammar, id, TokenPattern::String(text.into()), 0);
+        }
+        // `char::is_alphanumeric` accepts a superscript, but not as a start.
+        let beaten: Vec<_> = lexical_interference(&grammar)
+            .into_iter()
+            .filter(|(added, _)| *added == SymbolId(1))
+            .map(|(_, present)| present.0)
+            .collect();
+        assert_eq!(beaten, [2, 3]);
+    }
+
+    #[test]
+    fn test_offering_the_word_ends_the_keyword_check() {
+        let mut grammar = Grammar::new("word".into());
+        token(&mut grammar, 1, TokenPattern::Regex("[a-z]+".into()), 0);
+        token(&mut grammar, 2, TokenPattern::String("if".into()), 256);
+        token(&mut grammar, 3, TokenPattern::String("+".into()), 256);
+        let keyword = (SymbolId(1), SymbolId(2));
+        assert!(!lexical_interference(&grammar).contains(&keyword));
+        grammar.word_token = Some(SymbolId(1));
+        let pairs = lexical_interference(&grammar);
+        assert!(pairs.contains(&keyword));
+        assert!(!pairs.contains(&(SymbolId(1), SymbolId(3))));
     }
 }

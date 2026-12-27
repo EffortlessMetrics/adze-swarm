@@ -19,7 +19,6 @@ pub(super) fn token_expression(rule: &JsRule) -> Option<(LexicalLeaf, LexicalMet
     }
     let pattern = match rule {
         JsRule::String { value } => TokenPattern::String(value.clone()),
-        JsRule::Pattern { value } => TokenPattern::Regex(value.clone()),
         _ => {
             let mut text = LONGEST_MATCH_PREFIX.to_owned();
             expression(rule, &mut text)?;
@@ -36,17 +35,22 @@ pub(super) fn token_expression(rule: &JsRule) -> Option<(LexicalLeaf, LexicalMet
 fn unwrap_token(mut rule: &JsRule, wrapper_priority: i16) -> Option<(&JsRule, LexicalMetadata)> {
     let mut metadata = LexicalMetadata::default();
     let mut precedence = 0i32;
+    // Of adjacent precedences, the outer one counts. A token wrapper separates
+    // them, and then the inner one applies to the characters.
+    let mut decided = false;
     let mut wrapped = false;
     loop {
         match rule {
             JsRule::Token { content } => {
                 metadata.lexical_priority = wrapper_priority;
                 wrapped = true;
+                decided = false;
                 rule = content;
             }
             JsRule::ImmediateToken { content } => {
                 metadata.immediate = true;
                 wrapped = true;
+                decided = false;
                 rule = content;
             }
             // Associativity has no meaning inside a token.
@@ -55,7 +59,10 @@ fn unwrap_token(mut rule: &JsRule, wrapper_priority: i16) -> Option<(&JsRule, Le
             | JsRule::PrecRight { value, content }
                 if wrapped =>
             {
-                precedence = *value;
+                if !decided {
+                    precedence = *value;
+                    decided = true;
+                }
                 rule = content;
             }
             _ => break,
@@ -190,5 +197,46 @@ mod tests {
             assert!(import.is_match(inside), "{pattern}");
             assert!(!import.is_match(outside), "{pattern}");
         }
+    }
+
+    fn token(content: JsRule) -> JsRule {
+        JsRule::Token {
+            content: Box::new(content),
+        }
+    }
+
+    fn prec(value: i32, content: JsRule) -> JsRule {
+        JsRule::Prec {
+            value,
+            content: Box::new(content),
+        }
+    }
+
+    fn pattern(value: &str) -> JsRule {
+        JsRule::Pattern {
+            value: value.into(),
+        }
+    }
+
+    #[test]
+    fn test_the_outer_of_adjacent_precedences_counts() {
+        let level = |rule: &JsRule| imported_token(rule).unwrap().1.lexical_priority;
+        for (rule, expected) in [
+            (token(prec(2, prec(0, pattern("a")))), 2),
+            (token(prec(0, prec(2, pattern("a")))), 0),
+            (token(prec(2, token(prec(1, pattern("a"))))), 1),
+        ] {
+            assert_eq!(level(&rule), expected * LEXICAL_PRECEDENCE_STEP);
+        }
+    }
+
+    #[test]
+    fn test_a_ranked_pattern_takes_its_longest_match() {
+        let rule = token(prec(3, pattern("0|0x[0-9]+")));
+        let (LexicalLeaf::Single(TokenPattern::Regex(text)), _) = token_expression(&rule).unwrap()
+        else {
+            panic!("one regular expression");
+        };
+        assert!(text.starts_with(LONGEST_MATCH_PREFIX), "{text}");
     }
 }

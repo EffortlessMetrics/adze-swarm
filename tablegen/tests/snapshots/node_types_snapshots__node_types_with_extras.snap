@@ -16,5 +16,13 @@ expression: output
         }
       ]
     }
+  },
+  {
+    "type": "num",
+    "named": true
+  },
+  {
+    "type": "ws",
+    "named": true
   }
 ]

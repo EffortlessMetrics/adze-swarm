@@ -259,8 +259,8 @@ Without an `external_scanner` item, the build looks for a
 [C scanner](#use-a-tree-sitter-c-scanner). If there is none, the parser uses
 the Rust scanner registered under the grammar's name.
 
-A token that a rule uses can't also be `#[adze::extra]`, and a grammar can
-have at most 16 external tokens. The build reports an error for both.
+A token that a rule uses can't also be `#[adze::extra]`. The build reports an
+error.
 
 The [external word example](../../example/src/external_word_example.rs)
 declares three such tokens and has no scanner, so no input can produce them.

@@ -798,24 +798,22 @@ fn stop_after_first_dfs() {
 
 #[test]
 fn stop_after_two_dfs() {
-    // In DFS, Stop only returns from current walk_node; parent loop continues siblings
     let (root, source) = sample_tree();
     let walker = TreeWalker::new(&source);
     let mut v = StopAfterN::new(2);
     walker.walk(&root, &mut v);
-    // root(10)->Continue, a(1)->Stop, mid(11)->Stop, d(4)->Stop
-    assert_eq!(v.seen, vec![10, 1, 11, 4]);
+    // root(10)->Continue, a(1)->Stop
+    assert_eq!(v.seen, vec![10, 1]);
 }
 
 #[test]
 fn stop_after_three_dfs() {
-    // Stop at count=3 prevents mid's children but siblings still visited
     let (root, source) = sample_tree();
     let walker = TreeWalker::new(&source);
     let mut v = StopAfterN::new(3);
     walker.walk(&root, &mut v);
-    // root(10)->Continue, a(1)->Continue, mid(11)->Stop, d(4)->Stop
-    assert_eq!(v.seen, vec![10, 1, 11, 4]);
+    // root(10)->Continue, a(1)->Continue, mid(11)->Stop
+    assert_eq!(v.seen, vec![10, 1, 11]);
 }
 
 #[test]

@@ -52,7 +52,6 @@ shared_seams = [
     "runtime/src/decoder/productions.rs",
     "runtime/src/glr_streaming_internal_lexer.rs",
     "runtime/src/glr_streaming_runtime.rs",
-    "runtime/src/glr_streaming_runtime/fixed_tokens.rs",
     "runtime/src/glr_streaming_runtime/packed.rs",
     "runtime/src/pure_parser/helpers.rs",
     "runtime/src/pure_parser/mod.rs",

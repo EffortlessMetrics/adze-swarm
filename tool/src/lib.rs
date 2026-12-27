@@ -34,8 +34,10 @@ pub use pure_rust_builder::{
 
 /// Command-line interface for the adze build tool.
 #[cfg(feature = "cli")]
+#[doc(hidden)]
 pub mod cli;
 /// Build system integration for external scanners.
+#[doc(hidden)]
 pub mod scanner_build;
 
 /// Error types for the build tool.

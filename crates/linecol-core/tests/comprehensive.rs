@@ -246,3 +246,9 @@ fn long_line() {
     assert_eq!(lc.line, 0);
     assert_eq!(lc.column(500), 500);
 }
+
+#[test]
+fn display_names_the_line_start_as_a_byte_offset() {
+    let lc = LineCol::at_position(b"hello\nworld", 8);
+    assert_eq!(lc.to_string(), "line 1 (starts at byte 6)");
+}

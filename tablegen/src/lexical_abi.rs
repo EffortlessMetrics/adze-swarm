@@ -8,14 +8,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::abi::create_symbol_metadata;
 
-/// The native runtime consumes one u16 bit per external scanner slot.
+/// A scanner reports its slot plus one in 16 bits, and `u16::MAX` marks a
+/// missing result.
 pub(crate) fn check_scanner_slots(grammar: &Grammar) -> crate::Result<()> {
-    if grammar.externals.len() > u16::BITS as usize {
+    let most = usize::from(u16::MAX) - 1;
+    if grammar.externals.len() > most {
         return Err(crate::TableGenError::InvalidTable(format!(
-            "grammar '{}' declares {} external scanner slots. Native lex modes support at most {}",
+            "grammar '{}' declares {} external scanner slots. A scanner result supports at most {most}",
             grammar.name,
             grammar.externals.len(),
-            u16::BITS
         )));
     }
     Ok(())
