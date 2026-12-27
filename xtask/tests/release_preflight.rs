@@ -320,6 +320,22 @@ impl ReleaseFixture {
             fixture.script(&format!("scripts/{name}"), "printf 'leaf\\ntop\\n'");
         }
         fixture.script("scripts/validate-release-surface.sh", "exit 0");
+        // Serve the archive that crates.io would, and keep git off the network.
+        fixture.script(
+            "bin/curl",
+            r#"name="${!#}"; name="${name##*/}"; name="${name%.crate}"
+dir="$(mktemp -d)"; mkdir "$dir/$name"
+printf '{"git":{"sha1":"%s"}}' "$ARCHIVE_COMMIT" > "$dir/$name/.cargo_vcs_info.json"
+tar -czf - -C "$dir" "$name"; rm -rf "$dir""#,
+        );
+        fixture.script(
+            "bin/git",
+            r#"case "$1" in
+  ls-remote) exit 2 ;;
+  push) exit 0 ;;
+esac
+PATH="${PATH#*:}" exec git "$@""#,
+        );
         fixture.script(
             "bin/cargo",
             r#"printf '%s|%s\n' "$PWD" "$*" >> "$CARGO_LOG"
@@ -370,6 +386,10 @@ esac"#,
             .env("PATH", path)
             .env("CARGO_LOG", &log)
             .env("PUBLISHED", published)
+            .env(
+                "ARCHIVE_COMMIT",
+                fs::read_to_string(self.path("commit")).unwrap_or_default(),
+            )
             .env("SLEEP_SECS", "0")
             .env_remove("CARGO_TARGET_DIR")
             .output()
@@ -401,6 +421,10 @@ fn test_release_rejects_wrong_version_and_wrong_repository_before_publishing() {
         assert!(text.contains(expected), "{args:?}: {text}");
         assert!(!log.contains("|publish"), "{args:?}: {log}");
     }
+    let mirror = ReleaseFixture::new("https://mirror.example/EffortlessMetrics/adze.git");
+    let (success, text, log) = mirror.run("release.sh", &["1.2.3"], "none");
+    assert!(!success, "{text}");
+    assert!(!log.contains("|publish"), "{log}");
     let (success, text, log) = swarm.run("release.sh", &["--dry-run", "1.2.3"], "none");
     assert!(success, "{text}");
     assert!(!log.contains("|publish"), "{log}");
@@ -409,17 +433,29 @@ fn test_release_rejects_wrong_version_and_wrong_repository_before_publishing() {
 #[cfg(unix)]
 #[test]
 fn test_release_resumes_after_a_partial_publish() {
-    // A local bare repository stands in for GitHub. Its path ends in the
-    // owner and name that the origin check looks for.
-    let remote = tempfile::tempdir().unwrap();
-    let bare = remote.path().join("EffortlessMetrics/adze");
-    let public = ReleaseFixture::new(bare.to_str().unwrap());
-    public.git(&["init", "-q", "--bare", bare.to_str().unwrap()]);
+    let public = ReleaseFixture::new("https://github.com/EffortlessMetrics/adze.git");
     for (key, value) in [("user.name", "t"), ("user.email", "t@example.com")] {
         public.git(&["config", key, value]);
     }
     public.git(&["commit", "-q", "--allow-empty", "-m", "release"]);
 
+    // The uploaded archive came from another commit, so nothing may follow it.
+    fs::write(public.path("commit"), "0123456789").unwrap();
+    let (success, text, log) = public.run("release.sh", &["1.2.3"], "leaf@1.2.3");
+    assert!(!success, "{text}");
+    assert!(text.contains("came from 0123456789"), "{text}");
+    assert!(!log.contains("|publish"), "{log}");
+
+    let head = Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(public.root.path())
+        .output()
+        .unwrap();
+    fs::write(
+        public.path("commit"),
+        String::from_utf8(head.stdout).unwrap().trim(),
+    )
+    .unwrap();
     let (success, text, log) = public.run("release.sh", &["1.2.3"], "leaf@1.2.3");
     assert!(success, "{text}");
     assert!(text.contains("Skipping leaf 1.2.3"), "{text}");
@@ -469,6 +505,13 @@ fn test_update_versions_changes_only_release_crates_and_their_dependents() {
     );
     fixture.git(&["add", "."]);
 
+    let before = fs::read_to_string(fixture.path("top/Cargo.toml")).unwrap();
+    for invalid in ["1.3.0-rc..1", "01.3.0", "1.3.0-01", "1.3"] {
+        let (success, text, _) = fixture.run("update-versions.sh", &[invalid], "none");
+        assert!(!success, "{invalid}: {text}");
+        let after = fs::read_to_string(fixture.path("top/Cargo.toml")).unwrap();
+        assert_eq!(after, before, "{invalid}");
+    }
     let (success, text, _) = fixture.run("update-versions.sh", &["1.3.0"], "none");
     assert!(success, "{text}");
     let read = |name: &str| fs::read_to_string(fixture.path(name).join("Cargo.toml")).unwrap();

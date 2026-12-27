@@ -17,7 +17,11 @@ import tomllib
 from pathlib import Path
 
 version, crates = sys.argv[1], set(sys.argv[2].split())
-if not re.fullmatch(r"\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?", version):
+# Check the full SemVer grammar first. Cargo cannot read the release graph for
+# a second attempt once a manifest holds a version that it rejects.
+number = r"(?:0|[1-9][0-9]*)"
+label = rf"(?:{number}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+if not re.fullmatch(rf"{number}(?:\.{number}){{2}}(?:-{label}(?:\.{label})*)?", version):
     sys.exit(f"Not a release version: {version}")
 
 files = subprocess.check_output(["git", "ls-files", "-z", "*Cargo.toml"], text=True)

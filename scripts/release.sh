@@ -51,7 +51,8 @@ done
 # docs/reference/PUBLISH_CHECKLIST.md: publish only from public adze.
 if ! $DRY_RUN; then
   origin="$(git remote get-url origin)"
-  if [[ ! "${origin%.git}" =~ [/:][Ee]ffortless[Mm]etrics/adze$ ]]; then
+  public='^(https://([^@/]+@)?github\.com/|(ssh://)?git@github\.com[:/])effortlessmetrics/adze(\.git)?/?$'
+  if [[ ! "${origin,,}" =~ $public ]]; then
     echo "Error: publish from EffortlessMetrics/adze, not ${origin}." >&2
     exit 1
   fi
@@ -90,13 +91,34 @@ fi
 # Allow SLEEP_SECS override
 SLEEP_SECS="${SLEEP_SECS:-75}"
 
+# A failed run can stop partway. Skip what it already uploaded, but only if
+# those archives came from this commit. Cargo records the commit in each one.
+# Check them all before uploading anything, so the tag matches every crate.
+declare -A ALREADY_PUBLISHED=()
+if ! $DRY_RUN; then
+  head="$(git rev-parse HEAD)"
+  for crate in "${CRATES_TO_PUBLISH[@]}"; do
+    if ! cargo info --registry crates-io "${crate}@${release_version}" >/dev/null 2>&1; then
+      continue
+    fi
+    source_commit="$(curl -fsSL "https://static.crates.io/crates/${crate}/${crate}-${release_version}.crate" \
+      | tar -xzOf - "${crate}-${release_version}/.cargo_vcs_info.json" \
+      | jq -r 'if .git.dirty then "a modified checkout" else .git.sha1 // "" end')" || source_commit=""
+    if [[ "$source_commit" != "$head" ]]; then
+      echo "Error: ${crate} ${release_version} on crates.io came from ${source_commit:-an unknown commit}, not ${head}." >&2
+      echo "Resume from the original commit, or release a new version." >&2
+      exit 1
+    fi
+    ALREADY_PUBLISHED["$crate"]=1
+  done
+fi
+
 publish() {
   crate=$1
   if $DRY_RUN; then
     echo "DRY RUN: cargo publish --locked --registry crates-io -p ${crate}"
   else
-    # A failed run can stop partway. Skip what it already uploaded.
-    if cargo info --registry crates-io "${crate}@${release_version}" >/dev/null 2>&1; then
+    if [[ -n "${ALREADY_PUBLISHED[$crate]+x}" ]]; then
       echo "Skipping ${crate} ${release_version}: already on crates.io"
       return
     fi
