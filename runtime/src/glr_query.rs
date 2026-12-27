@@ -5,7 +5,7 @@
 // Implements Tree-sitter's query language for pattern matching on GLR trees
 
 use adze_ir::{Grammar, SymbolId};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt;
 use std::ops::Range;
 
@@ -561,6 +561,40 @@ struct QueryMatches<'a> {
     captures: Vec<QueryCapture>,
 }
 
+/// Pairs of pattern and node child from which matching has failed.
+///
+/// Some patterns can fail from one child and still match from a later one,
+/// so no single limit covers them. A pair costs one bit, and only patterns
+/// that failed have a row.
+#[derive(Default)]
+pub(crate) struct FailedCursors {
+    rows: Vec<Vec<u64>>,
+}
+
+impl FailedCursors {
+    pub(crate) fn contains(&self, pattern: usize, cursor: usize) -> bool {
+        self.rows
+            .get(pattern)
+            .and_then(|row| row.get(cursor / 64))
+            .is_some_and(|word| word >> (cursor % 64) & 1 == 1)
+    }
+
+    pub(crate) fn insert(&mut self, pattern: usize, cursor: usize) {
+        if self.rows.len() <= pattern {
+            self.rows.resize_with(pattern + 1, Vec::new);
+        }
+        let Some(row) = self.rows.get_mut(pattern) else {
+            return;
+        };
+        if row.len() <= cursor / 64 {
+            row.resize(cursor / 64 + 1, 0);
+        }
+        if let Some(word) = row.get_mut(cursor / 64) {
+            *word |= 1 << (cursor % 64);
+        }
+    }
+}
+
 /// One pattern child whose later siblings are still being matched.
 struct SequenceFrame<'p> {
     pattern: &'p PatternChild,
@@ -569,7 +603,8 @@ struct SequenceFrame<'p> {
     node_idx: usize,
     /// First node child not yet tried.
     cursor: usize,
-    /// Every choice from this node child on has already failed.
+    /// Matching this node child or a later one first has already failed.
+    /// A run must start at `node_idx` and does not use this.
     limit: usize,
     /// Set once the choice that a quantifier offers only once was used.
     last_choice_taken: bool,
@@ -691,8 +726,8 @@ impl<'a> QueryMatches<'a> {
         //
         // Only a `+` must start exactly at its cursor. Once none remains, a
         // later cursor has fewer choices, so one limit per pattern records
-        // every failure instead of an entry per pattern and node child.
-        let mut failed = HashSet::new();
+        // every failure. Up to the last `+` each pair is recorded on its own.
+        let mut failed = FailedCursors::default();
         let mut exhausted_from = vec![usize::MAX; pattern_children.len()];
         let monotonic_from = pattern_children
             .iter()
@@ -706,15 +741,16 @@ impl<'a> QueryMatches<'a> {
                 let Some(pattern) = pattern_children.get(pattern_idx) else {
                     return true;
                 };
-                let limit = if pattern_idx < monotonic_from {
-                    usize::MAX
+                let limit = exhausted_from
+                    .get(pattern_idx)
+                    .copied()
+                    .unwrap_or(usize::MAX);
+                let has_failed = if pattern_idx < monotonic_from {
+                    failed.contains(pattern_idx, node_idx)
                 } else {
-                    exhausted_from
-                        .get(pattern_idx)
-                        .copied()
-                        .unwrap_or(usize::MAX)
+                    node_idx >= limit
                 };
-                if node_idx < limit && !failed.contains(&(pattern_idx, node_idx)) {
+                if !has_failed {
                     open.push(SequenceFrame {
                         pattern,
                         pattern_idx,
@@ -736,8 +772,17 @@ impl<'a> QueryMatches<'a> {
                 // Leave the captures as they were before this suffix.
                 self.captures.truncate(frame.captured);
                 if frame.pattern_idx < monotonic_from {
-                    failed.insert((frame.pattern_idx, frame.node_idx));
-                } else if let Some(limit) = exhausted_from.get_mut(frame.pattern_idx) {
+                    // A run that starts inside this one ends where it does,
+                    // so every later start has failed with it.
+                    let last = match frame.pattern.quantifier {
+                        Quantifier::One | Quantifier::ZeroOrOne => frame.node_idx,
+                        Quantifier::ZeroOrMore | Quantifier::OneOrMore => frame.cursor,
+                    };
+                    for start in frame.node_idx..=last {
+                        failed.insert(frame.pattern_idx, start);
+                    }
+                }
+                if let Some(limit) = exhausted_from.get_mut(frame.pattern_idx) {
                     *limit = frame.node_idx.min(*limit);
                 }
                 open.pop();
@@ -760,7 +805,14 @@ impl<'a> QueryMatches<'a> {
                     return None;
                 }
                 frame.last_choice_taken = true;
-                self.next_matching_child(pattern, node_children, frame.node_idx..frame.limit)
+                // Only the first match of an earlier attempt was tried, so
+                // its limit says nothing about a start at or after it.
+                let end = if frame.node_idx < frame.limit {
+                    frame.limit
+                } else {
+                    node_children.len()
+                };
+                self.next_matching_child(pattern, node_children, frame.node_idx..end)
             }
             Quantifier::ZeroOrOne => {
                 // Try matching, but also try skipping this pattern
@@ -999,5 +1051,19 @@ mod tests {
         let pattern = &query.patterns[0];
         assert_eq!(pattern.root.children.len(), 1);
         assert_eq!(pattern.root.children[0].quantifier, Quantifier::ZeroOrMore);
+    }
+
+    #[test]
+    fn test_pairs_are_independent_across_word_boundaries() {
+        let mut failed = FailedCursors::default();
+        assert!(!failed.contains(3, 64));
+        for cursor in [0, 63, 64, 200] {
+            failed.insert(3, cursor);
+        }
+        let found: Vec<_> = (0..300)
+            .filter(|&cursor| failed.contains(3, cursor))
+            .collect();
+        assert_eq!(found, [0, 63, 64, 200]);
+        assert!((0..300).all(|cursor| !failed.contains(2, cursor) && !failed.contains(4, cursor)));
     }
 }

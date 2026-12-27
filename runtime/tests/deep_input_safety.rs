@@ -303,6 +303,25 @@ fn test_forest_query_optional_children_do_not_multiply() {
 }
 
 #[test]
+fn test_forest_query_retries_a_required_child_after_a_longer_run() {
+    let grammar = letters();
+    let node = |symbol, children| glr_query::Subtree {
+        symbol: SymbolId(symbol),
+        children,
+        start_byte: 0,
+        end_byte: 0,
+    };
+    // Taking the second `a` as the required child fails, because `(b)+`
+    // must follow it directly. The third one fits.
+    let children = [1, 1, 1, 2].map(|symbol| node(symbol, vec![])).to_vec();
+    let query = glr_query::QueryParser::new(&grammar, "(b (a)+ (a) (b)+)")
+        .parse()
+        .unwrap();
+    let cursor = glr_query::QueryCursor::new();
+    assert_eq!(cursor.matches(&query, &node(2, children)).count(), 1);
+}
+
+#[test]
 fn test_wide_queries_match_on_a_small_stack() {
     with_stack(256, || {
         let grammar = letters();

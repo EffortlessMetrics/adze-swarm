@@ -7,10 +7,11 @@ use super::schema_identity;
 use super::schema_identity::QuerySchemaError;
 #[cfg(feature = "query")]
 use crate::document::{AdzeDocument, NodeId};
+use crate::glr_query::FailedCursors;
 use crate::parser_v4::ParseNode;
 use adze_glr_core::SymbolMetadata;
 use adze_ir::SymbolId;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
 
 /// A match of a query pattern
@@ -386,12 +387,14 @@ impl<N> MatchState<N> {
 /// Captures affect only the final predicate and range checks.
 struct ChildSearch<'a> {
     consumed: &'a [usize],
+    child_count: usize,
     // A failed suffix at this cursor cannot succeed with different captures.
-    failed: HashSet<Continuation>,
+    failed: FailedCursors,
+    failed_anchored: FailedCursors,
     // After backtracking past an occurrence, every nonempty continuation
     // from it in the same run has failed. This includes anchored runs that
     // cannot mark the entire remaining child sequence as exhausted.
-    failed_occurrences: HashSet<(usize, usize)>,
+    failed_occurrences: FailedCursors,
     // A failed unanchored search has exhausted every nonempty start from
     // its cursor to the end. Empty choices must still use their own cursor.
     exhausted_from: Vec<usize>,
@@ -406,20 +409,44 @@ impl ChildSearch<'_> {
             self.exhausted_from
                 .get(at.pattern_idx)
                 .is_some_and(|&limit| at.node_idx >= limit)
+        } else if at.anchored_next {
+            self.failed_anchored.contains(at.pattern_idx, at.node_idx)
         } else {
-            self.failed.contains(&at)
+            self.failed.contains(at.pattern_idx, at.node_idx)
         }
     }
 
-    /// One limit per pattern records these failures. A set could hold a
-    /// cursor for every pair of pattern and node child.
+    /// Whether the patterns after `pattern_idx` failed past this occurrence.
+    fn occurrence_has_failed(&self, pattern_idx: usize, index: usize) -> bool {
+        if pattern_idx + 1 < self.anchor_free_from {
+            return self.failed_occurrences.contains(pattern_idx, index);
+        }
+        // Before any failure the limit is the child count. The patterns
+        // left over may all be absent there, so it does not count as one.
+        self.exhausted_from
+            .get(pattern_idx + 1)
+            .is_some_and(|&limit| limit < self.child_count && index + 1 >= limit)
+    }
+
+    fn record_failed_occurrence(&mut self, pattern_idx: usize, index: usize) {
+        if pattern_idx + 1 < self.anchor_free_from {
+            self.failed_occurrences.insert(pattern_idx, index);
+        }
+    }
+
+    /// One limit per pattern records these failures.
     fn is_monotonic(&self, at: Continuation) -> bool {
         !at.anchored_next && at.pattern_idx >= self.anchor_free_from
     }
 
     fn record_failure(&mut self, at: Continuation) {
         if !self.is_monotonic(at) {
-            self.failed.insert(at);
+            let failed = if at.anchored_next {
+                &mut self.failed_anchored
+            } else {
+                &mut self.failed
+            };
+            failed.insert(at.pattern_idx, at.node_idx);
         }
         if !at.anchored_next
             && let Some(limit) = self.exhausted_from.get_mut(at.pattern_idx)
@@ -430,7 +457,7 @@ impl ChildSearch<'_> {
 }
 
 /// Where the rest of a child sequence is matched from.
-#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Default)]
 struct Continuation {
     pattern_idx: usize,
     node_idx: usize,
@@ -1062,8 +1089,10 @@ impl<'a> QueryMatcher<'a> {
     {
         let mut search = ChildSearch {
             consumed,
-            failed: HashSet::new(),
-            failed_occurrences: HashSet::new(),
+            child_count: parent.child_count(),
+            failed: FailedCursors::default(),
+            failed_anchored: FailedCursors::default(),
+            failed_occurrences: FailedCursors::default(),
             exhausted_from: vec![parent.child_count(); pattern_children.len()],
             anchor_free_from: pattern_children
                 .iter()
@@ -1229,9 +1258,7 @@ impl<'a> QueryMatcher<'a> {
             Choice::Node { node, field } => {
                 // The longest run failed. Give back its last occurrence.
                 if let Some((end, _)) = frame.occurrences.pop() {
-                    search
-                        .failed_occurrences
-                        .insert((frame.at.pattern_idx, end - 1));
+                    search.record_failed_occurrence(frame.at.pattern_idx, end - 1);
                 }
                 while frame.occurrences.is_empty() {
                     // Later starts inside the same contiguous run have a subset
@@ -1340,7 +1367,7 @@ impl<'a> QueryMatcher<'a> {
         // Keep one delta per occurrence, never a copy of the whole prefix.
         let mut run = Vec::new();
         for index in range {
-            if search.failed_occurrences.contains(&(pattern_idx, index)) {
+            if search.occurrence_has_failed(pattern_idx, index) {
                 break;
             }
             let Some(child) = parent.child(index) else {

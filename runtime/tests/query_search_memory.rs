@@ -87,22 +87,43 @@ fn test_dense_sibling_search_uses_linear_memory() {
     let tree = node(1, vec![node(2, vec![]); SIBLINGS]);
     let forest = subtree(1, vec![subtree(2, vec![]); SIBLINGS]);
 
-    let required = format!("(a {})", "(b) ".repeat(SIBLINGS));
-    let refused = format!("(a {} (c))", "(b)? ".repeat(SIBLINGS));
-    for (text, expected) in [(required, 1), (refused, 0)] {
-        let query = compile_query(&text, &grammar).unwrap();
-        let peak = peak_bytes(|| {
-            assert_eq!(QueryMatcher::new(&query).matches(&tree).len(), expected);
-        });
-        assert!(peak < LIMIT, "{expected} matches held {peak} bytes");
+    let row = |term: &str, end: &str| format!("(a {}{end})", term.repeat(SIBLINGS));
+    let both = [
+        (row("(b) ", ""), 1),
+        (row("(b)? ", "(c)"), 0),
+        (row("(b)* ", "(c)"), 0),
+        (row("(b)? ", "(c)+"), 0),
+        (row("(b)* ", "(c)+"), 0),
+    ];
+    // An anchor or a `+` can fail at one child and still match later.
+    let anchored = [
+        (row("(b)? ", ". (c)"), 0),
+        (row("(b)* ", ". (c)"), 0),
+        (row(". (b)? ", "(c)"), 0),
+    ];
 
-        let query = glr_query::QueryParser::new(&grammar, &text)
-            .parse()
-            .unwrap();
+    // The first terms and the last ones, without the repetition between.
+    let shape = |text: &str| format!("{}...{}", &text[..12], &text[text.len() - 12..]);
+
+    let mut over = Vec::new();
+    for (text, expected) in both.iter().chain(&anchored) {
+        let query = compile_query(text, &grammar).unwrap();
+        let peak = peak_bytes(|| {
+            assert_eq!(QueryMatcher::new(&query).matches(&tree).len(), *expected);
+        });
+        if peak >= LIMIT {
+            over.push(("QueryMatcher", shape(text), peak));
+        }
+    }
+    for (text, expected) in &both {
+        let query = glr_query::QueryParser::new(&grammar, text).parse().unwrap();
         let peak = peak_bytes(|| {
             let cursor = glr_query::QueryCursor::new();
-            assert_eq!(cursor.matches(&query, &forest).count(), expected);
+            assert_eq!(cursor.matches(&query, &forest).count(), *expected);
         });
-        assert!(peak < LIMIT, "{expected} forest matches held {peak} bytes");
+        if peak >= LIMIT {
+            over.push(("glr_query", shape(text), peak));
+        }
     }
+    assert!(over.is_empty(), "{over:?}");
 }
