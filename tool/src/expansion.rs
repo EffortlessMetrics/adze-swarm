@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use adze_common::*;
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
-use syn::{parse::Parse, punctuated::Punctuated, spanned::Spanned, *};
+use syn::{ext::IdentExt, parse::Parse, punctuated::Punctuated, spanned::Spanned, *};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::error::{Result as ToolResult, ToolError};
@@ -215,11 +215,27 @@ fn missing_matcher_error(attrs: &[Attribute]) -> Option<ToolError> {
     Some(syn::Error::new_spanned(attr, MISSING_MATCHER).into())
 }
 
-fn delimiter_field(attrs: &[Attribute]) -> Option<FieldThenParams> {
+fn delimiter_fields(attrs: &[Attribute]) -> impl Iterator<Item = syn::Result<FieldThenParams>> {
     attrs
         .iter()
-        .find(|attr| attr.path() == &syn::parse_quote!(adze::delimited))
-        .and_then(|attr| attr.parse_args_with(FieldThenParams::parse).ok())
+        .filter(|attr| attr.path() == &syn::parse_quote!(adze::delimited))
+        .map(|attr| {
+            attr.parse_args_with(FieldThenParams::parse)
+                .map_err(|error| {
+                    syn::Error::new(
+                        error.span(),
+                        format!(
+                            "invalid #[adze::delimited]: {error}. Write a matcher and a type, \
+                             such as `#[adze::delimited(#[adze::leaf(text = \",\")] ())]`"
+                        ),
+                    )
+                })
+        })
+}
+
+/// The delimiter that applies, which is the first one declared.
+fn delimiter_field(attrs: &[Attribute]) -> syn::Result<Option<FieldThenParams>> {
+    delimiter_fields(attrs).next().transpose()
 }
 
 fn gen_field(
@@ -416,7 +432,7 @@ fn gen_field(
             lexical,
         )?;
 
-        let delimited_params = delimiter_field(&leaf_attrs);
+        let delimited_params = delimiter_field(&leaf_attrs)?;
 
         // A named delimiter is a real grammar child. Promoting it would
         // require a corresponding unfielded child grant on the source owner.
@@ -779,19 +795,18 @@ fn check_container_inner_type(mut ty: &Type) -> ToolResult<()> {
         let syn::PathArguments::AngleBracketed(arguments) = &segment.arguments else {
             return Ok(());
         };
+        // `r#Vec` names the same type as `Vec`.
+        let name = segment.ident.unraw();
         if !["Vec", "Option", "Box", "Spanned"]
             .iter()
-            .any(|container| segment.ident == container)
+            .any(|container| name == container)
         {
             return Ok(());
         }
         let Some(syn::GenericArgument::Type(inner)) = arguments.args.first() else {
             return Err(syn::Error::new(
                 segment.ident.span(),
-                format!(
-                    "`{0}` needs an inner type here, such as `{0}<Expression>`",
-                    segment.ident
-                ),
+                format!("`{name}` needs an inner type here, such as `{name}<Expression>`"),
             )
             .into());
         };
@@ -799,13 +814,42 @@ fn check_container_inner_type(mut ty: &Type) -> ToolResult<()> {
     }
 }
 
-/// Check a field's containers, and those of a delimiter nested in its attributes.
-fn check_field_containers(field: &syn::Field) -> ToolResult<()> {
-    check_container_inner_type(&field.ty)?;
-    match delimiter_field(&field.attrs) {
-        Some(delimiter) => check_field_containers(&delimiter.field),
-        None => Ok(()),
+/// Refuse `#[adze::r#leaf]` and the like. Attributes are matched by their
+/// plain spelling, so the raw one would be ignored.
+fn check_attribute_spelling(attrs: &[Attribute]) -> ToolResult<()> {
+    for attr in attrs {
+        let segments = &attr.path().segments;
+        if segments.len() != 2
+            || segments
+                .first()
+                .is_none_or(|first| first.ident.unraw() != "adze")
+        {
+            continue;
+        }
+        if let Some(raw) = segments
+            .iter()
+            .find(|segment| segment.ident != segment.ident.unraw())
+        {
+            let plain = raw.ident.unraw();
+            return Err(syn::Error::new(
+                raw.ident.span(),
+                format!("write `{plain}` instead of `r#{plain}` in this attribute"),
+            )
+            .into());
+        }
     }
+    Ok(())
+}
+
+/// Check a field's attributes and containers, and those of a delimiter nested
+/// in its attributes.
+fn check_field(field: &syn::Field) -> ToolResult<()> {
+    check_attribute_spelling(&field.attrs)?;
+    check_container_inner_type(&field.ty)?;
+    for delimiter in delimiter_fields(&field.attrs) {
+        check_field(&delimiter?.field)?;
+    }
+    Ok(())
 }
 
 fn gen_struct_or_variant(
@@ -819,13 +863,16 @@ fn gen_struct_or_variant(
 ) -> ToolResult<Option<Value>> {
     // Single-token rules return early below, so validate their annotations too.
     let precedence = Precedence::from_attrs(&attrs)?;
+    check_attribute_spelling(&attrs)?;
     for field in fields.iter().filter(|field| !is_skipped_field(field)) {
-        check_field_containers(field)?;
+        check_field(field)?;
     }
 
     // Check if this is a single-leaf variant (enum variant with a single leaf field)
+    // A skipped field consumes no token, even if a matcher is declared for it.
     if let Fields::Unnamed(fields_unnamed) = &mut fields
         && fields_unnamed.unnamed.len() == 1
+        && !fields_unnamed.unnamed.iter().any(is_skipped_field)
     {
         let field = &mut fields_unnamed.unnamed[0];
         // As in macro expansion the field annotation takes precedence.
@@ -1225,27 +1272,26 @@ pub(crate) fn pattern_location<'a>(
 ) -> Option<ToolError> {
     let (_, items) = module.content.as_ref()?;
     let mut site = None;
-    let mut visit = |declaration,
-                     attrs: &[Attribute],
-                     fields: &'a Fields,
-                     owner: std::fmt::Arguments<'_>| {
-        for attrs in std::iter::once(attrs).chain(fields.iter().map(|field| field.attrs.as_slice()))
-        {
-            // A delimiter can itself be a delimited vector. Include
-            // every nested leaf before deciding whether a match is unique.
-            let delimiters =
-                std::iter::successors(delimiter_field(attrs), |d| delimiter_field(&d.field.attrs));
-            for span in matching_literals(attrs, pattern)
-                .chain(delimiters.flat_map(|d| matching_literals(&d.field.attrs, pattern)))
+    let mut visit =
+        |declaration, attrs: &[Attribute], fields: &'a Fields, owner: std::fmt::Arguments<'_>| {
+            for attrs in
+                std::iter::once(attrs).chain(fields.iter().map(|field| field.attrs.as_slice()))
             {
-                if site.is_some() {
-                    return None;
+                // A delimiter can itself be a delimited vector. Include
+                // every nested leaf before deciding whether a match is unique.
+                let nested = |attrs: &[Attribute]| delimiter_field(attrs).ok().flatten();
+                let delimiters = std::iter::successors(nested(attrs), |d| nested(&d.field.attrs));
+                for span in matching_literals(attrs, pattern)
+                    .chain(delimiters.flat_map(|d| matching_literals(&d.field.attrs, pattern)))
+                {
+                    if site.is_some() {
+                        return None;
+                    }
+                    site = Some((span, declaration, fields, owner.to_string()));
                 }
-                site = Some((span, declaration, fields, owner.to_string()));
             }
-        }
-        Some(())
-    };
+            Some(())
+        };
     for item in items {
         match item {
             Item::Struct(s) => visit(s.span(), &s.attrs, &s.fields, format_args!("`{}`", s.ident))?,
