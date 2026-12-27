@@ -2,10 +2,13 @@
 //!
 //! These small, independently specified tables use the native small-table ABI.
 //! Only the immutable tables are static; no result tree is leaked and no test
-//! changes the thread stack or the production 10,000-iteration threshold.
+//! changes the thread stack or the production 10,000-iteration threshold. Miri uses
+//! a smaller threshold and a shorter deep input that still exceeds it.
 
 use super::*;
 
+/// The parser's limit, written out here so that a change to it fails a test.
+pub(crate) const WORK_LIMIT: usize = if cfg!(miri) { 100 } else { 10_000 };
 pub(crate) const DEEP_TOKEN_COUNT: usize = if cfg!(miri) { 200 } else { 12_000 };
 
 static NAMES: [SyncPtr; 3] = [
@@ -279,8 +282,8 @@ fn test_actual_epsilon_and_unary_cycles_refuse_and_leave_parser_reusable() {
         assert_eq!(
             error.work_limit,
             Some(crate::errors::ParserWorkLimit {
-                limit: 10_000,
-                completed_iterations: 10_000,
+                limit: WORK_LIMIT,
+                completed_iterations: WORK_LIMIT,
             })
         );
         assert!(
@@ -438,7 +441,7 @@ mod document {
                 assert!(matches!(
                     error.reason,
                     ParseErrorReason::ParserWorkLimit(limit)
-                        if limit.limit == 10_000 && limit.completed_iterations == 10_000
+                        if limit.limit == WORK_LIMIT && limit.completed_iterations == WORK_LIMIT
                 ));
                 assert_eq!(error.byte_span(), source.len()..source.len());
                 assert!(error.expected.is_empty());
