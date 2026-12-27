@@ -574,14 +574,12 @@ fn test_62_hashmap_extract_first_arg() {
 }
 
 #[test]
-fn test_63_cow_with_lifetime_extracts_first_type_arg() {
-    // Cow<'a, str> — first generic arg is lifetime, not a type.
-    // The function expects the first generic arg to be a type and panics otherwise.
+fn test_63_cow_with_leading_lifetime_is_not_extracted() {
+    // The first generic argument is a lifetime, so there is no inner type.
     let ty: Type = parse_quote!(Cow<'a, str>);
-    let result = std::panic::catch_unwind(|| {
-        try_extract_inner_type(&ty, "Cow", &skip(&[]));
-    });
-    assert!(result.is_err());
+    let (inner, extracted) = try_extract_inner_type(&ty, "Cow", &skip(&[]));
+    assert!(!extracted);
+    assert_eq!(inner, ty);
 }
 
 #[test]

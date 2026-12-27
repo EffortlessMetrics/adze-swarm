@@ -274,14 +274,11 @@ fn generated_dangling_else_invalid_input_fails_then_clean_parse_reproduces() {
         grammar::parse(invalid).is_err(),
         "truncated dangling-else input must not silently produce a typed AST"
     );
-    match grammar::parse_document(invalid) {
-        Ok(document) => {
-            assert!(
-                document.tree().has_errors() || !document.diagnostics().is_empty(),
-                "truncated dangling-else document must record failure facts, not a clean tree"
-            );
-        }
-        Err(_) => {}
+    if let Ok(document) = grammar::parse_document(invalid) {
+        assert!(
+            document.tree().has_errors() || !document.diagnostics().is_empty(),
+            "truncated dangling-else document must record failure facts, not a clean tree"
+        );
     }
 
     // Clean-after-failure: the same generated entry points must reproduce the

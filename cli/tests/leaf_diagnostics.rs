@@ -280,3 +280,47 @@ fn test_ambiguous_inlined_declarations_never_guess_a_filename() {
         }
     }
 }
+
+#[test]
+fn test_check_reports_a_container_without_an_inner_type() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("grammar.rs");
+    let check = |unit: &str, delimiter: &str| {
+        let grammar = format!(
+            r#"#[adze::grammar("series")]
+mod grammar {{
+    #[adze::language]
+    pub struct Series {{
+        #[adze::leaf(text = "x")]
+        unit: {unit},
+        #[adze::delimited({delimiter})]
+        #[adze::leaf(pattern = r"\d+")]
+        numbers: Vec<String>,
+    }}
+}}
+"#
+        );
+        fs::write(&source, grammar).unwrap();
+        cargo_bin_cmd!("adze")
+            .current_dir(dir.path())
+            .args(["check", "grammar.rs"])
+            .assert()
+    };
+    let comma = "#[adze::leaf(text = \",\")] ";
+
+    check("()", &format!("{comma}()")).success();
+    for (assert, line) in [
+        (check("Vec<>", &format!("{comma}()")), 6),
+        (check("()", &format!("{comma}Vec<>")), 7),
+        (check("()", "Vec<>"), 7),
+    ] {
+        let failed = assert.failure();
+        let stderr = String::from_utf8_lossy(&failed.get_output().stderr);
+        for message in [
+            format!("grammar.rs:{line}:"),
+            "`Vec` needs an inner type".to_string(),
+        ] {
+            assert!(stderr.contains(&message), "missing {message:?}: {stderr}");
+        }
+    }
+}

@@ -1,29 +1,12 @@
 // Demo of the pure-Rust parser implementation
-use adze::pure_parser::{ParsedNode, Parser};
-
-fn print_tree(node: &ParsedNode, depth: usize) {
-    let indent = "  ".repeat(depth);
-    println!(
-        "{}Symbol {}: [{}, {}] - [{}, {}]",
-        indent,
-        node.symbol(),
-        node.start_byte(),
-        node.end_byte(),
-        node.start_point().row,
-        node.start_point().column
-    );
-
-    for child in node.children() {
-        print_tree(child, depth + 1);
-    }
-}
+use adze::pure_parser::Parser;
 
 fn main() {
     println!("Pure-Rust Tree-sitter Parser Demo");
     println!("==================================\n");
 
     // Create a parser
-    let parser = Parser::new();
+    let _parser = Parser::new();
     println!("✓ Created parser");
 
     // In a real scenario, you would load a language from a generated module
@@ -43,8 +26,8 @@ fn main() {
 
     match result.root {
         Some(root) => {
-            println!("\nParse tree:");
-            print_tree(&root, 0);
+            println!("\nRoot symbol {} covers bytes {}..{}",
+                root.symbol(), root.start_byte(), root.end_byte());
         }
         None => {
             println!("\nParse failed!");
