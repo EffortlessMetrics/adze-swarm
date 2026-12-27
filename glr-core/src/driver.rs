@@ -1,6 +1,5 @@
 //! Public driver that runs the GLR engine and returns a trait-object forest.
 
-use crate::debug_trace;
 use crate::forest_view::{Forest, ForestView, Span};
 use crate::lexical_commitment::{CandidateOrigin, TokenCandidate, select_global_lexical_candidate};
 use crate::parse_forest::{ERROR_SYMBOL, ForestAlternative, ForestNode, ParseForest};
