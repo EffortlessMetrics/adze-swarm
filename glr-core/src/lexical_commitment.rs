@@ -1,16 +1,27 @@
 //! Lexical commitment contract for stack-aware GLR streaming lexing (#928).
 //!
-//! Policy: **global lexical commitment**. At each byte position the driver gathers
-//! candidates from every distinct active lex mode, selects one global winner, and
-//! applies that token to all active stacks. Stacks that cannot shift the committed
-//! token are pruned by the ordinary GLR action table (they produce no successor
-//! stacks). This is intentional: lexical branching is out of scope for 0.10.
+//! Policy: **each stack commits to the token of its own lex mode**. Two stacks
+//! at one position can expect different tokens. In `List<List<T>> x`, a stack
+//! inside type arguments reads `>`, while an expression stack reads `>>`.
+//!
+//! At each position the driver selects one candidate per active mode, then the
+//! best of those with [`select_global_lexical_candidate`]. That token goes
+//! first, to every stack that has no other usable token. The remaining stacks
+//! stay in place and lex again. Stacks behind the others always go next, and
+//! stacks that reach one position in one state join again.
+//!
+//! A stack that cannot use its token ends. If no stack can use any token,
+//! recovery starts from all of them with the first token.
 
 use crate::driver::GlrError;
 use crate::ts_lexer::NextToken;
 use crate::{ParseTable, StateId, SymbolId};
 
-/// Stable policy identifier recorded by tests and diagnostics.
+/// Identifier of the former policy, one token for all stacks.
+#[deprecated(
+    since = "0.10.0",
+    note = "each stack now reads the token of its own lex mode"
+)]
 pub const GLOBAL_LEXICAL_COMMITMENT_POLICY: &str = "global";
 
 /// Maximum token candidates considered at one position before failing closed.
@@ -34,7 +45,7 @@ pub struct TokenCandidate {
     pub origin: CandidateOrigin,
 }
 
-/// Deterministic reason the global winner was chosen.
+/// Deterministic reason the candidate was chosen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LexicalSelectionReason {
     /// The initial candidate stayed in the lead, even if others were considered.
@@ -50,10 +61,10 @@ pub enum LexicalSelectionReason {
     LowerSymbolId,
 }
 
-/// Result of global lexical commitment at one position.
+/// Result of the selection at one position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LexicalSelection {
-    /// Token committed for all active stacks.
+    /// Token that the driver tries first.
     pub token: NextToken,
     /// How this candidate took the lead during selection.
     pub reason: LexicalSelectionReason,
@@ -89,7 +100,8 @@ pub fn has_action_for_any_stack(tables: &ParseTable, stack_tops: &[StateId], kin
     !compatible_stack_indices(tables, stack_tops, kind).is_empty()
 }
 
-/// Select the global lexical commitment for divergent stack modes.
+/// Select the best candidate for these stack tops: the longest, then one that
+/// a stack can act on, then an internal one, then the lowest symbol ID.
 pub fn select_global_lexical_candidate(
     tables: &ParseTable,
     candidates: &[TokenCandidate],

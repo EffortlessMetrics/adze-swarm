@@ -31,6 +31,7 @@ pub mod json_like;
 pub mod lambda_calculus;
 pub mod named_separators;
 pub mod native_failure_facts_1030;
+pub mod nested_generics;
 pub mod nested_operator_precedence;
 pub mod object_like_contract;
 pub mod operator_levels;

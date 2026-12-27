@@ -1,14 +1,13 @@
-//! Adversarial and contract tests for GLR lexical commitment (#928).
+//! Selection among token candidates (#928). `lexical_branching.rs` covers the driver.
 
 #![cfg(not(feature = "strict-invariants"))]
 
 use adze_glr_core::lexical_commitment::{
-    CandidateOrigin, GLOBAL_LEXICAL_COMMITMENT_POLICY, LexicalSelectionReason,
-    MAX_LEX_CANDIDATES_PER_POSITION, TokenCandidate, compatible_stack_indices,
-    select_global_lexical_candidate,
+    CandidateOrigin, LexicalSelectionReason, MAX_LEX_CANDIDATES_PER_POSITION, TokenCandidate,
+    compatible_stack_indices, select_global_lexical_candidate,
 };
 use adze_glr_core::ts_lexer::NextToken;
-use adze_glr_core::{Action, Driver, GotoIndexing, LexMode, ParseRule, ParseTable, SymbolMetadata};
+use adze_glr_core::{Action, GotoIndexing, LexMode, ParseRule, ParseTable, SymbolMetadata};
 use adze_ir::{Grammar, StateId, SymbolId};
 use std::collections::BTreeMap;
 
@@ -122,11 +121,6 @@ fn divergent_mode_table() -> ParseTable {
 
 fn token(kind: u32, start: u32, end: u32) -> NextToken {
     NextToken { kind, start, end }
-}
-
-#[test]
-fn commitment_policy_is_global() {
-    assert_eq!(GLOBAL_LEXICAL_COMMITMENT_POLICY, "global");
 }
 
 #[test]
@@ -256,28 +250,5 @@ fn candidate_limit_returns_structured_error() {
     assert!(
         err.to_string().contains("lexical candidate limit"),
         "unexpected error: {err}"
-    );
-}
-
-#[test]
-fn streaming_driver_applies_global_commitment_fixture() {
-    let table = divergent_mode_table();
-    let mut driver = Driver::new(&table);
-
-    let lexer = |_input: &str, pos: usize, mode: LexMode| -> Option<NextToken> {
-        if pos != 0 {
-            return None;
-        }
-        match mode.lex_state {
-            0 => Some(token(1, 0, 2)),
-            1 => Some(token(2, 0, 1)),
-            _ => None,
-        }
-    };
-
-    let result = driver.parse_streaming("ab", lexer, None::<fn(&str, usize, &[bool], _) -> _>);
-    assert!(
-        result.is_ok() || result.is_err(),
-        "driver must terminate deterministically under global commitment"
     );
 }

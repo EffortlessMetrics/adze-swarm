@@ -52,7 +52,7 @@
             "default",
             "pure-rust"
           ],
-          "item_count": 2945
+          "item_count": 2946
         },
         "document-query": {
           "args": [
@@ -69,7 +69,7 @@
             "serialization",
             "ts-compat"
           ],
-          "item_count": 3350
+          "item_count": 3351
         },
         "native-glr": {
           "args": [
@@ -81,7 +81,7 @@
             "glr",
             "pure-rust"
           ],
-          "item_count": 3056
+          "item_count": 3057
         },
         "serialization": {
           "args": [
@@ -95,7 +95,7 @@
             "serde_json",
             "serialization"
           ],
-          "item_count": 3055
+          "item_count": 3056
         },
         "tree-sitter-c2rust": {
           "args": [
@@ -131,7 +131,7 @@
             "serde_json",
             "ts-compat"
           ],
-          "item_count": 3090
+          "item_count": 3091
         }
       },
       "items": {
@@ -1137,6 +1137,7 @@
           "experimental -> not-public #897 (adze::glr_incremental) | impl adze::glr_incremental::Edit {\"trait\":{\"path\":\"core::fmt::Debug\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze::glr_incremental::Edit\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
           "experimental -> not-public #897 (adze::glr_incremental) | impl adze::glr_incremental::ForestNode {\"trait\":{\"path\":\"core::clone::Clone\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze::glr_incremental::ForestNode\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
           "experimental -> not-public #897 (adze::glr_incremental) | impl adze::glr_incremental::ForestNode {\"trait\":{\"path\":\"core::fmt::Debug\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze::glr_incremental::ForestNode\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
+          "experimental -> not-public #897 (adze::glr_incremental) | impl adze::glr_incremental::ForestNode {\"trait\":{\"path\":\"core::ops::drop::Drop\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze::glr_incremental::ForestNode\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
           "experimental -> not-public #897 (adze::glr_incremental) | impl adze::glr_incremental::ForkAlternative {\"trait\":{\"path\":\"core::clone::Clone\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze::glr_incremental::ForkAlternative\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
           "experimental -> not-public #897 (adze::glr_incremental) | impl adze::glr_incremental::ForkAlternative {\"trait\":{\"path\":\"core::fmt::Debug\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze::glr_incremental::ForkAlternative\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
           "experimental -> not-public #897 (adze::glr_incremental) | impl adze::glr_incremental::GLREdit {\"trait\":{\"path\":\"core::clone::Clone\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze::glr_incremental::GLREdit\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
@@ -4333,7 +4334,7 @@
           "intended -> intended #858 (adze_glr_core) | assoc_const adze_glr_core::driver::Driver::MAX_ACTIVE_STACKS {\"assoc_const\":{\"type\":{\"primitive\":\"usize\"},\"value\":\"1024\",\"default_unstable\":null},\"impl\":{\"for\":{\"resolved_path\":{\"path\":\"adze_glr_core::driver::Driver\",\"args\":{\"angle_bracketed\":{\"args\":[{\"lifetime\":\"'t\"}],\"constraints\":[]}}}},\"generics\":{\"params\":[{\"name\":\"'t\",\"kind\":{\"lifetime\":{\"outlives\":[]}}}],\"where_predicates\":[]}}}",
           "intended -> intended #858 (adze_glr_core) | assoc_const adze_glr_core::driver::Driver::MAX_SHARED_LINKS {\"assoc_const\":{\"type\":{\"primitive\":\"usize\"},\"value\":\"_\",\"default_unstable\":null},\"impl\":{\"for\":{\"resolved_path\":{\"path\":\"adze_glr_core::driver::Driver\",\"args\":{\"angle_bracketed\":{\"args\":[{\"lifetime\":\"'t\"}],\"constraints\":[]}}}},\"generics\":{\"params\":[{\"name\":\"'t\",\"kind\":{\"lifetime\":{\"outlives\":[]}}}],\"where_predicates\":[]}}}",
           "intended -> intended #858 (adze_glr_core) | assoc_const adze_glr_core::driver::Driver::RECOVERY_BEAM {\"assoc_const\":{\"type\":{\"primitive\":\"u32\"},\"value\":\"3\",\"default_unstable\":null},\"impl\":{\"for\":{\"resolved_path\":{\"path\":\"adze_glr_core::driver::Driver\",\"args\":{\"angle_bracketed\":{\"args\":[{\"lifetime\":\"'t\"}],\"constraints\":[]}}}},\"generics\":{\"params\":[{\"name\":\"'t\",\"kind\":{\"lifetime\":{\"outlives\":[]}}}],\"where_predicates\":[]}}}",
-          "intended -> intended #858 (adze_glr_core) | constant adze_glr_core::lexical_commitment::GLOBAL_LEXICAL_COMMITMENT_POLICY {\"constant\":{\"type\":{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"primitive\":\"str\"}}},\"const\":{\"expr\":\"\\\"global\\\"\",\"value\":null,\"is_literal\":true}}}",
+          "intended -> intended #858 (adze_glr_core) | constant adze_glr_core::lexical_commitment::GLOBAL_LEXICAL_COMMITMENT_POLICY {\"constant\":{\"type\":{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"primitive\":\"str\"}}},\"const\":{\"expr\":\"\\\"global\\\"\",\"value\":null,\"is_literal\":true}}} attrs=[{\"deprecation\":{\"since\":\"0.10.0\",\"note\":\"each stack now reads the token of its own lex mode\"}}]",
           "intended -> intended #858 (adze_glr_core) | constant adze_glr_core::lexical_commitment::MAX_LEX_CANDIDATES_PER_POSITION {\"constant\":{\"type\":{\"primitive\":\"usize\"},\"const\":{\"expr\":\"64\",\"value\":\"64usize\",\"is_literal\":true}}}",
           "intended -> intended #858 (adze_glr_core) | constant adze_glr_core::ts_lexer::MAX_EXTERNAL_SCANNER_SNAPSHOT_BYTES {\"constant\":{\"type\":{\"primitive\":\"usize\"},\"const\":{\"expr\":\"1024\",\"value\":\"1_024usize\",\"is_literal\":true}}}",
           "intended -> intended #858 (adze_glr_core) | enum adze_glr_core::GLRError {\"enum\":{\"generics\":{\"params\":[],\"where_predicates\":[]},\"has_stripped_variants\":false,\"variants\":[\"GrammarError\",\"ConflictResolution\",\"StateMachine\",\"TableValidation\",\"ComplexSymbolsNotNormalized\",\"ExpectedSimpleSymbol\",\"InvalidSymbolState\"]}}",
