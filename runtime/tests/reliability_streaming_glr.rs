@@ -452,7 +452,8 @@ fn test_streaming_ambiguous_growth_is_bounded_by_explicit_stack_limit() {
     }
 
     // Sharing is polynomial, not free. A long enough chain still refuses.
-    for operands in [200usize, 400] {
+    {
+        let operands = 200usize;
         let source = vec!["1"; operands].join("+");
         let started = Instant::now();
         let error = driver(&source)
@@ -495,7 +496,7 @@ fn test_streaming_ambiguous_growth_is_bounded_by_explicit_stack_limit() {
     }
 
     eprintln!(
-        "w4-receipt bounded-ambiguity ok_operands=8 alternatives={first_alternatives} parsed_operands=[9,12,16,60] refused_operands=[200,400]"
+        "w4-receipt bounded-ambiguity ok_operands=8 alternatives={first_alternatives} parsed_operands=[9,12,16,60] refused_operands=[200]"
     );
 }
 

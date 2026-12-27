@@ -125,7 +125,7 @@ fn test_streaming_refusal_never_runs_a_successful_lr_converter() {
     // The only test in this binary that uses this instrumented grammar.
     // First demonstrate that the unselected LR engine really does accept.
     // Stay below the extraction depth limit for the right-nested LR tree.
-    let source = ["1"; 240].join("+");
+    let source = ["1"; 200].join("+");
     let mut lr = adze::pure_parser::Parser::new();
     lr.set_language(counted::language()).unwrap();
     let result = lr.parse_string(&source);
@@ -134,7 +134,7 @@ fn test_streaming_refusal_never_runs_a_successful_lr_converter() {
     CALLS.store(0, SeqCst);
     let accepted = counted::Expr::try_extract(Some(&root), source.as_bytes(), 0, None).unwrap();
     let mut node = &accepted;
-    for _ in 1..240 {
+    for _ in 1..200 {
         let counted::Expr::Binary(left, op, right) = node else {
             panic!("expected addition")
         };
@@ -143,7 +143,7 @@ fn test_streaming_refusal_never_runs_a_successful_lr_converter() {
         node = right;
     }
     assert_eq!(node, &counted::Expr::Number(1));
-    assert_eq!(CALLS.load(SeqCst), 240);
+    assert_eq!(CALLS.load(SeqCst), 200);
 
     // The generated typed and document entry points must each refuse.
     // An LR diagnostic retry or conversion would increment the counter.

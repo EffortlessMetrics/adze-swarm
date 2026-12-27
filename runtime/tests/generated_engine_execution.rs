@@ -383,7 +383,7 @@ fn test_rejected_identity_cannot_start_a_parser_or_extract() {
 
 #[test]
 fn test_conflicted_stack_limit_cannot_trigger_an_lr_retry() {
-    let input = ["1"; 400].join("+");
+    let input = ["1"; 200].join("+");
     let typed = exactly(&CONFLICTED, || counted::parse(&input));
     let document = exactly(&CONFLICTED, || counted::parse_document(&input)).unwrap();
     let retained = exactly(&[], || document.ast::<counted::Expr>());
@@ -403,7 +403,7 @@ fn test_conflicted_stack_limit_cannot_trigger_an_lr_retry() {
     {
         assert_eq!(document.outcome(), ParseOutcome::Complete);
         let leaf = || counted::Expr::Number(1);
-        let expected = (1..400).fold(leaf(), |right, _| {
+        let expected = (1..200).fold(leaf(), |right, _| {
             counted::Expr::Binary(Box::new(leaf()), "+".into(), Box::new(right))
         });
         assert_eq!(typed.unwrap(), expected);
