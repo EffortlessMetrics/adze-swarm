@@ -602,6 +602,18 @@ struct Precedence {
 }
 
 impl Precedence {
+    fn is_dynamic(&self) -> bool {
+        self.kind == "PREC_DYNAMIC"
+    }
+
+    fn wrap(&self, content: Value) -> Value {
+        json!({
+            "type": self.kind,
+            "value": self.value,
+            "content": content
+        })
+    }
+
     fn from_attrs(attrs: &[Attribute]) -> syn::Result<Option<Self>> {
         // Visit every annotation in source order, including repeats of the
         // same kind. Point at the first attribute the author needs to remove.
@@ -822,6 +834,12 @@ fn gen_struct_or_variant(
         {
             field.attrs.push(outer.clone());
         }
+        // A level cannot group a single token, but a score still counts.
+        let score = precedence.as_ref().filter(|p| p.is_dynamic());
+        let named_leaf = |leaf: Value| match score {
+            Some(score) => score.wrap(leaf),
+            None => leaf,
+        };
         let inline_leaf = |leaf: Value| -> ToolResult<Option<Value>> {
             let label = declared_field_name(&field.attrs)?;
             Ok(Some(match label {
@@ -852,7 +870,7 @@ fn gen_struct_or_variant(
                         return inline_leaf(pattern_rule);
                     } else {
                         // Not inline: create named rule
-                        out.insert(path.clone(), pattern_rule);
+                        out.insert(path.clone(), named_leaf(pattern_rule));
                         record_wrapper_token_relation(
                             lexical,
                             &path,
@@ -878,7 +896,7 @@ fn gen_struct_or_variant(
                     return inline_leaf(string_rule);
                 } else {
                     // Not inline: create named rule
-                    out.insert(path.clone(), string_rule);
+                    out.insert(path.clone(), named_leaf(string_rule));
                     record_wrapper_token_relation(lexical, &path, &s.value());
                     return Ok(None);
                 }
@@ -886,7 +904,9 @@ fn gen_struct_or_variant(
         }
     }
 
-    let has_precedence = precedence.is_some();
+    // A score never compares an operator token, so scored fields keep their
+    // usual optional, repeated and named forms.
+    let has_precedence = precedence.as_ref().is_some_and(|p| !p.is_dynamic());
 
     fn gen_field_optional(
         path: &str,
@@ -1087,11 +1107,7 @@ fn gen_struct_or_variant(
     }
 
     let rule = match precedence {
-        Some(prec) => json!({
-            "type": prec.kind,
-            "value": prec.value,
-            "content": base_rule
-        }),
+        Some(prec) => prec.wrap(base_rule),
         None => base_rule,
     };
 

@@ -3,7 +3,7 @@
 #![cfg(all(feature = "pure-rust", feature = "glr"))]
 
 use adze::decoder;
-use adze_example::dynamic_precedence::{grammar, penalized};
+use adze_example::dynamic_precedence::{grammar, leaves, penalized};
 
 #[test]
 fn score_survives_the_generated_table_and_keeps_the_conflict() {
@@ -46,4 +46,16 @@ fn score_does_not_rescue_invalid_input() {
     for text in ["a * ;", "a b;", "a * b"] {
         assert!(grammar::parse(text).is_err(), "{text}");
     }
+}
+
+#[test]
+fn single_token_rules_keep_their_scores() {
+    let mut scores = decoder::decode_parse_table(leaves::language()).dynamic_prec_by_rule;
+    scores.retain(|&score| score != 0);
+    scores.sort_unstable();
+    // The number, the preferred subject and the sentence.
+    assert_eq!(scores, [-1, 1, 1]);
+
+    let parsed = leaves::parse("x:12").expect("scored leaves");
+    assert_eq!(parsed.subject, leaves::Subject::Preferred(()));
 }

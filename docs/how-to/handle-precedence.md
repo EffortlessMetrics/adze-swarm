@@ -105,6 +105,10 @@ makes a reading less likely. Scores run from -128 to 127. A rule can have
 either a score or one of the level attributes. Error-free trees are still
 preferred over recovered ones.
 
+Give competing readings the same token type, as `Name` is here. Two fields that
+each repeat a regular expression are separate tokens, and the lexer picks one
+before scores apply.
+
 Enable the `glr` feature. Without it the parser follows a single path and
 ignores the score. The
 [tests](../../runtime/tests/dynamic_precedence.rs) check a positive and a

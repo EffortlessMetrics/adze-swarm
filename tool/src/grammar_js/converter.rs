@@ -625,6 +625,19 @@ impl GrammarJsConverter {
                 self.convert_rule_body(grammar, leaf, lhs_symbol)?;
                 continue;
             }
+            // A scored leaf keeps its score on the reduction of its wrapper.
+            // It binds the same token as an unscored declaration.
+            if self.grammar_js.has_explicit_wrapper_relation(&rule_name)
+                && let JsRule::PrecDynamic { value, content } = &rule_body
+                && matches!(**content, JsRule::String { .. } | JsRule::Pattern { .. })
+            {
+                let score = Some(rule_body::dynamic_score(*value)?);
+                for token in self.lower_lexical_leaf(grammar, content)? {
+                    let rhs = vec![Symbol::Terminal(token)];
+                    self.add_rule(grammar, lhs_symbol, rhs, score, None)?;
+                }
+                continue;
+            }
             // A comment declared as an extra via seq('//', /[^\n]*/)
             // consumes its prefix even when the body is empty. Lower it
             // as a single token so the suffix cannot match on its own.
