@@ -39,6 +39,7 @@ impl<'a> ScanCursor<'a> {
     }
 
     /// Byte offset of the cursor from the start of its line.
+    #[cfg(feature = "pure-rust")]
     fn line_prefix(&self) -> &'a [u8] {
         let before = self.input.get(..self.position).unwrap_or_default();
         before
@@ -48,6 +49,7 @@ impl<'a> ScanCursor<'a> {
     }
 
     /// Source from the cursor on.
+    #[cfg(feature = "pure-rust")]
     fn rest(&self) -> &'a [u8] {
         self.input.get(self.position..).unwrap_or_default()
     }
@@ -263,6 +265,7 @@ impl Drop for LanguageScanner<'_> {
 }
 
 /// Callbacks that generated modules place in `TSLanguage::external_scanner`.
+#[cfg(feature = "pure-rust")]
 pub mod hooks {
     use super::ScanCursor;
     use crate::external_scanner::{ExternalScanner, Lexer};
@@ -560,7 +563,7 @@ pub mod hooks {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "pure-rust"))]
 mod tests {
     use super::*;
     use crate::external_scanner::{ExternalScanner, Lexer, ScanResult};

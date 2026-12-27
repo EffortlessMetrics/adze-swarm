@@ -2148,6 +2148,7 @@ impl ParsedNode {
     /// LR reduction never builds such a node: it returns the child itself.
     /// The streaming GLR tree keeps it, so a positional constructor slot
     /// uses this to see the same value for either parser.
+    #[cfg(feature = "pure-rust")]
     pub(crate) fn through_hidden_unary(&self) -> &Self {
         let mut node = self;
         while node.is_hidden() && !node.is_error && !node.is_missing {
@@ -2160,6 +2161,7 @@ impl ParsedNode {
         node
     }
 
+    #[cfg(feature = "pure-rust")]
     fn is_hidden(&self) -> bool {
         let Some(language) = self.language else {
             return false;
