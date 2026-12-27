@@ -1,230 +1,143 @@
-# Cookbook: Parsing C++ Templates with GLR
+# Parse nested template arguments
 
-## The Challenge
-
-C++ templates are notoriously ambiguous. Consider:
+In C++ the text `>>` can be a right shift or the end of two nested template
+argument lists. This recipe parses both in one grammar.
 
 ```cpp
-vector<vector<int>> matrix;  // Is '>>' a right-shift or two '>'?
+vector<vector<int>> matrix;
+value >> amount;
 ```
 
-Traditional parsers struggle because they must decide immediately whether to:
-1. Treat `>>` as a single right-shift operator
-2. Parse as two separate `>` tokens closing nested templates
+The parser asks for a token that the current state can use. After
+`vector<vector<int` the grammar can close a list with `>` but has no use
+for a shift operator, so the two characters become two closing tokens.
+After `value` the shift operator is the only one of the two that fits.
+You don't need precedence, GLR or a scanner for this grammar.
 
-## The GLR Solution
+## The grammar
 
-With GLR parsing, we explore **both interpretations simultaneously**:
-
-```
-Input: vector<vector<int>>
-                        ^^
-Fork at '>>':
-  Path A: Shift '>>' as right_shift_op
-  Path B: Reduce '>' then shift next '>'
-```
-
-## Step-by-Step Implementation
-
-### 1. Define Your Grammar
+Create a project with the [quickstart](../tutorials/quickstart-10-minutes.md).
+Append this module to `src/lib.rs` in that project.
 
 ```rust
-use adze::language;
+#[adze::grammar("cpp_templates")]
+pub mod cpp_templates {
+    /// One statement, ending in a semicolon.
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub enum Statement {
+        Declaration(Type, Name, #[adze::leaf(text = ";")] ()),
+        Shift(
+            Name,
+            #[adze::leaf(text = ">>")] (),
+            Name,
+            #[adze::leaf(text = ";")] (),
+        ),
+    }
 
-#[language]
-pub struct CppTemplates {
-    #[adze::leaf(pattern = r"[a-zA-Z_][a-zA-Z0-9_]*")]
-    pub identifier: String,
-    
-    #[adze::leaf(pattern = r">>")]
-    pub right_shift: String,
-    
-    #[adze::leaf(pattern = r">")]
-    pub greater_than: String,
-    
-    #[adze::leaf(pattern = r"<")]
-    pub less_than: String,
-}
+    #[derive(Debug, PartialEq)]
+    pub enum Type {
+        Template(
+            Name,
+            #[adze::leaf(text = "<")] (),
+            Arguments,
+            #[adze::leaf(text = ">")] (),
+        ),
+        Simple(Name),
+    }
 
-#[derive(adze::Node)]
-pub struct TemplateType {
-    name: Identifier,
-    _lt: LessThan,
-    args: TemplateArgs,
-    _gt: GreaterThan,
-}
+    #[derive(Debug, PartialEq)]
+    pub struct Arguments {
+        #[adze::repeat(non_empty = true)]
+        #[adze::delimited(#[adze::leaf(text = ",")] ())]
+        pub types: Vec<Type>,
+    }
 
-#[derive(adze::Node)]
-pub enum TemplateArgs {
-    Single(Type),
-    Multiple(Vec<Type>),
-}
-```
+    #[derive(Debug, PartialEq)]
+    pub struct Name {
+        #[adze::leaf(pattern = r"[a-zA-Z_][a-zA-Z0-9_]*", transform = |s| s.to_owned())]
+        pub text: String,
+    }
 
-### 2. Handle the Ambiguity
-
-The key is letting GLR maintain both parse paths:
-
-```rust
-// In your grammar rules
-#[derive(adze::Node)]
-pub enum Type {
-    Simple(Identifier),
-    Template(TemplateType),
-    #[prec(2)]  // Higher precedence for template interpretation
-    NestedTemplate(NestedTemplate),
-}
-
-#[derive(adze::Node)]
-pub struct NestedTemplate {
-    outer: TemplateType,
-    #[adze::leaf(pattern = r">")]  // Force separate '>'
-    _close1: String,
-    #[adze::leaf(pattern = r">")]  // tokens for nested
-    _close2: String,
-}
-```
-
-### 3. Use Precedence to Guide Resolution
-
-```rust
-#[derive(adze::Node)]
-pub enum Expression {
-    #[prec(10)]  // Templates have high precedence
-    Template(TemplateType),
-    
-    #[prec(1)]   // Right-shift has low precedence
-    RightShift {
-        left: Box<Expression>,
-        op: RightShift,
-        right: Box<Expression>,
-    },
-}
-```
-
-### 4. Testing Your Parser
-
-```rust
-#[test]
-fn test_nested_templates() {
-    let mut parser = Parser::new();
-    parser.set_language(cpp_templates::get_language()).unwrap();
-    
-    // Test nested vector template
-    let source = "vector<vector<int>>";
-    let tree = parser.parse(source, None).unwrap();
-    assert_eq!(tree.error_count(), 0);
-    
-    // Test actual right-shift
-    let source = "x >> 2";
-    let tree = parser.parse(source, None).unwrap();
-    assert_eq!(tree.error_count(), 0);
-}
-```
-
-### 5. Advanced: Context-Sensitive Resolution
-
-Sometimes you need context to resolve ambiguity:
-
-```rust
-#[derive(adze::Node)]
-pub struct Declaration {
-    #[adze::context]  // Mark as template context
-    type_spec: TypeSpecifier,
-    name: Identifier,
-}
-
-impl Declaration {
-    fn in_template_context(&self) -> bool {
-        // Use context to favor template interpretation
-        true
+    #[adze::extra]
+    #[allow(dead_code)]
+    struct Whitespace {
+        #[adze::leaf(pattern = r"\s+")]
+        _whitespace: (),
     }
 }
 ```
 
-## Real-World Example
+## Check both readings
 
-Here's how to parse complex template expressions:
-
-```rust
-// Input
-let source = r#"
-    std::map<std::string, std::vector<std::pair<int, int>>> lookup;
-    int shift = value >> 3;
-"#;
-
-// Parse with GLR
-let mut parser = Parser::new();
-parser.set_language(cpp_templates::get_language()).unwrap();
-let tree = parser.parse(source, None).unwrap();
-
-// GLR handles both:
-// - Nested templates with multiple '>>' sequences
-// - Actual right-shift operations
-assert_eq!(tree.error_count(), 0);
-```
-
-## Debugging Tips
-
-### 1. Visualize Fork Points
+Add these tests after the module and run `cargo test --lib`.
 
 ```rust
-// Enable GLR debugging
-std::env::set_var("ADZE_GLR_DEBUG", "1");
+#[cfg(test)]
+mod cpp_template_tests {
+    use super::cpp_templates::{self, Statement, Type};
 
-// Parse and see fork points
-let tree = parser.parse(source, None).unwrap();
-// Output: Fork at state 42, symbol '>>'
-//         Path A: Shift(67)
-//         Path B: Reduce(12)
-```
+    fn template(ty: &Type) -> (&str, &[Type]) {
+        match ty {
+            Type::Template(name, (), arguments, ()) => (&name.text, &arguments.types),
+            Type::Simple(name) => panic!("{} has no arguments", name.text),
+        }
+    }
 
-### 2. Check Parse Forest
+    #[test]
+    fn two_closing_brackets_end_two_lists() {
+        for source in ["vector<vector<int>> m;", "vector<vector<int> > m;"] {
+            let Statement::Declaration(ty, name, ()) = cpp_templates::parse(source).unwrap()
+            else {
+                panic!("expected a declaration");
+            };
+            assert_eq!(name.text, "m");
+            let (outer, arguments) = template(&ty);
+            assert_eq!((outer, arguments.len()), ("vector", 1));
+            let (inner, arguments) = template(&arguments[0]);
+            assert_eq!((inner, arguments.len()), ("vector", 1));
+            assert!(matches!(&arguments[0], Type::Simple(name) if name.text == "int"));
+        }
+    }
 
-When ambiguity persists:
+    #[test]
+    fn three_lists_can_close_together() {
+        let source = "map<string, vector<pair<int, int>>> lookup;";
+        assert!(cpp_templates::parse(source).is_ok());
+    }
 
-```rust
-if let Some(forest) = parser.get_parse_forest() {
-    println!("Ambiguous parse with {} alternatives", 
-             forest.alternatives.len());
+    #[test]
+    fn shift_stays_one_operator() {
+        let Statement::Shift(left, (), right, ()) = cpp_templates::parse("x >> y;").unwrap()
+        else {
+            panic!("expected a shift");
+        };
+        assert_eq!((left.text.as_str(), right.text.as_str()), ("x", "y"));
+        assert!(cpp_templates::parse("x > > y;").is_err());
+    }
+
+    #[test]
+    fn an_open_list_is_an_error() {
+        assert!(cpp_templates::parse("vector<vector<int> m;").is_err());
+    }
 }
 ```
 
-### 3. Use Precedence Annotations
+The last two tests matter as much as the first. They show that the grammar
+still treats `>>` as a single token in a shift and that it counts the
+closing brackets.
 
-```rust
-#[derive(adze::Node)]
-pub struct TemplateClose {
-    #[prec(100)]  // Very high precedence
-    #[adze::pattern(">")]
-    close: String,
-}
-```
+## Where this stops
 
-## Common Pitfalls and Solutions
+This grammar covers types and one operator. In full C++, `a < b >> c` needs
+to know whether `a` names a template, which depends on earlier declarations.
+Adze has no attribute that supplies that context to the parser. If both
+readings are valid in your grammar, you have two choices.
 
-### Pitfall 1: Infinite Ambiguity
-**Problem**: Grammar allows unbounded ambiguity
-**Solution**: Use precedence and associativity
+- Pick one reading with [precedence](handle-precedence.md).
+- Keep the conflict and enable `glr`. The parser returns one selected tree
+  and reports the others in `document.ambiguities()`. Start with the
+  [ambiguity walkthrough](../tutorials/glr-quickstart.md#ambiguity-walkthrough),
+  then use your symbol table to decide whether to accept the selection.
 
-### Pitfall 2: Performance Degradation
-**Problem**: Too many forks slow down parsing
-**Solution**: Add disambiguation rules for common cases
-
-### Pitfall 3: Wrong Parse Selected
-**Problem**: GLR picks unexpected interpretation
-**Solution**: Adjust precedence values
-
-## Conclusion
-
-GLR parsing elegantly solves C++ template ambiguity by:
-1. Maintaining multiple parse paths
-2. Using precedence for conflict resolution
-3. Producing parse forests when truly ambiguous
-
-This approach extends to other ambiguous constructs like:
-- Rust's turbofish (`::<>`) 
-- Python's walrus operator (`:=`)
-- JavaScript's arrow functions vs comparisons
-
-The key insight: **defer decisions until you have enough context**, which is exactly what GLR enables!
+To see which rules conflict, follow [Visualizing GLR conflicts](visualize-glr.md).
