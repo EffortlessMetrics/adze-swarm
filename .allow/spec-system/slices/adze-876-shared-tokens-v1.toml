@@ -1,0 +1,43 @@
+schema_version = "2.0"
+id = "adze.slice.876.shared-tokens.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0004#fallible-typed-extraction"
+change_class = "behavior_change"
+claim_boundary = "Fields with equal patterns share one token, so variants may start with the same tokens and differ later. A text wins over a pattern of equal length on the native backend, as in Tree-sitter."
+non_goals = ["No change to imported grammars, to engines, to node kinds or to support tiers."]
+return_conditions = ["Run the generated native and C consumers after changing how the generator assigns tokens to fields."]
+owned_seams = [
+    "tool/tests/fixtures/shared_token_cases.rs",
+    "tool/tests/fixtures/native_dense_actions/shared_patterns.rs",
+]
+shared_seams = [
+    "tool/src/build_parsers/c_backend.rs",
+    "tool/src/grammar_js/converter.rs",
+    "tool/src/grammar_js/converter/field_rules.rs",
+    "tool/tests/compiler_identity_import_v1.rs",
+    "tool/tests/generated_tree_sitter_transforms.rs",
+    "tool/tests/native_dense_actions.rs",
+    "tool/tests/word_to_ir_v1.rs",
+    "tool/tests/wrapped_regex_identity_1189.rs",
+    "tool/tests/fixtures/native_dense_actions/build.rs",
+    "tool/tests/fixtures/native_dense_actions/lib.rs",
+    "tool/tests/fixtures/native_dense_actions/mixed_terminals.rs",
+    "tool/tests/fixtures/tree_sitter_transforms/lib.rs",
+    "docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md",
+    "docs/reference/parser-cookbook.md",
+]
+forbidden_seams = ["ir/src", "tablegen/src", "glr-core/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0004#fallible-typed-extraction"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

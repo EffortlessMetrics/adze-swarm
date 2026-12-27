@@ -9,6 +9,9 @@ mod field_labels {
 mod source_file_root {
     include!("source_file_root.rs");
 }
+mod shared_patterns {
+    include!("shared_patterns.rs");
+}
 mod alternatives {
     include!("alternatives.rs");
 }

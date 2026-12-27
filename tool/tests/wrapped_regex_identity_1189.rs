@@ -90,8 +90,9 @@ fn test_choice_preserves_explicit_wrappers_and_separate_inline_regex_identity() 
     Ok(())
 }
 #[test]
-fn test_same_regex_wrapper_metadata_binds_its_actual_scoped_token() -> anyhow::Result<()> {
+fn test_same_regex_wrappers_share_a_token_and_stay_distinct_rules() -> anyhow::Result<()> {
     let grammar = fixture()?;
+    let mut wrappers = std::collections::BTreeSet::new();
     let mut backing = std::collections::BTreeSet::new();
     for name in ["ASeed", "Choice_ASecond", "Choice_ZFirst"] {
         let (wrapper, token) = wrapper_token(&grammar, name)?;
@@ -105,12 +106,11 @@ fn test_same_regex_wrapper_metadata_binds_its_actual_scoped_token() -> anyhow::R
             grammar.tokens[&token].pattern,
             TokenPattern::Regex(r"\d+".into())
         );
+        wrappers.insert(wrapper);
         backing.insert(token);
     }
-    assert_eq!(
-        backing.len(),
-        3,
-        "equal display names cannot collapse rule-scoped identities"
-    );
+    // The lexer can return only one of several equal patterns.
+    assert_eq!(backing.len(), 1);
+    assert_eq!(wrappers.len(), 3, "each wrapper keeps its own rule");
     Ok(())
 }

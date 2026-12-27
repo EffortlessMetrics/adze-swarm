@@ -84,7 +84,8 @@ pub struct GrammarJsConverter {
     // Only user-declared rules and external symbols are referenceable by
     // name. A token spelling must never replace a declaration in this map.
     symbol_names: OrderedMap<String, SymbolId>,
-    literal_tokens: HashMap<(String, bool, i16), SymbolId>,
+    /// Keyed by pattern or text, its spelling, and the lexer flags.
+    leaf_tokens: HashMap<(bool, String, bool, i16), SymbolId>,
     whitespace_token: Option<SymbolId>,
     token_symbols: HashMap<SymbolId, SymbolId>, // Maps token-backed rule symbols to their token IDs
     next_symbol_id: usize,
@@ -104,7 +105,7 @@ impl GrammarJsConverter {
             wrappers: Self::wrapper_index(&grammar_js),
             grammar_js,
             symbol_names: OrderedMap::new(),
-            literal_tokens: HashMap::new(),
+            leaf_tokens: HashMap::new(),
             whitespace_token: None,
             token_symbols: HashMap::new(),
             next_symbol_id: 1, // Start at 1 to reserve SymbolId(0) for EOF
@@ -691,18 +692,19 @@ impl GrammarJsConverter {
         grammar: &mut Grammar,
         value: &str,
     ) -> Result<SymbolId> {
-        let key = (value.to_owned(), false, 0);
-        if let Some(&existing) = self.literal_tokens.get(&key) {
+        let key = (false, value.to_owned(), false, 0);
+        if let Some(&existing) = self.leaf_tokens.get(&key) {
             return Ok(existing);
         }
 
         let id = self.alloc_symbol_id()?;
-        self.literal_tokens.insert(key, id);
+        self.leaf_tokens.insert(key, id);
         let token = Token {
             name: format!("\"{}\"", value),
             pattern: TokenPattern::String(value.to_string()),
             fragile: false,
         };
+        grammar.set_lexical_metadata(id, literal_metadata(LexicalMetadata::default()));
         grammar.tokens.insert(id, token);
         Ok(id)
     }
@@ -1300,20 +1302,26 @@ impl GrammarJsConverter {
         Ok(id)
     }
 
-    /// Equal literal spellings can share a token only with equal lexer flags.
-    /// A declared pattern keeps its own identity even when the text matches.
+    /// Equal texts or equal patterns share a token if their lexer flags agree.
+    /// The lexer returns one token for a piece of input, so a second token for
+    /// the same pattern could never be shifted. The rule that holds the token,
+    /// not the token, tells its uses apart. A pattern and a text stay separate.
     fn make_leaf_token(
         &mut self,
         grammar: &mut Grammar,
         pattern: TokenPattern,
         metadata: LexicalMetadata,
     ) -> Result<SymbolId> {
-        let key = match &pattern {
-            TokenPattern::String(value) => {
-                Some((value.clone(), metadata.immediate, metadata.lexical_priority))
-            }
-            TokenPattern::Regex(_) => None,
+        let (is_pattern, value) = match &pattern {
+            TokenPattern::String(value) => (false, value),
+            TokenPattern::Regex(value) => (true, value),
         };
+        let key = (
+            is_pattern,
+            value.clone(),
+            metadata.immediate,
+            metadata.lexical_priority,
+        );
         let name = match &pattern {
             TokenPattern::String(value) => value.clone(),
             TokenPattern::Regex(value) => hidden_pattern_token_name(value),
@@ -1323,11 +1331,11 @@ impl GrammarJsConverter {
         // Inline literals have quoted display names. Once a declaration
         // shares the exact literal and lexer flags, the declared spelling
         // wins in either visit order, without changing its token ID.
-        if let Some(&id) = key.as_ref().and_then(|key| self.literal_tokens.get(key)) {
+        if let Some(&id) = self.leaf_tokens.get(&key) {
             grammar
                 .tokens
                 .get_mut(&id)
-                .context("missing shared literal token")?
+                .context("missing shared token")?
                 .name = name;
             return Ok(id);
         }
@@ -1342,9 +1350,12 @@ impl GrammarJsConverter {
         }
 
         let id = self.alloc_symbol_id()?;
-        if let Some(key) = key {
-            self.literal_tokens.insert(key, id);
-        }
+        self.leaf_tokens.insert(key, id);
+        let metadata = if is_pattern {
+            metadata
+        } else {
+            literal_metadata(metadata)
+        };
         if metadata != LexicalMetadata::default() {
             grammar.set_lexical_metadata(id, metadata);
         }
@@ -1358,6 +1369,14 @@ impl GrammarJsConverter {
         );
         Ok(id)
     }
+}
+
+/// A text wins over a pattern that matches the same length, as in Tree-sitter
+/// and in imported grammars. A shared pattern has the position of its first
+/// use, so declaration order alone could read a keyword as a name.
+fn literal_metadata(mut metadata: LexicalMetadata) -> LexicalMetadata {
+    metadata.lexical_priority += 1;
+    metadata
 }
 
 fn is_generated_tuple_field_name(name: &str) -> bool {

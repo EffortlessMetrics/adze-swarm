@@ -396,11 +396,11 @@ mod mixed_tie {
 }
 
 #[test]
-fn test_mixed_lexical_tie_keeps_selected_pattern() {
+fn test_mixed_lexical_tie_prefers_the_text() {
     use adze::document::SyntaxNode;
     use mixed_tie::Pick;
     // On the middle input both terminals match the same bytes. The
-    // generated lexer selects the pattern, despite the literal arm first.
+    // generated lexer selects the text, as Tree-sitter does.
     let text = "_/[ -~]+/";
     let mut ids = Vec::new();
     for (source, start, expected) in [
@@ -411,7 +411,7 @@ fn test_mixed_lexical_tie_keeps_selected_pattern() {
                 n: "ordinary".into(),
             },
         ),
-        (text, 0, Pick::Printed { n: text.into() }),
+        (text, 0, Pick::Label(text.into())),
         (
             "λ_/[ -~]+/",
             2,
@@ -438,6 +438,6 @@ fn test_mixed_lexical_tie_keeps_selected_pattern() {
         assert_eq!(doc.ast::<Pick>().unwrap(), expected);
         conversions(&[&source[start..]]);
     }
-    assert_eq!(ids[0], ids[1]);
-    assert_ne!(ids[1], ids[2]);
+    assert_ne!(ids[0], ids[1]);
+    assert_eq!(ids[1], ids[2]);
 }
