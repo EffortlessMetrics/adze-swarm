@@ -1532,3 +1532,26 @@ fn long_unit_chain_is_one_live_stack() {
     let forest = Driver::new(&table).parse_tokens([(z, 0, 1)]).unwrap();
     assert_eq!(trees(&forest).len(), 1);
 }
+
+#[test]
+fn a_finished_unit_chain_state_is_not_a_live_stack() {
+    use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
+    use adze_ir::builder::GrammarBuilder;
+
+    // One stack can accept at once. The other still follows the chain.
+    let depth = Driver::MAX_ACTIVE_STACKS + 10;
+    let names: Vec<String> = (0..=depth).map(|level| format!("S{level}")).collect();
+    let mut builder = GrammarBuilder::new("chain_and_token")
+        .token("z", "z")
+        .rule("S0", vec!["z"])
+        .start("S0");
+    for pair in names.windows(2) {
+        builder = builder.rule(&pair[0], vec![pair[1].as_str()]);
+    }
+    let mut grammar = builder.rule(&names[depth], vec!["z"]).build();
+    let z = grammar.find_symbol_by_name("z").unwrap().0 as u32;
+    let ff = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+    let table = build_lr1_automaton(&grammar, &ff).unwrap();
+    let forest = Driver::new(&table).parse_tokens([(z, 0, 1)]).unwrap();
+    assert_eq!(trees(&forest).len(), 2);
+}

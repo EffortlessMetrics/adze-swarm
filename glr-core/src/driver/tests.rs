@@ -187,3 +187,22 @@ fn many_empty_choices_are_packed_once_each() {
     // Comparing every pair took over 20 seconds in an optimized build.
     assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
 }
+
+#[test]
+fn a_repeated_derivation_uses_no_allowance() {
+    let row = || {
+        GrammarBuilder::new("optional_row")
+            .token("a", "a")
+            .rule("S", vec!["O"; 10])
+            .rule("O", vec!["a"])
+            .rule("O", vec![])
+    };
+    let (result, _) = parse(row(), "aaaaa", Driver::MAX_SHARED_LINKS);
+    let forest = result.unwrap();
+    // Each retained link and later derivation belongs to one reduction.
+    let first = forest.reductions.iter().flatten().count();
+    let retained = first + forest.packed.values().map(Vec::len).sum::<usize>();
+    let (result, limit) = parse(row(), "aaaaa", retained);
+    assert_eq!(limit, None);
+    assert!(result.is_ok());
+}

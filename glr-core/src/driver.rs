@@ -197,6 +197,8 @@ struct GlrState {
     reductions: Reductions,
     /// Links and packed derivations retained beyond the first of each kind.
     shared_links: usize,
+    /// Paths followed again without adding a derivation.
+    repeats: usize,
     /// Supplied tokens that some stack has shifted.
     shifted_tokens: usize,
     tried_insertions: bool,
@@ -226,6 +228,7 @@ impl GlrState {
             },
             reductions: Reductions::default(),
             shared_links: 0,
+            repeats: 0,
             shifted_tokens: 0,
             tried_insertions: false,
             rejected_accept: None,
@@ -348,6 +351,7 @@ struct InsertionCheckpoint {
     heads: Vec<Head>,
     mark: Mark,
     shared_links: usize,
+    repeats: usize,
     token_start: usize,
 }
 
@@ -360,6 +364,7 @@ impl InsertionCheckpoint {
             .graph
             .rewind(self.mark, &mut state.forest, &mut state.reductions);
         state.shared_links = self.shared_links;
+        state.repeats = self.repeats;
         *pos = self.token_start;
     }
 }
@@ -894,6 +899,7 @@ impl<'t> Driver<'t> {
                         heads: state.heads.clone(),
                         mark: state.graph.mark(&state.forest),
                         shared_links: state.shared_links,
+                        repeats: state.repeats,
                         token_start,
                     });
                 }
@@ -1248,8 +1254,9 @@ impl<'t> Driver<'t> {
         let mut work = VecDeque::new();
         // Vertices whose links at the time have all been followed.
         let mut followed: Vec<(usize, usize)> = Vec::new();
-        // Vertices added while another parse was live.
-        let mut competing = 0;
+        // Vertices added here that are waiting in the queue or ready. One that
+        // only reduced is finished, so a long unit chain is one live stack.
+        let mut live = 0;
         for head in heads {
             let snapshot = closure.snapshot_index(&head.snapshot);
             work.push_back(Work::Vertex(head.vertex(), snapshot));
@@ -1258,11 +1265,14 @@ impl<'t> Driver<'t> {
         while let Some(item) = work.pop_front() {
             let (sources, required): (SmallVec<[(usize, usize); 1]>, _) = match item {
                 Work::Vertex(vertex, snapshot) => {
+                    let added = vertex >= closure.first_vertex();
                     let actions = self.tables.actions(state.graph.state(vertex)?, lookahead);
                     if leaf_actions(actions)
                         .any(|action| matches!(action, Action::Shift(_) | Action::Accept))
                     {
                         ready.push(Head::new(vertex, closure.snapshot(snapshot)));
+                    } else {
+                        live -= usize::from(added);
                     }
                     followed.push((vertex, snapshot));
                     (smallvec::smallvec![(vertex, snapshot)], None)
@@ -1296,11 +1306,9 @@ impl<'t> Driver<'t> {
                             rule.0
                         )));
                     };
-                    // All rules draw on one allowance. At least one result
-                    // may be free.
-                    let allowance = link_limit
-                        .saturating_add(1)
-                        .saturating_sub(state.shared_links + results);
+                    // Bound the search on its own. Only what a path adds is
+                    // retained, and some paths repeat a known derivation.
+                    let allowance = link_limit.saturating_add(1).saturating_sub(results);
                     let paths = state
                         .graph
                         .paths(&closure, source, usize::from(rhs_len), required, allowance)
@@ -1361,8 +1369,8 @@ impl<'t> Driver<'t> {
                         path.children,
                     )? {
                         Reduced::NewVertex(vertex) => {
-                            competing += usize::from(!alone);
-                            if competing > Self::MAX_ACTIVE_STACKS {
+                            live += 1;
+                            if live > Self::MAX_ACTIVE_STACKS {
                                 return Err(self.refuse_stacks(
                                     lookahead_start,
                                     Self::MAX_ACTIVE_STACKS,
@@ -1383,6 +1391,16 @@ impl<'t> Driver<'t> {
                         }
                         Reduced::SameStacks => {
                             self.retain_links(state, 1, lookahead_start, CONTEXT)?;
+                        }
+                        Reduced::Repeat => {
+                            state.repeats += 1;
+                            if state.repeats > link_limit {
+                                return Err(self.refuse_stacks(
+                                    lookahead_start,
+                                    link_limit,
+                                    CONTEXT,
+                                ));
+                            }
                         }
                         Reduced::Cycle => {
                             return Err(GlrError::Parse(format!(

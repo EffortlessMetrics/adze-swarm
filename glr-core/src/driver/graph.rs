@@ -103,6 +103,11 @@ impl Closure {
     pub(super) fn is_nested(&self) -> bool {
         self.nested
     }
+
+    /// Vertices from this ID on were added by the closure.
+    pub(super) fn first_vertex(&self) -> usize {
+        self.first_vertex
+    }
 }
 
 /// One way to pop a right-hand side.
@@ -133,8 +138,10 @@ pub(super) enum Reduced {
     NewVertex(usize),
     /// An existing vertex gained this link.
     NewLink(usize, usize),
-    /// No stack changed. The forest may hold another derivation.
+    /// No stack changed. The forest gained a derivation.
     SameStacks,
+    /// The forest already had this derivation.
+    Repeat,
     /// The reductions can repeat without consuming input.
     Cycle,
 }
@@ -362,12 +369,13 @@ impl StackGraph {
                                 .collect()
                         })
                         .insert((Some(rule), children.clone()));
-                if !known {
-                    node.alternatives.push(ForestAlternative {
-                        children: children.into_vec(),
-                    });
-                    reductions.later.entry(id).or_default().push(rule);
+                if known {
+                    return Ok(Reduced::Repeat);
                 }
+                node.alternatives.push(ForestAlternative {
+                    children: children.into_vec(),
+                });
+                reductions.later.entry(id).or_default().push(rule);
             }
             return Ok(Reduced::SameStacks);
         }
