@@ -32,7 +32,8 @@ shared_seams = [
     "tool/src/pure_rust_builder.rs",
     "tool/src/pure_rust_builder/build_pipeline.rs",
     "CHANGELOG.md",
-    "docs/status/api-snapshot/release-index.json",
+    "docs/status/API_STABILITY.md",
+    "docs/status/api-snapshot",
 ]
 forbidden_seams = ["docs/status/SUPPORT_TIERS.md", "glr-core/src/driver.rs", "tool/src/grammar_js", "runtime/src/pure_incremental.rs"]
 

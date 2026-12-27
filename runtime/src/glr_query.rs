@@ -857,15 +857,13 @@ impl<'a> QueryMatches<'a> {
         }
     }
 
+    /// Whether every predicate the pattern names holds. An index with no
+    /// predicate behind it is a malformed query, and never holds.
     fn check_predicates(&self, pattern: &Pattern) -> bool {
-        for &pred_index in &pattern.predicate_indices {
-            if let Some(predicate) = self.query.predicates.get(pred_index)
-                && !self.check_predicate(predicate)
-            {
-                return false;
-            }
-        }
-        true
+        pattern.predicate_indices.iter().all(|&index| {
+            let predicate = self.query.predicates.get(index);
+            predicate.is_some_and(|predicate| self.check_predicate(predicate))
+        })
     }
 
     fn check_predicate(&self, predicate: &Predicate) -> bool {
@@ -1191,6 +1189,22 @@ mod tests {
             // The captured ranges lie outside this source.
             let short = cursor.matches_with_source(&query, &root, "o");
             assert_eq!(short.count(), 0, "{predicate}");
+        }
+    }
+
+    #[test]
+    fn missing_predicates_fail_closed() {
+        let source = "one two";
+        let (grammar, root) = word_pair(source);
+        for predicate in ["#eq? @a @a", "#not-eq? @a @b", "#not-match? @a \"x\""] {
+            let text = format!("(pair (word) @a (word) @b) ({predicate})");
+            let mut query = QueryParser::new(&grammar, &text).parse().unwrap();
+            let cursor = QueryCursor::new();
+            let count = |query: &Query| cursor.matches_with_source(query, &root, source).count();
+            assert_eq!(count(&query), 1, "{predicate}");
+            query.predicates.clear();
+            assert_eq!(count(&query), 0, "{predicate}");
+            assert_eq!(cursor.matches(&query, &root).count(), 0, "{predicate}");
         }
     }
 
