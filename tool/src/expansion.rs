@@ -428,6 +428,7 @@ fn gen_field(
                 .any(|attr| attr.path() == &syn::parse_quote!(adze::leaf))
         });
         let delimiter_json = if let Some(p) = delimited_params {
+            check_container_inner_type(&p.field.ty)?;
             Some(gen_field(
                 format!("{path}_vec_delimiter"),
                 p.field.ty,
@@ -808,6 +809,33 @@ fn repeated_field_labels(fields: &Fields) -> Vec<String> {
         .collect()
 }
 
+/// Refuse a container that names no inner type, such as `Vec<>` or `Box<'a>`.
+///
+/// Rust parses these. The type helpers return them unchanged, so a field with
+/// a matcher would otherwise be read as a plain token.
+fn check_container_inner_type(mut ty: &Type) -> ToolResult<()> {
+    while let Type::Path(path) = ty
+        && let Some(segment) = path.path.segments.last()
+        && let syn::PathArguments::AngleBracketed(arguments) = &segment.arguments
+        && ["Vec", "Option", "Box", "Spanned"]
+            .iter()
+            .any(|container| segment.ident == container)
+    {
+        let Some(syn::GenericArgument::Type(inner)) = arguments.args.first() else {
+            return Err(syn::Error::new(
+                segment.ident.span(),
+                format!(
+                    "`{0}` needs an inner type here, such as `{0}<Expression>`",
+                    segment.ident
+                ),
+            )
+            .into());
+        };
+        ty = inner;
+    }
+    Ok(())
+}
+
 fn gen_struct_or_variant(
     path: String,
     attrs: Vec<Attribute>,
@@ -819,6 +847,9 @@ fn gen_struct_or_variant(
 ) -> ToolResult<Option<Value>> {
     // Single-token rules return early below, so validate their annotations too.
     let precedence = Precedence::from_attrs(&attrs)?;
+    for field in fields.iter().filter(|field| !is_skipped_field(field)) {
+        check_container_inner_type(&field.ty)?;
+    }
 
     // Check if this is a single-leaf variant (enum variant with a single leaf field)
     if let Fields::Unnamed(fields_unnamed) = &mut fields
@@ -1832,6 +1863,46 @@ mod tests {
                 }
                 Err(other) => panic!("expected a located error, got: {other}"),
                 Ok(_) => panic!("a differently spelled type expanded"),
+            }
+        }
+    }
+
+    #[test]
+    fn test_container_without_an_inner_type_is_a_located_error() {
+        for (ty, container) in [
+            ("Vec<>", "Vec"),
+            ("Option<>", "Option"),
+            ("Box<>", "Box"),
+            ("Vec<0>", "Vec"),
+            ("Option<'static>", "Option"),
+            ("std::vec::Vec<>", "Vec"),
+            ("Option<Box<>>", "Box"),
+        ] {
+            // A matcher makes the field a token, so its type is not looked up.
+            for matcher in ["", "#[adze::leaf(text = \"x\")]"] {
+                for body in [
+                    format!("pub struct Policy {{\n{matcher} pub unit:\n{ty}, }}"),
+                    format!("pub enum Policy {{\nUnit({matcher}\n{ty}), }}"),
+                    format!("pub enum Policy {{\nUnit {{ {matcher} unit:\n{ty} }}, }}"),
+                    format!(
+                        "pub struct Policy {{ #[adze::delimited({matcher}\n\n{ty})]
+                        #[adze::leaf(pattern = \"a\")] units: Vec<String>, }}"
+                    ),
+                ] {
+                    let source = format!(
+                        "#[adze::grammar(\"policy\")] mod grammar {{ #[adze::language]\n{body} }}"
+                    );
+                    let module: syn::ItemMod = syn::parse_str(&source).expect("module parses");
+                    match generate_grammar(&module) {
+                        Err(ToolError::SynError { syn_error }) => {
+                            assert_eq!(syn_error.span().start().line, 4, "{source}");
+                            let expected = format!("`{container}` needs an inner type");
+                            assert!(syn_error.to_string().contains(&expected), "{syn_error}");
+                        }
+                        Err(other) => panic!("expected a located error, got: {other}\n{source}"),
+                        Ok(_) => panic!("expanded without an inner type:\n{source}"),
+                    }
+                }
             }
         }
     }

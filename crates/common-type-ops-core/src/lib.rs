@@ -77,19 +77,28 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "argument in angle brackets must be a type")]
-    fn try_extract_inner_type_panics_when_matching_container_first_arg_is_not_type() {
-        let ty: Type = parse_quote!(Vec<'a>);
-
-        let _ = try_extract_inner_type(&ty, "Vec", &skip_set(&[]));
+    fn try_extract_inner_type_keeps_matching_container_without_an_inner_type() {
+        for ty in [
+            parse_quote!(Vec<'a>),
+            parse_quote!(Vec),
+            parse_quote!(Vec<0>),
+        ] {
+            let ty: Type = ty;
+            assert_eq!(
+                try_extract_inner_type(&ty, "Vec", &skip_set(&[])),
+                (ty, false)
+            );
+        }
     }
 
     #[test]
-    #[should_panic(expected = "argument in angle brackets must be a type")]
-    fn try_extract_inner_type_panics_when_skipped_container_first_arg_is_not_type() {
+    fn try_extract_inner_type_keeps_skipped_container_without_an_inner_type() {
         let ty: Type = parse_quote!(Box<'a>);
 
-        let _ = try_extract_inner_type(&ty, "Vec", &skip_set(&["Box"]));
+        assert_eq!(
+            try_extract_inner_type(&ty, "Vec", &skip_set(&["Box"])),
+            (ty, false)
+        );
     }
 
     #[test]
@@ -120,11 +129,10 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "argument in angle brackets must be a type")]
-    fn filter_inner_type_panics_when_skipped_container_first_arg_is_not_type() {
+    fn filter_inner_type_keeps_skipped_container_without_an_inner_type() {
         let ty: Type = parse_quote!(Box<'a>);
 
-        let _ = filter_inner_type(&ty, &skip_set(&["Box"]));
+        assert_eq!(filter_inner_type(&ty, &skip_set(&["Box"])), ty);
     }
 
     #[test]

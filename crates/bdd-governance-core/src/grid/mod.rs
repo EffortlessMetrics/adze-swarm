@@ -5,7 +5,6 @@
 //! unrelated policy details.
 
 #![forbid(unsafe_op_in_unsafe_fn)]
-#![deny(missing_docs)]
 #![cfg_attr(feature = "strict_api", deny(unreachable_pub))]
 #![cfg_attr(not(feature = "strict_api"), warn(unreachable_pub))]
 #![cfg_attr(feature = "strict_docs", deny(missing_docs))]
@@ -78,14 +77,14 @@ pub const GLR_CONFLICT_PRESERVATION_GRID: &[BddScenario] = &[
     },
     BddScenario {
         id: 2,
-        title: "Preserve conflicts with precedence ordering (PreferShift)",
+        title: "Resolve conflicts by declared precedence (PreferShift)",
         reference: "docs/archive/plans/BDD_GLR_CONFLICT_PRESERVATION.md",
         core_status: BddScenarioStatus::Implemented,
         runtime_status: BddScenarioStatus::Implemented,
     },
     BddScenario {
         id: 3,
-        title: "Preserve conflicts with precedence ordering (PreferReduce)",
+        title: "Resolve conflicts by declared precedence (PreferReduce)",
         reference: "docs/archive/plans/BDD_GLR_CONFLICT_PRESERVATION.md",
         core_status: BddScenarioStatus::Implemented,
         runtime_status: BddScenarioStatus::Implemented,

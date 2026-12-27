@@ -406,12 +406,11 @@ proptest! {
         let edit = make_edit(0, 0, insert_len);
         if tree.edit(&edit).is_ok() {
             // Second child should have shifted
-            if let Some(c2) = tree.root_node().child(1) {
-                if let Some(orig) = orig_c2_start {
+            if let Some(c2) = tree.root_node().child(1)
+                && orig_c2_start.is_some() {
                     // Child 2 starts at mid originally; after insert it should be >= mid
                     prop_assert!(c2.start_byte() >= mid);
                 }
-            }
         }
     }
 

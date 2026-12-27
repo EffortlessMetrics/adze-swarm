@@ -8,7 +8,7 @@
 //! - Handles whitespace according to configuration
 //! - Reports errors for unrecognized characters
 
-use crate::{Token, error::ParseError};
+use crate::Token;
 use adze_glr_core::SymbolId;
 use std::fmt;
 

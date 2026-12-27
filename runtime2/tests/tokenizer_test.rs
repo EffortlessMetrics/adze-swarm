@@ -6,7 +6,7 @@
 #[cfg(feature = "pure-rust")]
 mod tokenizer_unit_tests {
     use adze_glr_core::SymbolId;
-    use adze_runtime::Token;
+
     use adze_runtime::tokenizer::{
         Matcher, TokenPattern, Tokenizer, TokenizerError, WhitespaceMode,
     };

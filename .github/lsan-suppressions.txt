@@ -1,0 +1,8 @@
+# Tests that leak a hand-built `TSLanguage` on purpose with `Box::leak`, because
+# the decoder needs `'static` tables. Name single functions, never a module, so
+# a leak in library code is still reported.
+leak:adze::decoder::parse_table::tests::sparse_language
+leak:adze::decoder::parse_table::tests::test_legacy_partial_table_falls_back_to_the_public_rule_id
+leak:adze::decoder::tests::test_small_table_reduce_actions_preserve_rule_id_with_permuted_production_map
+leak:adze::pure_parser::tests::test_failed_generated_lexer_is_not_eof_for_either_eof_column
+leak:adze::pure_parser::tests::test_invalid_token_after_valid_prefix_is_scalar_bounded_for_either_eof_column
