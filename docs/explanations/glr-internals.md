@@ -97,8 +97,9 @@ endless parse.
 
 When no stack can use the next token, the driver tries to repair the input.
 It first tries to insert a missing token, up to three times at one position.
-If that doesn't help, it skips a character. Each repair adds to that stack's cost. Stacks more than
-`Driver::RECOVERY_BEAM` above the lowest cost are dropped.
+If that doesn't help, it skips a character. Each repair adds to that stack's
+cost. Stacks more than `Driver::RECOVERY_BEAM` above the lowest cost are
+dropped.
 
 Repairs appear in the forest as missing or error nodes.
 [Diagnostics and recovery](../reference/diagnostics-and-recovery.md) covers
@@ -116,8 +117,14 @@ return one of them. The choice compares, in order:
 
 The last step makes the choice repeatable. It has no knowledge of what the
 input means, so add precedence or change the grammar when the choice
-matters. Dynamic precedence can be set in the grammar IR. There is no
-attribute for it on Rust grammars. `parse_document()` also summarizes the ambiguity it found.
+matters.
+
+Dynamic precedence has no effect in generated parsers today. Their tables are
+[decoded without those scores](../reference/parser-engine-ownership.md), and
+Rust grammars have no attribute to set one. It applies only to a table that
+you build with `dynamic_prec_by_rule`.
+
+`parse_document()` also summarizes the ambiguity it found.
 See [how to handle precedence](../how-to/handle-precedence.md) and
 [how to visualize GLR](../how-to/visualize-glr.md).
 

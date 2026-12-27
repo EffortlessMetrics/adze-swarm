@@ -48,6 +48,7 @@ const EXPECTED_TESTS: &[&str] = &[
     "nested_comment_tests::comment_is_refused_where_the_parser_cannot_use_it",
     "nested_comment_tests::nested_comment_is_one_token",
     "nested_comment_tests::unfinished_or_missing_comment_is_refused",
+    "registered_comment_tests::registered_scanner_supplies_the_comment",
 ];
 
 fn toml_path(path: &Path) -> String {
@@ -57,19 +58,45 @@ fn toml_path(path: &Path) -> String {
         .replace('"', "\\\"")
 }
 
-/// Rust blocks that begin with one of `starts`, in guide order. Each start must
+/// Rust blocks that begin with one of `starts`, in the order of `starts`. Each start must
 /// select exactly one block, so a changed or removed sample fails the test.
 fn rust_blocks(guide: &str, starts: &[&str]) -> Vec<String> {
     let guide = guide.replace("\r\n", "\n");
-    let blocks: Vec<String> = guide
+    let blocks: Vec<&str> = guide
         .split("```rust\n")
         .skip(1)
         .filter_map(|block| block.split_once("\n```"))
-        .map(|(code, _)| code.to_owned())
-        .filter(|code| starts.iter().any(|start| code.starts_with(start)))
+        .map(|(code, _)| code)
         .collect();
-    assert_eq!(blocks.len(), starts.len(), "guide samples changed");
-    blocks
+    starts
+        .iter()
+        .map(|start| {
+            let mut matches = blocks.iter().filter(|code| code.starts_with(start));
+            let block = matches
+                .next()
+                .unwrap_or_else(|| panic!("no guide sample starts with {start:?}"));
+            assert!(
+                matches.next().is_none(),
+                "several guide samples start with {start:?}"
+            );
+            (*block).to_owned()
+        })
+        .collect()
+}
+
+#[test]
+#[should_panic(expected = "several guide samples start with")]
+fn a_duplicate_sample_cannot_replace_a_missing_one() {
+    rust_blocks(
+        "```rust\nlet one = 1;\n```\n```rust\nlet one = 1;\n```\n",
+        &["let one", "let two"],
+    );
+}
+
+#[test]
+#[should_panic(expected = "no guide sample starts with")]
+fn a_missing_sample_is_reported() {
+    rust_blocks("```rust\nlet one = 1;\n```\n", &["let one", "let two"]);
 }
 
 #[test]
@@ -96,6 +123,7 @@ fn guide_samples_build_and_pass() {
             "use adze::external_scanner::",
             "#[cfg(test)]\nmod nested_comment_tests",
             "pub fn register_nested_comments()",
+            "#[cfg(test)]\nmod registered_comment_tests",
         ],
     ));
 
@@ -144,6 +172,8 @@ publish = false
 
 [dependencies]
 adze = {{ path = "{}", features = ["external_scanners"] }}
+adze-glr-core = {{ path = "{}" }}
+adze-ir = {{ path = "{}" }}
 
 [build-dependencies]
 adze-tool = {{ path = "{}" }}
@@ -153,6 +183,8 @@ default = ["pure-rust"]
 pure-rust = ["adze/pure-rust"]
 "#,
             toml_path(&root.join("runtime")),
+            toml_path(&root.join("glr-core")),
+            toml_path(&root.join("ir")),
             toml_path(&root.join("tool")),
         ),
     )

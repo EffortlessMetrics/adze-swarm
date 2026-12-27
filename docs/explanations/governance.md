@@ -39,8 +39,14 @@ The same crate decides which parser a build can use. `ParserFeatureProfile`
 records the enabled Cargo features. `ParserBackend::select` combines them
 with one fact about the grammar: whether its table has conflicts.
 
-A build with conflicts and no `glr` feature gets an error that names the
-feature to enable. Tests in
+For a conflicted grammar in a pure-Rust build without `glr`, this helper panics
+with a message that names the feature to enable. `select_contract` returns the
+same outcome without a panic.
+
+Generated parsers don't use this helper to choose. Without `glr`, they run the
+deterministic LR parser for every table, including a conflicted one. See
+[parser engine ownership](../reference/parser-engine-ownership.md) for their
+rules. Tests in
 [`tests/governance`](../../tests/governance/tests/governance_integration.rs)
 cover the policy and the metadata together.
 

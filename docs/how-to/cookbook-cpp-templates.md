@@ -131,8 +131,19 @@ closing brackets.
 
 This grammar covers types and one operator. In full C++, `a < b >> c` needs
 to know whether `a` names a template, which depends on earlier declarations.
-Adze has no attribute that supplies that context to the parser. If both
-readings are valid in your grammar, you have two choices.
+Adze has no attribute that supplies that context to the parser.
+
+First find out where the two readings separate.
+
+**They split the text into different tokens.** `>>` can be one token or two.
+Where the parser can accept either, the lexer can choose the longer `>>`, and
+the parser never sees two `>` tokens. Neither precedence nor `glr` brings back
+a token that the lexer didn't produce. Write the rules so that only one of the
+two is valid at each point. This grammar does that: `>` can follow a type
+argument and `>>` can't.
+
+**They use the same tokens in different rules.** This is a parse conflict,
+and you have two choices.
 
 - Pick one reading with [precedence](handle-precedence.md).
 - Keep the conflict and enable `glr`. The parser returns one selected tree
