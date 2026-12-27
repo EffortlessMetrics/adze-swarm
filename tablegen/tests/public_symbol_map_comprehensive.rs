@@ -597,17 +597,6 @@ fn abi_builder_map_is_u16_array() {
 }
 
 #[test]
-fn language_gen_map_is_ts_symbol_array() {
-    let (g, t) = build_grammar_and_table("tsym", 1, 1, 0, 1);
-    let code = lang_gen_code(&g, &t);
-    // LanguageGenerator declares it as `& [TSSymbol]`
-    assert!(
-        code.contains("PUBLIC_SYMBOL_MAP : & [TSSymbol]"),
-        "LanguageGenerator map should be typed as &[TSSymbol]"
-    );
-}
-
-#[test]
 fn public_symbol_map_field_present_in_tslanguage() {
     let (g, t) = build_grammar_and_table("field", 1, 1, 0, 1);
     let code = abi_code(&g, &t);

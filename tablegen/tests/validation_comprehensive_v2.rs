@@ -14,6 +14,9 @@ use adze_tablegen::validation::{
 // Helpers
 // ---------------------------------------------------------------------------
 
+/// The validator checks only that this map is present, not its contents.
+static SMALL_TABLE_MAP: [u32; 1] = [0];
+
 /// Build a `TSLanguage` with all-null pointers and sensible defaults.
 fn bare_language(symbol_count: u32, state_count: u32) -> TSLanguage {
     TSLanguage {
@@ -86,6 +89,7 @@ fn wired_language(symbol_count: u32, state_count: u32) -> WiredLanguage {
 
     let mut lang = bare_language(symbol_count, state_count);
     lang.small_parse_table = spt.as_ptr();
+    lang.small_parse_table_map = SMALL_TABLE_MAP.as_ptr();
     lang.symbol_names = sym_name_ptrs.as_ptr();
     lang.symbol_metadata = metadata.as_ptr();
 
@@ -1125,6 +1129,7 @@ fn v2_bad_eof_metadata_combined_with_unsorted_fields() {
 
     let mut lang = bare_language(2, 1);
     lang.small_parse_table = spt.as_ptr();
+    lang.small_parse_table_map = SMALL_TABLE_MAP.as_ptr();
     lang.symbol_names = names.as_ptr();
     lang.symbol_metadata = metadata.as_ptr();
     lang.field_count = 2;
@@ -1171,6 +1176,7 @@ fn v2_valid_metadata_with_valid_fields_no_errors_from_either() {
 
     let mut lang = bare_language(2, 1);
     lang.small_parse_table = spt.as_ptr();
+    lang.small_parse_table_map = SMALL_TABLE_MAP.as_ptr();
     lang.symbol_names = names.as_ptr();
     lang.symbol_metadata = metadata.as_ptr();
     lang.field_count = 1;

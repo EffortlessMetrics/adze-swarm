@@ -166,7 +166,14 @@ jobs:
         run: cargo fetch --locked
 
       - name: Run tests with nextest
-        run: cargo nextest run --workspace --no-fail-fast ${{ matrix.features }}
+        # Three release-tooling tests assert how the pinned Cargo behaves. They
+        # run on it in matrix-smoke, and can't pass on a newer Cargo.
+        run: >-
+          cargo nextest run --workspace --no-fail-fast ${{ matrix.features }}
+          -E 'not (package(xtask) and (
+          test(=local_registry::provenance::tests::lock_fixture::test_actual_transformed_packaged_lock_prefetch_and_offline_install)
+          or test(=local_registry::provenance::tests::staged_install_matches_cargo_output_and_rechecks_the_retained_image)
+          or test(=local_registry::tests::test_git_registry_source_conflict_matches_real_cargo_refusal)))'
       
       - name: Run doctests
         run: cargo test --doc --workspace ${{ matrix.features }}

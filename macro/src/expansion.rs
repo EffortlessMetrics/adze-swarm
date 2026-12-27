@@ -1206,6 +1206,7 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
         .cloned()
         .map(|c| match c {
             Item::Enum(mut e) => {
+                    adze_common::name_indistinct_variants(&mut e);
                     let enum_name = &e.ident;
                     let kind = Ident::new("__adze_kind", Span::mixed_site());
                     let mut variant_arity_counts = HashMap::<usize, usize>::new();

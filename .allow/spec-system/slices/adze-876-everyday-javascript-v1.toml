@@ -1,11 +1,11 @@
 schema_version = "2.0"
 id = "adze.slice.876.everyday-javascript.v1"
-generation = 1
+generation = 2
 source_issue = "issue:876"
 design_reference = "ADZE-SPEC-0012#generated-lexer-selection"
 change_class = "behavior_change"
-claim_boundary = "The JavaScript fixture parses everyday semicolon-terminated source into the expected typed tree. A table over the native row limit merges compatible states without changing lexer selection, reductions or error positions. A token used by several lexer modes has one generated matcher."
-non_goals = ["No newline semicolon insertion, JSX, external scanner, runtime, table format or support tier change. Tables within the native limit keep their states."]
+claim_boundary = "The JavaScript fixture parses everyday semicolon-terminated source and JSX into the expected typed tree. A table over the native row limit merges compatible states without changing lexer selection, reductions or error positions. A token used by several lexer modes has one generated matcher."
+non_goals = ["No newline semicolon insertion, external scanner, runtime, table format or support tier change. Tables within the native limit keep their states."]
 return_conditions = ["Replay the JavaScript tree tests and the state merge tests when lexer selection, table compression or the state merge changes, or when another merge replaces this one."]
 owned_seams = ["grammars/javascript"]
 shared_seams = [
