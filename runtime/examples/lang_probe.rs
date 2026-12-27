@@ -1,6 +1,6 @@
 // runtime/examples/lang_probe.rs
 // Minimal check that the generated Python LANGUAGE object is sound.
-use adze_python::grammar_python::LANGUAGE as PY_LANGUAGE;
+use adze_python_subset::grammar_python_subset::LANGUAGE as PY_LANGUAGE;
 
 fn main() {
     // Enable backtrace for debugging - safe in examples

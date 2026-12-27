@@ -75,6 +75,10 @@ Child sequences may match ordered child patterns. The covered quantifiers are:
 Quantified child patterns must be able to backtrack far enough for later sibling
 patterns to match.
 
+Every way to fit the children gives a match, and predicates test each match on
+its own. A match whose captures all appear in another match of the same node is
+dropped.
+
 ### B6. Anonymous token patterns are source-aware
 
 Anonymous token patterns such as `"+"` are supported only when the matcher has

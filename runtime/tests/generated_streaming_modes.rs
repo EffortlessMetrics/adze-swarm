@@ -8,7 +8,7 @@ use adze::glr_streaming_runtime::{
     TrueGlrParseRoute, last_true_glr_parse_route, prepare_streaming_parse_table,
 };
 use adze::pure_parser::ParsedNode;
-use adze_python::grammar::{
+use adze_python_subset::grammar::{
     self as py, BinaryOperator, Expression, Literal, PrimaryExpression, SimpleStmt, Statement,
 };
 

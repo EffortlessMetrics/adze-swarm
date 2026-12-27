@@ -18,6 +18,10 @@ badges/ripr-plus.json text eol=lf
 golden-tests/javascript/fixtures/canary_expression.js text eol=lf
 golden-tests/go/fixtures/canary_declaration.go text eol=lf
 golden-tests/python/fixtures/*.py text eol=lf
+grammars/python/tests/fixtures/* text eol=lf
+
+# These trees and template literals are compared with their line endings.
+grammars/javascript/tests/fixtures/* text eol=lf
 
 # These trees and template literals are compared with their line endings.
 grammars/javascript/tests/fixtures/* text eol=lf

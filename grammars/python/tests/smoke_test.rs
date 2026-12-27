@@ -9,7 +9,6 @@ fn test_python_language_exists() {
 
 #[test]
 fn test_simple_python_parse() {
-    adze_python::register_scanner();
     for source in ["pass\n", "x = 1\n", "1 + 2\n", "def hello():\n    pass\n"] {
         let root = adze_python::parse(source)
             .unwrap_or_else(|e| panic!("{source:?} must parse cleanly: {e}"));
@@ -20,7 +19,6 @@ fn test_simple_python_parse() {
 
 #[test]
 fn test_python_parse_without_trailing_newline() {
-    adze_python::register_scanner();
     for source in [
         "pass",
         "x = 1",
@@ -37,7 +35,6 @@ fn test_python_parse_without_trailing_newline() {
 
 #[test]
 fn test_python_parse_rejects_error_recovery() {
-    adze_python::register_scanner();
     // Recovered roots containing error nodes must not be reported as Ok.
     assert!(adze_python::parse("x = \n").is_err());
     assert!(adze_python::parse("x = ").is_err());
@@ -45,7 +42,6 @@ fn test_python_parse_rejects_error_recovery() {
 
 #[test]
 fn test_python_decimal_and_line_ending_forms() {
-    adze_python::register_scanner();
     // End-to-end witness for the generated DecimalNumber lexer candidate and
     // single-char `\s` lowering (CRLF, tab indent, multi-statement modules).
     for source in [
@@ -87,11 +83,10 @@ fn test_python_decimal_and_line_ending_forms() {
 
 #[test]
 fn test_python_constant_keywords_and_longer_identifiers() {
-    adze_python::register_scanner();
     for (word, kind) in [
-        ("True", "TrueLiteral"),
-        ("False", "FalseLiteral"),
-        ("None", "NoneLiteral"),
+        ("True", "True"),
+        ("False", "False"),
+        ("None", "None"),
         ("Trueish", "Identifier"),
         ("False_2", "Identifier"),
         ("None日本語", "Identifier"),
@@ -102,10 +97,7 @@ fn test_python_constant_keywords_and_longer_identifiers() {
         let mut pending = vec![&root];
         let mut kinds = Vec::new();
         while let Some(node) = pending.pop() {
-            if matches!(
-                node.kind(),
-                "TrueLiteral" | "FalseLiteral" | "NoneLiteral" | "Identifier"
-            ) {
+            if matches!(node.kind(), "True" | "False" | "None" | "Identifier") {
                 kinds.push((node.kind(), node.start_byte()..node.end_byte()));
             }
             pending.extend(node.children().iter().rev());

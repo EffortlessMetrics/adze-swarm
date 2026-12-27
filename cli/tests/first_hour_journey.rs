@@ -556,6 +556,8 @@ fn checkout_first_hour_journey_init_build_test_parse_query_diagnostics() {
     for key in DOCTOR_OVERRIDE_ENV {
         doctor.env_remove(key);
     }
+    // Cargo passes on the toolchain that runs this test. Let the pin decide.
+    doctor.env_remove("RUSTUP_TOOLCHAIN");
     let doctor_output = doctor
         .arg("doctor")
         .arg("--path")

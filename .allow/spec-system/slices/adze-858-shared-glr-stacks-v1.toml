@@ -21,7 +21,7 @@ shared_seams = [
     "runtime/tests/reliability_streaming_glr.rs",
     "runtime/src/document.rs",
     "runtime/src/glr_parser.rs",
-    "grammars/python/tests/support/refusal.rs",
+    "grammars/python-subset/tests/support/refusal.rs",
     "docs/reference/verification.md",
     "glr-core/src/driver.rs",
     "glr-core/tests/parser_driver_tests.rs",
