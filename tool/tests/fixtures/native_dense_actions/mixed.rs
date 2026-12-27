@@ -260,6 +260,116 @@ fn test_mixed_ambiguous_binding() {
     }
 }
 
+#[adze::grammar("mixed_spelling")]
+mod spelling {
+    #[adze::language]
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Choice {
+        Digits(
+            #[adze::field("value")]
+            #[adze::leaf(pattern = "[0-9]+", transform = |s| super::remember(s))]
+            String,
+        ),
+        NumberName {
+            #[adze::field("value")]
+            first: A,
+        },
+        LowerName {
+            #[adze::field("text")]
+            #[adze::leaf(text = "/[a-z]+/", transform = |s| super::remember(s))]
+            second: String,
+        },
+        #[adze::leaf(pattern = "[a-z]+", transform = |s| super::remember(s))]
+        Lower(#[adze::field("text")] String),
+        Declared {
+            #[adze::field("shared")]
+            tag: D,
+        },
+        Tuple(
+            #[adze::field("shared")]
+            #[adze::leaf(text = "D", transform = |s| super::remember(s))]
+            String,
+        ),
+        #[adze::leaf(text = "F", transform = |s| super::remember(s))]
+        Flag(#[adze::field("state")] String),
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct A(#[adze::leaf(text = "/[0-9]+/", transform = |s| super::remember(s))] pub String);
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct D(#[adze::leaf(text = "D", transform = |s| super::remember(s))] pub String);
+}
+
+#[test]
+fn test_mixed_terminal_identity() {
+    use adze::document::SyntaxNode;
+    use spelling::{A, Choice};
+    // The two spellings within each pair share a kind name and a field
+    // label, but have distinct symbol IDs and different namedness.
+    for (label, kind, left, right) in [
+        (
+            "value",
+            "/[0-9]+/",
+            ("123", Choice::Digits("123".into())),
+            Choice::NumberName {
+                first: A("/[0-9]+/".into()),
+            },
+        ),
+        (
+            "text",
+            "/[a-z]+/",
+            ("abc", Choice::Lower("abc".into())),
+            Choice::LowerName {
+                second: "/[a-z]+/".into(),
+            },
+        ),
+    ] {
+        let mut ids = Vec::new();
+        for (source, expected, named) in [(left.0, left.1, true), (kind, right, false)] {
+            let doc = spelling::parse_document(source).unwrap();
+            assert_eq!(doc.outcome(), adze::document::ParseOutcome::Complete);
+            let choice = doc.tree().root().child(0).unwrap();
+            let edge = choice.child_edges().next().unwrap();
+            assert_eq!(edge.field_name(), Some(label));
+            let token = edge.child().unwrap();
+            assert_eq!(token.byte_range(), 0..source.len());
+            let identity = token.kind().unwrap();
+            assert_eq!(identity.name(), kind);
+            assert_eq!(identity.is_named(), named);
+            ids.push(identity.symbol_id());
+            conversions(&[]);
+            assert_eq!(spelling::parse(source).unwrap(), expected);
+            conversions(&[source]);
+            assert_eq!(doc.ast::<Choice>().unwrap(), expected);
+            conversions(&[source]);
+        }
+        assert_ne!(ids[0], ids[1]);
+    }
+
+    // An ordinary quoted literal stays independently selectable.
+    let flag = spelling::parse_document("F").unwrap();
+    assert_eq!(spelling::parse("F").unwrap(), Choice::Flag("F".into()));
+    conversions(&["F"]);
+    assert_eq!(flag.ast::<Choice>().unwrap(), Choice::Flag("F".into()));
+    conversions(&["F"]);
+
+    // Equal interned literals with the same label and no distinguishing
+    // wrapper are ambiguous. No callback may run on either path.
+    let doc = spelling::parse_document("D").unwrap();
+    assert_eq!(doc.outcome(), adze::document::ParseOutcome::Complete);
+    for errors in [
+        spelling::parse("D").unwrap_err(),
+        doc.ast::<Choice>().unwrap_err(),
+    ] {
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].byte_span(), 0..1);
+        assert!(
+            matches!(&errors[0].reason, adze::errors::ParseErrorReason::UnexpectedToken(message) if message.contains("shared field 'shared'"))
+        );
+        conversions(&[]);
+    }
+}
+
 #[adze::grammar("mixed_hybrid")]
 mod hybrid {
     #[adze::language]

@@ -1011,7 +1011,7 @@ fn main() {
         },
     )
     .unwrap();
-    assert_eq!(mixed.len(), 5);
+    assert_eq!(mixed.len(), 6);
     let data = mixed
         .iter()
         .find(|it| it.grammar_name == "mixed_fields")
