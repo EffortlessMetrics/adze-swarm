@@ -31,6 +31,10 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git show -s --format='Commit %H, tree %T'
           rustup show active-toolchain
+          # Some commands build generated projects outside the checkout, which
+          # have no toolchain pin. The runner's own `stable` can start updating
+          # itself during such a build, so make the pinned toolchain the default.
+          rustup default "$(rustup show active-toolchain | cut -d' ' -f1)"
           rustc -vV
           cargo -V
           cargo fetch --locked
