@@ -21,7 +21,8 @@ shared_seams = [
     "runtime/src/glr_parser.rs",
     "runtime/tests/glr_edit_oracle.rs",
     "tablegen/src/lexer_gen.rs",
-    "tablegen/src/lexer_gen",
+    "tablegen/src/lexer_gen/byte_pattern.rs",
+    "tablegen/src/lexer_gen/simple.rs",
 ]
 forbidden_seams = [
     "runtime/src/document.rs",

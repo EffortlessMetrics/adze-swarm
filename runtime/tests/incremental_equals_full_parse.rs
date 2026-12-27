@@ -125,6 +125,8 @@ fn check_edits(name: &str, language: &'static TSLanguage, seed: &str, fragments:
             let status = parser.last_parse_status();
             assert_eq!(status.full_reparse_fallback, status.reused_node_count == 0);
             let nodes = status.reused_node_count;
+            // Without a tree there is nothing that the nodes were kept in.
+            assert!(owned.root.is_some() || nodes == 0, "{nodes}: {context}");
             reused += usize::from(status.reused_node_count > 0);
             clean += usize::from(expected.errors.is_empty());
             // Half the rounds keep a clean tree. The others type on top of
@@ -328,7 +330,7 @@ fn a_cancelled_parse_reports_no_reused_tree() {
     let root = parser.parse("1 - 2", None).root.unwrap();
     let tree = Tree::new(root, language, b"1 - 2");
     let cancelled = std::sync::atomic::AtomicBool::new(true);
-    parser.set_cancellation_flag(Some(&cancelled));
+    parser.set_cancellation_flag(Some(std::sync::Arc::new(cancelled)));
     for source in ["1 - 2", "1 - 23"] {
         let result = parser.parse(source, Some(&tree));
         assert!(result.root.is_none());

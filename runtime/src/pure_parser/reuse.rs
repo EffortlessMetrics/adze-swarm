@@ -635,14 +635,13 @@ impl Parser {
         let Cursor {
             steps, kept_nodes, ..
         } = cursor;
-        let kept = if run.root.is_some() {
-            replay(root, &steps, &change)
+        // A parse that gave no tree kept nothing, however far it got.
+        let (kept, reused_nodes) = if run.root.is_some() {
+            (replay(root, &steps, &change), kept_nodes)
         } else {
-            Vec::new()
+            (Vec::new(), 0)
         };
-        let summary = ReuseSummary {
-            reused_nodes: kept_nodes,
-        };
+        let summary = ReuseSummary { reused_nodes };
         (self.finish(run, kept, language, context), summary)
     }
 
