@@ -199,7 +199,8 @@ pub struct ChunkIdentifier {
 
 impl ChunkIdentifier {
     /// The previous forest is not read. Only the edited range matters.
-    pub fn new(_previous_forest: Option<Arc<ForestNode>>, edit: &GLREdit) -> Self {
+    pub fn new(previous_forest: Option<Arc<ForestNode>>, edit: &GLREdit) -> Self {
+        let _ = previous_forest;
         Self {
             edit_range: edit.old_range.clone(),
         }
