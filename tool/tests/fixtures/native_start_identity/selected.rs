@@ -129,12 +129,13 @@ fn imported_immediate_token() {
             (bang.kind(), bang.is_named(), bang.byte_range()),
             ("!", false, 0..1)
         );
+        // The token before a mistake stays, also when nothing follows it.
+        let first = native.child(0).unwrap();
+        assert_eq!(
+            (first.kind(), first.is_named(), first.byte_range()),
+            ("\"!\"", false, 0..1)
+        );
         if input != "!" {
-            let first = native.child(0).unwrap();
-            assert_eq!(
-                (first.kind(), first.is_named(), first.byte_range()),
-                ("\"!\"", false, 0..1)
-            );
             let last = native.child(if input == "! x" { 2 } else { 1 }).unwrap();
             let span = input.find('x').unwrap()..input.rfind('x').unwrap() + 1;
             assert_eq!(
@@ -154,7 +155,7 @@ fn imported_immediate_token() {
                 "(entry (ERROR (UNEXPECTED ' ')))",
                 Some((1, 1..2)),
             ),
-            "!" => ("(entry (MISSING))", "(ERROR)", Some((0, 1..1))),
+            "!" => ("(entry (MISSING))", "(ERROR)", Some((1, 1..1))),
             _ => unreachable!(),
         };
         assert_eq!(native.to_sexp(), adze_sexp);
@@ -168,7 +169,7 @@ fn imported_immediate_token() {
             assert_eq!(problem.byte_range(), span);
             if span.is_empty() {
                 assert!(ts.is_error() && !ts.is_missing());
-                assert_eq!((native.child_count(), ts.child_count()), (1, 1));
+                assert_eq!((native.child_count(), ts.child_count()), (2, 1));
             } else {
                 let error = ts.child(1).unwrap();
                 assert!(error.is_error() && !error.is_missing());
@@ -431,26 +432,15 @@ fn queries_select_aliased_fields_and_the_chosen_grouping() {
         }
         assert_eq!(actual, upstream_ranges, "upstream {input} {pattern}");
 
-        // A quoted literal can test an anonymous token but cannot bind a
-        // capture in this dialect. Capture its grammar owner and read the
-        // field there. Both engines can capture a named operand directly.
-        let pattern = match field {
-            "char_x" => "(sum @part \"x\")".to_owned(),
-            "char_y" => "(sum @part \"y\")".to_owned(),
-            _ => surround(format!("(sum {field}: ({original} @part))")),
-        };
+        // The same pattern finds the same kinds here.
         for doc in [
             branch_xy::parse_document(input).unwrap(),
             branch_yx::parse_document(input).unwrap(),
         ] {
             assert_eq!(doc.outcome(), ParseOutcome::Complete);
             if !grouping {
-                let display_query = format!("(sum {field}: ({visible} @part))");
-                let terminal_query = format!("(sum {field}: ({original} @part))");
-                assert!(matches!(compile_query_for_document(&display_query, &doc),
-                    Err(DocumentQueryError::Query(QueryError::InvalidChild { owner, child }))
-                    if owner == "sum" && child == visible));
-                assert!(matches!(compile_query_for_document(&terminal_query, &doc),
+                let hidden = format!("(sum {field}: ({original}) @part)");
+                assert!(matches!(compile_query_for_document(&hidden, &doc),
                     Err(DocumentQueryError::Query(QueryError::UndefinedNodeType(kind)))
                     if kind == original));
             }
@@ -462,16 +452,7 @@ fn queries_select_aliased_fields_and_the_chosen_grouping() {
                     panic!("expected one part per match")
                 };
                 assert_eq!(query.capture_names()[capture.index as usize], "part");
-                let captured = doc.tree().node(capture.node_id).unwrap();
-                assert_eq!(captured.grammar_name(), Some("sum"));
-                assert!(!captured.identity().has_alias());
-                let node = if grouping {
-                    captured
-                } else {
-                    let token = captured.child_by_field_name(field).unwrap();
-                    assert_eq!(token.byte_range(), captured.byte_range());
-                    token
-                };
+                let node = doc.tree().node(capture.node_id).unwrap();
                 assert_eq!(node.kind_name(), Some(visible));
                 assert_eq!(node.grammar_name(), Some(original));
                 assert_eq!(node.identity().has_alias(), !grouping);

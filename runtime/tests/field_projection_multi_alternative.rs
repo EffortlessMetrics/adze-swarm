@@ -749,12 +749,20 @@ fn recovered_mixed_fields_keep_only_the_observed_direct_occurrence() {
         );
         let checked = query.matches_document(&doc).unwrap();
         assert_eq!(raw[0].captures[0].node_id, checked[0].captures[0].node_id);
+        // One branch with a verified field is enough.
+        for either in [
+            "(Payload [value: (num) @n value: (word) @v])",
+            "(Payload value: [(num) @n (word) @v])",
+        ] {
+            assert_eq!(checked_text(&doc, either), [["abc"]], "{source}: {either}");
+        }
         for unavailable in [
             "(Payload value: (Numeric @n))",
             "(Payload value: (Numeric @n)*)",
             "(Payload value: (num @n))",
             "(Payload value: (num @n)*)",
             "(Payload value: (word @v) value: (num @n)*)",
+            "(Payload value: (word @v) [value: (num) @n value: (num) @n])",
         ] {
             assert!(
                 checked_text(&doc, unavailable).is_empty(),

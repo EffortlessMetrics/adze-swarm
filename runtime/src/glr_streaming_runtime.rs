@@ -9,12 +9,13 @@ use crate::glr_parser::{
     compare_subtrees, subtree_selection_key,
 };
 use crate::glr_streaming_internal_lexer::{
-    CandidateError, Extras, StreamingInternalLexError, driver_candidate,
+    CandidateError, Extras, StreamingInternalLexError, Trivia, driver_candidate, driver_extra,
 };
 use crate::glr_streaming_lex_contract::{
     fixed_mode_bridge_uses_only_state_zero_lex_mode,
     grammar_requires_stack_aware_streaming_lex_contract,
 };
+use crate::lex::native_callback::Adjacency;
 use crate::pure_parser::TSLanguage;
 use crate::subtree::{ChildEdge, EdgeAlias, FIELD_NONE, Subtree, SubtreeNode};
 use adze_glr_core::parse_forest::ERROR_SYMBOL;
@@ -272,6 +273,13 @@ fn parse_streaming_inner(
         Some(scanner) if scanner.snapshot().is_ok() => Extras::Return,
         _ => Extras::Skip,
     };
+    // Every lex mode reads the same position before the driver moves on, so
+    // an extra found there counts for later positions only. It does not count
+    // where another mode's token ends: the driver took those bytes as syntax.
+    let mut adjacency = Adjacency::new(language);
+    let mut later = adjacency;
+    let mut position = 0;
+    let mut token_ends = Vec::new();
     let internal_lexer = |source: &str, pos, mode| {
         // An ordinary no-match in one mode can be superseded by another
         // candidate. Invalid ABI output cannot establish trustworthy
@@ -279,11 +287,25 @@ fn parse_streaming_inner(
         if invalid_candidate.is_some() {
             return None;
         }
-        match driver_candidate(language, source, pos, mode, policy, |symbol, span| {
-            extras.record(language, symbol, span)
+        if pos != position {
+            position = pos;
+            if token_ends.contains(&pos) {
+                later.restart(pos, false);
+            }
+            token_ends.clear();
+            adjacency = later;
+        }
+        let trivia = Trivia::new(adjacency, policy);
+        match driver_candidate(language, source, pos, mode, trivia, |symbol, span| {
+            later = adjacency;
+            later.skip(source.as_bytes(), span.clone());
+            extras.record(language, symbol, span);
         }) {
             Ok(token) => {
                 lex_failure_pos = None;
+                if driver_extra(language, &token).is_none() {
+                    token_ends.push(token.end as usize);
+                }
                 Some(token)
             }
             Err(CandidateError::Lex(StreamingInternalLexError::NoProgress { pos })) => {
@@ -695,14 +717,19 @@ fn project_failure(
     let (reason, found) = if eof {
         (ParseErrorReason::UnexpectedEof, "end of input".to_owned())
     } else {
-        let found = if let Some(id) = unexpected.found {
-            glr_symbol_name(language, id)
-        } else if let Some(ch) = input.get(start..).and_then(|rest| rest.chars().next()) {
+        if unexpected.found.is_none() {
             // An unlexable scalar has no terminal ID. The driver provides
             // the exact stall byte, including any skipped grammar extras.
-            end = start + ch.len_utf8();
-            ch.to_string()
-        } else {
+            // Take the whole token or run of unreadable text from there.
+            end = crate::pure_parser::unusable_token_end(language, input, start);
+        }
+        // Quote the source. A token name such as `identifier` does not say
+        // which one the reader wrote.
+        let Some(found) = input
+            .get(start..end)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+        else {
             return runtime_failure("missing token at a non-EOF checkpoint".into());
         };
         let message =
@@ -732,6 +759,9 @@ fn glr_expected_token_names(language: &'static TSLanguage, expected: &[SymbolId]
 }
 
 fn glr_symbol_name(language: &'static TSLanguage, symbol: SymbolId) -> String {
+    if symbol.0 == language.eof_symbol {
+        return crate::__private::END_OF_INPUT.to_owned();
+    }
     if (symbol.0 as usize) >= language.symbol_count as usize || language.symbol_names.is_null() {
         return format!("symbol {}", symbol.0);
     }
@@ -829,10 +859,10 @@ mod tests {
         let lang = Box::leak(Box::new(raw));
         let table = crate::decoder::decode_parse_table(lang);
         let failure = project_failure(
-            "a",
+            "baz; expected qux",
             GlrError::UnexpectedToken(Box::new(GlrUnexpectedToken {
                 byte_start: 0,
-                byte_end: 1,
+                byte_end: 17,
                 found: Some(SymbolId(1)),
                 found_is_eof: false,
                 expected: vec![SymbolId(0)],
@@ -845,9 +875,9 @@ mod tests {
             failure.error.reason,
             ParseErrorReason::UnexpectedToken(_)
         ));
-        assert_eq!(failure.found.as_deref(), Some("foo; expected bar"));
-        assert_eq!(failure.error.expected, ["end"]);
-        assert_eq!(failure.error.byte_span(), 0..1);
+        assert_eq!(failure.found.as_deref(), Some("baz; expected qux"));
+        assert_eq!(failure.error.expected, ["end of input"]);
+        assert_eq!(failure.error.byte_span(), 0..17);
     }
 
     /// Grammar where two `A` alternatives share one production slot (#1060):

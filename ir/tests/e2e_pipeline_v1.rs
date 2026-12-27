@@ -2,7 +2,7 @@
 //!
 //! Tests the full Grammar lifecycle: build → normalize → optimize → validate → serialize → deserialize.
 //!
-//! The validator's `CyclicRule` detection correctly flags left-recursive grammars.
+//! Recursion that consumes input is valid, so left-recursive grammars have no errors.
 //! The optimizer may strip trivial (unit) rules, making very simple grammars empty.
 //! Tests account for this actual pipeline behavior.
 
@@ -42,14 +42,6 @@ fn pipeline_serde_roundtrip(grammar: &mut Grammar) -> (Vec<ValidationError>, Gra
     let deserialized: Grammar = serde_json::from_str(&json).expect("deserialize should succeed");
     let errors = GrammarValidator::new().validate(&deserialized).errors;
     (errors, deserialized)
-}
-
-/// Filter out CyclicRule errors (expected for any recursive grammar).
-fn non_cyclic_errors(errors: &[ValidationError]) -> Vec<&ValidationError> {
-    errors
-        .iter()
-        .filter(|e| !matches!(e, ValidationError::CyclicRule { .. }))
-        .collect()
 }
 
 /// Helper: build a simple arithmetic expression grammar.
@@ -199,7 +191,7 @@ fn normalize_validate_with_extras() {
 }
 
 #[test]
-fn normalize_validate_left_recursion_detects_cycle() {
+fn normalize_validate_left_recursion_ok() {
     let mut g = GrammarBuilder::new("t8")
         .token("a", "a")
         .token("+", "+")
@@ -208,16 +200,7 @@ fn normalize_validate_left_recursion_detects_cycle() {
         .start("expr")
         .build();
     let errors = pipeline_normalize_validate(&mut g);
-    // Validator correctly detects cycles in left-recursive grammars
-    assert!(
-        errors
-            .iter()
-            .any(|e| matches!(e, ValidationError::CyclicRule { .. })),
-        "expected CyclicRule for left-recursive grammar, got: {errors:?}"
-    );
-    // No errors besides the expected cycle
-    let other = non_cyclic_errors(&errors);
-    assert!(other.is_empty(), "unexpected non-cyclic errors: {other:?}");
+    assert!(errors.is_empty(), "errors: {errors:?}");
 }
 
 // =============================================================================
@@ -273,12 +256,11 @@ fn optimize_validate_nested_nonterminals() {
         .start("start")
         .build();
     let (_, errors) = pipeline_optimize_validate(&mut g);
-    let other = non_cyclic_errors(&errors);
-    assert!(other.is_empty(), "errors: {other:?}");
+    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
 }
 
 #[test]
-fn optimize_validate_left_recursion_detects_cycle() {
+fn optimize_validate_left_recursion_ok() {
     let mut g = GrammarBuilder::new("o5")
         .token("a", "a")
         .token("+", "+")
@@ -287,9 +269,7 @@ fn optimize_validate_left_recursion_detects_cycle() {
         .start("expr")
         .build();
     let (_, errors) = pipeline_optimize_validate(&mut g);
-    // Optimizer transforms left-recursion; validator may detect cycles
-    let other = non_cyclic_errors(&errors);
-    assert!(other.is_empty(), "unexpected non-cyclic errors: {other:?}");
+    assert!(errors.is_empty(), "errors: {errors:?}");
 }
 
 #[test]
@@ -391,8 +371,7 @@ fn full_pipeline_multiple_nonterminals() {
         .start("start")
         .build();
     let (_, errors) = pipeline_full(&mut g);
-    let other = non_cyclic_errors(&errors);
-    assert!(other.is_empty(), "errors: {other:?}");
+    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
 }
 
 #[test]
@@ -423,7 +402,7 @@ fn full_pipeline_with_extras() {
 }
 
 #[test]
-fn full_pipeline_left_recursion_detects_cycle() {
+fn full_pipeline_left_recursion_ok() {
     let mut g = GrammarBuilder::new("f7")
         .token("a", "a")
         .token("+", "+")
@@ -432,8 +411,7 @@ fn full_pipeline_left_recursion_detects_cycle() {
         .start("expr")
         .build();
     let (_, errors) = pipeline_full(&mut g);
-    let other = non_cyclic_errors(&errors);
-    assert!(other.is_empty(), "unexpected non-cyclic errors: {other:?}");
+    assert!(errors.is_empty(), "errors: {errors:?}");
 }
 
 #[test]
@@ -507,7 +485,7 @@ fn serde_roundtrip_chain() {
 }
 
 #[test]
-fn serde_roundtrip_left_recursion_preserves_cycle() {
+fn serde_roundtrip_left_recursion_ok() {
     let mut g = GrammarBuilder::new("s5")
         .token("a", "a")
         .token("+", "+")
@@ -516,15 +494,7 @@ fn serde_roundtrip_left_recursion_preserves_cycle() {
         .start("expr")
         .build();
     let (errors, _) = pipeline_serde_roundtrip(&mut g);
-    // The cycle is preserved through serialization
-    assert!(
-        errors
-            .iter()
-            .any(|e| matches!(e, ValidationError::CyclicRule { .. })),
-        "CyclicRule should survive serde roundtrip"
-    );
-    let other = non_cyclic_errors(&errors);
-    assert!(other.is_empty(), "unexpected non-cyclic errors: {other:?}");
+    assert!(errors.is_empty(), "errors: {errors:?}");
 }
 
 #[test]
@@ -701,67 +671,58 @@ fn idempotent_normalize_with_extras() {
 fn complex_arithmetic_normalize_no_unexpected_errors() {
     let mut g = build_arithmetic();
     let errors = pipeline_normalize_validate(&mut g);
-    let other = non_cyclic_errors(&errors);
-    assert!(other.is_empty(), "unexpected errors: {other:?}");
+    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
 }
 
 #[test]
 fn complex_arithmetic_full_pipeline_no_unexpected_errors() {
     let mut g = build_arithmetic();
     let (_, errors) = pipeline_full(&mut g);
-    let other = non_cyclic_errors(&errors);
-    assert!(other.is_empty(), "unexpected errors: {other:?}");
+    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
 }
 
 #[test]
 fn complex_json_like_normalize_no_unexpected_errors() {
     let mut g = build_json_like();
     let errors = pipeline_normalize_validate(&mut g);
-    let other = non_cyclic_errors(&errors);
-    assert!(other.is_empty(), "unexpected errors: {other:?}");
+    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
 }
 
 #[test]
 fn complex_json_like_full_pipeline_no_unexpected_errors() {
     let mut g = build_json_like();
     let (_, errors) = pipeline_full(&mut g);
-    let other = non_cyclic_errors(&errors);
-    assert!(other.is_empty(), "unexpected errors: {other:?}");
+    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
 }
 
 #[test]
 fn complex_python_like_normalize_no_unexpected_errors() {
     let mut g = GrammarBuilder::python_like();
     let errors = pipeline_normalize_validate(&mut g);
-    let other = non_cyclic_errors(&errors);
-    assert!(other.is_empty(), "unexpected errors: {other:?}");
+    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
 }
 
 #[test]
 fn complex_python_like_full_pipeline_no_unexpected_errors() {
     let mut g = GrammarBuilder::python_like();
     let (_, errors) = pipeline_full(&mut g);
-    let other = non_cyclic_errors(&errors);
-    assert!(other.is_empty(), "unexpected errors: {other:?}");
+    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
 }
 
 #[test]
 fn complex_javascript_like_normalize_no_unexpected_errors() {
     let mut g = GrammarBuilder::javascript_like();
     let errors = pipeline_normalize_validate(&mut g);
-    let other = non_cyclic_errors(&errors);
-    assert!(other.is_empty(), "unexpected errors: {other:?}");
+    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
 }
 
 #[test]
 fn complex_javascript_like_full_pipeline_no_unexpected_errors() {
     let mut g = GrammarBuilder::javascript_like();
-    // Normalize alone should produce no unexpected errors
     let errors_before_opt = pipeline_normalize_validate(&mut g);
-    let other_before = non_cyclic_errors(&errors_before_opt);
     assert!(
-        other_before.is_empty(),
-        "unexpected errors after normalize: {other_before:?}"
+        errors_before_opt.is_empty(),
+        "unexpected errors after normalize: {errors_before_opt:?}"
     );
 
     // Full pipeline (normalize + optimize) may create optimizer artifacts

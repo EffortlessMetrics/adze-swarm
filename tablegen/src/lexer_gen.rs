@@ -14,7 +14,7 @@ mod shorthand;
 mod simple;
 
 use adze_glr_core::{Action, ParseTable};
-use adze_ir::{Grammar, LexicalMetadata, SymbolId, TokenPattern};
+use adze_ir::{AFTER_SEPARATOR, Grammar, LexicalMetadata, SymbolId, TokenPattern};
 use byte_pattern::BytePattern;
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -138,6 +138,25 @@ pub(crate) fn try_generate_lexer_with_table(
         .iter()
         .map(|(lex_state, candidates)| generate_mode_arm(*lex_state, candidates, &shared))
         .collect::<Vec<_>>();
+
+    let immediate_tokens = mode_candidates
+        .values()
+        .flat_map(|mode| &mode.eligible)
+        .any(|candidate| candidate.metadata.immediate);
+    let (separation, lex_state) = if immediate_tokens {
+        let flag = AFTER_SEPARATOR;
+        if mode_candidates.keys().any(|mode| mode & flag != 0) {
+            return Err(crate::TableGenError::InvalidInput(
+                "too many lexer modes for a grammar with immediate tokens",
+            ));
+        }
+        (
+            quote! { let after_separator = lex_mode.lex_state & #flag != 0; },
+            quote! { lex_mode.lex_state & !#flag },
+        )
+    } else {
+        (quote! {}, quote! { lex_mode.lex_state })
+    };
 
     let unknown_mode_arm = quote! { _ => false, };
     let step = i32::from(LEXICAL_PRECEDENCE_STEP);
@@ -420,6 +439,7 @@ pub(crate) fn try_generate_lexer_with_table(
                 return false;
             }
 
+            #separation
             let outer = state_ptr as *mut adze::lex::TsLexer;
             // SAFETY: `outer` is live and its fields are plain values. The
             // copy reads through `reads`, and only `outer` is ever committed.
@@ -427,7 +447,7 @@ pub(crate) fn try_generate_lexer_with_table(
             let mut inner = unsafe { ::std::ptr::read(outer) };
             inner.data = &mut reads as *mut LexerReads as *mut ::std::ffi::c_void;
             let lexer = &mut inner as *mut adze::lex::TsLexer;
-            let matched = match lex_mode.lex_state {
+            let matched = match #lex_state {
                 #(#mode_match_arms)*
                 #unknown_mode_arm
             };
@@ -1018,10 +1038,16 @@ fn generate_mode_arm(
         .word_boundary
         .as_ref()
         .map(|(_, longest)| word_matcher_name(*longest));
-    let tokens = mode
+    // Immediate tokens allow no whitespace in front. They come last, so that
+    // the tokens allowed after whitespace are the start of the same list.
+    let (after_space, immediate): (Vec<_>, Vec<_>) = mode
         .eligible
         .iter()
         .filter_map(|candidate| shared.get(&candidate.symbol_index))
+        .partition(|(_, candidate)| !candidate.metadata.immediate);
+    let tokens = after_space
+        .iter()
+        .chain(&immediate)
         .map(|(place, _)| place)
         .collect::<Vec<_>>();
     let own = mode
@@ -1038,16 +1064,28 @@ fn generate_mode_arm(
             Some(word) => quote! { Some(#word) },
             None => quote! { None },
         };
-        quote! { unsafe { match_shared_tokens(lexer, &[#(#tokens),*], #word) } }
+        let list = quote! { &[#(#tokens),*] };
+        let list = if immediate.is_empty() {
+            list
+        } else {
+            let allowed = after_space.len();
+            quote! { if after_separator { &(#list)[..#allowed] } else { #list } }
+        };
+        quote! { unsafe { match_shared_tokens(lexer, #list, #word) } }
     };
     let boundary = word
         .filter(|_| own.iter().any(|candidate| candidate.text_len.is_some()))
         .map(|word| {
             quote! { let word_len = ::std::cell::LazyCell::new(|| unsafe { #word(lexer) }); }
         });
-    let candidate_blocks = own
-        .iter()
-        .map(|candidate| generate_candidate_block(candidate, boundary.is_some()));
+    let candidate_blocks = own.iter().map(|candidate| {
+        let block = generate_candidate_block(candidate, boundary.is_some());
+        if candidate.metadata.immediate {
+            quote! { if !after_separator { #block } }
+        } else {
+            block
+        }
+    });
 
     quote! {
         #lex_state => {

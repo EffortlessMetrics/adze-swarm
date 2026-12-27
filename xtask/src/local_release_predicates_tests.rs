@@ -113,7 +113,7 @@ enum Journey {
     InvalidValue,
     NonUtf8Diagnostic,
     MissingQuiet,
-    MissingEofDiagnostic,
+    RepeatedEofDiagnostic,
     ExtraFailure,
     MissingCompilerDependency,
     UnlockedCompilerPackage,
@@ -928,7 +928,7 @@ fn starter_records(root: &Path, project: &str, journey: Journey) -> [RecordedObs
     let mut diagnostic =
         b"unexpected token \"@\", expected one of: number at 1:5 (bytes 4..5)\n1 + @\n    ^\n"
             .to_vec();
-    if journey != Journey::MissingEofDiagnostic {
+    if journey == Journey::RepeatedEofDiagnostic {
         diagnostic.extend_from_slice(
             b"unexpected end of input, expected one of: number at 1:6 (bytes 5..5)\n1 + @\n     ^\n",
         );
@@ -1089,8 +1089,8 @@ fn test_whole_run_rejects_a_different_executable_project_or_starter_result() {
         (Journey::InvalidValue, "exit 1 and no value"),
         (Journey::NonUtf8Diagnostic, "UTF-8"),
         (Journey::MissingQuiet, "arguments"),
-        (Journey::MissingEofDiagnostic, "both starter diagnostics"),
-        (Journey::ExtraFailure, "both starter diagnostics"),
+        (Journey::RepeatedEofDiagnostic, "the starter diagnostic"),
+        (Journey::ExtraFailure, "the starter diagnostic"),
     ] {
         let fixture = Fixture::journey(journey);
         match fixture.starter_predicate() {

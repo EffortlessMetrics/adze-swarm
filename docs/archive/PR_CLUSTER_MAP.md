@@ -1,5 +1,8 @@
 # PR Cluster Map
 
+> Archived. This list describes the pull requests that were open on
+> 2026-04-26. None of it is current.
+
 - Cluster A: `#420`
 - Cluster B: `#388/#389/#390`
 - Cluster C: `#404/#405/#406/#411`

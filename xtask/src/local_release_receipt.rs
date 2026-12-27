@@ -237,9 +237,6 @@ fn invalid_input_diagnostics_match(stderr: &str) -> bool {
         r#"unexpected token "@", expected one of: number at 1:5 (bytes 4..5)"#,
         "1 + @",
         "    ^",
-        "unexpected end of input, expected one of: number at 1:6 (bytes 5..5)",
-        "1 + @",
-        "     ^",
     ];
     stderr.ends_with('\n') && stderr.lines().eq(expected)
 }
@@ -291,7 +288,7 @@ pub fn validate_starter_proof(commands: &[CapturedCommand]) -> Result<()> {
     }
     if !invalid_input_diagnostics_match(&parse_bad.stderr) {
         bail!(
-            "starter invalid parse must emit both starter diagnostics and nothing else: {}",
+            "starter invalid parse must emit the starter diagnostic and nothing else: {}",
             excerpt(&parse_bad.stderr, 240)
         );
     }
@@ -438,11 +435,13 @@ mod tests {
 
     #[test]
     fn invalid_input_stderr_requires_structured_diagnostics() {
-        let diagnostic = concat!(
-            "unexpected token \"@\", expected one of: number at 1:5 (bytes 4..5)\n1 + @\n    ^\n",
-            "unexpected end of input, expected one of: number at 1:6 (bytes 5..5)\n1 + @\n     ^\n",
-        );
+        let diagnostic =
+            "unexpected token \"@\", expected one of: number at 1:5 (bytes 4..5)\n1 + @\n    ^\n";
         assert!(invalid_input_diagnostics_match(diagnostic));
+        // Before #875 the same mistake was reported a second time at the end.
+        assert!(!invalid_input_diagnostics_match(&format!(
+            "{diagnostic}unexpected end of input, expected one of: number at 1:6 (bytes 5..5)\n1 + @\n     ^\n"
+        )));
         assert!(!invalid_input_diagnostics_match("panic: boom"));
         let malformed = diagnostic.replace("    ^", "   ^");
         assert!(!invalid_input_diagnostics_match(&format!(
@@ -454,10 +453,7 @@ mod tests {
     fn diagnostic_summary_does_not_mask_failed_commands() {
         // A valid CRLF rejection would normalize in the summary. Preserve the
         // unnormalized excerpt if the label, status, stdout or stderr is wrong.
-        let stderr = concat!(
-            "unexpected token \"@\", expected one of: number at 1:5 (bytes 4..5)\r\n1 + @\r\n    ^\r\n",
-            "unexpected end of input, expected one of: number at 1:6 (bytes 5..5)\r\n1 + @\r\n     ^\r\n",
-        );
+        let stderr = "unexpected token \"@\", expected one of: number at 1:5 (bytes 4..5)\r\n1 + @\r\n    ^\r\n";
         let mut command = CapturedCommand {
             name: "starter-parse-invalid".into(),
             argv: vec![],

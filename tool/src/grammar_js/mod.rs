@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail};
 use indexmap::{IndexMap, IndexSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::path::Path;
 
 pub mod converter;
 pub mod evaluator;
@@ -24,7 +25,7 @@ pub mod parser_v2_test;
 pub mod parser_v3;
 
 pub use converter::GrammarJsConverter;
-pub use evaluator::evaluate_grammar_js;
+pub use evaluator::{EvaluatedGrammar, evaluate_grammar_js, evaluate_grammar_js_file};
 pub use helpers::hidden_pattern_token_name;
 pub use imported_identity::infer_imported_compiler_identity;
 pub use parser::parse_grammar_js;
@@ -350,16 +351,16 @@ pub(crate) enum Imported {
     Declarations(adze_ir::Grammar),
 }
 
-/// Read `grammar.js` source and lower it for the parser generator.
+/// Read `grammar.js` source and lower it for the parser generator. The path is
+/// where the source came from, and its modules are found from there.
 ///
 /// The evaluator follows the grammar's own constants and helper functions.
 /// Source it cannot evaluate goes to the older declaration readers, which
 /// also know a few helpers that a grammar may use without defining them.
-pub(crate) fn import_grammar_js(source: &str) -> Result<Imported> {
-    let unevaluated = match evaluate_grammar_js(source) {
-        Ok(document) => {
-            let (grammar, ranks) = from_evaluated(document)?;
-            return flatten::lower(&grammar, &ranks)
+pub(crate) fn import_grammar_js(source: &str, path: &Path) -> Result<Imported> {
+    let unevaluated = match evaluator::evaluate(source, Some(path)) {
+        Ok(grammar) => {
+            return import_grammar_json(grammar.document)
                 .map(Imported::Flat)
                 .context("Failed to convert grammar.js to IR");
         }
@@ -371,10 +372,16 @@ pub(crate) fn import_grammar_js(source: &str) -> Result<Imported> {
         .context("Failed to convert grammar.js to IR")
 }
 
+/// Lower the `grammar.json` document that `tree-sitter generate` writes.
+pub(crate) fn import_grammar_json(document: Value) -> Result<FlatGrammar> {
+    let (grammar, ranks) = from_evaluated(document)?;
+    flatten::lower(&grammar, &ranks)
+}
+
 /// Read the declarations of `grammar.js` without converting them.
-pub(crate) fn read_grammar_js(source: &str) -> Result<GrammarJs> {
-    match evaluate_grammar_js(source) {
-        Ok(document) => from_evaluated(document).map(|(grammar, _)| grammar),
+pub(crate) fn read_grammar_js(source: &str, path: &Path) -> Result<GrammarJs> {
+    match evaluator::evaluate(source, Some(path)) {
+        Ok(grammar) => from_evaluated(grammar.document).map(|(grammar, _)| grammar),
         Err(error) => read_declarations(source, &error),
     }
 }
@@ -395,6 +402,7 @@ fn read_declarations(source: &str, unevaluated: &anyhow::Error) -> Result<Gramma
 
 /// Translate the parts of an evaluated document that [`Rule`] cannot hold.
 fn from_evaluated(mut document: Value) -> Result<(GrammarJs, NamedPrecedences)> {
+    check_roles(&document)?;
     let ranks = NamedPrecedences::read(&document)?;
     if let Some(rules) = document.get_mut("rules").and_then(Value::as_object_mut) {
         for (name, rule) in rules {
@@ -411,6 +419,35 @@ fn from_evaluated(mut document: Value) -> Result<(GrammarJs, NamedPrecedences)> 
         object.remove("reserved");
     }
     Ok((from_json(&document)?, ranks))
+}
+
+/// Refuse a member of the wrong type. The reader of Adze's own grammar JSON
+/// ignores some of these.
+fn check_roles(document: &Value) -> Result<()> {
+    if !document.get("rules").is_some_and(Value::is_object) {
+        bail!("`rules` must be an object");
+    }
+    let rows = |role: &str| match document.get(role) {
+        None => Ok(Default::default()),
+        Some(Value::Array(rows)) => Ok(rows.as_slice()),
+        Some(_) => bail!("`{role}` must be an array"),
+    };
+    rows("extras")?;
+    rows("externals")?;
+    if !rows("precedences")?.iter().all(Value::is_array) {
+        bail!("`precedences` must be an array of arrays");
+    }
+    let names = |rows: &[Value]| rows.iter().all(Value::is_string);
+    for role in ["inline", "supertypes"] {
+        if !names(rows(role)?) {
+            bail!("`{role}` must be an array of rule names");
+        }
+    }
+    let named_groups = |row: &Value| row.as_array().is_some_and(|row| names(row));
+    if !rows("conflicts")?.iter().all(named_groups) {
+        bail!("`conflicts` must be an array of arrays of rule names");
+    }
+    Ok(())
 }
 
 /// Named levels sit above every number that a parse table can hold, so that

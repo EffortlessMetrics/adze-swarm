@@ -11,55 +11,64 @@ use serde_json::{Value, json};
 use std::ops::Range;
 
 #[cfg(feature = "glr")]
-fn assert_tied_alternatives(
+fn assert_alternatives(
     document: &AdzeDocument,
     projected: &Value,
-    end: usize,
+    reason: &str,
     root_symbol: u16,
-    node_count: usize,
+    // Score and node count of each alternative. The first one is selected.
+    expected: [(i32, usize); 2],
 ) {
     use adze::{
         adze_ir::SymbolId,
         glr_parser::{AlternativeSummary, AmbiguitySummary, SelectionReason},
     };
 
-    // The two parses have distinct structures but identical summary metrics.
+    // Tied parses have distinct structures but identical summary metrics.
     // Streaming counts exclude the synthetic source_file. The GLR root symbol
     // lives in the parse table's domain, separate from document grammar IDs.
-    let expected = AmbiguitySummary {
+    let source = document.source_text();
+    let end = source.len();
+    let rows = [0, 1].map(|index| (index, expected[index]));
+    let native = AmbiguitySummary {
         span: 0..end,
         selected: Some(0),
-        selection_reason: SelectionReason::StableStructuralTieBreak,
-        alternatives: [0, 1]
-            .map(|index| AlternativeSummary {
-                index,
-                root_symbol: SymbolId(root_symbol),
-                span: 0..end,
-                dynamic_precedence: 0,
-                in_error: false,
-                cost: 0,
-                node_count,
-            })
+        selection_reason: match reason {
+            "StableStructuralTieBreak" => SelectionReason::StableStructuralTieBreak,
+            "DynamicPrecedence" => SelectionReason::DynamicPrecedence,
+            other => panic!("no fixture expects {other}"),
+        },
+        alternatives: rows
+            .map(
+                |(index, (dynamic_precedence, node_count))| AlternativeSummary {
+                    index,
+                    root_symbol: SymbolId(root_symbol),
+                    span: 0..end,
+                    dynamic_precedence,
+                    in_error: false,
+                    cost: 0,
+                    node_count,
+                },
+            )
             .to_vec(),
     };
-    let source = document.source_text();
     assert_eq!(
         document.ambiguities(),
-        [expected],
+        [native],
         "native ambiguity for {source:?}"
     );
 
     let span = json!({"start_byte": 0, "end_byte": end});
-    let alternatives = [0, 1].map(|index| {
+    let alternatives = rows.map(|(index, (dynamic_precedence, node_count))| {
         json!({
             "index": index, "root_symbol": root_symbol, "span": span,
-            "dynamic_precedence": 0, "in_error": false, "cost": 0, "node_count": node_count,
+            "dynamic_precedence": dynamic_precedence, "in_error": false, "cost": 0, "node_count": node_count,
         })
     });
     assert_eq!(
         projected["ambiguities"],
         json!([{
-            "span": span, "selected": 0, "selection_reason": "StableStructuralTieBreak",
+            "span": span, "selected": 0, "selection_reason": reason,
             "alternatives": alternatives
         }]),
         "JSON ambiguity for {source:?}"
@@ -67,13 +76,19 @@ fn assert_tied_alternatives(
 }
 
 // Every row checks native, JSON and ts-compat. Only native and JSON
-// expose the alternative list. Conflicts here have two tied alternatives.
+// expose the alternative list. Conflicts here have two alternatives.
 enum ResultFacts {
     Clean,
     #[cfg(feature = "glr")]
     Tie {
         root_symbol: u16,
         node_count: usize,
+    },
+    /// Score and node count of both alternatives, the selected one first.
+    #[cfg(feature = "glr")]
+    Scored {
+        root_symbol: u16,
+        alternatives: [(i32, usize); 2],
     },
     Diagnostic(ParseOutcome, Range<usize>, &'static str),
 }
@@ -172,9 +187,24 @@ impl Fixture {
             ResultFacts::Tie {
                 root_symbol,
                 node_count,
-            } => {
-                assert_tied_alternatives(document, projected, source.len(), root_symbol, node_count)
-            }
+            } => assert_alternatives(
+                document,
+                projected,
+                "StableStructuralTieBreak",
+                root_symbol,
+                [(0, node_count); 2],
+            ),
+            #[cfg(feature = "glr")]
+            ResultFacts::Scored {
+                root_symbol,
+                alternatives,
+            } => assert_alternatives(
+                document,
+                projected,
+                "DynamicPrecedence",
+                root_symbol,
+                alternatives,
+            ),
             ResultFacts::Diagnostic(_, span, found) => {
                 assert_failure(document, projected, span, found)
             }
@@ -331,10 +361,17 @@ const ERROR: &[&str] = &["visible", "terminal", "error", "has_error"];
 const MISSING: &[&str] = &["visible", "terminal", "error", "missing", "has_error"];
 const EXTRA: &[&str] = &["extra", "terminal"];
 
-pub(super) const FAILED_EOF: Fixture = Fixture(
-    ResultFacts::Diagnostic(ParseOutcome::Failed, 3..3, "end of input"),
+pub(super) const UNFINISHED: Fixture = Fixture(
+    ResultFacts::Diagnostic(ParseOutcome::Recovered, 3..3, "end of input"),
     &[
         ("source_file", 0..3, 1, RECOVERING, None),
+        ("Expr", 0..3, 1, RECOVERING, None),
+        ("Expr_Add", 0..3, 4, RECOVERING, None),
+        ("Expr", 0..1, 1, RULE, None),
+        (r"/\d+/", 0..1, 0, TOKEN, None),
+        (r"_/\s/", 1..2, 0, EXTRA, None),
+        (r#""+""#, 2..3, 0, LITERAL, None),
+        ("Expr", 3..3, 1, RECOVERING, None),
         ("end", 3..3, 0, MISSING, None),
     ],
 );
@@ -377,6 +414,45 @@ pub(super) const REDUCE_REDUCE: Fixture = Fixture(
         ("Choice", 0..1, 1, RULE, None),
         ("Choice_FromA", 0..1, 1, RULE, None),
         ("x", 0..1, 0, LITERAL, Some((1, "Choice_FromA_0"))),
+    ],
+);
+
+// The declaration's own node carries the score. The product has two `Value`
+// nodes instead, and no node of its own.
+#[cfg(feature = "glr")]
+pub(super) const SCORED: Fixture = Fixture(
+    ResultFacts::Scored {
+        root_symbol: 11,
+        alternatives: [(1, 8), (0, 9)],
+    },
+    &[
+        ("source_file", 0..4, 1, RULE, None),
+        ("Statement", 0..4, 1, RULE, None),
+        ("Statement_Declare", 0..4, 4, RULE, None),
+        ("Name", 0..1, 1, RULE, None),
+        ("_/[a-z]+/", 0..1, 0, &["terminal"], Some((11, "text"))),
+        ("*", 1..2, 0, LITERAL, None),
+        ("Name", 2..3, 1, RULE, None),
+        ("_/[a-z]+/", 2..3, 0, &["terminal"], Some((11, "text"))),
+        (";", 3..4, 0, LITERAL, None),
+    ],
+);
+
+// The scanner reports `Indent` before the spaces and `Dedent` at the end,
+// both without width.
+pub(super) const SCANNED: Fixture = Fixture(
+    ResultFacts::Clean,
+    &[
+        ("source_file", 0..7, 1, RULE, None),
+        ("Section", 0..7, 8, RULE, None),
+        ("_/[a-z]+/", 0..2, 0, &["terminal"], Some((7, "title"))),
+        ("Newline", 2..3, 0, TOKEN, Some((5, "line"))),
+        ("Indent", 3..3, 0, TOKEN, Some((6, "open"))),
+        ("_/ /", 3..4, 0, EXTRA, None),
+        ("_/ /", 4..5, 0, EXTRA, None),
+        ("_/[a-z]+/", 5..6, 0, &["terminal"], Some((4, "item"))),
+        ("Newline", 6..7, 0, TOKEN, Some((3, "end"))),
+        ("Dedent", 7..7, 0, TOKEN, Some((2, "close"))),
     ],
 );
 
@@ -556,9 +632,13 @@ pub(super) const MATRIX: &[(&str, &[Cell])] = &[
         "visible aliases versus grammar identity",
         &[
             Cell::Test("alias_changes_operator_identity_without_moving_its_field"),
+            Cell::Elsewhere(
+                "../../tool/tests/native_start_identity.rs",
+                "document, compatibility tree and queries of a generated alias, beside Tree-sitter",
+            ),
             Cell::Unsupported(
-                "typed AST, typed CST and query",
-                "no generated example declares an alias; the row uses a hand-built table",
+                "typed AST and typed CST",
+                "a Rust grammar has no attribute that declares an alias",
             ),
         ],
     ),
@@ -608,6 +688,11 @@ pub(super) const MATRIX: &[(&str, &[Cell])] = &[
             Cell::Test("glr_reduce_reduce_tree_sitter_projection_matches_document"),
             Cell::Test("glr_dangling_else_parse_document_ast_and_json_agree"),
             Cell::Test("glr_dangling_else_tree_sitter_projection_matches_document_recursively"),
+            Cell::Test("glr_score_selects_the_declaration_in_every_projection"),
+            Cell::Elsewhere(
+                "../../tool/tests/ambiguous_equivalence.rs",
+                "every derivation, listed from the rules, against Adze and Tree-sitter",
+            ),
             Cell::Unsupported(
                 "ts-compat and query alternatives",
                 "both read the selected tree only; alternatives are native and JSON facts",
@@ -641,19 +726,19 @@ pub(super) const MATRIX: &[(&str, &[Cell])] = &[
             ),
             Cell::Elsewhere(
                 "query_document.rs",
-                "a quoted literal as a child of a named pattern, such as `(Expr_Add \"+\") @sum`",
+                "a quoted literal in a named pattern, such as `(Expr_Add \"+\") @sum`, or as a pattern of its own",
             ),
-            Cell::Unsupported(
-                "query",
-                "wildcard, `ERROR` and `MISSING` patterns, and a quoted literal as a pattern of its own, do not compile",
-            ),
+            Cell::Unsupported("query", "`ERROR` and `MISSING` patterns do not compile"),
         ],
     ),
     (
         "external scanner",
-        &[Cell::Unsupported(
-            "every projection",
-            "external_word_example declares scanner tokens without a scanner implementation",
-        )],
+        &[
+            Cell::Test("scanner_tokens_keep_their_fields_and_empty_ranges"),
+            Cell::Elsewhere(
+                "../../tool/tests/external_scanners.rs",
+                "C and Rust scanners, state for each GLR branch, and failed input",
+            ),
+        ],
     ),
 ];

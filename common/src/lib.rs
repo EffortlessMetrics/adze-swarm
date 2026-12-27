@@ -6,9 +6,12 @@
 //! Shared utility entrypoint for macro and tool parsing behavior.
 
 mod alternatives;
+mod helper_names;
 pub mod syntax;
 
 pub use alternatives::{identical_variants, is_non_empty_list, name_indistinct_variants};
+#[doc(hidden)]
+pub use helper_names::generated_field_helpers;
 pub use syntax::*;
 
 /// Per-grammar Cargo marker shared by the C generator and macro.

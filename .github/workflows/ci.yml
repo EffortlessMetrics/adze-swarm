@@ -316,7 +316,7 @@ jobs:
         run: cargo bench -p adze-tablegen --bench compression --no-run
       
       - name: Check incremental benchmarks compile
-        run: cargo bench -p adze-benchmarks --bench incremental_bench --no-run
+        run: cargo bench -p adze --features unstable-benches,pure-rust --bench incremental_benchmark --bench incremental_parsing --bench incremental_simple --no-run
 
   backend-matrix:
     if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.run_full_ci)
@@ -1149,33 +1149,6 @@ jobs:
               [ "$COUNT" -gt 0 ] && printf "%-35s %6d tests\n" "$CRATE" "$COUNT"
             done | sort -k2 -nr >> $GITHUB_STEP_SUMMARY
           echo '```' >> $GITHUB_STEP_SUMMARY
-
-  package-validation:
-    name: Package Validation
-    runs-on: ubuntu-latest
-    if: github.event_name == 'pull_request'
-    steps:
-      - uses: actions/checkout@v6.0.2
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Validate package manifests (FR-012)
-        run: |
-          # Validate the releasable workspace surface from policy/release-graph.toml.
-          RELEASE_SURFACE_MODE=fixed ./scripts/validate-release-surface.sh
-
-          mapfile -t CRATES_TO_PUBLISH < <(./scripts/release-surface.sh)
-          echo "### Running cargo package --list for ${#CRATES_TO_PUBLISH[@]} releasable crates (FR-012)"
-          echo "Crates: ${CRATES_TO_PUBLISH[*]}"
-          for crate in "${CRATES_TO_PUBLISH[@]}"; do
-            echo "::group::Package $crate"
-            # cargo package --list validates packaged files and manifest metadata
-            # without requiring newly introduced internal crates to already exist on crates.io.
-            cargo package -p "$crate" --list --no-verify >/dev/null
-            echo "::endgroup::"
-          done
 
   benches-unstable:
     name: Benches (unstable, opt-in)

@@ -13,10 +13,21 @@ owned_seams = [
     "runtime/src/error_reporting.rs",
     "runtime/src/glr_forest.rs",
     "runtime/src/query/highlights.rs",
-    "runtime/src/visitor",
-    "runtime/tests",
+    "runtime/src/visitor/api.rs",
+    "runtime/tests/deep_input_safety.rs",
+    "runtime/tests/glr_parser_api_comprehensive.rs",
+    "runtime/tests/tree_cursor_traversal_comprehensive.rs",
+    "runtime/tests/tree_walk_v4.rs",
+    "runtime/tests/tree_walker_v3_comprehensive.rs",
+    "runtime/tests/visitor_comprehensive.rs",
+    "runtime/tests/visitor_pattern_comprehensive.rs",
+    "runtime/tests/visitor_pattern_comprehensive_v2.rs",
+    "runtime/tests/visitor_patterns_v4.rs",
+    "runtime/tests/visitor_traversal_comprehensive.rs",
+    "runtime/tests/visitor_v3_comprehensive.rs",
+    "runtime/tests/visitor_v6.rs",
 ]
-shared_seams = ["runtime/src/glr_query.rs", "runtime/src/query/predicate_eval.rs", "runtime/src/glr_parser.rs", "runtime/src/parser_v4.rs", "CHANGELOG.md", "docs/status/API_STABILITY.md"]
+shared_seams = ["runtime/src/visitor/walkers.rs", "runtime/tests/error_display_tests.rs", "runtime/src/glr_query.rs", "runtime/src/query/predicate_eval.rs", "runtime/src/glr_parser.rs", "runtime/src/parser_v4.rs", "CHANGELOG.md", "docs/status/API_STABILITY.md"]
 forbidden_seams = ["docs/status/SUPPORT_TIERS.md", "glr-core/src/driver.rs", "runtime/src/pure_incremental.rs"]
 
 [[requirement_delta]]

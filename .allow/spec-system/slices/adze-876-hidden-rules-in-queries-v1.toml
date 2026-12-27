@@ -1,0 +1,49 @@
+schema_version = "2.0"
+id = "adze.slice.876.hidden-rules-in-queries.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0013#checked-query-matching"
+change_class = "behavior_change"
+claim_boundary = "Queries and the Tree-sitter-shaped view look through hidden rules such as repetition helpers. Their children take their place. A child also takes their field, unless it has a field of its own or is an extra such as a comment. The document, its node IDs and typed extraction keep every node."
+non_goals = ["No changes to document trees, field projection, generated tables, hidden tokens, query syntax or support tiers."]
+return_conditions = ["Rerun the imported grammar comparison, the document invariants and the document query tests when hidden rules, field inheritance or sibling matching change."]
+owned_seams = [
+    "runtime/src/document/visible_tree.rs",
+    "runtime/tests/query_hidden_rules.rs",
+    "runtime/tests/support/shown_children.rs",
+]
+shared_seams = [
+    "tool/tests/fixtures/upstream_grammar_import/lib.rs",
+    "runtime/src/document.rs",
+    "runtime/tests/projection_equivalence.rs",
+    "runtime/tests/ts_compat_upstream_differential.rs",
+    "runtime/src/query/matcher_v2.rs",
+    "runtime/src/ts_compat/mod.rs",
+    "runtime/src/ts_compat/tree_cursor_nav.rs",
+    "runtime/tests/document_acceptance_invariants.rs",
+    "tool/tests/upstream_grammar_import.rs",
+    "docs/reference/query-compatibility.md",
+    "docs/reference/tree-sitter-compatibility.md",
+]
+forbidden_seams = [
+    "macro/src",
+    "tablegen/src",
+    "glr-core/src",
+    "ir/src",
+    "tool/src",
+    "docs/status/SUPPORT_TIERS.md",
+    "policy",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0013#checked-query-matching"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

@@ -63,6 +63,13 @@ for publication and install verification.
   `?` or handle the error, which reports a tree nested deeper than 1,024
   levels. Dropping such a value could overflow the stack. For deep trees, use
   `ParseDocument::to_json_string` or `SExpressionSerializer` (#1745).
+- **Breaking change for exhaustive matches.** `SelectionReason` in
+  `adze::glr_parser` and `ValidationWarning` in `adze-ir` are now
+  `#[non_exhaustive]`, and `LexicalSelectionReason` in `adze-glr-core` has a new
+  variant, `EarlierStart`. Add an arm for each (#871, #897, #1743).
+- **Breaking change for direct users of `ForestNode`.**
+  `adze::glr_incremental::ForestNode` implements `Drop`, so its fields can't be
+  moved out of an owned node. Clone the field or use `std::mem::take` (#1787).
 
 ### Added
 - **Experimental:** `AdzeDocument::reparse` takes the new source and a list of
@@ -71,13 +78,14 @@ for publication and install verification.
   that were generated earlier return an error, so generate them again.
 - The [JavaScript example grammar](./grammars/javascript/README.md) parses
   everyday code: member assignment, arrow functions, classes, templates,
-  regular expressions, modules and comments. It still needs a semicolon between
-  statements. Its typed nodes changed shape, for example
+  regular expressions, modules, comments and JSX. Statements can end at a line
+  break, which uses an experimental external scanner. Its typed nodes changed
+  shape, for example
   `Program.statements` is now `Program.body`.
 - Parser tables with more than 65,535 action or goto entries are reduced by
   merging compatible states before the build reports them as too large.
-- On Linux and macOS, `adze parse` keeps its compiled dependencies between
-  runs. It still rebuilds the parser from the current grammar each time. See
+- `adze parse` keeps its compiled dependencies between runs. It still rebuilds
+  the parser from the current grammar each time. See
   [static runner builds](./cli/README.md#static-runner-builds-and-cache-admission)
   for the location, the size limit and how to turn it off (#1067).
 - The `pure_rust_parsers` feature of `adze-tool` provides `build_parsers` and
@@ -121,6 +129,30 @@ for publication and install verification.
 - **`Spanned` comparisons**: `adze::Spanned<T>` implements `PartialEq`, `Eq` and `Hash` when `T` does, comparing the value and the span, so grammar types with spanned fields can derive them (#871)
 - **Root node path for handwritten `Extract`**: `adze::ParsedNode` and `adze::ParsedNodeBuilder` name the pure-Rust node type without importing `pure_parser`, and a checked manifest classifies every public `adze` item (#871, #1072)
 - **Friendly ABI aliases** for TS-prefixed runtime types and node-types field cardinality derived from grammar structure (#871, #1055, #1032)
+- **Upstream `grammar.js` files**: `build_parser_from_grammar_js` and
+  `adze-gen generate` evaluate the JavaScript in the file, including
+  constants, helper functions and array methods. A grammar can require other
+  `.js` files and extend a base grammar. The JSON, Go, JavaScript, Python, Java,
+  C, CSS, HTML and TOML grammars published for Tree-sitter now generate parsers.
+  `build_parser_from_grammar_json` accepts the `grammar.json` that
+  `tree-sitter generate` writes. Tokens that match the same text follow
+  Tree-sitter's order, and `token.immediate` allows no whitespace in front.
+  Named precedences, `conflicts`, `prec.dynamic`, `inline` and supertypes
+  follow Tree-sitter. A C scanner in `src/scanner.c` is built and called, which
+  JavaScript and Python need. See
+  [importing grammars](./docs/reference/tree-sitter-compatibility.md#importing-grammarjs)
+  (#876).
+- The [Python example grammar](./grammars/python/README.md) parses Python 3
+  source with real indentation. Its trees matched CPython's on 7,134 library
+  files, and `1 + 2 + 3` now groups from the left. Its typed nodes changed
+  shape and `register_scanner()` is gone, because the grammar names its
+  scanner. The earlier small grammar moved to `adze-python-subset` (#879).
+- `#[adze::delimited(#[adze::leaf(text = ",")] (), trailing = true)]` accepts
+  one separator after the last element of a list, as in `[a, b,]`. Any other
+  option there is now a build error (#876).
+- `adze::extract_budget::with_depth_limit` raises or lowers the depth limit of
+  typed values while a closure runs, for input such as sums with thousands of
+  terms. The caller provides the stack. The default stays 1,024 levels (#879).
 
 ### Changed
 - **Experimental:** `pure_incremental::IncrementalParser` and the
@@ -171,8 +203,85 @@ for publication and install verification.
 - **Diagnostics**: true EOF named as end of input, GLR cannot-lex errors point at the offending byte, and expected tokens use friendly names (#1007–#1021)
 - **IR normalization**: total `RuleId`-to-`ProductionId` map, full-symbol-domain helper allocation, and field origins preserved when sequences flatten (#978–#981, #1044–#1054)
 - **CLI project handling**: `adze init` refuses a non-empty destination and validates the project name; `adze test` uses the requested project path (#997, #1023, #1024, #1073, #1092)
+- **Queries return more matches.** Each way to fit a pattern on the children of
+  a node is now a separate match, as in Tree-sitter, and predicates test each
+  one. Before, a query kept one match per node and pattern. A pattern that
+  captures two children gives a match for each pair. If that is more than about
+  4 million captured nodes, `matches_document` returns
+  `QuerySchemaError::TooManyMatches`. Use an anchor or fields on such rows.
+  Queries also accept Tree-sitter's grouped form,
+  `((kind) @name (#eq? @name "text"))`. See
+  [query compatibility](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/reference/query-compatibility.md#how-many-matches-a-pattern-gives)
+  for the cases that still differ (#870, #878).
+- GLR parsers keep visible extras, such as comments, in the tree, and apply
+  dynamic precedence when they choose between complete parses. A declared
+  supertype is no longer visible in a tree. Its subtype is (#876).
+- Enum variants with the same number of parts no longer need a token of their
+  own. `Table(Name, Table)` and `Text(Name, Text)` in an enum `Call` used to
+  fail with "Could not determine enum variant". Such variants now have their
+  own nodes, `Call_Table` and `Call_Text`, in the document tree and
+  `NODE_TYPES.json`. Two variants that accept exactly the same input stop the
+  build with a message that names both (#864).
+- `StaticLanguageGenerator::generate_language_code` and
+  `LanguageGenerator::generate` in `adze-tablegen` now emit the module that
+  adze's own build uses. The old output held a placeholder parse action and
+  did not compile. A table that the generator refuses for its grammar gives a
+  `compile_error!` with the reason. See the
+  [migration notes](./tablegen/MIGRATING.md#regenerate-code-from-staticlanguagegenerator)
+  (#876).
+- `LanguageBuilder::generate_language` in `adze-tablegen` is deprecated and
+  returns null parse tables, so `LanguageValidator` refuses the result. It used
+  to return a table of errors that passed validation but could not parse. Use
+  `generate_language_code`. See the
+  [migration notes](./tablegen/MIGRATING.md#stop-reading-parse-tables-from-languagebuildergenerate_language)
+  (#876).
+- `adze_tablegen::LanguageValidator` reports a missing `parse_table`,
+  `small_parse_table` or `small_parse_table_map` that some state needs, and a
+  `large_state_count` above `state_count` (#876).
+- `adze_ir::GrammarValidator` reports `CyclicRule` only for rules that derive
+  nothing but themselves, `InvalidRegex` for malformed and unsupported regexes,
+  and the new `UnreachableRule` for unreachable rules (#897).
+- **Deprecated:** `adze::field_tree::ParsedNode::from_reduction`, which marks
+  every node as named (#897).
+- **Deprecated:** `adze_tablegen::parser`, which is also hidden from the
+  documentation. Its `Parser` was never finished and can't parse real grammars.
+  Call the generated `parse` or `parse_document`. The module will be removed in
+  a later pre-1.0 release (#897).
+- Building a parse table takes about a third of the time and half the memory.
+  Imported grammars may have more than 65,535 LR(1) states before equivalent
+  ones are merged. At most 32,768 may remain for a packed table. Grammars with
+  8,000 chained references take 9 s instead of 39 s (#876).
 
 ### Fixed
+- One syntax mistake now gives one error in grammars without conflicts. The
+  parser used to report each character of an unexpected word and often lost
+  the text after it. It now reports the whole word, keeps the statements
+  around it, and completes unfinished input with missing nodes, so `1 +`
+  gives a `Recovered` document instead of a `Failed` one. See
+  [one mistake, one error](./docs/reference/diagnostics-and-recovery.md#one-mistake-one-error).
+  **Code that matches on error names must change:** `expected` lists `+`
+  instead of `"+"` and `end of input` instead of `end` (#875).
+- Queries find every element of a repetition. Before, `(array (number) @n)`
+  could stop at the first element. Queries and the Tree-sitter-shaped view
+  (`ts_compat`) leave out hidden rules such as repetition helpers, supertypes
+  and names with a leading underscore. Their children take their place and
+  their field (#876).
+- Ambiguous grammars read `>>` as two closing brackets where only `>` fits, so
+  `List<List<T>> x;` parses beside a `>>` operator. Each parse now reads the
+  token that its own state expects, instead of one token for all (#928).
+- With the Tree-sitter C backends, an enum variant with several parts and no
+  token of its own, such as `Two(Name, Pair)`, now converts. It used to fail
+  with "Could not determine enum variant" (#864).
+- Grammar fields may write container types with a raw name, such as
+  `r#Vec<Item>` or `r#Option<End>` (#1128).
+- `adze check`, `build`, `stats`, `doc` and `parse` report Rust source nested
+  more than 4,096 levels deep as an error with its position. They used to abort
+  with a stack overflow at about 1,000 levels (#1130).
+- `BinarySerializer` writes the full child count for nodes with 65,535 children
+  or more. The count used to wrap at 65,536, so such trees did not read back
+  (#879).
+- `GrammarStats::is_ll1` and `is_lr1` are computed from the grammar, and
+  `SymbolMetadata::is_fragile` keeps the token's mark (#897).
 - An enum variant holding one literal, such as `Comma(#[adze::leaf(text = ",")] ())`,
   can share that literal with a list separator or a struct field. Such input
   used to fail with "Could not determine enum variant from tree structure".
@@ -199,9 +308,7 @@ for publication and install verification.
   cycle". An input with infinitely many parses is still refused, but no longer
   when only an unused rule is infinitely ambiguous (#858).
 - `IncrementalGLRParser` builds and frees its forest without recursion, so long
-  input no longer overflows the stack. `ForestNode` therefore implements
-  `Drop`: clone its fields or take them with `std::mem::take` instead of moving
-  them out (#879).
+  input no longer overflows the stack (#879).
 - Named pattern rules accept `(?x)` patterns whose comments contain text such
   as `(?=` or `\1` (#876).
 - Long lines no longer exhaust memory, time or the call stack. Reparsing with
@@ -247,7 +354,7 @@ for publication and install verification.
   `cast_1()`. The field name in trees and queries is unchanged. When two names
   give the same typed handle name, the choice no longer depends on the order in
   which a grammar was assembled (#1165).
-- **Nested grammar semantics**: nested grammar.js constructs keep their admitted semantics in conversion, and unsupported constructs such as `ALIAS` are rejected explicitly instead of being silently dropped (#1076)
+- **Nested grammar semantics**: nested grammar.js constructs keep their admitted semantics in conversion, and constructs that a converter does not support are rejected explicitly instead of being silently dropped (#1076)
 - **ABI safety**: generated ABI construction rejects right-hand sides longer than the child-count limit instead of silently truncating them (#1077)
 - `glr_query` predicates compare source text. They used to compare symbol
   IDs, so `#eq?` held for any two nodes of the same kind. Call
@@ -299,7 +406,7 @@ for publication and install verification.
   from the checkout and parses its sample program.
 
 ### Known limitations
-- Nested grammar support is bounded: `ALIAS` is rejected rather than implemented, and dynamic precedence (`PREC_DYNAMIC`) is kept on a whole rule and on members of a nested choice, and dropped elsewhere (#1076).
+- `GrammarJsConverter` and `build_parser_from_json` reject `ALIAS`. They keep dynamic precedence (`PREC_DYNAMIC`) on a whole rule and on members of a nested choice, and drop it elsewhere (#1076). `build_parser_from_grammar_js` supports both.
 - Unit leaf variants (for example a keyword-only enum variant) still have no token-root extraction; variant-level leaves with fields are supported (#1107).
 - Check the [Linux and Windows installation results](https://github.com/EffortlessMetrics/adze-swarm/issues/880)
   for the exact candidate. A local registry rehearsal only covers the tested revision.

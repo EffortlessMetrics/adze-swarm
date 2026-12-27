@@ -237,6 +237,7 @@ impl BuildPipeline {
         // dense RuleId order. Rebuild before the automaton snapshots it.
         self.grammar.refresh_production_ids()?;
 
+        ensure_symbols_fit_automaton(&self.grammar)?;
         adze_ir::field_origin::validate(&self.grammar)
             .with_context(|| "Invalid retained optional field origin")?;
         FirstFollowSets::compute(&self.grammar)
@@ -929,4 +930,31 @@ impl BuildPipeline {
             debug_trace!("WARNING: State 0 has no token actions - parser cannot accept input!");
         }
     }
+}
+
+/// The automaton appends an EOF symbol and an augmented start symbol.
+const MAX_AUTOMATON_SYMBOL: u16 = u16::MAX - 2;
+
+/// Refuse a grammar whose IDs leave no room for the automaton's own symbols
+/// before any set or table is computed.
+fn ensure_symbols_fit_automaton(grammar: &Grammar) -> Result<()> {
+    let highest = grammar
+        .tokens
+        .keys()
+        .chain(grammar.rules.keys())
+        .chain(grammar.rule_names.keys())
+        .chain(grammar.externals.iter().map(|external| &external.symbol_id))
+        .map(|symbol| symbol.0)
+        .max()
+        .unwrap_or(0);
+    if highest > MAX_AUTOMATON_SYMBOL {
+        return Err(adze_ir::GrammarError::SymbolSpaceExhausted).with_context(|| {
+            format!(
+                "grammar '{}' uses SymbolId {highest}, maximum {MAX_AUTOMATON_SYMBOL} \
+                 for parser generation (EOF and the augmented start need two more)",
+                grammar.name
+            )
+        });
+    }
+    Ok(())
 }

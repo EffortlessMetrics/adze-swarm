@@ -187,9 +187,10 @@ fn raw_syntax_keeps_the_selected_engines_extra_policy() {
 fn conflict_uses_the_compiled_profile_once() {
     let source = "def hello(): pass;\n";
     if engine_dispatch_for_language(get_language()) == EngineDispatch::DeterministicLr {
-        // The generated LR profile reports the semicolon itself. It must
-        // neither return a prefix nor retry through the streaming profile.
-        assert_failed_once(source, 17..18);
+        // The LR profile reads the semicolon as a separator and misses the
+        // statement after it. It must neither return a prefix nor retry
+        // through the streaming profile.
+        assert_failed_once(source, source.len()..source.len());
         return;
     }
     let raw = selected(|| parse(source)).unwrap();

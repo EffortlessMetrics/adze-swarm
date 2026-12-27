@@ -184,11 +184,10 @@ fn test_unreachable_rule_produces_warning() {
         .build();
     let mut v = GrammarValidator::new();
     let result = v.validate(&g);
-    // Unreachable symbols are reported as UnusedToken warnings
     assert!(
         result.warnings.iter().any(|w| matches!(
             w,
-            ValidationWarning::UnusedToken { name, .. } if name.contains("orphan") || name.contains("b")
+            ValidationWarning::UnreachableRule { name, .. } if name == "orphan"
         )),
         "warnings: {:?}",
         result.warnings,

@@ -56,12 +56,13 @@ fn expected(source: &str) -> (Expected<lr::Expression>, Expected<glr::Expr>) {
         }
         // Only the streaming grammar admits '+'. It must reach the NUL,
         // second operator or missing operand rather than reject the first '+'.
-        "1+2\0" | "1+2\0\0" => (Rejected(Recovered, 1..2), Rejected(Failed, 3..4)),
-        "1++" => (Rejected(Recovered, 1..2), Rejected(Failed, 2..3)),
+        "1+2\0" => (Rejected(Recovered, 1..2), Rejected(Failed, 3..4)),
+        "1+2\0\0" => (Rejected(Recovered, 1..2), Rejected(Failed, 3..5)),
+        "1++" => (Rejected(Recovered, 1..3), Rejected(Failed, 2..3)),
         "1+" => (Rejected(Recovered, 1..2), Rejected(Recovered, 2..2)),
-        "é+1" => (Rejected(Recovered, 0..2), Rejected(Failed, 0..2)),
-        "foo+bar" => (Rejected(Failed, 0..1), Rejected(Failed, 0..1)),
-        "((1+2)*3)" => (Rejected(Recovered, 0..1), Rejected(Failed, 0..1)),
+        "é+1" => (Rejected(Recovered, 0..3), Rejected(Failed, 0..2)),
+        "foo+bar" => (Rejected(Failed, 0..7), Rejected(Failed, 0..3)),
+        "((1+2)*3)" => (Rejected(Recovered, 0..2), Rejected(Failed, 0..2)),
         _ => panic!("missing generated oracle for {source:?}"),
     }
 }
@@ -145,7 +146,7 @@ fn original_bytes_reach_generated_engines_and_documents() {
         let Some(source) = seed.text() else {
             // No lossy conversion and no success credit on either &str route.
             let rejected = byte_parser.parse_bytes(&seed.bytes);
-            assert!(rejected.root.is_none());
+            assert!(rejected.root.is_some_and(|root| root.has_error()));
             assert_eq!(rejected.errors[0].position, 2, "first invalid byte");
             eprintln!(
                 "generated-replay seed={} unsupported=str byte_route=addition errors={}",
