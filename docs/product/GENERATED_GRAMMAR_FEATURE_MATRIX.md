@@ -96,12 +96,13 @@ generator then keeps a named node for that variant, here `Call_Table` and
 `Call_Text`, as if it were declared with `#[adze::no_inline]`. The macro
 applies the same rule, so `f{}` and `f"x"` select the right variant. The
 nodes are visible in the document tree, the generated node types and
-queries. A variant with a distinguishing token stays inline.
+queries. A variant without a mandatory token gets a node whenever another has
+its length. A variant with a distinguishing token stays inline.
 
 Two inline variants whose parts accept exactly the same input, such as
 `A(Name, Text)` and `B(Name, Text)`, stop the build. The message names both.
 Remove one, or give one a different token or part. The build also stops when
-a declared type already has the name that the node needs.
+another type, variant or field already uses the name that the node needs.
 
 Terminal columns are local to a language. A document from another
 grammar cannot supply this discriminator, even if the enum name and

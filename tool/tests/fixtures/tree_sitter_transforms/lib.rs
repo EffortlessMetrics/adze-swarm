@@ -333,6 +333,9 @@ pub mod same_length {
         Pair(Name, Pair),
         Other { name: Name, other: Other },
         Mark(Name, #[adze::leaf(text = "!")] ()),
+        // One without a token beside one that has its own.
+        Long(Pair, Name, Name),
+        End(Pair, Name, #[adze::leaf(text = "!")] ()),
     }
     #[derive(Debug, PartialEq, Eq)]
     pub struct Name {
@@ -573,6 +576,8 @@ mod tests {
                 },
             ),
             ("f!", Call::Mark(name(), ())),
+            ("{}ff", Call::Long(Pair { open, close }, name(), name())),
+            ("{}f!", Call::End(Pair { open, close }, name(), ())),
         ] {
             assert_eq!(same_length::parse(source).unwrap(), expected, "{source}");
         }

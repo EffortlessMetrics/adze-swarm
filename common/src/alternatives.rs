@@ -15,7 +15,9 @@ type Token = (bool, String);
 /// An inline variant is recognised by its number of children and the tokens it
 /// always contains. When every such token of another variant of the same length
 /// is also in this one, a tree of this variant matches both. It then keeps its
-/// own node, exactly as if it were declared with `#[adze::no_inline]`.
+/// own node, exactly as if it were declared with `#[adze::no_inline]`. So does
+/// a variant without such a token beside another of its length, because the C
+/// backends can only recognise an inline variant by a token.
 pub fn name_indistinct_variants(item: &mut ItemEnum) {
     let signatures: Vec<_> = item.variants.iter().map(signature).collect();
     for (index, variant) in item.variants.iter_mut().enumerate() {
@@ -23,7 +25,11 @@ pub fn name_indistinct_variants(item: &mut ItemEnum) {
             continue;
         };
         let indistinct = signatures.iter().enumerate().any(|(other, tokens)| {
-            other != index && tokens.as_ref().is_some_and(|tokens| covers(own, tokens))
+            other != index
+                && tokens.as_ref().is_some_and(|tokens| {
+                    own.len() == tokens.len()
+                        && (own.iter().all(Option::is_none) || covers(own, tokens))
+                })
         });
         if indistinct {
             variant.attrs.push(syn::parse_quote!(#[adze::no_inline]));
@@ -58,11 +64,9 @@ fn signature(variant: &Variant) -> Option<Vec<Option<Token>>> {
 }
 
 fn covers(own: &[Option<Token>], other: &[Option<Token>]) -> bool {
-    own.len() == other.len()
-        && own
-            .iter()
-            .zip(other)
-            .all(|(own, other)| other.is_none() || own == other)
+    own.iter()
+        .zip(other)
+        .all(|(own, other)| other.is_none() || own == other)
 }
 
 fn parsed_fields(variant: &Variant) -> impl Iterator<Item = &Field> {
@@ -106,9 +110,8 @@ fn leaf_token(attrs: &[Attribute]) -> Option<Token> {
 /// Everything about a field that decides which input it accepts. The Rust type
 /// of a token and its conversion do not.
 fn field_syntax(field: &Field) -> String {
-    let (inner, container) = container(&field.ty);
     let token = leaf_token(&field.attrs);
-    let rule = token.is_none().then(|| quote::quote!(#inner).to_string());
+    let shape = type_syntax(&field.ty, token.is_some());
     let modifiers = field
         .attrs
         .iter()
@@ -118,10 +121,38 @@ fn field_syntax(field: &Field) -> String {
                 .any(|name| attr.path().is_ident(name))
                 && attr.path() != &syn::parse_quote!(adze::leaf)
                 && attr.path() != &syn::parse_quote!(adze::field)
+                && (attr.path() != &syn::parse_quote!(adze::repeat) || is_non_empty(attr))
         })
-        .map(|attr| quote::quote!(#attr).to_string())
+        .map(|attr| {
+            if attr.path() == &syn::parse_quote!(adze::repeat) {
+                "non_empty".to_owned()
+            } else {
+                quote::quote!(#attr).to_string()
+            }
+        })
         .collect::<Vec<_>>();
-    format!("{container:?} {token:?} {rule:?} {modifiers:?}")
+    format!("{token:?} {shape} {modifiers:?}")
+}
+
+/// The lists and optionals of a field, and the rule they hold if it has one.
+fn type_syntax(ty: &Type, token: bool) -> String {
+    match container(ty) {
+        (inner, Some(name)) => format!("{name}<{}>", type_syntax(inner, token)),
+        (_, None) if token => "_".to_owned(),
+        (rule, None) => quote::quote!(#rule).to_string(),
+    }
+}
+
+/// Lowering treats every value but `true` like the default.
+fn is_non_empty(repeat: &Attribute) -> bool {
+    repeat
+        .parse_args_with(Punctuated::<NameValueExpr, Token![,]>::parse_terminated)
+        .is_ok_and(|params| {
+            params
+                .iter()
+                .find(|param| param.path == "non_empty")
+                .is_some_and(|param| param.expr == syn::parse_quote!(true))
+        })
 }
 
 /// Look through `Box` and `Spanned`, then name a list or optional container.
@@ -221,6 +252,50 @@ mod tests {
             }),
             ["Maybe", "Many"]
         );
+    }
+
+    #[test]
+    fn a_variant_without_a_token_is_named_beside_one_with_a_token() {
+        assert_eq!(
+            named(syn::parse_quote! {
+                enum Call {
+                    Table(Name, Table),
+                    Mark(Name, #[adze::leaf(text = "!")] ()),
+                }
+            }),
+            ["Table", "Mark"]
+        );
+    }
+
+    #[test]
+    fn list_syntax_compares_elements_and_effective_settings() {
+        let twins = |left: Type, right: Field| {
+            let item: ItemEnum = syn::parse_quote! {
+                enum Item {
+                    One(Name, #[adze::leaf(pattern = "[0-9]+")] #left),
+                    Two(Name, #right),
+                }
+            };
+            identical_variants(&item).is_some()
+        };
+        let digits =
+            |ty: Type| -> Field { syn::parse_quote!(#[adze::leaf(pattern = "[0-9]+")] #ty) };
+        let list: Type = syn::parse_quote!(Vec<i32>);
+        assert!(twins(list.clone(), digits(syn::parse_quote!(Vec<Box<u8>>))));
+        assert!(!twins(
+            list.clone(),
+            digits(syn::parse_quote!(Vec<Option<i32>>))
+        ));
+        let mut repeated = digits(list.clone());
+        repeated
+            .attrs
+            .push(syn::parse_quote!(#[adze::repeat(non_empty = false)]));
+        assert!(twins(list.clone(), repeated.clone()));
+        repeated.attrs.pop();
+        repeated
+            .attrs
+            .push(syn::parse_quote!(#[adze::repeat(non_empty = true)]));
+        assert!(!twins(list, repeated));
     }
 
     #[test]
