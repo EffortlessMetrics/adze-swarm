@@ -21,6 +21,15 @@ schema_version = "1.0"
 
 # CI / GitHub configuration
 [[allow]]
+glob = ".github/lsan-suppressions.txt"
+kind = "tooling_artifact"
+owner = "core/build"
+surface = "tooling"
+classification = "tooling"
+reason = "Leak suppressions read by the nightly Sanitizers job."
+covered_by = ["ci.yml"]
+
+[[allow]]
 glob = ".github/**/*.yml"
 kind = "ci_declarative"
 owner = "release/ci"
