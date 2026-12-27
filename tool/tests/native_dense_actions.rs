@@ -94,6 +94,7 @@ serde_json = "1"
             "test_mixed_ambiguous_binding",
             "test_mixed_reference_and_direct",
             "test_mixed_terminal_identity",
+            "test_mixed_quoted_and_hidden_names",
             "test_lr_stateless_scanner_extra_skips_in_both_layouts",
             "test_lr_external_terminals_are_action_columns",
             "test_raw_lr_expected_symbols_exclude_extras_and_gotos",

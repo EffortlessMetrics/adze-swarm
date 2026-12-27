@@ -370,6 +370,162 @@ fn test_mixed_terminal_identity() {
     }
 }
 
+#[adze::grammar("mixed_display")]
+mod mixed_display {
+    #[adze::language]
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Choice {
+        QuotedQ {
+            #[adze::field("q_name")]
+            a: Q,
+        },
+        PlainQ(
+            #[adze::field("q_name")]
+            #[adze::leaf(text="Q",transform=|s|super::remember(s))]
+            String,
+        ),
+        QuotedR {
+            #[adze::field("r_name")]
+            #[adze::leaf(text="\"R\"",transform=|s|super::remember(s))]
+            a: String,
+        },
+        PlainR(
+            #[adze::field("r_name")]
+            #[adze::leaf(text="R",transform=|s|super::remember(s))]
+            String,
+        ),
+        PlainS(
+            #[adze::field("s_name")]
+            #[adze::leaf(text="S",transform=|s|super::remember(s))]
+            String,
+        ),
+        QuotedS {
+            #[adze::field("s_name")]
+            a: S,
+        },
+        PlainT(
+            #[adze::field("t_name")]
+            #[adze::leaf(text="T",transform=|s|super::remember(s))]
+            String,
+        ),
+        QuotedT {
+            #[adze::field("t_name")]
+            #[adze::leaf(text="\"T\"",transform=|s|super::remember(s))]
+            a: String,
+        },
+        Digits {
+            #[adze::field("count")]
+            #[adze::leaf(pattern="[0-9]+",transform=|s|super::remember(s))]
+            n: String,
+        },
+        Label(
+            #[adze::field("count")]
+            #[adze::leaf(text="_/[0-9]+/",transform=|s|super::remember(s))]
+            String,
+        ),
+        Words {
+            #[adze::field("word")]
+            entry: Word,
+        },
+        WordLabel(
+            #[adze::field("word")]
+            #[adze::leaf(text="_/[a-z]+/",transform=|s|super::remember(s))]
+            String,
+        ),
+    }
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Q(#[adze::leaf(text="\"Q\"",transform=|s|super::remember(s))] pub String);
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct S(#[adze::leaf(text="\"S\"",transform=|s|super::remember(s))] pub String);
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Word(#[adze::leaf(pattern="[a-z]+",transform=|s|super::remember(s))] pub String);
+}
+
+#[test]
+fn test_mixed_quoted_and_hidden_names() {
+    use adze::document::SyntaxNode;
+    use mixed_display::{Choice, Q, S, Word};
+    // Four quoted pairs cover a type reference and a direct leaf in
+    // each declaration order. The two hidden patterns check the inverse
+    // case where the raw spelling of the tuple could name a regex.
+    for (source, label, kind, expected) in [
+        ("Q", "q_name", "\"Q\"", Choice::PlainQ("Q".into())),
+        (
+            "\"Q\"",
+            "q_name",
+            "\"Q\"",
+            Choice::QuotedQ {
+                a: Q("\"Q\"".into()),
+            },
+        ),
+        ("R", "r_name", "\"R\"", Choice::PlainR("R".into())),
+        (
+            "\"R\"",
+            "r_name",
+            "\"R\"",
+            Choice::QuotedR { a: "\"R\"".into() },
+        ),
+        ("S", "s_name", "\"S\"", Choice::PlainS("S".into())),
+        (
+            "\"S\"",
+            "s_name",
+            "\"S\"",
+            Choice::QuotedS {
+                a: S("\"S\"".into()),
+            },
+        ),
+        ("T", "t_name", "\"T\"", Choice::PlainT("T".into())),
+        (
+            "\"T\"",
+            "t_name",
+            "\"T\"",
+            Choice::QuotedT { a: "\"T\"".into() },
+        ),
+        (
+            "123",
+            "count",
+            "_/[0-9]+/",
+            Choice::Digits { n: "123".into() },
+        ),
+        (
+            "_/[0-9]+/",
+            "count",
+            "\"_/[0-9]+/\"",
+            Choice::Label("_/[0-9]+/".into()),
+        ),
+        (
+            "abc",
+            "word",
+            "_/[a-z]+/",
+            Choice::Words {
+                entry: Word("abc".into()),
+            },
+        ),
+        (
+            "_/[a-z]+/",
+            "word",
+            "\"_/[a-z]+/\"",
+            Choice::WordLabel("_/[a-z]+/".into()),
+        ),
+    ] {
+        let doc = mixed_display::parse_document(source).unwrap();
+        assert_eq!(doc.outcome(), adze::document::ParseOutcome::Complete);
+        let choice = doc.tree().root().child(0).unwrap();
+        let edge = choice.child_edges().next().unwrap();
+        assert_eq!(edge.field_name(), Some(label));
+        let token = edge.child().unwrap();
+        assert_eq!(token.byte_range(), 0..source.len());
+        let identity = token.kind().unwrap();
+        assert_eq!(identity.name(), kind, "{source}");
+        assert!(!identity.is_named());
+        conversions(&[]);
+        assert_eq!(mixed_display::parse(source).unwrap(), expected);
+        conversions(&[source]);
+        assert_eq!(doc.ast::<Choice>().unwrap(), expected);
+        conversions(&[source]);
+    }
+}
+
 #[adze::grammar("mixed_hybrid")]
 mod hybrid {
     #[adze::language]

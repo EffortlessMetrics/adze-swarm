@@ -196,30 +196,73 @@ fn named_label(field: &Field) -> Option<String> {
         .or_else(|| field.ident.as_ref().map(Ident::to_string))
 }
 
-fn named_leaf_binding(variant: &Variant) -> Option<(String, String, bool)> {
-    if variant_has_explicit_wrapper(&variant.attrs) {
-        return None;
+// A raw literal can spell the diagnostic name of a regex or the quoted
+// spelling of another literal. Only equal literals are interned across
+// inline and declared forms. Keep the matcher category through dispatch.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum NativeTerminal {
+    Literal(String),
+    HiddenPattern(String),
+    InlinePattern(String),
+}
+
+impl NativeTerminal {
+    fn from_leaf(attrs: &[Attribute], inline: bool) -> Option<Self> {
+        let pattern = leaf_params(attrs)
+            .ok()??
+            .iter()
+            .any(|p| p.path == "pattern");
+        let kind = leaf_token_kind(attrs, !inline || !pattern)?;
+        Some(match (pattern, inline) {
+            (false, _) => Self::Literal(kind),
+            (true, false) => Self::HiddenPattern(kind),
+            (true, true) => Self::InlinePattern(kind),
+        })
     }
-    let field = named_leaf(&variant.fields)?;
-    Some((
-        named_label(field)?,
-        leaf_token_kind(&field.attrs, true)?,
-        false,
-    ))
+
+    fn spelling(&self) -> &str {
+        match self {
+            Self::Literal(kind) | Self::HiddenPattern(kind) | Self::InlinePattern(kind) => kind,
+        }
+    }
+
+    fn matches(&self, kind: &Ident, tuple: bool) -> proc_macro2::TokenStream {
+        match self {
+            Self::InlinePattern(name) => quote! { node.is_named() && #kind == #name },
+            Self::HiddenPattern(name) => quote! { !node.is_named() && #kind == #name },
+            Self::Literal(text) => {
+                let quoted = tuple.then(|| {
+                    let spelling = format!("\"{text}\"");
+                    quote! { || #kind == #spelling }
+                });
+                quote! {
+                    !node.is_named() && (#kind == #text #quoted)
+                    && source.get(node.start_byte..node.end_byte) == ::core::option::Option::Some(#text.as_bytes())
+                }
+            }
+        }
+    }
 }
 
-// The native converter interns equal literals, including a tuple's
-// quoted literal when another rule declares that same token. Inline
-// regexes instead use a visible, named terminal. A literal can have the
-// same display spelling as that regex without sharing its identity.
-struct LabeledTupleLeaf {
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct FieldBinding {
     label: String,
-    token: String,
-    pattern: bool,
+    token: NativeTerminal,
 }
 
-impl LabeledTupleLeaf {
-    fn for_variant(variant: &Variant) -> Option<Self> {
+impl FieldBinding {
+    fn declared(variant: &Variant) -> Option<Self> {
+        if variant_has_explicit_wrapper(&variant.attrs) {
+            return None;
+        }
+        let field = named_leaf(&variant.fields)?;
+        Some(Self {
+            label: named_label(field)?,
+            token: NativeTerminal::from_leaf(&field.attrs, false)?,
+        })
+    }
+
+    fn tuple(variant: &Variant) -> Option<Self> {
         if !cfg!(feature = "pure-rust") || variant_has_explicit_wrapper(&variant.attrs) {
             return None;
         }
@@ -236,68 +279,69 @@ impl LabeledTupleLeaf {
         } else {
             &variant.attrs
         };
-        let pattern = leaf_params(attrs)
-            .ok()??
-            .iter()
-            .any(|param| param.path == "pattern");
-        let token = leaf_token_kind(attrs, !pattern)?;
         Some(Self {
             label,
-            token,
-            pattern,
+            token: NativeTerminal::from_leaf(attrs, true)?,
         })
     }
 
-    fn key(&self) -> (String, String, bool) {
-        (self.label.clone(), self.token.clone(), self.pattern)
-    }
-
-    fn selection(&self, kind: &Ident, direct: &Expr, unique: bool) -> proc_macro2::TokenStream {
-        let Self {
-            label,
-            token,
-            pattern,
-        } = self;
-        let matches = if *pattern {
-            quote! { node.is_named() && #kind == #token }
-        } else {
-            let quoted = format!("\"{token}\"");
-            quote! {
-                !node.is_named() && (#kind == #quoted || #kind == #token)
-                    && source.get(node.start_byte..node.end_byte) == ::core::option::Option::Some(#token.as_bytes())
+    // A shared token cannot stand in for a unique wrapper. An actual
+    // ambiguity must also stop later kind-only and arity guesses.
+    fn selection(
+        &self,
+        kind: &Ident,
+        direct: &Expr,
+        unique_token: bool,
+        wrapper: Option<(&str, bool)>,
+    ) -> proc_macro2::TokenStream {
+        let label = &self.label;
+        let select = |unique| {
+            if unique {
+                quote! { return #direct; }
+            } else {
+                quote! {
+                    return ::core::result::Result::Err(::adze::errors::ParseError {
+                        reason: ::adze::errors::ParseErrorReason::UnexpectedToken(
+                            ::std::format!("Could not determine enum variant for shared field '{}'", #label)
+                        ),
+                        start: node.start_byte,
+                        end: node.end_byte,
+                        expected: ::std::vec::Vec::new(),
+                    });
+                }
             }
         };
-        let select = select_binding(label, direct, unique);
-        quote! {
-            if child_count == 0 && node.field_name() == ::core::option::Option::Some(#label)
-                && #matches
-            {
-                #select
+        let inline = select(unique_token);
+        let matches = self.token.matches(kind, wrapper.is_none());
+        let wrapped = wrapper.map(|(name, unique)| {
+            let token = self.token.spelling();
+            let child = Ident::new("__adze_child", Span::mixed_site());
+            let selected = select(unique);
+            quote! {
+                if #kind == #name && child_count == 1 {
+                    if let ::core::option::Option::Some(node) = node.children.iter()
+                        .find(|#child| !#child.is_extra)
+                        .filter(|#child| #child.kind() == #token)
+                    {
+                        #selected
+                    }
+                }
             }
-        }
-    }
-}
-
-fn select_binding(label: &str, direct: &Expr, unique: bool) -> proc_macro2::TokenStream {
-    if unique {
-        quote! { return #direct; }
-    } else {
+        });
         quote! {
-            return ::core::result::Result::Err(::adze::errors::ParseError {
-                reason: ::adze::errors::ParseErrorReason::UnexpectedToken(
-                    ::std::format!("Could not determine enum variant for shared field '{}'", #label)
-                ),
-                start: node.start_byte,
-                end: node.end_byte,
-                expected: ::std::vec::Vec::new(),
-            });
+            if node.field_name() == ::core::option::Option::Some(#label) {
+                if child_count == 0 && #matches {
+                    #inline
+                }
+                #wrapped
+            }
         }
     }
 }
 
 // A reference to a lexical tuple struct can lower to the same single
 // token as a direct leaf. The converter belongs to the referenced type.
-fn lexical_newtype(item: &Item) -> Option<(String, String)> {
+fn lexical_newtype(item: &Item) -> Option<(String, NativeTerminal)> {
     let Item::Struct(item) = item else {
         return None;
     };
@@ -308,16 +352,15 @@ fn lexical_newtype(item: &Item) -> Option<(String, String)> {
     if fields.unnamed.len() != 1 || is_skipped_field(field) || vector_field(field) {
         return None;
     }
-    let kind =
-        leaf_token_kind(&field.attrs, true).or_else(|| leaf_token_kind(&item.attrs, true))?;
+    let kind = NativeTerminal::from_leaf(&field.attrs, false)
+        .or_else(|| NativeTerminal::from_leaf(&item.attrs, false))?;
     Some((item.ident.to_string(), kind))
 }
 
 struct LexicalReference<'a> {
     field: &'a Field,
     attrs: &'a [Attribute],
-    label: String,
-    token: &'a str,
+    binding: FieldBinding,
     name: String,
 }
 
@@ -325,7 +368,7 @@ impl<'a> LexicalReference<'a> {
     fn for_variant(
         variant: &'a Variant,
         owner: &Ident,
-        lexical: &'a HashMap<String, String>,
+        lexical: &HashMap<String, NativeTerminal>,
     ) -> Option<Self> {
         if !cfg!(feature = "pure-rust") || variant_has_explicit_wrapper(&variant.attrs) {
             return None;
@@ -364,50 +407,16 @@ impl<'a> LexicalReference<'a> {
         Some(Self {
             field,
             attrs,
-            label: named_label(field).unwrap_or_else(|| format!("{owner}_{}_0", variant.ident)),
-            token: lexical.get(&name)?,
+            binding: FieldBinding {
+                label: named_label(field).unwrap_or_else(|| format!("{owner}_{}_0", variant.ident)),
+                token: lexical.get(&name)?.clone(),
+            },
             name,
         })
     }
 
-    fn token_key(&self) -> (String, String, bool) {
-        (self.label.clone(), self.token.to_owned(), false)
-    }
-
     fn wrapper_key(&self) -> (String, String) {
-        (self.label.clone(), self.name.clone())
-    }
-
-    // A shared token cannot stand in for a unique wrapper. An actual
-    // ambiguity must also stop later kind-only and arity guesses.
-    fn selection(
-        &self,
-        kind: &Ident,
-        direct: &Expr,
-        unique_token: bool,
-        unique_wrapper: bool,
-    ) -> proc_macro2::TokenStream {
-        let Self {
-            label, token, name, ..
-        } = self;
-        let child = Ident::new("__adze_child", Span::mixed_site());
-        let inline = select_binding(label, direct, unique_token);
-        let wrapped = select_binding(label, direct, unique_wrapper);
-        quote! {
-            if node.field_name() == ::core::option::Option::Some(#label) {
-                if #kind == #token && !node.is_named() && child_count == 0 {
-                    #inline
-                }
-                if #kind == #name && child_count == 1 {
-                    if let ::core::option::Option::Some(node) = node.children.iter()
-                        .find(|#child| !#child.is_extra)
-                        .filter(|#child| #child.kind() == #token)
-                    {
-                        #wrapped
-                    }
-                }
-            }
-        }
+        (self.binding.label.clone(), self.name.clone())
     }
 }
 
@@ -1151,21 +1160,20 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                     let enum_name = &e.ident;
                     let kind = Ident::new("__adze_kind", Span::mixed_site());
                     let mut variant_arity_counts = HashMap::<usize, usize>::new();
-                    let mut named_bindings = HashMap::new();
+                    let mut bindings = HashMap::new();
                     let mut references = HashMap::new();
                     for variant in &e.variants {
-                        if let Some(reference) = LexicalReference::for_variant(variant, enum_name, &lexical) {
+                        let binding = if let Some(reference) = LexicalReference::for_variant(variant, enum_name, &lexical) {
                             *references.entry(reference.wrapper_key()).or_insert(0usize) += 1;
-                            *named_bindings.entry(reference.token_key()).or_insert(0usize) += 1;
-                        } else if let Some(leaf) = LabeledTupleLeaf::for_variant(variant) {
-                            *named_bindings.entry(leaf.key()).or_insert(0usize) += 1;
-                        } else if let Some(key) = named_leaf_binding(variant) {
-                            *named_bindings.entry(key).or_insert(0usize) += 1;
+                            Some(reference.binding)
+                        } else {
+                            FieldBinding::tuple(variant).or_else(|| FieldBinding::declared(variant))
+                        };
+                        if let Some(binding) = binding {
+                            *bindings.entry(binding).or_insert(0usize) += 1;
                         }
                     }
-                    let colliding_binding = |v: &Variant| {
-                        named_leaf_binding(v).filter(|key| named_bindings.get(key).copied().unwrap_or_default() > 1)
-                    };
+                    let unique = |key: &FieldBinding| bindings.get(key) == Some(&1);
                     for arity in e.variants.iter().filter_map(shape_arity) {
                         *variant_arity_counts.entry(arity).or_insert(0) += 1;
                     }
@@ -1219,34 +1227,15 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                         // Do not guess from declaration order or replay a regex.
                         let selected_field = if let Some(reference) = LexicalReference::for_variant(v, enum_name, &lexical) {
                             let direct = direct_leaf(reference.field, reference.attrs, Some(&v.ident), enum_name)?;
-                            Some(reference.selection(
-                                &kind, &direct,
-                                named_bindings.get(&reference.token_key()) == Some(&1),
-                                references.get(&reference.wrapper_key()) == Some(&1),
+                            let wrapper = references.get(&reference.wrapper_key()) == Some(&1);
+                            Some(reference.binding.selection(
+                                &kind, &direct, unique(&reference.binding), Some((&reference.name, wrapper))
                             ))
-                        } else if let Some(leaf) = LabeledTupleLeaf::for_variant(v) {
-                            Some(leaf.selection(&kind, &extract_expr, named_bindings.get(&leaf.key()) == Some(&1)))
-                        } else if let Some((label, token, _)) = colliding_binding(v) {
-                            let wrapper = format!("{expected_symbol}_{label}");
-                            let child = Ident::new("__adze_child", Span::mixed_site());
-                            Some(quote! {
-                                if #kind == #wrapper && child_count == 1
-                                    && node.field_name() == ::core::option::Option::Some(#label) {
-                                    if let ::core::option::Option::Some(node) =
-                                        node.children.iter().find(|#child| !#child.is_extra)
-                                            .filter(|#child| #child.kind() == #token)
-                                    {
-                                        return #extract_expr;
-                                    }
-                                }
-                            })
-                        } else if let Some((label, token, _)) = named_leaf_binding(v) {
-                            Some(quote! {
-                                if #kind == #token && !node.is_named() && child_count == 0
-                                    && node.field_name() == ::core::option::Option::Some(#label) {
-                                    return #extract_expr;
-                                }
-                            })
+                        } else if let Some(binding) = FieldBinding::tuple(v) {
+                            Some(binding.selection(&kind, &extract_expr, unique(&binding), None))
+                        } else if let Some(binding) = FieldBinding::declared(v) {
+                            let wrapper = format!("{expected_symbol}_{}", binding.label);
+                            Some(binding.selection(&kind, &extract_expr, unique(&binding), Some((&wrapper, true))))
                         } else if !variant_has_explicit_wrapper(&v.attrs)
                             && let Some(field) = single_named_field(&v.fields).filter(|field| vector_field(field))
                             && let Some(label) = named_label(field)
@@ -1314,8 +1303,8 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                         // never a sibling's inline token. Keep the legacy C
                         // backend's existing extraction output unchanged.
                         if cfg!(feature = "pure-rust") && (variant_has_explicit_wrapper(&v.attrs)
-                            || named_leaf_binding(v).is_some()
-                            || LabeledTupleLeaf::for_variant(v).is_some()
+                            || FieldBinding::declared(v).is_some()
+                            || FieldBinding::tuple(v).is_some()
                             || LexicalReference::for_variant(v, enum_name, &lexical).is_some()) {
                             return None;
                         }
