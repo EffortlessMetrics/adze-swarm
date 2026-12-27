@@ -55,6 +55,7 @@ pub fn variant_has_explicit_wrapper(attrs: &[syn::Attribute]) -> bool {
             || attr.path() == &syn::parse_quote!(adze::prec)
             || attr.path() == &syn::parse_quote!(adze::prec_left)
             || attr.path() == &syn::parse_quote!(adze::prec_right)
+            || attr.path() == &syn::parse_quote!(adze::prec_dynamic)
     })
 }
 
