@@ -778,7 +778,7 @@ mod tests {
             binding.fields.push((FieldId(i), usize::from(i)));
         }
         g.add_rule(binding);
-        assert!(1 + 255 * (1 + 257) > MEMO_BUDGET);
+        const { assert!(1 + 255 * (1 + 257) > MEMO_BUDGET) };
         let mut prev = bag;
         for i in 302..308 {
             let id = SymbolId(i);
