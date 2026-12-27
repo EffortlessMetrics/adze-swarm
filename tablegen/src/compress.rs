@@ -399,6 +399,8 @@ impl TableCompressor {
     /// nullable start, the initial EOF check also sees accept and reduce
     /// actions in a one-level fork. The direct-action inference helper
     /// [`crate::eof_accepts_or_reduces`] does not infer this case.
+    /// A nonempty start can require reductions before its first shift.
+    /// Such a prefix must reach a token shift on the same lookahead.
     ///
     /// ```
     /// use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
@@ -456,8 +458,7 @@ impl TableCompressor {
             )));
         }
 
-        // Validation: Ensure state 0 has at least one token shift action
-        // This catches the "state 0 bug" where no tokens can be shifted from the initial state
+        // The initial row must admit a first token or a nullable EOF.
         if let Some(state0_actions) = parse_table.action_table.first() {
             // Both action expansion and the diagnostic formatter inspect
             // these cells before the normal per-row encoding checks.
@@ -482,7 +483,22 @@ impl TableCompressor {
                         .any(|a| matches!(a, Action::Accept | Action::Reduce(_)))
                 });
 
-            if !has_token_shift && !eof_ok {
+            let mut reachable = has_token_shift || eof_ok;
+            if !reachable {
+                for &column in token_indices {
+                    if column != eof_idx
+                        && state0_actions
+                            .get(column)
+                            .is_some_and(|cell| !cell.is_empty())
+                        && validation::can_shift_after_reductions(parse_table, column)?
+                    {
+                        reachable = true;
+                        break;
+                    }
+                }
+            }
+
+            if !reachable {
                 // Provide detailed debugging info
                 let mut debug_info = String::new();
 

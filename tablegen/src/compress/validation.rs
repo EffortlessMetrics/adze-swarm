@@ -15,6 +15,86 @@ fn row<'a, T>(data: &'a [T], offsets: &[u16], state: usize) -> Result<&'a [T]> {
         .ok_or_else(|| TableGenError::InvalidTable(format!("invalid compressed row {state}")))
 }
 
+/// State zero can reduce an empty prefix before the first token of a
+/// *nonempty* start. Keep the lookahead fixed and require a real shift.
+/// This check only runs when there is no direct shift or nullable EOF.
+pub(super) fn can_shift_after_reductions(table: &ParseTable, column: usize) -> Result<bool> {
+    use adze_ir::{StateId, SymbolId};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    // A stack at byte zero is represented by its top state and predecessor
+    // edges. A pending reduction waits for a path of exactly rhs_len edges.
+    // Reuse each edge and pop request, even for cyclic nullable grammars.
+    #[derive(Default)]
+    struct Top {
+        predecessors: BTreeSet<StateId>,
+        waiting: BTreeSet<(SymbolId, u16)>,
+    }
+    enum Work {
+        Read(StateId),
+        Reduce(StateId, SymbolId, u16),
+    }
+
+    let start = StateId(0);
+    let mut tops = BTreeMap::from([(start, Top::default())]);
+    let mut work = vec![Work::Read(start)];
+    let valid = |state: StateId| {
+        state.0 != u16::MAX
+            && usize::from(state.0) < table.state_count
+            && usize::from(state.0) < table.action_table.len()
+    };
+    while let Some(step) = work.pop() {
+        match step {
+            Work::Read(state) => {
+                let Some(cell) = table
+                    .action_table
+                    .get(usize::from(state.0))
+                    .and_then(|row| row.get(column))
+                else {
+                    continue;
+                };
+                validate_abi_cell(cell)?;
+                for action in abi_leaf_actions(cell) {
+                    match action {
+                        Action::Shift(dest) if valid(dest) => return Ok(true),
+                        Action::Reduce(id) => {
+                            if let Some(rule) = table.rules.get(usize::from(id.0)) {
+                                work.push(Work::Reduce(state, rule.lhs, rule.rhs_len));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Work::Reduce(base, lhs, 0) => {
+                let Some(next) = table.goto(base, lhs).filter(|state| valid(*state)) else {
+                    continue;
+                };
+                let top = tops.entry(next).or_insert_with(|| {
+                    work.push(Work::Read(next));
+                    Top::default()
+                });
+                if top.predecessors.insert(base) {
+                    // An existing reduction can now pop through this new edge.
+                    for &(symbol, remaining) in &top.waiting {
+                        work.push(Work::Reduce(base, symbol, remaining));
+                    }
+                }
+            }
+            Work::Reduce(state, lhs, width) => {
+                let remaining = width - 1;
+                let top = tops.entry(state).or_default();
+                if top.waiting.insert((lhs, remaining)) {
+                    for &base in &top.predecessors {
+                        work.push(Work::Reduce(base, lhs, remaining));
+                    }
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
 impl CompressedTables {
     pub(super) fn check_row_contents(&self, source: &ParseTable) -> Result<()> {
         for (state, (actions, gotos)) in source

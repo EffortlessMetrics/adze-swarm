@@ -192,6 +192,199 @@ fn explicit_nullable_start_accepts_the_same_competing_eof_reductions_in_a_fork()
         .unwrap();
 }
 
+fn empty_prefix() -> (Grammar, ParseTable, usize) {
+    let grammar = GrammarBuilder::new("empty_prefix")
+        .token("bang", "!")
+        .token("spare", "?")
+        .rule("source_file", vec!["prefix", "bang"])
+        .rule("prefix", vec![])
+        .start("source_file")
+        .try_build()
+        .unwrap();
+    let ff = FirstFollowSets::compute(&grammar).unwrap();
+    let table = build_lr1_automaton(&grammar, &ff).unwrap();
+    assert!(!eof_accepts_or_reduces(&table));
+    let bang = grammar
+        .tokens
+        .iter()
+        .find(|(_, t)| t.name == "bang")
+        .unwrap()
+        .0;
+    let col = table.symbol_to_index[bang];
+    assert!(matches!(
+        table.action_table[0][col].as_slice(),
+        [Action::Reduce(_)]
+    ));
+    (grammar, table, col)
+}
+
+#[test]
+fn a_nonempty_start_can_need_a_reduction_before_the_first_shift() {
+    let (grammar, table, col) = empty_prefix();
+    for mut table in [
+        table.clone().remap_goto_to_direct_symbol_id(),
+        table.remap_goto_to_nonterminal_map(),
+    ] {
+        let original = compress(&grammar, &table);
+        original.validate(&table).unwrap();
+        let actions = std::mem::take(&mut table.action_table[0][col]);
+        table.action_table[0][col] = vec![Action::Fork(actions)];
+        original.validate(&table).unwrap();
+        let mut generator = StaticLanguageGenerator::new(grammar.clone(), table);
+        generator.set_start_can_be_empty(false);
+        generator.compress_tables().unwrap();
+        generator
+            .compressed_tables
+            .as_ref()
+            .unwrap()
+            .validate(&generator.parse_table)
+            .unwrap();
+    }
+}
+
+#[test]
+fn nullable_prefix_can_contain_multiple_reductions_and_a_nonempty_pop() {
+    let grammar = GrammarBuilder::new("nested_prefix")
+        .token("bang", "!")
+        .rule("source_file", vec!["prefix", "bang"])
+        .rule("prefix", vec!["left", "right"])
+        .rule("left", vec![])
+        .rule("right", vec![])
+        .start("source_file")
+        .try_build()
+        .unwrap();
+    let (table, packed) = compile(&grammar);
+    assert!(!eof_accepts_or_reduces(&table));
+    assert!(
+        table
+            .rules
+            .iter()
+            .any(|r| r.rhs_len == 2 && r.lhs != table.start_symbol)
+    );
+    packed.validate(&table).unwrap();
+}
+
+#[test]
+fn normalized_repeat_needs_an_empty_list_before_items_or_the_tail() {
+    let mut grammar = GrammarBuilder::new("list_prefix")
+        .token("digit", "/[0-9]/")
+        .token("bang", "!")
+        .rule("source_file", vec!["digit", "bang"])
+        .start("source_file")
+        .try_build()
+        .unwrap();
+    let root = grammar.start_symbol().unwrap();
+    let item = &mut grammar.rules.get_mut(&root).unwrap()[0].rhs[0];
+    *item = adze_ir::Symbol::Repeat(Box::new(item.clone()));
+    grammar.try_normalize().unwrap();
+    let (table, _) = compile(&grammar);
+    assert!(!eof_accepts_or_reduces(&table));
+    let first = &table.action_table[0];
+    for t in grammar.tokens.keys() {
+        assert!(matches!(
+            first[table.symbol_to_index[t]].as_slice(),
+            [Action::Reduce(_)]
+        ));
+    }
+}
+
+#[test]
+fn a_reduction_alone_is_not_a_reachable_shift() {
+    let (grammar, table, col) = empty_prefix();
+    let token_indices = collect_token_indices(&grammar, &table);
+    let [Action::Reduce(rule)] = table.action_table[0][col].as_slice() else {
+        unreachable!()
+    };
+    let lhs = table.rules[usize::from(rule.0)].lhs;
+    let next = usize::from(table.goto(StateId(0), lhs).unwrap().0);
+    let [Action::Shift(_)] = table.action_table[next][col].as_slice() else {
+        unreachable!()
+    };
+    for mutation in [
+        "missing",
+        "different lookahead",
+        "pop past start",
+        "unknown rule",
+        "cycle",
+        "bad destination",
+    ] {
+        let mut edited = table.clone();
+        match mutation {
+            "missing" => edited.goto_table[0].fill(StateId(u16::MAX)),
+            "different lookahead" => {
+                let spare = grammar
+                    .tokens
+                    .iter()
+                    .find(|(_, t)| t.name == "spare")
+                    .unwrap()
+                    .0;
+                edited.action_table[next].swap(col, table.symbol_to_index[spare]);
+            }
+            "pop past start" => edited.rules[usize::from(rule.0)].rhs_len = 1,
+            "unknown rule" => {
+                edited.action_table[0][col] = vec![Action::Reduce(adze_ir::RuleId(u16::MAX))]
+            }
+            "cycle" => {
+                edited.action_table[next][col] = vec![Action::Reduce(*rule)];
+                edited.goto_table[next] = table.goto_table[0].clone();
+            }
+            "bad destination" => {
+                edited.action_table[next][col] = vec![Action::Shift(StateId(u16::MAX))]
+            }
+            _ => unreachable!(),
+        }
+        let error = TableCompressor::new()
+            .compress(&edited, &token_indices, false)
+            .err()
+            .expect(mutation);
+        assert!(error.to_string().contains("State 0"), "{mutation}: {error}");
+    }
+}
+
+#[test]
+fn the_reachable_prefix_branch_need_not_be_the_first_reduction() {
+    let grammar = GrammarBuilder::new("two_prefixes")
+        .token("bang", "!")
+        .rule("source_file", vec!["first", "bang"])
+        .rule("source_file", vec!["second", "bang"])
+        .rule("first", vec![])
+        .rule("second", vec![])
+        .start("source_file")
+        .try_build()
+        .unwrap();
+    let ff = FirstFollowSets::compute(&grammar).unwrap();
+    let table = build_lr1_automaton(&grammar, &ff).unwrap();
+    let col = table.symbol_to_index[grammar.tokens.keys().next().unwrap()];
+    let leaves = table.action_table[0][col].clone();
+    let [Action::Reduce(a), Action::Reduce(b)] = leaves.as_slice() else {
+        panic!("need competing empty reductions: {leaves:?}");
+    };
+    for dead in [a, b] {
+        let mut edited = table.clone();
+        let lhs = table.rules[usize::from(dead.0)].lhs;
+        let state = table.goto(StateId(0), lhs).unwrap();
+        edited.action_table[usize::from(state.0)][col].clear();
+        edited.action_table[0][col] = vec![Action::Fork(leaves.clone())];
+        compress(&grammar, &edited).validate(&edited).unwrap();
+    }
+}
+
+#[test]
+fn nested_fork_after_an_empty_prefix_is_refused_before_expansion() {
+    let (grammar, mut table, col) = empty_prefix();
+    let [Action::Reduce(rule)] = table.action_table[0][col].as_slice() else {
+        unreachable!();
+    };
+    let lhs = table.rules[usize::from(rule.0)].lhs;
+    let next = usize::from(table.goto(StateId(0), lhs).unwrap().0);
+    let actions = std::mem::take(&mut table.action_table[next][col]);
+    table.action_table[next][col] = vec![Action::Fork(vec![Action::Fork(actions)])];
+    let result =
+        TableCompressor::new().compress(&table, &collect_token_indices(&grammar, &table), false);
+    let error = result.err().expect("reject the nested fork");
+    assert!(error.to_string().contains("nested Action::Fork"), "{error}");
+}
+
 #[test]
 fn invalid_initial_fork_is_refused_before_state_zero_diagnostics() {
     let (mut table, _) = pair();
