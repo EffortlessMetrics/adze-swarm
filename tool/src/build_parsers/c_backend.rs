@@ -75,6 +75,12 @@ fn alias_inline_patterns(decl: &syn::ItemEnum, grammar: &mut Value) -> crate::To
     Ok(())
 }
 
+// One line, because the cause follows it in both error formats.
+const PURE_RUST_HINT: &str = " (adze-tool used the Tree-sitter C generator because this \
+package has no `pure-rust` feature enabled; for the pure-Rust parser, set \
+`default = [\"pure-rust\"]` and `pure-rust = [\"adze/pure-rust\"]` under [features] in \
+Cargo.toml)";
+
 pub(super) fn compile_or_panic(
     root_file: &std::path::Path,
     build: super::CBuild,
@@ -91,6 +97,13 @@ pub(super) fn compile_all(
     options: &BuildParserOptions,
 ) -> anyhow::Result<()> {
     use anyhow::Context;
+    // The Rust pass already accepted these grammars, so a missing feature is
+    // the likely reason that Cargo reached the C generator at all.
+    let hint = if build.rust_failure.is_none() {
+        PURE_RUST_HINT
+    } else {
+        ""
+    };
     for grammar in &build.grammars {
         compile_grammar(grammar, options).with_context(|| {
             let name = grammar
@@ -98,7 +111,7 @@ pub(super) fn compile_all(
                 .and_then(|name| name.as_str())
                 .unwrap_or("<unnamed>");
             format!(
-                "adze: failed to build C parser for {name} from {}",
+                "adze: failed to build C parser for {name} from {}{hint}",
                 root_file.display()
             )
         })?;
@@ -194,6 +207,36 @@ fn library_name(grammar_name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn c_failure_names_the_missing_pure_rust_feature() {
+        let root = tempfile::tempdir().unwrap();
+        let options = BuildParserOptions {
+            out_dir: root.path().display().to_string(),
+            emit_artifacts: false,
+            use_pure_rust: false,
+        };
+        let fail = |rust_failure: Option<&str>| {
+            let build = super::super::CBuild {
+                grammars: vec![serde_json::json!({
+                    "name": "broken",
+                    "rules": {"source_file": {"type": "SYMBOL", "name": "missing_rule"}}
+                })],
+                rust_failure: rust_failure.map(str::to_owned),
+            };
+            let error = compile_all(std::path::Path::new("src/lib.rs"), build, &options);
+            format!("{:#}", error.unwrap_err())
+        };
+        let message = fail(None);
+        assert!(
+            message.contains(r#"pure-rust = ["adze/pure-rust"]"#),
+            "{message}"
+        );
+        assert!(message.contains("missing_rule"), "{message}");
+        // The feature would not help a grammar that the Rust pass rejected.
+        let message = fail(Some("unsupported pattern"));
+        assert!(!message.contains("[features]"), "{message}");
+    }
 
     #[test]
     fn failed_generation_never_claims_an_unwritten_diagnostic_dump() {
