@@ -8,6 +8,10 @@ use proc_macro2::Span;
 use quote::{ToTokens, quote};
 use syn::{parse::Parse, punctuated::Punctuated, *};
 
+// The diagnostic integration tests import this file by path.
+#[path = "expansion/alternatives.rs"]
+mod alternatives;
+
 /// The `transform` and `try_transform` expressions declared on one leaf.
 struct LeafTransforms {
     transform: Option<Expr>,
@@ -140,29 +144,24 @@ fn leaf_token_kind(attrs: &[Attribute], named_rule: bool) -> Option<String> {
             }
         })
     };
-    literal_param("text")
-        .map(|text| {
-            if named_rule || !cfg!(feature = "pure-rust") {
-                text
-            } else {
-                format!("\"{text}\"")
-            }
-        })
-        .or_else(|| {
-            // Regex kind spelling is supplied by the pure-Rust converter.
-            // Generated C patterns dispatch via the named variant alias.
-            if cfg!(feature = "pure-rust") {
-                literal_param("pattern").map(|pattern| {
-                    if named_rule {
-                        hidden_pattern_token_name(&pattern)
-                    } else {
-                        pattern_token_name(&pattern)
-                    }
-                })
-            } else {
-                None
-            }
-        })
+    // Native lowering chooses a literal pattern parameter before text,
+    // independent of attribute order. Use the same token for extraction.
+    if cfg!(feature = "pure-rust")
+        && let Some(pattern) = literal_param("pattern")
+    {
+        return Some(if named_rule {
+            hidden_pattern_token_name(&pattern)
+        } else {
+            pattern_token_name(&pattern)
+        });
+    }
+    literal_param("text").map(|text| {
+        if named_rule || !cfg!(feature = "pure-rust") {
+            text
+        } else {
+            format!("\"{text}\"")
+        }
+    })
 }
 
 /// A single inlined field can be a token or a list, even if the list
@@ -1280,6 +1279,7 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                         Ok(detection_expr)
                     }).collect::<Result<Vec<_>>>()?;
 
+                    let inline_alternatives = alternatives::inline_alternatives(&e, &kind)?;
                     let unique_shape_variant_detection = e.variants.iter().filter_map(|v| {
                         let arity = shape_arity(v)?;
                         let arity_is_unique = variant_arity_counts
@@ -1470,6 +1470,7 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                         #(#selected_fields)*
                         #(#variant_detection_logic)*
                         #shape_detection
+                        #(#inline_alternatives)*
                         #leaf_detection
                         ::core::result::Result::Err(::adze::errors::ParseError {
                             reason: ::adze::errors::ParseErrorReason::UnexpectedToken(#detail),
