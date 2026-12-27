@@ -33,6 +33,7 @@ pub use pure_rust_builder::{
 };
 
 /// Command-line interface for the adze build tool.
+#[cfg(feature = "cli")]
 pub mod cli;
 /// Build system integration for external scanners.
 pub mod scanner_build;
@@ -97,7 +98,7 @@ fn grammar_values<'a>(
 
 /// Files actually read by the existing inliner, plus source directories whose
 /// contents can change module resolution. This is not arbitrary Rust closure.
-#[cfg(feature = "build_parsers")]
+#[cfg(feature = "pure_rust_parsers")]
 #[derive(Debug, Default)]
 pub(crate) struct GrammarInputs {
     pub(crate) files: std::collections::BTreeSet<std::path::PathBuf>,
@@ -106,7 +107,7 @@ pub(crate) struct GrammarInputs {
     pub(crate) incomplete: bool,
 }
 
-#[cfg(feature = "build_parsers")]
+#[cfg(feature = "pure_rust_parsers")]
 pub(crate) struct TracedFile {
     pub(crate) file: ToolResult<syn::File>,
     pub(crate) inputs: GrammarInputs,
@@ -114,7 +115,7 @@ pub(crate) struct TracedFile {
 
 /// Cargo-only tracing reuses the inliner's actual reads. Public generation
 /// keeps its existing API/error path and never emits build-script directives.
-#[cfg(feature = "build_parsers")]
+#[cfg(feature = "pure_rust_parsers")]
 pub(crate) fn load_grammar_file_with_inputs(root_file: &Path) -> TracedFile {
     let mut inputs = GrammarInputs::default();
     // Keep the attempted root even when loading/parsing fails before a callback.
@@ -153,7 +154,7 @@ pub(crate) fn load_grammar_file_with_inputs(root_file: &Path) -> TracedFile {
     TracedFile { file, inputs }
 }
 
-#[cfg(feature = "build_parsers")]
+#[cfg(feature = "pure_rust_parsers")]
 fn add_existing_source_parent(
     directories: &mut std::collections::BTreeSet<std::path::PathBuf>,
     file: &Path,
@@ -185,9 +186,9 @@ fn generate_all_grammars<'a>(
     Ok(())
 }
 
-#[cfg(feature = "build_parsers")]
+#[cfg(feature = "pure_rust_parsers")]
 mod build_parsers;
-#[cfg(feature = "build_parsers")]
+#[cfg(feature = "pure_rust_parsers")]
 pub use build_parsers::{build_parsers, try_build_parsers};
 
 use std::path::Path;

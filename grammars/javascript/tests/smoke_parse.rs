@@ -1,6 +1,8 @@
 //! Smoke/contract tests: ordinary JavaScript programs must parse cleanly
 //! through the pure-Rust parser (identifiers, numbers, strings, declarations).
 
+mod support;
+
 fn assert_parses(source: &str) {
     let mut parser = adze::pure_parser::Parser::new();
     parser
@@ -54,10 +56,9 @@ fn test_lexer_maximal_munch_and_string_boundaries() {
 
 /// Declarator witness for the byte-4 identifier rejection: in
 /// `let x = 1;` the identifier at byte 4 must be produced by the generated
-/// lexer (token 14 in the declarator lex state, alongside whitespace 34),
+/// lexer in the declarator lex state,
 /// matched as a `VariableDeclarator` id, and accepted by the parse table.
-/// A lexer that returns no token there surfaces as `found: 0` against
-/// `expected: [14, 34]`, and a recovered tree must not satisfy this test:
+/// A lexer that returns no token there surfaces as `found: 0`, and a recovered tree must not satisfy this test:
 /// the typed declarator id and its byte span are asserted exactly.
 #[test]
 fn test_declarator_identifier_at_byte_4_witness() {
@@ -67,11 +68,7 @@ fn test_declarator_identifier_at_byte_4_witness() {
     let document = adze_javascript::grammar::parse_document(source).expect("document should parse");
     let program: adze_javascript::grammar::Program =
         document.ast().expect("typed program should extract");
-    let adze_javascript::grammar::Statement::Variable(declaration) = &program.statements[0] else {
-        panic!("first statement must be a variable declaration");
-    };
-    assert_eq!(declaration.declarations.len(), 1);
-    assert_eq!(declaration.declarations[0].id.name, "x");
+    assert_eq!(support::render(&program), "(let (= x 1))");
 
     // The Identifier node covering the declarator id starts at byte 4.
     let mut parser = adze::pure_parser::Parser::new();

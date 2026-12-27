@@ -42,16 +42,24 @@ for publication and install verification.
   `PatternChild::Field` in `children`, which holds the complete pattern.
 
 ### Added
-- `build.rs` prints a Cargo warning when the next token cannot decide between
-  two rules and the crate does not enable `glr`. Such a parser can reject
-  valid input. `adze stats` now lists the rules and tokens of every conflict.
-  `BuildStats` has a new `conflicts` field, so code that builds one by hand
-  must supply it. See
-  [Find conflicts](./docs/how-to/handle-precedence.md#find-conflicts) (#876).
+- The [JavaScript example grammar](./grammars/javascript/README.md) parses
+  everyday code: member assignment, arrow functions, classes, templates,
+  regular expressions, modules and comments. It still needs a semicolon between
+  statements. Its typed nodes changed shape, for example
+  `Program.statements` is now `Program.body`.
+- Parser tables with more than 65,535 action or goto entries are reduced by
+  merging compatible states before the build reports them as too large.
 - On Linux and macOS, `adze parse` keeps its compiled dependencies between
   runs. It still rebuilds the parser from the current grammar each time. See
   [static runner builds](./cli/README.md#static-runner-builds-and-cache-admission)
   for the location, the size limit and how to turn it off (#1067).
+- The `pure_rust_parsers` feature of `adze-tool` provides `build_parsers` and
+  `try_build_parsers` for Rust parsers without compiling the C generator, `cc`
+  or the Tree-sitter C library. The first `adze parse` uses it and compiles
+  about a third fewer packages (#1067).
+- **Changed for `adze-tool` users without default features.** The `cli` module
+  and the `adze-gen` command now need the `cli` feature, which is on by
+  default (#1067).
 - `GrammarLexer::try_next_token` distinguishes end of input from a byte that
   matches no token. Use `LexError.position` to locate the error (#1511).
 - The [configuration sample](./samples/config-dsl/README.md) walks through a
@@ -63,6 +71,12 @@ for publication and install verification.
 - **Fallible leaf transforms**: `try_transform` extraction with structured conversion diagnostics and invalid-leaf failures that never call the converter (#864, #1045, #1082, #1085)
 - **Release graph authority**: explicit Cargo publish metadata, a package-policy checker, and the generated ledger-selected release crate graph consumed by release tooling (#855, #904–#908)
 - **Local-registry testing**: tooling to exercise packaging, installation, and `adze init` against an isolated registry (#856, #909–#912)
+- `build.rs` prints a Cargo warning when the next token cannot decide between
+  two rules and the crate does not enable `glr`. Such a parser can reject
+  valid input. `adze stats` now lists the rules and tokens of every conflict.
+  `BuildStats` has a new `conflicts` field, so code that builds one by hand
+  must supply it. See
+  [Find conflicts](./docs/how-to/handle-precedence.md#find-conflicts) (#876).
 - **Conformance profile**: nullable/FIRST/FOLLOW spec, corpus, independent Python reference, and denominator-complete Rust/Python agreement receipt (#974–#977)
 - **`Spanned` comparisons**: `adze::Spanned<T>` implements `PartialEq`, `Eq` and `Hash` when `T` does, comparing the value and the span, so grammar types with spanned fields can derive them (#871)
 - **Root node path for handwritten `Extract`**: `adze::ParsedNode` and `adze::ParsedNodeBuilder` name the pure-Rust node type without importing `pure_parser`, and a checked manifest classifies every public `adze` item (#871, #1072)

@@ -68,8 +68,8 @@ with typed extraction.
 The [example grammars](language-support.md#built-in-grammars) are
 **Advisory**. Check the syntax your application needs. For example, the
 [JavaScript fixture](../../grammars/javascript/README.md#tested-syntax)
-requires semicolons on its declarations and assignments and accepts only
-identifier assignment targets. Arithmetic, JSON and Go examples cover
+requires a semicolon between statements, even when they are on separate lines,
+and does not parse JSX. Arithmetic, JSON and Go examples cover
 particular grammar shapes. A complete Rust grammar is outside this set.
 
 [External scanners](../how-to/external-scanners.md) are **Experimental**.

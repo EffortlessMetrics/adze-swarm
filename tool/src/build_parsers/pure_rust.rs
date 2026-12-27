@@ -34,6 +34,7 @@ pub(super) fn build_required(root_file: &Path) -> anyhow::Result<()> {
 /// dependency can enable Rust expansion even when the local feature is off.
 /// In that case include! must fail instead of reading the previous parser.
 /// Leave other grammars, authored scanners and unrelated output alone.
+#[cfg(any(feature = "build_parsers", test))]
 pub(super) fn invalidate_stale_module(
     out_dir: &str,
     grammar: &str,

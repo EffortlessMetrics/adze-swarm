@@ -62,7 +62,7 @@ adze stats src/lib.rs
 A list field followed by an optional separator gives output such as:
 
 ```text
-Conflicts: 2
+Conflicts: 2 (each line below can cover several)
   empty `Next+?` in `Table` can end, or `Table` can go on, at `,`
   `Next+` in `Table` can end or go on, at `,`
 ```

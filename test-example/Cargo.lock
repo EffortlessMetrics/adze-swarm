@@ -12,7 +12,6 @@ dependencies = [
  "adze-linecol-core",
  "adze-macro",
  "adze-tablegen",
- "ahash",
  "anyhow",
  "indexmap",
  "log",
@@ -113,7 +112,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror",
- "tree-sitter-c2rust",
 ]
 
 [[package]]
@@ -143,18 +141,6 @@ dependencies = [
  "tree-sitter",
  "tree-sitter-generate",
  "unicode-normalization",
-]
-
-[[package]]
-name = "ahash"
-version = "0.8.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a15f179cd60c4584b8a8c596927aadc462e27f2ca70c04e0071964a73ba7a75"
-dependencies = [
- "cfg-if",
- "once_cell",
- "version_check",
- "zerocopy",
 ]
 
 [[package]]
@@ -1302,26 +1288,6 @@ dependencies = [
  "quote",
  "syn 2.0.104",
  "synstructure",
-]
-
-[[package]]
-name = "zerocopy"
-version = "0.8.42"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f2578b716f8a7a858b7f02d5bd870c14bf4ddbbcf3a4c05414ba6503640505e3"
-dependencies = [
- "zerocopy-derive",
-]
-
-[[package]]
-name = "zerocopy-derive"
-version = "0.8.42"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7e6cc098ea4d3bd6246687de65af3f920c430e236bee1e3bf2e441463f08a02f"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.104",
 ]
 
 [[package]]

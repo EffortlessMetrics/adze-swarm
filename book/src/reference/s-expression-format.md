@@ -13,21 +13,25 @@ is small enough to read in full.
 
 ```text
 (Program
-  (Program_statements_vec_contents
-    (Statement
-      (Statement_Empty
-        (EmptyStatement
-          ";"
+  (StatementList
+    (StatementList_Statements_statements_vec_contents
+      (Statement
+        (Statement_Empty
+          (EmptyStatement
+            ";"
+          )
         )
       )
     )
+    ""
   )
 )
 ```
 
 Read from the outside in. `Program` is the root. The collection and enum
 wrappers come from the bundled grammar. The quoted semicolon is an anonymous
-token. A different spelling, order or level of nesting changes the serialized
+token. The empty string stands for an optional last statement that is absent
+from this input. A different spelling, order or level of nesting changes the serialized
 bytes, even when the input parses successfully.
 
 ## Formatting rules
