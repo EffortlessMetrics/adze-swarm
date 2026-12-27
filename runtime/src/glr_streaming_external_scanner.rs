@@ -138,10 +138,12 @@ impl<'a> GeneratedExternalStreamingScanner<'a> {
                 pos,
             });
         }
+        // The driver checks the range, but only after this narrowing.
+        let end = u32::try_from(token.end).unwrap_or(u32::MAX);
         Ok(Some(NextToken {
             kind: u32::from(self.scanner.column(token.slot)),
             start: token.start as u32,
-            end: token.end as u32,
+            end,
         }))
     }
 
@@ -318,6 +320,38 @@ mod tests {
         assert_eq!(token.kind, 42);
         assert_eq!(token.start, 0);
         assert_eq!(token.end, 1);
+    }
+
+    #[test]
+    fn a_token_end_past_four_gigabytes_is_not_cut_short() {
+        use crate::external_scanner::generated::hooks;
+        use crate::external_scanner::{ExternalScanner, Lexer, ScanResult};
+
+        #[derive(Default)]
+        struct Endless;
+        impl ExternalScanner for Endless {
+            fn scan(&mut self, _: &mut dyn Lexer, _: &[bool]) -> Option<ScanResult> {
+                // Its low 32 bits are 1, a length that fits.
+                let length = (usize::MAX << 32) | 1;
+                Some(ScanResult { symbol: 0, length })
+            }
+            fn serialize(&self, _: &mut Vec<u8>) {}
+            fn deserialize(&mut self, _: &[u8]) {}
+        }
+        unsafe extern "C" fn create() -> *mut c_void {
+            hooks::create::<Endless>(1)
+        }
+
+        let mut language = stub_language(Some(hooks::scan_rust));
+        language.external_scanner.create = Some(create);
+        language.external_scanner.destroy = Some(hooks::destroy_rust);
+        let mut scanner = GeneratedExternalStreamingScanner::new(&language);
+        let mode = LexMode {
+            lex_state: 0,
+            external_lex_state: 1,
+        };
+        let token = scanner.scan_at("ab", 0, &[true], mode).unwrap().unwrap();
+        assert_eq!(token.end, u32::MAX);
     }
 
     #[test]

@@ -107,7 +107,7 @@ static SCANNER_REGISTRY: Lazy<Arc<Mutex<ScannerRegistry>>> =
 
 /// Registry for external scanners
 pub struct ScannerRegistry {
-    scanners: HashMap<String, ScannerFactory>,
+    scanners: HashMap<String, Arc<ScannerFactory>>,
 }
 
 impl Default for ScannerRegistry {
@@ -135,7 +135,8 @@ impl ScannerRegistry {
                 scanner: S::default(),
             })
         });
-        self.scanners.insert(language.to_string(), factory);
+        self.scanners
+            .insert(language.to_string(), Arc::new(factory));
         // eprintln!(
         //     "Scanner registered. Total scanners: {}",
         //     self.scanners.len()
@@ -160,12 +161,13 @@ impl ScannerRegistry {
                 Box::new(NoopScanner)
             }
         });
-        self.scanners.insert(language.to_string(), factory);
+        self.scanners
+            .insert(language.to_string(), Arc::new(factory));
     }
 
     /// Get a scanner factory for a language
     pub fn get_factory(&self, language: &str) -> Option<&ScannerFactory> {
-        self.scanners.get(language)
+        self.scanners.get(language).map(Arc::as_ref)
     }
 
     /// Create a scanner instance for a language
@@ -182,6 +184,20 @@ impl ScannerRegistry {
 /// Get the global scanner registry  
 pub fn get_global_registry() -> Arc<Mutex<ScannerRegistry>> {
     SCANNER_REGISTRY.clone()
+}
+
+/// Create a scanner that the global registry knows. The registry is unlocked
+/// first, because the scanner's own code may use it.
+#[cfg(feature = "pure-rust")]
+pub(crate) fn create_global(language: &str) -> Option<Box<dyn DynExternalScanner>> {
+    let registry = get_global_registry();
+    let factory = registry
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .scanners
+        .get(language)
+        .cloned();
+    factory.map(|factory| (*factory)())
 }
 
 /// Register a Rust scanner with the global registry
@@ -245,6 +261,8 @@ impl ExternalScannerBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "pure-rust")]
+    use crate::external_scanner::Lexer;
     use crate::external_scanner::StringScanner;
 
     #[test]
@@ -261,6 +279,38 @@ mod tests {
         // Test non-existent language
         let scanner = registry.create_scanner("unknown_lang");
         assert!(scanner.is_none());
+    }
+
+    /// A scanner whose constructor uses the registry.
+    #[cfg(feature = "pure-rust")]
+    struct LooksUpAnother;
+    #[cfg(feature = "pure-rust")]
+    impl Default for LooksUpAnother {
+        fn default() -> Self {
+            register_rust_scanner::<StringScanner>("looked_up_while_creating");
+            Self
+        }
+    }
+    #[cfg(feature = "pure-rust")]
+    impl ExternalScanner for LooksUpAnother {
+        fn scan(&mut self, _: &mut dyn Lexer, _: &[bool]) -> Option<ScanResult> {
+            None
+        }
+        fn serialize(&self, _: &mut Vec<u8>) {}
+        fn deserialize(&mut self, _: &[u8]) {}
+    }
+
+    #[cfg(feature = "pure-rust")]
+    #[test]
+    fn a_scanner_can_use_the_registry_while_it_is_created() {
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            register_rust_scanner::<LooksUpAnother>("looks_up_another");
+            let _ = send.send(create_global("looks_up_another").is_some());
+        });
+        let created = receive.recv_timeout(std::time::Duration::from_secs(60));
+        assert_eq!(created, Ok(true));
+        assert!(create_global("looked_up_while_creating").is_some());
     }
 
     #[test]

@@ -1,0 +1,34 @@
+schema_version = "2.0"
+id = "adze.slice.931.scanner-columns.v1"
+generation = 1
+source_issue = "issue:931"
+design_reference = "ADZE-SPEC-0003#canonical-parse-product"
+change_class = "behavior_change"
+claim_boundary = "A column request from an external scanner counts only what lies between it and the last request. A scanner can use the registry while it is created, and a token end past the 32-bit range is refused by both engines."
+non_goals = ["No change to the scanner interface, to saved scanner state or to the Experimental label of external scanners."]
+return_conditions = ["Repeat the timing of a scanner that asks for its column on a long line if scan cursors or scanner instances change."]
+owned_seams = ["runtime/src/parser_v4_external_setup.rs"]
+shared_seams = [
+    "runtime/src/external_scanner/generated.rs",
+    "runtime/src/glr_streaming_external_scanner.rs",
+    "runtime/src/scanner_registry.rs",
+    "tool/tests/fixtures/external_scanners/scanner.c",
+]
+forbidden_seams = [
+    "glr-core/src/driver.rs",
+    "docs/status/SUPPORT_TIERS.md",
+    "policy/release-graph.toml",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0003#canonical-parse-product"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

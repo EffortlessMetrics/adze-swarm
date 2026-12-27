@@ -58,7 +58,7 @@ bool tree_sitter_indents_external_scanner_scan(void *payload, TSLexer *lexer,
   while (lexer->lookahead == ' ' || lexer->lookahead == '\n') lexer->advance(lexer, false);
   uint8_t column = lexer->eof(lexer) ? 0 : (uint8_t)lexer->get_column(lexer);
   uint8_t current = scanner->depth ? scanner->columns[scanner->depth - 1] : 0;
-  if (valid[INDENT] && column > current) {
+  if (valid[INDENT] && column > current && scanner->depth < sizeof(scanner->columns)) {
     scanner->columns[scanner->depth++] = column;
     lexer->result_symbol = INDENT;
     return true;
