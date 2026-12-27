@@ -40,6 +40,14 @@ All six runtime profiles gain the experimental
 `#eq?` compare source text, so pass the parsed text to it. `matches` has no
 text, and a pattern with a predicate now matches nothing there.
 
+## 0.10.0 change for `TreeWalker`
+
+`VisitorAction::Stop` now ends a depth-first walk (#897). `TreeWalker` used to
+skip only the current node and go on to its siblings. No later visitor method is
+called, including `leave_node` for the nodes already entered. Visitors that
+relied on the old behavior should return `VisitorAction::SkipChildren`, which
+does call `leave_node` for the skipped node.
+
 ## Stability Levels
 
 | Level | Meaning |

@@ -13,7 +13,7 @@ use adze::error_recovery::ErrorRecoveryConfig;
 use adze::glr_lexer::GLRLexer;
 use adze::glr_parser::GLRParser;
 use adze::subtree::Subtree;
-use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
+use adze_glr_core::{Action, FirstFollowSets, build_lr1_automaton};
 use adze_ir::builder::GrammarBuilder;
 use adze_ir::{Associativity, Grammar, SymbolId};
 use std::sync::Arc;
@@ -534,6 +534,25 @@ fn expected_symbols_at_start() {
         expected.contains(&number_id),
         "expected symbols should include NUMBER at start, got: {expected:?}"
     );
+    assert_eq!(
+        parser.expected_symbol_names(),
+        ["NUMBER"],
+        "nothing but NUMBER can start a sum"
+    );
+}
+
+#[test]
+fn expected_symbols_leave_out_forks_without_a_usable_action() {
+    let g = simple_sum_grammar();
+    let mut table = build_table(&g);
+    let start = table.initial_state.0 as usize;
+    for cell in &mut table.action_table[start] {
+        if cell.is_empty() {
+            cell.push(Action::Fork(vec![Action::Error, Action::Recover]));
+        }
+    }
+    let parser = GLRParser::new(table, g);
+    assert_eq!(parser.expected_symbol_names(), ["NUMBER"]);
 }
 
 #[test]
@@ -560,6 +579,10 @@ fn expected_symbols_after_partial_input() {
     assert!(
         expected.contains(&plus_id),
         "after NUMBER, expected symbols should include '+', got: {expected:?}"
+    );
+    assert!(
+        !expected.contains(&number_id),
+        "a second NUMBER cannot follow the first, got: {expected:?}"
     );
 }
 

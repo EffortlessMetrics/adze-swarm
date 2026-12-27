@@ -240,8 +240,8 @@ fn test_report_shows_rule_name_for_nonterminal() {
     let report = vis.generate_report();
 
     assert!(
-        report.contains("rule_10"),
-        "Non-terminal symbols should use rule_N naming"
+        report.contains("'E'") || report.contains(" E"),
+        "Non-terminal symbols should use their rule name: {report}"
     );
 }
 
@@ -259,8 +259,8 @@ fn test_report_format_reduce_rule_text() {
 
     // Rule 0 is "E → E + E", so the formatted rule should contain those symbols
     assert!(
-        report.contains("rule_10 ->"),
-        "Reduce should show the formatted rule"
+        report.contains("E -> "),
+        "Reduce should show the formatted rule: {report}"
     );
 }
 
@@ -535,6 +535,25 @@ fn test_dot_graph_transitions() {
         dot.contains("label=\"a\""),
         "Edge label should be the token name"
     );
+}
+
+#[test]
+fn test_dot_graph_names_nonterminals_and_escapes_quotes() {
+    let mut g = expr_grammar();
+    g.tokens.get_mut(&SymbolId(1)).unwrap().name = "\"".into();
+    let mut goto_table = indexmap::IndexMap::new();
+    goto_table.insert((StateId(0), SymbolId(10)), StateId(1));
+    goto_table.insert((StateId(0), SymbolId(1)), StateId(2));
+    let collection = ItemSetCollection {
+        sets: vec![],
+        goto_table,
+        symbol_is_terminal: Default::default(),
+    };
+
+    let dot = generate_dot_graph(&collection, &[], &g);
+
+    assert!(dot.contains(r#"state0 -> state1 [label="E"];"#), "{dot}");
+    assert!(dot.contains(r#"state0 -> state2 [label="\""];"#), "{dot}");
 }
 
 #[test]

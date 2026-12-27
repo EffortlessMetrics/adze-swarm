@@ -1,5 +1,6 @@
 use super::{Node, Visitor, VisitorAction};
 use std::collections::VecDeque;
+use std::ops::ControlFlow;
 
 /// Walks a parse tree in depth-first, pre-order fashion.
 ///
@@ -31,7 +32,7 @@ impl<'a> TreeWalker<'a> {
     /// Walk the tree depth-first with the given visitor.
     #[cfg(not(feature = "pure-rust"))]
     pub fn walk<V: Visitor>(&self, root: Node, visitor: &mut V) {
-        self.walk_node(root, visitor);
+        let _ = self.walk_node(root, visitor);
     }
 
     /// Walk the tree depth-first with the given visitor.
@@ -41,13 +42,17 @@ impl<'a> TreeWalker<'a> {
     pub fn walk<V: Visitor>(&self, root: &Node, visitor: &mut V) {
         // Each open node keeps its unvisited children until it is left.
         let mut open = Vec::new();
-        if self.enter(root, visitor) {
-            open.push((root, root.children().iter()));
+        match self.enter(root, visitor) {
+            ControlFlow::Break(()) => return,
+            ControlFlow::Continue(true) => open.push((root, root.children().iter())),
+            ControlFlow::Continue(false) => {}
         }
         while let Some((node, children)) = open.last_mut() {
             if let Some(child) = children.next() {
-                if self.enter(child, visitor) {
-                    open.push((child, child.children().iter()));
+                match self.enter(child, visitor) {
+                    ControlFlow::Break(()) => return,
+                    ControlFlow::Continue(true) => open.push((child, child.children().iter())),
+                    ControlFlow::Continue(false) => {}
                 }
             } else {
                 visitor.leave_node(node);
@@ -57,16 +62,16 @@ impl<'a> TreeWalker<'a> {
     }
 
     #[cfg(not(feature = "pure-rust"))]
-    fn walk_node<V: Visitor>(&self, node: Node, visitor: &mut V) {
+    fn walk_node<V: Visitor>(&self, node: Node, visitor: &mut V) -> ControlFlow<()> {
         if node.is_error() {
             visitor.visit_error(&node);
-            return;
+            return ControlFlow::Continue(());
         }
         match visitor.enter_node(&node) {
-            VisitorAction::Stop => return,
+            VisitorAction::Stop => return ControlFlow::Break(()),
             VisitorAction::SkipChildren => {
                 visitor.leave_node(&node);
-                return;
+                return ControlFlow::Continue(());
             }
             VisitorAction::Continue => {}
         }
@@ -78,7 +83,7 @@ impl<'a> TreeWalker<'a> {
             let mut cursor = node.walk();
             if cursor.goto_first_child() {
                 loop {
-                    self.walk_node(cursor.node(), visitor);
+                    self.walk_node(cursor.node(), visitor)?;
                     if !cursor.goto_next_sibling() {
                         break;
                     }
@@ -86,27 +91,29 @@ impl<'a> TreeWalker<'a> {
             }
         }
         visitor.leave_node(&node);
+        ControlFlow::Continue(())
     }
 
-    /// Visit one node and report whether its children should be walked. A
-    /// node without open children has already been left on return.
+    /// Visit one node and report whether its children should be walked, or
+    /// break when the visitor stops the walk. A node without open children has
+    /// already been left on return.
     #[cfg(feature = "pure-rust")]
-    fn enter<V: Visitor>(&self, node: &Node, visitor: &mut V) -> bool {
+    fn enter<V: Visitor>(&self, node: &Node, visitor: &mut V) -> ControlFlow<(), bool> {
         if node.is_error() {
             visitor.visit_error(node);
-            return false;
+            return ControlFlow::Continue(false);
         }
         match visitor.enter_node(node) {
-            VisitorAction::Stop => return false,
+            VisitorAction::Stop => return ControlFlow::Break(()),
             VisitorAction::SkipChildren => {}
             VisitorAction::Continue if node.child_count() == 0 => {
                 let text = self.get_node_text(node);
                 visitor.visit_leaf(node, &text);
             }
-            VisitorAction::Continue => return true,
+            VisitorAction::Continue => return ControlFlow::Continue(true),
         }
         visitor.leave_node(node);
-        false
+        ControlFlow::Continue(false)
     }
 }
 

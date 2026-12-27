@@ -339,7 +339,10 @@ impl<'a> TypedCstGenerator<'a> {
             .iter()
             .map(|external| (external.symbol_id, external.kind_name(self.grammar)))
             .collect();
-        for (symbol_id, label) in &self.grammar.rule_names {
+        // When two names give one Rust identifier, the lowest symbol ID keeps
+        // it, whatever order the grammar was assembled in.
+        let labels: BTreeMap<_, _> = self.grammar.rule_names.iter().collect();
+        for (symbol_id, label) in labels {
             let scanner = scanner_kinds.get(symbol_id).copied();
             let name = scanner.unwrap_or(label);
             if name.starts_with('_')
@@ -359,7 +362,8 @@ impl<'a> TypedCstGenerator<'a> {
             );
         }
 
-        for (symbol_id, token) in &self.grammar.tokens {
+        let tokens: BTreeMap<_, _> = self.grammar.tokens.iter().collect();
+        for (symbol_id, token) in tokens {
             if token.name.starts_with('_') && !field_target_terminals.contains(symbol_id) {
                 continue;
             }
@@ -451,6 +455,17 @@ impl<'a> TypedCstGenerator<'a> {
                 continue;
             };
             let owner_name = owner_spec.ident.to_string();
+            // A field cannot take a constructor's name.
+            for name in CONSTRUCTORS {
+                used_method_names.insert((owner_name.clone(), name.to_owned()));
+            }
+            // A name that needs a number must not take one that another field
+            // already has, so `cast_1` is allocated before `cast`.
+            let mut fields: Vec<_> = fields.iter().collect();
+            fields.sort_by_key(|(name, _)| {
+                let base = snake_case_ident(name, "field");
+                CONSTRUCTORS.contains(&base.as_str()) || is_unsanitized_keyword(&base)
+            });
             for (field_name, semantics) in fields {
                 let targets: Vec<_> = semantics
                     .targets
@@ -562,6 +577,9 @@ impl<'a> TypedCstGenerator<'a> {
         by_wrapper
     }
 }
+
+/// Associated functions that every typed handle defines.
+const CONSTRUCTORS: [&str; 2] = ["cast", "try_cast"];
 
 /// Preserve method-call resolution on existing handles. Only newly emitted
 /// accessors use this reservation; historical names have already been allocated.
@@ -855,6 +873,109 @@ mod tests {
         assert!(generated.contains("field_target (& self . projection , \"operator\" ,"));
         assert!(generated.contains("Token { document : self . document"));
         assert!(generated.contains("node_has_kind (document , id , 0u16)"));
+    }
+
+    /// One rule with a singular field of each given name.
+    fn grammar_with_fields(names: &[&str]) -> Grammar {
+        let mut grammar = Grammar::new("named_fields".to_string());
+        grammar.tokens.insert(
+            SymbolId(1),
+            Token {
+                name: "number".to_string(),
+                pattern: TokenPattern::Regex(r"\d+".to_string()),
+                fragile: false,
+            },
+        );
+        grammar
+            .rule_names
+            .insert(SymbolId(2), "source_file".to_string());
+        for (index, name) in (0u16..).zip(names) {
+            grammar.fields.insert(FieldId(index), (*name).to_string());
+        }
+        grammar.add_rule(Rule {
+            lhs: SymbolId(2),
+            rhs: vec![Symbol::Terminal(SymbolId(1)); names.len()],
+            precedence: None,
+            associativity: None,
+            fields: (0u16..)
+                .zip(names)
+                .map(|(index, _)| (FieldId(index), usize::from(index)))
+                .collect(),
+            production_id: ProductionId(0),
+        });
+        grammar
+    }
+
+    #[test]
+    fn keyword_and_constructor_field_names_become_valid_accessors() {
+        let numbered = ["async", "await", "box", "gen", "macro", "try"]
+            .map(|word| (word, format!("{word}_1")));
+        let suffixed =
+            ["as", "for", "self", "type", "where"].map(|word| (word, format!("{word}_")));
+        for (field, method) in numbered.into_iter().chain(suffixed) {
+            let generated = TypedCstGenerator::new(&grammar_with_fields(&[field])).generate();
+            let code = generated.to_string();
+            assert!(
+                code.contains(&format!("pub fn {method} (& self)")),
+                "{code}"
+            );
+            syn::parse_str::<syn::File>(&code).unwrap_or_else(|error| panic!("{field}: {error}"));
+        }
+        // A wrapper already has constructors with these two names.
+        let code = TypedCstGenerator::new(&grammar_with_fields(&["cast", "try_cast"]))
+            .generate()
+            .to_string();
+        for name in ["cast", "try_cast"] {
+            assert!(
+                code.contains(&format!("pub fn {name}_1 (& self)")),
+                "{code}"
+            );
+            assert!(!code.contains(&format!("pub fn {name} (& self)")), "{code}");
+        }
+    }
+
+    #[test]
+    fn a_numbered_accessor_leaves_existing_names_alone() {
+        for name in ["cast", "try_cast", "async"] {
+            let taken = format!("{name}_1");
+            let code = TypedCstGenerator::new(&grammar_with_fields(&[name, &taken]))
+                .generate()
+                .to_string();
+            for (method, field) in [(taken.clone(), taken.as_str()), (format!("{name}_2"), name)] {
+                let (_, body) = code
+                    .split_once(&format!("pub fn {method} (& self)"))
+                    .unwrap_or_else(|| panic!("{method}: {code}"));
+                // The first string in the body names the field it reads.
+                assert_eq!(body.split('"').nth(1), Some(field), "{method}: {body}");
+            }
+        }
+    }
+
+    #[test]
+    fn colliding_wrapper_names_do_not_depend_on_insertion_order() {
+        let names = [(10, "foo_bar"), (11, "fooBar"), (12, "FooBar")];
+        let generate = |order: [usize; 3]| {
+            let mut grammar = Grammar::new("collision".to_string());
+            for index in order {
+                let (id, name) = names[index];
+                grammar.rule_names.insert(SymbolId(id), name.to_string());
+                grammar.tokens.insert(
+                    SymbolId(id + 10),
+                    Token {
+                        name: name.to_string(),
+                        pattern: TokenPattern::String(id.to_string()),
+                        fragile: false,
+                    },
+                );
+            }
+            TypedCstGenerator::new(&grammar).generate().to_string()
+        };
+        let expected = generate([0, 1, 2]);
+        for name in ["FooBar", "FooBarSymbol11", "FooBarSymbol12"] {
+            assert!(expected.contains(&format!("pub struct {name} <")), "{name}");
+        }
+        assert_eq!(generate([2, 1, 0]), expected);
+        assert_eq!(generate([1, 2, 0]), expected);
     }
 
     fn arithmetic_grammar() -> Grammar {

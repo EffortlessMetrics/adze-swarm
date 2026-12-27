@@ -50,8 +50,9 @@ fn malformed_expressions_report_an_error_inside_the_input() {
 
 #[test]
 fn a_long_expression_keeps_every_term() {
-    // Typed values stop at 1,024 levels, and this grammar nests once per term.
-    let terms = 1000;
+    // Typed values stop at 1,024 levels below the root, and this grammar
+    // nests once per term. This is the longest expression that converts.
+    let terms = 1025;
     let input = vec!["1"; terms].join("+");
     let mut expr = mixed::parse(&input).unwrap();
     let mut seen = 1;
@@ -65,14 +66,18 @@ fn a_long_expression_keeps_every_term() {
 
 #[test]
 fn an_expression_past_the_typed_depth_limit_still_has_complete_syntax() {
-    let input = vec!["1"; 2000].join("+");
+    let input = vec!["1"; 1026].join("+");
     let document = mixed::parse_document(&input).unwrap();
     assert!(document.diagnostics().is_empty());
     let errors = mixed::parse(&input).unwrap_err();
     assert!(
         matches!(
             errors[0].reason,
-            adze::errors::ParseErrorReason::RecursionLimit { limit: 1024, .. }
+            adze::errors::ParseErrorReason::RecursionLimit {
+                depth: 1025,
+                limit: 1024,
+                ..
+            }
         ),
         "{errors:?}"
     );

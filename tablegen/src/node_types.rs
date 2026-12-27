@@ -51,6 +51,11 @@ impl NodeType {
             subtypes: None,
         }
     }
+
+    /// True when the row says nothing beyond its name.
+    fn is_bare(&self) -> bool {
+        self.fields.is_none() && self.children.is_none() && self.subtypes.is_none()
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -86,36 +91,54 @@ impl<'a> NodeTypesGenerator<'a> {
         Self { grammar }
     }
 
-    /// Generate NODE_TYPES.json content
+    /// Generate NODE_TYPES.json content: every rule, visible named token,
+    /// visible external token and literal, sorted by type name.
+    ///
+    /// This is the inventory a build writes. Tokens that share a spelling
+    /// have one row, because a tree cannot tell their kinds apart.
     #[must_use = "generation result must be checked"]
     pub fn generate(&self) -> Result<String, String> {
         let mut node_types = self.rule_nodes();
+        node_types.extend(self.named_token_nodes());
         for token in self.grammar.tokens.values() {
             if let TokenPattern::String(text) = &token.pattern {
                 node_types.push(NodeType::token(text, false));
             }
         }
-        node_types.sort_by(|a, b| a.type_name.cmp(&b.type_name));
+        // The sort is stable, so a rule stays ahead of a token of its name.
+        node_types.sort_by(|a, b| (&a.type_name, !a.named).cmp(&(&b.type_name, !b.named)));
+        node_types.dedup_by(|later, first| {
+            later.is_bare() && later.type_name == first.type_name && later.named == first.named
+        });
         serde_json::to_string_pretty(&node_types)
             .map_err(|e| format!("Failed to serialize NODE_TYPES: {e}"))
     }
 
-    /// The static API lists visible named tokens instead of literals.
-    /// Rule metadata is identical across the two inventories.
+    /// The static API lists the same rules and named tokens in declaration
+    /// order, without the literals. [`generate`](Self::generate) is the
+    /// canonical inventory.
     pub(crate) fn generate_static(&self) -> Result<String, serde_json::Error> {
         let mut node_types = self.rule_nodes();
-        for token in self.grammar.tokens.values() {
-            if !token.name.starts_with('_') && matches!(token.pattern, TokenPattern::Regex(_)) {
-                node_types.push(NodeType::token(&token.name, true));
-            }
-        }
-        for external in &self.grammar.externals {
-            let name = external.kind_name(self.grammar);
-            if !name.starts_with('_') {
-                node_types.push(NodeType::token(name, true));
-            }
-        }
+        node_types.extend(self.named_token_nodes());
         serde_json::to_string_pretty(&node_types)
+    }
+
+    fn named_token_nodes(&self) -> impl Iterator<Item = NodeType> + '_ {
+        let patterns = self
+            .grammar
+            .tokens
+            .values()
+            .filter(|token| matches!(token.pattern, TokenPattern::Regex(_)))
+            .map(|token| token.name.as_str());
+        let externals = self
+            .grammar
+            .externals
+            .iter()
+            .map(|external| external.kind_name(self.grammar));
+        patterns
+            .chain(externals)
+            .filter(|name| !name.starts_with('_'))
+            .map(|name| NodeType::token(name, true))
     }
 
     fn rule_nodes(&self) -> Vec<NodeType> {
@@ -477,7 +500,7 @@ mod tests {
                 fragile: false,
             },
         );
-        // Regex tokens are skipped because they are "named" — only string tokens add unnamed entries.
+        // A visible pattern token is a named node of its own.
         grammar.tokens.insert(
             SymbolId(2),
             Token {
@@ -489,13 +512,81 @@ mod tests {
 
         let json = NodeTypesGenerator::new(&grammar).generate().unwrap();
         let parsed: Vec<NodeType> = serde_json::from_str(&json).unwrap();
-        // The string token contributes an unnamed node, the regex token does not.
         let plus = parsed
             .iter()
             .find(|nt| nt.type_name == "+")
             .expect("string token must appear as anonymous node");
         assert!(!plus.named);
-        assert!(!parsed.iter().any(|nt| nt.type_name == "ident"));
+        let ident = parsed.iter().find(|nt| nt.type_name == "ident").unwrap();
+        assert!(ident.named);
+    }
+
+    #[test]
+    fn every_referenced_type_has_exactly_one_row_in_any_insertion_order() {
+        let tokens = [
+            (1, "number", TokenPattern::Regex(r"\d+".into())),
+            (2, "plus", TokenPattern::String("+".into())),
+            (3, "other_plus", TokenPattern::String("+".into())),
+            (4, "_hidden", TokenPattern::Regex("[a-z]+".into())),
+        ];
+        let generate = |order: [usize; 4]| {
+            let mut grammar = Grammar::new("inventory".to_string());
+            for index in order {
+                let (id, name, pattern) = &tokens[index];
+                grammar.tokens.insert(
+                    SymbolId(*id),
+                    Token {
+                        name: (*name).to_string(),
+                        pattern: pattern.clone(),
+                        fragile: false,
+                    },
+                );
+            }
+            for (id, name) in [(6, "indent"), (7, "_dedent")] {
+                grammar.externals.push(adze_ir::ExternalToken {
+                    name: name.to_string(),
+                    symbol_id: SymbolId(id),
+                });
+            }
+            grammar
+                .rule_names
+                .insert(SymbolId(10), "source_file".to_string());
+            grammar.add_rule(Rule {
+                lhs: SymbolId(10),
+                rhs: vec![
+                    Symbol::Terminal(SymbolId(1)),
+                    Symbol::Terminal(SymbolId(2)),
+                    Symbol::Terminal(SymbolId(3)),
+                    Symbol::External(SymbolId(6)),
+                ],
+                precedence: None,
+                associativity: None,
+                fields: vec![],
+                production_id: ProductionId(0),
+            });
+            NodeTypesGenerator::new(&grammar).generate().unwrap()
+        };
+        let json = generate([0, 1, 2, 3]);
+        let rows: Vec<NodeType> = serde_json::from_str(&json).unwrap();
+        let inventory: Vec<_> = rows
+            .iter()
+            .map(|row| (row.type_name.as_str(), row.named))
+            .collect();
+        assert_eq!(
+            inventory,
+            [
+                ("+", false),
+                ("indent", true),
+                ("number", true),
+                ("source_file", true)
+            ]
+        );
+        let children = rows[3].children.as_ref().unwrap();
+        for reference in &children.types {
+            let key = (reference.type_name.as_str(), reference.named);
+            assert!(inventory.contains(&key), "{key:?}");
+        }
+        assert_eq!(generate([3, 2, 1, 0]), json);
     }
 
     #[test]
@@ -848,8 +939,7 @@ mod tests {
     }
 
     #[test]
-    fn generate_emits_valid_json_when_grammar_has_only_regex_tokens() {
-        // Regex tokens are skipped from the unnamed-node loop; the JSON must still parse and be empty.
+    fn generate_lists_a_visible_pattern_token_without_any_rule() {
         let mut grammar = Grammar::new("g".to_string());
         grammar.tokens.insert(
             SymbolId(1),
@@ -861,7 +951,11 @@ mod tests {
         );
         let json = NodeTypesGenerator::new(&grammar).generate().unwrap();
         let parsed: Vec<NodeType> = serde_json::from_str(&json).unwrap();
-        assert!(parsed.is_empty(), "expected empty array, got {:?}", parsed);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(
+            (parsed[0].type_name.as_str(), parsed[0].named),
+            ("ident", true)
+        );
     }
 
     #[test]

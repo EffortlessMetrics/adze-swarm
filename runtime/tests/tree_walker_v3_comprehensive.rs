@@ -619,8 +619,7 @@ fn test_stop_dfs_no_leave_on_stopped_node() {
 }
 
 #[test]
-fn test_stop_dfs_parent_loop_continues() {
-    // In DFS, Stop only returns from walk_node; parent's child loop continues
+fn test_stop_dfs_halts_entire_walk() {
     let (root, src) = sample_tree();
     struct StopA(Vec<u16>);
     impl Visitor for StopA {
@@ -636,9 +635,10 @@ fn test_stop_dfs_parent_loop_continues() {
     let walker = TreeWalker::new(&src);
     let mut v = StopA(vec![]);
     walker.walk(&root, &mut v);
-    // After Stop on a(1), siblings mid(20) and d(4) are still visited
-    assert!(v.0.contains(&20));
-    assert!(v.0.contains(&4));
+    // After Stop on a(1), siblings mid(20) and d(4) are not visited
+    assert_eq!(v.0.last(), Some(&1));
+    assert!(!v.0.contains(&20));
+    assert!(!v.0.contains(&4));
 }
 
 #[test]

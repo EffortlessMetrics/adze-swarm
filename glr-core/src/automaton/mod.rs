@@ -268,10 +268,7 @@ pub fn build_lr1_automaton(
 
     // Build precedence tables once
     let rule_count = augmented_grammar.all_rules().count() as u32;
-    // token_count includes EOF (symbol 0 in table) plus all regular tokens.
-    let token_count = (internal_tokens.len() + 1) as u32;
-    let prec_tables =
-        build_prec_tables(augmented_grammar, &symbol_to_index, token_count, rule_count);
+    let prec_tables = build_prec_tables(augmented_grammar, rule_count);
 
     // Calculate the first non-terminal index
     // Terminals are: EOF + internal tokens + external tokens.
@@ -338,9 +335,7 @@ pub fn build_lr1_automaton(
                     rules: &indexed_rules,
                 });
             let mut decisions = cell.iter().filter_map(|a| match a {
-                Action::Reduce(r) => {
-                    Some(decide_with_precedence(symbol_idx, r.0, &prec_tables, shift))
-                }
+                Action::Reduce(r) => Some(decide_with_precedence(r.0, &prec_tables, shift)),
                 _ => None,
             });
             let Some(first) = decisions.next() else {
