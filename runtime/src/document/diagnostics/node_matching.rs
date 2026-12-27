@@ -210,12 +210,6 @@ impl NarrowestByEnd {
     }
 }
 
-pub(in crate::document) fn is_error_parse_node(node: &ParseNode) -> bool {
-    // Symbol 0 is the document error identity, for leaves and for error
-    // nodes that still carry recovered children (#875/#898).
-    node.symbol.0 == 0
-}
-
 fn record_range_touches_diagnostic(record: &NodeRecord, diagnostic: &ParseDiagnostic) -> bool {
     let range = record.byte_range();
     if diagnostic.start_byte == diagnostic.end_byte {

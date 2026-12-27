@@ -147,6 +147,13 @@ fn decode_parse_table_inner(
     let field_names: Vec<String> = grammar.fields.values().cloned().collect();
     grammar.extras = extras.clone();
     let alias_sequences = decode_alias_sequences(lang, &index_to_symbol, &rules);
+    let dynamic_prec_by_rule = (0..rules.len())
+        .map(|rule| {
+            lang.production_for_rule(rule)
+                .and_then(|id| super::productions::dynamic_precedence(lang, usize::from(id)))
+                .map_or(0, i16::from)
+        })
+        .collect();
 
     let mut table = ParseTable {
         action_table,
@@ -168,7 +175,7 @@ fn decode_parse_table_inner(
         external_token_count: lang.external_token_count as usize,
         lex_modes,
         extras: extras.clone(),
-        dynamic_prec_by_rule: Vec::new(),
+        dynamic_prec_by_rule,
         rule_assoc_by_rule: Vec::new(),
         alias_sequences,
         field_names,

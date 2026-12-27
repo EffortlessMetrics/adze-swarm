@@ -1,0 +1,36 @@
+schema_version = "2.0"
+id = "adze.slice.879.document-build-cost.v1"
+generation = 1
+source_issue = "issue:879"
+design_reference = "ADZE-SPEC-0003#selected-tree-storage"
+change_class = "behavior_change"
+claim_boundary = "Build a document's stored tree from one flat table of parser output, and project fields when a query, typed view or strict validation first needs them. Trees, positions, diagnostics, projections and query results are unchanged."
+non_goals = ["No parser engine, stored tree layout, incremental reuse, public API, performance threshold or support tier change."]
+return_conditions = ["Repeat the tree builder, vector field, projection and position tests when parser output conversion, stored tree construction or projection timing changes."]
+owned_seams = [
+    ".allow/spec-system/slices/adze-879-document-build-cost-v1.toml",
+    "runtime/src/document/source_nodes.rs",
+]
+shared_seams = [
+    "runtime/src/__private.rs",
+    "runtime/src/document.rs",
+    "runtime/src/document/diagnostics",
+    "runtime/src/document/field_projection.rs",
+    "runtime/src/document/source_position.rs",
+    "runtime/src/document/tree_builder.rs",
+    "runtime/src/document/tree_builder/tests/phases.rs",
+    "runtime/src/document/vector_fields.rs",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0003#selected-tree-storage"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

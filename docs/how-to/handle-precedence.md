@@ -21,7 +21,7 @@ The `()` in each node stands for the operator token.
 ## Choose a grouping
 
 Put one attribute on each operator variant that needs a precedence level.
-Operators in the same group can share a level.
+Operators in the same group can share a level. The highest level is 32767.
 
 | Goal | Attribute | Example |
 | --- | --- | --- |
@@ -31,9 +31,19 @@ Operators in the same group can share a level.
 
 The level applies to every token in the rule. Put `#[adze::prec_left(5)]` on
 an `Index` variant such as `Expr "[" Expr "]"` to make `-a[i]` negate the
-indexed value when negation has a lower level. The operator token must be a
-field of the annotated variant. A level does not reach a token inside a
-separate struct such as an argument list.
+indexed value when negation has a lower level. The level also applies when
+the token is inside a separate type, such as `Call(Box<Expr>, Arguments)` or
+`Sum(Box<Expr>, SumOperator, Box<Expr>)`.
+
+Put the attribute on the rule that holds the operands, not on the operator.
+All operators in one `SumOperator` enum share the level of `Sum`. If `*` must
+bind before `+`, give it its own variant, such as `Product`, with a higher
+level.
+
+`build.rs` prints a Cargo warning when two rules can claim the same operand
+and no level decides between them. Without the `glr` feature the later
+operator takes that operand, so `a - b - c` becomes `a - (b - c)`. It also
+warns about a level on a rule that is only a token.
 
 Check the shape even when evaluation gives the same number for both
 groupings. Add `tests/grouping.rs` to `calc`.
@@ -74,6 +84,51 @@ The error includes `found: prec_left, prec_left`. Remove the second
 attribute so addition stays below multiplication. To change the grouping,
 replace the original attribute. Run the check again, then run `cargo test`
 in `calc`. The check validates the grammar and the tests verify its behavior.
+
+## Prefer one reading of ambiguous input
+
+Levels remove a choice when the parser is generated. Some choices depend on
+what follows. In `a * b;` the first name could start a pointer declaration
+or a product. Score the reading you prefer with `#[adze::prec_dynamic(1)]`.
+
+```rust
+#[adze::language]
+#[derive(Debug, PartialEq, Eq)]
+pub enum Statement {
+    Multiply(
+        Value,
+        #[adze::leaf(text = "*")] (),
+        Value,
+        #[adze::leaf(text = ";")] (),
+    ),
+    #[adze::prec_dynamic(1)]
+    Declare(
+        Name,
+        #[adze::leaf(text = "*")] (),
+        Name,
+        #[adze::leaf(text = ";")] (),
+    ),
+}
+
+pub struct Value {
+    pub name: Name,
+}
+```
+
+The GLR parser keeps both readings and selects the tree whose rules have the
+highest total. A rule without a score counts as zero, and a negative score
+makes a reading less likely. Scores run from -128 to 127. A rule can have
+either a score or one of the level attributes. Error-free trees are still
+preferred over recovered ones.
+
+Give competing readings the same token type, as `Name` is here. Two fields that
+each repeat a regular expression are separate tokens, and the lexer picks one
+before scores apply.
+
+Enable the `glr` feature. Without it the parser follows a single path and
+ignores the score. The
+[tests](../../runtime/tests/dynamic_precedence.rs) check a positive and a
+negative score on the same input.
 
 ## Reject chained comparisons
 

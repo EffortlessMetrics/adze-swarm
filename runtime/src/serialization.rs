@@ -166,33 +166,22 @@ impl SExpr {
 /// JSON also grows with the square of the depth.
 const MAX_NESTED_OUTPUT_DEPTH: usize = 1024;
 
-/// Refuse a tree that recursive serialization could not write safely.
-/// `keep` selects the nodes that belong in the output, as in [`build_nested`].
-#[cfg(feature = "pure-rust")]
-fn check_nested_output_depth(
-    root: &Node,
-    keep: impl Fn(&Node) -> bool,
-) -> Result<(), serde_json::Error> {
-    let mut pending = vec![(root, 1usize)];
-    while let Some((node, depth)) = pending.pop() {
-        if depth > MAX_NESTED_OUTPUT_DEPTH {
-            return Err(serde::ser::Error::custom(format!(
-                "tree nests deeper than {MAX_NESTED_OUTPUT_DEPTH} levels"
-            )));
-        }
-        let children = node.children().iter().filter(|child| keep(child));
-        pending.extend(children.map(|child| (child, depth + 1)));
-    }
-    Ok(())
+fn nested_output_too_deep() -> serde_json::Error {
+    serde::ser::Error::custom(format!(
+        "tree nests deeper than {MAX_NESTED_OUTPUT_DEPTH} levels"
+    ))
 }
 
 /// Build an owned value from the leaves up without using the call stack for
 /// tree depth. `keep` selects the nodes that belong in the output.
+///
+/// Owned values drop and format recursively, so a tree that keeps more
+/// than [`MAX_NESTED_OUTPUT_DEPTH`] levels is refused.
 fn build_nested<'tree, T>(
     root: &'tree crate::pure_parser::ParsedNode,
     keep: impl Fn(&crate::pure_parser::ParsedNode) -> bool,
     mut build: impl FnMut(&'tree crate::pure_parser::ParsedNode, Vec<T>) -> T,
-) -> T {
+) -> Result<T, serde_json::Error> {
     let mut open = Vec::new();
     let mut node = root;
     let mut siblings = node.children().iter();
@@ -200,6 +189,9 @@ fn build_nested<'tree, T>(
     loop {
         if let Some(child) = siblings.next() {
             if keep(child) {
+                if open.len() + 1 >= MAX_NESTED_OUTPUT_DEPTH {
+                    return Err(nested_output_too_deep());
+                }
                 open.push((node, siblings, outputs));
                 node = child;
                 siblings = child.children().iter();
@@ -209,7 +201,7 @@ fn build_nested<'tree, T>(
         }
         let output = build(node, outputs);
         let Some(parent) = open.pop() else {
-            return output;
+            return Ok(output);
         };
         (node, siblings, outputs) = parent;
         outputs.push(output);
@@ -458,23 +450,23 @@ impl<'a> TreeSerializer<'a> {
     ///
     /// # Errors
     ///
-    /// Returns an error for a pure-Rust tree nested deeper than 1,024 levels.
+    /// Returns an error for a tree nested deeper than 1,024 levels.
     pub fn serialize_tree(&self, tree: &Tree) -> Result<String, serde_json::Error> {
         #[cfg(feature = "pure-rust")]
-        check_nested_output_depth(&tree.root, |_| true)?;
-        #[cfg(feature = "pure-rust")]
-        let root = self.serialize_node(&tree.root);
+        let root = self.serialize_node(&tree.root)?;
         #[cfg(not(feature = "pure-rust"))]
-        let root = self.serialize_node(tree.root_node());
+        let root = self.serialize_node(tree.root_node())?;
         serde_json::to_string_pretty(&root)
     }
 
     /// Serialize a single node and its descendants.
     ///
-    /// Building the value does not use the call stack for tree depth. The
-    /// returned value still drops recursively.
+    /// # Errors
+    ///
+    /// Returns an error when the node nests deeper than 1,024 levels. Dropping
+    /// a much deeper value would overflow the stack.
     #[cfg(feature = "pure-rust")]
-    pub fn serialize_node(&self, node: &Node) -> SerializedNode {
+    pub fn serialize_node(&self, node: &Node) -> Result<SerializedNode, serde_json::Error> {
         build_nested(
             node,
             |_| true,
@@ -504,8 +496,25 @@ impl<'a> TreeSerializer<'a> {
         )
     }
 
+    /// Serialize a single node and its descendants.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the node nests deeper than 1,024 levels.
     #[cfg(not(feature = "pure-rust"))]
-    pub fn serialize_node(&self, node: Node) -> SerializedNode {
+    pub fn serialize_node(&self, node: Node) -> Result<SerializedNode, serde_json::Error> {
+        self.serialize_node_at(node, 1)
+    }
+
+    #[cfg(not(feature = "pure-rust"))]
+    fn serialize_node_at(
+        &self,
+        node: Node,
+        depth: usize,
+    ) -> Result<SerializedNode, serde_json::Error> {
+        if depth > MAX_NESTED_OUTPUT_DEPTH {
+            return Err(nested_output_too_deep());
+        }
         let mut serialized = SerializedNode {
             kind: node.kind().to_string(),
             is_named: node.is_named(),
@@ -540,7 +549,9 @@ impl<'a> TreeSerializer<'a> {
             loop {
                 let child = cursor.node();
                 if self.include_unnamed || child.is_named() {
-                    serialized.children.push(self.serialize_node(child));
+                    serialized
+                        .children
+                        .push(self.serialize_node_at(child, depth + 1)?);
                 }
 
                 if !cursor.goto_next_sibling() {
@@ -549,7 +560,7 @@ impl<'a> TreeSerializer<'a> {
             }
         }
 
-        serialized
+        Ok(serialized)
     }
 }
 
@@ -587,8 +598,7 @@ impl<'a> CompactSerializer<'a> {
     /// Returns an error when the named nodes nest deeper than 1,024 levels.
     #[cfg(feature = "pure-rust")]
     pub fn serialize_tree(&self, tree: &Tree) -> Result<String, serde_json::Error> {
-        check_nested_output_depth(tree.root_node(), |child| child.is_named)?;
-        let root = self.serialize_node(tree.root_node());
+        let root = self.serialize_node(tree.root_node())?;
         serde_json::to_string(&root)
     }
 
@@ -600,7 +610,7 @@ impl<'a> CompactSerializer<'a> {
     }
 
     #[cfg(feature = "pure-rust")]
-    fn serialize_node(&self, node: &Node) -> CompactNode {
+    fn serialize_node(&self, node: &Node) -> Result<CompactNode, serde_json::Error> {
         build_nested(
             node,
             |child| child.is_named,
@@ -1183,14 +1193,18 @@ impl BinarySerializer {
 ///
 /// This provides a minimal JSON representation suitable for debugging and testing.
 /// For more complex serialization needs, use the TreeSerializer above.
-/// Building the value does not use the call stack for tree depth. A
-/// [`Value`] still drops and formats recursively.
+///
+/// # Errors
+///
+/// Returns an error when the node nests deeper than 1,024 levels. Dropping a
+/// much deeper [`Value`] would overflow the stack. Cloning one near the limit
+/// can need more than 2 MB of stack in a debug build.
 #[cfg(feature = "serialization")]
 pub fn node_to_json(
     node: &crate::pure_parser::ParsedNode,
     src: &[u8],
     lang: &crate::pure_parser::TSLanguage,
-) -> Value {
+) -> Result<Value, serde_json::Error> {
     // Names and spans come from the node and language alone.
     let _ = src;
     build_nested(
@@ -1209,12 +1223,16 @@ pub fn node_to_json(
 }
 
 /// Convert a tree to JSON (convenience wrapper)
+///
+/// # Errors
+///
+/// Returns an error when the tree nests deeper than 1,024 levels.
 #[cfg(feature = "serialization")]
 pub fn tree_to_json(
     root: &crate::pure_parser::ParsedNode,
     src: &[u8],
     lang: &crate::pure_parser::TSLanguage,
-) -> Value {
+) -> Result<Value, serde_json::Error> {
     node_to_json(root, src, lang)
 }
 
@@ -1427,7 +1445,7 @@ mod tests {
     #[test]
     fn tree_serializer_preserves_resolved_kind_and_field_names() {
         let root = fielded_test_tree();
-        let serialized = TreeSerializer::new(b"7").serialize_node(&root);
+        let serialized = TreeSerializer::new(b"7").serialize_node(&root).unwrap();
 
         assert_eq!(serialized.kind, "expr");
         let child = &serialized.children[0];
@@ -1445,7 +1463,7 @@ mod tests {
     #[test]
     fn compact_and_sexpr_serializers_preserve_resolved_field_names() {
         let root = fielded_test_tree();
-        let compact = CompactSerializer::new(b"7").serialize_node(&root);
+        let compact = CompactSerializer::new(b"7").serialize_node(&root).unwrap();
         assert_eq!(compact.children[0].field.as_deref(), Some("left"));
 
         let rendered = SExpressionSerializer::new(b"7").serialize_node(&root);
@@ -1464,7 +1482,7 @@ mod tests {
     #[test]
     fn tree_serializer_keeps_field_id_placeholder_without_language() {
         let node = Node::builder(0, vec![], 0, 0).field_id(Some(2)).build();
-        let serialized = TreeSerializer::new(b"").serialize_node(&node);
+        let serialized = TreeSerializer::new(b"").serialize_node(&node).unwrap();
         assert_eq!(serialized.field_name.as_deref(), Some("field_2"));
     }
 
@@ -1480,7 +1498,8 @@ mod tests {
 
         let serialized = TreeSerializer::new(source)
             .with_max_text_length(None)
-            .serialize_node(&leaf);
+            .serialize_node(&leaf)
+            .unwrap();
         assert_eq!(serialized.text.as_deref(), Some("λ7"));
     }
 
@@ -1519,34 +1538,6 @@ mod tests {
         assert!(serializer.include_unnamed);
         assert_eq!(serializer.max_text_length, Some(50));
         assert_eq!(serializer.source, source);
-    }
-
-    #[test]
-    #[ignore] // TODO: TreeStatistics type needs to be defined
-    fn test_tree_statistics() {
-        // TODO: TreeStatistics type needs to be defined - this test is incomplete
-        // When TreeStatistics is implemented, uncomment and fix the test below:
-        //
-        // let mut stats = TreeStatistics::default();
-        // assert_eq!(stats.total_nodes, 0);
-        // assert_eq!(stats.named_nodes, 0);
-        // assert_eq!(stats.max_depth, 0);
-        // assert!(stats.node_types.is_empty());
-        //
-        // // Simulate adding some statistics
-        // stats.total_nodes = 10;
-        // stats.named_nodes = 7;
-        // stats.error_nodes = 1;
-        // stats.max_depth = 3;
-        // stats.node_types.insert("identifier".to_string(), 4);
-        // stats.node_types.insert("function".to_string(), 2);
-        //
-        // assert_eq!(stats.total_nodes, 10);
-        // assert_eq!(stats.named_nodes, 7);
-        // assert_eq!(stats.error_nodes, 1);
-        // assert_eq!(stats.max_depth, 3);
-        // assert_eq!(stats.node_types.len(), 2);
-        // assert_eq!(stats.node_types.get("identifier"), Some(&4));
     }
 
     #[test]

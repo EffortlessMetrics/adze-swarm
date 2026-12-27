@@ -1,7 +1,7 @@
-use adze_tool::build_parsers;
 use std::path::PathBuf;
 
-fn main() {
-    println!("cargo:rerun-if-changed=src/lib.rs");
-    build_parsers(&PathBuf::from("src/lib.rs"));
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    println!("cargo::rustc-check-cfg=cfg(adze_unsafe_attrs)");
+    adze_tool::try_build_parsers(&PathBuf::from("src/lib.rs"))?;
+    Ok(())
 }

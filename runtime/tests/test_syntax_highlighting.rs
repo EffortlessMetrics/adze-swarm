@@ -178,7 +178,6 @@ fn create_simple_grammar() -> Grammar {
 }
 
 #[test]
-#[ignore = "Query compilation needs further debugging - not critical for GLR incremental parsing"]
 fn test_highlight_query_compilation() {
     let grammar = create_simple_grammar();
 
@@ -192,7 +191,6 @@ fn test_highlight_query_compilation() {
 }
 
 #[test]
-#[ignore = "Query compilation needs further debugging - not critical for GLR incremental parsing"]
 fn test_highlighter_creation() {
     let grammar = create_simple_grammar();
 
@@ -249,7 +247,6 @@ fn test_theme_colors() {
 }
 
 #[test]
-#[ignore = "Query compilation needs further debugging - not critical for GLR incremental parsing"]
 fn test_highlight_overlap_removal() {
     let grammar = create_simple_grammar();
 
