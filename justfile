@@ -112,6 +112,9 @@ ci-supported:
     if [[ "${SUPPORTED_PROOF_PART:-all}" != tests-* ]]; then just _ci-supported-tooling; fi
 
 _ci-supported-tooling:
+    # A broken link otherwise reaches main and fails only the nightly.
+    env -u CARGO_ENCODED_RUSTDOCFLAGS RUSTDOCFLAGS="-D warnings" cargo doc --locked --all-features --no-deps -p adze -p adze-macro -p adze-tool -p adze-common -p adze-ir -p adze-glr-core -p adze-tablegen
+    cargo test --locked -p xtask --test guide_samples
     bash scripts/check-generated-views.sh
     bash scripts/check-selected-trees.sh
     just check-dev-tools

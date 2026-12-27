@@ -4,7 +4,7 @@
 //! mapping/projection unit tests live in the example itself.
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
@@ -15,22 +15,17 @@ const PROFILE: &str = "cfg.nullable_first_follow.v1";
 fn example_binary() -> &'static PathBuf {
     static BINARY: OnceLock<PathBuf> = OnceLock::new();
     BINARY.get_or_init(|| {
-        let current = std::env::current_exe().expect("current test exe");
-        // <target>/debug/deps/<test>.exe -> <target>/debug/examples/
-        let debug_dir = current
+        // Don't derive this from the test's own path: Cargo 1.101 moved test
+        // binaries out of <target>/debug/deps.
+        let target_dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
             .parent()
-            .and_then(|deps| deps.parent())
-            .expect("target debug dir")
+            .expect("target dir")
             .to_path_buf();
-        let candidate = debug_dir
-            .join("examples")
+        let candidate = target_dir
+            .join("debug/examples")
             .join(format!("conformance_sets{}", std::env::consts::EXE_SUFFIX));
-        if candidate.is_file() {
-            return candidate;
-        }
         // `cargo test` builds examples in test mode only, so build the real
-        // example binary once, into the same target directory.
-        let target_dir = debug_dir.parent().expect("target dir").to_path_buf();
+        // example binary once. An up-to-date one costs nothing.
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
         let output = Command::new(cargo)
             .args([
