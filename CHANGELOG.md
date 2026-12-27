@@ -42,15 +42,24 @@ for publication and install verification.
   `PatternChild::Field` in `children`, which holds the complete pattern.
 
 ### Added
-- `#[adze::prec_dynamic(n)]` scores a rule so the GLR parser can choose
-  between complete readings of ambiguous input. See
-  [Set and test operator precedence](./docs/how-to/handle-precedence.md#prefer-one-reading-of-ambiguous-input)
-  (#876). Where the importer keeps `prec.dynamic`, it now scores the rule. It no longer
-  resolves a conflict during generation, so such a grammar can need `glr`.
+- The [JavaScript example grammar](./grammars/javascript/README.md) parses
+  everyday code: member assignment, arrow functions, classes, templates,
+  regular expressions, modules and comments. It still needs a semicolon between
+  statements. Its typed nodes changed shape, for example
+  `Program.statements` is now `Program.body`.
+- Parser tables with more than 65,535 action or goto entries are reduced by
+  merging compatible states before the build reports them as too large.
 - On Linux and macOS, `adze parse` keeps its compiled dependencies between
   runs. It still rebuilds the parser from the current grammar each time. See
   [static runner builds](./cli/README.md#static-runner-builds-and-cache-admission)
   for the location, the size limit and how to turn it off (#1067).
+- The `pure_rust_parsers` feature of `adze-tool` provides `build_parsers` and
+  `try_build_parsers` for Rust parsers without compiling the C generator, `cc`
+  or the Tree-sitter C library. The first `adze parse` uses it and compiles
+  about a third fewer packages (#1067).
+- **Changed for `adze-tool` users without default features.** The `cli` module
+  and the `adze-gen` command now need the `cli` feature, which is on by
+  default (#1067).
 - `GrammarLexer::try_next_token` distinguishes end of input from a byte that
   matches no token. Use `LexError.position` to locate the error (#1511).
 - The [configuration sample](./samples/config-dsl/README.md) walks through a
@@ -58,6 +67,11 @@ for publication and install verification.
   shows when to use a typed value or a syntax document. Run the recipes with
   `just cookbook` from the checkout (#1581, #1588).
 - **Streaming GLR runtime**: generated internal lexers and external scanners adapted to the streaming driver, conflicted parses routed through it, and the fixed pretokenization bridge removed from the supported path (#889–#892, #921, #922, #932, #954–#962)
+- `#[adze::prec_dynamic(n)]` scores a rule so the GLR parser can choose
+  between complete readings of ambiguous input. See
+  [Set and test operator precedence](./docs/how-to/handle-precedence.md#prefer-one-reading-of-ambiguous-input)
+  (#876). Where the importer keeps `prec.dynamic`, it now scores the rule. It no longer
+  resolves a conflict during generation, so such a grammar can need `glr`.
 - **Explicit document outcome**: generated `parse_document` reports Complete/Recovered/Failed, with direct flat-record traversal, sibling access, and construction validation (#1036, #1094)
 - **Fallible leaf transforms**: `try_transform` extraction with structured conversion diagnostics and invalid-leaf failures that never call the converter (#864, #1045, #1082, #1085)
 - **Release graph authority**: explicit Cargo publish metadata, a package-policy checker, and the generated ledger-selected release crate graph consumed by release tooling (#855, #904–#908)
