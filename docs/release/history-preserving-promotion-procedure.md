@@ -38,25 +38,91 @@ loses ancestry, per-commit proof linkage, and bisectability across the
 promotion boundary. Preserving history therefore cannot be done under the
 current public policy; it requires the explicit policy change in step 3.
 
-The swarm and public histories have diverged at `6263c6a8`: the public tip is
-not an ancestor of the swarm candidate, and the swarm candidate is not a
-descendant of the public tip. Any drift counts quoted in older #325 receipts
-(for example an earlier `10 left / 625 right` readback) are stale at candidate
-time and must be recomputed, not reused.
+The public tip and swarm candidate have diverged. Record the actual
+merge base and recompute both sides of the divergence at candidate time.
+Older #325 receipts describe the pairs they measured.
+
+## Check the proposed tree locally under Option B
+
+Compare the two commits **before** requesting promotion or changing any
+settings. An ordinary merge can retain files from public history that were
+subsequently split or removed in the swarm. Even a conflict-free merge can
+produce a different tree from the one the packet describes.
+
+Use a local clone with complete history for both commits and Git with
+`merge-tree --write-tree` support. Set `P` to the full public target SHA
+and `H` to the full tested swarm SHA. Run from the repository root in Bash.
+The probe writes temporary evidence and local Git objects. It changes no
+branch, index, checkout, remote or setting.
+
+```bash
+(
+  set -euo pipefail
+  export LC_ALL=C GIT_NO_REPLACE_OBJECTS=1
+  test "$(git rev-parse --is-shallow-repository)" = false
+  for id in "$P" "$H"; do
+    [[ "$id" =~ ^[0-9a-f]{40}$ ]]
+    test "$(git rev-parse --verify "$id^{commit}")" = "$id"
+  done
+  audit=$(mktemp -d)
+  printf 'Audit directory %s\n' "$audit"
+  git show -s --format='%H %T' "$P" "$H" > "$audit/commits"
+  git merge-base --all "$P" "$H" > "$audit/bases"
+  git rev-list --left-right --count "$P...$H" > "$audit/counts"
+  # Stop if public history already includes the tested commit.
+  read -r public_only swarm_only < "$audit/counts"
+  printf 'Public-only commits %s, swarm-only commits %s\n' "$public_only" "$swarm_only"
+  test "$swarm_only" -gt 0
+  git diff --no-ext-diff --no-textconv --ignore-submodules=none -M \
+    --name-status "$P" "$H" > "$audit/changes"
+
+  status=0
+  git merge-tree --write-tree --name-only --no-messages "$P" "$H" \
+    > "$audit/merge" || status=$?
+  case "$status" in
+    0|1) ;;
+    *) exit "$status" ;;
+  esac
+  IFS= read -r projected < "$audit/merge"
+  expected=$(git rev-parse --verify "$H^{tree}")
+  tail -n +2 "$audit/merge" | sort -u > "$audit/conflicts"
+  git diff --no-ext-diff --no-textconv --ignore-submodules=none --no-renames \
+    --name-only "$expected" "$projected" | sort -u > "$audit/delta"
+  comm -23 "$audit/delta" "$audit/conflicts" > "$audit/other-differences"
+  wc -l "$audit/conflicts" "$audit/other-differences"
+  test "$status" = 0
+  test "$projected" = "$expected"
+)
+```
+
+Record the exit status and retain the output with the [candidate
+receipts](candidate-receipt-plan-0.10.0.md). Any failure stops the proposed
+handoff. A conflicted result is diagnostic only. Review both lists, including
+paths Git merged without reporting a conflict. For example, restoring
+`runtime/src/document/diagnostics.rs` alongside `diagnostics/mod.rs` would
+give one Rust module two definitions. Check any apparent rename against
+the actual blobs.
+
+Reconcile necessary content in the swarm through review. If either pin
+changes, repeat the comparison and refresh the packet. A new candidate
+needs its own proof. A matching projection establishes tree equality for
+this local calculation only. Keep the independent public checks and the
+actual parent and tree verification below.
 
 ## Procedure (executed only after a future #325 Option C decision)
 
 ### 1. Freeze and name the candidate in `adze-swarm`
 
-- Select one exact swarm commit `H` (tree, dirty state, toolchain, and
-  feature profile recorded) and regenerate the #881 promotion packet for it:
-  `cargo run -q -p xtask -- promotion-packet --source <H> --public-target <public-tip> --version 0.10.0 --output docs/release`, then the `--check` form.
-- Recompute divergence read-only: `git rev-list --left-right --count <public-tip>...<H>`
-  and `git merge-base <public-tip> <H>`. Record both; do not relabel an older
-  receipt as this candidate's receipt.
-- Record the required aggregate results (`Rust Small Result`,
-  `Product Proof Result`) for the exact candidate head. Local proof is not
-  landed public proof.
+- Select one clean swarm commit `H` and record its tree, toolchain and
+  feature profiles. Follow [packet regeneration in section 6](candidate-receipt-plan-0.10.0.md)
+  with the exact public tip `P`. Pass the same ordered `--receipt` inputs to
+  generation and `--check`. An empty packet can reproduce byte for byte
+  while providing no evidence for the proposed release.
+- Repeat the local tree check above against the current public tip. Stop
+  if either commit differs from the reviewed pair or the check fails.
+- Record both required results (`Rust Small Result`, `Product Proof Result`)
+  with the actual integration and landed identities. Keep cheaper PR admission
+  and local tests separate from those results.
 
 ### 2. Record the authorization
 
@@ -81,19 +147,24 @@ time and must be recomputed, not reused.
 - Base: the exact public tip recorded in step 1. Head: a branch whose tip is
   the exact swarm candidate commit `H` (pushed to the public repo only under
   the step 2 authorization; this design document pushes nothing).
-- Merge with a merge commit, never squash or rebase, so the resulting commit
-  `M` has the candidate's ancestry intact.
+- Check the live base and head immediately before merging. If either moved,
+  stop and return to the audit. Use a merge commit to preserve ancestry.
 
 ### 5. Two-parent verification (required before calling it landed)
 
-All of the following must hold for the merge commit `M`; any failure stops
-the procedure and is reported, not repaired by force-push:
+Read back the public merge result. Set `M` to its full commit SHA, with
+`P` and `H` still pinned to the reviewed pair. Check the actual object.
 
 ```bash
-git cat-file -p M                 # shows exactly two parent lines
-git rev-list --parents -n 1 M     # exactly: M <parent1> <parent2>
-git rev-parse M^{tree}            # equals the candidate tree from step 1
-git diff M^{tree} <candidate-tree>  # empty
+(
+  set -euo pipefail
+  export GIT_NO_REPLACE_OBJECTS=1
+  [[ "$M" =~ ^[0-9a-f]{40}$ ]]
+  test "$(git rev-list --parents -n 1 "$M")" = "$M $P $H"
+  actual=$(git rev-parse --verify "$M^{tree}")
+  expected=$(git rev-parse --verify "$H^{tree}")
+  test "$actual" = "$expected"
+)
 ```
 
 - Parent 1 is the pre-promotion public tip from step 1.
@@ -105,7 +176,7 @@ git diff M^{tree} <candidate-tree>  # empty
 
 ### 6. Restore the squash-only policy
 
-- Immediately after verification, restore
+- Immediately after verification, or on any stop after step 3, restore
   `allow_merge_commit=false`, `allow_rebase_merge=false`,
   `allow_squash_merge=true`, and record the restored settings readback.
 - The merge-commit window is a candidate-time exception, not a standing
@@ -113,11 +184,14 @@ git diff M^{tree} <candidate-tree>  # empty
 
 ### 7. Rollback (if verification or checks fail)
 
-- Before step 6, abandon the promotion branch; public `main` is untouched.
-- After a landed `M`, rollback is a revert of `M` on public `main` through
-  the normal (restored, squash) pull-request path, recorded under #325.
-  History is never rewritten on the public repo: no force-push, no
-  `filter-branch`/`filter-repo`, no ref deletion to undo a promotion.
+- If the merge outcome is uncertain, check the public PR and `main` before
+  any retry. Record the observed state under #325 and stop if unresolved.
+- If no merge occurred, abandon the proposed promotion. Restore any changed
+  settings under step 6.
+- Once `M` lands, public `main` has changed even if step 5 fails. Restore the
+  policy, then have the authorized operator take any necessary revert of
+  `M` through the normal protected PR path, preserving the public first
+  parent. Record the result under #325. Never rewrite public history.
 
 ## Explicit non-claims
 

@@ -294,6 +294,8 @@ struct Run {
     piece: Option<StackEntry>,
     /// False after a reduction the table could not complete.
     trusted: bool,
+    /// Where in the text the run stopped.
+    reached: usize,
 }
 
 impl Run {
@@ -923,6 +925,7 @@ impl Parser {
                             errors,
                             piece: None,
                             trusted,
+                            reached: position,
                         };
                     }
                     break;
@@ -1000,6 +1003,7 @@ impl Parser {
             errors,
             piece,
             trusted,
+            reached: position,
         }
     }
 

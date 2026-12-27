@@ -1,251 +1,78 @@
-# Adze Test Strategy
+# How Adze is tested
 
-## Overview
+A test in Adze has to show that something a user relies on works. The number
+of tests isn't the goal. A feature is Stable only when its claim, the command
+that proves it, the CI job, the examples and the known limits agree. The
+[support tiers](../status/SUPPORT_TIERS.md) record that for each feature.
 
-This document outlines the test strategy for Adze's Rust-native parser
-toolchain. The goal is not to claim blanket Tree-sitter parity; it is to prove
-the advertised product surfaces:
+## Test each layer for what it owns
 
-- Rust types define the grammar.
-- Generated parsers return typed AST values through `grammar::parse()`.
-- `parse_document()` returns the canonical document for tooling.
-- GLR conflict handling is deterministic and honest about ambiguity.
-- Diagnostics, Tree-sitter-compatible projections, queries, JSON, CLI, WASM,
-  and broader grammar support are promoted only when their support-tier rows
-  have repeatable proof commands.
+A grammar passes through several crates before it becomes a parser. Test a
+bug in the first layer that gets it wrong. A failure there is small and easy
+to read.
 
-## Test Categories
+| Layer | What its tests should show |
+| --- | --- |
+| `adze-ir` | A grammar is validated, and helper rules keep its meaning. |
+| `adze-glr-core` | FIRST and FOLLOW sets, states and actions are correct, and real conflicts are kept. |
+| `adze-tablegen` | A compressed table gives the same actions as the original. |
+| `adze-tool` | Rust types become the intended grammar, and a bad grammar gives a clear error. |
+| `adze` | Input becomes the right typed value, document or diagnostic. |
+| CLI and examples | A new project builds and runs the way the documentation says. |
 
-### 1. Unit Tests (Per Module)
+A user-visible change also needs a test at the end of the chain. A correct
+table is no help if the generated code reads it wrongly.
 
-#### IR Module (`adze-ir`)
-- [ ] Grammar construction and validation
-- [ ] Symbol ID allocation and management
-- [ ] Field ID ordering and validation
-- [ ] Token pattern parsing and validation
-- [ ] Precedence and associativity handling
-- [ ] Fragile token marking
-- [ ] Alias sequence management
-- [ ] Production ID generation
+## Choose the kind of test
 
-#### GLR Core Module (`adze-glr-core`)
-- [ ] FIRST set computation correctness
-- [ ] FOLLOW set computation correctness
-- [ ] LR(0) item generation
-- [ ] LR(1) lookahead propagation
-- [ ] Closure computation
-- [ ] GOTO function correctness
-- [ ] Conflict detection (shift/reduce, reduce/reduce)
-- [ ] GLR fork point identification
-- [ ] State merging logic
+**Example tests** check one input and its exact result. Start here. Compare
+the whole value or the error's position. `is_ok()` alone passes when a parser
+stops early or builds the wrong tree.
 
-#### Table Generation Module (`adze-tablegen`)
-- [ ] Action table encoding/decoding
-- [ ] Goto table compression
-- [ ] Small vs large table selection
-- [ ] Row displacement algorithm
-- [ ] Default reduction optimization
-- [ ] Run-length encoding
-- [ ] Symbol remapping
-- [ ] Table dimension validation
-- [ ] Bit-level encoding verification
+**Property tests** use `proptest` to check a rule over many generated inputs.
+They suit round trips, such as compressing and reading a table, and
+comparisons between two implementations.
 
-### 2. Property-Based Tests
+**Snapshots** use `insta` for generated code and long output. Review a changed
+snapshot against what you expect, because accepting it makes the new output
+the expected one.
 
-Using `proptest` or `quickcheck`:
-- [ ] Grammar generation with random rules
-- [ ] Parse table compression/decompression round-trips
-- [ ] Action encoding preserves semantics
-- [ ] State ID mapping consistency
-- [ ] Symbol metadata invariants
+**Reference comparisons** in [`golden-tests/`](../../golden-tests/README.md)
+check recorded data and selected Tree-sitter behavior. They cover the parts
+listed there and don't show general Tree-sitter parity.
 
-### 3. Golden File Tests
+**Fuzz targets** in [`fuzz/`](../../fuzz/fuzz_targets) and
+[`runtime/fuzz/`](../../runtime/fuzz) search for crashes and hangs. A scheduled job also replays and mutates inputs through generated
+parsers. A clean run covers only the inputs it tried.
 
-Compare the supported compatibility subset against Tree-sitter's output:
-- [ ] Grammar JSON generation
-- [ ] Parse table binary format
-- [ ] NODE_TYPES JSON format
-- [ ] Language struct memory layout
-- [ ] Compressed table format
-- [ ] Symbol name arrays
-- [ ] Field name ordering
+**Clean project tests** create a new crate and build it as a user would. They
+catch missing features and dependencies that the workspace hides. Samples in
+several guides are built this way by
+[`guide_samples.rs`](../../xtask/tests/guide_samples.rs).
 
-### 4. Differential Testing
+**Benchmarks** measure time and don't decide correctness. See
+[how to benchmark a parser change](../guides/PERFORMANCE_BENCHMARKING.md).
 
-Run both implementations and compare:
-- [ ] Parse same input with both parsers
-- [ ] Compare parse trees
-- [ ] Compare error recovery behavior
-- [ ] Compare incremental parsing results
-- [ ] Compare syntax highlighting queries
+## Make a passing test mean something
 
-### 5. Grammar Corpus Tests
+- See the test fail for the right reason before you fix the bug.
+- Check that the command ran the test. A misspelled filter runs zero tests
+  and still exits successfully.
+- Test with the features a user would enable. `--all-features` can hide a
+  problem in a smaller set.
+- Include input that should fail, and check what the error says and where.
+- For an ambiguous grammar, check the selected tree and that repeated parses
+  select it again.
 
-Test with real-world grammars:
-- [ ] JSON grammar
-- [ ] JavaScript grammar
-- [ ] Python grammar
-- [ ] Rust grammar
-- [ ] C grammar
-- [ ] Go grammar
-- [ ] Ruby grammar
-- [ ] TypeScript grammar
+## Know what isn't covered
 
-For each grammar:
-- [ ] Grammar loads correctly
-- [ ] Parse tables generate without errors
-- [ ] Language struct validates
-- [ ] Can parse simple examples
-- [ ] Can parse complex real-world files
-- [ ] Performance is comparable
+These remain goals, not guarantees:
 
-### 6. Fuzzing
+- checking every grammar and backend against Tree-sitter
+- parsing large real-world projects for each bundled language
+- failing CI when a parser becomes slower
+- long fuzzing runs on every change
 
-#### Grammar Fuzzing
-- [ ] Generate random grammars
-- [ ] Ensure no panics during table generation
-- [ ] Verify table compression doesn't corrupt data
-
-#### Input Fuzzing
-- [ ] Fuzz parser with random inputs
-- [ ] Ensure no crashes or panics
-- [ ] Verify error recovery doesn't infinite loop
-
-#### Table Fuzzing
-- [ ] Corrupt compressed tables
-- [ ] Ensure graceful error handling
-- [ ] No memory safety issues
-
-### 7. Performance Tests
-
-#### Benchmarks
-- [ ] Grammar compilation time
-- [ ] Table compression time
-- [ ] Parse table size
-- [ ] Parsing throughput
-- [ ] Memory usage
-- [ ] Incremental parsing speed
-
-#### Regression Tests
-- [ ] Track performance over time
-- [ ] Alert on significant slowdowns
-- [ ] Compare with C implementation
-
-### 8. Integration Tests
-
-#### Build System
-- [ ] build.rs integration works
-- [ ] Multiple grammars in one project
-- [ ] Cross-compilation support
-- [ ] WASM target support
-
-#### Runtime Integration
-- [ ] Extract trait works correctly
-- [ ] Error collection and reporting
-- [ ] Span tracking accuracy
-- [ ] Node navigation APIs
-
-### 9. ABI Compatibility Tests
-
-#### Language Struct
-- [ ] Size matches C struct exactly
-- [ ] Field offsets are correct
-- [ ] Pointer alignment is correct
-- [ ] Can be passed through FFI
-
-#### Function Tables
-- [ ] Lexer function signature matches
-- [ ] External scanner ABI matches
-- [ ] All callbacks work correctly
-
-### 10. Error Handling Tests
-
-#### Grammar Errors
-- [ ] Ambiguous grammar detection
-- [ ] Undefined symbol references
-- [ ] Circular rule dependencies
-- [ ] Invalid precedence declarations
-
-#### Runtime Errors
-- [ ] Parse errors are reported correctly
-- [ ] Recovery produces valid trees
-- [ ] Timeout handling works
-- [ ] Memory limits are respected
-
-## Test Infrastructure
-
-### Continuous Testing
-- Run all unit tests on every commit
-- Run integration tests on every PR
-- Nightly fuzzing runs
-- Weekly performance regression tests
-
-### Test Data Management
-- Corpus of test grammars
-- Known-good parse outputs
-- Binary format test vectors
-- Performance baseline data
-
-### Test Utilities
-- Grammar builder DSL for tests
-- Parse tree comparison functions
-- Binary diff tools for tables
-- Performance profiling harness
-
-## Coverage Goals
-
-- Unit test coverage: >95%
-- Integration test coverage: >90%
-- Grammar corpus coverage: 100% of popular languages
-- Fuzzing: 24 hours without issues
-- Zero panics in any test scenario
-
-## Validation Criteria
-
-Before any release:
-1. All tests must pass
-2. No performance regressions >5%
-3. Memory usage comparable to C version
-4. Successfully parse all corpus files
-5. Fuzzing finds no new issues
-
-## Test Development Process
-
-1. **Test First**: Write tests before implementation
-2. **Golden Files**: Capture supported Tree-sitter-compatible outputs as references
-3. **Incremental**: Test each layer independently
-4. **Automate**: All tests must be automated
-5. **Document**: Each test should explain what it validates
-
-## Critical Test Scenarios
-
-### Parser Generation
-- Grammar with 10,000+ rules
-- Deeply nested grammar rules
-- Highly ambiguous grammars
-- Grammars with extensive precedence
-
-### Runtime Parsing
-- 10MB+ source files
-- Deeply nested code structures
-- Pathological input patterns
-- Unicode edge cases
-
-### Table Compression
-- Maximum compression ratio
-- Minimum table size
-- Compression determinism
-- Decompression speed
-
-## Next Steps
-
-1. Set up property-based testing framework
-2. Create or import grammar corpus fixtures for the documented compatibility subset
-3. Build golden file test infrastructure
-4. Implement differential testing harness
-5. Set up fuzzing infrastructure
-6. Create performance benchmarking suite
-
-This testing approach should make support-tier claims auditable. A surface is
-not Stable because many tests exist; it is Stable only when the user-facing
-claim, proof command, CI lane, examples, and known limitations agree.
+[Known failures](../status/KNOWN_RED.md) lists excluded and failing areas.
+[AGENTS.md](../../AGENTS.md#proof-and-landing) says which checks a change
+needs, and the [CI inventory](../ci/inventory.md) says where they run.
