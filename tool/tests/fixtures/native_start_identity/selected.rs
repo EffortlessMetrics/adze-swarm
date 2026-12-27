@@ -129,12 +129,13 @@ fn imported_immediate_token() {
             (bang.kind(), bang.is_named(), bang.byte_range()),
             ("!", false, 0..1)
         );
+        // The token before a mistake stays, also when nothing follows it.
+        let first = native.child(0).unwrap();
+        assert_eq!(
+            (first.kind(), first.is_named(), first.byte_range()),
+            ("\"!\"", false, 0..1)
+        );
         if input != "!" {
-            let first = native.child(0).unwrap();
-            assert_eq!(
-                (first.kind(), first.is_named(), first.byte_range()),
-                ("\"!\"", false, 0..1)
-            );
             let last = native.child(if input == "! x" { 2 } else { 1 }).unwrap();
             let span = input.find('x').unwrap()..input.rfind('x').unwrap() + 1;
             assert_eq!(
@@ -154,7 +155,7 @@ fn imported_immediate_token() {
                 "(entry (ERROR (UNEXPECTED ' ')))",
                 Some((1, 1..2)),
             ),
-            "!" => ("(entry (MISSING))", "(ERROR)", Some((0, 1..1))),
+            "!" => ("(entry (MISSING))", "(ERROR)", Some((1, 1..1))),
             _ => unreachable!(),
         };
         assert_eq!(native.to_sexp(), adze_sexp);
@@ -168,7 +169,7 @@ fn imported_immediate_token() {
             assert_eq!(problem.byte_range(), span);
             if span.is_empty() {
                 assert!(ts.is_error() && !ts.is_missing());
-                assert_eq!((native.child_count(), ts.child_count()), (1, 1));
+                assert_eq!((native.child_count(), ts.child_count()), (2, 1));
             } else {
                 let error = ts.child(1).unwrap();
                 assert!(error.is_error() && !error.is_missing());

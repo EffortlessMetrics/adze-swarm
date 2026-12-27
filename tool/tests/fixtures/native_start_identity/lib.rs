@@ -121,7 +121,7 @@ mod candidate_fault {
         assert_eq!(diagnostic.byte_span(), 3..3, "{diagnostic:?}");
         assert_eq!(diagnostic.found.as_deref(), Some("end of input"));
         assert!(diagnostic.expected.iter().any(|s| s == "qq" || s == "rr"));
-        assert!(!diagnostic.expected.iter().any(|s| s == "end"));
+        assert!(!diagnostic.expected.iter().any(|s| s == "end of input"));
         for errors in [
             parse_with_identity::<Counted>(source, language, Some(&id)).unwrap_err(),
             doc.ast::<Counted>().unwrap_err(),
@@ -181,7 +181,7 @@ mod candidate_fault {
                         if source == "x; " && language.lex_fn.is_some() {
                             (2..3, " ", &["qq", "rr"])
                         } else {
-                            (1..2, ";", &["end"])
+                            (1..2, ";", &["end of input"])
                         };
                     assert_eq!(
                         diagnostic.byte_span(),
@@ -429,7 +429,7 @@ mod candidate_fault {
                     diagnostic.expected.iter().any(|s| s == "qq" || s == "rr"),
                     "{diagnostic:?}"
                 );
-                assert!(!diagnostic.expected.iter().any(|s| s == "end"));
+                assert!(!diagnostic.expected.iter().any(|s| s == "end of input"));
                 for errors in [
                     parse_with_identity::<Counted>(source, language, Some(&id)).unwrap_err(),
                     doc.ast::<Counted>().unwrap_err(),
@@ -632,7 +632,8 @@ mod tests {
                 assert_eq!(selected.utf8_text().unwrap(), *word);
                 let bad = parse(&format!("{word}hello")).unwrap();
                 assert_ne!(bad.outcome(), ParseOutcome::Complete, "{word}hello");
-                assert_eq!(bad.diagnostics()[0].byte_span(), 0..1);
+                // The whole word is wrong, not its first letter.
+                assert_eq!(bad.diagnostics()[0].byte_span(), 0..word.len() + 5);
             }
         }
         for input in ["ifhello", "forhello"] {
@@ -1426,7 +1427,7 @@ mod checked {
             let errors = conditional::parse(source).unwrap_err();
             assert_eq!(errors.len(), 1, "{errors:?}");
             assert_eq!((errors[0].start, errors[0].end), (start, start + 1));
-            assert_eq!(errors[0].expected, vec!["\"other\"", "if"]);
+            assert_eq!(errors[0].expected, vec!["if", "other"]);
             assert!(
                 matches!(&errors[0].reason,ParseErrorReason::UnexpectedToken(message) if message.starts_with('$')),
                 "{errors:?}"
@@ -1438,7 +1439,7 @@ mod checked {
                 (diagnostic.start_byte, diagnostic.end_byte),
                 (start, start + 1)
             );
-            assert_eq!(diagnostic.expected, vec!["\"other\"", "if"]);
+            assert_eq!(diagnostic.expected, vec!["if", "other"]);
             assert_eq!(diagnostic.found.as_deref(), Some("$"));
             assert_eq!(
                 doc.tree().root().grammar_id().0,

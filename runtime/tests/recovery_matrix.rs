@@ -82,7 +82,7 @@ fn object_like_cases() -> Vec<ObjectLikeRecoveryCase> {
         ObjectLikeRecoveryCase {
             label: "multiline invalid value after colon",
             source: "{\n name: nope\n}",
-            byte_span: 9..10,
+            byte_span: 9..13,
             expected_token: "number",
         },
         ObjectLikeRecoveryCase {

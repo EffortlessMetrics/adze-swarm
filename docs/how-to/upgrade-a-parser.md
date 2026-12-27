@@ -335,6 +335,21 @@ an extra element. Remove code that filtered those elements out.
 `VisitorAction::Stop` now ends the walk. It used to skip only the current
 node. Return `VisitorAction::SkipChildren` to keep the old behavior.
 
+#### Results of `GrammarValidator`
+
+These changes affect code that calls `adze_ir::GrammarValidator` itself:
+
+- `ValidationWarning` has a new variant, `UnreachableRule`, and is now
+  `#[non_exhaustive]`. Add a `_ =>` arm to a `match` on it. Unreachable rules
+  used to arrive as `UnusedToken`, which now names only tokens.
+- `CyclicRule` is reported only when rules can derive themselves without any
+  other input, such as `a: b` with `b: a`. Every recursive grammar used to get
+  this error.
+- `InvalidRegex` is reported for a malformed regex, and for one that uses
+  lookaround, backreferences or anchors or can match empty text. Only an empty
+  pattern used to be reported.
+- Extras and the word token no longer count as unused.
+
 ### `Spanned` comparisons
 
 `adze::Spanned<T>` implements `PartialEq`, `Eq` and `Hash` in 0.10.0 when

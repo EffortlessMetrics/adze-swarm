@@ -30,6 +30,10 @@ impl SourceNode {
             children: 0..0,
         }
     }
+
+    pub(super) fn is_leaf(&self) -> bool {
+        self.children.is_empty()
+    }
 }
 
 #[derive(Debug)]

@@ -38,11 +38,9 @@ pub(super) fn check(project: &Path, grammar: &Path, input: &Path, document: &Val
     let status = document["metadata"]["outcome"].as_str().unwrap();
     let expected_summary = match source.as_str() {
         "1 + @" => {
-            assert_eq!(status, "failed");
-            assert_eq!(diagnostics.len(), 2);
-            assert_eq!(diagnostics[1]["found"], "end of input");
-            assert_eq!(diagnostics[1]["start_byte"], 5);
-            "Parse failed, 2 errors, 2 diagnostics"
+            assert_eq!(status, "recovered");
+            assert_eq!(diagnostics.len(), 1);
+            "Parse recovered, 1 error, 1 diagnostic"
         }
         "7 +" | "7 +\r\n  " => "Parse recovered, 1 error, 1 diagnostic",
         _ => "Parse failed, 1 error, 1 diagnostic",

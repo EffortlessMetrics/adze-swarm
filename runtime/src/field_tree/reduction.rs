@@ -4,7 +4,14 @@ use std::sync::Arc;
 
 /// Builder functions for creating nodes during parsing
 impl ParsedNode {
-    /// Create a node from a reduce action
+    /// Create a node from a reduce action.
+    ///
+    /// Every node it returns has `is_named` set to true. [`TSLanguage`] here
+    /// doesn't record which symbols are named.
+    #[deprecated(
+        since = "0.10.0",
+        note = "marks every node as named; read the nodes of `adze::document` instead"
+    )]
     pub fn from_reduction(
         symbol: TSSymbol,
         production_id: u16,
@@ -58,7 +65,7 @@ impl ParsedNode {
             is_extra: false,
             is_error: false,
             is_missing: false,
-            is_named: true, // TODO: Get from symbol metadata
+            is_named: true,
             language: Some(language),
         }
     }

@@ -6,29 +6,9 @@ Err(
     [
         ParseError {
             reason: UnexpectedToken(
-                "1; expected one of: if",
+                "123; expected one of: if",
             ),
             start: 0,
-            end: 1,
-            expected: [
-                "if",
-            ],
-        },
-        ParseError {
-            reason: UnexpectedToken(
-                "2; expected one of: if",
-            ),
-            start: 1,
-            end: 2,
-            expected: [
-                "if",
-            ],
-        },
-        ParseError {
-            reason: UnexpectedToken(
-                "3; expected one of: if",
-            ),
-            start: 2,
             end: 3,
             expected: [
                 "if",

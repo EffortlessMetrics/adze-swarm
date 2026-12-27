@@ -82,9 +82,9 @@ mod tests {
         parser.set_language(language().unwrap()).unwrap();
         for (source, outcome, diagnostic) in [
             ("1 + 2 * 3", ParseOutcome::Complete, None),
-            ("1 +", ParseOutcome::Failed, Some(3..3)),
+            ("1 +", ParseOutcome::Recovered, Some(3..3)),
             ("1 + 2 3", ParseOutcome::Recovered, Some(6..7)),
-            ("1 +\n🍋", ParseOutcome::Failed, Some(4..8)),
+            ("1 +\n🍋", ParseOutcome::Recovered, Some(4..8)),
             ("2 + 2147483648", ParseOutcome::Complete, None),
         ] {
             let document = grammar::parse_document(source).unwrap();

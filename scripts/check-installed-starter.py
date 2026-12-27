@@ -137,19 +137,13 @@ def expected_parse(source, stdout, stderr, expected):
                 f"unexpected parser output for {source!r}")
         return
     if source == "1 + @":
-        messages = (
-            'unexpected token "@", expected one of: number at 1:5 (bytes 4..5)\n1 + @\n    ^\n'
-            'unexpected end of input, expected one of: number at 1:6 (bytes 5..5)\n1 + @\n     ^\n'
-        )
+        message = 'unexpected token "@", expected one of: number at 1:5 (bytes 4..5)\n1 + @\n    ^\n'
     else:
         require(source in ("9 - 2", "9 ~ 2"), f"unknown rejection probe {source!r}")
-        tokens = '"*", "+", end' if source == "9 - 2" else '"*", "+", "-", end'
-        messages = (
-            f'unexpected token "{source[2]}", expected one of: {tokens} at 1:3 (bytes 2..3)\n{source}\n  ^\n'
-            f'unexpected token "2", expected one of: {tokens} at 1:5 (bytes 4..5)\n{source}\n    ^\n'
-        )
-    require(not stdout and stderr.replace(b"\r\n", b"\n") == messages.encode("utf-8"),
-            f"expected exactly two diagnostics for {source!r}")
+        tokens = "*, +, end of input" if source == "9 - 2" else "*, +, -, end of input"
+        message = f'unexpected token "{source[2]}", expected one of: {tokens} at 1:3 (bytes 2..3)\n{source}\n  ^\n'
+    require(not stdout and stderr.replace(b"\r\n", b"\n") == message.encode("utf-8"),
+            f"expected exactly one diagnostic for {source!r}")
 
 
 def grammar_edits(original):
@@ -414,14 +408,18 @@ def cli_expectations(source, before_alias):
         addition = ("Expr_Add", 0, 9, number(0), space(1), ('"+"', 2, 3), space(3), ("Expr", 4, 9, product))
         expected = ("Expr", 0, 9, addition)
     elif source == "1 + @":
-        outcome = "failed"
-        expected = ("end", 4, 5)
-        problems = [("@", 4, 5, ["number"], 4), ("end of input", 5, 5, ["number"], 4)]
+        # The first operand survives, and a missing number stands in for "@".
+        outcome = "recovered"
+        addition = ("Expr_Add", 0, 5, number(0), space(1), ('"+"', 2, 3), space(3), ("end", 4, 5),
+                    ("Expr", 5, 5, ("end", 5, 5)))
+        expected = ("Expr", 0, 5, addition)
+        problems = [("@", 4, 5, ["number"], 4)]
     elif source == "9 ~ 2" and before_alias:
         outcome = "recovered"
-        expected = ("Expr", 0, 5, digit(0), space(1), ("end", 2, 3), space(3), ("end", 4, 5))
-        choices = ['"*"', '"+"', '"-"', 'end']
-        problems = [("~", 2, 3, choices, 2), ("2", 4, 5, choices, 4)]
+        # A missing operator stands in for "~". The first one declared is used.
+        addition = ("Expr_Add", 0, 5, number(0), space(1), ("end", 2, 3), ("end", 3, 3), space(3), number(4))
+        expected = ("Expr", 0, 5, addition)
+        problems = [("~", 2, 3, ["*", "+", "-", "end of input"], 2)]
     else:
         require(source == "9 ~ 2", "unknown CLI rehearsal input")
         sub = ("Expr_Sub", 0, 5, number(0), space(1), ("_/[-~]/", 2, 3), space(3), number(4))
@@ -453,7 +451,7 @@ def expected_cli_document(source, stdout, *, before_alias=False):
                     "expected distinct error node IDs")
             error_ids[start] = node["id"]
         has_error = error or any(child["flags"]["has_error"] for child in children)
-        require(node["grammar_kind"] == kind and flags["error"] is error and flags["missing"] is False
+        require(node["grammar_kind"] == kind and flags["error"] is error and flags["missing"] is (error and start == end)
                 and flags["has_error"] is has_error and flags["extra"] is (kind == r"_/\s+/")
                 and flags["terminal"] is (not children)
                 and node["text"] == (None if children else source[start:end]),

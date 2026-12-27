@@ -827,15 +827,16 @@ fn generated_parser_multi_error_diagnostics_are_ordered() {
     let cases = [
         Case {
             label: "typed AST contract repeated bad tokens",
-            source: "1 + @ @",
+            source: "@ + @",
             parse: |source| {
                 adze_example::typed_ast_contract::grammar::parse(source)
                     .map(|_: adze_example::typed_ast_contract::grammar::Expr| ())
             },
         },
         Case {
-            label: "fielded precedence repeated bad tokens",
-            source: "1+@+@",
+            // A garbled tail such as `+@+@` is one mistake; these are two.
+            label: "fielded precedence separate bad tokens",
+            source: "1+@2+@3",
             parse: |source| {
                 adze_example::fielded_precedence_typed_cst_contract::grammar::parse(source)
                     .map(|_: adze_example::fielded_precedence_typed_cst_contract::grammar::Expr| ())
@@ -944,7 +945,7 @@ fn generated_parser_multi_error_diagnostics_are_not_duplicated() {
         },
         Case {
             label: "object-like repeated structural errors",
-            source: "{ name 1 bad }",
+            source: "{ name 1, other 2 }",
             clean_source: "{ name: 1 }",
             parse: |source| {
                 adze_example::object_like_contract::grammar::parse(source)
@@ -1005,7 +1006,12 @@ fn generated_parser_multi_error_diagnostics_are_not_duplicated() {
         }
 
         let document = (case.document)(case.source).expect("bad syntax yields a document");
-        assert_eq!(document.outcome(), ParseOutcome::Failed, "{}", case.label);
+        // The deterministic parser keeps what it read between the mistakes.
+        let outcome = match route {
+            EngineDispatch::DeterministicLr => ParseOutcome::Recovered,
+            _ => ParseOutcome::Failed,
+        };
+        assert_eq!(document.outcome(), outcome, "{}", case.label);
         assert_eq!(document.diagnostics().len(), errors.len(), "{}", case.label);
         // Check the exact initial cause. Later delimiter/EOF presentation
         // equivalence is a separate #875 requirement, not proved by this test.
@@ -1173,11 +1179,11 @@ fn generated_words_parser_error_contract_is_feature_stable() {
         Case {
             label: "invalid ASCII token before keyword",
             source: "123",
-            byte_span: 0..1,
+            byte_span: 0..3,
             start_line: 1,
             start_column: 1,
             end_line: 1,
-            end_column: 2,
+            end_column: 4,
             expected: &["if"],
         },
         Case {
@@ -1193,11 +1199,11 @@ fn generated_words_parser_error_contract_is_feature_stable() {
         Case {
             label: "invalid uppercase word continuation",
             source: "if HELLO",
-            byte_span: 3..4,
+            byte_span: 3..8,
             start_line: 1,
             start_column: 4,
             end_line: 1,
-            end_column: 5,
+            end_column: 9,
             expected: &["identifier"],
         },
     ];
@@ -1305,11 +1311,11 @@ fn generated_csv_list_parser_error_contract_is_feature_stable() {
         Case {
             label: "invalid ASCII token before first list item",
             source: "123",
-            byte_span: 0..1,
+            byte_span: 0..3,
             start_line: 1,
             start_column: 1,
             end_line: 1,
-            end_column: 2,
+            end_column: 4,
             expected: &[IDENT_NAME],
         },
         Case {
@@ -1320,7 +1326,7 @@ fn generated_csv_list_parser_error_contract_is_feature_stable() {
             start_column: 6,
             end_line: 1,
             end_column: 7,
-            expected: &["end"],
+            expected: &["end of input"],
         },
     ];
 
@@ -1418,11 +1424,11 @@ fn generated_object_like_parser_error_contract_is_feature_stable() {
         Case {
             label: "missing object opener before entry",
             source: "name: 1",
-            byte_span: 0..1,
+            byte_span: 0..4,
             start_line: 1,
             start_column: 1,
             end_line: 1,
-            end_column: 2,
+            end_column: 5,
             expected: &["{"],
         },
         Case {
@@ -1468,21 +1474,21 @@ fn generated_object_like_parser_error_contract_is_feature_stable() {
         Case {
             label: "invalid value after colon",
             source: "{ name: nope }",
-            byte_span: 8..9,
+            byte_span: 8..12,
             start_line: 1,
             start_column: 9,
             end_line: 1,
-            end_column: 10,
+            end_column: 13,
             expected: &["number"],
         },
         Case {
             label: "multiline invalid value after colon",
             source: "{\n name: nope\n}",
-            byte_span: 9..10,
+            byte_span: 9..13,
             start_line: 2,
             start_column: 8,
             end_line: 2,
-            end_column: 9,
+            end_column: 12,
             expected: &["number"],
         },
         Case {
