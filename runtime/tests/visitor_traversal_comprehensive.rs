@@ -619,10 +619,9 @@ fn dfs_early_stop_limits_visits() {
     let walker = TreeWalker::new(&source);
     let mut v = LimitVisitor::new(2);
     walker.walk(&tree, &mut v);
-    // DFS Stop prevents descent into subtrees but siblings still proceed.
-    // root(Continue) -> a(Stop) -> mid(Stop) -> d(Stop) = 4 visits
+    // root(Continue) -> a(Stop) = 2 visits
     // Without stop we'd visit all 6 nodes.
-    assert_eq!(v.count, 4);
+    assert_eq!(v.count, 2);
 }
 
 #[test]

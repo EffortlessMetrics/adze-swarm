@@ -15,7 +15,8 @@ from pathlib import Path
 import subprocess
 import sys
 
-from rehearse_spec_system import ADVISORY, CASES
+from rehearse_spec_system import CASES
+from spec_graph import ADVISORY
 import spec_system_ledger as ledger
 
 RULES = {layer: {code for _, kind, _, _, code, _ in CASES if kind == layer} - ADVISORY

@@ -137,6 +137,9 @@ for publication and install verification.
   `try_extract` and document projections (#1474, #1480). Use the existing
   syntax document for deeper inputs. The legacy `Extract::extract` method
   still panics when conversion fails.
+- `NODE_TYPES.json` now lists visible pattern tokens and external tokens, such
+  as `number` or `indent`. Other rows already referred to them. Literals that
+  share a spelling have one row (#863).
 - A variant with one named field that refers to another rule, such as
   `Pair { inner: Pair }`, now has its own node in the document tree and
   `NODE_TYPES.json`. In an enum `Item` it is `Item_Pair`, and the
@@ -199,6 +202,11 @@ for publication and install verification.
 - **Repetition traversal**: exact aux-tail selection and atomic `try_normalize` accounting for nested `RepeatOne` (#1059, #1062, #1089, #1093)
 - **Macro hygiene**: scoped `WithLeaf` rewrite and hygienic fallible bindings (#1086, #1091)
 - **Delimited repetitions**: multi-element separator lists (for example `alpha, beta, gamma`) generate tables and extract exact items instead of being rejected at the first delimiter (#1095)
+- A field named like a typed handle's constructor (`cast` or `try_cast`) no
+  longer breaks the build. Its generated accessor has a numbered name, such as
+  `cast_1()`. The field name in trees and queries is unchanged. When two names
+  give the same typed handle name, the choice no longer depends on the order in
+  which a grammar was assembled (#1165).
 - **Nested grammar semantics**: nested grammar.js constructs keep their admitted semantics in conversion, and unsupported constructs such as `ALIAS` are rejected explicitly instead of being silently dropped (#1076)
 - **ABI safety**: generated ABI construction rejects right-hand sides longer than the child-count limit instead of silently truncating them (#1077)
 - `glr_query` predicates compare source text. They used to compare symbol
@@ -218,6 +226,24 @@ for publication and install verification.
   `language()` that returns the language instead of a null pointer. A grammar or table
   it cannot use becomes a `compile_error!` with the reason (#897).
 - `adze-gen info --node-types` prints the generated node types (#897).
+- `GLRParser::expected_symbols` lists the symbols the parser can act on. It used
+  to list every token, so error messages called the rejected token expected.
+  `ErrorReporter` positions count whitespace between tokens (#897).
+- `#match?` accepts a verbose regex that ends in a comment, such as
+  `(?x)foo # word` (#897).
+- `Highlighter::highlight` returns disjoint ranges in source order. Nested
+  captures could color text that nothing matched or lose the inner range (#897).
+- `TreeWalker` ends the walk at `VisitorAction::Stop`, as documented and as
+  `BreadthFirstWalker` does. It used to visit the remaining siblings. Return
+  `SkipChildren` to skip one subtree (#897).
+- `ConflictResolver` no longer reports one shift shared by several rules as a
+  conflict, and prefers the higher static precedence between two reductions (#897).
+- `validate_parse_table` reports repeated actions and reductions to rules that
+  the table does not have (#897).
+- `.parsetable` files hash the whole grammar, not only rule shapes, and flag
+  external scanners only when the grammar has some (#897).
+- Grammar and conflict diagrams show rule names instead of `rule_N`, and the
+  dependency graph follows nested symbols (#897).
 - **Bool leaf variants**: variant-level `#[adze::leaf(text = "true")]` variants extract by token kind instead of panicking during enum-variant determination (#1107)
 - **Parse-error diagnostics**: GLR CSV parse errors report expected tokens and distinct multi-error diagnostics, and a trailing list delimiter is reported at the delimiter itself (#1097)
 - **CLI build/init**: `adze build` works outside a Cargo build script (no undocumented `OUT_DIR` requirement), `adze-gen init` is retired and points users to `adze init`, and `adze parse` failures surface the runner's root cause instead of an opaque exit code (#1079, #1080, #1099)

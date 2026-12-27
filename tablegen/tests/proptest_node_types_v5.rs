@@ -394,21 +394,26 @@ proptest! {
         );
     }
 
-    // 2.5 Node count equals visible rules plus string tokens
+    // 2.5 Node count equals named kinds plus string tokens
     #[test]
-    fn c2_count_equals_visible_plus_string_tokens(
-        (grammar, visible, _, str_toks, ..) in grammar_strategy()
+    fn c2_count_equals_named_kinds_plus_string_tokens(
+        (grammar, visible, _, str_toks, re_toks, _) in grammar_strategy()
     ) {
         let types = parse_node_types(
             &NodeTypesGenerator::new(&grammar).generate().unwrap(),
         );
-        let expected = visible.len() + str_toks.len();
+        // A rule and a pattern token of the same name share one row.
+        let named: HashSet<&String> = visible
+            .iter()
+            .chain(re_toks.iter().map(|(name, _)| name))
+            .collect();
+        let expected = named.len() + str_toks.len();
         prop_assert_eq!(
             types.len(),
             expected,
-            "expected {} entries (visible={} + string_tokens={}), got {}",
+            "expected {} entries (named={} + string_tokens={}), got {}",
             expected,
-            visible.len(),
+            named.len(),
             str_toks.len(),
             types.len()
         );
@@ -509,12 +514,13 @@ proptest! {
     // 4.1 All type names come from grammar names or fallback
     #[test]
     fn c4_type_names_from_grammar(
-        (grammar, visible, _, str_toks, ..) in grammar_strategy()
+        (grammar, visible, _, str_toks, re_toks, _) in grammar_strategy()
     ) {
         let types = parse_node_types(
             &NodeTypesGenerator::new(&grammar).generate().unwrap(),
         );
         let mut valid: HashSet<String> = visible.into_iter().collect();
+        valid.extend(re_toks.into_iter().map(|(name, _)| name));
         for (_, pattern) in &str_toks {
             valid.insert(pattern.clone());
         }
@@ -660,23 +666,27 @@ proptest! {
         }
     }
 
-    // 5.4 'named' true only for rules (not string tokens)
+    // 5.4 'named' true only for rules and pattern tokens
     #[test]
-    fn c5_named_true_only_for_rules(
-        (grammar, visible, _, str_toks, ..) in grammar_strategy()
+    fn c5_named_true_only_for_rules_and_pattern_tokens(
+        (grammar, visible, _, str_toks, re_toks, _) in grammar_strategy()
     ) {
         let types = parse_node_types(
             &NodeTypesGenerator::new(&grammar).generate().unwrap(),
         );
-        let visible_set: HashSet<&str> = visible.iter().map(|s| s.as_str()).collect();
+        let named_set: HashSet<&str> = visible
+            .iter()
+            .chain(re_toks.iter().map(|(name, _)| name))
+            .map(|s| s.as_str())
+            .collect();
         let str_set: HashSet<&str> = str_toks.iter().map(|(_, p)| p.as_str()).collect();
         for entry in &types {
             let name = entry.get("type").and_then(|v| v.as_str()).unwrap_or("");
             let named = entry.get("named").and_then(|v| v.as_bool()).unwrap_or(false);
             if named {
                 prop_assert!(
-                    visible_set.contains(name) || name.starts_with("rule_"),
-                    "named=true but '{}' is not a visible rule",
+                    named_set.contains(name) || name.starts_with("rule_"),
+                    "named=true but '{}' is not a visible rule or pattern token",
                     name
                 );
             }

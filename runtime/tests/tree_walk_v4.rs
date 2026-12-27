@@ -242,7 +242,7 @@ fn dfs_skip_at_root_visits_only_root() {
 }
 
 #[test]
-fn dfs_stop_halts_in_subtree() {
+fn dfs_stop_halts_entire_walk() {
     let source = b"abc";
     let root = interior(5, vec![leaf(2, 0, 1), leaf(3, 1, 2), leaf(4, 2, 3)]);
     let mut sv = StopOnSymbol {
@@ -250,8 +250,7 @@ fn dfs_stop_halts_in_subtree() {
         visited: Vec::new(),
     };
     TreeWalker::new(source).walk(&root, &mut sv);
-    // DFS: stop returns from walk_node(2) but siblings still visited
-    assert_eq!(sv.visited, vec![5, 2, 3, 4]);
+    assert_eq!(sv.visited, vec![5, 2]);
 }
 
 #[test]

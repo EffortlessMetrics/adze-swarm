@@ -1080,7 +1080,10 @@ impl Parser {
         {
             // The parser's sentinel is not part of the scanner's source.
             let source = &lexer.input[..lexer.input.len() - 1];
-            match external.scan(source, position, lex_mode.external_lex_state) {
+            let valid = external
+                .scanner
+                .valid_slots(state, lex_mode.external_lex_state);
+            match external.scan(source, position, &valid) {
                 Ok(None) => {}
                 Ok(Some(token)) => {
                     let symbol = external.scanner.column(token.slot);

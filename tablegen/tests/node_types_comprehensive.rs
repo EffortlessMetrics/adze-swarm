@@ -1384,10 +1384,12 @@ fn grammar_only_tokens_no_rules() {
     );
 
     let nodes = generate_and_parse(&g);
-    // Only string tokens appear (regex tokens are excluded from anonymous output)
-    assert_eq!(nodes.len(), 1);
+    // The literal is anonymous and the pattern token is a named node.
+    assert_eq!(nodes.len(), 2);
     assert_eq!(nodes[0]["type"].as_str(), Some("+"));
     assert_eq!(nodes[0]["named"], false);
+    assert_eq!(nodes[1]["type"].as_str(), Some("num"));
+    assert_eq!(nodes[1]["named"], true);
 }
 
 // ---------------------------------------------------------------------------

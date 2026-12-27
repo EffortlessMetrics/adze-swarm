@@ -332,7 +332,7 @@ fn parse_streaming_inner(
         }
     };
 
-    let mut parsed = materialize_roots(
+    let mut parsed = materialize_roots_with_extras(
         &forest,
         forest.view().roots(),
         language,
@@ -366,7 +366,6 @@ pub fn materialize_streaming_forest(
         language,
         parse_table,
         grammar,
-        &SkippedExtras::default(),
     )
 }
 
@@ -377,6 +376,18 @@ const MAX_SUMMARY_NODES: usize = 1 << 20;
 // Callers supplying fixed tokens know the required physical end. Filter
 // those candidates before projecting, ranking or enumerating ambiguities.
 fn materialize_roots(
+    forest: &adze_glr_core::Forest,
+    roots: &[u32],
+    language: &'static TSLanguage,
+    parse_table: &ParseTable,
+    grammar: &Grammar,
+) -> Result<StreamingGlrParseResult, GlrError> {
+    let extras = SkippedExtras::default();
+    materialize_roots_with_extras(forest, roots, language, parse_table, grammar, &extras)
+}
+
+/// Also place the visible extras that the lexer skipped back into the trees.
+fn materialize_roots_with_extras(
     forest: &adze_glr_core::Forest,
     roots: &[u32],
     language: &'static TSLanguage,

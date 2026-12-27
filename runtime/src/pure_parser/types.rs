@@ -64,22 +64,18 @@ pub(super) struct ExternalState {
 }
 
 impl ExternalState {
-    /// Scan from the committed state. `enabled` has one bit per slot.
+    /// Scan from the committed state. `valid` has one entry per slot.
     ///
     /// A token in a slot that the parser cannot use is no token.
     pub(super) fn scan(
         &mut self,
         source: &[u8],
         position: usize,
-        enabled: u16,
+        valid: &[bool],
     ) -> Result<Option<ScannedToken>, InvalidToken> {
         if self.oversized {
             return Err(InvalidToken::ScannerState);
         }
-        let slots = self.scanner.language().external_token_count as usize;
-        let valid: Vec<bool> = (0..slots)
-            .map(|slot| slot < 16 && enabled >> slot & 1 != 0)
-            .collect();
         self.pending = None;
         if let Some(state) = &self.committed {
             self.scanner
@@ -88,7 +84,7 @@ impl ExternalState {
         }
         let Some(token) = self
             .scanner
-            .scan(source, position, &valid)
+            .scan(source, position, valid)
             .filter(|token| valid.get(token.slot) == Some(&true))
         else {
             return Ok(None);

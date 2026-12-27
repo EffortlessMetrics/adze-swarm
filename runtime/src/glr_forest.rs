@@ -265,7 +265,11 @@ pub fn forest_to_parse_tree(forest: &ForestNode) -> ParseNode {
     }
 }
 
-/// Convert a forest node to parse trees for all alternatives.
+/// Convert a forest node to one parse tree per alternative of that node.
+///
+/// Only the given node's own alternatives are listed. Every ambiguous node
+/// below it uses its first alternative, because listing all combinations grows
+/// exponentially with the number of ambiguous nodes.
 pub fn forest_to_parse_trees(forest: &ForestNode) -> Vec<ParseNode> {
     match forest {
         ForestNode::Terminal {

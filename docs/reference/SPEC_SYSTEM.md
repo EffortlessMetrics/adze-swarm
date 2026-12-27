@@ -194,15 +194,18 @@ checks path ownership, requirement links and the pilot claim limits.
 
 The adapter reads the working tree, including uncommitted edits. Under
 `target/cargo-allow/`, `spec-graph.json` records the inputs, content digests,
-declarations, edges and findings. `spec-graph-worklist.json` contains
-repairs if validation failed. Otherwise it distinguishes requirements with
-outstanding implementation from those without a slice. A clean graph can
+declarations, edges and findings. `spec-graph-worklist.json` lists the
+repairs first. Unless a finding other than an overlap makes the graph
+unreliable, it also distinguishes requirements with outstanding
+implementation from those without a slice. A clean graph can
 have open work. The digest identifies these inputs only. For a receipt,
 also record the clean source commit and tree.
 
 Use `scripts/spec-system.sh explain ADZE-SPEC-0003` to inspect the original
 artifact fields and the attached `spec_graph`. For qualified requirements
 and slice IDs the wrapper returns the relevant declarations directly.
+An overlap elsewhere is printed to stderr and does not stop an explanation.
+Any other structural finding does.
 A failure in either inventory makes the full check fail even if the other
 report is complete. If bootstrap fails, check the command status and logs
 before reading output. The graph does not execute runtime proof commands.

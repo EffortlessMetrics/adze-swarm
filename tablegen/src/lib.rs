@@ -37,16 +37,20 @@ pub mod external_scanner;
 /// External scanner code generation (v2, improved).
 pub mod external_scanner_v2;
 /// Producer-owned canonical selected-node field projection programs.
+#[doc(hidden)]
 pub mod field_projection;
 /// Canonical field semantic schema derived from (possibly normalized) grammars.
+#[doc(hidden)]
 pub mod field_schema;
 /// Language builder for generating static parsers
 pub mod generate;
 /// Helper utilities for table generation
+#[doc(hidden)]
 pub mod helpers;
 /// Language code generation from parse tables.
 pub mod language_gen;
 /// Lexer generation utilities
+#[doc(hidden)]
 pub mod lexer_gen;
 /// Lexical metadata propagation into generated ABI artifacts (#924).
 pub(crate) mod lexical_abi;

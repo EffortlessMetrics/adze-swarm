@@ -9,7 +9,6 @@ non_goals = ["No changes to the native layout, support tier, deployed artifacts 
 return_conditions = ["Recheck both language builders, last representable rows and generated parser consumers when column domains, field packing or reader widths change."]
 owned_seams = [
     "tablegen/src/abi_limits.rs",
-    "tablegen/src/lib.rs",
     "tablegen/tests/alias_handling_comprehensive.rs",
     "tablegen/tests/language_gen_proptest.rs",
     "tablegen/tests/language_struct_comprehensive.rs",
@@ -17,6 +16,7 @@ owned_seams = [
     "tablegen/tests/public_symbol_map_comprehensive.rs",
 ]
 shared_seams = [
+    "tablegen/src/lib.rs",
     "tablegen/src/generate.rs",
     "tablegen/src/abi_builder.rs",
     "tablegen/src/abi_builder/fields.rs",
