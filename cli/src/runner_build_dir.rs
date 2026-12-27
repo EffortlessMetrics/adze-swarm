@@ -21,6 +21,17 @@ const MAX_BYTES: u64 = 2 << 30;
 /// Cargo target selection the user already made. It wins over this directory.
 const TARGET_DIR_VARIABLES: [&str; 2] = ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"];
 
+/// Directories Cargo creates for the dev profile, below the target directory or
+/// below a build target's own directory inside it.
+const BUILD_DIRECTORIES: [&str; 6] = [
+    "debug",
+    "debug/deps",
+    "debug/build",
+    "debug/.fingerprint",
+    "debug/examples",
+    "debug/incremental",
+];
+
 /// One run's use of the shared directory. Dropping it removes the files built
 /// for that run's own package, then releases the directory.
 pub(crate) struct RunnerBuildDir {
@@ -61,16 +72,7 @@ impl RunnerBuildDir {
         let target = home.join("target");
         let claimed = (|| -> std::io::Result<Option<File>> {
             std::fs::create_dir_all(&home)?;
-            // Cargo fails on a target that is a file, and a link could lead
-            // outside the private root. Leave either one as we found it.
-            match std::fs::symlink_metadata(&target) {
-                Ok(found) if !found.is_dir() => {
-                    return Err(std::io::Error::other("its target is not a directory"));
-                }
-                Ok(_) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
-            }
+            refuse_non_directory(&target)?;
             let lock = OpenOptions::new()
                 .create(true)
                 .truncate(false)
@@ -91,6 +93,11 @@ impl RunnerBuildDir {
             std::fs::create_dir_all(&target)?;
             if !allows_execution(&target) {
                 return Err(std::io::Error::other("the filesystem is mounted noexec"));
+            }
+            for base in std::iter::once(target.clone()).chain(subdirectories(&target)) {
+                for dir in BUILD_DIRECTORIES {
+                    refuse_non_directory(&base.join(dir))?;
+                }
             }
             accepts_files(&target)?;
             for dir in subdirectories(&target) {
@@ -226,6 +233,27 @@ fn allows_execution(dir: &Path) -> bool {
 #[cfg(not(target_os = "linux"))]
 fn allows_execution(_dir: &Path) -> bool {
     true
+}
+
+/// Cargo fails where it needs a directory and finds a file, and a link could
+/// lead outside the private root. The caller leaves either one as it is.
+fn refuse_non_directory(path: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(found) if found.is_dir() => Ok(()),
+        Ok(_) => Err(std::io::Error::other(format!(
+            "{} is not a directory",
+            path.display()
+        ))),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Create, write and remove a file, which also catches a full disk or quota
@@ -373,6 +401,21 @@ mod tests {
             std::os::unix::fs::symlink(elsewhere.path(), &target).unwrap();
             assert!(claim(root.path(), 1).is_none());
             assert_eq!(std::fs::read(&file).unwrap(), b"mine");
+        }
+    }
+
+    #[test]
+    fn test_file_in_place_of_a_build_directory_is_refused_and_kept() {
+        for base in ["", "some-triple"] {
+            for dir in super::BUILD_DIRECTORIES {
+                let root = tempfile::tempdir().unwrap();
+                let claimed = claim(root.path(), 1 << 20).unwrap();
+                let file = claimed.target.join(base).join(dir);
+                drop(claimed);
+                write(file.clone(), 3);
+                assert!(claim(root.path(), 1 << 20).is_none(), "{}", file.display());
+                assert_eq!(std::fs::read(&file).unwrap(), [0; 3]);
+            }
         }
     }
 

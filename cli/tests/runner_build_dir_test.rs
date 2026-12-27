@@ -5,6 +5,7 @@ use predicates::prelude::*;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+const UNTRUSTED_ROOT: &str = "cache root is not private and trusted";
 const USER_TARGET: &str = "left to the user's Cargo settings";
 
 /// Never written: the CLI must keep intermediate files in its own directory.
@@ -78,6 +79,42 @@ fn compiled_runtime(cache: &Path) -> Vec<(PathBuf, SystemTime)> {
     found
 }
 
+/// Every parent belongs to root or to us and others cannot replace its entries.
+#[cfg(unix)]
+fn has_trusted_ancestors(cache: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let us = tempfile::tempdir()
+        .unwrap()
+        .path()
+        .metadata()
+        .unwrap()
+        .uid();
+    cache.ancestors().skip(1).all(|dir| {
+        let found = dir.symlink_metadata().unwrap();
+        let sticky_root = found.uid() == 0 && found.mode() & 0o1000 != 0;
+        found.is_dir()
+            && [0, us].contains(&found.uid())
+            && (found.mode() & 0o022 == 0 || sticky_root)
+    })
+}
+
+/// A plain text search: a false positive fails the test instead of passing it.
+#[cfg(unix)]
+fn cargo_configuration_names_a_target(cache: &Path) -> bool {
+    let home = std::env::var_os("CARGO_HOME").map_or_else(
+        || Path::new(&std::env::var_os("HOME").unwrap()).join(".cargo"),
+        PathBuf::from,
+    );
+    cache
+        .ancestors()
+        .skip(1)
+        .map(|dir| dir.join(".cargo"))
+        .chain([home])
+        .flat_map(|dir| [dir.join("config"), dir.join("config.toml")])
+        .filter_map(|path| std::fs::read_to_string(path).ok())
+        .any(|text| text.contains("target-dir") || text.contains("include"))
+}
+
 #[cfg(unix)] // Other platforms refuse the directory until its ACL is checked.
 #[test]
 fn test_repeated_parse_keeps_dependencies_and_follows_every_grammar_edit() {
@@ -109,8 +146,14 @@ fn test_repeated_parse_keeps_dependencies_and_follows_every_grammar_edit() {
     // an owner other than root, and Cargo home can set a target directory. The
     // tests below cover both fallbacks; reuse itself needs an eligible host.
     let log = String::from_utf8_lossy(&first.get_output().stderr);
-    for reason in ["cache root is not private and trusted", USER_TARGET] {
-        if log.contains(reason) {
+    for (reason, expected) in [
+        // The CLI looks at the root only if the target is left to it.
+        (USER_TARGET, cargo_configuration_names_a_target(&cache)),
+        (UNTRUSTED_ROOT, !has_trusted_ancestors(&cache)),
+    ] {
+        // Decided here independently, so a CLI that always opts out fails.
+        assert_eq!(log.contains(reason), expected, "{reason}: {log}");
+        if expected {
             assert!(files_below(&cache).is_empty());
             eprintln!("NOT TESTED: kept dependencies are unavailable on this host: {reason}");
             return;
@@ -211,17 +254,17 @@ fn test_configured_target_directory_is_left_to_cargo() {
 }
 
 /// Every host builds in a temporary directory here: either the root is refused
-/// or its target is. The parse succeeds and the existing file is untouched.
+/// or the file below is found where Cargo needs a directory. The parse succeeds and the existing file is untouched.
 #[test]
 fn test_unusable_directory_falls_back_to_a_temporary_build() {
     let temp = tempfile::tempdir().unwrap();
     let cache = temp.path().join("cache");
     let home = cache.join(concat!("runner-deps-", env!("CARGO_PKG_VERSION")));
-    let target = home.join("target");
-    std::fs::create_dir_all(&home).unwrap();
+    let blocker = home.join("target/debug/deps");
+    std::fs::create_dir_all(blocker.parent().unwrap()).unwrap();
     #[cfg(unix)]
     std::fs::set_permissions(&cache, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
-    std::fs::write(&target, "mine").unwrap();
+    std::fs::write(&blocker, "mine").unwrap();
     cargo_bin_cmd!("adze")
         .args(["init", "calc", "--output"])
         .arg(temp.path())
@@ -232,6 +275,8 @@ fn test_unusable_directory_falls_back_to_a_temporary_build() {
     parse(&temp.path().join("calc/src/grammar.rs"), &input, &cache)
         .success()
         .stdout(predicate::str::contains("Expr_Add"));
-    assert_eq!(files_below(&cache), [target.as_path()]);
-    assert_eq!(std::fs::read(&target).unwrap(), b"mine");
+    let mut files = files_below(&cache);
+    files.retain(|path| *path != home.join("lock"));
+    assert_eq!(files, [blocker.as_path()]);
+    assert_eq!(std::fs::read(&blocker).unwrap(), b"mine");
 }
