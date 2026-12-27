@@ -403,20 +403,25 @@ fn materialize_roots(
     let root = best.tree.clone();
 
     let ambiguities = if trees > 1 {
-        // Count only different parses toward the limit, and bound the trees
-        // visited to find them.
-        let mut visits = (MAX_SUMMARY_NODES / best.stats.node_count.max(1)).max(2);
-        let limit = Driver::MAX_ACTIVE_STACKS.min(visits);
+        // Count only different parses toward the limit, and bound the total
+        // size of the trees visited to find them. Losing trees can be much
+        // larger than the selected one. Always visit two.
+        let mut visits = 0usize;
+        let mut nodes = 0usize;
         let mut alternatives = Vec::new();
         let mut known = ahash::AHashMap::new();
         'roots: for (root_id, _, trees) in &mut forests {
             let span = view.span(*root_id);
             for index in 0..trees.count()? {
-                if visits == 0 || alternatives.len() == limit {
+                if alternatives.len() == Driver::MAX_ACTIVE_STACKS {
                     break 'roots;
                 }
-                visits -= 1;
                 let Built { tree, stats } = trees.tree(index)?;
+                visits += 1;
+                nodes = nodes.saturating_add(stats.node_count);
+                if visits > 2 && nodes > MAX_SUMMARY_NODES {
+                    break 'roots;
+                }
                 let entry = known.entry((
                     subtree_selection_key(&tree),
                     tree.dynamic_prec,

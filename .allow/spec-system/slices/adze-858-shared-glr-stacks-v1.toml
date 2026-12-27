@@ -9,6 +9,7 @@ non_goals = ["No change to lexical commitment, recovery policy, conflict resolut
 return_conditions = ["Repeat the tree count, bounded refusal, recovery, scanner snapshot and selection checks after changing reductions, head merging, forest packing or ranking."]
 owned_seams = [
     "glr-core/src/driver/graph.rs",
+    "glr-core/src/driver/tests.rs",
     "glr-core/tests/support/trees.rs",
     "runtime/src/glr_streaming_runtime/packed.rs",
 ]
