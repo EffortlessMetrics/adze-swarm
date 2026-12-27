@@ -485,7 +485,7 @@ struct PanicSite {
     /// `production` | `test_only` | `out_of_scope` | `external` | `unknown`.
     scope: String,
     /// `receipted` | `ceiling_debt` | `advisory` | `unscanned_family` |
-    /// `external` | `unresolved_source`.
+    /// `ambiguous_location` | `external` | `unresolved_source`.
     ledger: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     receipt: Option<String>,
