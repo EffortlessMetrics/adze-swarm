@@ -1,5 +1,6 @@
 //! Load the CLI's Rust input once. Analysis, generation and Markdown must
 //! agree on the modules and the files that no output may replace.
+use crate::nesting;
 use adze_tool::pure_rust_builder::{BuildOptions, BuildResult, build_parser_from_expanded_file};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use proc_macro2::Span;
@@ -120,11 +121,19 @@ fn directory(path: &Path) -> &Path {
 
 // Both #[path] and ordinary modules resolve relative to the import site.
 // A hard link in a different directory can have a different finite subtree.
-#[derive(PartialEq, Eq)]
 struct ActiveModule {
     file: same_file::Handle,
     parent: PathBuf,
     child_suffix: PathBuf,
+    depth: usize,
+}
+
+impl ActiveModule {
+    fn is_same(&self, other: &Self) -> bool {
+        self.file == other.file
+            && self.parent == other.parent
+            && self.child_suffix == other.child_suffix
+    }
 }
 
 struct Loader {
@@ -148,20 +157,25 @@ impl Loader {
             // does not. Resolve aliases before comparing ancestors.
             parent: parent.join(".").canonicalize()?,
             child_suffix: children.strip_prefix(parent)?.to_owned(),
+            depth: 0,
         };
         ensure!(
-            !self.active.contains(&active),
+            !self.active.iter().any(|module| module.is_same(&active)),
             "circular module import: {}",
             path.display()
         );
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("Could not read grammar file: {}", path.display()))?;
+        // An imported file is read and later walked below its importers.
+        let outer = self.active.iter().map(|module| module.depth).sum();
+        let depth =
+            nesting::check(&text, outer).map_err(|error| syntax_error(path, &text, &error))?;
         let mut file = syn::parse_file(&text).map_err(|error| syntax_error(path, &text, &error))?;
         self.inputs.push(Input {
             path: path.to_owned(),
             span: file.span(),
         });
-        self.active.push(active);
+        self.active.push(ActiveModule { depth, ..active });
         let mut modules = Modules {
             loader: self,
             source: path,

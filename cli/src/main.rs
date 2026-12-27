@@ -17,6 +17,7 @@ mod grammar_analysis;
 mod grammar_docs;
 mod grammar_output;
 mod grammar_source;
+mod nesting;
 mod parse_diagnostics;
 mod runner_build_dir;
 mod runner_cache;
@@ -219,7 +220,7 @@ fn main() -> Result<()> {
             }
         }
     }
-    let result = run_cli();
+    let result = nesting::with_parser_stack(run_cli);
     #[cfg(target_os = "linux")]
     if let Err(error) = &result
         && let Some(signal) = error
