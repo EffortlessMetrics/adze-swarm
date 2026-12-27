@@ -93,8 +93,8 @@ pub fn skip(
 ///
 /// Higher levels bind more tightly. In the [expression grammar](macro@grammar)
 /// the prefix `~` binds before `^`, so `~pi^2` means `(~pi)^2`.
-/// To specify how an operator chains, use [left](macro@prec_left) or
-/// [right](macro@prec_right) associativity.
+/// Levels go up to 32767. To specify how an operator chains, use
+/// [left](macro@prec_left) or [right](macro@prec_right) associativity.
 pub fn prec(
     _attr: proc_macro::TokenStream,
     item: proc_macro::TokenStream,
@@ -142,7 +142,7 @@ pub fn prec_right(
 ///
 /// ```rust,ignore
 /// #[adze::grammar("statements")]
-/// mod statements {
+/// pub mod statements {
 ///     #[adze::language]
 ///     pub enum Statement {
 ///         #[adze::prec_dynamic(1)]
@@ -150,8 +150,11 @@ pub fn prec_right(
 ///         Multiply(Value, #[adze::leaf(text = "*")] (), Value, #[adze::leaf(text = ";")] ()),
 ///     }
 ///
-///     pub struct Name(#[adze::leaf(pattern = r"[a-z]+")] String);
-///     pub struct Value(Name);
+///     pub struct Name(#[adze::leaf(pattern = r"[a-z]+")] pub String);
+///     pub struct Value(pub Name);
+///
+///     #[adze::extra]
+///     struct Whitespace(#[adze::leaf(pattern = r"\s")] ());
 /// }
 /// ```
 pub fn prec_dynamic(

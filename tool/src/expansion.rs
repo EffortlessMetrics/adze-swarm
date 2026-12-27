@@ -650,7 +650,7 @@ impl Precedence {
             return Err(syn::Error::new(
                 expr.span(),
                 format!(
-                    "Expected integer literal for {description}. Use #[adze::{name}(123)] with zero or a positive integer up to 4294967295."
+                    "Expected integer literal for {description}. Use #[adze::{name}(123)] with zero or a positive integer up to 32767."
                 ),
             ));
         };

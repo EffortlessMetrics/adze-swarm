@@ -21,7 +21,7 @@ The `()` in each node stands for the operator token.
 ## Choose a grouping
 
 Put one attribute on each operator variant that needs a precedence level.
-Operators in the same group can share a level.
+Operators in the same group can share a level. The highest level is 32767.
 
 | Goal | Attribute | Example |
 | --- | --- | --- |

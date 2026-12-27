@@ -1,7 +1,33 @@
 use super::GrammarJsConverter;
 use super::JsRule;
 use adze_ir::{Associativity, Grammar, PrecedenceKind, Symbol, SymbolId};
-use anyhow::Result;
+use anyhow::{Context, Result};
+
+/// A level outside the table's range must fail instead of wrapping, because a
+/// wrapped level is negative and reverses the grouping.
+pub(super) fn static_level(value: i32) -> Result<PrecedenceKind> {
+    i16::try_from(value)
+        .map(PrecedenceKind::Static)
+        .with_context(|| {
+            format!(
+                "precedence level {value} is out of range: use a level from {} to {}",
+                i16::MIN,
+                i16::MAX
+            )
+        })
+}
+
+pub(super) fn dynamic_score(value: i32) -> Result<PrecedenceKind> {
+    i8::try_from(value)
+        .map(|score| PrecedenceKind::Dynamic(i16::from(score)))
+        .with_context(|| {
+            format!(
+                "dynamic precedence {value} is out of range: use a score from {} to {}",
+                i8::MIN,
+                i8::MAX
+            )
+        })
+}
 
 impl GrammarJsConverter {
     pub(super) fn convert_rule_body(
@@ -33,21 +59,21 @@ impl GrammarJsConverter {
                 grammar,
                 lhs,
                 content,
-                Some(PrecedenceKind::Static(*value as i16)),
+                Some(static_level(*value)?),
                 None,
             ),
             JsRule::PrecLeft { value, content } => self.convert_precedence_rule(
                 grammar,
                 lhs,
                 content,
-                Some(PrecedenceKind::Static(*value as i16)),
+                Some(static_level(*value)?),
                 Some(Associativity::Left),
             ),
             JsRule::PrecRight { value, content } => self.convert_precedence_rule(
                 grammar,
                 lhs,
                 content,
-                Some(PrecedenceKind::Static(*value as i16)),
+                Some(static_level(*value)?),
                 Some(Associativity::Right),
             ),
 
@@ -64,7 +90,7 @@ impl GrammarJsConverter {
                 grammar,
                 lhs,
                 content,
-                Some(PrecedenceKind::Dynamic(*value as i16)),
+                Some(dynamic_score(*value)?),
                 None,
             ),
         }
