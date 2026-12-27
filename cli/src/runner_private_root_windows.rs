@@ -283,8 +283,9 @@ fn check_access(dir: &Path, user: &str, private: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::prepare;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::process::Command;
+    use std::sync::{Mutex, PoisonError};
 
     fn icacls(dir: &Path, args: &[&str]) {
         let output = Command::new("icacls").arg(dir).args(args).output().unwrap();
@@ -378,30 +379,108 @@ mod tests {
         assert!(refusal(&root).contains("is a link"));
     }
 
+    /// Held while choosing and mapping a letter: tests run at the same time.
+    static LETTERS: Mutex<()> = Mutex::new(());
+
+    /// A drive letter that this test mapped. Dropping it removes the mapping,
+    /// also when an assertion fails.
+    struct Drive {
+        letter: String,
+        program: &'static str,
+        remove: &'static [&'static str],
+    }
+
+    impl Drive {
+        fn free_letter() -> String {
+            let letter = ('G'..='Z')
+                .rev()
+                .map(|letter| format!("{letter}:"))
+                .find(|letter| {
+                    let query = Command::new("net").args(["use", letter]).output().unwrap();
+                    // A disconnected network drive has a letter but no root.
+                    !Path::new(&format!(r"{letter}\")).exists() && !query.status.success()
+                });
+            letter.expect("a free drive letter")
+        }
+
+        fn subst(dir: &Path) -> Self {
+            let _choosing = LETTERS.lock().unwrap_or_else(PoisonError::into_inner);
+            let letter = Self::free_letter();
+            let output = Command::new("subst")
+                .arg(&letter)
+                .arg(dir)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            Self {
+                letter,
+                program: "subst",
+                remove: &["/D"],
+            }
+        }
+
+        fn share(name: &str) -> Result<Self, String> {
+            let _choosing = LETTERS.lock().unwrap_or_else(PoisonError::into_inner);
+            let letter = Self::free_letter();
+            let output = Command::new("net")
+                .args(["use", &letter, name, "/persistent:no"])
+                .output()
+                .unwrap();
+            if !output.status.success() {
+                return Err(format!("{output:?}"));
+            }
+            Ok(Self {
+                letter,
+                program: "net",
+                remove: &["/delete", "/y"],
+            })
+        }
+
+        fn join(&self, name: &str) -> PathBuf {
+            PathBuf::from(format!(r"{}\{name}", self.letter))
+        }
+    }
+
+    impl Drop for Drive {
+        fn drop(&mut self) {
+            let mut command = Command::new(self.program);
+            if self.program == "net" {
+                command.arg("use");
+            }
+            let _ = command.arg(&self.letter).args(self.remove).output();
+        }
+    }
+
     #[test]
-    fn test_drive_letter_is_checked_by_what_it_stands_for() {
+    fn test_substituted_drive_is_checked_by_its_directory() {
         let temp = tempfile::tempdir().unwrap();
         let shared = temp.path().join("shared");
         std::fs::create_dir(&shared).unwrap();
-        let run = |program: &str, args: &[&str]| {
-            let output = Command::new(program).args(args).output().unwrap();
-            assert!(output.status.success(), "{output:?}");
-        };
-        run("subst", &["Y:", shared.to_str().unwrap()]);
-        let accepted = prepare(Path::new(r"Y:\cache"));
+        let drive = Drive::subst(&shared);
+        prepare(&drive.join("cache")).unwrap();
         icacls(&shared, &["/grant", "*S-1-5-32-545:(DC)"]);
-        let replaceable = prepare(Path::new(r"Y:\cache"));
-        run("subst", &["Y:", "/D"]);
-        accepted.unwrap();
-        let replaceable = replaceable.unwrap_err().to_string();
-        assert!(replaceable.contains("grants S-1-5-32-545"), "{replaceable}");
+        assert!(refusal(&drive.join("cache")).contains("grants S-1-5-32-545"));
+    }
 
-        // Administrators can always map the system drive of their own machine.
-        run("net", &["use", "X:", r"\\localhost\C$"]);
-        let mapped = prepare(Path::new(r"X:\adze-cache"));
-        run("net", &["use", "X:", "/delete", "/y"]);
-        let mapped = mapped.unwrap_err().to_string();
-        assert!(mapped.contains("local drive"), "{mapped}");
-        assert!(!Path::new(r"C:\adze-cache").exists());
+    #[test]
+    fn test_network_drive_is_refused() {
+        let drive = match Drive::share(r"\\localhost\C$") {
+            Ok(drive) => drive,
+            Err(error) => {
+                // Only administrators can open this share. For them a failure
+                // here is a broken test, not a reason to pass.
+                let session = Command::new("net").arg("session").output().unwrap();
+                assert!(!session.status.success(), "{error}");
+                eprintln!("NOT TESTED: a network drive needs an administrator: {error}");
+                return;
+            }
+        };
+        let temp = tempfile::tempdir().unwrap();
+        // The random name keeps this apart from anything already on the drive.
+        let name = temp.path().file_name().unwrap().to_str().unwrap();
+        let root = drive.join(&format!("adze-cache-{name}"));
+        assert!(!root.exists());
+        assert!(refusal(&root).contains("local drive"));
+        assert!(!root.exists());
     }
 }

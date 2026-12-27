@@ -458,8 +458,9 @@ scanner cannot parse require Cargo validation. A candidate key covers the full
 configuration files or build-script inputs. Production admission requires complete dependency and
 configuration evidence.
 
-Cache-root handling requires a private owned directory with trusted ancestors
-on Unix; other ACL platforms refuse cache use until equivalent checks exist.
+This disabled executable cache and the kept dependencies use the same root
+directory, so the checks above cover both on Unix and Windows. Platforms
+without such a check use neither.
 The dormant owned-store layout has at most 32 permanent slots, 128 durable run
 tokens, and 1 GiB of reserved or published artifact bytes. A complete artifact
 allowance is recorded before writing; each namespace record and its one
