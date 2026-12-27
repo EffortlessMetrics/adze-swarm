@@ -15,12 +15,9 @@ from pathlib import Path
 import subprocess
 import sys
 
-from rehearse_spec_system import CASES
+from rehearse_spec_system import ADVISORY, CASES
 import spec_system_ledger as ledger
 
-# Two pull requests can each be right and still overlap once both have landed,
-# and no pull request check reports it. Blocking here would only turn main red.
-ADVISORY = {"seam_overlap"}
 RULES = {layer: {code for _, kind, _, _, code, _ in CASES if kind == layer} - ADVISORY
          for layer in ("pinned", "graph")}
 REPAIRS = {code: repair for _, _, _, _, code, repair in CASES}
