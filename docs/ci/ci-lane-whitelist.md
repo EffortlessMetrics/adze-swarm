@@ -57,7 +57,11 @@ The lint warns (advisory) when:
   `review_after`/`expires`,
 - a lane references a `duplicate_of` id that does not exist,
 - a lane uses a runner that has no multiplier defined,
-- a workflow file is referenced that does not exist.
+- a workflow file is referenced that does not exist,
+- a lane or an exception is past its `expires` date.
+
+CI runs the lint in advisory mode, which never fails. With
+`--mode blocking-strict`, an expired lane or exception is an error.
 
 ## Exception lifecycle
 
