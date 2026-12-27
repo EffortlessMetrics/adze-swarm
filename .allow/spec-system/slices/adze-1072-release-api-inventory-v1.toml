@@ -8,20 +8,19 @@ claim_boundary = "Bind Rust API to the release graph and the actual library prof
 non_goals = ["No public Rust path removal, tier change, platform equivalence, complete SemVer analysis, package publication, release authorization or CI expansion."]
 return_conditions = ["Recheck package, feature and artifact identity, API dispositions, downstream mutations and documented snapshot scope after an extractor or release-surface change."]
 owned_seams = [
-    "runtime/src/optimizations.rs",
     "xtask/src/release_api.rs",
     "xtask/src/release_api",
     "xtask/tests/api_consumer.rs",
-    "xtask/tests/api_consumer",
-    "policy/release-api.toml",
 ]
 shared_seams = [
+    "policy/release-api.toml",
+    "xtask/tests/api_consumer",
+    "runtime/src/optimizations.rs",
     "docs/status/api-snapshot/release-index.json",
     "docs/status/api-snapshot/adze-default.json",
     "docs/status/api-snapshot/adze-native-glr.json",
     "docs/status/api-snapshot/adze-serialization.json",
     "docs/status/api-snapshot/adze-ts-compat.json",
-    ".allow/spec-system/slices/adze-1072-documented-runtime-api-v1.toml",
     "policy/api-facade.toml",
     "xtask/src/api_facade.rs",
     "xtask/src/api_snapshot.rs",

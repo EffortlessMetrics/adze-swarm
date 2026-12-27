@@ -9,9 +9,9 @@ non_goals = ["No change to downstream trait defaults, direct infallible String, 
 return_conditions = ["Run the generated Rust and both C extraction consumers on changes to token trimming, macro-generated adapters or open Extract dispatch."]
 owned_seams = [
     "macro/tests/extraction_depth_backends.rs",
-    "macro/tests/fixtures/depth_backends/lib.rs",
 ]
 shared_seams = [
+    "macro/tests/fixtures/depth_backends/lib.rs",
     ".allow/spec-system/slices/adze-864-primitive-conversion-v1.toml",
     "runtime/tests/fallible_transforms.rs",
     "runtime/src/lib.rs",

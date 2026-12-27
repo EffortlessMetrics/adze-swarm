@@ -95,6 +95,10 @@ name = "basic"
 required-features = ["test-utils"]
 
 [[test]]
+name = "builder_comprehensive"
+required-features = ["pure-rust", "test-utils"]
+
+[[test]]
 name = "clone_independence_comprehensive"
 required-features = ["test-utils"]
 
@@ -112,6 +116,14 @@ required-features = ["test-utils", "glr"]
 
 [[test]]
 name = "glr_edge_cases"
+required-features = ["test-utils", "glr"]
+
+[[test]]
+name = "glr_mode_results"
+required-features = ["pure-rust"]
+
+[[test]]
+name = "language_mode_results"
 required-features = ["test-utils", "glr"]
 
 [[test]]

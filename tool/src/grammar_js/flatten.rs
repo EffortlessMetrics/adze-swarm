@@ -19,7 +19,7 @@ use adze_tablegen::lexer_gen::{LEXICAL_PRECEDENCE_STEP, LONGEST_MATCH_PREFIX};
 use anyhow::{Context, Result, bail, ensure};
 use indexmap::{IndexMap, IndexSet};
 use regex_syntax::hir::{Hir, HirKind};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Alternatives of one rule after expanding its choices.
 const MAX_PRODUCTIONS: usize = 4096;
@@ -29,6 +29,8 @@ const MAX_INLINE_DEPTH: usize = 32;
 const MAX_STEPS: usize = u8::MAX as usize;
 /// Expressions expanded for the whole grammar, counting every inlined copy.
 const MAX_EXPANSIONS: usize = 1 << 20;
+/// Bytes of a pattern that can match nothing.
+const MAX_NULLABLE_PATTERN: usize = 512;
 /// Whitespace yields to every token that matches at the same position.
 const SEPARATOR_PRECEDENCE: i16 = -100;
 
@@ -61,6 +63,7 @@ struct Annotations {
     associativity: Option<Associativity>,
     alias: Option<Alias>,
     fields: Vec<FieldId>,
+    dynamic: i32,
 }
 
 /// Flat productions with the precedence of each step.
@@ -115,6 +118,7 @@ pub(crate) fn lower(source: &GrammarJs, ranks: &NamedPrecedences) -> Result<Flat
     source
         .validate()
         .context("grammar.js source validation failed")?;
+    let source = &without_unused_rules(source);
     let start = source
         .rules
         .keys()
@@ -142,6 +146,12 @@ pub(crate) fn lower(source: &GrammarJs, ranks: &NamedPrecedences) -> Result<Flat
     lowering.steps.orderings = ranks
         .lists()
         .iter()
+        .filter(|list| {
+            list.iter().all(|entry| match entry {
+                NamedEntry::Rule(name) => source.rules.contains_key(name),
+                NamedEntry::Level(_) => true,
+            })
+        })
         .map(|list| {
             list.iter()
                 .filter_map(|entry| match entry {
@@ -158,6 +168,41 @@ pub(crate) fn lower(source: &GrammarJs, ranks: &NamedPrecedences) -> Result<Flat
         grammar: lowering.grammar,
         steps: lowering.steps,
     })
+}
+
+/// Drop the rules that nothing refers to, and every role that names one, as
+/// `tree-sitter generate` does. They would otherwise affect which tokens have
+/// a name of their own.
+fn without_unused_rules(source: &GrammarJs) -> GrammarJs {
+    fn visit<'a>(rule: &'a JsRule, pending: &mut Vec<&'a str>) {
+        if let JsRule::Symbol { name } = rule {
+            pending.push(name);
+        }
+        for child in children(rule) {
+            visit(child, pending);
+        }
+    }
+    let mut pending: Vec<&str> = Vec::new();
+    pending.extend(source.rules.keys().next().map(String::as_str));
+    pending.extend(source.word.as_deref());
+    for extra in &source.extras {
+        visit(extra, &mut pending);
+    }
+    let mut used = IndexSet::new();
+    while let Some(name) = pending.pop() {
+        if used.insert(name)
+            && let Some(body) = source.rules.get(name)
+        {
+            visit(body, &mut pending);
+        }
+    }
+    let mut result = source.clone();
+    result.rules.retain(|name, _| used.contains(name.as_str()));
+    let kept = |name: &String| result.rules.contains_key(name);
+    result.inline.retain(kept);
+    result.supertypes.retain(kept);
+    result.conflicts.retain(|group| group.iter().all(kept));
+    result
 }
 
 impl Lowering<'_> {
@@ -255,12 +300,6 @@ impl Lowering<'_> {
     /// Whether an extra spells out one comment without `token(...)`. The lexer
     /// skips an extra whole, so its parts are not separate nodes.
     fn compound_extra(&self, name: &str, body: &JsRule) -> bool {
-        fn is_text(rule: &JsRule) -> bool {
-            match rule {
-                JsRule::Symbol { .. } | JsRule::Field { .. } | JsRule::Alias { .. } => false,
-                _ => is_token(rule) || children(rule).iter().all(is_text),
-            }
-        }
         let declared = self
             .source
             .extras
@@ -286,8 +325,12 @@ impl Lowering<'_> {
         let label = name.map_or_else(|| "token".to_owned(), |name| format!("token '{name}'"));
         let (pattern, mut metadata) = imported_token(body)
             .with_context(|| format!("{label} cannot be expressed as one automaton"))?;
-        let (pattern, nullable) = consuming(pattern);
-        let pattern = self.absorb_blank_lines(pattern);
+        let (pattern, nullable) = consuming(pattern).with_context(|| label.clone())?;
+        let pattern = if metadata.immediate {
+            pattern
+        } else {
+            self.absorb_blank_lines(pattern)
+        };
         ensure!(
             name.is_none() || !nullable,
             "{label} can match nothing. Make the rule optional where it is used"
@@ -347,32 +390,34 @@ impl Lowering<'_> {
     }
 
     /// Tree-sitter skips whitespace inside the automaton of the next token. A
-    /// token that is itself whitespace, such as the newline that ends a Go
-    /// statement, therefore runs on to the last newline of a blank stretch.
+    /// token that can start with whitespace, such as the newline that ends a
+    /// Go statement, therefore also takes the same characters before it.
     fn absorb_blank_lines(&self, pattern: TokenPattern) -> TokenPattern {
         let TokenPattern::Regex(text) = &pattern else {
             return pattern;
         };
         let expression = text.strip_prefix(LONGEST_MATCH_PREFIX).unwrap_or(text);
-        let one_blank = regex::Regex::new(&format!(r"^(?:{expression})$")).is_ok_and(|token| {
-            let blanks = ['\n', '\r', '\t', ' '];
-            let mut matches = (0..=127u8)
-                .map(char::from)
-                .filter(|c| token.is_match(c.encode_utf8(&mut [0; 4])));
-            matches.next().is_some_and(|c| blanks.contains(&c))
-                && matches.all(|c| blanks.contains(&c))
-        });
         let skips_whitespace = self
             .source
             .extras
             .iter()
             .any(|extra| matches!(extra, JsRule::Pattern { value } if value == r"\s"));
-        if !one_blank || !skips_whitespace || expression == r"([\t-\r ])" {
+        let Ok(token) = regex::Regex::new(&format!("^(?:{expression})$")) else {
+            return pattern;
+        };
+        if !skips_whitespace || expression == r"([\t-\r ])" {
             return pattern;
         }
-        TokenPattern::Regex(format!(
-            r"{LONGEST_MATCH_PREFIX}{expression}(?:\s*{expression})?"
-        ))
+        // A line break can also begin with its carriage return.
+        let blanks: String = [("\n", "\\n"), ("\r", "\\r"), ("\t", "\\t"), (" ", " ")]
+            .iter()
+            .filter(|(blank, _)| token.is_match(blank) || token.is_match(&format!("{blank}\n")))
+            .map(|(_, escaped)| *escaped)
+            .collect();
+        if blanks.is_empty() {
+            return pattern;
+        }
+        TokenPattern::Regex(format!("{LONGEST_MATCH_PREFIX}[{blanks}]*(?:{expression})"))
     }
 
     /// Register the literals that `rule` uses.
@@ -522,11 +567,6 @@ impl Lowering<'_> {
         owner: &str,
         inlined: usize,
     ) -> Result<Vec<Production>> {
-        let annotated = |precedence: i32, associativity: Option<Associativity>| Annotations {
-            precedence: Some(precedence),
-            associativity: associativity.or(context.associativity),
-            ..context.clone()
-        };
         self.expansions += 1;
         ensure!(
             self.expansions <= MAX_EXPANSIONS,
@@ -577,46 +617,35 @@ impl Lowering<'_> {
                 let symbol = self.repeat(content, owner)?;
                 Ok(vec![single(symbol, context)])
             }
-            JsRule::Prec { value, content } => {
-                let inner = annotated(*value, None);
-                self.ranked(content, context, &inner, at_end, owner, inlined)
-            }
-            JsRule::PrecLeft { value, content } => {
-                let inner = annotated(*value, Some(Associativity::Left));
-                self.ranked(content, context, &inner, at_end, owner, inlined)
-            }
-            JsRule::PrecRight { value, content } => {
-                let inner = annotated(*value, Some(Associativity::Right));
-                self.ranked(content, context, &inner, at_end, owner, inlined)
-            }
-            JsRule::PrecDynamic { value, content } => {
-                let mut all = self.flatten(content, context, at_end, owner, inlined)?;
+            JsRule::Prec { .. }
+            | JsRule::PrecLeft { .. }
+            | JsRule::PrecRight { .. }
+            | JsRule::PrecDynamic { .. }
+            | JsRule::Alias { .. }
+            | JsRule::Field { .. } => {
+                let (own, content) = self.annotations(rule)?;
+                let mut inner = context.clone();
+                inner.precedence = own.precedence.or(inner.precedence);
+                inner.associativity = own.associativity.or(inner.associativity);
+                inner.alias = own.alias.or(inner.alias);
+                if !own.fields.is_empty() {
+                    inner.fields = own.fields;
+                }
+                let mut all = self.flatten(content, &inner, at_end, owner, inlined)?;
                 for production in &mut all {
-                    if value.unsigned_abs() > production.dynamic_precedence.unsigned_abs() {
-                        production.dynamic_precedence = *value;
+                    // The outer of two equal magnitudes counts.
+                    if own.dynamic.unsigned_abs() >= production.dynamic_precedence.unsigned_abs() {
+                        production.dynamic_precedence = own.dynamic;
+                    }
+                    // The level of a production is that of its last child. A
+                    // level that ends before the production does must not
+                    // carry past its own last child.
+                    if !at_end && let Some(last) = production.steps.last_mut() {
+                        last.precedence = context.precedence;
+                        last.associativity = context.associativity;
                     }
                 }
                 Ok(all)
-            }
-            JsRule::Alias {
-                content,
-                value,
-                named,
-            } => {
-                let mut inner = context.clone();
-                inner.alias = Some(Alias {
-                    name: value.clone(),
-                    named: *named,
-                });
-                self.flatten(content, &inner, at_end, owner, inlined)
-            }
-            JsRule::Field { name, content } => {
-                let id = self.field(name)?;
-                let mut inner = context.clone();
-                if !inner.fields.contains(&id) {
-                    inner.fields.push(id);
-                }
-                self.flatten(content, &inner, at_end, owner, inlined)
             }
             JsRule::Symbol { name } if self.inline.contains(name) => {
                 ensure!(
@@ -628,25 +657,21 @@ impl Lowering<'_> {
                     .rules
                     .get(name)
                     .with_context(|| format!("missing inline rule '{name}'"))?;
-                // An inline rule contributes its own annotations first. The
-                // reference supplies whatever the substituted children lack.
+                // The reference replaces the names inside an inline rule, and
+                // supplies the level that its last child lacks.
                 let mut all =
                     self.flatten(body, &Annotations::default(), true, owner, inlined + 1)?;
                 for production in &mut all {
                     for step in &mut production.steps {
-                        if step.alias.is_none() {
+                        if context.alias.is_some() {
                             step.alias.clone_from(&context.alias);
                         }
-                        for field in &context.fields {
-                            if !step.fields.contains(field) {
-                                step.fields.push(*field);
-                            }
+                        if !context.fields.is_empty() {
+                            step.fields.clone_from(&context.fields);
                         }
                     }
-                    if let Some(last) = production.steps.last_mut()
-                        && last.precedence.is_none()
-                    {
-                        last.precedence = context.precedence;
+                    if let Some(last) = production.steps.last_mut() {
+                        last.precedence = last.precedence.or(context.precedence);
                         last.associativity = last.associativity.or(context.associativity);
                     }
                 }
@@ -681,27 +706,51 @@ impl Lowering<'_> {
         }
     }
 
-    /// The level of a production is that of its last child. A level that ends
-    /// before the production does must not carry past its own last child.
-    fn ranked(
-        &mut self,
-        content: &JsRule,
-        outer: &Annotations,
-        inner: &Annotations,
-        at_end: bool,
-        owner: &str,
-        inlined: usize,
-    ) -> Result<Vec<Production>> {
-        let mut all = self.flatten(content, inner, at_end, owner, inlined)?;
-        if !at_end {
-            for production in &mut all {
-                if let Some(last) = production.steps.last_mut() {
-                    last.precedence = outer.precedence;
-                    last.associativity = outer.associativity;
+    /// Read the annotations written directly around one expression. They form
+    /// one record in Tree-sitter, where an outer value replaces an inner one.
+    fn annotations<'r>(&mut self, mut rule: &'r JsRule) -> Result<(Annotations, &'r JsRule)> {
+        let mut found = Annotations::default();
+        let mut dynamic = None;
+        loop {
+            let side = match rule {
+                JsRule::PrecLeft { .. } => Some(Associativity::Left),
+                JsRule::PrecRight { .. } => Some(Associativity::Right),
+                _ => None,
+            };
+            rule = match rule {
+                JsRule::Prec { value, content }
+                | JsRule::PrecLeft { value, content }
+                | JsRule::PrecRight { value, content } => {
+                    found.precedence = found.precedence.or(Some(*value));
+                    found.associativity = found.associativity.or(side);
+                    content
                 }
-            }
+                JsRule::PrecDynamic { value, content } => {
+                    dynamic = dynamic.or(Some(*value));
+                    content
+                }
+                JsRule::Alias {
+                    content,
+                    value,
+                    named,
+                } => {
+                    found.alias.get_or_insert_with(|| Alias {
+                        name: value.clone(),
+                        named: *named,
+                    });
+                    content
+                }
+                JsRule::Field { name, content } => {
+                    if found.fields.is_empty() {
+                        found.fields.push(self.field(name)?);
+                    }
+                    content
+                }
+                _ => break,
+            };
         }
-        Ok(all)
+        found.dynamic = dynamic.unwrap_or(0);
+        Ok((found, rule))
     }
 
     fn repeat(&mut self, content: &JsRule, owner: &str) -> Result<Symbol> {
@@ -801,36 +850,65 @@ impl Lowering<'_> {
             })?;
             self.grammar.word_token = Some(id);
         }
+        let separator = || LexicalMetadata {
+            immediate: false,
+            lexical_priority: SEPARATOR_PRECEDENCE * LEXICAL_PRECEDENCE_STEP,
+        };
+        let required: HashSet<SymbolId> = self
+            .grammar
+            .all_rules()
+            .flat_map(|rule| &rule.rhs)
+            .filter_map(|child| match child {
+                Symbol::Terminal(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
         for extra in &self.source.extras {
-            let id = match extra {
+            let mut id = match extra {
                 JsRule::Symbol { name } => self
                     .lexical
                     .get(name)
                     .or_else(|| self.externals.get(name))
                     .copied()
                     .with_context(|| format!("extra '{name}' must be a token"))?,
-                body if is_token(body) => {
-                    let id = self.token(body, None).context("invalid extra")?;
-                    let separator = SEPARATOR_PRECEDENCE * LEXICAL_PRECEDENCE_STEP;
-                    // A pattern that is also a token of some rule keeps the
-                    // level it has there.
-                    if !self.grammar.all_rules().any(|rule| {
-                        rule.rhs
-                            .iter()
-                            .any(|child| matches!(child, Symbol::Terminal(used) if *used == id))
-                    }) {
-                        self.grammar.set_lexical_metadata(
-                            id,
-                            LexicalMetadata {
-                                immediate: false,
-                                lexical_priority: separator,
-                            },
-                        );
+                body if is_text(body) => {
+                    let known = self.grammar.tokens.len();
+                    let id = if is_token(body) {
+                        self.token(body, None)
+                    } else {
+                        let content = Box::new(body.clone());
+                        self.token(&JsRule::Token { content }, None)
+                    }
+                    .context("invalid extra")?;
+                    // An extra without a name is skipped like whitespace. It
+                    // is only a node where a rule uses the same token.
+                    if self.grammar.tokens.len() > known
+                        && let Some(token) = self.grammar.tokens.get_mut(&id)
+                        && let TokenPattern::String(text) = &token.pattern
+                    {
+                        token.name = super::hidden_pattern_token_name(text);
+                    }
+                    if !required.contains(&id) {
+                        self.grammar.set_lexical_metadata(id, separator());
                     }
                     id
                 }
                 _ => bail!("an extra must be a token or the name of one"),
             };
+            // The parser skips every extra. A token that a rule also requires
+            // therefore gets a second symbol to skip. The lexer prefers the
+            // first one, which it only offers where the rule can take it.
+            if required.contains(&id)
+                && let Some(token) = self.grammar.tokens.get(&id).cloned()
+            {
+                let metadata = match extra {
+                    JsRule::Symbol { .. } => self.grammar.lexical_metadata_for(id),
+                    _ => separator(),
+                };
+                id = self.symbol()?;
+                self.grammar.tokens.insert(id, token);
+                self.grammar.set_lexical_metadata(id, metadata);
+            }
             if !self.grammar.extras.contains(&id) {
                 self.grammar.extras.push(id);
             }
@@ -866,26 +944,29 @@ impl Lowering<'_> {
 ///
 /// The generated lexer only returns tokens that make progress, so an empty
 /// match becomes an alternative of the rule instead.
-fn consuming(pattern: TokenPattern) -> (TokenPattern, bool) {
+fn consuming(pattern: TokenPattern) -> Result<(TokenPattern, bool)> {
     let TokenPattern::Regex(text) = &pattern else {
-        return (pattern, false);
+        return Ok((pattern, false));
     };
     let expression = text.strip_prefix(LONGEST_MATCH_PREFIX).unwrap_or(text);
     let Ok(declared) = regex_syntax::Parser::new().parse(expression) else {
-        return (pattern, false);
+        return Ok((pattern, false));
     };
     let mut hir = exact_counts(&declared);
     let nullable = hir.properties().minimum_len() == Some(0);
     if nullable {
+        // The rewrite below repeats the rest of a sequence for each part.
+        ensure!(
+            text.len() <= MAX_NULLABLE_PATTERN,
+            "a pattern that can match nothing is longer than {MAX_NULLABLE_PATTERN} bytes"
+        );
         hir = nonempty(&hir);
     }
     if hir == declared {
-        return (pattern, false);
+        return Ok((pattern, false));
     }
-    (
-        TokenPattern::Regex(format!("{LONGEST_MATCH_PREFIX}{hir}")),
-        nullable,
-    )
+    let pattern = TokenPattern::Regex(format!("{LONGEST_MATCH_PREFIX}{hir}"));
+    Ok((pattern, nullable))
 }
 
 /// `tree-sitter generate` reads `x{2,}` as exactly two, and grammars rely on
@@ -980,6 +1061,14 @@ fn join(left: &Production, right: &Production) -> Production {
     }
 }
 
+/// Whether the rule describes text only, with no part that is a node.
+fn is_text(rule: &JsRule) -> bool {
+    match rule {
+        JsRule::Symbol { .. } | JsRule::Field { .. } | JsRule::Alias { .. } => false,
+        _ => is_token(rule) || children(rule).iter().all(is_text),
+    }
+}
+
 fn is_token(rule: &JsRule) -> bool {
     matches!(
         rule,
@@ -1039,6 +1128,29 @@ fn children(rule: &JsRule) -> &[JsRule] {
         | JsRule::ImmediateToken { content } => std::slice::from_ref(content),
         JsRule::String { .. } | JsRule::Pattern { .. } | JsRule::Symbol { .. } | JsRule::Blank => {
             &[]
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::grammar_js::{Imported, import_grammar_js};
+
+    #[test]
+    fn test_the_outer_of_two_equal_dynamic_levels_counts() {
+        let dynamic = |body: &str| {
+            let source = format!(
+                "module.exports = grammar({{ name: 't', rules: {{ a: $ => ['x'].map(_ => {body})[0] }} }});"
+            );
+            let Imported::Flat(flat) = import_grammar_js(&source).unwrap() else {
+                panic!("an evaluated grammar");
+            };
+            let mut levels = flat.steps.productions.values().map(|entry| entry.dynamic);
+            levels.find(|level| *level != 0).unwrap_or(0)
+        };
+        for (outer, inner, expected) in [(-1, 1, -1), (1, -1, 1), (1, 2, 2), (0, 1, 1)] {
+            let body = format!("prec.dynamic({outer}, seq(prec.dynamic({inner}, 'a'), 'b'))");
+            assert_eq!(dynamic(&body), expected, "{body}");
         }
     }
 }

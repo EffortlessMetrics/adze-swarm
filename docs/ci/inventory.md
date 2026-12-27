@@ -22,9 +22,9 @@ See `adze-rollout-status.md` for status of each item.
 | `em-ci-routed-rust.yml` | Routed `Rust Small Result` base gate for `adze-swarm` PRs and merge groups | Active required context |
 | `cx53-rust-large-diagnostic.yml` | Manual CX53 `rust-large` probe and selected host-smoke diagnostic for #598 | Active dispatch |
 | `pr-plan.yml` | Reusable; computes LEM/band/docs_only from `xtask ci-plan` | Active reusable/dispatch only; no direct PR trigger |
-| `pr-gate.yml` | Optional plan + selected docs-only workspace formatting → `PR Planning Result`, with `ci-actuals` | Active on `merge_group`/dispatch only (#1027); supported core qualification runs once in the required routed workflow |
+| `pr-gate.yml` | Optional plan + selected docs-only workspace formatting → `PR Planning Result`, with `ci-actuals`. `Queue Admission (observed)` compares each merge group with the live pull request (#1026) and gates nothing | Active on `merge_group`/dispatch only (#1027); supported core qualification runs once in the required routed workflow |
 | `ci.yml` | Legacy public full-CI support lane; schedule/dispatch in swarm | Active scheduled/manual; already had no PR trigger at #1027 base |
-| `ci-policy.yml` | Lane whitelist, production panic ceiling, native ledger and current-v2 bootstrap checks, advisory pinned spec-system comparison, GLR invariants | Push to `main` and manual dispatch only (#1027). Download `spec-system-review` and `spec-system-rehearsal` from Source of Truth for #919. |
+| `ci-policy.yml` | Lane whitelist, production panic ceiling, native ledger and current-v2 bootstrap checks, advisory pinned spec-system comparison with its rehearsed structural rules enforced, GLR invariants | Push to `main` and manual dispatch only (#1027). Download `spec-system-review` and `spec-system-rehearsal` from Source of Truth for #919. |
 | `ripr.yml` | ripr advisory with workspace MSRV install and stub fallback | Dispatch only (#1027); no PR trigger |
 | `pure-rust-ci.yml` | Matrix-setup: ubuntu/stable on code-path PRs; full matrix on labels/dispatch | Dispatch only (#1027); no PR trigger |
 | `ts-bridge-smoke.yml` | Path-routed bridge smoke; Linux by default, full OS matrix on labels/dispatch | Active on push to `main` (path-routed)/dispatch only (#1027); no PR trigger |
@@ -35,6 +35,7 @@ See `adze-rollout-status.md` for status of each item.
 | `criterion-smoke.yml` | Scheduled/manual benchmark compile smoke | Active advisory |
 | `product-proof.yml` | Required `Product Proof Result` aggregate gate plus selected Stable canaries and broad advisory product proof lanes | Active required aggregate; broad lane advisory |
 | `core-tests.yml` | Scheduled/manual core all-features canary | Active scheduled/manual |
+| `windows.yml` | Scheduled/manual full workspace tests, installed-package checks and new user commands on Windows | Active scheduled/manual |
 | `test-policy.yml` | Static policy checks plus manual runtime caps | Dispatch only (#1027); no PR trigger |
 | `clippy-quarantine-report.yml` | Weekly/manual quarantine report | Active advisory |
 | `badge-endpoints.yml` | Manual badge endpoint refresh automation | Active dispatch |

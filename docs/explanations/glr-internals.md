@@ -1,283 +1,157 @@
-# GLR Parser Internals: A Technical Deep Dive
+# How GLR parsing works in Adze
 
-## What is GLR Parsing?
+A deterministic LR parser follows one path through its parse table. Some
+grammars give the table two valid actions for the same state and token. A
+GLR (generalized LR) parser follows both, and keeps every path that reaches
+the end of the input.
 
-GLR (Generalized LR) parsing extends traditional LR parsing to handle **ambiguous grammars** - grammars where a single input can have multiple valid parse trees. This is crucial for parsing real-world programming languages like C++, Rust, and Python, which have inherent ambiguities.
+This page explains the table, the parser that reads it and how one tree is
+chosen. For what is supported, see the
+[support tiers](../status/SUPPORT_TIERS.md). For which parser a generated
+grammar uses, see [parser engine ownership](../reference/parser-engine-ownership.md).
 
-## Symbol Normalization: The Foundation of GLR Processing
+## From grammar to table
 
-**Support-tier note**: adze implements symbol normalization for the GLR
-generation pipeline, but GLR product claims are bounded by the proof commands
-and limitations in [`docs/status/SUPPORT_TIERS.md`](../status/SUPPORT_TIERS.md).
+`FirstFollowSets::compute` in `adze-glr-core` works on plain symbols:
+terminals, nonterminals, external tokens and epsilon. Optional items,
+repetitions, sequences and choices are first replaced by helper rules. The
+function does this on a copy, so the grammar you pass in is unchanged. See
+[symbol normalization](symbol-normalization.md) for the rules it creates.
 
-### Why Normalization is Required
+`build_lr1_automaton` then builds the states and fills in the parse table.
+Each cell holds a list of actions:
 
-GLR algorithms (FIRST/FOLLOW computation, LR item generation) expect all grammar symbols to be in **normalized form**:
-- ✅ `Terminal(id)` - Leaf tokens
-- ✅ `NonTerminal(id)` - Grammar rules
-- ✅ `External(id)` - External scanner symbols
-- ✅ `Epsilon` - Empty productions
+```rust,ignore
+pub type ActionCell = Vec<Action>;
 
-Complex symbols like `Optional`, `Repeat`, `Sequence`, `Choice` must be converted to auxiliary rules.
-
-### Normalization Pipeline
-
-```
-Original Grammar → Symbol Analysis → Auxiliary Rule Generation → GLR Processing
-     ↓                    ↓                     ↓                    ↓
-Complex Symbols    Detect Complex      Create _auxNNNN Rules    FIRST/FOLLOW
-(Optional, Repeat) → Nested Patterns → (Terminal/NonTerminal) → Computation
-```
-
-### Automatic Integration
-
-The normalization happens transparently in the GLR pipeline:
-
-```rust
-// In glr-core/src/lib.rs
-impl FirstFollowSets {
-    pub fn compute(grammar: &Grammar) -> Result<Self, GLRError> {
-        // Automatically normalize complex symbols
-        let mut normalized_grammar = grammar.clone();
-        normalized_grammar.normalize()
-            .map_err(GLRError::GrammarError)?;
-        
-        // Continue with FIRST/FOLLOW computation on normalized grammar
-        Self::compute_normalized(&normalized_grammar)
-    }
+pub enum Action {
+    Shift(StateId),
+    Reduce(RuleId),
+    Accept,
+    Error,
+    Recover,
+    Fork(Vec<Action>),
 }
 ```
 
-## The Core Innovation: ActionCells
+An empty cell means that the token is not valid there. One action is an
+ordinary LR step. Two or more actions, or a `Fork`, are a conflict.
 
-Traditional LR parsers have a single action per (state, symbol) pair:
-```
-parse_table[state][symbol] = Shift(next_state) | Reduce(rule)
-```
+## Precedence removes conflicts before parsing
 
-GLR parsers support **multiple actions** per cell:
-```rust
-// Traditional LR
-type Action = Shift(StateId) | Reduce(RuleId);
-type ParseTable = Vec<Vec<Action>>;
+Most operator conflicts never reach the parser. When a cell has a shift and
+one reduction, the table builder compares the precedence of the token with
+the precedence of the rule. The token gets its level from the rule that would
+shift it:
 
-// GLR with ActionCells
-type ActionCell = Vec<Action>;  // Multiple actions possible!
-type GLRParseTable = Vec<Vec<ActionCell>>;
-```
+| Comparison | Action kept |
+| --- | --- |
+| The token is stronger | Shift |
+| The rule is stronger | Reduce |
+| Equal, left associative | Reduce |
+| Equal, right associative | Shift |
+| Equal, no associativity | Both, as a conflict |
+| Either side has no precedence | Both, as a conflict |
 
-## How GLR Handles Conflicts
+The losing action is removed from the table. With `*` stronger than `+`,
+`1 + 2 * 3` has one path, not two paths of which one is preferred.
 
-### 1. Fork on Conflict
-When the parser encounters multiple actions, it **forks** the parse stack:
+Reductions that compete with each other follow a different rule. Only their
+levels matter, and a rule without precedence counts as level 0. The highest
+level wins if every level is different. If any two are equal, all the
+reductions stay, even when another one is stronger.
 
-```
-Input: "x = 1 + 2 * 3"
-                    ^
-State 42: [Shift(s67), Reduce(r12)]  // Conflict!
+Reductions are compared first. When several remain and there is also a shift,
+the table settles it only if the comparison above gives the same answer for
+all of them.
 
-Fork into:
-  Stack A: Shift to state 67
-  Stack B: Reduce by rule 12
-```
+## Follow more than one path
 
-### 2. Graph-Structured Stack (GSS)
-Instead of maintaining separate stacks, GLR uses a **shared graph structure**:
+`adze_glr_core::Driver` reads a conflicted table. It keeps every live parse
+stack in one graph. A path from the top of the graph to the bottom is one
+stack.
 
-```
-     [S0]
-       |
-     [S1]
-      / \
-   [S2] [S3]  <- Fork point
-     \ /
-    [S4]      <- Merge point
-```
+For each token, the driver does this for every stack top:
 
-This saves memory and enables efficient merging.
+1. Apply the reductions that the token allows. Each reduction leads to
+   another top.
+2. If the original top can also shift the token, keep it too.
+3. Shift the token on every top that accepts it.
+4. Drop the tops that can't continue.
 
-### 3. Merge on Convergence
-When forked paths reach the same (state, position), they **merge**:
+Take a grammar with `E → E + E` and no precedence. After reading `1 + 2` in
+`1 + 2 + 3`, the next `+` can end the first sum or begin a nested one:
 
-```rust
-if stack1.state == stack2.state && stack1.position == stack2.position {
-    // Merge: both paths lead to the same parse state
-    merge_stacks(stack1, stack2);
-}
+```text
+reduce first:  E + 3      gives (1 + 2) + 3
+shift first:   E + E + 3  gives 1 + (2 + 3)
 ```
 
-### Symbol Transformation Examples
+Both stacks reach the end of the input, so both trees are complete.
 
-#### 1. Optional Symbols (`Symbol::Optional`)
-```rust
-// Input grammar:
-//   expr -> identifier "?"
-//   
-// Normalized output:
-//   expr -> _aux1001
-//   _aux1001 -> identifier
-//   _aux1001 -> ε
-```
+Stacks that reach the same state at the same position share one top, unless
+their scanner states differ. The parser's next steps depend on nothing else,
+so sharing loses no tree. Two ways to build the same symbol from the same
+text become two alternatives of one forest node.
 
-#### 2. Repeat Symbols (`Symbol::Repeat`)
-```rust
-// Input grammar:
-//   list -> item ("," item)*
-//   
-// Normalized output (recursive auxiliary rules):
-//   list -> _aux1002
-//   _aux1002 -> _aux1002 "," item    // Left-recursive for efficiency
-//   _aux1002 -> ε
-```
+Ambiguity still costs time and memory. `E → E + E` parses about 180 operands
+before it reaches a limit. The driver has two:
 
-#### 3. Complex Nested Symbols
-**The JSON Grammar Case**: The original blocking issue involved deeply nested complex symbols:
+- `Driver::MAX_ACTIVE_STACKS`, 1,024 different tops at one position
+- `Driver::MAX_SHARED_LINKS`, about a million extra links and alternatives
+  in one parse, or 1,024 for each token of an input over 1,024 tokens
 
-```rust
-// Original complex symbol that caused ComplexSymbolsNotNormalized:
-Symbol::Repeat(Box::new(Symbol::Sequence(vec![
-    Symbol::Terminal(comma),      // ","
-    Symbol::NonTerminal(pair),    // key-value pair
-])))
+It also stops when reductions repeat without reading a token. Each limit
+reports an error in place of an endless parse. See
+[shared stacks and capacity](../reference/parser-engine-ownership.md#shared-stacks-and-capacity).
 
-// Normalized output:
-//   object -> "{" _aux1018 "}"
-//   _aux1018 -> _aux1019          // For the Repeat
-//   _aux1018 -> ε
-//   _aux1019 -> _aux1019 _aux1020 // Left-recursive repeat
-//   _aux1019 -> _aux1020
-//   _aux1020 -> "," pair          // For the Sequence
-```
+## Recover from an error
 
-**Debug Evidence**: GLR state generation confirms successful normalization:
-```
-Initial state 0 after closure has 12 items:
-  Item: NT(2) -> • T(10) NT(3) NT(1018) T(11) , lookahead=0
-  Item: NT(4) -> • T(12) NT(1) NT(1023) T(13) , lookahead=0
-```
+When no stack can use the next token, the driver tries to repair the input.
+It first tries to insert a missing token, up to three times at one position.
+If that doesn't help, it skips a character. Each repair adds to that stack's
+cost. Stacks more than `Driver::RECOVERY_BEAM` above the lowest cost are
+dropped.
 
-The high symbol IDs (1018, 1023) indicate successful auxiliary symbol creation.
+Repairs appear in the forest as missing or error nodes.
+[Diagnostics and recovery](../reference/diagnostics-and-recovery.md) covers
+what `parse()` and `parse_document()` report for them.
 
-## adze's GLR Implementation
+## Choose one tree
 
-### Action Table Structure
-```rust
-// In tablegen/compress.rs
-pub struct CompressedParseTable {
-    action_table: Vec<Vec<Vec<Action>>>,  // 3D: state × symbol × actions
-    goto_table: HashMap<(StateId, SymbolId), StateId>,
-}
-```
+The parse forest holds every complete tree. Trees that cover the same text
+share a root and differ in the alternatives below it. Generated functions
+return one tree. The choice compares, in order:
 
-### Runtime Fork Logic
-```rust
-// In glr-core/lib.rs
-impl GLRParser {
-    fn process_token(&mut self, token: Token) {
-        for action_cell in self.get_actions(self.state, token.symbol) {
-            if action_cell.len() > 1 {
-                // Fork! Create new GSS heads
-                for action in action_cell {
-                    self.fork_and_apply(action);
-                }
-            }
-        }
-    }
-}
-```
+1. whether the tree contains an error
+2. its recovery cost
+3. its dynamic precedence
+4. a fixed comparison of the tree structure
 
-### Forest Construction
-When ambiguity persists to the end, GLR produces a **parse forest**:
+The last step makes the choice repeatable. It has no knowledge of what the
+input means, so add precedence or change the grammar when the choice
+matters.
 
-```rust
-pub enum ForestNode {
-    Leaf { symbol: SymbolId, text: String },
-    Branch { 
-        symbol: SymbolId,
-        alternatives: Vec<Vec<ForestNode>>  // Multiple derivations
-    }
-}
-```
+Dynamic precedence is the total of the scores that `#[adze::prec_dynamic(n)]`
+gives to the rules in a tree. It needs the `glr` feature. See
+[how to score a rule](../how-to/handle-precedence.md#prefer-one-reading-of-ambiguous-input).
 
-## Advantages of GLR
+`parse_document()` also summarizes the ambiguity it found.
+See [how to handle precedence](../how-to/handle-precedence.md) and
+[how to visualize GLR](../how-to/visualize-glr.md).
 
-1. **Handles Real Ambiguity**: Parses C++ templates, Rust macros, Python indentation
-2. **No Grammar Restrictions**: No need to refactor grammars to be LALR(1)
-3. **Better Error Recovery**: Multiple paths provide fallback options
-4. **Grammar Development**: Easier to prototype without resolving all conflicts
+## Where to read the code
 
-## Performance Considerations
+| Part | Source |
+| --- | --- |
+| Actions and tables | [`glr-core/src/parse_table.rs`](../../glr-core/src/parse_table.rs) |
+| Precedence decisions | [`glr-core/src/automaton/precedence.rs`](../../glr-core/src/automaton/precedence.rs) |
+| Driver, reductions and recovery | [`glr-core/src/driver.rs`](../../glr-core/src/driver.rs) |
+| Shared stacks | [`glr-core/src/driver/graph.rs`](../../glr-core/src/driver/graph.rs) |
+| Forest nodes | [`glr-core/src/parse_forest.rs`](../../glr-core/src/parse_forest.rs) |
 
-- **Worst Case**: O(n³) for highly ambiguous grammars
-- **Typical Case**: O(n) for mostly deterministic grammars
-- **Memory**: Shared GSS reduces duplication
-- **Optimization**: Precedence/associativity prunes unnecessary forks
+The crate also contains an older graph-structured stack in `gss.rs`. The driver
+doesn't use it.
 
-## Example: Precedence Disambiguation Fixes
-
-GLR parsing now correctly handles precedence conflicts:
-
-```rust
-// Expression: 1 + 2 * 3
-// Should parse as: 1 + (2 * 3) due to operator precedence
-```
-
-**Before Fix**: Ambiguous parse - both `(1 + 2) * 3` and `1 + (2 * 3)` possible
-**After Fix**: Precedence rules correctly disambiguate to `1 + (2 * 3)`
-
-```rust
-// GLR action table preserves both actions but orders by precedence:
-action_table[state][PLUS_TOKEN] = vec![
-    Reduce(multiply_rule),  // Higher precedence - preferred
-    Shift(plus_state)       // Lower precedence - fallback
-];
-```
-
-## Example: Error Recovery Improvements
-
-GLR now handles malformed input gracefully:
-
-```rust
-// Input: "1 + + 2" (double plus operator)
-```
-
-**Before Fix**: Parser would crash or produce unpredictable results
-**After Fix**: Parser recovers by inserting error nodes and continuing:
-
-```rust
-// Parse tree includes error recovery:
-BinaryOp {
-    left: Number(1),
-    op: Plus,
-    right: ErrorNode {
-        children: [Plus, Number(2)]  // Recovered invalid sequence
-    }
-}
-```
-
-## Example: EOF Handling Fixes
-
-Fixed `process_eof()` parameter usage for proper end-of-input handling:
-
-```python
-# Empty file or file starting with 'def'?
-def foo(): pass
-```
-
-**Before Fix**: State 0 had single action, couldn't handle both cases.
-**After Fix**: Correct EOF processing enables both interpretations:
-
-```rust
-action_table[0][DEF_TOKEN] = vec![
-    Shift(state_1),    // Start parsing statement
-    Reduce(empty_rule) // Empty module
-];
-```
-
-Now both interpretations are explored, the correct one survives!
-
-## Further Reading
-
-- [Tomita's Algorithm (1985)](https://en.wikipedia.org/wiki/GLR_parser) - Original GLR paper
-- [Tree-sitter's Conflict Resolution](https://tree-sitter.github.io/tree-sitter/creating-parsers#conflicts) 
-- [adze's Multi-Path Architecture](../../runtime/src/glr_forest.rs)
+For the original algorithm, see
+[GLR parser](https://en.wikipedia.org/wiki/GLR_parser) on Wikipedia.

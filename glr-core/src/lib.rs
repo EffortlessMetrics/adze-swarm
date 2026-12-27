@@ -45,7 +45,7 @@
 //! ### API Stability
 //! - `ForestView` trait is sealed and cannot be implemented outside this crate
 //! - `Action` enum is marked `#[non_exhaustive]` for future extensibility
-//! - Test-only APIs are gated behind `test-helpers` feature
+//! - Test-only APIs are gated behind the `test-api` feature
 //!
 //! ### Validation
 //! Enable the `strict-invariants` feature to validate parse tables at runtime.
@@ -62,15 +62,19 @@ pub use error::Result as GlrResult;
 pub use GLRError as GlrError;
 
 mod action_utils;
+mod canonical;
 mod grammar_start;
 
 /// Conflict inspection API for analyzing GLR parse table conflicts
 pub mod conflict_inspection;
 
 mod automaton;
+pub use automaton::build_lr1_automaton;
+// Adze's own build steps use these to import a grammar.js file.
+#[doc(hidden)]
 pub use automaton::{
     Level, LexicalInterference, ProductionPrecedence, RankedEntry, StepPrecedences,
-    build_lr1_automaton, build_lr1_automaton_with_steps, build_lr1_automaton_within,
+    build_lr1_automaton_with_steps,
 };
 
 // Re-export key types from adze-ir for API consumers
@@ -148,6 +152,7 @@ pub mod symbol_comparison;
 #[doc(hidden)]
 pub mod version_info;
 
+#[doc(hidden)]
 pub mod lib_v2;
 
 #[cfg(any(test, feature = "test-api"))]

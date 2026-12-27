@@ -32,7 +32,7 @@ jobs:
   replay:
     name: Generated Replay (bounded)
     timeout-minutes: 75
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
@@ -99,7 +99,7 @@ jobs:
             echo "- Fixed replay final line: \`$(final "$RECEIPT/replay/replay.log")\`"
             echo "- Mutation campaign final line: \`$(final "$RECEIPT/campaign/replay.log")\`"
             echo
-            echo "A pass needs \`complete suites=5 passed=36\` and \`complete cases=$COUNT\`."
+            echo "A pass needs \`complete suites=5 passed=37\` and \`complete cases=$COUNT\`."
             echo "Any other final line, a timeout, a missing log or a cancelled run does not qualify."
             echo "Reproduce the campaign with"
             echo "\`python3 fuzz/replay_generated.py <new-dir> --mutations $COUNT --seed $SEED\`."

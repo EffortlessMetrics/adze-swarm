@@ -328,14 +328,15 @@ proptest! {
     // 4. Node type names match symbol names in the grammar
     #[test]
     fn type_names_match_grammar_symbols(
-        (grammar, visible, _, str_toks, ..) in grammar_strategy()
+        (grammar, visible, _, str_toks, re_toks, _) in grammar_strategy()
     ) {
         let generator = NodeTypesGenerator::new(&grammar);
         let result = generator.generate().unwrap();
         let types = parse_node_types(&result);
 
-        // Collect all valid names: visible rule names + string token literals
+        // Collect all valid names: visible rules, pattern tokens, literals
         let mut valid_names: std::collections::HashSet<String> = visible.into_iter().collect();
+        valid_names.extend(re_toks.into_iter().map(|(name, _)| name));
         for (_, pattern) in &str_toks {
             valid_names.insert(pattern.clone());
         }

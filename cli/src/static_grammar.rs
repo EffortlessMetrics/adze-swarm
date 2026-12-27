@@ -8,6 +8,8 @@ use std::path::Path;
 pub(super) struct StaticGrammar {
     pub module: String,
     pub package: String,
+    /// The file is a crate root whose grammar another crate can use.
+    pub library: bool,
 }
 
 impl StaticGrammar {
@@ -15,7 +17,7 @@ impl StaticGrammar {
         let content = fs::read_to_string(grammar).map_err(|e| {
             anyhow::anyhow!("Could not read grammar file {}: {}", grammar.display(), e)
         })?;
-        let module = single_top_level_grammar_module(grammar, &content)?;
+        let (module, public) = single_top_level_grammar_module(grammar, &content)?;
 
         // A shared CARGO_TARGET_DIR also shares root-package fingerprints,
         // build script output and the final executable. A fixed package name
@@ -29,27 +31,34 @@ impl StaticGrammar {
             .chain_update(content.as_bytes())
             .finalize();
         let package = format!("adze-cli-parse-runner-{hash:x}");
-        Ok(Self { module, package })
+        Ok(Self {
+            module,
+            package,
+            // Any other file may be a module that needs its parent.
+            library: public && grammar.file_name().is_some_and(|name| name == "lib.rs"),
+        })
     }
 }
 
-fn single_top_level_grammar_module(grammar: &Path, content: &str) -> Result<String> {
-    let file = syn::parse_file(content)
+fn single_top_level_grammar_module(grammar: &Path, content: &str) -> Result<(String, bool)> {
+    let file = crate::nesting::check(content, 0)
+        .and_then(|_| syn::parse_file(content))
         .map_err(|e| crate::grammar_source::syntax_error(grammar, content, &e))?;
 
     let modules = file
         .items
         .iter()
         .filter_map(|item| match item {
-            syn::Item::Mod(module) if has_adze_grammar_attr(&module.attrs) => {
-                Some(module.ident.to_string())
-            }
+            syn::Item::Mod(module) if has_adze_grammar_attr(&module.attrs) => Some((
+                module.ident.to_string(),
+                matches!(module.vis, syn::Visibility::Public(_)),
+            )),
             _ => None,
         })
         .collect::<Vec<_>>();
 
     match modules.as_slice() {
-        [module] => Ok(module.clone()),
+        [selected] => Ok(selected.clone()),
         [] => anyhow::bail!(
             "No top-level adze grammar module found in {}. Pass the file that declares #[adze::grammar(...)], such as src/grammar.rs in a starter.",
             grammar.display()

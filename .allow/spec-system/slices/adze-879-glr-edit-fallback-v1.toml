@@ -8,12 +8,14 @@ claim_boundary = "Report full fallback whenever the experimental fixed-token GLR
 non_goals = ["No generated dispatch or document change, partial reuse guarantee, speed claim or support promotion."]
 return_conditions = ["Repeat the edit oracle, including empty reductions next to zero-width terminals and edits to generated Python token streams, if GLR uses token text beyond its length, the forest changes or new forms of reuse are added."]
 owned_seams = [
-    "runtime/src/glr_incremental.rs",
-    "runtime/tests/glr_edit_oracle.rs",
     "runtime/examples/glr_incremental_simple.rs",
     "runtime/examples/glr_incremental_demo.rs",
 ]
-shared_seams = ["grammars/python/tests/incremental_glr_test.rs"]
+shared_seams = [
+    "runtime/src/glr_incremental.rs",
+    "runtime/tests/glr_edit_oracle.rs",
+    "grammars/python-subset/tests/incremental_glr_test.rs",
+]
 forbidden_seams = [
     "runtime/src/glr_parser.rs",
     "runtime/src/pure_incremental.rs",

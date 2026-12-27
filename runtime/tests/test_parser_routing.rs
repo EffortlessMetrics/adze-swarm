@@ -1,49 +1,9 @@
-/// Test Parser Routing Logic
-/// Category: INTEGRATION
-/// Confidence: HIGH
-/// Related: __private::parse(), parser_selection.rs, GLR_RUNTIME_WIRING_PLAN.md
-///
-/// These tests verify that the parse() function correctly routes to the
-/// appropriate parser backend based on feature flags and grammar metadata.
+//! How `ParserBackend` and `parser_v4` treat a table with conflicts.
+//!
+//! `generated_engine_execution.rs` checks which engine generated code enters.
+
 #[cfg(test)]
 mod parser_routing_tests {
-    // These tests document the expected behavior of parser routing.
-    // They will guide the implementation of Step 3.
-
-    /// Test: Default configuration uses appropriate backend
-    ///
-    /// With default features (pure-rust), the parser should:
-    /// - Use pure_parser for conflict-free grammars
-    /// - Use parser_v4 if glr feature is enabled
-    #[test]
-    #[cfg(all(feature = "pure-rust", not(feature = "glr")))]
-    fn test_default_uses_pure_parser_for_simple_grammar() {
-        // This test documents that simple grammars (no conflicts)
-        // should work with the pure-rust LR parser.
-        //
-        // When we implement Step 3, this should:
-        // 1. Check HAS_CONFLICTS = false
-        // 2. Select ParserBackend::PureRust
-        // 3. Route to pure_parser::Parser
-        //
-        // For now, this test serves as documentation.
-    }
-
-    /// Test: GLR feature routes to parser_v4
-    #[test]
-    #[cfg(feature = "glr")]
-    fn test_glr_feature_uses_parser_v4() {
-        // This test documents that when the glr feature is enabled,
-        // ALL grammars should use parser_v4, regardless of conflicts.
-        //
-        // Expected behavior:
-        // 1. ParserBackend::select() returns GLR
-        // 2. parse() routes to parser_v4
-        // 3. Associativity and precedence work correctly
-        //
-        // This will be implemented in Step 3.
-    }
-
     /// Test: Conflicted table in parser_v4 does not silently use first-success fallback
     #[test]
     #[cfg(feature = "glr")]
@@ -150,52 +110,6 @@ mod parser_routing_tests {
     }
 }
 
-/// Integration test: Parse simple expression
-///
-/// This test will verify end-to-end parsing once Step 3 is implemented.
-#[cfg(test)]
-mod integration_tests {
-    /// Test: Parse a simple number (no conflicts)
-    #[test]
-    #[ignore = "Step 3 not yet complete - grammar generation needs HAS_CONFLICTS metadata"]
-    fn test_parse_simple_number() {
-        // Once Step 3 is implemented, this test should:
-        // 1. Define a simple grammar (just numbers)
-        // 2. Call grammar::parse("42")
-        // 3. Verify it returns the correct typed AST
-        //
-        // Example:
-        // ```rust
-        // #[adze::grammar("simple")]
-        // mod grammar {
-        //     #[adze::language]
-        //     pub enum Expr {
-        //         Number(#[leaf(pattern = r"\d+")] i32),
-        //     }
-        // }
-        //
-        // let result = grammar::parse("42").unwrap();
-        // assert!(matches!(result, Expr::Number(42)));
-        // ```
-    }
-
-    /// Test: Parse with associativity (requires GLR)
-    #[test]
-    #[cfg(feature = "glr")]
-    #[ignore = "Steps 3-4 not yet complete - requires GLR routing + metadata"]
-    fn test_parse_with_associativity() {
-        // Once Steps 3-4 are implemented, this test should:
-        // 1. Use a grammar with left-associative operators
-        // 2. Parse "1 * 2 * 3"
-        // 3. Verify it produces ((1 * 2) * 3), not (1 * (2 * 3))
-        //
-        // This maps to BDD scenario:
-        // "Given a grammar with left-associative multiplication
-        //  When I parse '1 * 2 * 3'
-        //  Then the result should be ((1 * 2) * 3)"
-    }
-}
-
 /// Architecture documentation tests
 ///
 /// These tests document the expected architecture and serve as
@@ -224,60 +138,5 @@ mod architecture_tests {
             let backend = ParserBackend::select(false);
             assert_eq!(backend, ParserBackend::PureRust);
         }
-    }
-
-    /// Document: HAS_CONFLICTS is per-grammar constant
-    #[test]
-    fn test_has_conflicts_is_constant() {
-        // Each grammar has a const HAS_CONFLICTS: bool
-        // This is determined at grammar generation time by analyzing
-        // the parse table for multi-action cells.
-        //
-        // Example:
-        // ```rust
-        // impl Extract for ArithmeticExpr {
-        //     const HAS_CONFLICTS: bool = true;  // Has associativity
-        //     // ...
-        // }
-        // ```
-        //
-        // This will be implemented in Step 4.
-    }
-
-    /// Document: Parse function signature
-    #[test]
-    fn test_parse_function_signature() {
-        // The parse() function signature is:
-        //
-        // ```rust
-        // pub fn parse<T: Extract<T>>(
-        //     input: &str,
-        //     language: impl Fn() -> &'static TSLanguage,
-        // ) -> Result<T, Vec<ParseError>>
-        // ```
-        //
-        // After Step 3, it will route internally based on:
-        // 1. ParserBackend::select(T::HAS_CONFLICTS)
-        // 2. Match on backend to call appropriate parser
-    }
-}
-
-/// Test fixtures and helpers
-#[cfg(test)]
-mod test_helpers {
-    /// Helper: Create a mock grammar with conflicts
-    #[allow(dead_code)]
-    fn mock_grammar_with_conflicts() -> bool {
-        // Returns true to indicate grammar has conflicts
-        // Used in tests to simulate HAS_CONFLICTS = true
-        true
-    }
-
-    /// Helper: Create a mock grammar without conflicts
-    #[allow(dead_code)]
-    fn mock_grammar_without_conflicts() -> bool {
-        // Returns false to indicate grammar has no conflicts
-        // Used in tests to simulate HAS_CONFLICTS = false
-        false
     }
 }

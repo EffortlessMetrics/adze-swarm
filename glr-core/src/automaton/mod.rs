@@ -13,52 +13,37 @@ pub use self::merge::LexicalInterference;
 use self::merge::Merger;
 use self::metadata::{build_external_scanner_states, build_symbol_metadata};
 use self::precedence::{
-    PrecDecision, build_prec_tables, decide_reduce_reduce, decide_with_precedence,
+    PrecDecision, ShiftItems, build_prec_tables, decide_reduce_reduce, decide_with_precedence,
 };
 use self::steps::StepResolver;
 pub use self::steps::{Level, ProductionPrecedence, RankedEntry, StepPrecedences};
 use self::symbols::{
     SymbolPartitions, build_nonterminal_to_index, build_reverse_symbol_index, build_symbol_index,
 };
+use crate::canonical::CanonicalCollection;
 use crate::debug_trace;
 use crate::lr_items::RuleIndex;
 use crate::*;
 use adze_ir::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Build an LR(1) parse table from a grammar and its FIRST and FOLLOW sets.
 ///
 /// Compute `first_follow` from the same grammar. The builder augments the
 /// start rule internally and retains unresolved actions for GLR parsing.
-/// Native lex modes use a 16-bit mask. A grammar declaring more than 16
-/// external tokens returns [`GLRError::StateMachine`] before table construction.
+/// A scanner reports a 16-bit result. A grammar declaring more external
+/// tokens than that can name returns [`GLRError::StateMachine`] before table
+/// construction.
 pub fn build_lr1_automaton(
     grammar: &Grammar,
     first_follow: &FirstFollowSets,
 ) -> Result<ParseTable, GLRError> {
-    build_table(grammar, first_follow, None, |_| None::<LexicalInterference>)
-}
-
-/// Build an LR(1) parse table as [`build_lr1_automaton`] does, and merge its
-/// states only if it has more than `max_entries` actions.
-///
-/// A table within the limit is returned unchanged. For a larger one, states
-/// that differ only in their lookaheads are merged where `interference` shows
-/// that the lexer cannot notice. It is called at most once.
-pub fn build_lr1_automaton_within(
-    grammar: &Grammar,
-    first_follow: &FirstFollowSets,
-    max_entries: usize,
-    interference: impl FnOnce() -> LexicalInterference,
-) -> Result<ParseTable, GLRError> {
-    build_table(grammar, first_follow, None, |entries| {
-        (entries > max_entries).then(interference)
-    })
+    build_table(grammar, first_follow, None)
 }
 
 /// Build an LR(1) parse table and resolve its conflicts as Tree-sitter does.
 ///
-/// [`build_lr1_automaton`] infers levels from the operator token of a rule.
+/// [`build_lr1_automaton`] compares the one level that each rule declares.
 /// This entry point instead takes the level of every step, which an imported
 /// `grammar.js` declares, and compares the competing items themselves. Levels
 /// in [`Rule::precedence`] are not consulted. States that differ only in their
@@ -70,24 +55,24 @@ pub fn build_lr1_automaton_with_steps(
     steps: &StepPrecedences,
     interference: &LexicalInterference,
 ) -> Result<ParseTable, GLRError> {
-    build_table(grammar, first_follow, Some(steps), |_| Some(interference))
+    build_table(grammar, first_follow, Some((steps, interference)))
 }
 
-/// `merge` receives the number of actions and decides whether to merge states.
-fn build_table<I: std::borrow::Borrow<LexicalInterference>>(
+fn build_table(
     grammar: &Grammar,
     first_follow: &FirstFollowSets,
-    steps: Option<&StepPrecedences>,
-    merge: impl FnOnce(usize) -> Option<I>,
+    imported: Option<(&StepPrecedences, &LexicalInterference)>,
 ) -> Result<ParseTable, GLRError> {
-    if grammar.externals.len() > u16::BITS as usize {
+    // Result zero is reserved, and `u16::MAX` marks a missing result.
+    let most = usize::from(u16::MAX) - 1;
+    if grammar.externals.len() > most {
         return Err(GLRError::StateMachine(format!(
-            "grammar '{}' declares {} external scanner slots. The native lex mode mask supports at most {}",
+            "grammar '{}' declares {} external scanner slots. A scanner result supports at most {most}",
             grammar.name,
             grammar.externals.len(),
-            u16::BITS
         )));
     }
+    let steps = imported.map(|(steps, _)| steps);
     let partitions = SymbolPartitions::collect(grammar)?;
     let nonterminal_symbols = &partitions.nonterminal_symbols;
     let eof_symbol = partitions.eof_symbol;
@@ -127,7 +112,7 @@ fn build_table<I: std::borrow::Borrow<LexicalInterference>>(
 
     // Build canonical collection of LR(1) item sets with augmented grammar
     let indexed_rules = RuleIndex::new(augmented_grammar)?;
-    let collection = ItemSetCollection::try_build(
+    let collection = CanonicalCollection::build(
         &indexed_rules,
         first_follow,
         Some(augmented_start),
@@ -143,7 +128,7 @@ fn build_table<I: std::borrow::Borrow<LexicalInterference>>(
     let indexed_symbol_count = symbol_to_index.len();
 
     // Create parse table with proper dimensions
-    let state_count = collection.sets.len();
+    let state_count = collection.len();
     let symbol_count = indexed_symbol_count; // Keep for compatibility
 
     let mut action_table = vec![vec![Vec::new(); indexed_symbol_count]; state_count];
@@ -154,7 +139,7 @@ fn build_table<I: std::borrow::Borrow<LexicalInterference>>(
 
     debug_trace!(
         "DEBUG: Collection goto table has {} entries",
-        collection.goto_table.len()
+        collection.transitions().count()
     );
     debug_trace!(
         "DEBUG: Augmented grammar has {} tokens",
@@ -180,19 +165,13 @@ fn build_table<I: std::borrow::Borrow<LexicalInterference>>(
             .collect::<Vec<_>>()
     );
     debug_trace!("Original grammar tokens: {}", grammar.tokens.len());
-    debug_trace!(
-        "Collection goto_table size: {}",
-        collection.goto_table.len()
-    );
 
     // Debug state 0 specifically
-    let state0_gotos: Vec<_> = collection
-        .goto_table
-        .iter()
-        .filter(|((from, _), _)| from.0 == 0)
-        .collect();
-    debug_trace!("State 0 has {} goto entries", state0_gotos.len());
-    for ((_, _symbol), _to_state) in &state0_gotos {
+    for (from, _symbol, _to_state) in collection.transitions() {
+        // Transitions are grouped by source, and the initial state is first.
+        if from.0 != 0 {
+            break;
+        }
         debug_trace!("  Symbol {} -> State {}", _symbol.0, _to_state.0);
     }
 
@@ -201,13 +180,13 @@ fn build_table<I: std::borrow::Borrow<LexicalInterference>>(
     let mut _terminal_count = 0;
     let mut _non_terminal_count = 0;
 
-    for ((from_state, symbol), to_state) in &collection.goto_table {
+    for (from_state, symbol, to_state) in collection.transitions() {
         // Check if this symbol is a terminal using the tracking from collection
         let is_terminal = collection
             .symbol_is_terminal
-            .get(symbol)
+            .get(&symbol)
             .copied()
-            .unwrap_or(*symbol == eof_symbol); // EOF is a terminal
+            .unwrap_or(symbol == eof_symbol); // EOF is a terminal
 
         if from_state.0 == 0 {
             debug_trace!(
@@ -215,22 +194,22 @@ fn build_table<I: std::borrow::Borrow<LexicalInterference>>(
                 symbol.0,
                 to_state.0,
                 is_terminal,
-                augmented_grammar.tokens.contains_key(symbol),
+                augmented_grammar.tokens.contains_key(&symbol),
                 augmented_grammar
                     .externals
                     .iter()
-                    .any(|e| e.symbol_id == *symbol),
+                    .any(|e| e.symbol_id == symbol),
                 symbol.0 == 0
             );
         }
 
         if is_terminal {
             _terminal_count += 1;
-            if let Some(&symbol_idx) = symbol_to_index.get(symbol) {
+            if let Some(&symbol_idx) = symbol_to_index.get(&symbol) {
                 let state_idx = from_state.0 as usize;
                 if state_idx < action_table.len() && symbol_idx < action_table[state_idx].len() {
                     // Add as a shift action
-                    let new_action = Action::Shift(*to_state);
+                    let new_action = Action::Shift(to_state);
                     if state_idx == 0 {
                         debug_trace!(
                             "DEBUG: Adding shift action to state 0: symbol {} (idx={}) -> state {}",
@@ -273,7 +252,9 @@ fn build_table<I: std::borrow::Borrow<LexicalInterference>>(
     // Handle "extras" (like comments, whitespace, and external tokens marked as extras).
     // In every state, for every "extra" token, if there isn't already a specific
     // action, add a self-looping SHIFT action. This allows extras to appear
-    // anywhere in the grammar without changing the parser's state.
+    // anywhere in the grammar without changing the parser's state. Such a loop
+    // advances no item, so its state says nothing about the shift's precedence.
+    let mut extra_loops = BTreeSet::new();
     for state_idx in 0..state_count {
         for extra_symbol_id in &augmented_grammar.extras {
             if let Some(&symbol_idx) = symbol_to_index.get(extra_symbol_id) {
@@ -283,52 +264,38 @@ fn build_table<I: std::borrow::Borrow<LexicalInterference>>(
                     // Add a self-looping shift that stays in the same state
                     action_table[state_idx][symbol_idx]
                         .push(Action::Shift(StateId(state_idx as u16)));
+                    extra_loops.insert((state_idx, symbol_idx));
                 }
             }
         }
     }
 
     // Now fill action table with reduce actions
-    for item_set in &collection.sets {
-        let state_idx = item_set.id.0 as usize;
-
-        for item in &item_set.items {
-            let source = indexed_rules.get(item.rule_id).ok_or_else(|| {
-                GLRError::StateMachine(format!("Unknown LR(1) rule {}", item.rule_id.0))
-            })?;
-            if item.reduces(source) {
-                // Check if this is a reduce by the augmented start rule
-                if source.lhs == augmented_start {
-                    if item.lookahead == eof_symbol {
-                        // This is S' -> S • with lookahead $, add accept action
-                        if let Some(&eof_idx) = symbol_to_index.get(&eof_symbol) {
-                            add_action_with_conflict(
-                                &mut action_table,
-                                &mut conflicts_by_state,
-                                state_idx,
-                                eof_idx,
-                                Action::Accept,
-                            );
-                        }
-                    }
-                    // NEVER add a regular reduce action for the augmented start rule
-                    continue;
-                }
-
-                // An LR(1) reduction is specific to its item's lookahead,
-                // including empty alternatives. Global FOLLOW would fork on
-                // tokens reachable only after a different prefix.
-                if let Some(&lookahead_idx) = symbol_to_index.get(&item.lookahead) {
-                    add_action_with_conflict(
-                        &mut action_table,
-                        &mut conflicts_by_state,
-                        state_idx,
-                        lookahead_idx,
-                        Action::Reduce(item.rule_id),
-                    );
-                }
-            }
-            // Note: Shift actions were already added before this loop
+    for (state, rule, lookahead) in collection.reductions() {
+        let state_idx = usize::from(state.0);
+        let source = indexed_rules
+            .get(rule)
+            .ok_or_else(|| GLRError::StateMachine(format!("Unknown LR(1) rule {}", rule.0)))?;
+        // The augmented start rule accepts at the end of input. It never
+        // becomes a regular reduce action.
+        let action = if source.lhs != augmented_start {
+            Action::Reduce(rule)
+        } else if lookahead == eof_symbol {
+            Action::Accept
+        } else {
+            continue;
+        };
+        // An LR(1) reduction is specific to its item's lookahead, including
+        // empty alternatives. Global FOLLOW would fork on tokens reachable
+        // only after a different prefix.
+        if let Some(&lookahead_idx) = symbol_to_index.get(&lookahead) {
+            add_action_with_conflict(
+                &mut action_table,
+                &mut conflicts_by_state,
+                state_idx,
+                lookahead_idx,
+                action,
+            );
         }
     }
 
@@ -336,10 +303,7 @@ fn build_table<I: std::borrow::Borrow<LexicalInterference>>(
 
     // Build precedence tables once
     let rule_count = augmented_grammar.all_rules().count() as u32;
-    // token_count includes EOF (symbol 0 in table) plus all regular tokens.
-    let token_count = (internal_tokens.len() + 1) as u32;
-    let prec_tables =
-        build_prec_tables(augmented_grammar, &symbol_to_index, token_count, rule_count);
+    let prec_tables = build_prec_tables(augmented_grammar, rule_count);
 
     // Calculate the first non-terminal index
     // Terminals are: EOF + internal tokens + external tokens.
@@ -382,11 +346,11 @@ fn build_table<I: std::borrow::Borrow<LexicalInterference>>(
         }
 
         if let Some(resolver) = &resolver {
-            if let (Some(state), Some(symbol)) = (
-                collection.sets.get(state_idx),
+            if let (Some(items), Some(symbol)) = (
+                collection.cores(StateId(state_idx as u16)),
                 column_symbols.get(symbol_idx),
             ) {
-                resolver.resolve(state, *symbol, cell);
+                resolver.resolve(items, *symbol, cell);
             }
             continue;
         }
@@ -413,14 +377,17 @@ fn build_table<I: std::borrow::Borrow<LexicalInterference>>(
         // Only resolve a shift if all remaining reductions agree. A tie
         // in level need not imply a tie in associativity.
         if let Some(s) = first_shift {
-            let shifted = collection.sets.get(usize::from(s.0));
-            let mut decisions = cell.iter().filter_map(|a| match a {
-                Action::Reduce(r) => Some(decide_with_precedence(
-                    symbol_idx,
-                    r.0,
-                    &prec_tables,
+            let shift = collection
+                .cores(StateId(state_idx as u16))
+                .zip(collection.cores(s))
+                .filter(|_| !extra_loops.contains(&(state_idx, symbol_idx)))
+                .map(|(source, shifted)| ShiftItems {
+                    source,
                     shifted,
-                )),
+                    rules: &indexed_rules,
+                });
+            let mut decisions = cell.iter().filter_map(|a| match a {
+                Action::Reduce(r) => Some(decide_with_precedence(r.0, &prec_tables, shift)),
                 _ => None,
             });
             let Some(first) = decisions.next() else {
@@ -437,33 +404,15 @@ fn build_table<I: std::borrow::Borrow<LexicalInterference>>(
         }
     }
 
-    // Add non-terminal goto entries to the goto table
-    for ((from_state, symbol), _to_state) in &collection.goto_table {
-        // Check if this symbol is a non-terminal using the tracking from collection
-        let is_terminal = collection
-            .symbol_is_terminal
-            .get(symbol)
-            .copied()
-            .unwrap_or(*symbol == eof_symbol); // EOF is a terminal
-
-        if !is_terminal && let Some(&symbol_idx) = symbol_to_index.get(symbol) {
-            let state_idx = from_state.0 as usize;
-            if state_idx < goto_table.len() && symbol_idx < goto_table[state_idx].len() {
-                // "DEBUG: Setting goto for state {} non-terminal {} (id={}) -> state {}"
-            }
-        }
-    }
-
-    // Fill goto table from collection's goto_table (kept for compatibility)
-    for ((from_state, symbol), to_state) in &collection.goto_table {
+    // Fill the goto table from the collection's transitions
+    for (from_state, symbol, to_state) in collection.transitions() {
         let from_idx = from_state.0 as usize;
-        if let Some(&symbol_idx) = symbol_to_index.get(symbol) {
-            goto_table[from_idx][symbol_idx] = *to_state;
+        if let Some(&symbol_idx) = symbol_to_index.get(&symbol) {
+            goto_table[from_idx][symbol_idx] = to_state;
         }
     }
 
-    let entries = action_table.iter().flatten().map(Vec::len).sum();
-    let state_count = if let Some(interference) = merge(entries) {
+    let state_count = if let Some((_, interference)) = imported {
         let externals = ext_tokens.iter().copied().collect();
         let extras = grammar.extras.iter().copied().collect();
         let merged = Merger {
@@ -473,7 +422,7 @@ fn build_table<I: std::borrow::Borrow<LexicalInterference>>(
             symbols: &column_symbols,
             externals: &externals,
             extras: &extras,
-            interference: interference.borrow(),
+            interference,
         }
         .run();
         (action_table, goto_table) = merged.apply(&action_table, &goto_table);

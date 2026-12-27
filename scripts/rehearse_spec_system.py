@@ -2,12 +2,14 @@
 
 Every case copies the committed source into a scratch repository, injects one
 fault, and requires the pinned check or the graph adapter to name it and exit
-nonzero. The fault is then reverted and the same command must pass again.
+nonzero. The fault is then reverted and the same command must return to its
+starting result, which may hold ADVISORY findings and nothing else.
 The scratch profile uses blocking mode. The checked-in profile stays advisory.
 """
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import io
 import json
 import os
@@ -21,6 +23,7 @@ import tempfile
 import tomllib
 
 import spec_graph
+from spec_graph import ADVISORY
 import spec_system_ledger as ledger
 
 BOUNDARY = (
@@ -276,30 +279,46 @@ def graph(adapter: Path, tree: Path, revision: str) -> tuple[int, list[dict]]:
     return code, found
 
 
-def rehearse(tree: Path, checks: dict, cases=CASES) -> tuple[list[dict], list[str]]:
-    results, repairs = [], []
+def added(found: list[dict], start: list[dict]) -> list[dict]:
+    """Return the findings that the starting tree did not already have."""
+    left = Counter((item["code"], item["message"]) for item in start)
+    new = []
+    for item in found:
+        key = item["code"], item["message"]
+        if left[key]:
+            left[key] -= 1
+        else:
+            new.append(item)
+    return new
+
+
+def rehearse(tree: Path, checks: dict, cases=CASES) -> tuple[list[dict], list[str], dict]:
+    results, repairs, baseline = [], [], {}
     for layer, check in checks.items():
-        code, found = check(tree)
-        if code != 0 or found:
+        code, found = baseline[layer] = check(tree)
+        if code != int(bool(found)) or any(item["code"] not in ADVISORY for item in found):
             repairs.append(f"The {layer} baseline is not clean. Fix the source before rehearsing.")
     baseline_clean = not repairs
     for name, layer, rule, fault, expected, repair in cases:
+        start_code, start = baseline[layer]
         fault(tree)
         code, found = checks[layer](tree)
-        codes = sorted({item["code"] for item in found})
-        message = next((item["message"].strip() for item in found if item["code"] == expected), "")
+        new = added(found, start)
+        codes = sorted({item["code"] for item in new})
+        message = next((item["message"].strip() for item in new if item["code"] == expected), "")
         restore(tree)
         replay, after = checks[layer](tree)
+        restored = replay == start_code and not added(after, start) and not added(start, after)
         row = {
             "case": name, "layer": layer, "rule": rule, "exit": code, "expected": expected, "codes": codes,
             "message": message.splitlines()[0] if message else None,
             "repair": repair, "replay_exit": replay, "replay_findings": len(after),
         }
-        row["detected"] = baseline_clean and code == 1 and bool(message) and replay == 0 and not after
+        row["detected"] = baseline_clean and code == 1 and bool(message) and restored
         if not row["detected"]:
             repairs.append(f"{name} was not detected, named and cleared. Inspect rehearsal.json.")
         results.append(row)
-    return results, repairs
+    return results, repairs, {layer: {"exit": code, "findings": found} for layer, (code, found) in baseline.items()}
 
 
 def save(out: Path, report: dict) -> None:
@@ -308,10 +327,13 @@ def save(out: Path, report: dict) -> None:
             report["source"] and report["source"]["clean"] and report["revision"] and report.get("version")
             and report.get("missing_tool") == {"exit": None, "findings": 0}
             and len(report["cases"]) == len(CASES) > 0
+            and set(report.get("baseline", ())) == {"pinned", "graph"}
+            and all(item["code"] in ADVISORY for start in report["baseline"].values() for item in start["findings"])
             and all(
                 row["case"] == name and row["layer"] == layer and row["detected"]
                 and row["exit"] == 1 and expected in row["codes"] and row["message"]
-                and row["replay_exit"] == 0 and row["replay_findings"] == 0
+                and row["replay_exit"] == report["baseline"][layer]["exit"]
+                and row["replay_findings"] == len(report["baseline"][layer]["findings"])
                 for row, (name, layer, _, _, expected, _) in zip(report["cases"], CASES)
             )
         )
@@ -330,6 +352,10 @@ def save(out: Path, report: dict) -> None:
         control = report["missing_tool"]
         lines.append(f"- An absent tool gave exit {control['exit']} and {control['findings']} findings, "
                      "so it cannot pass as a clean result.")
+    if known := [item for start in report.get("baseline", {}).values() for item in start["findings"]]:
+        lines.append(f"- The source started with {len(known)} known findings: "
+                     f"{', '.join(sorted({item['code'] for item in known}))}. "
+                     "Each case must add its own finding, and each replay must return to this list.")
     lines.extend(["", "| Rule | Case | Layer | Exit | Finding | Replay exit | Detected |",
                   "| --- | --- | --- | --- | --- | --- | --- |"])
     for row in report["cases"]:
@@ -366,7 +392,9 @@ def collect(root: Path, out: Path) -> int:
         with (out / "bootstrap.log").open("w", encoding="utf-8") as log:
             status = subprocess.run(["bash", "scripts/spec-system.sh"], cwd=root,
                                     stdout=log, stderr=subprocess.STDOUT).returncode
-        if status != 0:
+        # Exit 1 may only report findings, which the baselines below inspect.
+        # A failed build prints no version and stops there.
+        if status not in (0, 1):
             raise ValueError(f"scripts/spec-system.sh exited with {status}. Inspect bootstrap.log")
         text = (out / "bootstrap.log").read_text(encoding="utf-8", errors="replace")
         version = re.search(rf"^cargo-allow source {revision}\n(cargo-allow \S+)$", text, re.MULTILINE)
@@ -379,7 +407,7 @@ def collect(root: Path, out: Path) -> int:
         with tempfile.TemporaryDirectory(prefix="adze-spec-rehearsal-") as folder:
             tree = scratch(root, Path(folder))
             checks = {"pinned": lambda t: pinned(tool, t), "graph": lambda t: graph(adapter, t, revision)}
-            report["cases"], found = rehearse(tree, checks)
+            report["cases"], found, report["baseline"] = rehearse(tree, checks)
             repairs.extend(found)
             code, items = pinned(Path(folder) / "absent-cargo-allow", tree)
             report["missing_tool"] = {"exit": code, "findings": len(items)}

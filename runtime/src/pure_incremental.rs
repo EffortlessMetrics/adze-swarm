@@ -1,7 +1,24 @@
-//! Incremental parsing for pure Rust implementation.
+//! Incremental parsing with the deterministic pure-Rust parser. Experimental.
+//!
+//! A new parse takes unchanged subtrees from the previous tree and always
+//! gives the same tree and errors as a parse from scratch.
+//!
+//! The parser finds the edit by comparing the previous source with the new
+//! one. It reuses nodes when the previous tree came from the same language
+//! and an unmodified [`ParseResult`](crate::pure_parser::ParseResult) of [`IncrementalParser`]
+//! or of a [`Parser`] method that accepts a previous tree. A tree from
+//! another parse method, and any tree of a language with an external scanner,
+//! is parsed in full. [`last_parse_status`] reports which happened.
+//!
+//! Do not pass a tree whose nodes you have changed. The parser cannot tell,
+//! and the changes can end up in the new tree. Pass `None` instead.
+//!
+//! [`IncrementalParser`]: crate::pure_incremental::IncrementalParser
+//! [`Parser`]: crate::pure_parser::Parser
+//! [`last_parse_status`]: crate::pure_incremental::IncrementalParser::last_parse_status
 #![cfg_attr(feature = "strict_docs", allow(missing_docs))]
 
-// Incremental parsing support for pure-Rust parser
+use crate::lex::native_callback::LexContext;
 use crate::pure_parser::{ParseResult, ParsedNode, Parser, TSLanguage};
 use std::ops::Range;
 
@@ -19,12 +36,11 @@ pub struct Edit {
     pub new_end_point: Point,
 }
 
-/// Snapshot of a previous parse used to find reuse candidates.
+/// Snapshot of a previous parse that a later parse can take nodes from.
 #[derive(Debug, Clone)]
 pub struct Tree {
     pub root: ParsedNode,
     pub language: &'static TSLanguage,
-    #[allow(dead_code)]
     source: Vec<u8>,
 }
 
@@ -32,7 +48,7 @@ pub struct Tree {
 #[derive(Debug, Clone)]
 pub struct ReusableNode {
     #[allow(dead_code)]
-    node: ParsedNode,
+    symbol: u16,
     #[allow(dead_code)]
     byte_range: Range<usize>,
     #[allow(dead_code)]
@@ -42,10 +58,10 @@ pub struct ReusableNode {
 /// Test-visible status for the most recent incremental parse attempt.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct IncrementalParseStatus {
-    /// True when incremental parsing fell back to a full parse.
+    /// True when a previous tree was supplied but nothing was taken from it.
     pub full_reparse_fallback: bool,
-    /// Number of reuse candidates discovered in the previous tree.
-    /// A full reparse can discover candidates without reusing them.
+    /// Nodes of the new tree that were taken from the previous tree instead
+    /// of being parsed. Always zero after a fallback.
     pub reused_node_count: usize,
     /// Old-source byte ranges supplied to the latest `parse_with_edits` call.
     /// A plain `parse` always reports an empty list.
@@ -53,7 +69,10 @@ pub struct IncrementalParseStatus {
 }
 
 impl Tree {
-    /// Create a new tree from a parse result
+    /// Create a new tree from a parse result. `source` must be the text that
+    /// produced `root`; the tree is otherwise parsed again in full. So is a
+    /// tree from [`Parser::parse_string`], which records nothing to reuse.
+    /// `root` must be unchanged since it was parsed.
     pub fn new(root: ParsedNode, language: &'static TSLanguage, source: &[u8]) -> Self {
         Tree {
             root,
@@ -67,64 +86,38 @@ impl Tree {
         &self.root
     }
 
-    /// Visit the affected nodes of this snapshot. This experimental method
-    /// leaves node positions unchanged. Use the new parse for current ranges.
-    pub fn edit(&mut self, edit: &Edit) {
-        // Traverse a copy of the original root.
-        self.edit_node(&mut self.root.clone(), edit);
+    /// The source this tree was parsed from.
+    pub(crate) fn source(&self) -> &[u8] {
+        &self.source
     }
 
-    /// Visit nodes that might be affected by the edit.
-    fn edit_node(&self, node: &mut ParsedNode, edit: &Edit) {
-        // If node is entirely before the edit, no changes needed
-        if node.end_byte() <= edit.start_byte {
-            return;
-        }
+    /// Announce an edit, as Tree-sitter callers do. This snapshot keeps
+    /// describing its own source, and the next parse compares that source
+    /// with the new one, so there is nothing to adjust.
+    pub fn edit(&mut self, _edit: &Edit) {}
 
-        // Calculate the shifts a node after the edit would need.
-        if node.start_byte() >= edit.old_end_byte {
-            let _byte_delta = (edit.new_end_byte as isize) - (edit.old_end_byte as isize);
-            let _row_delta = edit.new_end_point.row as i32 - edit.old_end_point.row as i32;
-
-            // Update positions (would need mutable access to ParsedNode fields)
-            // node.start_byte += byte_delta;
-            // node.end_byte += byte_delta;
-            // node.start_point.row += row_delta;
-            // node.end_point.row += row_delta;
-        }
-
-        // Recursively edit children
-        for child in node.children() {
-            self.edit_node(&mut child.clone(), edit);
-        }
-    }
-
-    /// Collect reuse candidates from this snapshot.
+    /// Collect reuse candidates from this snapshot in preorder.
     pub fn get_reusable_nodes(&self) -> Vec<ReusableNode> {
+        // A long list or operator chain nests one level per element. Record
+        // facts about each node instead of copying its subtree, and keep
+        // the traversal off the call stack.
         let mut nodes = Vec::new();
-        self.collect_reusable_nodes(&self.root, &mut nodes);
-        nodes
-    }
-
-    fn collect_reusable_nodes(&self, node: &ParsedNode, nodes: &mut Vec<ReusableNode>) {
-        // Add this node as reusable
-        nodes.push(ReusableNode {
-            node: node.clone(),
-            byte_range: node.start_byte()..node.end_byte(),
-            is_error: node.is_error(),
-        });
-
-        // Collect from children
-        for child in node.children() {
-            self.collect_reusable_nodes(child, nodes);
+        let mut pending = vec![&self.root];
+        while let Some(node) = pending.pop() {
+            nodes.push(ReusableNode {
+                symbol: node.symbol(),
+                byte_range: node.start_byte()..node.end_byte(),
+                is_error: node.is_error(),
+            });
+            pending.extend(node.children().iter().rev());
         }
+        nodes
     }
 }
 
-/// Experimental parser that reports reuse candidates and full-reparse fallback.
+/// Experimental parser that reuses a previous tree and reports how much.
 pub struct IncrementalParser {
     parser: Parser,
-    previous_tree: Option<Tree>,
     last_parse_status: IncrementalParseStatus,
 }
 
@@ -139,7 +132,6 @@ impl IncrementalParser {
     pub fn new() -> Self {
         IncrementalParser {
             parser: Parser::new(),
-            previous_tree: None,
             last_parse_status: IncrementalParseStatus::default(),
         }
     }
@@ -159,62 +151,54 @@ impl IncrementalParser {
         self.parser.set_timeout_micros(timeout);
     }
 
-    /// Set cancellation flag
-    pub fn set_cancellation_flag(&mut self, flag: Option<*const std::sync::atomic::AtomicBool>) {
+    /// Share a flag that cancels a parse once it becomes `true`.
+    pub fn set_cancellation_flag(
+        &mut self,
+        flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    ) {
         self.parser.set_cancellation_flag(flag);
     }
 
-    /// Parse the input without edits. Supplying a previous tree currently
-    /// collects reuse candidates and falls back to a full parse.
+    /// Parse `source`, taking unchanged nodes from `old_tree`.
+    ///
+    /// The kept nodes are copied. [`parse_with_edits`](Self::parse_with_edits)
+    /// takes the tree by value and moves them instead.
     pub fn parse(&mut self, source: &str, old_tree: Option<&Tree>) -> ParseResult {
-        self.last_parse_status = IncrementalParseStatus::default();
-
-        // Count potential reuse even though the parser currently reparses.
-        if let Some(tree) = old_tree {
-            self.previous_tree = Some(tree.clone());
-
-            let reusable_nodes = tree.get_reusable_nodes();
-            self.last_parse_status.reused_node_count = reusable_nodes.len();
-            self.last_parse_status.full_reparse_fallback = true;
-
-            // TODO: Implement actual incremental parsing logic
-            // For now, fall back to full reparse
-        }
-
-        // Parse from scratch
-        let result = self.parser.parse_string(source);
-
-        // Store the tree for next parse
-        if let Some(root) = &result.root
-            && let Some(language) = self.parser.language()
-        {
-            self.previous_tree = Some(Tree::new(root.clone(), language, source.as_bytes()));
-        }
-
-        result
+        self.parse_owned(source, old_tree.cloned())
     }
 
     /// Parse the new source and report the supplied edits in old-source byte
     /// coordinates, even when parsing fails or no previous tree is supplied.
+    ///
+    /// The edits are only reported. The parser compares the two texts, so a
+    /// missing or inexact edit cannot change the result.
     pub fn parse_with_edits(
         &mut self,
         source: &str,
-        mut old_tree: Option<Tree>,
+        old_tree: Option<Tree>,
         edits: &[Edit],
     ) -> ParseResult {
-        // Visit the previous tree for each edit.
-        if let Some(ref mut tree) = old_tree {
-            for edit in edits {
-                tree.edit(edit);
-            }
-        }
-
-        // Record these edits after parse resets the status, even on failure.
-        let result = self.parse(source, old_tree.as_ref());
+        let result = self.parse_owned(source, old_tree);
         self.last_parse_status.invalidated_ranges = edits
             .iter()
             .map(|edit| edit.start_byte..edit.old_end_byte)
             .collect();
+        result
+    }
+
+    fn parse_owned(&mut self, source: &str, old_tree: Option<Tree>) -> ParseResult {
+        let requested = old_tree.is_some();
+        let (root, old_source) =
+            old_tree.map_or((None, Vec::new()), |tree| (Some(tree.root), tree.source));
+        let old = root.map(|root| (root, old_source.as_slice()));
+        let (result, reuse) =
+            self.parser
+                .parse_reusing(source.as_bytes(), LexContext::GeneratedDriver, old);
+        self.last_parse_status = IncrementalParseStatus {
+            full_reparse_fallback: requested && reuse.reused_nodes == 0,
+            reused_node_count: reuse.reused_nodes,
+            invalidated_ranges: Vec::new(),
+        };
         result
     }
 }
@@ -222,12 +206,6 @@ impl IncrementalParser {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_incremental_parser_creation() {
-        let parser = IncrementalParser::new();
-        assert!(parser.previous_tree.is_none());
-    }
 
     #[test]
     fn test_edit_ranges_belong_to_the_latest_parse_attempt() {
@@ -253,13 +231,17 @@ mod tests {
             let status = parser.last_parse_status();
             assert_eq!(status.invalidated_ranges.len(), 1);
             assert_eq!(status.invalidated_ranges[0], 1..3);
+            // This handwritten lexer does not say how far it looked, so no
+            // token before the edit can be kept.
             assert!(status.full_reparse_fallback);
+            assert_eq!(status.reused_node_count, 0);
 
             let fresh = parser.parse("aaa", previous);
             assert!(fresh.errors.is_empty());
             assert_eq!(fresh.root.unwrap().end_byte(), 3);
             let status = parser.last_parse_status();
-            assert_eq!(status.full_reparse_fallback, previous.is_some());
+            // The same source keeps the whole previous tree.
+            assert!(!status.full_reparse_fallback);
             assert_eq!(status.reused_node_count > 0, previous.is_some());
             assert!(status.invalidated_ranges.is_empty(), "{status:?}");
         }
@@ -307,6 +289,7 @@ mod tests {
             field_id: None,
             display_alias: None,
             language: None,
+            reuse: None,
         };
 
         let language = {

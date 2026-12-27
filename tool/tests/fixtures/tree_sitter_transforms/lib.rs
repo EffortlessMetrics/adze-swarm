@@ -118,6 +118,54 @@ pub mod newtype {
     );
 }
 
+/// A separator with its own type is a named node, never an element.
+#[adze::grammar("foreign_separator")]
+pub mod separator {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub struct Lists {
+        #[adze::repeat(non_empty = true)]
+        #[adze::delimited(Comma)]
+        #[adze::leaf(pattern = "[a-z]+", transform = |s| s.to_owned())]
+        pub words: Vec<String>,
+        #[adze::leaf(text = "|")]
+        _bar: (),
+        #[adze::repeat(non_empty = true)]
+        #[adze::delimited(_Hidden)]
+        #[adze::leaf(pattern = "[a-z]+", transform = |s| s.to_owned())]
+        pub hidden: Vec<String>,
+    }
+    #[derive(Debug, PartialEq)]
+    pub struct Comma {
+        #[adze::leaf(text = ",")]
+        comma: (),
+    }
+    /// The wrapper disappears and leaves its field on the separator.
+    #[derive(Debug, PartialEq)]
+    pub struct _Hidden {
+        pub inner: Comma,
+    }
+    /// Skipped text between elements is a named node here too.
+    #[adze::extra]
+    #[allow(dead_code)]
+    struct Space {
+        #[adze::leaf(pattern = " +")]
+        space: (),
+    }
+}
+
+#[adze::grammar("foreign_classes")]
+pub mod classes {
+    #[derive(Debug, PartialEq, Eq)]
+    #[adze::language]
+    pub struct Item {
+        #[adze::leaf(pattern = r"-?\d+")]
+        pub number: String,
+        #[adze::leaf(pattern = r"(?P<id>:\w+)")]
+        pub name: String,
+    }
+}
+
 #[adze::grammar("foreign_container_leaf")]
 pub mod container_leaf {
     #[derive(Debug, PartialEq, Eq)]
@@ -223,6 +271,59 @@ pub mod mixed {
     }
 }
 
+#[adze::grammar("foreign_optional_tokens")]
+pub mod optional_tokens {
+    #[derive(Debug, PartialEq, Eq)]
+    #[adze::language]
+    pub enum Item {
+        #[adze::prec(1)]
+        Mark(
+            #[adze::leaf(text = "a")] (),
+            #[adze::leaf(text = "+")] Option<()>,
+            #[adze::leaf(text = ";")] (),
+        ),
+        #[adze::prec(1)]
+        Marks {
+            #[adze::leaf(text = "b")]
+            start: (),
+            #[adze::leaf(text = "+")]
+            marks: Vec<()>,
+            #[adze::leaf(text = "-")]
+            minus: Option<()>,
+            #[adze::leaf(text = ";")]
+            end: (),
+        },
+        #[adze::prec(1)]
+        Last(
+            #[adze::leaf(text = "c")] (),
+            #[adze::leaf(text = "+")] Option<()>,
+        ),
+    }
+}
+
+#[adze::grammar("foreign_named_rule")]
+pub mod named_rule {
+    #[derive(Debug, PartialEq, Eq)]
+    #[adze::language]
+    pub enum Item {
+        Pair { inner: Pair },
+        Nested { inner: Box<Inner> },
+    }
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Pair {
+        #[adze::leaf(text = "a")]
+        pub left: (),
+        #[adze::leaf(text = "b")]
+        pub right: (),
+    }
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Inner {
+        #[adze::leaf(text = "x")]
+        X,
+        Y(#[adze::leaf(text = "y")] (), #[adze::leaf(text = "z")] ()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{CALLS, Unit, grammar};
@@ -260,6 +361,9 @@ mod tests {
 
     #[test]
     fn exact_value() {
+        let lists = super::separator::parse("a, b ,c| d , e").unwrap();
+        assert_eq!(lists.words, ["a", "b", "c"]);
+        assert_eq!(lists.hidden, ["d", "e"]);
         for (source, count, unit) in [
             ("λ 255 mm", 255, Unit::Mm),
             ("λ0cm", 0, Unit::Cm),
@@ -374,6 +478,55 @@ mod tests {
             &errors[0].reason, ParseErrorReason::ConversionFailed(reason) if reason == "unsupported: -"
         ));
         assert_eq!(CALLS.get(), (7, 0));
+    }
+
+    #[test]
+    fn optional_and_repeated_precedence_tokens() {
+        use super::optional_tokens::{self, Item};
+        let marks = |count, minus| Item::Marks {
+            start: (),
+            marks: vec![(); count],
+            minus,
+            end: (),
+        };
+        for (source, expected) in [
+            ("a;", Item::Mark((), None, ())),
+            ("a+;", Item::Mark((), Some(()), ())),
+            ("b;", marks(0, None)),
+            ("b+;", marks(1, None)),
+            ("b+++-;", marks(3, Some(()))),
+            ("b-;", marks(0, Some(()))),
+            ("c", Item::Last((), None)),
+            ("c+", Item::Last((), Some(()))),
+        ] {
+            assert_eq!(
+                optional_tokens::parse(source).unwrap(),
+                expected,
+                "{source}"
+            );
+        }
+        assert!(optional_tokens::parse("a++;").is_err());
+    }
+
+    #[test]
+    fn one_named_rule_field_keeps_its_variant() {
+        use super::named_rule::{self, Inner, Item, Pair};
+        let (left, right) = ((), ());
+        let nested = |inner| Item::Nested {
+            inner: Box::new(inner),
+        };
+        for (source, expected) in [
+            (
+                "ab",
+                Item::Pair {
+                    inner: Pair { left, right },
+                },
+            ),
+            ("x", nested(Inner::X)),
+            ("yz", nested(Inner::Y((), ()))),
+        ] {
+            assert_eq!(named_rule::parse(source).unwrap(), expected, "{source}");
+        }
     }
 
     #[test]
@@ -541,6 +694,16 @@ mod tests {
             assert_eq!(pair.left, left);
             assert_eq!(pair.right.as_deref(), right);
         }
+        // Its list labels only the first of two words, with a name like the ones
+        // Adze generates. Both are elements.
+        let source = "w12 34";
+        let tree = parser.parse(source, None).unwrap();
+        let words = tree.root_node().child(0).unwrap();
+        assert_eq!(words.to_sexp(), "(Words word_vec_element: (Word) (Word))");
+        let values: Vec<String> =
+            <Vec<String> as adze::Extract<_>>::try_extract(Some(words), source.as_bytes(), 0, None)
+                .unwrap();
+        assert_eq!(values, ["12", "34"]);
     }
 
     #[test]
@@ -635,6 +798,15 @@ mod tests {
         assert_eq!(CALLS.get(), (0, 0));
         let source = "  λ 12 mm  ";
         assert_eq!(parse(source, true, (1, 1)).unwrap().count, 12);
+    }
+
+    #[test]
+    fn named_groups_and_ascii_classes() {
+        let item = super::classes::parse("-12:a_1").unwrap();
+        assert_eq!((item.number.as_str(), item.name.as_str()), ("-12", ":a_1"));
+        for source in ["٣:a", "-1٣:a", "1:é", "1:aé"] {
+            assert!(super::classes::parse(source).is_err(), "{source}");
+        }
     }
 
     #[test]

@@ -55,6 +55,11 @@ serde_json = "1"
     )
     .unwrap();
     std::fs::write(
+        dir.join("src/constructor_shapes.rs"),
+        include_str!("fixtures/native_dense_actions/constructor_shapes.rs"),
+    )
+    .unwrap();
+    std::fs::write(
         dir.join("src/mixed.rs"),
         include_str!("fixtures/native_dense_actions/mixed.rs"),
     )
@@ -72,6 +77,11 @@ serde_json = "1"
     std::fs::write(
         dir.join("src/sequence.rs"),
         include_str!("fixtures/native_dense_actions/sequence.rs"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/accessor_names.rs"),
+        include_str!("fixtures/native_dense_actions/accessor_names.rs"),
     )
     .unwrap();
     let target = std::env::var_os("CARGO_TARGET_DIR")
@@ -99,6 +109,12 @@ serde_json = "1"
             "alternatives::selected_operators_and_conversions",
             "alternatives::literal_and_pattern_slots_are_jointly_discriminating",
             "alternatives::indistinguishable_constructors_do_not_run_converters",
+            "constructor_shapes::lists_do_not_hide_the_delimiters_around_them",
+            "constructor_shapes::optional_and_repeated_parts_keep_their_constructor",
+            "constructor_shapes::precedence_keeps_optional_and_repeated_tokens",
+            "constructor_shapes::one_named_field_keeps_its_constructor",
+            "constructor_shapes::a_trailing_absence_does_not_extend_the_span",
+            "constructor_shapes::a_present_optional_field_survives_an_unnamed_operator_before_it",
             "test_ranked_single_fields_compete_at_the_completed_rule",
             "test_later_suffix_distinguishes_equal_wrappers_without_an_early_reduction",
             "test_list_starters_cannot_erase_an_unrelated_reduction",
@@ -106,6 +122,7 @@ serde_json = "1"
             "test_mixed_scanner_uses_the_required_token_once",
             "test_normalized_field_and_alias_select_the_original_tail",
             "sequence::test_generated_sequence_field_targets_and_accessors",
+            "accessor_fields::keyword_and_constructor_fields_have_typed_accessors",
             "visibility::hidden_field_has_concrete_handles",
             "visibility::hidden_owner_requires_exact_alternatives",
             "visibility::stale_subtype_facts_and_alternatives_do_not_select_nominal_fields",

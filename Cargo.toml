@@ -18,6 +18,7 @@ members = [
   "grammars/javascript",
   "grammars/python",
   "grammars/python-simple",
+  "grammars/python-subset",
   "grammars/test-vec-wrapper",
   "grammars/go",
   "lsp-generator",
@@ -68,13 +69,14 @@ proptest = "1.4"
 insta = "1.39"
 jiff = { version = "0.2.24", default-features = false, features = ["std"] }
 criterion = { version = "0.8.2", features = ["html_reports"] }
+toml = { version = "0.8", default-features = false, features = ["parse"] }
 toml_edit = "0.22"
 thiserror = "2.0"
 syn = { version = "2", features = ["full", "extra-traits"] }
 quote = "1"
 proc-macro2 = "1"
-anyhow = "1.0"
-tempfile = "3"
+anyhow = "1.0.95"
+tempfile = "3.20"
 indexmap = "2.0"
 postcard = { version = "1.1", default-features = false, features = ["use-std"] }
 clap = { version = "4.6", features = ["derive"] }

@@ -50,7 +50,9 @@ const MAX_LENGTH: usize = 1 << 20;
 /// exhausted limit all return an error with the source line. Extending
 /// another grammar and loading modules are not supported.
 pub fn evaluate_grammar_js(source: &str) -> Result<Json> {
-    let program = syntax::parse_program(&lexer::tokenize(source)?)?;
+    // JavaScript reads every line break as one newline, also in a template.
+    let source = source.replace("\r\n", "\n").replace('\r', "\n");
+    let program = syntax::parse_program(&lexer::tokenize(&source)?)?;
     let mut machine = Machine {
         scopes: vec![Scope::default()],
         steps: 0,
@@ -68,10 +70,36 @@ pub fn evaluate_grammar_js(source: &str) -> Result<Json> {
     }
 }
 
+/// A scalar member of a rule. Rules share their text, because one long string
+/// can take part in many of them.
+#[derive(Clone)]
+enum Attribute {
+    Text(Rc<str>),
+    Number(i32),
+    Flag(bool),
+}
+
+impl Attribute {
+    fn text(&self) -> Option<&str> {
+        match self {
+            Self::Text(text) => Some(text),
+            Self::Number(_) | Self::Flag(_) => None,
+        }
+    }
+
+    fn to_json(&self) -> Json {
+        match self {
+            Self::Text(text) => json!(&**text),
+            Self::Number(number) => json!(number),
+            Self::Flag(flag) => json!(flag),
+        }
+    }
+}
+
 /// One rule expression in `grammar.json` form.
 struct Node {
     kind: &'static str,
-    attributes: Vec<(&'static str, Json)>,
+    attributes: Vec<(&'static str, Attribute)>,
     children: Children,
     size: usize,
     bytes: usize,
@@ -87,7 +115,7 @@ enum Children {
 impl Node {
     fn rule(
         kind: &'static str,
-        attributes: Vec<(&'static str, Json)>,
+        attributes: Vec<(&'static str, Attribute)>,
         children: Children,
     ) -> Result<Value> {
         let nested = match &children {
@@ -98,7 +126,7 @@ impl Node {
         let size = nested
             .iter()
             .fold(1usize, |sum, child| sum.saturating_add(child.size));
-        let text = attributes.iter().filter_map(|(_, value)| value.as_str());
+        let text = attributes.iter().filter_map(|(_, value)| value.text());
         let own = text.map(str::len).fold(0, usize::saturating_add);
         let bytes = nested
             .iter()
@@ -127,7 +155,7 @@ impl Node {
         let mut object = Map::new();
         object.insert("type".into(), self.kind.into());
         for (name, value) in &self.attributes {
-            object.insert((*name).into(), value.clone());
+            object.insert((*name).into(), value.to_json());
         }
         match &self.children {
             Children::None => {}
@@ -142,9 +170,9 @@ impl Node {
         Json::Object(object)
     }
 
-    fn symbol_name(&self) -> Option<&str> {
+    fn symbol_name(&self) -> Option<&Rc<str>> {
         match self.attributes.first() {
-            Some(("name", name)) if self.kind == "SYMBOL" => name.as_str(),
+            Some(("name", Attribute::Text(name))) if self.kind == "SYMBOL" => Some(name),
             _ => None,
         }
     }
@@ -203,7 +231,13 @@ impl Value {
         Ok(Self::List(Rc::new(List { items, depth })))
     }
 
-    fn record(members: IndexMap<Rc<str>, Value>) -> Result<Self> {
+    fn record(mut members: IndexMap<Rc<str>, Value>) -> Result<Self> {
+        // JavaScript lists integer names first, in numeric order.
+        let index = |name: &str| {
+            let index = name.parse::<u32>().ok()?;
+            (index != u32::MAX && index.to_string() == name).then_some(index)
+        };
+        members.sort_by_cached_key(|name, _| index(name).map_or((1, 0), |index| (0, index)));
         let depth = Self::nest(members.values())?;
         Ok(Self::Record(Rc::new(Record { members, depth })))
     }
@@ -256,7 +290,7 @@ impl Value {
     fn text(&self) -> Result<Rc<str>> {
         Ok(match self {
             Self::Str(value) => value.clone(),
-            Self::Number(value) => value.to_string().into(),
+            Self::Number(value) => number_text(*value)?.into(),
             Self::Bool(value) => value.to_string().into(),
             Self::Null => "null".into(),
             other => bail!("cannot use {} as text", other.describe()),
@@ -276,9 +310,28 @@ impl Value {
             // Every `$.name` is a fresh object upstream, so comparing rules
             // there is false even for one name. Refuse the likely mistake.
             (Self::Rule(_), Self::Rule(_)) => bail!("rules cannot be compared"),
+            // The rest have an identity that is not tracked here.
+            _ if std::mem::discriminant(self) == std::mem::discriminant(other)
+                && !matches!(self, Self::Builtin(_) | Self::Closure(..)) =>
+            {
+                bail!("cannot compare {} with another", self.describe())
+            }
             _ => false,
         })
     }
+}
+
+/// A number as JavaScript writes it.
+fn number_text(value: f64) -> Result<String> {
+    if value.is_infinite() {
+        return Ok(if value > 0.0 { "Infinity" } else { "-Infinity" }.into());
+    }
+    let size = value.abs();
+    if size >= 1e21 || (size > 0.0 && size < 1e-6) {
+        bail!("cannot use the number {value:e} as text");
+    }
+    // Negative zero loses its sign.
+    Ok((value + 0.0).to_string())
 }
 
 #[derive(Default)]
@@ -364,6 +417,26 @@ impl Machine {
             bail!("line {line}: grammar.js evaluates more than {MAX_STEPS} expressions");
         }
         Ok(())
+    }
+
+    /// Count the size of a value that an expression or a call produced.
+    fn charge(&mut self, value: &Value) {
+        let length = match value {
+            Value::Str(text) => text.len(),
+            Value::List(list) => list.items.len(),
+            Value::Record(record) => record.members.len(),
+            // Each member can be a new rule, which takes far more memory than
+            // an array element.
+            Value::Rule(node) => match &node.children {
+                Children::Members(members) => members.len().saturating_mul(STEP_SIZE),
+                // A name is copied from the text that looked it up.
+                Children::None => node.bytes,
+                Children::Content(_) => 0,
+            },
+            Value::Undeclared(name) => name.len(),
+            _ => 0,
+        };
+        self.steps = self.steps.saturating_add(length / STEP_SIZE);
     }
 
     fn descend<T>(&mut self, run: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
@@ -588,12 +661,7 @@ impl Machine {
         self.step(expression.line)?;
         self.descend(|this| {
             let value = this.eval_kind(expression, scope)?;
-            let length = match &value {
-                Value::Str(text) => text.len(),
-                Value::List(list) => list.items.len(),
-                _ => 0,
-            };
-            this.steps = this.steps.saturating_add(length / STEP_SIZE);
+            this.charge(&value);
             Ok(value)
         })
         .map_err(|error| {
@@ -615,7 +683,7 @@ impl Machine {
             ExprKind::Str(value) => Value::Str(value.clone()),
             ExprKind::Regex { source, flags } => Value::Regex {
                 source: source.clone(),
-                flags: flags.clone(),
+                flags: regex_flags(flags)?,
             },
             ExprKind::Template {
                 chunks,
@@ -627,6 +695,9 @@ impl Machine {
                     text.push_str(chunk);
                     if let Some(value) = values.next() {
                         text.push_str(&self.eval(value, scope)?.text()?);
+                    }
+                    if text.len() > MAX_LENGTH {
+                        break;
                     }
                 }
                 Value::string(text)?
@@ -800,7 +871,11 @@ impl Machine {
                 {
                     return Ok(Value::Undeclared(name.into()));
                 }
-                Node::rule("SYMBOL", vec![("name", name.into())], Children::None)?
+                Node::rule(
+                    "SYMBOL",
+                    vec![("name", Attribute::Text(name.into()))],
+                    Children::None,
+                )?
             }
             Value::Record(record) => record
                 .members
@@ -825,7 +900,11 @@ impl Machine {
 
     fn call(&mut self, function: &Value, arguments: Vec<Value>) -> Result<Value> {
         match function {
-            Value::Builtin(name) => self.builtin(name, arguments),
+            Value::Builtin(name) => {
+                let value = self.builtin(name, arguments)?;
+                self.charge(&value);
+                Ok(value)
+            }
             Value::Closure(function, parent) => {
                 let scope = self.scope(*parent, false);
                 let mut arguments = arguments.into_iter();
@@ -858,7 +937,19 @@ impl Machine {
         let first = arguments.first();
         match name {
             "concat" => {
-                let mut joined = items.clone();
+                // One array can be an argument many times. Add up the lengths
+                // before copying anything.
+                let length = arguments.iter().fold(items.len(), |length, argument| {
+                    length.saturating_add(match argument {
+                        Value::List(more) => more.items.len(),
+                        _ => 1,
+                    })
+                });
+                if length > MAX_LENGTH {
+                    bail!("an array has more than {MAX_LENGTH} elements");
+                }
+                let mut joined = Vec::with_capacity(length);
+                joined.extend(items.iter().cloned());
                 for argument in &arguments {
                     match argument {
                         Value::List(more) => joined.extend(more.items.iter().cloned()),
@@ -877,7 +968,9 @@ impl Machine {
                     if index > 0 {
                         text.push_str(&separator);
                     }
-                    text.push_str(&item.text()?);
+                    if !matches!(item, Value::Undefined | Value::Null) {
+                        text.push_str(&item.text()?);
+                    }
                     if text.len() > MAX_LENGTH {
                         break;
                     }
@@ -885,6 +978,9 @@ impl Machine {
                 Value::string(text)
             }
             "includes" => {
+                if arguments.len() > 1 {
+                    bail!("`includes` with a position is not supported");
+                }
                 for item in items {
                     if item.same(first.unwrap_or(&Value::Undefined))? {
                         return Ok(Value::Bool(true));
@@ -1001,16 +1097,18 @@ impl Machine {
                 at_most(2)?;
                 let implied = matches!(name, "prec.left" | "prec.right") && arguments.len() == 1;
                 let (level, value) = if implied {
-                    (json!(0), argument(0))
+                    (Attribute::Number(0), argument(0))
                 } else {
                     let level = match argument(0) {
                         Value::Number(level)
                             if level.fract() == 0.0
                                 && (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(level) =>
                         {
-                            json!(*level as i32)
+                            Attribute::Number(*level as i32)
                         }
-                        Value::Str(label) if name != "prec.dynamic" => json!(&**label),
+                        Value::Str(label) if name != "prec.dynamic" => {
+                            Attribute::Text(label.clone())
+                        }
                         other => bail!(
                             "`{name}` needs an integer{} precedence, not {}",
                             if name == "prec.dynamic" {
@@ -1034,32 +1132,35 @@ impl Machine {
             "field" => {
                 at_most(2)?;
                 let label = text(0, "name")?;
-                content("FIELD", vec![("name", json!(&*label))], argument(1))
+                content("FIELD", vec![("name", Attribute::Text(label))], argument(1))
             }
             "alias" => {
                 at_most(2)?;
                 let (value, named) = match argument(1) {
-                    Value::Str(value) => (json!(&**value), false),
+                    Value::Str(value) => (value.clone(), false),
                     Value::Rule(node) => {
                         let name = node.symbol_name();
                         (
-                            json!(name.context("`alias` needs a string or `$.name`")?),
+                            name.context("`alias` needs a string or `$.name`")?.clone(),
                             true,
                         )
                     }
-                    Value::Undeclared(name) => (json!(&**name), true),
+                    Value::Undeclared(name) => (name.clone(), true),
                     other => bail!(
                         "`alias` needs a string or `$.name`, not {}",
                         other.describe()
                     ),
                 };
-                let attributes = vec![("named", json!(named)), ("value", value)];
+                let attributes = vec![
+                    ("named", Attribute::Flag(named)),
+                    ("value", Attribute::Text(value)),
+                ];
                 content("ALIAS", attributes, argument(0))
             }
             "reserved" => {
                 at_most(2)?;
                 let context = text(0, "context name")?;
-                let attributes = vec![("context_name", json!(&*context))];
+                let attributes = vec![("context_name", Attribute::Text(context))];
                 content("RESERVED", attributes, argument(1))
             }
             "sym" => {
@@ -1075,7 +1176,13 @@ impl Machine {
                 };
                 let flags = match argument(1) {
                     Value::Undefined => flags,
-                    _ => text(1, "of flags")?,
+                    _ => regex_flags(&text(1, "of flags")?)?,
+                };
+                // An empty literal would be a comment.
+                let source = if source.is_empty() {
+                    "(?:)".into()
+                } else {
+                    source
                 };
                 Ok(Value::Regex { source, flags })
             }
@@ -1102,9 +1209,11 @@ impl Machine {
             "Object.fromEntries" => {
                 let mut result = IndexMap::new();
                 for entry in elements(argument(0))? {
-                    let pair = elements(&entry)?;
-                    let key = pair.first().context("an entry needs a key")?.text()?;
-                    let value = pair.get(1).cloned().unwrap_or(Value::Undefined);
+                    let Value::List(pair) = &entry else {
+                        bail!("an entry must be an array, not {}", entry.describe());
+                    };
+                    let key = pair.items.first().context("an entry needs a key")?.text()?;
+                    let value = pair.items.get(1).cloned().unwrap_or(Value::Undefined);
                     result.insert(key, value);
                 }
                 Value::record(result)
@@ -1167,7 +1276,7 @@ impl Machine {
                     externals
                         .iter()
                         .filter_map(|node| node.symbol_name())
-                        .map(Rc::from),
+                        .cloned(),
                 )
                 .collect(),
         );
@@ -1178,7 +1287,7 @@ impl Machine {
             let word = self.table_function(word).context("invalid `word`")?;
             let node = rule(&word).context("invalid `word`")?;
             let word = node.symbol_name().context("`word` must be `$.name`")?;
-            document.insert("word".into(), json!(word));
+            document.insert("word".into(), json!(&**word));
         }
 
         let mut bodies = Map::new();
@@ -1283,7 +1392,7 @@ impl Budget {
             let node = rule(value).with_context(|| format!("invalid {role}[{index}]"))?;
             self.charge(&node)?;
             let name = node.symbol_name();
-            name.map(str::to_owned)
+            name.map(|name| name.to_string())
                 .with_context(|| format!("{role}[{index}] must name a rule ($.rule)"))
         };
         values.iter().enumerate().map(name).collect()
@@ -1298,11 +1407,15 @@ fn rule_rows(values: Vec<Value>) -> Result<Vec<Rc<Node>>> {
 fn rule(value: &Value) -> Result<Rc<Node>> {
     let node = match value {
         Value::Rule(node) => return Ok(node.clone()),
-        Value::Str(text) => Node::rule("STRING", vec![("value", json!(&**text))], Children::None)?,
+        Value::Str(text) => Node::rule(
+            "STRING",
+            vec![("value", Attribute::Text(text.clone()))],
+            Children::None,
+        )?,
         Value::Regex { source, flags } => {
-            let mut attributes = vec![("value", json!(&**source))];
+            let mut attributes = vec![("value", Attribute::Text(source.clone()))];
             if !flags.is_empty() {
-                attributes.push(("flags", json!(&**flags)));
+                attributes.push(("flags", Attribute::Text(flags.clone())));
             }
             Node::rule("PATTERN", attributes, Children::None)?
         }
@@ -1318,6 +1431,20 @@ fn rule(value: &Value) -> Result<Rc<Node>> {
         Value::Rule(node) => Ok(node),
         other => bail!("expected a rule, not {}", other.describe()),
     }
+}
+
+/// Write regular expression flags in the order that JavaScript reports them.
+fn regex_flags(flags: &str) -> Result<Rc<str>> {
+    let mut sorted: Vec<_> = flags.chars().collect();
+    sorted.sort_unstable();
+    let repeated = sorted.windows(2).any(|pair| pair.first() == pair.last());
+    if repeated
+        || sorted.iter().any(|flag| !"dgimsuvy".contains(*flag))
+        || (sorted.contains(&'u') && sorted.contains(&'v'))
+    {
+        bail!("invalid regular expression flags `{flags}`");
+    }
+    Ok(sorted.into_iter().collect::<String>().into())
 }
 
 fn elements(value: &Value) -> Result<Vec<Value>> {
@@ -1415,8 +1542,14 @@ fn string_method(text: &str, name: &str, arguments: &[Value]) -> Result<Value> {
             let mut joined = text.to_owned();
             for value in arguments {
                 joined.push_str(&value.text()?);
+                if joined.len() > MAX_LENGTH {
+                    break;
+                }
             }
             Value::string(joined)
+        }
+        "includes" | "startsWith" | "endsWith" | "split" if arguments.len() > 1 => {
+            bail!("string method `{name}` is only supported with one argument")
         }
         "includes" => Ok(Value::Bool(text.contains(&*argument()?))),
         "startsWith" => Ok(Value::Bool(text.starts_with(&*argument()?))),
@@ -1424,6 +1557,10 @@ fn string_method(text: &str, name: &str, arguments: &[Value]) -> Result<Value> {
         "split" => {
             let separator = argument()?;
             if separator.is_empty() {
+                // Upstream splits between UTF-16 units, inside such a character.
+                if let Some(ch) = text.chars().find(|ch| ch.len_utf16() > 1) {
+                    bail!("cannot split `{ch}` into single characters");
+                }
                 return Value::list(elements(&Value::Str(text.into()))?);
             }
             Value::list(

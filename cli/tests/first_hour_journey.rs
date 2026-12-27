@@ -542,12 +542,22 @@ fn checkout_first_hour_journey_init_build_test_parse_query_diagnostics() {
         "diagnostic must carry expected-token context: {first:?}"
     );
 
+    // Doctor accepts stable toolchains only. The project is outside the checkout,
+    // so without a pin it would report on whatever this machine defaults to.
+    let toolchain_pin = project_dir.join("rust-toolchain.toml");
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../rust-toolchain.toml"),
+        &toolchain_pin,
+    )
+    .expect("pin the checkout's toolchain for doctor");
     let doctor_home = tempfile::tempdir().expect("clean cargo home for the doctor child");
     let mut doctor = cargo_bin_cmd!("adze");
     doctor.env("CARGO_HOME", doctor_home.path());
     for key in DOCTOR_OVERRIDE_ENV {
         doctor.env_remove(key);
     }
+    // Cargo passes on the toolchain that runs this test. Let the pin decide.
+    doctor.env_remove("RUSTUP_TOOLCHAIN");
     let doctor_output = doctor
         .arg("doctor")
         .arg("--path")
@@ -567,6 +577,8 @@ fn checkout_first_hour_journey_init_build_test_parse_query_diagnostics() {
             "doctor report must include the {check} check\n{doctor_stdout}"
         );
     }
+
+    std::fs::remove_file(&toolchain_pin).expect("remove the doctor toolchain pin");
 
     // ---- Stage 7: edit and rebuild ----------------------------------------
     follow_readme_edit(&project_dir, &readme);

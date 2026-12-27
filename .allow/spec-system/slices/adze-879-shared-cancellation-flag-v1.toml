@@ -1,0 +1,38 @@
+schema_version = "2.0"
+id = "adze.slice.879.shared-cancellation-flag.v1"
+generation = 1
+source_issue = "issue:879"
+design_reference = "ADZE-SPEC-0012#single-engine-dispatch"
+change_class = "behavior_change"
+claim_boundary = "Give the pure Rust parser shared ownership of its cancellation flag, so safe callers cannot make it read a freed flag. Cancellation still ends the parse with one error at the current position."
+non_goals = ["No change to timeouts, work budgets, parser selection, incremental reuse, the C ABI or support tiers."]
+return_conditions = ["Recheck cancelled, cleared and dropped-handle parses when the parse loop or the cancellation API changes."]
+owned_seams = [
+    "runtime/tests/parser_api_contract.rs",
+    "runtime/tests/integration_pipeline.rs",
+    "runtime/tests/test_pure_parser.rs",
+]
+shared_seams = [
+    "runtime/src/pure_parser/mod.rs",
+    "runtime/src/pure_parser/work_budget_tests.rs",
+    "runtime/src/pure_incremental.rs",
+    "docs/status/api-snapshot/adze-default.json",
+    "docs/status/api-snapshot/adze-native-glr.json",
+    "docs/status/api-snapshot/adze-serialization.json",
+    "docs/status/api-snapshot/adze-ts-compat.json",
+    "docs/status/api-snapshot/release-index.json",
+]
+forbidden_seams = ["tool", "macro", "tablegen", "ir", "glr-core", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#single-engine-dispatch"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

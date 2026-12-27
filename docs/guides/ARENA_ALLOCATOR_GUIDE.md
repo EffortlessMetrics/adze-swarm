@@ -1,570 +1,168 @@
-# Arena Allocator User Guide
+# Arena allocator guide
 
-**Version**: v0.9.0
-**Status**: Internal optimization surface; see support tiers for product claims
-**Target Audience**: maintainers and advanced contributors
+`TreeArena` stores the nodes of a parse tree together and gives out small
+handles to them. `parser_v4` uses it. This guide is for people who change
+that parser or measure the allocator.
 
-## Overview
+> **Status:** Internal. The API can change, and no speed or memory claim is
+> made for it. See the [support tiers](../status/SUPPORT_TIERS.md) and
+> [performance baselines](../perf/baselines.md).
 
-The arena allocator provides memory management for parse tree nodes through
-chunked allocation and handle-based references.
+You don't need it to use a generated parser. For the reasons behind the
+design, read [ADR-0001](../adr/0001-arena-allocator-for-parse-trees.md).
 
-Historical arena-vs-Box microbenchmarks existed for this allocator path, but
-this guide is not a current benchmark receipt. Do not use it as a parser
-throughput claim, release promise, or substitute for the product benchmark
-receipts tracked in
-[`docs/status/SUPPORT_TIERS.md`](../status/SUPPORT_TIERS.md) and
-[`docs/perf/baselines.md`](../perf/baselines.md).
+## Build and read a tree
 
-## Why Use Arena Allocation?
-
-### Traditional Approach (Box)
+Allocate the children first. A branch refers to them by handle.
 
 ```rust
-struct Node {
-    value: i32,
-    children: Vec<Box<Node>>,
+use adze::arena_allocator::{TreeArena, TreeNode};
+
+let mut arena = TreeArena::new();
+let one = arena.alloc(TreeNode::leaf(1));
+let two = arena.alloc(TreeNode::leaf(2));
+let root = arena.alloc(TreeNode::branch_with_symbol(10, vec![one, two]));
+
+assert_eq!(arena.len(), 3);
+assert_eq!(arena.get(root).children(), &[one, two]);
+assert_eq!(arena.get(two).value(), 2);
+```
+
+A node has one integer. `value()` and `symbol()` both return it, for a leaf
+or a branch. `TreeNode::branch(children)` sets it to 0, so check `is_leaf()`
+if 0 has a meaning for you.
+
+To change a leaf, get a mutable reference:
+
+```rust
+use adze::arena_allocator::{TreeArena, TreeNode};
+
+let mut arena = TreeArena::new();
+let leaf = arena.alloc(TreeNode::leaf(1));
+arena.get_mut(leaf).set_value(7);
+assert_eq!(arena.get(leaf).value(), 7);
+```
+
+`set_value` does nothing on a branch.
+
+## Use the arena again
+
+```rust
+use adze::arena_allocator::{TreeArena, TreeNode};
+
+let mut arena = TreeArena::with_capacity(4);
+for value in 0..20 {
+    arena.alloc(TreeNode::leaf(value));
 }
+let grown = arena.capacity();
 
-// Each node = 1 malloc() call
-// 10,000 nodes = 10,000 allocations
-```
-
-**Problems:**
-- High allocation overhead
-- Poor cache locality (nodes scattered across heap)
-- Allocator contention
-- Memory fragmentation
-
-### Arena Approach
-
-```rust
-use adze::arena_allocator::{TreeArena, NodeHandle};
-
-let mut arena = TreeArena::new();
-let handle = arena.alloc(TreeNode::leaf(42));
-
-// 10,000 nodes = ~10 chunk allocations
-// Nodes stored contiguously in memory
-```
-
-**Benefits:**
-- Fewer allocation calls than one-`Box`-per-node designs.
-- Better cache locality because nodes are stored in chunks.
-- Arena reset and reuse for workloads where the arena lifecycle matches the
-  parse lifecycle.
-
-Specific speedup, allocation-reduction, and parser-throughput claims require a
-fresh benchmark receipt before they can be used in public product docs.
-
-## Quick Start
-
-### Basic Usage
-
-```rust
-use adze::arena_allocator::{TreeArena, TreeNode, NodeHandle};
-
-// Create arena
-let mut arena = TreeArena::new();
-
-// Allocate leaf nodes
-let child1 = arena.alloc(TreeNode::leaf(1));
-let child2 = arena.alloc(TreeNode::leaf(2));
-
-// Allocate branch node
-let parent = arena.alloc(TreeNode::branch(vec![child1, child2]));
-
-// Access nodes
-assert_eq!(arena.get(child1).value(), 1);
-assert!(arena.get(parent).is_branch());
-```
-
-### Reusing Arena Across Parses
-
-```rust
-let mut arena = TreeArena::new();
-
-// First parse
-for i in 0..1000 {
-    arena.alloc(TreeNode::leaf(i));
-}
-
-// Reset for next parse (reuses allocated memory)
 arena.reset();
+assert!(arena.is_empty());
+assert_eq!(arena.capacity(), grown);
 
-// Second parse (no new allocations!)
-for i in 0..1000 {
-    arena.alloc(TreeNode::leaf(i + 1000));
-}
-```
-
-## Node Data Structure: TreeNodeData
-
-The arena allocator works with **TreeNodeData** - a carefully optimized struct that represents parse tree nodes in memory.
-
-### What is TreeNodeData?
-
-TreeNodeData is the actual data stored in the arena for each parse tree node:
-
-```rust
-use adze::tree_node_data::TreeNodeData;
-use adze::arena_allocator::NodeHandle;
-
-// Create node data
-let leaf = TreeNodeData::leaf(5, 0, 10);  // symbol=5, bytes 0-10
-
-// Create node with children
-let children = vec![NodeHandle::new(0, 0), NodeHandle::new(0, 1)];
-let branch = TreeNodeData::branch(10, 0, 50, children);
-```
-
-### Why TreeNodeData?
-
-TreeNodeData separates the **node payload** (symbol, byte range, children, flags) from the **tree structure** (how nodes are linked). This enables:
-
-1. **Handle-based references**: Children are `NodeHandle` (8 bytes) instead of `Box<Node>` (8 bytes + heap allocation)
-2. **Memory efficiency**: 64 bytes per node (exactly at target size)
-3. **Cache-friendly**: All node data in contiguous memory
-4. **Zero-copy**: No additional allocations for common cases (≤3 children)
-
-### Key Features
-
-**Compact representation**:
-- Symbol/kind ID (u16)
-- Byte range (u32 start, u32 end)
-- Children handles (SmallVec - 0-3 inline, heap for more)
-- Named child count tracking
-- Optional field ID
-- Packed flags (8 boolean flags in 1 byte)
-
-**Total size**: 64 bytes ✅
-
-### Usage in Parser Integration
-
-When the parser builds trees using the arena:
-
-```rust
-// Parser creates TreeNodeData and stores in arena
-let node_data = TreeNodeData::new(symbol, start_byte, end_byte);
-let handle = arena.alloc(node_data);
-
-// Later access via handle
-let node_ref = arena.get(handle);
-assert_eq!(node_ref.symbol(), symbol);
-```
-
-The arena returns `NodeHandle`, which you use to access the node later. This indirection provides:
-- Lifetime safety (tree can't outlive arena)
-- Stable references (handles don't change when arena grows)
-- Efficient child storage (just 8 bytes per child reference)
-
-**For more details**: See [`docs/specs/TREE_NODE_DATA_SPEC.md`](../specs/TREE_NODE_DATA_SPEC.md)
-
-## API Reference
-
-### TreeArena
-
-#### Construction
-
-```rust
-// Create with default capacity (1024 nodes)
-let mut arena = TreeArena::new();
-
-// Create with specific initial capacity
-let mut arena = TreeArena::with_capacity(4096);
-```
-
-#### Allocation
-
-```rust
-// Allocate a node and get handle
-let handle: NodeHandle = arena.alloc(TreeNode::leaf(42));
-
-// Get immutable reference
-let node_ref = arena.get(handle);
-assert_eq!(node_ref.value(), 42);
-
-// Get mutable reference
-let mut node_mut = arena.get_mut(handle);
-node_mut.set_value(100);
-```
-
-#### Reset and Clear
-
-```rust
-// Reset: Clear all nodes but keep chunks (fast)
-arena.reset();
-assert_eq!(arena.len(), 0);
-assert!(arena.capacity() > 0); // Chunks retained
-
-// Clear: Drop all chunks except first (more aggressive)
 arena.clear();
 assert_eq!(arena.num_chunks(), 1);
 ```
 
-#### Metrics
+| Call | Nodes | Memory |
+| --- | --- | --- |
+| `reset()` | Removed | Keeps every chunk for the next tree. |
+| `clear()` | Removed | Keeps the first chunk and frees the others. |
 
-```rust
-// Number of allocated nodes
-let count = arena.len();
+Use `reset()` between inputs of similar size. Use `clear()` after an
+unusually large input in a program that keeps running. Branches with more
+than three children hold their child list outside the chunk, so a reused
+arena can still allocate.
 
-// Check if empty
-if arena.is_empty() {
-    println!("No nodes allocated");
-}
+## Keep handles valid
 
-// Total capacity across all chunks
-let cap = arena.capacity();
+A `NodeHandle` is a pair of numbers. The compiler doesn't tie it to an arena,
+so these mistakes compile:
 
-// Number of chunks
-let chunks = arena.num_chunks();
+- using a handle after `reset()` or `clear()`
+- using a handle from a different arena
 
-// Approximate memory usage in bytes
-let bytes = arena.memory_usage();
+Both are errors in the program, but neither is undefined behavior.
+
+| Situation | Result |
+| --- | --- |
+| Nothing is stored at that position, debug build | Panics with `Invalid node handle` |
+| Nothing is stored at that position, release build | Panics on an index out of bounds |
+| Another node is stored there now | Returns the other node, with no warning |
+
+The last case is the dangerous one. Discard all handles when you reset.
+
+References are safer than handles. `TreeNodeRef` borrows the arena, so the
+compiler rejects a `reset()` while one is in use:
+
+```rust,compile_fail
+use adze::arena_allocator::{TreeArena, TreeNode};
+
+let mut arena = TreeArena::new();
+let leaf = arena.alloc(TreeNode::leaf(1));
+let node = arena.get(leaf);
+arena.reset(); // error: `arena` is borrowed by `node`
+assert_eq!(node.value(), 1);
 ```
 
-### NodeHandle
+To return a tree from a function, return the arena and the root handle
+together, or give the tree a borrow of the arena.
 
-Opaque identifier for nodes in the arena.
+## What a node holds
 
-```rust
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-pub struct NodeHandle {
-    // Internal: chunk_idx + node_idx
-}
-```
-
-**Properties:**
-- **Copy**: Cheap to copy (8 bytes total)
-- **Equality**: Can compare handles
-- **Hash**: Can use in HashMaps/HashSets
-- **Valid until reset**: Handles become invalid after `reset()` or `drop()`
-
-### TreeNode
-
-Simplified node type for demonstration. In production, use your custom node types.
+Each slot is a `TreeNode`. Its children and flags are in a `TreeNodeData`,
+the compact record in [`tree_node_data.rs`](../../runtime/src/tree_node_data.rs).
+You can also create a `TreeNodeData` yourself, but `alloc` takes only a
+`TreeNode`.
 
 ```rust
-// Create leaf node
-let leaf = TreeNode::leaf(42);
+use adze::arena_allocator::NodeHandle;
+use adze::tree_node_data::TreeNodeData;
 
-// Create branch node
-let branch = TreeNode::branch(vec![child1, child2]);
+let leaf = TreeNodeData::leaf(5, 0, 10);
+assert_eq!(leaf.symbol(), 5);
+assert_eq!(leaf.byte_range(), (0, 10));
 
-// Check node type
-if node.is_leaf() {
-    let value = node.value(); // Panics if branch
-}
+let children = vec![NodeHandle::new(0, 0), NodeHandle::new(0, 1)];
+let branch = TreeNodeData::branch(10, 0, 50, children);
+assert_eq!(branch.child_count(), 2);
+
+assert!(std::mem::size_of::<TreeNodeData>() <= 64);
+assert_eq!(std::mem::size_of::<NodeHandle>(), 8);
 ```
 
-### TreeNodeRef / TreeNodeRefMut
+It stores up to three child handles inline. The 64-byte limit is tested. The
+exact size depends on the target.
 
-Safe wrappers for node references.
+## Growth and cost
 
-```rust
-// Immutable reference
-let node_ref: TreeNodeRef<'_> = arena.get(handle);
-assert_eq!(node_ref.value(), 42);
-assert!(node_ref.is_leaf());
+- `new()` makes one chunk for 1,024 nodes. `with_capacity(n)` makes one for
+  `n` nodes and panics if `n` is 0.
+- A full arena adds a chunk. Chunks grow up to 65,536 nodes each. Existing
+  nodes don't move.
+- `get`, `get_mut` and `alloc` take constant time, except when `alloc` adds a
+  chunk.
+- `reset()` and `clear()` drop the stored nodes, so their cost grows with the
+  number of nodes.
 
-// Mutable reference
-let mut node_mut: TreeNodeRefMut<'_> = arena.get_mut(handle);
-node_mut.set_value(100);
-```
+`len()`, `capacity()`, `num_chunks()` and `memory_usage()` describe the
+current state. `memory_usage()` counts chunk memory and doesn't include child
+lists stored elsewhere.
 
-## Common Patterns
-
-### Pattern 1: Single Parse Session
-
-```rust
-fn parse(input: &str) -> Result<Tree> {
-    let mut arena = TreeArena::new();
-
-    // Build tree using arena...
-    let root = build_tree(&mut arena, input)?;
-
-    Ok(Tree { root, arena })
-}
-```
-
-### Pattern 2: Parser with Reusable Arena
-
-```rust
-pub struct Parser {
-    arena: TreeArena,
-    // ...
-}
-
-impl Parser {
-    pub fn parse<'a>(&'a mut self, input: &str) -> Result<Tree<'a>> {
-        self.arena.reset(); // Reuse memory
-
-        let root = self.build_tree(input)?;
-
-        Ok(Tree {
-            root,
-            arena: &self.arena,
-        })
-    }
-}
-```
-
-### Pattern 3: Long-Running Application
-
-```rust
-pub struct MultiParser {
-    arena: TreeArena,
-}
-
-impl MultiParser {
-    pub fn parse_many(&mut self, inputs: &[&str]) {
-        for (i, input) in inputs.iter().enumerate() {
-            self.arena.reset();
-
-            // Parse input...
-
-            // Every 100 parses, free excess chunks
-            if i % 100 == 0 {
-                self.arena.clear();
-            }
-        }
-    }
-}
-```
-
-## Performance Characteristics
-
-### Time Complexity
-
-| Operation | Amortized | Worst Case |
-|-----------|-----------|------------|
-| `alloc()` | O(1) | O(n) when allocating new chunk |
-| `get()` | O(1) | O(1) |
-| `get_mut()` | O(1) | O(1) |
-| `reset()` | O(chunks) | O(chunks) |
-| `clear()` | O(chunks) | O(chunks) |
-
-### Space Complexity
-
-- **Per-node overhead**: 0 bytes (no individual allocation metadata)
-- **Arena overhead**: O(log N) for N nodes (chunk metadata)
-- **Fragmentation**: At most (chunk_size - 1) nodes wasted per chunk
-
-### Benchmarking
-
-Use the arena benchmark when evaluating allocator changes:
+## Test and measure
 
 ```bash
-cargo bench --bench arena_vs_box_allocation
-```
+cargo test --locked -p adze arena_allocator
+cargo test --locked -p adze --test arena_allocator_test
 
-Record the command, commit, hardware, and benchmark output before citing any
-arena allocation speedup or allocation-reduction numbers in product-facing
-docs.
-
-## Safety and Lifetime Management
-
-### Lifetime Ties Tree to Arena
-
-```rust
-pub struct Tree<'arena> {
-    root: NodeHandle,
-    arena: &'arena TreeArena,
-}
-
-impl<'arena> Tree<'arena> {
-    pub fn root(&self) -> TreeNodeRef<'arena> {
-        self.arena.get(self.root)
-    }
-}
-```
-
-**Compiler prevents use-after-free:**
-
-```rust
-// This won't compile!
-let tree = {
-    let mut arena = TreeArena::new();
-    let root = arena.alloc(TreeNode::leaf(1));
-    Tree { root, arena: &arena }
-}; // ❌ Error: arena doesn't live long enough
-
-tree.root(); // Would be use-after-free
-```
-
-### Handle Invalidation
-
-```rust
-let mut arena = TreeArena::new();
-let handle = arena.alloc(TreeNode::leaf(42));
-
-// Handle is valid
-assert_eq!(arena.get(handle).value(), 42);
-
-// Reset invalidates all handles
-arena.reset();
-
-// Using handle after reset is undefined behavior (debug panic)
-// arena.get(handle); // ⚠️ Debug: panic! Release: UB
-```
-
-**Best practice**: Don't store handles across `reset()` calls.
-
-## Choosing Between `reset()` and `clear()`
-
-### Use `reset()` when:
-- Parsing multiple inputs of similar size
-- Memory reuse is important
-- Chunks are reasonably sized
-
-### Use `clear()` when:
-- Occasional very large parse followed by many small parses
-- Long-running application with varying input sizes
-- Memory footprint is a concern
-
-## Migration Guide
-
-### From Box-based Trees
-
-**Before:**
-```rust
-struct Node {
-    value: i32,
-    children: Vec<Box<Node>>,
-}
-
-fn build() -> Box<Node> {
-    Box::new(Node {
-        value: 42,
-        children: vec![],
-    })
-}
-```
-
-**After:**
-```rust
-use adze::arena_allocator::{TreeArena, NodeHandle};
-
-fn build(arena: &mut TreeArena) -> NodeHandle {
-    arena.alloc(TreeNode::leaf(42))
-}
-
-// In your parser:
-let mut arena = TreeArena::new();
-let root = build(&mut arena);
-```
-
-### From Rc/Arc Trees
-
-**Before:**
-```rust
-use std::rc::Rc;
-
-struct Node {
-    value: i32,
-    children: Vec<Rc<Node>>,
-}
-```
-
-**After:**
-```rust
-// Arena provides better performance and memory usage
-// NodeHandle is 8 bytes (vs 8 bytes for Rc pointer + refcount overhead)
-// No runtime reference counting overhead
-```
-
-## Advanced Usage
-
-### Custom Chunk Sizes
-
-```rust
-// Small initial chunk for memory-constrained environments
-let mut arena = TreeArena::with_capacity(256);
-
-// Large initial chunk for known-large inputs
-let mut arena = TreeArena::with_capacity(8192);
-```
-
-### Monitoring Memory Usage
-
-```rust
-fn parse_with_monitoring(input: &str) -> Tree {
-    let mut arena = TreeArena::new();
-
-    let root = build_tree(&mut arena, input);
-
-    println!("Allocated {} nodes", arena.len());
-    println!("Used {} chunks", arena.num_chunks());
-    println!("Memory: {} bytes", arena.memory_usage());
-
-    Tree { root, arena }
-}
-```
-
-## Troubleshooting
-
-### Problem: "Invalid node handle" panic
-
-**Cause**: Using handle after `reset()` or with wrong arena
-
-**Solution**: Ensure handles are only used with the arena that created them, and not after `reset()`.
-
-### Problem: High memory usage
-
-**Cause**: Arena grows but doesn't shrink automatically
-
-**Solution**: Use `clear()` periodically in long-running applications
-
-```rust
-// Every N parses, free excess chunks
-if parse_count % 1000 == 0 {
-    arena.clear();
-}
-```
-
-### Problem: Performance not as expected
-
-**Cause**: May be measuring first allocation (includes chunk allocation)
-
-**Solution**: Warm up arena before benchmarking
-
-```rust
-// Warm up
-arena.reset();
-for i in 0..1000 {
-    arena.alloc(TreeNode::leaf(i));
-}
-arena.reset();
-
-// Now benchmark actual workload
-```
-
-## Testing
-
-Run arena allocator tests:
-
-```bash
-# Unit tests
-cargo test -p adze arena_allocator
-
-# Memory safety (Miri)
+# Needs the nightly Miri component
 cargo +nightly miri test -p adze --test arena_allocator_test
 
-# Address sanitizer
-RUSTFLAGS="-Z sanitizer=address" cargo +nightly test -p adze --test arena_allocator_test
-
-# Benchmark
-cargo bench --bench arena_vs_box_allocation
+cargo bench --locked -p adze-benchmarks --bench arena_vs_box_allocation
 ```
 
-## Further Reading
+The Miri job in CI runs the `adze` library tests. It is advisory, so a
+failure there doesn't block a change.
 
-- [ADR-0001: Arena Allocator Decision](../adr/0001-arena-allocator-for-parse-trees.md)
-- [Performance Benchmarking Guide](./PERFORMANCE_BENCHMARKING.md)
-
-## Support
-
-For questions or issues with the arena allocator:
-1. Check this guide and the ADR/specification
-2. Run the test suite to verify expected behavior
-3. File an issue on GitHub with benchmark results if performance is not as expected
+Record the command, commit, hardware and output before you quote a number.
+See [how to benchmark performance](PERFORMANCE_BENCHMARKING.md).

@@ -1,7 +1,7 @@
 //! BDD Scenario Tests: GLR Conflict Preservation
 //!
-//! This test suite validates that shift/reduce conflicts are properly preserved
-//! with precedence ordering instead of being eliminated during table generation.
+//! This test suite validates that declared precedence selects one action and
+//! that shift/reduce conflicts it does not settle stay in the parse table.
 //!
 //! Reference: docs/plans/BDD_GLR_CONFLICT_PRESERVATION.md
 
@@ -123,7 +123,7 @@ fn scenario_6_multi_action_cells_generated() {
 
 //
 // ============================================================================
-// Scenario 2: Preserve Conflicts with Precedence Ordering (PreferShift)
+// Scenario 2: Resolve Conflicts by Declared Precedence (PreferShift)
 // ============================================================================
 //
 
@@ -141,7 +141,7 @@ fn scenario_2_prefer_shift_resolution() {
 
 //
 // ============================================================================
-// Scenario 3: Preserve Conflicts with Precedence Ordering (PreferReduce)
+// Scenario 3: Resolve Conflicts by Declared Precedence (PreferReduce)
 // ============================================================================
 //
 

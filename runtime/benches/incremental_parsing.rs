@@ -27,7 +27,7 @@ fn deletions(c: &mut Criterion) {
             size / 2,
             "",
             Some(BenchmarkId::new("initial_parse", size)),
-            ("delete_fallback", size),
+            ("delete", size),
         );
     }
     group.finish();
@@ -37,14 +37,7 @@ fn deletions(c: &mut Criterion) {
     let mut locations = c.benchmark_group("runtime_delete_location");
     locations.sample_size(10);
     for (label, index) in [("start", 0), ("middle", size / 2), ("end", size - 1)] {
-        fixture.bench(
-            &mut locations,
-            &source,
-            index,
-            "",
-            None,
-            ("delete_fallback", label),
-        );
+        fixture.bench(&mut locations, &source, index, "", None, ("delete", label));
     }
     locations.finish();
 }

@@ -15,7 +15,7 @@ cannot silently select a different engine.
 
 | Decoded table | Capability | Decision | Engine |
 | --- | --- | --- | --- |
-| Conflict-free / precedence-resolved | any | `DeterministicLr` | `pure_parser::Parser::parse_string` |
+| Conflict-free / precedence-resolved | any | `DeterministicLr` | `pure_parser::Parser` (`parse_bytes_observing`) |
 | Genuinely conflicted | generated `lex_fn`, streaming-routable | `StreamingGlr` | `adze_glr_core::Driver::parse_streaming` via `glr_streaming_runtime` |
 | Genuinely conflicted | no generated `lex_fn` | `LegacyGlrWithoutLexFn` | `glr_lexer` feeds fixed tokens to `adze_glr_core::Driver::parse_tokens` (synthetic languages only) |
 | Genuinely conflicted | lexer not streaming-routable (`glr` on) | `UnsupportedConflictedTable` | none: explicit capability/init error |
@@ -133,11 +133,20 @@ cube of the operand count, instead of one stack for each. Two bounds remain:
 - `Driver::MAX_ACTIVE_STACKS` (1,024) limits the different parser states
   live at one position. It depends on the grammar more than on input length.
 - `Driver::MAX_SHARED_LINKS` (1,048,576) limits the extra links and
-  derivations that one parse retains. Unambiguous input uses none. The
-  `Expr + Expr` example reaches it at the 185th operand.
+  derivations that one parse of up to 1,024 tokens retains. A longer parse may
+  retain 1,024 for each token. A single live stack uses none. The
+  `Expr + Expr` example reaches the bound at the 185th operand.
 
 `GlrStackLimit { limit }` carries whichever bound was reached. Declaring
 precedence and associativity removes the ambiguity and the cost.
+
+A rule can begin with an empty symbol and then its own symbol. Any number of
+empty symbols can then precede the next token, so a graph vertex can lie below
+itself. Each reduction still pops a fixed number of symbols, and the forest
+stays acyclic. If a node could contain itself over the same span, the driver
+leaves out that derivation and marks the node. A complete parse that uses a
+marked node has infinitely many trees, and the driver refuses it with
+`parse aborted: reduction cycle`.
 
 ### Streaming rule identity and selected roots
 
@@ -160,7 +169,8 @@ public symbol IDs differ from dense execution columns.
 The streaming adapter prefers a complete root, then a clean tree, lower
 recovery cost and higher dynamic precedence. When the supplied table
 has `dynamic_prec_by_rule` scores, each reduction contributes its signed
-value once. Generated native tables currently decode with no scores.
+value once. Generated tables carry the scores declared with
+`#[adze::prec_dynamic]`.
 The final tie uses the structural key,
 including display aliases in edge order after syntax and fields.
 The summary records the selected alternative's canonical index. The
@@ -223,17 +233,17 @@ An external extra retains the terminal flag, extra flag and self-loops,
 including the one in state zero. The tool registers wrapped external leaves
 before constructing the automaton. Callers supplying their own automaton
 must declare those leaves as extras so that shifts and scanner slots agree.
-Native lex modes have a 16-bit scanner mask. More than 16 external tokens
-are refused before the tool constructs the automaton.
+With up to 16 external tokens, a native lex mode holds the scanner mask.
+With more, it holds a number for each distinct set of usable tokens, zero
+for none, and both engines read the set from the state's row in the
+language's external scanner table.
 Use distinct terminals for skipped input and required syntax. The native
 builder refuses to emit a parser when an extra also shifts to a new state.
 In each state the scanner mask and lex mode must enable exactly the
 external tokens usable as lookahead. This also applies to executable
 tables supplied without a grammar snapshot. Extra bits can change which
 token a scanner returns. For example, parsing `a!` can require the external
-`!` as lookahead to reduce the prefix `a` before shifting `!`. The
-automaton builder also checks the 16-slot limit. The two low-level mode
-helpers return an empty vector for a wider mask.
+`!` as lookahead to reduce the prefix `a` before shifting `!`.
 
 The downstream test uses a stateless LR scanner with both a
 required token and a skipped token, alongside a controlled lexer for a
@@ -347,20 +357,21 @@ structure and shared storage. Its timings are advisory.
 | `grammar::parse` | canonical production | Checked typed entry. The fast path can construct the value without allocating a document. |
 | `grammar::parse_document` | canonical production | Checked descriptor and start identity. Projects the selected tree and diagnostics into `AdzeDocument`. |
 | Raw `__private::parse` and `__private::parse_document` | compatibility adapters | Older callers can supply a raw language without the checked start identity. |
-| `ts_compat::Parser::parse` | compatibility adapter | A native language uses raw document dispatch. A grammar/table pair uses `parser_v4`. The optional old tree does not imply reuse. |
-| `adze_python::parse` and Python in `golden-tests` | advisory syntax adapter | Uses generated start identity and dispatch. Returns the selected raw node and checks statement boundaries. The boxed error carries the first native diagnostic on parser failure. |
+| `ts_compat::Parser::parse` | compatibility adapter | A language from `Language::from_generated` uses the checked descriptor and start identity. One from `from_ts_language` uses raw document dispatch. A grammar/table pair uses `parser_v4`. The optional old tree does not imply reuse. |
+| `adze_python::parse`, `adze_python_subset::parse` and Python in `golden-tests` | advisory syntax adapters | Use generated start identity and dispatch. Return the selected raw node. The subset also checks statement boundaries. The boxed error carries the first native diagnostic on parser failure. |
 | JavaScript and Go in `golden-tests` | advisory LR callers | These fixture readers still call the raw LR parser. |
-| `pure_parser::Parser::parse_string` | canonical deterministic LR engine | The `DeterministicLr` engine; also the tree-sitter-shaped `Parser`/`Language` compat surface in `tree_sitter` module aliases. |
-| `adze_glr_core::Driver` (`parse_streaming`) | canonical GLR engine | The one streaming GLR engine for conflicted tables. |
+| `pure_parser::Parser` | canonical deterministic LR engine | The `DeterministicLr` engine. Every entry, such as `parse_string`, runs `parse_bytes_observing`. It is also the tree-sitter-shaped `Parser`/`Language` compat surface in `tree_sitter` module aliases. |
+| `adze_glr_core::Driver` | canonical GLR engine | `parse_streaming` handles conflicted tables with a generated lexer. `parse_tokens` handles synthetic conflicted tables without one. |
 | `glr_streaming_runtime` | canonical adapter | Lex-mode preparation, forest materialization, native error projection for the streaming driver. |
 | `glr_lexer` | compatibility adapter | Tokenizes synthetic input for the core driver and provides a direct token callback. |
 | `glr_parser::GLRParser` | legacy public parser | Direct clients and `glr_incremental` retain this parser. Generated entry points no longer instantiate it. |
-| `parser_v4` (`parser` alias) | adapter / document-tree substrate | Supplies `ParseNode` conversion and document materialization. Its conflict path already refuses ordered first-success fallback; it does not own generated dispatch. The "main GLR parser" wording for it is retired. |
+| `parser_v4::Parser` (`parser` alias) | second LR engine, no generated caller | A complete table-driven LR parser with its own lexer. `ts_compat` runs it for a `Language::new` pair, and direct callers can build one. It refuses a table with conflicts. |
+| `parser_v4::ParseNode` | document-tree substrate | The tree that generated documents and queries are built from. Generated parsing uses this type and never `parser_v4::Parser`. |
 | `parser_v2`, `parser_v3`, `glr` (legacy), `incremental`, `incremental_v2`, `incremental_v3`, `parallel_parser` | deleted (see #897) | Modules and the former `legacy-parsers` feature were removed by the #897 retirement. These are historical entries, not available engines. |
 | `pure_incremental`, `glr_incremental` | experimental adapters | Incremental/reparse helpers; not selected by the generated dispatch. |
 | `unified_parser` | deleted experimental adapter (#897 / #871) | Intentional 0.10.0 pre-1.0 facade cleanup after #1205 migrated its six in-tree callers. Generated `parse()` / `parse_document()` remain the intended entry points; this retirement does not promote `parser_v4` or qualify incremental reuse. |
 | `parser_selection` / `adze_bdd_governance_core::ParserBackend` | governance/reporting shim | Describes feature profiles for BDD governance. It no longer selects the generated engine; the table-derived dispatch above does. |
-| `runtime2/` | experimental, dev-only | Proving ground. Non-claim: not a production runtime, not promoted by this map. |
+| `runtime2/` | experimental, dev-only | It has its own `GLREngine` and a second path through `adze_glr_core::Driver`. It is not a production runtime, and this map does not promote it. |
 | Tree-sitter C (`__private::parse`, non-`pure-rust`) | compatibility surface | Selected by profile, not by table dispatch; unchanged. |
 | Test-only harnesses (`runtime-e2e` helpers such as `lex_with_language_fn`, `glr-test-support`) | test-only | Characterization seams; production routes must not call them. |
 
@@ -408,8 +419,9 @@ boundaries remain:
 - `glr_parser::GLRParser` remains public for existing direct clients and
   the incremental adapter. Removing that API requires a separate migration.
   The generated routes share the driver's forest and selection policy.
-- `parser_v4` remains as the document/`ParseNode` substrate. Deleting
-  it is not dispatch work; #897 owns any further consolidation.
+- `parser_v4::Parser` remains an LR engine for `ts_compat::Language::new`
+  and direct callers. #897 owns its retirement. `ParseNode` stays, because
+  documents are built from it.
 - `runtime2` remains an experimental, dev-only proving ground. Its non-claim
   above remains in effect; this retirement does not promote it.
 
@@ -472,12 +484,12 @@ when reverting a change and reopen the corresponding acceptance item.
 | #1548 and #1640 preserved selected fields and emitted modes | Review vector and enum identity separately from mode preservation. Recheck optional carriers, repeated fields and operators after either revert. |
 | #896 and #1030 added scoped execution tests and native refusal facts | Keep the driver query, runtime reason, document projection and native API snapshot consistent. Reverting restores false token reports for resource and configuration failures. |
 | #1060 carries reductions to the selected tree | Keep driver history and projection together. Reverting can assign one rule's fields to a different alternative of equal width. |
-| Python syntax and edit callers (#897, #879) | Revert the standalone feature default, syntax adapter and Python golden caller together. Keep the raw-node newline check. The fixed-token verifier is independent of generated dispatch. |
+| Python subset syntax and edit callers (#897, #879) | Revert the standalone feature default and syntax adapter together. Keep the raw-node newline check. The fixed-token verifier is independent of generated dispatch. |
 | Remaining #897 migrations | Preserve the compatibility adapter's document facts. Migrate each caller separately before retiring its implementation. Keep the synthetic no-lexer route explicit while its callers remain. |
 
 ### Python syntax and edits
 
-The standalone `adze-python` crate enables GLR by default. Its conflicted
+The standalone `adze-python-subset` crate enables GLR by default. Its conflicted
 table can keep both interpretations of the semicolon in
 `def hello(): pass;\n`. The selected inline suite has one statement and
 a trailing semicolon. A pure-Rust build without GLR returns the LR error
@@ -487,7 +499,9 @@ run the single-package commands below separately.
 
 The raw syntax tree keeps the selected engine's whitespace policy. For
 `"  x = 1  "` the LR root spans bytes `0..9` and includes six extras.
-Streaming GLR skips the extras and returns the semantic span `2..7`.
+Streaming GLR skips the extras. The assignment spans `2..7`. The absent
+statement terminator is an empty production at EOF, so the root spans
+`2..9`.
 Use `document.source_bytes()` to retain the full input in both profiles.
 
 The advisory grammar allows a missing final newline. The syntax adapter
@@ -495,28 +509,29 @@ also checks that a simple statement inside the file ends at a newline.
 Its extra check reports the missing newline before intervening spaces,
 tabs, carriage returns, form feeds or vertical tabs.
 The generated typed and document APIs alone can still read `pass pass`
-as two statements. These examples do not qualify Python syntax in general
-or the indentation scanner.
+as two statements. The separate `adze-python` crate has the
+[full grammar and its indentation scanner](../../grammars/python/README.md).
 
 The edit examples obtain terminal kinds and byte ranges from complete
 generated documents. Each document is a fresh parse. The separate
 experimental `IncrementalGLRParser` checks the whole token stream and can
 reuse its own forest when kinds and ranges stay fixed. An empty reduction
 at the lookahead consumes no token. An implicit zero-width terminal still
-consumes one. Changing a token kind or moving its range requires a full
-parse. The tests compare edited results, including all alternatives,
+consumes one. After a token changes kind or range, the parser resumes from
+the nearest state it saved before that token. A change before the first saved
+state requires a full parse.
+The tests compare edited results, including all alternatives,
 with a fresh fixed-token parser.
 
 ```bash
-cargo test --locked -p adze-python --test inline_suite_test --test syntax_route --test incremental_glr_test --test smoke_test
-cargo test --locked -p adze-python --no-default-features --features pure-rust --test syntax_route --test incremental_glr_test --test smoke_test
+cargo test --locked -p adze-python-subset --test inline_suite_test --test syntax_route --test incremental_glr_test
+cargo test --locked -p adze-python-subset --no-default-features --features pure-rust --test syntax_route --test incremental_glr_test
 cargo test --locked -p adze --no-default-features --features pure-rust,glr,incremental_glr --test glr_edit_oracle
 cargo test --locked -p adze-golden-tests --lib --features python-grammar python_
 ```
 
 The [Python fixture guide](../../golden-tests/README.md#inspect-python-fixture-coverage)
-lists the strict goldens and their comparison commands. Legacy parse skips
-do not count as successful parses. Within delimiters, whitespace is a grammar
+lists the strict goldens and their comparison commands. Within delimiters, whitespace is a grammar
 extra. For example, at the end of `def foo(\n` the parser expects a closing
 parenthesis or a parameter name.
 
@@ -545,7 +560,7 @@ cargo test --locked -p adze-glr-core --test parser_driver_tests
 ```
 
 
-The `generated_streaming_modes` cases use the advisory Python grammar to
+The `generated_streaming_modes` cases use the `adze-python-subset` grammar to
 exercise a genuinely conflicted generated parser with external token
 declarations. They check both typed paths, the selected tree, optional
 punctuation, exact invalid suffix bytes and reuse after failure. They do

@@ -12,10 +12,18 @@ enum Symbols<'a> {
     Language(&'a crate::document::LanguageMetadata),
 }
 
+/// Maximum nesting of one pattern. Parsing, matching, formatting and
+/// dropping a pattern all recurse once or more per level.
+pub(crate) const MAX_PATTERN_DEPTH: usize = 128;
+
 /// Parser for tree-sitter query language
+///
+/// A pattern may nest at most 128 levels. Deeper input returns
+/// [`QueryError::SyntaxError`] at the first node past the limit.
 pub struct QueryParser<'a> {
     input: &'a str,
     position: usize,
+    depth: usize,
     symbols: Symbols<'a>,
     check_modifiers: bool,
     capture_names: HashMap<String, u32>,
@@ -40,6 +48,7 @@ impl<'a> QueryParser<'a> {
         Self {
             input,
             position: 0,
+            depth: 0,
             symbols,
             check_modifiers: false,
             capture_names: HashMap::new(),
@@ -69,6 +78,10 @@ impl<'a> QueryParser<'a> {
             if !self.consume_char('(') {
                 return Err(self.syntax_error("Expected '(' to start pattern"));
             }
+            // `((kind) @name (#eq? @name "text"))` keeps a pattern and its
+            // predicates in one group, as Tree-sitter requires.
+            self.skip_whitespace();
+            let grouped = !self.peek_ahead("(#") && self.consume_char('(');
 
             // Parse the pattern - the opening paren was already consumed
             let mut root = self.parse_pattern_node_no_paren(true)?;
@@ -139,6 +152,15 @@ impl<'a> QueryParser<'a> {
                 self.skip_whitespace();
             }
 
+            if grouped {
+                if !self.consume_char(')') {
+                    return Err(self.syntax_error(
+                        "Expected ')' to close group. A group holds one pattern and its predicates",
+                    ));
+                }
+                self.parse_postfix_modifiers(&mut root, true)?;
+            }
+
             patterns.push(Pattern {
                 root,
                 predicates,
@@ -186,8 +208,20 @@ impl<'a> QueryParser<'a> {
         Ok(node)
     }
 
+    /// Refuse a node, grouped or bare, that would exceed the nesting limit.
+    fn check_depth(&self) -> Result<(), QueryError> {
+        if self.depth >= MAX_PATTERN_DEPTH {
+            return Err(self.syntax_error(&format!(
+                "Patterns can nest at most {MAX_PATTERN_DEPTH} levels"
+            )));
+        }
+        Ok(())
+    }
+
     /// Parse a pattern node when opening paren already consumed
     fn parse_pattern_node_no_paren(&mut self, is_root: bool) -> Result<PatternNode, QueryError> {
+        self.check_depth()?;
+        self.depth += 1;
         let mut node = self.parse_node_head(is_root)?;
 
         // Parse children and fields
@@ -225,6 +259,7 @@ impl<'a> QueryParser<'a> {
             }
         }
 
+        self.depth -= 1;
         Ok(node)
     }
 
@@ -233,6 +268,7 @@ impl<'a> QueryParser<'a> {
         self.skip_whitespace();
 
         if !self.consume_char('(') {
+            self.check_depth()?;
             return self.parse_node_head(false);
         }
 

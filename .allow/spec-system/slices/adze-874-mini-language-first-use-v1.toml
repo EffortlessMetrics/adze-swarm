@@ -1,0 +1,38 @@
+schema_version = "2.0"
+id = "adze.slice.874.mini-language-first-use.v1"
+generation = 1
+source_issue = "issue:874"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "Build the mini-language example from the checkout and return its documented values and errors. Emit run, class and fraction matchers without constant conditions. After successful Rust generation, name the missing pure-rust feature when required C generation fails."
+non_goals = ["No change to matched tokens, backend selection, operator precedence, macro output, support tier or release decision."]
+return_conditions = ["Recheck strict Clippy on the example when lexer templates change, wrong-target string extraction when its grammar changes, and both hint outcomes when backend selection changes."]
+owned_seams = [
+    "examples/comprehensive",
+]
+shared_seams = [
+    "CHANGELOG.md",
+    "tablegen/src/lexer_gen/simple.rs",
+    "tablegen/src/lexer_gen/byte_pattern.rs",
+    "docs/reference/grammar-examples.md",
+    "tablegen/tests/generated_lexer.rs",
+    "tool/src/build_parsers/c_backend.rs",
+]
+forbidden_seams = ["runtime", "macro", "ir", "glr-core", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#generated-lexer-selection"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

@@ -61,12 +61,16 @@ open file:
 
 on edit:
   next_source = apply edit to source
-  next_document = request document for next_source
+  next_document = document.reparse(next_source, edits, options)
   changed = conservative changed ranges between document and next_document
   invalidate editor data for changed ranges
   inspect next_document.metadata for fallback
   replace source and document
 ```
+
+`reparse` parses the whole new source today, so it saves no time yet. The
+[working example](../explanations/incremental-parsing-theory.md#document-snapshots)
+shows the edit type and `changed_ranges`.
 
 This loop remains useful even when every edit falls back to a full reparse,
 because consumers still receive a coherent document and an honest invalidation
@@ -78,7 +82,7 @@ Code that uses the lifecycle should branch on metadata, not on assumptions about
 reuse:
 
 ```text
-if metadata.full_reparse_fallback:
+if metadata.full_reparse_fallback():
   invalidate broad ranges
   avoid reporting reuse statistics
 else if metadata.incremental_used:
@@ -160,6 +164,28 @@ large edit -> may full reparse
 ambiguous grammar -> may full reparse
 external scanner state -> may full reparse
 ```
+
+Two low-level Experimental parsers reuse work today. Their results equal a
+full parse of the new source:
+
+- `pure_incremental::IncrementalParser` reparses the smallest part of the
+  tree around the edit and keeps the other nodes. Use `parse_with_edits`,
+  which takes the previous tree by value and moves its nodes. `parse` borrows
+  the tree and copies them, which can cost as much as a full parse. Nodes
+  after the edit still need new positions, so an edit near the end of a file
+  costs least. A grammar with an external scanner, or a new source that
+  leaves nothing to keep, gets a full parse. Pass the tree as the
+  parser returned it. Changes that you made to its nodes go unnoticed and can
+  end up in the new tree.
+- `IncrementalGLRParser` returns the previous forest when every token keeps
+  its kind and byte range, wherever the edit is. After any other edit it
+  uses parser states saved before the first token that changed kind or
+  range. It resumes from the nearest one, which can be some way back: at most
+  64 are kept, spaced evenly, so a long input has wide gaps. An edit before
+  the first kept state gets a full parse.
+
+`AdzeDocument` does not use either of them yet. `grammar::parse_document`
+and `AdzeDocument::reparse` parse the whole source each time.
 
 Performance claims need benchmark fixtures, a regression receipt, and a
 support-tier row. Until then, the incremental lifecycle is about correct,

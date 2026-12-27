@@ -46,6 +46,17 @@ Each takes an integer literal. Use separate tests for mixed levels and
 repeated uses of one operator. A sum of three numbers can have the same
 value with the wrong tree.
 
+### Rank indexing, calls and conditionals
+
+The level applies to every token written in the variant, not only to the
+last one. Give an `Index` variant such as `Expr "[" Expr "]"` the highest
+level to read `-a[c]` as `-(a[c])`. Give a conditional such as
+`Expr "?" Expr ":" Expr` a level below addition to read `a + b ? c : d` as
+`(a + b) ? c : d`. The level also reaches a token inside a separate type,
+such as [an argument list](https://github.com/EffortlessMetrics/adze-swarm/blob/main/example/src/nested_operator_precedence.rs). The
+[postfix example](https://github.com/EffortlessMetrics/adze-swarm/blob/main/example/src/postfix_precedence.rs)
+tests these groupings.
+
 ### Forbid a comparison chain
 
 Suppose `<` should accept two names and nothing more. An operand of type

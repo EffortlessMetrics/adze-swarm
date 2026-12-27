@@ -41,7 +41,8 @@ Runner capacity classes are defined in
 Required branch protection contexts: `Rust Small Result`, `Product Proof Result`.
 
 On merge-group qualification, `Rust Small Result` also requires the existing
-`Supported Proof (fmt + clippy + tests)` job, which runs `just ci-supported`.
+`Supported Proof (fmt + clippy + tests)` job, which runs `just ci-supported` in
+three parallel parts: `checks`, `tests-tool` and `tests-core`.
 The former duplicate in `pr-gate.yml` is retired under #1027. That workflow
 now reports optional planning and selected docs-only formatting only.
 
@@ -59,6 +60,7 @@ now reports optional planning and selected docs-only formatting only.
 | `em-ci-routed-rust.yml` | `Runner Capacity / Fallback Policy` | PR + merge_group | PR-only | Hosted control-plane diagnostic that fails intentionally when no trusted runner is idle and hosted fallback is not allowed; optional signal only |
 | `pr-gate.yml` | `PR Planning Result` | merge_group + dispatch | Advisory | Requires a successful plan and consistent selected Docs Gate result; does not claim Rust/product qualification. Emits per-workflow `ci-actuals`. |
 | `pr-gate.yml` | `PR Plan` | merge_group + dispatch | Advisory | Computes docs_only, estimated LEM, budget band and retains `ci-plan`. |
+| `pr-gate.yml` | `Queue Admission (observed)` | merge_group | Advisory | Requires the group's tree to equal the live pull request head merged into its base, with no open review finding. Gates nothing (#1026). |
 | `pr-gate.yml` | `Docs Gate` | Selected merge_group + dispatch | Advisory | Preserves `cargo fmt --all -- --check` for successful docs-only plans. |
 | `ci.yml` | `ci-supported` | Schedule + dispatch | Scheduled/manual | Legacy public full-CI support lane; routed swarm PRs use `Rust Small Result` |
 | `ci.yml` | `semver-checks` | PR only | PR-only | Detects breaking API changes |
@@ -94,7 +96,7 @@ In `adze-swarm`, the legacy `ci.yml` jobs run on schedule or via `workflow_dispa
 | `ci.yml` | `Code Coverage` | Schedule + dispatch | Scheduled/manual | `cargo llvm-cov` with threshold check |
 | `ci.yml` | `Advisory / Unsafe Audit` | Schedule + dispatch | Advisory | `cargo geiger` report; `continue-on-error` |
 | `ci.yml` | `Advisory / Cross Compilation (${{ matrix.target }})` | Schedule + dispatch | Advisory | 32-bit / ARM64 / WASM cross builds; `continue-on-error` |
-| `ci.yml` | `Cross-platform` | Schedule + dispatch | Scheduled/manual | macOS + Windows cargo check + lib tests |
+| `ci.yml` | `Cross-platform` | Schedule + dispatch | Scheduled/manual | Linux only: cargo check + lib tests |
 | `ci.yml` | `Advisory / WASM Build` | Schedule + dispatch | Advisory | WASM target check; `continue-on-error` |
 | `ci.yml` | `Benches (unstable, opt-in)` | Dispatch only | Advisory | `unstable-benches` feature; only with `run_full_ci` |
 | `pure-rust-ci.yml` | `Test Pure Rust Implementation` | Code-path PR + dispatch | PR-only/manual | Skips docs/policy-only PRs; Ubuntu/stable on code-path PRs; full matrix on labels or dispatch |
@@ -110,6 +112,7 @@ In `adze-swarm`, the legacy `ci.yml` jobs run on schedule or via `workflow_dispa
 | `product-proof.yml` | `Detect Product Proof Paths` | PR + scheduled + dispatch | PR-only/manual | Cheap detector that decides whether Stable product canaries are selected |
 | `product-proof.yml` | `ci-product stable canaries` | Selected PR + scheduled + dispatch | PR-only/manual | Bounded Stable README/support-tier and claim-boundary docs proof lane; manual dispatch defaults to this lane |
 | `core-tests.yml` | `core` | Scheduled (nightly) + dispatch | Scheduled | Full nightly canary: clippy, doc, all-features |
+| `windows.yml` | `Tests (...)`, `Release scripts`, `New user journey` | Scheduled (nightly) + dispatch | Scheduled | Every workspace test, the installed-package checks and a new user's first commands on Windows. Merge groups run only the Windows selection in `product-proof.yml` |
 | `generated-replay.yml` | `Generated Replay (bounded)` | Scheduled (nightly) + dispatch | Scheduled/manual | Five #1071 generated-route suites and a seeded mutation campaign of at most 2048 cases; retains the seed and logs. Never a PR or merge-group lane |
 | `microcrate-ci.yml` | `Formatting` through `Strict Docs` | Path-routed PR + dispatch | PR-only/manual | Receipt jobs and crate-group tests route by affected Rust/package surface |
 | `golden-tests.yml` | `Golden Tests` | Manual dispatch | Advisory | Check saved Adze references and run Python and JavaScript tests on hosted Ubuntu. The summary lists parse failures separately. |
@@ -125,9 +128,9 @@ These jobs use nightly toolchains, unstable features, or are explicitly marked
 
 | Workflow | Job name | Trigger | Why advisory |
 |----------|----------|---------|-------------|
-| `ci.yml` | `Advisory / Miri` | Schedule + dispatch | Nightly miri; `continue-on-error` |
+| `ci.yml` | `Advisory / Miri (${{ matrix.crate }})` | Schedule + dispatch | Nightly miri; `continue-on-error` |
 | `ci.yml` | `Advisory / Sanitizers` | Schedule + dispatch | Nightly + `-Zbuild-std`; `continue-on-error` |
-| `ci.yml` | `Advisory / Minimal Versions` | Schedule + dispatch | Nightly + `-Z minimal-versions`; `continue-on-error` |
+| `ci.yml` | `Advisory / Minimal Versions` | Schedule + dispatch | Nightly + `-Z direct-minimal-versions`; `continue-on-error` |
 | `ci.yml` | `Advisory / Cross Compilation (${{ matrix.target }})` | Schedule + dispatch | Cross toolchain drift; `continue-on-error` |
 | `ci.yml` | `Advisory / WASM Build` | Schedule + dispatch | Compile-check only; `continue-on-error` |
 | `ci.yml` | `Advisory / Unsafe Audit` | Schedule + dispatch | `cargo-geiger` may lag toolchain; `continue-on-error` |

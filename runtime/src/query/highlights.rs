@@ -1,6 +1,7 @@
 // Syntax highlighting support using queries
 use super::{Query, QueryCursor};
 use crate::parser_v4::ParseNode;
+use std::cmp::Reverse;
 use std::collections::HashMap;
 
 /// Standard capture names for syntax highlighting
@@ -68,13 +69,22 @@ impl Highlighter {
         }
     }
 
-    /// Highlight a parse tree
+    /// Highlight a parse tree.
+    ///
+    /// Returns non-overlapping ranges in source order. Where captures nest, the
+    /// innermost one wins; where two cover the same range, the pattern written
+    /// first wins.
+    ///
+    /// There is no source text here, so a pattern with a literal token or a
+    /// text predicate such as `#eq?` or `#match?` matches nothing. See
+    /// [`QueryCursor::matches`].
     pub fn highlight(&self, root: &ParseNode) -> Vec<Highlight> {
         let mut highlights = Vec::new();
         let mut cursor = QueryCursor::new();
 
-        // Execute query and collect matches
-        let matches = cursor.collect_matches(&self.query, root);
+        // Execute query and collect matches, in the order the patterns are written
+        let mut matches = cursor.collect_matches(&self.query, root);
+        matches.sort_by_key(|query_match| query_match.pattern_index);
 
         // Convert matches to highlights
         for query_match in matches {
@@ -89,9 +99,6 @@ impl Highlighter {
             }
         }
 
-        // Sort by start position
-        highlights.sort_by_key(|h| (h.start_byte, h.end_byte));
-
         // Remove overlapping highlights (keep the more specific one)
         self.remove_overlaps(&mut highlights);
 
@@ -104,47 +111,41 @@ impl Highlighter {
             return;
         }
 
+        // Later starts and shorter ranges are more specific. Among equal ranges
+        // the first match wins, so visit the others first and let it cover them.
+        // The sort is stable and keeps that reversed order.
+        let mut order: Vec<&Highlight> = highlights
+            .iter()
+            .rev()
+            .filter(|range| range.start_byte < range.end_byte)
+            .collect();
+        order.sort_by_key(|range| (range.start_byte, Reverse(range.end_byte)));
+
         let mut result = Vec::new();
-        let mut current = highlights[0].clone();
-
-        for highlight in highlights.iter().skip(1) {
-            if highlight.start_byte >= current.end_byte {
-                // No overlap
-                result.push(current);
-                current = highlight.clone();
-            } else if highlight.end_byte <= current.end_byte {
-                // highlight is contained within current
-                // Keep the more specific (smaller) highlight
-                result.push(highlight.clone());
-
-                // Split current if needed
-                if highlight.start_byte > current.start_byte {
+        // Ranges still open at `position`, with the most specific one last.
+        let mut open: Vec<&Highlight> = Vec::new();
+        let mut position = 0;
+        for next in order.into_iter().map(Some).chain(std::iter::once(None)) {
+            let limit = next.map_or(usize::MAX, |range| range.start_byte);
+            while let Some(&range) = open.last() {
+                let end = range.end_byte.min(limit);
+                if position < end {
                     result.push(Highlight {
-                        start_byte: current.start_byte,
-                        end_byte: highlight.start_byte,
-                        highlight: current.highlight.clone(),
+                        start_byte: position,
+                        end_byte: end,
+                        highlight: range.highlight.clone(),
                     });
+                    position = end;
                 }
-                if highlight.end_byte < current.end_byte {
-                    current.start_byte = highlight.end_byte;
-                } else {
-                    current = highlights[highlights.len() - 1].clone(); // Use a dummy
+                if range.end_byte > limit {
+                    break;
                 }
-            } else {
-                // Partial overlap - keep the first part of current
-                if highlight.start_byte > current.start_byte {
-                    result.push(Highlight {
-                        start_byte: current.start_byte,
-                        end_byte: highlight.start_byte,
-                        highlight: current.highlight.clone(),
-                    });
-                }
-                current = highlight.clone();
+                open.pop();
             }
-        }
-
-        if current.start_byte < current.end_byte {
-            result.push(current);
+            if let Some(next) = next {
+                position = limit;
+                open.push(next);
+            }
         }
 
         *highlights = result;
@@ -533,5 +534,85 @@ mod tests {
         let mut highlights: Vec<Highlight> = vec![];
         highlighter.remove_overlaps(&mut highlights);
         assert!(highlights.is_empty());
+    }
+
+    fn flatten(ranges: &[(usize, usize, &str)]) -> Vec<(usize, usize, String)> {
+        let mut highlights = ranges
+            .iter()
+            .map(|&(start_byte, end_byte, name)| Highlight {
+                start_byte,
+                end_byte,
+                highlight: name.into(),
+            })
+            .collect();
+        Highlighter::new(Query::new()).remove_overlaps(&mut highlights);
+        highlights
+            .into_iter()
+            .map(|h| (h.start_byte, h.end_byte, h.highlight))
+            .collect()
+    }
+
+    fn expect(ranges: &[(usize, usize, &str)]) -> Vec<(usize, usize, String)> {
+        ranges.iter().map(|&(s, e, n)| (s, e, n.into())).collect()
+    }
+
+    #[test]
+    fn remove_overlaps_does_not_spread_a_later_highlight() {
+        // The gap 14..16 has no highlight, and "last" appears once.
+        assert_eq!(
+            flatten(&[
+                (0, 10, "outer"),
+                (2, 10, "inner"),
+                (12, 14, "mid"),
+                (16, 20, "last")
+            ]),
+            expect(&[
+                (0, 2, "outer"),
+                (2, 10, "inner"),
+                (12, 14, "mid"),
+                (16, 20, "last")
+            ])
+        );
+    }
+
+    #[test]
+    fn remove_overlaps_keeps_inner_highlight_that_starts_with_outer() {
+        assert_eq!(
+            flatten(&[(0, 3, "inner"), (0, 10, "outer")]),
+            expect(&[(0, 3, "inner"), (3, 10, "outer")])
+        );
+    }
+
+    #[test]
+    fn remove_overlaps_resumes_each_enclosing_highlight() {
+        assert_eq!(
+            flatten(&[(0, 12, "a"), (2, 8, "b"), (4, 6, "c")]),
+            expect(&[
+                (0, 2, "a"),
+                (2, 4, "b"),
+                (4, 6, "c"),
+                (6, 8, "b"),
+                (8, 12, "a")
+            ])
+        );
+    }
+
+    #[test]
+    fn remove_overlaps_drops_empty_ranges_and_splits_partial_overlaps() {
+        assert_eq!(
+            flatten(&[(0, 6, "a"), (3, 3, "empty"), (4, 9, "b")]),
+            expect(&[(0, 4, "a"), (4, 9, "b")])
+        );
+    }
+
+    #[test]
+    fn highlighter_prefers_the_first_pattern_for_one_range() {
+        let query = query_with_named_captures(
+            &[("function", 0), ("variable", 1)],
+            vec![pattern_with_capture(42, 0), pattern_with_capture(42, 1)],
+        );
+        let highlights = Highlighter::new(query).highlight(&leaf(42, 3, 7));
+        assert_eq!(highlights.len(), 1);
+        assert_eq!(highlights[0].highlight, "function");
     }
 }

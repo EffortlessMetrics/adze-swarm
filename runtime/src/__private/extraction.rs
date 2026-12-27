@@ -111,6 +111,13 @@ pub fn run<'tree, T: Extract<T>>(
     }
 }
 
+/// A name and a spelling identify a token only within its own grammar.
+#[cfg(feature = "pure-rust")]
+#[inline]
+pub fn same_language(node: Node<'_>, language: &'static crate::pure_parser::TSLanguage) -> bool {
+    node.language == Some(std::ptr::from_ref(language))
+}
+
 /// An inline alternative can only interpret terminal columns from its own
 /// grammar. A different language may use both the same enum name and the
 /// same token spellings. Do not let it select a converter.
@@ -120,9 +127,8 @@ pub fn inline_children<'tree>(
     node: Node<'tree>,
     language: &'static crate::pure_parser::TSLanguage,
 ) -> impl Iterator<Item = Node<'tree>> {
-    let valid = |child: Node<'_>| {
-        child.language == Some(std::ptr::from_ref(language)) && !child.is_error && !child.is_missing
-    };
+    let valid =
+        |child: Node<'_>| same_language(child, language) && !child.is_error && !child.is_missing;
     let paired = valid(node)
         && node
             .children

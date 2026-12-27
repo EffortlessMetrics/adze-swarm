@@ -13,8 +13,8 @@ fixtures. Choose one for the behavior you want to study.
 
 | Interest | Example | What to check |
 | --- | --- | --- |
-| Indentation | [Python](https://github.com/EffortlessMetrics/adze-swarm/tree/main/grammars/python) | How a scanner handles state between tokens |
-| A smaller language | [Python subset](https://github.com/EffortlessMetrics/adze-swarm/tree/main/grammars/python-simple) | Which rules the subset actually defines |
+| Indentation | [Python](https://github.com/EffortlessMetrics/adze-swarm/blob/main/grammars/python/README.md#tested-syntax) | How a scanner turns indentation into tokens, and how to compare trees with CPython |
+| A smaller language | [Simple Python](https://github.com/EffortlessMetrics/adze-swarm/tree/main/grammars/python-simple) | Which rules the subset actually defines |
 | JavaScript statements and expressions | [JavaScript](https://github.com/EffortlessMetrics/adze-swarm/blob/main/grammars/javascript/README.md#tested-syntax) | How `let a=10,b,c=30;` preserves initializers and `a = b = 2;` groups to the right |
 | Ambiguity | [GLR example](../advanced/visualization.md#which-interpretation-did-this-input-get) | Which interpretation the parser selects for `1 + 2 + 3` |
 | Statements that end at a line break | [Go](https://github.com/EffortlessMetrics/adze-swarm/tree/main/grammars/go) | The [tested syntax and its limits](https://github.com/EffortlessMetrics/adze-swarm/blob/main/grammars/go/STATUS.md) |

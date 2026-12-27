@@ -11,16 +11,16 @@ owned_seams = [
     "runtime/src/decoder/externals.rs",
     "runtime/src/decoder/fields.rs",
     "runtime/src/decoder/symbols.rs",
-    "runtime/tests/decoder_regression.rs",
     "runtime/tests/tablegen_abi_decode_roundtrip.rs",
 ]
 shared_seams = [
-    "grammars/python/tests/decoder_ir.rs",
-    "runtime/src/decoder.rs",
     ".allow/spec-system/slices/adze-1060-streaming-rule-transport-v1.toml",
+    "grammars/python-subset/tests/decoder_ir.rs",
+    "runtime/src/decoder.rs",
     "runtime/src/decoder/parse_table.rs",
     "runtime/src/decoder/productions.rs",
     "runtime/src/pure_parser/mod.rs",
+    "runtime/tests/decoder_regression.rs",
 ]
 forbidden_seams = ["tablegen", "tool", "ir", "glr-core", "grammars/python/src", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
 

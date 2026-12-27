@@ -33,8 +33,11 @@ pub use pure_rust_builder::{
 };
 
 /// Command-line interface for the adze build tool.
+#[cfg(feature = "cli")]
+#[doc(hidden)]
 pub mod cli;
 /// Build system integration for external scanners.
+#[doc(hidden)]
 pub mod scanner_build;
 
 /// Error types for the build tool.
@@ -97,7 +100,7 @@ fn grammar_values<'a>(
 
 /// Files actually read by the existing inliner, plus source directories whose
 /// contents can change module resolution. This is not arbitrary Rust closure.
-#[cfg(feature = "build_parsers")]
+#[cfg(feature = "pure_rust_parsers")]
 #[derive(Debug, Default)]
 pub(crate) struct GrammarInputs {
     pub(crate) files: std::collections::BTreeSet<std::path::PathBuf>,
@@ -106,7 +109,7 @@ pub(crate) struct GrammarInputs {
     pub(crate) incomplete: bool,
 }
 
-#[cfg(feature = "build_parsers")]
+#[cfg(feature = "pure_rust_parsers")]
 pub(crate) struct TracedFile {
     pub(crate) file: ToolResult<syn::File>,
     pub(crate) inputs: GrammarInputs,
@@ -114,7 +117,7 @@ pub(crate) struct TracedFile {
 
 /// Cargo-only tracing reuses the inliner's actual reads. Public generation
 /// keeps its existing API/error path and never emits build-script directives.
-#[cfg(feature = "build_parsers")]
+#[cfg(feature = "pure_rust_parsers")]
 pub(crate) fn load_grammar_file_with_inputs(root_file: &Path) -> TracedFile {
     let mut inputs = GrammarInputs::default();
     // Keep the attempted root even when loading/parsing fails before a callback.
@@ -153,7 +156,7 @@ pub(crate) fn load_grammar_file_with_inputs(root_file: &Path) -> TracedFile {
     TracedFile { file, inputs }
 }
 
-#[cfg(feature = "build_parsers")]
+#[cfg(feature = "pure_rust_parsers")]
 fn add_existing_source_parent(
     directories: &mut std::collections::BTreeSet<std::path::PathBuf>,
     file: &Path,
@@ -185,9 +188,9 @@ fn generate_all_grammars<'a>(
     Ok(())
 }
 
-#[cfg(feature = "build_parsers")]
+#[cfg(feature = "pure_rust_parsers")]
 mod build_parsers;
-#[cfg(feature = "build_parsers")]
+#[cfg(feature = "pure_rust_parsers")]
 pub use build_parsers::{build_parsers, try_build_parsers};
 
 use std::path::Path;
@@ -485,6 +488,64 @@ mod tests {
             GENERATED_SEMANTIC_VERSION,
         )
         .unwrap();
+    }
+
+    fn scored_statement(attributes: &str) -> super::ToolResult<serde_json::Value> {
+        let source = format!(
+            r#"mod grammar {{
+                #[adze::language]
+                pub enum Statement {{
+                    {attributes}
+                    Declare(Name, #[adze::leaf(text = "*")] (), Name),
+                }}
+                pub struct Name(#[adze::leaf(pattern = r"[a-z]+")] String);
+            }}"#
+        );
+        let mut module: syn::ItemMod = syn::parse_str(&source).expect("test module");
+        module.attrs.push(parse_quote!(#[adze::grammar("test")]));
+        generate_grammar(&module)
+    }
+
+    #[test]
+    fn prec_dynamic_emits_a_signed_score() {
+        for (literal, score) in [("1", 1), ("0", 0), ("-128", -128), ("127", 127)] {
+            let grammar = scored_statement(&format!("#[adze::prec_dynamic({literal})]"))
+                .expect("scored grammar");
+            let rule = &grammar["rules"]["Statement_Declare"];
+            assert_eq!(rule["type"], "PREC_DYNAMIC", "{literal}");
+            assert_eq!(rule["value"], score, "{literal}");
+        }
+    }
+
+    #[test]
+    fn prec_dynamic_refuses_values_it_cannot_store() {
+        for literal in ["128", "-129", "\"1\"", "LEVEL", "!1"] {
+            let error = scored_statement(&format!("#[adze::prec_dynamic({literal})]"))
+                .expect_err(literal)
+                .to_string();
+            assert!(
+                error.contains("score from -128 to 127"),
+                "{literal}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn prec_dynamic_refuses_a_second_precedence_attribute() {
+        for (first, second) in [
+            ("prec_left", "prec_dynamic"),
+            ("prec_dynamic", "prec"),
+            ("prec_dynamic", "prec_dynamic"),
+        ] {
+            let error = scored_statement(&format!("#[adze::{first}(1)] #[adze::{second}(1)]"))
+                .expect_err(first)
+                .to_string();
+            assert!(
+                error.contains("prec_right, and prec_dynamic can be specified")
+                    && error.contains(&format!("found: {first}, {second}")),
+                "{error}"
+            );
+        }
     }
 
     #[test]
@@ -1118,6 +1179,7 @@ mod traced_failure_tests {
         let error = pure_rust_builder::build_parser_for_crate_with_inputs(
             &root,
             BuildOptions::default(),
+            pure_rust_builder::ScannerBuild::Scanner,
             |inputs| {
                 assert!(!inputs.incomplete);
                 assert!(inputs.files.contains(&root));
@@ -1136,6 +1198,7 @@ mod traced_failure_tests {
                 watched = true;
                 Ok(())
             },
+            |_| {},
         )
         .unwrap_err();
         assert!(watched);

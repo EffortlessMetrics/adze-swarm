@@ -19,9 +19,6 @@ include = [
     "!examples/external_scanner_demo.rs",
     "!examples/glr_ambiguity.rs",
     "!examples/lang_probe.rs",
-    # This demo's real code uses the development-only runtime2 crate behind a
-    # feature the adze crate does not declare, so it can only print a stub.
-    "!examples/incremental_demo.rs",
 ]
 
 [package.metadata.docs.rs]
@@ -71,7 +68,6 @@ indexmap = { workspace = true }
 once_cell = "1.19"
 thiserror = { workspace = true }
 rayon = { workspace = true }
-ahash = { version = "0.8.12", default-features = false, features = ["std"] }
 log = "0.4.27"
 smallvec.workspace = true
 unicode-width.workspace = true
@@ -93,8 +89,8 @@ glr-test-support = { path = "../glr-test-support" }
 adze-example = { path = "../example" }
 adze-python-simple = { path = "../grammars/python-simple" }
 # Leave engine selection to the runtime profile under test. The standalone
-# Python example enables GLR by default because its grammar has conflicts.
-adze-python = { path = "../grammars/python", default-features = false, features = ["pure-rust"] }
+# subset enables GLR by default because its grammar has conflicts.
+adze-python-subset = { path = "../grammars/python-subset", default-features = false, features = ["pure-rust"] }
 
 [[bench]]
 name = "simple_bench"
@@ -157,10 +153,6 @@ required-features = ["experimental_examples", "incremental_glr", "pure-rust"]
 [[example]]
 name = "glr_incremental_simple"
 required-features = ["experimental_examples", "incremental_glr", "pure-rust"]
-
-[[example]]
-name = "incremental_demo"
-required-features = ["experimental_examples"]
 
 [[example]]
 name = "json_parser_example"

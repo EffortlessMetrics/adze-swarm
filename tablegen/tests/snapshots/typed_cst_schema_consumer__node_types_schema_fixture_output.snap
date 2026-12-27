@@ -40,6 +40,10 @@ expression: json
     }
   },
   {
+    "type": "num",
+    "named": true
+  },
+  {
     "type": "pair",
     "named": true,
     "fields": {
@@ -74,5 +78,9 @@ expression: json
         ]
       }
     }
+  },
+  {
+    "type": "word",
+    "named": true
   }
 ]

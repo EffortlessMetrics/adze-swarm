@@ -225,8 +225,6 @@ fn decode_action_from_encoding(encoded: u16) -> Action {
 pub fn validate_parse_table(table: &ParseTable) -> Result<(), Vec<SchemaError>> {
     let mut errors = Vec::new();
 
-    // Track seen actions to detect duplicates
-    let mut seen_actions: HashSet<(u16, u16)> = HashSet::new();
     let mut has_accept = false;
     let mut accept_states_any_symbol: HashSet<usize> = HashSet::new();
     let mut accept_states_on_eof: HashSet<usize> = HashSet::new();
@@ -235,6 +233,17 @@ pub fn validate_parse_table(table: &ParseTable) -> Result<(), Vec<SchemaError>> 
     // Validate all actions
     for (state_idx, action_row) in table.action_table.iter().enumerate() {
         for (symbol_idx, action_cell) in action_row.iter().enumerate() {
+            let repeated = action_cell
+                .iter()
+                .enumerate()
+                .any(|(i, action)| action_cell.iter().take(i).any(|seen| seen == action));
+            if repeated {
+                errors.push(SchemaError::DuplicateActionEntry {
+                    state: state_idx as u16,
+                    symbol: symbol_idx as u16,
+                });
+            }
+
             for action in action_cell {
                 // Validate action encoding
                 match validate_action_encoding(action) {
@@ -256,16 +265,6 @@ pub fn validate_parse_table(table: &ParseTable) -> Result<(), Vec<SchemaError>> 
                     Err(e) => errors.push(e),
                 }
 
-                // Check for duplicate entries (same state/symbol pair)
-                let key = (state_idx as u16, symbol_idx as u16);
-                if action_cell.len() == 1 && seen_actions.contains(&key) {
-                    errors.push(SchemaError::DuplicateActionEntry {
-                        state: state_idx as u16,
-                        symbol: symbol_idx as u16,
-                    });
-                }
-                seen_actions.insert(key);
-
                 // Validate state bounds for Shift
                 if let Action::Shift(next_state) = action
                     && (next_state.0 as usize) >= table.action_table.len()
@@ -276,16 +275,14 @@ pub fn validate_parse_table(table: &ParseTable) -> Result<(), Vec<SchemaError>> 
                     });
                 }
 
-                // Validate production bounds for Reduce
-                if let Action::Reduce(production_id) = action {
-                    // Note: We'd need production count from table metadata
-                    // For now, just check it's not the invalid 0x7FFF value
-                    if production_id.0 == 0x7FFF {
-                        errors.push(SchemaError::InvalidProductionId {
-                            production_id: production_id.0,
-                            max_productions: 0x7FFF,
-                        });
-                    }
+                // Validate rule bounds for Reduce
+                if let Action::Reduce(rule_id) = action
+                    && (rule_id.0 as usize) >= table.rules.len()
+                {
+                    errors.push(SchemaError::InvalidProductionId {
+                        production_id: rule_id.0,
+                        max_productions: table.rules.len(),
+                    });
                 }
             }
         }
@@ -398,6 +395,42 @@ mod tests {
             0,
         );
         assert!(validate_parse_table(&table).is_ok());
+    }
+
+    fn errors_for_cell(cell: Vec<Action>) -> Vec<SchemaError> {
+        let table = crate::test_helpers::test::make_minimal_table(
+            vec![vec![cell, vec![Action::Accept]]],
+            vec![vec![crate::test_helpers::test::INVALID; 2]],
+            vec![],
+            adze_ir::SymbolId(1),
+            adze_ir::SymbolId(1),
+            0,
+        );
+        validate_parse_table(&table).err().unwrap_or_default()
+    }
+
+    #[test]
+    fn test_validate_parse_table_reports_a_repeated_action() {
+        let errors = errors_for_cell(vec![Action::Error, Action::Error]);
+        assert_eq!(
+            errors,
+            [SchemaError::DuplicateActionEntry {
+                state: 0,
+                symbol: 0
+            }]
+        );
+    }
+
+    #[test]
+    fn test_validate_parse_table_reports_a_missing_rule() {
+        let errors = errors_for_cell(vec![Action::Reduce(RuleId(3))]);
+        assert_eq!(
+            errors,
+            [SchemaError::InvalidProductionId {
+                production_id: 3,
+                max_productions: 0
+            }]
+        );
     }
 
     #[test]

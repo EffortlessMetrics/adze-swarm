@@ -232,7 +232,7 @@ impl GLRParser {
             self.deleted_in_row += 1;
             self.inserted_in_row = 0;
 
-            return Some(RecoveryEvent::Delete(lookahead));
+            return Some(RecoveryEvent::Delete);
         }
 
         None

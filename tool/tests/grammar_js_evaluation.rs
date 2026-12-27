@@ -97,6 +97,43 @@ fn helpers_constants_and_array_methods_run() {
 }
 
 #[test]
+fn text_and_flags_follow_javascript() {
+    assert_eq!(
+        rule("", "['a', null, undefined, 'b'].join('-')"),
+        string("a---b")
+    );
+    assert_eq!(rule("", "`a\rb\\r`"), string("a\nb\r"));
+    for flags in ["/x/ui", "RegExp('x', 'ui')"] {
+        assert_eq!(
+            rule("", flags),
+            json!({"type": "PATTERN", "value": "x", "flags": "iu"})
+        );
+    }
+    for (body, expected) in [
+        ("'\u{1f600}'.split('')", "cannot split"),
+        ("/x/ii", "flags `ii`"),
+        ("RegExp('x', 'uv')", "flags `uv`"),
+        ("$ === $ ? 'a' : 'b'", "cannot compare the rule table"),
+        ("r === r ? 'a' : 'b'", "cannot compare a regular expression"),
+    ] {
+        let error = refusal(&format!(
+            "const r = /x/;\nmodule.exports = grammar({{ name: 't', rules: {{ a: $ => {body} }} }});"
+        ));
+        assert!(error.contains(expected), "{body}: {error}");
+    }
+}
+
+#[test]
+fn rules_share_one_long_string() {
+    // Copying it for every rule would take 32 GiB.
+    let doublings = "s = s + s;\n".repeat(15);
+    let declarations = format!(
+        "let s = 'xxxxxxxxxxxxxxxx';\n{doublings}let all = [s];\nfor (const _ of 'xxxxxxxxxxxxxxxx') {{ all = all.concat(all); }}\nconst unused = all.map(token);"
+    );
+    assert_eq!(rule(&declarations, "'a'"), string("a"));
+}
+
+#[test]
 fn grammar_members_keep_their_grammar_json_form() {
     let document = evaluate_grammar_js(
         "module.exports = grammar({
@@ -198,6 +235,22 @@ fn assignments_callbacks_and_declarations_follow_javascript() {
     );
     assert!(refusal("let a = 1; var a = 2;").contains("declared twice"));
 
+    for (expression, expected) in [
+        ("Object.keys({ b: 1, 10: 2, a: 3, 9: 4 }).join('')", "910ba"),
+        (
+            "'' + 1 / 0 + -1 / 0 + 0 * -1 + 1.5",
+            "Infinity-Infinity01.5",
+        ),
+        ("new RegExp('').source", "(?:)"),
+        ("`a\r\nb`", "a\nb"),
+    ] {
+        assert_eq!(rule("", expression), string(expected), "{expression}");
+    }
+    for expression in ["'' + 1e21", "'' + 010", "'a,b'.split(',', 1)[0]"] {
+        let source = format!("const a = {expression};");
+        assert!(refusal(&source).contains("line 1"), "{expression}");
+    }
+
     let kept = json!({"type": "SEQ", "members": [string("a")]});
     for call in [
         "map((x, i, all) => all ? x : 'b')",
@@ -246,6 +299,25 @@ fn work_and_nesting_are_bounded() {
             "r = seq(r, r);\n".repeat(60)
         ),
         format!("let r = [];\n{}{export}", "r = [r];\n".repeat(5_000)),
+        format!(
+            "const d = 'xxxxxxxxxx'.split('');\nconst k = d.flatMap(_ => d).flatMap(_ => d).flatMap(_ => d);\nconst big = k.flatMap(_ => d.concat(d, d, d, d));\nk.forEach(i => big.slice(0));\n{export}"
+        ),
+        // One large array or string passed many times to a single call.
+        format!(
+            "const d = 'xxxxxxxxxx'.split('');\nconst k = d.flatMap(_ => d).flatMap(_ => d).flatMap(_ => d).flatMap(_ => d);\nconst many = k.map(_ => k);\n[].concat(...many);\n{export}"
+        ),
+        format!(
+            "let s = 'xxxxxxxxxxxxxxxx';\n{}const many = 'xxxxxxxxxx'.split('').flatMap(_ => [s, s, s, s, s, s, s, s, s, s]).flatMap(_ => [s, s, s, s, s, s, s, s, s, s]);\n''.concat(...many, ...many, ...many);\n{export}",
+            "s = s + s;\n".repeat(15)
+        ),
+        // A built-in callback that copies one large object for each element.
+        format!(
+            "const d = 'xxxxxxxxxx'.split('');\nconst k = d.flatMap(_ => d).flatMap(_ => d).flatMap(_ => d).flatMap(_ => d);\nconst big = Object.fromEntries(k.map((_, i) => [i, i]));\nk.map(_ => big).map(Object.values);\n{export}"
+        ),
+        // Large rules that nothing uses.
+        format!(
+            "const d = 'xxxxxxxxxx'.split('');\nconst k = d.flatMap(_ => d).flatMap(_ => d).flatMap(_ => d).flatMap(_ => d);\nk.map(_ => seq(...k));\n{export}"
+        ),
         // Few nodes that hold much text, in a rule and across many strings.
         format!(
             "let s = 'xxxxxxxxxxxxxxxx';\n{}let r = s;\n{}module.exports = grammar({{ name: 't', rules: {{ a: $ => r }} }});",
@@ -312,6 +384,11 @@ fn an_import_reports_what_it_cannot_represent() {
         ),
         ("", r"a: $ => same(/a\b/)", "word boundaries"),
         ("", "a: $ => prec(70000, same('a'))", "out of range"),
+        (
+            "inline: $ => [$.b, $.c, $.d],",
+            "a: $ => seq($.b, $.b), b: $ => seq($.c, $.c, $.c, $.c, $.c, $.c, $.c), c: $ => seq($.d, $.d, $.d, $.d, $.d, $.d, $.d), d: $ => seq('x', 'x', 'x', 'x')",
+            "more than 255 children",
+        ),
         // This number stands for a named level inside the importer.
         ("", "a: $ => prec.left(1048576, same('a'))", "out of range"),
     ] {

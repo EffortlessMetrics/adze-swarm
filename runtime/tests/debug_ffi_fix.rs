@@ -1,14 +1,3 @@
-// This test is disabled as it was testing problematic FFI integration
-// that caused segmentation faults. We now use safe mock languages instead.
-#[ignore = "FFI test replaced with safe mock language approach"]
-#[test]
-fn debug_unified_json_helper_disabled() {
-    // This test previously tested complex FFI bridge operations that caused
-    // segmentation faults. The safer approach is now implemented in
-    // integration_test.rs using mock languages that avoid FFI complexity entirely.
-    eprintln!("This test is disabled in favor of safe mock language testing");
-}
-
 #[test]
 fn test_safe_mock_language_creation() {
     // The retired `unified_parser::Parser` had a no-language state whose

@@ -235,6 +235,27 @@ fn test_long_eof_unwind_preserves_tree_clone_and_parser_lifecycle() {
 }
 
 #[test]
+fn test_cancellation_flag_outlives_its_caller_and_can_be_cleared() {
+    let mut parser = Parser::new();
+    parser.set_language(eof_unwind_language()).unwrap();
+    let flag = Arc::new(AtomicBool::new(false));
+    parser.set_cancellation_flag(Some(Arc::clone(&flag)));
+    assert!(parser.parse_string("aaa").errors.is_empty());
+
+    flag.store(true, Ordering::Relaxed);
+    // The parser keeps the flag alive after the caller drops its handle.
+    drop(flag);
+    let cancelled = parser.parse_string("aaa");
+    assert_eq!(cancelled.errors.len(), 1);
+    assert_eq!(cancelled.errors[0].position, 0);
+
+    parser.set_cancellation_flag(None);
+    let resumed = parser.parse_string("aaa");
+    assert!(resumed.errors.is_empty());
+    assert!(resumed.root.is_some());
+}
+
+#[test]
 fn test_actual_epsilon_and_unary_cycles_refuse_and_leave_parser_reusable() {
     let mut parser = Parser::new();
     for (language, source) in [
@@ -453,7 +474,6 @@ fn test_selected_rule_keeps_its_observed_fields_before_unary_elision() {
     let mut events = Vec::new();
     let result = parser.parse_bytes_observing(
         b"aa",
-        None,
         LexContext::RawBytes,
         |_| {},
         |rule, metadata, lhs, span, children, elided| {
@@ -525,7 +545,6 @@ fn test_selected_empty_reduction_is_not_an_elided_present_reduction() {
         let mut events = Vec::new();
         let result = parser.parse_bytes_observing(
             bytes,
-            None,
             LexContext::RawBytes,
             |_| {},
             |rule, metadata, _lhs, span, children, elided| {

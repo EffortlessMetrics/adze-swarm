@@ -1153,6 +1153,35 @@ pub mod grammar {
 }
 
 #[test]
+fn test_stats_lists_the_rules_and_token_of_a_conflict() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let grammar = temp.path().join("grammar.rs");
+    std::fs::write(
+        &grammar,
+        r#"
+#[adze::grammar("minus")]
+mod grammar {
+    #[adze::language]
+    pub enum Expr {
+        Name(#[adze::leaf(pattern = "[a-z]+")] String),
+        Sub(Box<Expr>, #[adze::leaf(text = "-")] (), Box<Expr>),
+    }
+}
+"#,
+    )
+    .expect("write grammar");
+
+    cargo_bin_cmd!("adze")
+        .arg("stats")
+        .arg(&grammar)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            r#"`Expr: Expr "-" Expr` can end or go on, at `-`"#,
+        ));
+}
+
+#[test]
 fn test_stats_rejects_file_without_adze_grammar() {
     let temp = tempfile::tempdir().expect("tempdir");
     let not_a_grammar = temp.path().join("not_a_grammar.rs");
@@ -2110,4 +2139,55 @@ fn test_cli_build_without_out_dir_errors_without_panic() {
         "blocker",
         "unwritable-output failure must leave the blocking file untouched"
     );
+}
+
+#[test]
+fn test_static_parse_builds_a_c_scanner_beside_the_grammar() {
+    let temp = tempfile::tempdir().unwrap();
+    let grammar = temp.path().join("grammar.rs");
+    std::fs::write(
+        &grammar,
+        r#"#[adze::grammar("lines")]
+pub mod grammar {
+    #[adze::language]
+    pub struct Lines {
+        #[adze::repeat(non_empty = true)]
+        pub lines: Vec<Line>,
+    }
+    pub struct Line {
+        #[adze::leaf(pattern = r"[a-z]+")]
+        _word: (),
+        pub end: LineEnd,
+    }
+    #[adze::external]
+    pub struct LineEnd;
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        temp.path().join("scanner.c"),
+        r#"#include "tree_sitter/parser.h"
+void *tree_sitter_lines_external_scanner_create(void) { return NULL; }
+void tree_sitter_lines_external_scanner_destroy(void *payload) {}
+unsigned tree_sitter_lines_external_scanner_serialize(void *payload, char *buffer) { return 0; }
+void tree_sitter_lines_external_scanner_deserialize(void *payload, const char *buffer, unsigned length) {}
+bool tree_sitter_lines_external_scanner_scan(void *payload, TSLexer *lexer, const bool *valid) {
+  if (lexer->lookahead == '\n') lexer->advance(lexer, false);
+  else if (!lexer->eof(lexer)) return false;
+  lexer->result_symbol = 0;
+  return true;
+}
+"#,
+    )
+    .unwrap();
+    let input = temp.path().join("input.txt");
+    std::fs::write(&input, "one\ntwo").unwrap();
+    cargo_bin_cmd!("adze")
+        .arg("parse")
+        .arg(&grammar)
+        .arg(&input)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("LineEnd"));
 }

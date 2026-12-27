@@ -56,46 +56,160 @@ pub fn validate_token_pattern(
     pattern: &TokenPattern,
 ) -> Result<(), LexicalPatternError> {
     match pattern {
-        TokenPattern::String(value) => validate_pattern_text(owner, value),
-        TokenPattern::Regex(value) => validate_pattern_text(owner, value),
-    }
-}
-
-fn validate_pattern_text(owner: &str, pattern: &str) -> Result<(), LexicalPatternError> {
-    if pattern.is_empty() {
-        return Err(LexicalPatternError {
-            owner: owner.to_string(),
-            pattern: pattern.to_string(),
-            message: "zero-width patterns are rejected; use a non-empty literal or regex"
-                .to_string(),
-        });
-    }
-
-    let unsupported = [
-        ("(?<=", "positive lookbehind"),
-        ("(?<!", "negative lookbehind"),
-        ("(?=", "positive lookahead"),
-        ("(?!", "negative lookahead"),
-        ("(?P<", "named capture groups"),
-        ("(?<", "named capture groups"),
-        ("\\1", "backreferences"),
-        ("\\2", "backreferences"),
-        ("\\3", "backreferences"),
-    ];
-
-    for (needle, construct) in unsupported {
-        if pattern.contains(needle) {
-            return Err(LexicalPatternError {
+        TokenPattern::String(value) | TokenPattern::Regex(value) if value.is_empty() => {
+            Err(LexicalPatternError {
                 owner: owner.to_string(),
-                pattern: pattern.to_string(),
+                pattern: value.clone(),
+                message: "zero-width patterns are rejected; use a non-empty literal or regex"
+                    .to_string(),
+            })
+        }
+        // Every character of a literal stands for itself.
+        TokenPattern::String(_) => Ok(()),
+        TokenPattern::Regex(value) => match unsupported_construct(value) {
+            Some(construct) => Err(LexicalPatternError {
+                owner: owner.to_string(),
+                pattern: value.clone(),
                 message: format!(
                     "{construct} is not in the supported 0.10 regex subset; simplify the pattern"
                 ),
-            });
+            }),
+            None => Ok(()),
+        },
+    }
+}
+
+/// Name the first lookaround group or backreference in `pattern`. Escaped
+/// text such as `\(?=`, bracketed text such as `[(?=]` and `(?x)` comments
+/// are ordinary. Lexer generation parses the regex in full and refuses other
+/// mistakes.
+fn unsupported_construct(pattern: &str) -> Option<&'static str> {
+    let mut chars = pattern.chars();
+    let mut brackets = 0usize;
+    // Whether a `-` in the class would continue the last member as a range.
+    let mut starts_range = false;
+    // Whether `(?x)` applies here, and in each group that is still open.
+    let mut verbose = false;
+    let mut outer = Vec::new();
+    while let Some(ch) = chars.next() {
+        let mut rest = chars.as_str();
+        match ch {
+            '\\' => {
+                let escaped = chars.next()?;
+                rest = chars.as_str();
+                if matches!(escaped, '1'..='9') {
+                    return Some("backreferences");
+                }
+                starts_range = true;
+            }
+            '#' if verbose => rest = rest.split_once('\n').map_or("", |(_, next)| next),
+            '[' => {
+                brackets += 1;
+                // A `]` that comes first is a member of the class.
+                rest = skip_ignored(rest, verbose);
+                if let Some(negated) = rest.strip_prefix('^') {
+                    rest = skip_ignored(negated, verbose);
+                }
+                // So are the `-` that come first.
+                rest = match rest.strip_prefix(']') {
+                    Some(members) => members,
+                    None => skip_dashes(rest, verbose),
+                };
+                starts_range = false;
+            }
+            ']' => {
+                brackets = brackets.saturating_sub(1);
+                starts_range = false;
+            }
+            // The set operators `&&`, `--` and `~~` are no members.
+            '&' | '-' | '~' if brackets > 0 && rest.starts_with(ch) => {
+                rest = rest.strip_prefix(ch).unwrap_or(rest);
+                starts_range = false;
+            }
+            '-' if brackets > 0 && starts_range => {
+                starts_range = false;
+                let end = skip_ignored(rest, verbose);
+                if !end.starts_with([']', '-']) {
+                    // The end of a range is one member, even if it is `[`.
+                    let mut member = end.chars();
+                    if member.next() == Some('\\') && matches!(member.next()?, '1'..='9') {
+                        return Some("backreferences");
+                    }
+                    rest = member.as_str();
+                }
+            }
+            '(' if brackets == 0 => {
+                rest = skip_ignored(rest, verbose);
+                for (group, construct) in [
+                    ("?<=", "positive lookbehind"),
+                    ("?<!", "negative lookbehind"),
+                    ("?=", "positive lookahead"),
+                    ("?!", "negative lookahead"),
+                ] {
+                    if rest.starts_with(group) {
+                        return Some(construct);
+                    }
+                }
+                outer.push(verbose);
+                if let Some((set, body)) = verbose_flag(rest) {
+                    verbose = set.unwrap_or(verbose);
+                    rest = body;
+                    // `(?x)` has no body: it changes the group it stands in.
+                    if let Some(next) = rest.strip_prefix(')') {
+                        outer.pop();
+                        rest = next;
+                    }
+                }
+            }
+            ')' if brackets == 0 => verbose = outer.pop().unwrap_or(verbose),
+            _ if verbose && ch.is_whitespace() => {}
+            _ => starts_range = true,
+        }
+        chars = rest.chars();
+    }
+    None
+}
+
+/// Skip the whitespace and comments that `(?x)` ignores.
+fn skip_ignored(mut rest: &str, verbose: bool) -> &str {
+    if !verbose {
+        return rest;
+    }
+    loop {
+        rest = rest.trim_start();
+        match rest.strip_prefix('#') {
+            Some(comment) => rest = comment.split_once('\n').map_or("", |(_, next)| next),
+            None => return rest,
         }
     }
+}
 
-    Ok(())
+/// Skip the `-` members at the start of a class.
+fn skip_dashes(mut rest: &str, verbose: bool) -> &str {
+    while let Some(next) = rest.strip_prefix('-') {
+        rest = skip_ignored(next, verbose);
+    }
+    rest
+}
+
+/// Read flags such as `?x:` or `?i-x)` after a `(`: what they set `x` to, if
+/// anything, and the text from the `:` or `)` that ends them.
+fn verbose_flag(group: &str) -> Option<(Option<bool>, &str)> {
+    let flags = group.strip_prefix('?')?;
+    let (flags, body) = flags.split_at_checked(flags.find([':', ')'])?)?;
+    if !flags
+        .chars()
+        .all(|flag| flag == '-' || flag.is_ascii_alphabetic())
+    {
+        return None;
+    }
+    let (on, off) = flags.split_once('-').unwrap_or((flags, ""));
+    let set = if off.contains('x') {
+        Some(false)
+    } else {
+        on.contains('x').then_some(true)
+    };
+    Some((set, body))
 }
 
 impl Grammar {

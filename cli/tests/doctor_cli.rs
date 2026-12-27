@@ -38,6 +38,13 @@ fn lock(dir: &Path) {
 fn write_project(dir: &Path, with_lock: bool) {
     fs::create_dir_all(dir.join("src")).unwrap();
     fs::write(dir.join("src/lib.rs"), "").unwrap();
+    // Doctor reports what the project selects. Without a pin that is the
+    // machine's default toolchain, which can be beta or nightly.
+    fs::write(
+        dir.join("rust-toolchain.toml"),
+        "[toolchain]\nchannel = \"1.95.0\"\n",
+    )
+    .unwrap();
     for name in ["adze", "adze-tool"] {
         let dependency = dir.join("deps").join(name);
         fs::create_dir_all(dependency.join("src")).unwrap();
@@ -110,6 +117,9 @@ fn doctor_command() -> assert_cmd::Command {
     for key in OVERRIDE_ENV {
         command.env_remove(key);
     }
+    // Let the generated project's own pin choose: Cargo passes on the
+    // toolchain that runs these tests, and doctor rejects beta and nightly.
+    command.env_remove("RUSTUP_TOOLCHAIN");
     command
 }
 

@@ -1,13 +1,14 @@
+use super::c_scanner::{CScanner, ScannerBuild};
 #[cfg(debug_assertions)]
 use super::open_builder_debug_file;
 use super::vector_fields::{PreparedFields, VectorOrigins};
 use super::{BuildOptions, BuildResult, compute_build_stats, desugar_pattern_wrappers};
 use adze_glr_core::{
-    FirstFollowSets, ParseTable, StepPrecedences, build_lr1_automaton_with_steps,
-    build_lr1_automaton_within,
+    FirstFollowSets, ParseTable, StepPrecedences, build_lr1_automaton,
+    build_lr1_automaton_with_steps,
 };
 use adze_ir::{Grammar, Symbol, SymbolId};
-use adze_tablegen::{AbiLanguageBuilder, NodeTypesGenerator, TypedCstGenerator};
+use adze_tablegen::{AbiLanguageBuilder, NodeTypesGenerator, ScannerSource, TypedCstGenerator};
 use anyhow::{Context, Result};
 use proc_macro2::TokenStream;
 use std::fs;
@@ -23,6 +24,12 @@ pub(super) struct BuildPipeline {
     vectors: VectorOrigins,
     /// Precedence of each step, when the grammar declares it.
     steps: Option<StepPrecedences>,
+    c_scanner: Option<CScanner>,
+    /// Type alias marked `#[adze::external_scanner]`.
+    rust_scanner: Option<String>,
+    // Only debug builds write traces.
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    trace_file: bool,
 }
 
 // The table owns its own copy of all retained source expressions.
@@ -37,13 +44,21 @@ impl Drop for BuildTable {
 /// A module that has passed the full compiler, including ABI checks and
 /// formatting. Only explicit artifact requests retain a parse table.
 pub(super) struct GeneratedParser {
+    /// Advice for the author. It does not affect the generated files.
+    pub(super) grouping_warning: Option<String>,
+    pub(super) conflict_warning: Option<String>,
     result: BuildResult,
     directory: PathBuf,
     source: Vec<u8>,
     artifacts: Option<(BuildPipeline, BuildTable)>,
+    c_scanner: Option<CScanner>,
 }
 
 impl GeneratedParser {
+    pub(super) fn into_node_types_json(self) -> String {
+        self.result.node_types_json
+    }
+
     pub(super) fn write(self) -> Result<BuildResult> {
         fs::create_dir_all(&self.directory).with_context(|| {
             format!("Failed to create grammar directory at {:?}", self.directory)
@@ -61,6 +76,9 @@ impl GeneratedParser {
                 self.result.parser_path
             )
         })?;
+        if let Some(scanner) = &self.c_scanner {
+            scanner.compile(&self.directory)?;
+        }
         Ok(self.result)
     }
 }
@@ -79,6 +97,9 @@ impl BuildPipeline {
             options,
             vectors: VectorOrigins::default(),
             steps: None,
+            c_scanner: None,
+            rust_scanner: None,
+            trace_file: true,
         };
         // Imported IR can exceed both the name domain and the native
         // scanner width. Preserve the builder's typed registry failure
@@ -103,7 +124,29 @@ impl BuildPipeline {
         let (grammar, vectors) = super::grammar_from_value(value)?;
         let mut pipeline = Self::new(grammar, options)?;
         pipeline.vectors = vectors;
+        pipeline.rust_scanner = value
+            .get(crate::expansion::RUST_SCANNER_KEY)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
         Ok(pipeline)
+    }
+
+    /// Use the grammar's C scanner if one of the directories has it.
+    pub(super) fn with_c_scanner(
+        mut self,
+        directories: &[PathBuf],
+        build: ScannerBuild,
+    ) -> Result<Self> {
+        if !self.grammar.externals.is_empty() && self.rust_scanner.is_none() {
+            self.c_scanner = CScanner::find(directories, &self.grammar_name, build)?;
+        }
+        Ok(self)
+    }
+
+    /// Skip the trace file that `ADZE_DEBUG_FILE` asks for.
+    pub(super) fn without_trace_file(mut self) -> Self {
+        self.trace_file = false;
+        self
     }
 
     pub(super) fn run(self) -> Result<BuildResult> {
@@ -113,7 +156,10 @@ impl BuildPipeline {
     pub(super) fn generate(mut self) -> Result<GeneratedParser> {
         let first_follow = self.prepare_grammar()?;
         #[cfg(debug_assertions)]
-        let mut debug_file = open_builder_debug_file(&self.options.out_dir);
+        let mut debug_file = self
+            .trace_file
+            .then(|| open_builder_debug_file(&self.options.out_dir))
+            .flatten();
         #[cfg(debug_assertions)]
         if debug_file.is_some() {
             debug_file_writeln!(debug_file, "Grammar: {}", self.grammar_name);
@@ -155,17 +201,28 @@ impl BuildPipeline {
         let mut source = Vec::new();
         self.write_parser_header(&mut source)?;
         self.write_formatted_language_code(&mut source, &language_code)?;
+        let clashes = super::conflicts::find(&self.grammar, parse_table);
+        let (grouping_warning, covered) =
+            super::grouping::undecided(&self.grammar, parse_table, &first_follow).unzip();
+        let conflict_warning =
+            super::conflicts::warning(&self.grammar, &clashes, &covered.unwrap_or_default());
         let result = BuildResult {
             grammar_name: self.grammar_name.clone(),
             parser_path: parser_path.to_string_lossy().to_string(),
             parser_code: language_code.to_string(),
             node_types_json,
-            build_stats: compute_build_stats(parse_table),
+            build_stats: compute_build_stats(
+                parse_table,
+                super::conflicts::describe(&self.grammar, &clashes),
+            ),
         };
         Ok(GeneratedParser {
+            grouping_warning,
+            conflict_warning,
             result,
             directory,
             source,
+            c_scanner: self.c_scanner.take(),
             artifacts: self.options.emit_artifacts.then_some((self, table)),
         })
     }
@@ -194,13 +251,7 @@ impl BuildPipeline {
                 steps,
                 &adze_tablegen::lexer_gen::lexical_interference(&self.grammar),
             ),
-            // The canonical table of a small grammar is kept as it is.
-            None => build_lr1_automaton_within(
-                &self.grammar,
-                first_follow,
-                usize::from(u16::MAX),
-                || adze_tablegen::lexer_gen::lexical_interference(&self.grammar),
-            ),
+            None => build_lr1_automaton(&self.grammar, first_follow),
         };
         match table {
             Ok(table) => {
@@ -214,7 +265,13 @@ impl BuildPipeline {
                 };
                 // The automaton orders shifts first for deterministic readers.
                 // Keep every action so GLR can still explore reductions.
-                let normalized = table.with_detected_goto_indexing();
+                let table = table.with_detected_goto_indexing();
+                // An imported grammar merged its states with the automaton.
+                let normalized = if self.steps.is_some() {
+                    table
+                } else {
+                    adze_tablegen::compress::state_merge::merge_states_to_fit(&self.grammar, table)
+                };
 
                 // Ensure invariants
                 debug_assert_eq!(
@@ -453,6 +510,7 @@ impl BuildPipeline {
                 input: &str,
             ) -> ::core::result::Result<::adze::document::AdzeDocument, ::std::vec::Vec<::adze::errors::ParseError>> {
                 ::adze::__private::parse_document_with_descriptor_v2_and_identity(input, &LANGUAGE_DESCRIPTOR_V2, ::core::option::Option::Some(&START_IDENTITY), GRAMMAR_NAME)
+                    .map(|document| ::adze::__private::with_document_parser(document, parse_document))
             }
         };
         let typed_cst_code = TypedCstGenerator::new(&fields.source).generate();
@@ -471,7 +529,12 @@ impl BuildPipeline {
         parse_table: &ParseTable,
         first_follow: &FirstFollowSets,
     ) -> Result<TokenStream> {
-        let builder = AbiLanguageBuilder::new(&self.grammar, parse_table);
+        let scanner = match (&self.rust_scanner, &self.c_scanner) {
+            (Some(name), _) => ScannerSource::Rust(name.clone()),
+            (None, Some(_)) => ScannerSource::C,
+            (None, None) => ScannerSource::Registered,
+        };
+        let builder = AbiLanguageBuilder::new(&self.grammar, parse_table).with_scanner(scanner);
         // The intermediate form indexes its entries with u16. The generated
         // module does not, so a larger grammar is packed from the automaton.
         let limit = usize::from(u16::MAX);
@@ -635,16 +698,12 @@ impl BuildPipeline {
         parser_file: &mut impl Write,
         language_code: &TokenStream,
     ) -> Result<()> {
-        use prettyplease::unparse as pretty_unparse;
-        use syn::{File, parse2};
-
-        let file_ast: File = parse2(language_code.clone()).with_context(|| {
+        let formatted = super::format::format_module(language_code.clone()).with_context(|| {
             format!(
                 "failed to parse generated Rust for grammar '{}'",
                 self.grammar_name
             )
         })?;
-        let formatted = pretty_unparse(&file_ast);
 
         // Always end with a trailing newline (avoids include! edge cases).
         if formatted.ends_with('\n') {

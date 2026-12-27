@@ -1,23 +1,10 @@
 // Predicate evaluation for query patterns
 use super::ast::Predicate;
+pub(crate) use crate::glr_query::compile_full_string_regex;
 use crate::parser_v4::ParseNode;
 use regex::Regex;
 use std::cell::RefCell;
 use std::collections::HashMap;
-
-/// Compile `pattern` so the regex operation itself requires a full-string
-/// match. `\A`/`\z` are absolute anchors, unaffected by multiline flags
-/// inside the pattern, and the non-capturing group keeps alternation and
-/// lazy quantifiers inside the anchors so the engine can backtrack into a
-/// longer alternative (for example `a|ab` on `"ab"`).
-pub(crate) fn compile_full_string_regex(pattern: &str) -> Result<Regex, regex::Error> {
-    // Validate the raw pattern before wrapping: interpolation alone can
-    // balance malformed syntax (for example `a)|(b` becomes the valid
-    // `\A(?:a)|(b)\z`, whose alternatives escape the anchors), turning a
-    // user error into a silently wrong matcher.
-    Regex::new(pattern)?;
-    Regex::new(&format!(r"\A(?:{pattern})\z"))
-}
 
 /// Context for predicate evaluation
 pub struct PredicateContext<'a> {
@@ -625,6 +612,9 @@ mod tests {
         // into `\A(?:a)|(b)\z`, whose alternatives escape the anchors. The
         // raw pattern must be validated before wrapping.
         assert!(compile_full_string_regex("a)|(b").is_err());
+        let commented = compile_full_string_regex("(?x)foo | fo # exact (word").unwrap();
+        assert!(commented.is_match("foo") && commented.is_match("fo"));
+        assert!(!commented.is_match("foo\n") && !commented.is_match("food"));
         // Balanced patterns still compile and stay fully anchored.
         let anchored = compile_full_string_regex("a|ab").expect("balanced alternation");
         assert!(anchored.is_match("ab"));

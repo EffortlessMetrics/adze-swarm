@@ -7,8 +7,9 @@
 //! `(` continues a call, and the call's level competes with that of `-`, even
 //! though `(` itself belongs to an argument list without any precedence.
 
+use crate::canonical::Core;
 use crate::lr_items::RuleIndex;
-use crate::{Action, FirstFollowSets, ItemSet, LRItem};
+use crate::{Action, FirstFollowSets};
 use adze_ir::{Associativity, ProductionId, Rule, Symbol, SymbolId};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -104,8 +105,8 @@ pub(super) struct StepResolver<'a> {
 
 impl StepResolver<'_> {
     /// The step before the dot decides. An item at the start has none.
-    fn level(&self, item: &LRItem, rule: &Rule) -> (Level, Option<Associativity>) {
-        item.position
+    fn level(&self, rule: &Rule, position: usize) -> (Level, Option<Associativity>) {
+        position
             .checked_sub(1)
             .zip(self.steps.productions.get(&rule.production_id))
             .and_then(|(before, production)| production.steps.get(before))
@@ -113,12 +114,8 @@ impl StepResolver<'_> {
             .unwrap_or_default()
     }
 
-    fn can_shift(&self, item: &LRItem, lookahead: SymbolId) -> bool {
-        let next = self
-            .rules
-            .get(item.rule_id)
-            .and_then(|rule| rule.rhs.get(item.position));
-        match next {
+    fn can_shift(&self, rule: &Rule, position: usize, lookahead: SymbolId) -> bool {
+        match rule.rhs.get(position) {
             Some(Symbol::Terminal(id) | Symbol::External(id)) => *id == lookahead,
             Some(Symbol::NonTerminal(id)) => self
                 .first_follow
@@ -128,25 +125,34 @@ impl StepResolver<'_> {
         }
     }
 
-    /// Resolve one cell. Alternatives that the grammar does not rank stay in
-    /// the cell for the GLR driver.
-    pub(super) fn resolve(&self, state: &ItemSet, lookahead: SymbolId, cell: &mut Vec<Action>) {
+    /// Resolve one cell of the state with these items. Alternatives that the
+    /// grammar does not rank stay in the cell for the GLR driver.
+    pub(super) fn resolve(
+        &self,
+        items: &[(Core, usize)],
+        lookahead: SymbolId,
+        cell: &mut Vec<Action>,
+    ) {
         let mut reductions = BTreeMap::new();
+        for action in cell.iter() {
+            if let Action::Reduce(id) = action
+                && let Some(rule) = self.rules.get(*id)
+            {
+                let (level, side) = match rule.rhs.as_slice() {
+                    [Symbol::Epsilon] => (Level::Unranked, None),
+                    children => self.level(rule, children.len()),
+                };
+                reductions.insert(*id, (rule.lhs, level, side));
+            }
+        }
+        // An item at the start says nothing about what the parser has read.
         let mut shifts = BTreeSet::new();
-        for item in &state.items {
-            let Some(rule) = self.rules.get(item.rule_id) else {
-                continue;
-            };
-            if item.reduces(rule) {
-                if item.lookahead == lookahead {
-                    let (level, side) = match rule.rhs.as_slice() {
-                        [Symbol::Epsilon] => (Level::Unranked, None),
-                        _ => self.level(item, rule),
-                    };
-                    reductions.insert(item.rule_id, (rule.lhs, level, side));
-                }
-            } else if item.position > 0 && self.can_shift(item, lookahead) {
-                shifts.insert((self.level(item, rule).0, rule.lhs));
+        for &((id, position), _) in items {
+            if position > 0
+                && let Some(rule) = self.rules.get(id)
+                && self.can_shift(rule, position, lookahead)
+            {
+                shifts.insert((self.level(rule, position).0, rule.lhs));
             }
         }
 

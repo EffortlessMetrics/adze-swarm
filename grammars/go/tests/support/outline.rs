@@ -355,10 +355,7 @@ fn statement(node: &Statement) -> String {
     match node {
         Statement::Declaration(declaration) => list("decl", vec![local_declaration(declaration)]),
         Statement::Simple(simple) => simple_statement(simple),
-        Statement::Return(r) => list(
-            "return",
-            r.values.as_ref().map_or(vec![], |v| each_expression(v)),
-        ),
+        Statement::Return(r) => list("return", r.values.as_ref().map_or(vec![], each_expression)),
         Statement::If(node) => if_statement(node),
         Statement::For(node) => for_statement(node),
         Statement::Switch(node) => {

@@ -57,8 +57,9 @@ identity, table mismatch rejection, and available/unavailable metadata on clean
 and error documents. It does not change the canonical analyzer's treatment of
 optional/repeated/mixed alternatives or aliases, add target/cardinality checking
 to the owner-grant validator, or qualify the remaining #1165 feature matrix.
-ABI-only compatibility adapters need a future explicit descriptor-aware entry
-before they can claim canonical schema availability.
+The `ts_compat` adapter gets the canonical schema from
+`Language::from_generated`. A language built from a raw `TSLanguage` with
+`Language::from_ts_language` still has none.
 
 `GeneratedLanguageDescriptor::validate` exposes structured
 `GeneratedSchemaError` failures. The current private document entry retains its
@@ -187,6 +188,18 @@ Update callers that expected an optional `ListItemVecContents` wrapper
 to iterate over the returned vector. The accessor returns an empty
 vector for an absent field. Use `#[adze::repeat(non_empty = true)]`
 to require at least one element.
+
+An accessor has the name of its field in snake case. Some names are not
+available: `type` and other keywords the generator always renamed end in an
+underscore (`type_()`). Later keywords such as `async`, `gen` or `try` and the
+constructor names `cast` and `try_cast` are numbered (`async_1()`). The field
+name in the tree and in queries never changes.
+
+The `NODE_TYPES.json` file that a build writes is the canonical inventory. It
+lists every rule, every visible pattern or external token and every literal
+once. `StaticLanguageGenerator::generate_node_types()` has the same named rows
+in declaration order and leaves the literals out.
+
 The same field facts drive node-types, generated accessors and document
 metadata.
 

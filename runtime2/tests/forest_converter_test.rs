@@ -6,7 +6,7 @@
 #[cfg(feature = "pure-rust")]
 mod forest_converter_unit_tests {
     use adze_glr_core::SymbolId;
-    use adze_runtime::Tree;
+
     use adze_runtime::forest_converter::{
         ConversionError, DisambiguationStrategy, ForestConverter,
     };
@@ -25,13 +25,15 @@ mod forest_converter_unit_tests {
         // Node 0: Terminal NUMBER "123"
         forest.nodes.push(ForestNode {
             symbol: SymbolId(1), // NUMBER
-            children: vec![],    // Terminal = no children
+            is_token: true,
+            children: vec![], // Terminal = no children
             range: 0..3,
         });
 
         // Node 1: Nonterminal expr with one child
         forest.nodes.push(ForestNode {
             symbol: SymbolId(2), // expr
+            is_token: false,
             children: vec![ForestNodeId(0)],
             range: 0..3, // Covers child range
         });
@@ -52,6 +54,7 @@ mod forest_converter_unit_tests {
         // Parse 1: Terminal "hello"
         forest.nodes.push(ForestNode {
             symbol: SymbolId(1),
+            is_token: true,
             children: vec![],
             range: 0..5,
         });
@@ -59,6 +62,7 @@ mod forest_converter_unit_tests {
         // Parse 2: Terminal "hello" (different interpretation)
         forest.nodes.push(ForestNode {
             symbol: SymbolId(2),
+            is_token: true,
             children: vec![],
             range: 0..5,
         });
@@ -96,6 +100,7 @@ mod forest_converter_unit_tests {
         let forest = ParseForest {
             nodes: vec![ForestNode {
                 symbol: SymbolId(1),
+                is_token: true,
                 children: vec![],
                 range: 0..5,
             }],
@@ -234,6 +239,7 @@ mod forest_converter_unit_tests {
         let forest = ParseForest {
             nodes: vec![ForestNode {
                 symbol: SymbolId(2),
+                is_token: false,
                 children: vec![ForestNodeId(999)], // Invalid!
                 range: 0..10,
             }],
@@ -273,6 +279,7 @@ mod forest_converter_integration_tests {
         // Node 0: Terminal "1"
         forest.nodes.push(ForestNode {
             symbol: SymbolId(1), // NUMBER
+            is_token: true,
             children: vec![],
             range: 0..1,
         });
@@ -280,6 +287,7 @@ mod forest_converter_integration_tests {
         // Node 1: Terminal "+"
         forest.nodes.push(ForestNode {
             symbol: SymbolId(2), // PLUS
+            is_token: true,
             children: vec![],
             range: 2..3,
         });
@@ -287,6 +295,7 @@ mod forest_converter_integration_tests {
         // Node 2: Terminal "2"
         forest.nodes.push(ForestNode {
             symbol: SymbolId(1), // NUMBER
+            is_token: true,
             children: vec![],
             range: 4..5,
         });
@@ -294,6 +303,7 @@ mod forest_converter_integration_tests {
         // Node 3: Nonterminal expr (1 + 2)
         forest.nodes.push(ForestNode {
             symbol: SymbolId(3), // expr
+            is_token: false,
             children: vec![ForestNodeId(0), ForestNodeId(1), ForestNodeId(2)],
             range: 0..5,
         });
@@ -323,6 +333,7 @@ mod forest_converter_integration_tests {
         // Node 0: Terminal "1"
         forest.nodes.push(ForestNode {
             symbol: SymbolId(1), // NUMBER
+            is_token: true,
             children: vec![],
             range: 2..3,
         });
@@ -330,6 +341,7 @@ mod forest_converter_integration_tests {
         // Node 1: expr(1)
         forest.nodes.push(ForestNode {
             symbol: SymbolId(2), // expr
+            is_token: false,
             children: vec![ForestNodeId(0)],
             range: 2..3,
         });
@@ -337,6 +349,7 @@ mod forest_converter_integration_tests {
         // Node 2: expr((1))
         forest.nodes.push(ForestNode {
             symbol: SymbolId(2), // expr
+            is_token: false,
             children: vec![ForestNodeId(1)],
             range: 2..3,
         });
@@ -364,6 +377,7 @@ mod forest_converter_integration_tests {
         // Root 1: Parse A
         forest.nodes.push(ForestNode {
             symbol: SymbolId(1),
+            is_token: true,
             children: vec![],
             range: 0..5,
         });
@@ -371,6 +385,7 @@ mod forest_converter_integration_tests {
         // Root 2: Parse B
         forest.nodes.push(ForestNode {
             symbol: SymbolId(2),
+            is_token: true,
             children: vec![],
             range: 0..5,
         });

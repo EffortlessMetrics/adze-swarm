@@ -10,6 +10,15 @@ fn parse(
     input: &str,
     allowance: usize,
 ) -> (Result<Forest, GlrError>, Option<(usize, usize)>) {
+    parse_with(builder, input, allowance, 0)
+}
+
+fn parse_with(
+    builder: GrammarBuilder,
+    input: &str,
+    allowance: usize,
+    per_token: usize,
+) -> (Result<Forest, GlrError>, Option<(usize, usize)>) {
     let mut grammar = builder.start("S").build();
     let ff = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
     let table = build_lr1_automaton(&grammar, &ff).unwrap();
@@ -19,6 +28,7 @@ fn parse(
     });
     let mut driver = Driver::new(&table);
     driver.shared_link_limit = allowance;
+    driver.shared_links_per_token = per_token;
     let result = driver.parse_tokens(tokens);
     (result, driver.active_stack_limit_failure())
 }
@@ -79,4 +89,144 @@ fn rules_on_one_lookahead_share_the_allowance() {
             .expect("a small allowance is enough")
     };
     assert_eq!(least(3) - least(1), 12);
+}
+
+#[test]
+fn abandoned_repairs_return_their_allowance() {
+    let mut grammar = GrammarBuilder::new("abandoned_repairs")
+        .token("a", "a")
+        .token("x", "x")
+        .token("y", "y")
+        .token("q", "q")
+        .rule("S", vec!["E", "x", "y"])
+        .rule("S", vec!["q"])
+        .rule("E", vec!["E", "E"])
+        .rule("E", vec!["a"])
+        .start("S")
+        .build();
+    let ff = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+    let table = build_lr1_automaton(&grammar, &ff).unwrap();
+    let parses = |skipped: usize, allowance: usize| {
+        let input = format!("aaaa{}xy", "q".repeat(skipped));
+        let lex = |input: &str, pos: usize, _: crate::LexMode| {
+            let letter = input.get(pos..pos + 1)?;
+            Some(crate::ts_lexer::NextToken {
+                kind: u32::from(grammar.find_symbol_by_name(letter)?.0),
+                start: pos as u32,
+                end: pos as u32 + 1,
+            })
+        };
+        let mut driver = Driver::new(&table);
+        driver.shared_link_limit = allowance;
+        driver.shared_links_per_token = 0;
+        let result = driver.parse_streaming(&input, lex, None::<fn(&str, usize, &[bool], _) -> _>);
+        result.is_ok()
+    };
+    // Each q makes the driver try to insert x, which reduces the ambiguous
+    // prefix again. No insertion lets it use the q, so it skips the q.
+    let least = (0..500).find(|&allowance| parses(1, allowance));
+    let least = least.expect("a small allowance is enough");
+    assert!(least > 0);
+    assert!(
+        parses(40, least),
+        "40 abandoned repairs need more than {least}"
+    );
+}
+
+/// Eight contexts that only a later token tells apart: `x b* g c`, and so on.
+fn waiting_contexts() -> GrammarBuilder {
+    let mut builder = GrammarBuilder::new("waiting_contexts")
+        .token("x", "x")
+        .token("b", "b")
+        .token("g", "g")
+        .rule("L", vec!["L", "b"])
+        .rule("L", vec!["b"]);
+    for (context, last) in ["A", "B", "C", "D", "E", "F", "G", "H"].iter().zip('1'..) {
+        let last = last.to_string();
+        builder = builder
+            .token(&last, &last)
+            .rule("S", vec![context, "L", "g", &last])
+            .rule(context, vec!["x"]);
+    }
+    builder
+}
+
+#[test]
+fn waiting_contexts_do_not_run_out_of_allowance_on_long_input() {
+    let input = |length: usize| format!("x{}g2", "b".repeat(length));
+    // Seven links join the first context's stack at each b.
+    assert!(parse(waiting_contexts(), &input(50), 400).0.is_ok());
+    let (result, limit) = parse(waiting_contexts(), &input(80), 400);
+    assert!(result.is_err());
+    assert_eq!(limit.map(|(_, limit)| limit), Some(400));
+
+    let (result, limit) = parse_with(waiting_contexts(), &input(80), 400, 8);
+    assert_eq!(limit, None);
+    let forest = result.expect("the allowance grows with the input");
+    assert_eq!(forest.view().roots().len(), 1);
+}
+
+#[test]
+fn many_empty_choices_are_packed_once_each() {
+    // Choosing which 9 of 18 symbols take a token gives C(18, 9) derivations.
+    let builder = GrammarBuilder::new("optional_row")
+        .token("a", "a")
+        .rule("S", vec!["O"; 18])
+        .rule("O", vec!["a"])
+        .rule("O", vec![]);
+    let started = std::time::Instant::now();
+    let (result, limit) = parse(builder, &"a".repeat(9), Driver::MAX_SHARED_LINKS);
+    assert_eq!(limit, None);
+    let forest = result.expect("48,620 derivations fit the allowance");
+    let root = forest.view().roots()[0];
+    let mut derivations: Vec<_> = forest.later_derivations(root).to_vec();
+    assert_eq!(derivations.len() + 1, 48_620);
+    derivations.sort_by(|left, right| left.0.cmp(&right.0));
+    derivations.dedup_by(|left, right| left.0 == right.0);
+    assert_eq!(derivations.len() + 1, 48_620);
+    // Comparing every pair took over 20 seconds in an optimized build.
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+}
+
+#[test]
+fn a_repeated_derivation_uses_no_allowance() {
+    let row = || {
+        GrammarBuilder::new("optional_row")
+            .token("a", "a")
+            .rule("S", vec!["O"; 10])
+            .rule("O", vec!["a"])
+            .rule("O", vec![])
+    };
+    let (result, _) = parse(row(), "aaaaa", Driver::MAX_SHARED_LINKS);
+    let forest = result.unwrap();
+    // Each retained link and later derivation belongs to one reduction.
+    let first = forest.reductions.iter().flatten().count();
+    let retained = first + forest.packed.values().map(Vec::len).sum::<usize>();
+    let (result, limit) = parse(row(), "aaaaa", retained);
+    assert_eq!(limit, None);
+    assert!(result.is_ok());
+}
+
+#[test]
+fn nodes_that_cover_one_span_are_not_walked_for_every_derivation() {
+    // `S` and `A` derive each other, so most derivations hold a child with
+    // their own span, and many would contain themselves.
+    let builder = GrammarBuilder::new("mutual")
+        .token("a", "a")
+        .token("b", "b")
+        .rule("S", vec!["A"])
+        .rule("S", vec!["S", "A", "A", "A", "S", "A", "S", "A"])
+        .rule("S", vec!["S", "A"])
+        .rule("S", vec!["A", "a"])
+        .rule("A", vec!["a", "b", "a"])
+        .rule("A", vec!["a", "a"])
+        .rule("A", vec!["S"])
+        .rule("A", vec![]);
+    let started = std::time::Instant::now();
+    let (result, limit) = parse(builder, &"a".repeat(8), Driver::MAX_SHARED_LINKS);
+    assert_eq!(limit, None);
+    let error = result.err().expect("the input has infinitely many parses");
+    assert!(error.to_string().contains("can derive itself"), "{error}");
+    // Walking every derivation took 4 seconds in an optimized build.
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
 }

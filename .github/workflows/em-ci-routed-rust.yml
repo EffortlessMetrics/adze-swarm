@@ -832,7 +832,7 @@ jobs:
           exit 1
 
   supported-proof:
-    name: Supported Proof (fmt + clippy + tests)
+    name: Supported Proof (fmt + clippy + tests) / ${{ matrix.part }}
     needs: [detect-rust-paths, route-rust-small]
     if: >-
       needs.detect-rust-paths.outputs.rust_needed == 'true' &&
@@ -841,6 +841,17 @@ jobs:
        github.event_name == 'merge_group')
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    # `just ci-supported` split into parallel parts. Rust Small Result needs
+    # the whole matrix: one failed, cancelled or missing part fails it.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [checks, tests-tool, tests-core]
+    # This job has a standard four-core runner to itself. The local default in
+    # scripts/ci-supported.sh stays at two for shared development machines.
+    env:
+      CARGO_BUILD_JOBS: "4"
+      RUST_TEST_THREADS: "4"
     steps:
       - uses: actions/checkout@v6.0.2
         with:
@@ -857,6 +868,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           prefix-key: supported-proof
+          key: ${{ matrix.part }}
       # Prepare the locked native dependency cache online; generated consumers
       # retain their offline metadata/build/test commands and independent oracles.
       - name: Prepare locked native dependencies online for Supported Proof consumers
@@ -890,6 +902,7 @@ jobs:
           PY
 
       - name: Qualify generated LR diagnostics with GLR enabled
+        if: matrix.part == 'checks'
         shell: bash
         run: |
           set -euo pipefail
@@ -931,7 +944,7 @@ jobs:
             cargo test --locked -p adze --no-default-features --features pure-rust,glr \
             --lib pure_parser::work_budget_tests:: -- --nocapture
       - name: Qualify the config-dsl edit journey for affected queue changes
-        if: github.event_name == 'merge_group'
+        if: github.event_name == 'merge_group' && matrix.part == 'checks'
         timeout-minutes: 10
         env:
           BASE_SHA: ${{ github.event.merge_group.base_sha }}
@@ -939,6 +952,8 @@ jobs:
         run: bash scripts/check-config-edit-journey.sh
 
       - name: Run supported proof (fmt + clippy + tests on 7 core crates)
+        env:
+          SUPPORTED_PROOF_PART: ${{ matrix.part }}
         run: just ci-supported
 
   rust-small-result:

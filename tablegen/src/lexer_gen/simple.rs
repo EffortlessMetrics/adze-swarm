@@ -10,6 +10,7 @@ use regex_syntax::hir::{Class, Hir, HirKind};
 pub(super) struct SimplePattern {
     code: TokenStream,
     pub(super) max_length: usize,
+    reads_run_or_class: bool,
 }
 
 impl SimplePattern {
@@ -50,6 +51,10 @@ impl SimplePattern {
             _ => return None,
         };
         Some(Self {
+            reads_run_or_class: !matches!(
+                hir.kind(),
+                HirKind::Literal(_) | HirKind::Alternation(_)
+            ),
             max_length: properties.maximum_len().unwrap_or(usize::MAX),
             code,
         })
@@ -64,8 +69,14 @@ impl SimplePattern {
             let end = literal_limit.map_or_else(|| quote! { remaining }, |n| quote! { #n });
             quote! { let run_limit = #end; }
         });
+        // Fixed literals check their own length and never use this.
+        let remaining = self.reads_run_or_class.then(|| {
+            quote! {
+                let remaining = (*lexer_view(lexer)).input_len.saturating_sub(lexer_pos(lexer));
+            }
+        });
         quote! {
-            let remaining = (*lexer_view(lexer)).input_len.saturating_sub(lexer_pos(lexer));
+            #remaining
             #limit
             #code
         }
@@ -79,7 +90,7 @@ fn literal_match(bytes: &[u8]) -> Option<TokenStream> {
     let value = Literal::byte_string(bytes);
     let size = bytes.len();
     Some(quote! {
-        (remaining >= #size && #value.iter().enumerate()
+        (lexer_has(lexer, #size) && #value.iter().enumerate()
             .all(|(i, b)| lexer_byte_at_rel(lexer, i) == u32::from(*b))).then_some(#size)
     })
 }
@@ -106,7 +117,13 @@ fn run(prefix: Option<&Hir>, tail: &Hir) -> Option<TokenStream> {
         }
         None => quote! { 0usize },
     };
-    let require_one = repetition.min == 1;
+    // Generated parsers compile in the user's crate. Folding this choice into
+    // a constant condition fails Clippy's default `overly_complex_bool_expr`.
+    let accept = if repetition.min == 1 {
+        quote! { (pos > start).then_some(pos) }
+    } else {
+        quote! { Some(pos) }
+    };
     Some(quote! {
         let start = #first;
         let mut pos = start;
@@ -114,7 +131,7 @@ fn run(prefix: Option<&Hir>, tail: &Hir) -> Option<TokenStream> {
             let Some(width) = (#read) else { break };
             pos += width;
         }
-        (!#require_one || pos > start).then_some(pos)
+        #accept
     })
 }
 
@@ -152,7 +169,7 @@ fn scalar(kind: &HirKind) -> Option<TokenStream> {
                 0xf0..=0xf4 => 4usize,
                 _ => 0usize,
             };
-            if width == 0 || remaining - pos < width {
+            if width == 0 || !lexer_has(lexer, pos + width) {
                 None
             } else {
                 let mut bytes = [0u8; 4];
@@ -165,13 +182,18 @@ fn scalar(kind: &HirKind) -> Option<TokenStream> {
     } else {
         quote! {None}
     };
+    let compare = if negative {
+        quote! { == }
+    } else {
+        quote! { != }
+    };
     Some(quote! {{
         if pos >= remaining {
             None
         } else {
             let first = lexer_byte_at_rel(lexer, pos);
             if first < 128 {
-                (((#mask & (1u128 << first)) != 0) != #negative).then_some(1usize)
+                ((#mask & (1u128 << first)) #compare 0).then_some(1usize)
             } else {
                 #non_ascii
             }

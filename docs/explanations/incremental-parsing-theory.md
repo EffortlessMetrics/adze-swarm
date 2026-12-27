@@ -40,13 +40,21 @@ assuming invisible reuse that may not have happened.
 IDs are local to that document. They are useful for navigating one parse product,
 but they are not stable identities across edits.
 
-The target shape is:
+Describe the edit and ask the old document for the next one:
 
 ```rust
-let old = grammar::parse_document(old_source)?;
-let newer = old.reparse(new_source, &[edit], ParseOptions::default())?;
-let changed = old.changed_ranges(&newer);
+use adze::document::{ParseOptions, SourceEdit};
+
+let old = grammar::parse_document("1 - 2")?;
+let edit = SourceEdit { start_byte: 5, old_end_byte: 5, new_end_byte: 6 };
+let newer = old.reparse("1 - 23", &[edit], ParseOptions::default())?;
+assert!(newer.metadata().full_reparse_fallback());
+let changed: Vec<_> = old.changed_ranges(&newer).collect();
 ```
+
+`reparse` parses the whole new source today and records that in the metadata,
+so it takes as long as `parse_document`. Code written against it can gain when
+document-level reuse arrives.
 
 The exact API remains experimental. The concept is stable enough for design
 work: edits produce a new document, and any reuse or fallback behavior is exposed
@@ -71,8 +79,10 @@ Conservative changed ranges are acceptable. Silent false precision is not.
 
 ## Reuse Metadata
 
-Future incremental implementations may reuse tokens, subtrees, GLR states, or
-projection caches. That reuse must be observable through explicit metadata or
+Two low-level parsers
+[reuse work today](../how-to/incremental-parsing.md#performance).
+`AdzeDocument` doesn't use them yet. Later work may also reuse projection
+caches. Any reuse must be observable through explicit metadata or
 proof APIs before documentation can claim it.
 
 Adze should not document claims like:

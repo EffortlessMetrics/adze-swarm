@@ -1,69 +1,98 @@
 [
   {
-    "named": true,
-    "subtypes": [
-      {
-        "named": true,
-        "type": "number"
-      },
-      {
-        "named": true,
-        "type": "binary_expression"
-      }
-    ],
-    "type": "expression"
+    "type": "*",
+    "named": false
   },
   {
+    "type": "-",
+    "named": false
+  },
+  {
+    "type": "/\\d+/",
+    "named": true
+  },
+  {
+    "type": "Expression",
+    "named": true,
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "/\\d+/",
+          "named": true
+        },
+        {
+          "type": "Expression_Mul",
+          "named": true
+        },
+        {
+          "type": "Expression_Sub",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "Expression_Mul",
+    "named": true,
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "Expression",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "Expression_Sub",
+    "named": true,
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "Expression",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "Whitespace",
+    "named": true,
     "fields": {
-      "left": {
+      "_whitespace": {
         "multiple": false,
         "required": true,
         "types": [
           {
-            "named": true,
-            "type": "expression"
-          }
-        ]
-      },
-      "operator": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "named": false,
-            "type": "-"
-          },
-          {
-            "named": false,
-            "type": "*"
-          }
-        ]
-      },
-      "right": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "named": true,
-            "type": "expression"
+            "type": "_/\\s/",
+            "named": false
           }
         ]
       }
-    },
+    }
+  },
+  {
+    "type": "Whitespace__whitespace",
+    "named": true
+  },
+  {
+    "type": "source_file",
     "named": true,
-    "type": "binary_expression"
-  },
-  {
-    "fields": {},
-    "named": true,
-    "type": "number"
-  },
-  {
-    "named": false,
-    "type": "*"
-  },
-  {
-    "named": false,
-    "type": "-"
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "Expression",
+          "named": true
+        }
+      ]
+    }
   }
 ]

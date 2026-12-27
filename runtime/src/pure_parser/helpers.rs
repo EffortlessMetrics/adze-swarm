@@ -32,7 +32,17 @@ pub(super) fn append_sentinel(source: &[u8]) -> Vec<u8> {
 }
 
 /// Convert an internal [`Subtree`] to a public [`ParsedNode`].
+#[cfg(test)]
 pub(super) fn subtree_to_node(subtree: Subtree, language: Option<*const TSLanguage>) -> ParsedNode {
+    subtree_to_node_with(subtree, language, &mut [])
+}
+
+/// Convert a [`Subtree`], moving in the nodes it takes from an earlier tree.
+pub(super) fn subtree_to_node_with(
+    subtree: Subtree,
+    language: Option<*const TSLanguage>,
+    kept: &mut [Option<ParsedNode>],
+) -> ParsedNode {
     struct Frame {
         subtree: Subtree,
         remaining: std::vec::IntoIter<Subtree>,
@@ -46,6 +56,9 @@ pub(super) fn subtree_to_node(subtree: Subtree, language: Option<*const TSLangua
             remaining: children.into_iter(),
         }
     };
+    if let Some(node) = take_kept(&subtree, kept) {
+        return node;
+    }
     let mut frames = vec![frame(subtree)];
     loop {
         let next = frames
@@ -54,7 +67,18 @@ pub(super) fn subtree_to_node(subtree: Subtree, language: Option<*const TSLangua
             .remaining
             .next();
         if let Some(child) = next {
-            frames.push(frame(child));
+            let node = if let Some(node) = take_kept(&child, kept) {
+                node
+            } else if child.children.is_empty() {
+                // Most nodes are leaves, and a leaf needs no frame.
+                node_from_subtree(child, Vec::new(), language)
+            } else {
+                frames.push(frame(child));
+                continue;
+            };
+            if let Some(parent) = frames.last_mut() {
+                parent.children.push(node);
+            }
             continue;
         }
         let completed = frames.pop().expect("completed frame exists");
@@ -65,6 +89,20 @@ pub(super) fn subtree_to_node(subtree: Subtree, language: Option<*const TSLangua
             return node;
         }
     }
+}
+
+/// The earlier node that `subtree` stands for. Its parent in the new tree
+/// may give it another name or field.
+fn take_kept(subtree: &Subtree, kept: &mut [Option<ParsedNode>]) -> Option<ParsedNode> {
+    let index = (subtree.reuse.as_ref()?.kept as usize).checked_sub(1)?;
+    let mut node = kept.get_mut(index)?.take()?;
+    node.field_id = subtree.field_id;
+    node.display_alias = subtree.display_alias;
+    node.reuse.clone_from(&subtree.reuse);
+    if let Some(reuse) = node.reuse.as_deref_mut() {
+        reuse.kept = 0;
+    }
+    Some(node)
 }
 
 fn node_from_subtree(
@@ -103,6 +141,7 @@ fn node_from_subtree(
         field_id: subtree.field_id,
         display_alias: subtree.display_alias,
         language,
+        reuse: subtree.reuse,
     }
 }
 
@@ -171,6 +210,8 @@ mod tests {
                 is_missing: false,
                 display_alias: None,
                 field_id: None,
+                promoted_from: None,
+                reuse: None,
             };
             let node = super::subtree_to_node(subtree, Some(&language));
             assert!(
@@ -212,6 +253,8 @@ mod tests {
                 is_missing: false,
                 display_alias: None,
                 field_id: None,
+                promoted_from: None,
+                reuse: None,
             };
             let parsed = super::subtree_to_node(subtree, Some(&language));
             assert_eq!(

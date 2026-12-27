@@ -14,7 +14,7 @@ const number = choice(digits, seq('0', choice('x', 'X'), /[0-9a-fA-F]+/));
 module.exports = grammar({
   name: 'features',
 
-  extras: $ => [$.comment, /\s/],
+  extras: $ => [$.comment, /\s/, '~'],
   word: $ => $.identifier,
   inline: $ => [$._target, $._string_part],
   supertypes: $ => [$.expression, $._statement],
@@ -82,6 +82,7 @@ module.exports = grammar({
       $.record,
       $.parenthesized,
       $.flag,
+      $.tuple,
     ),
     // A string alias is anonymous, also where a node kind has the same name.
     flag: $ => seq('@', choice(
@@ -90,6 +91,15 @@ module.exports = grammar({
       alias('return', 'true'),
       alias('else', $.true),
     )),
+    // Of several annotations around one part, the outermost counts.
+    tuple: $ => seq(
+      '#',
+      field('outer', field('inner', alias(alias($.number, $.inner), $.outer))),
+      alias($._items, $.items),
+      field('rest', $._rest),
+    ),
+    _items: $ => repeat1($.true),
+    _rest: $ => field('inner', alias(/\r?\n/, $.line)),
     parenthesized: $ => seq('(', $.expression, ')'),
     unary_expression: $ => prec(PREC.unary, seq(
       field('operator', choice('-', '!')),
@@ -103,11 +113,11 @@ module.exports = grammar({
       ];
       return choice(...table.map(([precedence, operator]) =>
         // @ts-ignore
-        prec.left(precedence, seq(
+        prec(precedence, prec.left(seq(
           field('left', $.expression),
           field('operator', operator),
           field('right', $.expression),
-        )),
+        ))),
       ));
     },
     call_expression: $ => prec('call', seq(
@@ -149,6 +159,8 @@ module.exports = grammar({
     )),
 
     true: _ => 'true',
+    // Nothing uses this rule, so `{` keeps its own kind.
+    unused: $ => seq('{', $.number, '@'),
     number: _ => token(number),
     identifier: _ => /[_\p{XID_Start}][_\p{XID_Continue}]*/,
     comment: _ => token(choice(

@@ -1,710 +1,324 @@
-# External Scanner Integration Guide
+# Write an external scanner
 
-> **Status:** Experimental advanced integration surface. External scanner
-> support exists and has targeted tests, but it is not part of the Stable
-> product contract. Use the
-> [support-tier ledger](../status/SUPPORT_TIERS.md) for current proof commands
-> and limitations.
+An external scanner is Rust or C code that recognizes a token a regular
+expression can't. Nested comments need one because the scanner must count
+how many are open. Indentation needs one because a block ends at a column
+the scanner has to remember.
 
-This guide walks through integrating external scanners with adze's pure-Rust parser implementation. External scanners enable complex tokenization that cannot be expressed with regular expressions, such as indentation-sensitive parsing, heredoc strings, and context-sensitive tokenization.
+> **Status:** Experimental. See the
+> [support tiers](../status/SUPPORT_TIERS.md) for the tested scope. The
+> scanner API can change.
 
-The APIs shown here are the current experimental surfaces, not Stable API
-commitments. Treat code blocks as implementation sketches unless the text points
-to a checked test or support-tier proof command.
+## What is connected today
 
-## Table of Contents
+Check this table before you design a grammar around a scanner.
 
-1. [Overview](#overview)
-2. [C FFI External Scanners](#c-ffi-external-scanners)
-3. [Pure-Rust External Scanners](#pure-rust-external-scanners)
-4. [Integration Examples](#integration-examples)
-5. [Common Patterns](#common-patterns)
-6. [Debugging & Testing](#debugging--testing)
+| Path | External scanners |
+| --- | --- |
+| Generated functions with `pure-rust`, with or without `glr` | Run a Rust scanner named in the grammar, a Tree-sitter C scanner from your crate, or a registered Rust scanner. See [Declare an external token](#declare-an-external-token-in-a-grammar). |
+| Generated `parse()` with a Tree-sitter backend | Links a native scanner from your crate. See [Tree-sitter C scanners](#use-a-tree-sitter-c-scanner). |
+| `adze::parser_v4::Parser`, built from an IR grammar and a parse table | Uses the scanner registered under the parser's language name. |
+| `ExternalScannerRuntime`, for testing one scanner | Runs the scanner you pass to it. |
 
-## Overview
+The scanner sample below is for `parser_v4`. A scanner for generated functions
+follows slightly different rules, which the
+[book](../../book/src/advanced/external-scanners.md#connect-a-rust-scanner)
+lists.
 
-adze supports two types of external scanners:
+`parser_v4` can't use a token of length zero. It drops the token and skips
+one byte of input. A scanner that emits `INDENT` or `DEDENT` without
+consuming any text therefore doesn't work there yet.
+Branch-local scanner state is tracked in
+[#931](https://github.com/EffortlessMetrics/adze-swarm/issues/931).
 
-- **C FFI Scanners**: Use existing Tree-sitter C external scanners where the
-  ABI and language fixture have explicit proof.
-- **Pure-Rust Scanners**: Implement scanners directly in Rust using native traits
+If a token depends only on the text at the current position, use an ordinary
+[`leaf`](../reference/api.md#grammar-attributes). It works on every path.
 
-Both approaches integrate with the pure-Rust parser through the same runtime
-interface, but scanner-heavy grammars should be treated as experimental unless
-their support-tier row names a repeatable proof command.
+## Write the scanner
 
-### When to Use External Scanners
-
-External scanners are needed for:
-- **Indentation-sensitive languages** (Python, YAML)
-- **Context-sensitive tokens** (JavaScript template literals)
-- **Complex delimited strings** (heredoc, raw strings)
-- **Comment nesting** (/* /* nested */ */)
-- **Whitespace significance** (where whitespace affects parsing)
-
-## C FFI External Scanners
-
-### Using Existing Tree-sitter Scanners
-
-The most direct C path is to register Tree-sitter-compatible scanner callbacks
-with Adze's scanner registry. The current public FFI data type is
-`adze::external_scanner_ffi::TSExternalScannerData`:
-
-```rust
-use std::ffi::c_void;
-use adze::external_scanner_ffi::{
-    CreateFn, DeserializeFn, DestroyFn, ScanFn, SerializeFn,
-    TSExternalScannerData, TSLexer,
-};
-use adze::scanner_registry;
-use adze::SymbolId;
-
-// Link to existing Tree-sitter scanner
-extern "C" {
-    fn tree_sitter_python_external_scanner_create() -> *mut c_void;
-    fn tree_sitter_python_external_scanner_destroy(scanner: *mut c_void);
-    fn tree_sitter_python_external_scanner_scan(
-        scanner: *mut c_void, 
-        lexer: *mut TSLexer, 
-        valid_symbols: *const bool
-    ) -> bool;
-    fn tree_sitter_python_external_scanner_serialize(
-        scanner: *mut c_void, 
-        buffer: *mut std::os::raw::c_char
-    ) -> std::os::raw::c_uint;
-    fn tree_sitter_python_external_scanner_deserialize(
-        scanner: *mut c_void, 
-        buffer: *const std::os::raw::c_char, 
-        length: std::os::raw::c_uint
-    );
-}
-
-// External scanner configuration
-static PYTHON_EXTERNAL_SCANNER: TSExternalScannerData = TSExternalScannerData {
-    states: std::ptr::null(),
-    symbol_map: PYTHON_EXTERNAL_SYMBOL_MAP.as_ptr(),
-    create: Some(tree_sitter_python_external_scanner_create as CreateFn),
-    destroy: Some(tree_sitter_python_external_scanner_destroy as DestroyFn),
-    scan: Some(tree_sitter_python_external_scanner_scan as ScanFn),
-    serialize: Some(tree_sitter_python_external_scanner_serialize as SerializeFn),
-    deserialize: Some(tree_sitter_python_external_scanner_deserialize as DeserializeFn),
-};
-
-// Symbol mapping for external tokens
-static PYTHON_EXTERNAL_SYMBOL_MAP: &[u16] = &[
-    0,    // unused (0-index)
-    100,  // NEWLINE token
-    101,  // INDENT token  
-    102,  // DEDENT token
-    103,  // STRING_START token
-    104,  // STRING_CONTENT token
-    105,  // STRING_END token
-];
-
-fn register_python_scanner() {
-    let external_tokens = PYTHON_EXTERNAL_SYMBOL_MAP
-        .iter()
-        .copied()
-        .map(SymbolId)
-        .collect();
-
-    scanner_registry::register_c_scanner(
-        "python",
-        PYTHON_EXTERNAL_SCANNER,
-        external_tokens,
-    );
-}
-```
-
-C scanner support depends on matching ABI data, symbol maps, and language
-fixtures. Keep grammar-specific C scanner integration behind focused proof for
-that grammar.
-
-### Build Configuration
-
-Add the external scanner library to your `build.rs`:
-
-```rust
-// build.rs
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Link to Tree-sitter external scanner
-    println!("cargo:rustc-link-lib=tree-sitter-python");
-    println!("cargo:rustc-link-search=native=/path/to/tree-sitter-python/lib");
-    
-    // Build adze parser
-    adze_tool::try_build_parsers(std::path::Path::new("src/grammar.rs"))?;
-    Ok(())
-}
-```
-
-## Pure-Rust External Scanners
-
-### Implementing the ExternalScanner Trait
-
-For pure-Rust implementations, implement the `ExternalScanner` trait:
+This scanner reads OCaml-style comments, which can contain other comments.
+Enable the `external_scanners` feature on `adze` to compile it.
 
 ```rust
 use adze::external_scanner::{ExternalScanner, Lexer, ScanResult};
 
-#[derive(Default, Debug)]
-struct PythonIndentationScanner {
-    indent_stack: Vec<usize>,
-    at_line_start: bool,
-    pending_dedents: usize,
-}
+/// Position of the comment token in the grammar's list of external tokens.
+const COMMENT_SLOT: usize = 0;
 
-impl ExternalScanner for PythonIndentationScanner {
-    fn scan(&mut self, lexer: &mut dyn Lexer, valid_symbols: &[bool]) -> Option<ScanResult> {
-        // Symbol indices (must match grammar definition)
-        const NEWLINE: usize = 1;
-        const INDENT: usize = 2;
-        const DEDENT: usize = 3;
+/// Symbol ID of the same token in the grammar.
+const COMMENT_ID: u16 = 2;
 
-        // Process pending dedents first
-        if self.pending_dedents > 0 && valid_symbols.get(DEDENT).copied().unwrap_or(false) {
-            self.pending_dedents -= 1;
-            return Some(ScanResult { symbol: DEDENT as u16, length: 0 });
-        }
-
-        // Skip whitespace and count indentation
-        let mut indent_level = 0;
-        let mut found_newline = false;
-
-        while !lexer.is_eof() {
-            match lexer.lookahead() {
-                Some(b'\n') => {
-                    found_newline = true;
-                    self.at_line_start = true;
-                    lexer.advance(1);
-                    lexer.mark_end();
-                    
-                    if valid_symbols.get(NEWLINE).copied().unwrap_or(false) {
-                        return Some(ScanResult { symbol: NEWLINE as u16, length: 1 });
-                    }
-                }
-                Some(b' ') if self.at_line_start => {
-                    indent_level += 1;
-                    lexer.advance(1);
-                }
-                Some(b'\t') if self.at_line_start => {
-                    indent_level += 8; // Tab = 8 spaces
-                    lexer.advance(1);
-                }
-                _ => break,
-            }
-        }
-
-        // Process indentation changes
-        if self.at_line_start && !lexer.is_eof() {
-            self.at_line_start = false;
-            let current_indent = self.indent_stack.last().copied().unwrap_or(0);
-
-            if indent_level > current_indent {
-                // Increased indentation
-                if valid_symbols.get(INDENT).copied().unwrap_or(false) {
-                    self.indent_stack.push(indent_level);
-                    lexer.mark_end();
-                    return Some(ScanResult { symbol: INDENT as u16, length: 0 });
-                }
-            } else if indent_level < current_indent {
-                // Decreased indentation - may need multiple DEDENTs
-                let mut dedent_count = 0;
-                while let Some(&stack_level) = self.indent_stack.last() {
-                    if stack_level <= indent_level {
-                        break;
-                    }
-                    self.indent_stack.pop();
-                    dedent_count += 1;
-                }
-
-                if dedent_count > 0 && valid_symbols.get(DEDENT).copied().unwrap_or(false) {
-                    self.pending_dedents = dedent_count - 1; // Return first, queue rest
-                    lexer.mark_end();
-                    return Some(ScanResult { symbol: DEDENT as u16, length: 0 });
-                }
-            }
-        }
-
-        None
-    }
-
-    fn serialize(&self, buffer: &mut Vec<u8>) {
-        // Serialize indent stack
-        let stack_len = self.indent_stack.len() as u32;
-        buffer.extend_from_slice(&stack_len.to_le_bytes());
-        
-        for &indent in &self.indent_stack {
-            buffer.extend_from_slice(&(indent as u32).to_le_bytes());
-        }
-        
-        buffer.push(self.at_line_start as u8);
-        buffer.extend_from_slice(&(self.pending_dedents as u32).to_le_bytes());
-    }
-
-    fn deserialize(&mut self, buffer: &[u8]) {
-        if buffer.len() < 4 {
-            return;
-        }
-        
-        let mut offset = 0;
-        let stack_len = u32::from_le_bytes([
-            buffer[offset], buffer[offset + 1], 
-            buffer[offset + 2], buffer[offset + 3]
-        ]) as usize;
-        offset += 4;
-
-        self.indent_stack.clear();
-        for _ in 0..stack_len {
-            if offset + 4 <= buffer.len() {
-                let indent = u32::from_le_bytes([
-                    buffer[offset], buffer[offset + 1],
-                    buffer[offset + 2], buffer[offset + 3]
-                ]) as usize;
-                self.indent_stack.push(indent);
-                offset += 4;
-            }
-        }
-
-        if offset < buffer.len() {
-            self.at_line_start = buffer[offset] != 0;
-            offset += 1;
-        }
-
-        if offset + 4 <= buffer.len() {
-            self.pending_dedents = u32::from_le_bytes([
-                buffer[offset], buffer[offset + 1],
-                buffer[offset + 2], buffer[offset + 3]
-            ]) as usize;
-        }
-    }
-}
-```
-
-### Registering Pure-Rust Scanners
-
-Register scanners with the scanner registry. The current registry APIs create a
-fresh scanner from a `Default` implementation:
-
-```rust
-use adze::scanner_registry::{
-    ExternalScannerBuilder, register_rust_scanner,
-};
-
-fn register_python_indentation() {
-    register_rust_scanner::<PythonIndentationScanner>("python_indentation");
-
-    // Builder form for generated/setup code:
-    ExternalScannerBuilder::new("python_indentation")
-        .register_rust::<PythonIndentationScanner>();
-}
-```
-
-## Integration Examples
-
-### Python-like Grammar Sketch
-
-Generated grammar integration is still experimental. The sketch below shows the
-intended grammar relationship between normal tokens and external tokens; it is
-not a Stable, pasteable macro contract:
-
-```rust
-#[adze::grammar("python_simple")]
-mod python_grammar {
-    use adze::*;
-
-    #[adze::language]
-    pub struct Program {
-        statements: Vec<Statement>,
-    }
-
-    pub enum Statement {
-        FunctionDef(FunctionDef),
-        Simple(SimpleStatement),
-    }
-
-    pub struct FunctionDef {
-        #[adze::leaf(text = "def")]
-        def_keyword: (),
-        
-        #[adze::leaf(pattern = r"[a-zA-Z_][a-zA-Z0-9_]*")]
-        name: String,
-        
-        #[adze::leaf(text = "(")]
-        open_paren: (),
-        
-        #[adze::leaf(text = ")")]
-        close_paren: (),
-        
-        #[adze::leaf(text = ":")]
-        colon: (),
-        
-        // External tokens for indentation
-        #[adze::external(symbol = "NEWLINE")]
-        newline: (),
-        
-        #[adze::external(symbol = "INDENT")]
-        indent: (),
-        
-        body: Block,
-        
-        #[adze::external(symbol = "DEDENT")]
-        dedent: (),
-    }
-
-    pub struct Block {
-        statements: Vec<Statement>,
-    }
-
-    pub struct SimpleStatement {
-        #[adze::leaf(pattern = r"[a-zA-Z_][a-zA-Z0-9_]*")]
-        name: String,
-    }
-
-    // Register the scanner separately with `scanner_registry` using the
-    // generated language name and a scanner type that implements
-    // `adze::external_scanner::ExternalScanner + Default`.
-}
-```
-
-### JavaScript Template Literals
-
-External scanner for JavaScript template literal parsing:
-
-```rust
 #[derive(Default)]
-struct TemplateScanner {
-    brace_depth: usize,
-    in_template: bool,
-}
+pub struct NestedComments;
 
-impl ExternalScanner for TemplateScanner {
+impl ExternalScanner for NestedComments {
     fn scan(&mut self, lexer: &mut dyn Lexer, valid_symbols: &[bool]) -> Option<ScanResult> {
-        const TEMPLATE_START: usize = 1;      // `
-        const TEMPLATE_CONTENT: usize = 2;    // template content
-        const TEMPLATE_MIDDLE: usize = 3;     // }...${
-        const TEMPLATE_END: usize = 4;        // `
-        
-        if valid_symbols.get(TEMPLATE_START).copied().unwrap_or(false) {
-            if lexer.lookahead() == Some(b'`') {
-                lexer.advance(1);
+        if valid_symbols.get(COMMENT_SLOT) != Some(&true) {
+            return None;
+        }
+        let mut length = 0;
+        let mut depth = 0;
+        loop {
+            // Peek first, so text that doesn't start a comment isn't consumed.
+            let step = match (lexer.lookahead(), lexer.lookahead_n(1)) {
+                (Some(b'('), Some(b'*')) => {
+                    depth += 1;
+                    2
+                }
+                (Some(b'*'), Some(b')')) if depth > 0 => {
+                    depth -= 1;
+                    2
+                }
+                (Some(_), _) if depth > 0 => 1,
+                _ => return None,
+            };
+            lexer.advance(step);
+            length += step;
+            if depth == 0 {
                 lexer.mark_end();
-                self.in_template = true;
-                return Some(ScanResult { symbol: TEMPLATE_START as u16, length: 1 });
+                return Some(ScanResult {
+                    symbol: COMMENT_ID,
+                    length,
+                });
             }
         }
-
-        if self.in_template && valid_symbols.get(TEMPLATE_CONTENT).copied().unwrap_or(false) {
-            let mut content_length = 0;
-            
-            while let Some(ch) = lexer.lookahead() {
-                match ch {
-                    b'`' => {
-                        // End of template
-                        if content_length > 0 {
-                            lexer.mark_end();
-                            return Some(ScanResult { 
-                                symbol: TEMPLATE_CONTENT as u16, 
-                                length: content_length 
-                            });
-                        }
-                        break;
-                    }
-                    b'$' => {
-                        // Check for ${ expression start
-                        lexer.advance(1);
-                        if lexer.lookahead() == Some(b'{') {
-                            if content_length > 0 {
-                                // Return content before ${
-                                return Some(ScanResult { 
-                                    symbol: TEMPLATE_CONTENT as u16, 
-                                    length: content_length 
-                                });
-                            }
-                            // This is start of expression - parser will handle
-                            break;
-                        }
-                        content_length += 1;
-                    }
-                    b'\\' => {
-                        // Escape sequence
-                        lexer.advance(1);
-                        content_length += 1;
-                        if !lexer.is_eof() {
-                            lexer.advance(1);
-                            content_length += 1;
-                        }
-                    }
-                    _ => {
-                        lexer.advance(1);
-                        content_length += 1;
-                    }
-                }
-            }
-        }
-
-        None
     }
 
-    fn serialize(&self, buffer: &mut Vec<u8>) {
-        buffer.extend_from_slice(&(self.brace_depth as u32).to_le_bytes());
-        buffer.push(self.in_template as u8);
-    }
-
-    fn deserialize(&mut self, buffer: &[u8]) {
-        if buffer.len() >= 4 {
-            self.brace_depth = u32::from_le_bytes([
-                buffer[0], buffer[1], buffer[2], buffer[3]
-            ]) as usize;
-        }
-        if buffer.len() >= 5 {
-            self.in_template = buffer[4] != 0;
-        }
-    }
+    // This scanner remembers nothing between tokens.
+    fn serialize(&self, _buffer: &mut Vec<u8>) {}
+    fn deserialize(&mut self, _buffer: &[u8]) {}
 }
 ```
 
-## Common Patterns
+Four rules apply to a scanner for `parser_v4`.
 
-### State Machine Pattern
+- **Check `valid_symbols` first.** It has one entry for each external token,
+  starting at index 0 in declaration order. An entry is `true` when the
+  parser can use that token now. The runtime discards any other token.
+- **Return the symbol ID as `symbol`.** The slot and the ID are different
+  numbers. The parser compares `symbol` to the grammar's IDs and ignores the
+  token if it doesn't match. `length` is the number of bytes in the token and
+  must be greater than zero.
+- **Return `None` when the text doesn't match.** Use `lookahead_n` to look
+  further ahead without consuming input. A scan can also fail after it has
+  advanced: this sample reaches the end of an unfinished comment first.
+  `parser_v4` then continues from where the scan began.
+  `ExternalScannerRuntime` doesn't move the lexer back, so discard that lexer
+  or restore its position yourself.
+- **Save everything you remember.** `ExternalScannerRuntime` calls
+  `deserialize` before each scan and `serialize` after an accepted token. `parser_v4` calls neither. It keeps one scanner for the life of the
+  parser, so state from a failed scan or an earlier input stays in it. A
+  scanner that remembers something needs a new parser for each input.
 
-For complex tokenization, use state machines:
+## Test it alone
 
-```rust
-#[derive(Default)]
-struct StateMachineScanner {
-    state: ScannerState,
-    // ... other state ...
-}
-
-#[derive(Default)]
-enum ScannerState {
-    #[default]
-    Normal,
-    InString { quote_type: u8 },
-    InComment { nesting: usize },
-    InHeredoc { delimiter: String },
-}
-
-impl ExternalScanner for StateMachineScanner {
-    fn scan(&mut self, lexer: &mut dyn Lexer, valid_symbols: &[bool]) -> Option<ScanResult> {
-        match &mut self.state {
-            ScannerState::Normal => self.scan_normal(lexer, valid_symbols),
-            ScannerState::InString { quote_type } => self.scan_string(lexer, *quote_type),
-            ScannerState::InComment { nesting } => self.scan_comment(lexer, nesting),
-            ScannerState::InHeredoc { delimiter } => self.scan_heredoc(lexer, delimiter),
-        }
-    }
-    
-    // ... implement state-specific scanning methods ...
-}
-```
-
-### Token Lookahead
-
-Use lookahead to disambiguate tokens:
-
-```rust
-impl ExternalScanner for LookaheadScanner {
-    fn scan(&mut self, lexer: &mut dyn Lexer, valid_symbols: &[bool]) -> Option<ScanResult> {
-        // Look ahead to determine token type
-        let mut lookahead_pos = 0;
-        while let Some(ch) = lexer.lookahead() {
-            match (lookahead_pos, ch) {
-                (0, b'<') => lookahead_pos += 1,
-                (1, b'<') => lookahead_pos += 1,
-                (2, b'-') => {
-                    // Found <<- heredoc
-                    return self.scan_heredoc_with_indent(lexer, valid_symbols);
-                }
-                (2, _) if ch.is_ascii_alphabetic() => {
-                    // Found << heredoc
-                    return self.scan_heredoc(lexer, valid_symbols);
-                }
-                _ => break,
-            }
-            lexer.advance(1);
-        }
-        None
-    }
-}
-```
-
-## Debugging & Testing
-
-### Debugging External Scanners
-
-Use debug logging to trace scanner behavior:
-
-```rust
-impl ExternalScanner for DebugScanner {
-    fn scan(&mut self, lexer: &mut dyn Lexer, valid_symbols: &[bool]) -> Option<ScanResult> {
-        eprintln!("Scanner called with valid_symbols: {:?}", valid_symbols);
-        
-        if let Some(result) = self.inner_scan(lexer, valid_symbols) {
-            eprintln!("Scanner returning: symbol={}, length={}", result.symbol, result.length);
-            Some(result)
-        } else {
-            eprintln!("Scanner returning None");
-            None
-        }
-    }
-}
-```
-
-### Testing External Scanners
-
-Create unit tests for scanner logic:
+Implement `Lexer` over a byte slice and run the scanner through
+`ExternalScannerRuntime`. This checks the scanner's own logic. It can't show
+that the scanner fits your grammar: this runtime also accepts a slot number
+in `symbol`, and `parser_v4` doesn't. Test the registered scanner too.
 
 ```rust
 #[cfg(test)]
-mod tests {
-    use super::*;
+mod nested_comment_tests {
+    use super::NestedComments;
+    use adze::external_scanner::{ExternalScannerRuntime, Lexer};
+    use std::collections::HashSet;
 
-    struct TestLexer<'a> {
+    struct Bytes<'a> {
         input: &'a [u8],
         position: usize,
     }
 
-    impl<'a> TestLexer<'a> {
-        fn new(input: &'a str) -> Self {
-            Self {
-                input: input.as_bytes(),
-                position: 0,
-            }
-        }
-    }
-
-    impl<'a> Lexer for TestLexer<'a> {
+    impl Lexer for Bytes<'_> {
         fn lookahead(&self) -> Option<u8> {
-            self.input.get(self.position).copied()
+            self.lookahead_n(0)
         }
-
+        fn lookahead_n(&self, n: usize) -> Option<u8> {
+            self.input.get(self.position + n).copied()
+        }
         fn advance(&mut self, n: usize) {
             self.position = (self.position + n).min(self.input.len());
         }
-
         fn mark_end(&mut self) {}
-
         fn column(&self) -> usize {
             self.position
         }
-
         fn is_eof(&self) -> bool {
             self.position >= self.input.len()
         }
     }
 
-    #[test]
-    fn test_indentation_scanner() {
-        let mut scanner = PythonIndentationScanner::default();
-        let mut lexer = TestLexer::new("    def foo():\n        return 42\n");
-        
-        // Should recognize indentation
-        let valid_symbols = [false, false, true, false]; // INDENT valid
-        let result = scanner.scan(&mut lexer, &valid_symbols);
-        
-        assert_eq!(result, Some(ScanResult { symbol: 2, length: 0 }));
+    fn scan(input: &str, valid: &[u16]) -> Option<(u16, usize)> {
+        let mut runtime = ExternalScannerRuntime::new(vec![2]);
+        let mut lexer = Bytes { input: input.as_bytes(), position: 0 };
+        let valid: HashSet<u16> = valid.iter().copied().collect();
+        runtime.scan(&mut NestedComments, &mut lexer, &valid)
     }
 
     #[test]
-    fn test_dedentation() {
-        let mut scanner = PythonIndentationScanner::default();
-        scanner.indent_stack.push(4); // Simulate existing indentation
-        
-        let mut lexer = TestLexer::new("def bar():\n");
-        
-        let valid_symbols = [false, false, false, true]; // DEDENT valid  
-        let result = scanner.scan(&mut lexer, &valid_symbols);
-        
-        assert_eq!(result, Some(ScanResult { symbol: 3, length: 0 }));
+    fn nested_comment_is_one_token() {
+        assert_eq!(scan("(* a (* b *) c *) d", &[2]), Some((2, 17)));
     }
 
     #[test]
-    fn test_serialization() {
-        let mut scanner = PythonIndentationScanner::default();
-        scanner.indent_stack.push(4);
-        scanner.indent_stack.push(8);
-        scanner.at_line_start = true;
-        
-        let mut buffer = Vec::new();
-        scanner.serialize(&mut buffer);
-        
-        let mut new_scanner = PythonIndentationScanner::default();
-        new_scanner.deserialize(&buffer);
-        
-        assert_eq!(new_scanner.indent_stack, vec![4, 8]);
-        assert_eq!(new_scanner.at_line_start, true);
+    fn unfinished_or_missing_comment_is_refused() {
+        assert_eq!(scan("(* a (* b *)", &[2]), None);
+        assert_eq!(scan("a (* b *)", &[2]), None);
+    }
+
+    #[test]
+    fn comment_is_refused_where_the_parser_cannot_use_it() {
+        assert_eq!(scan("(* a *)", &[]), None);
     }
 }
 ```
 
-### Integration Testing
+## Register it
 
-Use the support-tier commands as the current integration receipts:
+Registration makes a scanner available to `parser_v4::Parser`. Use the
+language name that you pass to the parser. The scanner type needs `Default`
+because the registry creates a new one for each parser.
+
+```rust
+pub fn register_nested_comments() {
+    adze::scanner_registry::register_rust_scanner::<NestedComments>("ocaml_like");
+}
+```
+
+Then parse with it. This grammar accepts a word followed by one comment. It
+needs `adze-ir` and `adze-glr-core` as dependencies, at the same version as
+`adze`.
+
+```rust
+#[cfg(test)]
+mod registered_comment_tests {
+    use super::{COMMENT_ID, register_nested_comments};
+    use adze::parser_v4::Parser;
+    use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
+    use adze_ir::builder::GrammarBuilder;
+
+    #[test]
+    fn registered_scanner_supplies_the_comment() {
+        register_nested_comments();
+        let mut grammar = GrammarBuilder::new("ocaml_like")
+            .token("word", "word")
+            .external("comment")
+            .rule("source", vec!["word", "comment"])
+            .start("source")
+            .build();
+        // The scanner's constant must be this grammar's ID for the token.
+        assert_eq!(grammar.externals[0].symbol_id.0, COMMENT_ID);
+
+        grammar.normalize();
+        let sets = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+        let table = build_lr1_automaton(&grammar, &sets).unwrap();
+        let mut parser = Parser::new(grammar, table, "ocaml_like".to_owned());
+
+        let source = "word(* a (* b *) c *)";
+        let (root, errors) = parser.parse_tree_with_error_count(source).unwrap();
+        assert_eq!(errors, 0);
+        let comment = &root.children[1];
+        assert_eq!(comment.symbol.0, COMMENT_ID);
+        assert_eq!(&source[comment.start_byte..comment.end_byte], "(* a (* b *) c *)");
+
+        let (_, errors) = parser.parse_tree_with_error_count("word(* a").unwrap();
+        assert!(errors > 0);
+    }
+}
+```
+
+The ID depends on the order in which the grammar creates its symbols. Keep the
+assertion, so that a grammar change fails there and not as a parse error.
+
+## Declare an external token in a grammar
+
+Put `#[adze::external]` on a unit struct inside the grammar module. The
+attribute takes no arguments.
+
+```rust,ignore
+#[adze::external]
+pub struct Indent;
+```
+
+Use the type as a field in your rules, then name a Rust scanner in the same
+module:
+
+```rust,ignore
+#[adze::external_scanner]
+type Scanner = crate::scanner::Indentation;
+```
+
+In generated functions the scanner sets `ScanResult::symbol` to the token's
+slot in declaration order, not to a symbol ID. A length of zero is allowed.
+The parser saves the scanner's state after each token and restores it before
+each scan. The
+[native fixture](../../tool/tests/fixtures/external_scanners/native.rs) has a
+complete indentation scanner and grammar.
+
+Without an `external_scanner` item, the build looks for a
+[C scanner](#use-a-tree-sitter-c-scanner). If there is none, the parser uses
+the Rust scanner registered under the grammar's name.
+
+A token that a rule uses can't also be `#[adze::extra]`. The build reports an
+error.
+
+The [external word example](../../example/src/external_word_example.rs)
+declares three such tokens and has no scanner, so no input can produce them.
+It tests how the `pure-rust` parser reports bad input around them.
+
+## Use a Tree-sitter C scanner
+
+Every backend compiles and links the scanner it finds at one of these paths
+in your crate:
+
+- `src/scanner.c`, `src/scanner.cc` or `src/scanner.cpp`
+- the same file names in `src/scanner/`
+
+Write it as an ordinary Tree-sitter scanner. Its five functions start with
+`tree_sitter_<grammar name>_external_scanner_`, and tokens use the slot
+numbers from the grammar's declaration order. No registration is needed.
+
+One crate has one such file. The `pure-rust` backend uses it only for the
+grammar whose function names it contains, directly or in a file it includes.
+A Tree-sitter backend gives it to every grammar in the crate, so give each
+grammar with a scanner its own crate there.
+
+## Register a C scanner
+
+`adze::scanner_registry::register_c_scanner` takes five callbacks in a
+`TSExternalScannerData`, and the symbol ID of each external token. It has the
+same reach as the Rust registry. The callback returns the slot number, and the
+registry changes it to the ID.
+
+**An ordinary Tree-sitter scanner doesn't work here.** Adze passes its own
+`TSLexer`, which reads bytes and has a different memory layout. For example,
+`lookahead` is a function in Adze and a field in Tree-sitter. The function
+signatures can look the same while the scanner reads the wrong memory. Write
+the callbacks for the layout in
+[`external_scanner_ffi`](../../runtime/src/external_scanner_ffi.rs), or put an
+adapter between the two. The callbacks run as unsafe foreign code. The
+[black-box tests](../../runtime/tests/external_scanner_blackbox.rs) show
+complete callbacks and the lexer they receive.
+
+To use a Tree-sitter scanner unchanged, let the build
+[compile it](#use-a-tree-sitter-c-scanner).
+
+## Troubleshoot a scanner
+
+| Observation | What to check |
+| --- | --- |
+| The scanner never runs | For a C scanner, check the file's path and function names. For generated functions with a registered scanner, compare the registered name to the grammar's name. With `parser_v4::Parser`, compare the registered name to the parser's language name. |
+| The scanner runs and the parser ignores the token | With `parser_v4`, a Rust scanner must return the symbol ID from the grammar, and a `length` greater than zero. Generated functions expect the slot in `valid_symbols`. |
+| The standalone test passes and the registered parse fails | The scanner may return the slot. `ExternalScannerRuntime` accepts it and `parser_v4` doesn't. |
+| A token is recognized once and then missed | With `parser_v4`, look for state left from an earlier scan. With `ExternalScannerRuntime`, check that `deserialize` restores every field that `serialize` wrote. |
+| The next token starts in the wrong place | `length` counts bytes from where the scan began, including bytes passed to `skip_bytes`. |
+
+## Run the checks
 
 ```bash
-cargo test -p adze --features external_scanners
-cargo test -p adze --features "pure-rust,external_scanners" parser_v4::tests::test_parser_with_external_scanner -- --exact --nocapture
-cargo test -p adze --features "pure-rust,external_scanners" parser_v4::tests::test_external_scanner_rejects_token_not_in_valid_symbols -- --exact --nocapture
-cargo test -p adze --features "pure-rust,external_scanners" parser_v4::tests::test_external_scanner_parse_document_bad_input_returns_diagnostic_document -- --exact --nocapture
-cargo test --manifest-path example/Cargo.toml external_word_example::tests::generated_external_grammar_bad_input_matrix_returns_diagnostic_document --features pure-rust -- --exact --nocapture
+cargo test --locked -p adze-tool --test external_scanners
+cargo test --locked -p adze --test external_scanner_valid_symbols_dispatch_test
+cargo test --locked -p adze --features "pure-rust,external_scanners" parser_v4::tests::test_parser_with_external_scanner -- --exact
+cargo test --locked -p adze --features "pure-rust,external_scanners" parser_v4::tests::test_external_scanner_rejects_token_not_in_valid_symbols -- --exact
+cargo test --locked -p adze --features "pure-rust,external_scanners" parser_v4::tests::test_external_scanner_parse_document_bad_input_returns_diagnostic_document -- --exact
 ```
-
-For source examples, start with
-[`runtime/src/external_scanner/tests.rs`](../../runtime/src/external_scanner/tests.rs),
-[`runtime/tests/test_python_scanner.rs`](../../runtime/tests/test_python_scanner.rs),
-and the parser-v4 external scanner canaries named above.
-
-## Performance Considerations
-
-### Minimize Lexer State
-
-Keep scanner state minimal for better performance:
-
-```rust
-// Good: minimal state
-#[derive(Default)]
-struct EfficientScanner {
-    mode: u8,  // Single byte for mode
-    counter: u16,  // Small counter
-}
-
-// Less efficient: large state
-struct HeavyScanner {
-    full_stack: Vec<ComplexState>,
-    history: HashMap<String, Vec<Token>>,
-}
-```
-
-### Avoid Excessive Lookahead
-
-Limit lookahead to prevent performance issues:
-
-```rust
-impl ExternalScanner for BoundedScanner {
-    fn scan(&mut self, lexer: &mut dyn Lexer, valid_symbols: &[bool]) -> Option<ScanResult> {
-        const MAX_LOOKAHEAD: usize = 100;
-        let mut lookahead = 0;
-        
-        while lookahead < MAX_LOOKAHEAD && !lexer.is_eof() {
-            // Process character
-            lexer.advance(1);
-            lookahead += 1;
-        }
-        
-        None
-    }
-}
-```
-
-## Conclusion
-
-External scanners provide powerful capabilities for handling complex
-tokenization requirements that exceed the capabilities of regular expressions.
-The pure-Rust implementation exposes both C FFI and native Rust scanner paths,
-but both remain experimental unless a support-tier row promotes a narrower
-slice with proof.
-
-For questions or issues with external scanner integration, check the runtime
-scanner tests linked above for working examples or consult the
-[Parser Cookbook external scanner notes](../reference/parser-cookbook.md#external-scanners).

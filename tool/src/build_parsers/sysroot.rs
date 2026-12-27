@@ -2,7 +2,7 @@
 
 use std::{io::Write, path::Path};
 
-pub(super) fn write_wasm_sysroot_if_needed(dir: &Path) -> anyhow::Result<std::path::PathBuf> {
+pub(crate) fn write_wasm_sysroot_if_needed(dir: &Path) -> anyhow::Result<std::path::PathBuf> {
     use anyhow::Context;
     let sysroot_dir = dir.join("sysroot");
     let target = std::env::var("TARGET").unwrap_or_else(|_| current_target_fallback());

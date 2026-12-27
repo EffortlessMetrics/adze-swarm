@@ -1,250 +1,43 @@
-# Runtime2 GLR Examples
+# runtime2 examples
 
-**Status**: Phase 3.3 Integration Testing
-**Purpose**: Validate GLR runtime with example grammars
-**Related**: [Phase 3.3 Specification](../../docs/specs/PHASE_3.3_INTEGRATION_TESTING.md)
+These programs try out the experimental GLR runtime in `runtime2`. They
+aren't a starting point for a parser of your own. For that, use the main
+`adze` crate and the [quick start](../../QUICK_START.md).
 
----
+`runtime2` is a development-only package. See
+[ADR-0009](../../docs/adr/ADZE-ADR-0009-runtime2-development-boundary.md) for
+its status.
 
-## Overview
+| Example | What it does | Features |
+| --- | --- | --- |
+| [`arithmetic`](arithmetic.rs) | Builds a grammar with precedence and parses inputs such as `1-2*3` and `1-2-3`. It prints the root node and source. Its tests check how the operators group. | `pure-rust,test-utils` |
+| [`precedence_debug`](precedence_debug.rs) | Parses `1-2*3` five times and prints each tree, so that you can see whether they differ. | `pure-rust` |
+| [`glr_demo`](glr_demo.rs) | Shows the shape of the API. | default |
+| [`simple_parse`](simple_parse.rs) | Parses a complete and an incomplete input, and shows how the repair is marked. | `test-utils,glr` |
+| [`manual_tokens`](manual_tokens.rs) | Passes a fixed list of tokens to the parser. | `test-utils,glr` |
 
-This directory contains example grammars specifically designed to test and demonstrate the **runtime2 GLR (Generalized LR) parsing runtime**. These examples validate that the pure-Rust GLR implementation works correctly with both ambiguous and unambiguous grammars.
-
-### Why Separate Examples?
-
-As documented in [ADR-0007](../../docs/adr/ADR-0007-RUNTIME2-GLR-INTEGRATION.md):
-- **runtime2**: Production-ready GLR runtime (Phase 3.1-3.2 complete)
-- **runtime**: Original runtime crate (used by main examples/)
-- **Separation**: Allows GLR testing without affecting existing functionality
-
-These examples will eventually merge into the main examples/ directory once runtime2 is integrated into runtime.
-
----
-
-## Example Grammars
-
-### Unambiguous Grammars (GLR = LR Parity)
-
-These grammars have precedence and associativity annotations that resolve all conflicts. GLR should produce **identical results** to LR parsing.
-
-#### `arithmetic.rs` ✅ Priority 1
-
-**Grammar**: Simple arithmetic with precedence
-```rust
-Expression ::= Number
-            | Expression - Expression  // precedence 1, left assoc
-            | Expression * Expression  // precedence 2, left assoc
-```
-
-**Test Scenarios**:
-- Precedence: `1 - 2 * 3` → `1 - (2 * 3)`
-- Left associativity: `1 - 2 - 3` → `(1 - 2) - 3`
-- Complex expressions: `1 - 2 * 3 - 4`
-
-**Contract**: GLR output must match LR output exactly
-
-### Ambiguous Grammars (GLR Specific)
-
-These grammars intentionally have NO precedence annotations, creating conflicts that GLR must handle via forking and disambiguation.
-
-#### `ambiguous_expr.rs` ✅ Priority 1
-
-**Grammar**: Expression without precedence
-```rust
-Expression ::= Number
-            | Expression + Expression  // NO precedence!
-```
-
-**Test Scenarios**:
-- Multiple parse trees: `1 + 2 + 3` has 2 valid parses
-- Disambiguation: GLR selects one valid interpretation
-- Forest exploration: Verify both parses exist before selection
-
-**Contract**: GLR must handle ambiguity without error
-
-#### `dangling_else.rs` ✅ Priority 1
-
-**Grammar**: Classic if/if-else ambiguity
-```rust
-Statement ::= if Expression Statement
-           | if Expression Statement else Statement
-```
-
-**Test Scenarios**:
-- Dangling else: `if a if b c else d`
-  - Parse 1: `if a { if b c else d }` (else binds to inner if)
-  - Parse 2: `if a { if b c } else d` (else binds to outer if)
-- Unambiguous cases: `if a c else d`
-
-**Contract**: GLR produces valid parse tree for both interpretations
-
----
-
-## Running Examples
-
-### Build with GLR Runtime
+Run one from the workspace root. Cargo asks for the features if you leave
+them out.
 
 ```bash
-# From workspace root
-cargo build -p adze-runtime --features pure-rust --examples
+cargo run --locked -p adze-runtime --features pure-rust,test-utils --example arithmetic
 ```
 
-### Run Specific Example
+`arithmetic` also contains tests:
 
 ```bash
-cargo run -p adze-runtime --features pure-rust --example arithmetic
+cargo test --locked -p adze-runtime --features pure-rust,test-utils --example arithmetic
 ```
 
-### Run All Example Tests
+## Examples that don't exist yet
 
-```bash
-cargo test -p adze-runtime --features pure-rust --examples
-```
+An early plan also listed two ambiguous grammars. They haven't been written.
 
----
+- **`ambiguous_expr`**: `E → E + E` without precedence. `1 + 2 + 3` has two
+  trees. The example would show both and the one selected.
+- **`dangling_else`**: `if a if b c else d`, where the `else` can belong to
+  either `if`.
 
-## Testing Strategy
-
-### Unit Tests (Per Example)
-
-Each example includes comprehensive unit tests:
-- Precedence validation
-- Associativity validation
-- Error handling
-- Edge cases
-
-### Integration Tests (runtime2/tests/)
-
-Cross-example integration tests:
-- **GLR vs LR Parity**: Verify unambiguous grammars produce identical results
-- **Performance**: Benchmark GLR overhead
-- **Memory**: Profile memory usage
-- **E2E**: End-to-end scenarios
-
----
-
-## Example Structure
-
-Each example follows this pattern:
-
-```rust
-//! Example: <name>
-//!
-//! Grammar: <description>
-//! Contract: <test contract>
-//! Phase: 3.3 Integration Testing
-
-use adze_runtime::{Parser, Tree};
-use adze_glr_core::{build_lr1_automaton, FirstFollowSets};
-use adze_ir::Grammar;
-
-// Grammar definition
-fn create_grammar() -> Grammar {
-    // ... grammar construction
-}
-
-// Helper: Create parser with GLR table
-fn create_parser() -> Parser {
-    let grammar = create_grammar();
-    let ff = FirstFollowSets::compute(&grammar).unwrap();
-    let table = build_lr1_automaton(&grammar, &ff).unwrap();
-
-    let mut parser = Parser::new();
-    parser.set_glr_table(Box::leak(Box::new(table))).unwrap();
-    // ... set metadata and patterns
-
-    parser
-}
-
-// Tests
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn test_basic_parsing() {
-        let parser = create_parser();
-        let tree = parser.parse(b"input", None).unwrap();
-        // ... assertions
-    }
-}
-```
-
----
-
-## Success Criteria (Phase 3.3)
-
-Per [PHASE_3.3_INTEGRATION_TESTING.md](../../docs/specs/PHASE_3.3_INTEGRATION_TESTING.md):
-
-### Functional
-- [ ] All example grammars parse with `pure-rust`
-- [ ] Ambiguous grammars produce valid trees
-- [ ] GLR matches LR for unambiguous grammars
-- [ ] All integration tests pass
-
-### Performance
-- [ ] GLR ≤ 2x slower than LR (unambiguous)
-- [ ] Large file (1MB) parses in < 5 seconds
-- [ ] Memory usage ≤ 10x input size
-- [ ] No memory leaks
-
-### Quality
-- [ ] Test coverage >80%
-- [ ] All tests passing
-- [ ] Documentation complete
-- [ ] Performance baselines established
-
----
-
-## Development Workflow
-
-Following the **contract-first, spec-driven, test-driven** methodology:
-
-### 1. Specification First
-Before writing code, define:
-- Grammar contract
-- Test scenarios (BDD format)
-- Success criteria
-- Performance targets
-
-### 2. Tests First (TDD)
-Write tests before implementation:
-- Unit tests for each scenario
-- Integration tests for cross-cutting concerns
-- Property tests for invariants
-
-### 3. Implementation
-Build to make tests pass:
-- Grammar construction
-- Parser setup
-- Helper functions
-
-### 4. Validation
-Verify all contracts met:
-- All tests passing
-- Performance within targets
-- Documentation complete
-
----
-
-## References
-
-- [Phase 3.3 Specification](../../docs/specs/PHASE_3.3_INTEGRATION_TESTING.md) - Complete integration testing plan
-- [ADR-0007](../../docs/adr/ADR-0007-RUNTIME2-GLR-INTEGRATION.md) - Runtime2 integration decision
-- [Phase 3 Overview](../../docs/specs/PHASE_3_PURE_RUST_GLR_RUNTIME.md) - GLR runtime architecture
-
----
-
-## Future Work
-
-**Post-Phase 3.4**: Once runtime2 is stable:
-1. Merge runtime2 into runtime
-2. Migrate these examples to main examples/
-3. Deprecate runtime2 as separate package
-4. Update all documentation
-
-**Timeline**: Phase 4+
-
----
-
-**Status**: Phase 3.3 in progress
-**Last Updated**: 2025-11-19
-**Next**: Implement arithmetic example
+The [runtime2 tests](../tests) and the main runtime cover ambiguous grammars
+in the meantime. The original plan is
+[archived](../../docs/archive/specs/PHASE_3.3_INTEGRATION_TESTING.md).

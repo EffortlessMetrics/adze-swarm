@@ -1,304 +1,125 @@
-# Performance Benchmarking Guide
+# Benchmark a parser change
 
-This guide explains how to run, analyze, and extend adze's performance benchmarking infrastructure.
+Use this guide to measure generated-parser speed before and after a change,
+and to find where the time goes. To choose what to measure, start with the
+[performance guide](../status/PERFORMANCE.md).
 
-## Quick Start
+Adze makes no blocking speed claim. No CI job compares times, so a slower
+parser doesn't fail a pull request. The
+[baseline policy](../perf/baselines.md) says what counts as evidence.
 
-```bash
-# Generate valid arithmetic expression fixtures
-cargo xtask generate-fixtures
+## Compare before and after
 
-# Run benchmarks and save as baseline
-# Runs only the real parser workloads used by release/perf gates.
-cargo xtask bench --save-baseline v0.8.0
-
-# Compare against baseline (fail if regression > 5%)
-cargo xtask compare-baseline v0.8.0 --threshold 5
-
-# Profile CPU usage
-cargo xtask profile cpu arithmetic large
-
-# Profile memory usage
-cargo xtask profile memory arithmetic medium
-```
-
-## Benchmark Infrastructure
-
-### Current Benchmarks (v0.8.0)
-
-adze uses Criterion for performance benchmarking with the following structure:
-
-**Location**: `benchmarks/benches/glr_performance_real.rs`
-
-**Benchmark Groups**:
-- `arithmetic_parsing`: Real GLR parsing with arithmetic grammar
-  - `small`: ~50 operations, ~46 µs
-  - `medium`: ~200 operations, ~224 µs
-  - `large`: ~1000 operations, ~1.18 ms
-
-- `fixture_loading`: Compile-time fixture embedding verification (~1 ns)
-- `validate_parse_result`: Parse result validation overhead (~350 ps)
-  These checks are retained for diagnostics but excluded from perf gate baselines.
-
-### Fixture Generation
-
-Fixtures are **generated**, not manually written, to ensure:
-- ✅ Valid syntax for the target grammar
-- ✅ Consistent structure for fair comparisons
-- ✅ Scalable sizes without manual effort
-
-**Fixture Structure**:
-- **Small**: 50 operations, ~250 bytes
-- **Medium**: 200 operations, ~1.5 KB
-- **Large**: 1000 operations, ~6-7 KB
-
-Generated expressions follow the pattern: `1 - 2 * 3 - 4 * 5 - 6 * 7 - ...`
-
-This exercises:
-- Left-associativity of subtraction
-- Operator precedence (multiplication binds tighter)
-- GLR conflict resolution
-- Tree construction at scale
-
-**Why Not Larger?**
-
-The arithmetic grammar (and many LR parsers) have practical limits on expression depth/length.
-Fixtures are sized to:
-- Demonstrate scaling behavior
-- Avoid hitting parser implementation limits
-- Complete benchmarks in reasonable time (<5s per size)
-
-### Commands
+Run both measurements on the same quiet machine.
 
 ```bash
-# Fixture Management
-cargo xtask generate-fixtures              # Generate all fixtures
-cargo xtask generate-fixtures --force      # Regenerate even if they exist
-cargo xtask validate-fixtures              # Verify fixtures parse correctly
-cargo xtask fixtures-info                  # Show fixture statistics
+# On the code before your change
+cargo xtask bench --save-baseline --baseline-name before
 
-# Benchmarking
-cargo bench -p adze-benchmarks --bench glr_performance_real    # Release/perf gate target
-cargo bench -p adze-benchmarks --bench glr_hot                 # Optional hot-path target
-
-# Baseline Management
-cargo xtask save-baseline v0.8.0           # Save current results as baseline
-cargo xtask compare-baseline v0.8.0        # Compare against baseline
-cargo xtask compare-baseline v0.8.0 --threshold 10  # Custom threshold
-
-# Profiling
-cargo xtask profile cpu arithmetic large   # CPU profiling with flamegraph
-cargo xtask profile memory arithmetic medium   # Memory profiling with heaptrack
-# `--json` stores profile metadata for tooling integration (not parser metrics).
+# On the code after your change
+cargo xtask bench
+cargo xtask compare-baseline before --threshold 5
 ```
 
-## Baseline Management
+`cargo xtask bench` runs the `glr_performance_real` benchmark. It checks that
+each fixture parses before it times it. `--save-baseline` is a switch, and
+`--baseline-name` gives the name. Without a name, the version in `Cargo.toml`
+is used.
 
-Baselines are stored in `baselines/<version>.json` and contain:
-- Benchmark names and IDs
-- Mean, std dev, min, max times
-- Iteration counts
-- Criterion metadata
+`compare-baseline` fails when a benchmark is slower than the threshold, in
+percent. Read the report as well as the exit code:
 
-**Workflow**:
+- It reads only the latest `cargo xtask bench`. A plain `cargo bench` doesn't
+  update those results.
+- It fails when a saved benchmark has no current result, and lists each one.
+- The committed `v0.8.0` baselines use benchmark names that no longer exist.
+  Don't compare against them. Save your own first.
+- Times from another machine aren't comparable.
 
-1. **Initial Baseline**: Establish reference performance
-   ```bash
-   cargo xtask bench --save-baseline v0.8.0
-   ```
+Results are saved in `baselines/<name>.json`. Don't commit a local one.
 
-2. **Make Changes**: Implement optimizations, refactorings, etc.
+For a small difference, use Criterion's own report. It runs a statistical
+test between two consecutive runs:
 
-3. **Measure Impact**: Compare against baseline
-   ```bash
-   cargo xtask compare-baseline v0.8.0 --threshold 5
-   ```
-
-4. **Update Baseline**: If changes are intentional
-   ```bash
-   cargo xtask save-baseline v0.8.1
-   ```
-
-## Performance Expectations
-
-### v0.8.0 Baseline (Arithmetic Grammar)
-
-| Fixture | Operations | Time (µs) | Throughput |
-|---------|-----------|-----------|------------|
-| Small   | 50        | ~46       | ~1 op/µs   |
-| Medium  | 200       | ~224      | ~0.9 op/µs |
-| Large   | 1000      | ~1180     | ~0.85 op/µs|
-
-**Scaling**: Approximately linear (O(n)) with slight overhead for larger expressions.
-
-**Note**: These numbers measure the **arithmetic grammar** (simple binary operators).
-More complex grammars (Python, JavaScript, Rust) will show different characteristics.
-
-## Adding New Benchmarks
-
-### 1. Create Fixtures
-
-For language grammars, add fixture generation to `xtask/src/fixtures.rs`:
-
-```rust
-pub fn generate_python_fixtures(output_dir: &str) -> Result<()> {
-    // Generate valid Python code at different scales
-    // ...
-}
+```bash
+cargo bench --locked -p adze-benchmarks --bench glr_performance_real
 ```
 
-### 2. Add Benchmark
+For a record that also covers documents, typed values and JSON, use the
+[measured receipt](../perf/baselines.md#measure-twice).
 
-In `benchmarks/benches/`:
+## The fixtures
 
-```rust
-use adze_python::grammar::parse;
+The arithmetic fixtures are one expression each, such as `1 - 2 * 3 - 4 * 5`.
 
-const PYTHON_SMALL: &str = include_str!("../fixtures/python/small.py");
-// ...
+| Fixture | Operators | Bytes |
+| --- | ---: | ---: |
+| `small` | 50 | 244 |
+| `medium` | 200 | 1,096 |
+| `large` | 500 | 2,896 |
 
-fn benchmark_python_parsing(c: &mut Criterion) {
-    let mut group = c.benchmark_group("python_parsing");
-
-    for (label, source) in &[("small", PYTHON_SMALL), ...] {
-        // Validate fixture parses
-        assert!(parse(source).is_ok());
-
-        group.bench_with_input(
-            BenchmarkId::new("parse", label),
-            source,
-            |b, &source| {
-                b.iter(|| black_box(parse(source).unwrap()));
-            },
-        );
-    }
-
-    group.finish();
-}
+```bash
+cargo xtask fixtures-info
+cargo xtask validate-fixtures
+cargo xtask generate-fixtures --force
 ```
 
-### 3. Update Baseline Infrastructure
+`fixtures-info` prints the sizes. `validate-fixtures` parses each file.
+`generate-fixtures` writes missing files, and `--force` replaces the existing
+ones.
 
-Add new benchmark to `xtask/src/baseline.rs` discovery if needed.
+This grammar resolves its operators with precedence. Its times say little
+about a grammar with other rules or real ambiguity.
 
-## Profiling
-
-### CPU Profiling (Flamegraphs)
+## Find where the time goes
 
 ```bash
 cargo xtask profile cpu arithmetic large
-```
-
-**Output**: `target/profile/flamegraph-cpu-arithmetic-large.svg`
-
-**What to Look For**:
-- Hot functions (wide bars)
-- Unexpected call stacks
-- Regex/lexer overhead
-- Tree construction costs
-
-### Memory Profiling
-
-```bash
 cargo xtask profile memory arithmetic medium
 ```
 
-**Output**: `target/profile/massif-memory-arithmetic-medium.out`
+| Profile | Tool | Output in `target/profile/` |
+| --- | --- | --- |
+| CPU | `cargo flamegraph`, installed if missing | `flamegraph_arithmetic_large.svg` |
+| Memory | `heaptrack` | `heaptrack_arithmetic_medium.zst` or `.gz` |
+| Memory, without `heaptrack` | Valgrind | `massif_arithmetic_medium.out` |
 
-**What to Look For**:
-- Peak memory usage
-- Allocation patterns
-- Memory leaks (growing without bound)
-- Arena allocation opportunities
+Add `--json` to save the command and output path next to the profile. It
+doesn't contain measurements.
 
-## CI Integration
+In a flame graph, width is time. Start with the widest function that belongs
+to Adze.
 
-Performance gates ensure regressions don't slip through:
+## Add a benchmark
 
-**.github/workflows/performance.yml**:
-```yaml
-- name: Run performance benchmarks
-  run: |
-    cargo xtask bench
-    cargo xtask compare-baseline v0.8.0 --threshold 5
+1. Add an input to `benchmarks/fixtures/`. If it is generated, extend
+   [`xtask/src/fixtures.rs`](../../xtask/src/fixtures.rs).
+2. Add the benchmark in `benchmarks/benches/` and register it in
+   [`benchmarks/Cargo.toml`](../../benchmarks/Cargo.toml), including its
+   entry in the classification table.
+3. Check the parsed value before the timed loop. An input that fails to parse
+   can look fast.
+4. Add it to the [inventory](../../benchmarks/README.md).
+
+Run each case once to check it without timing:
+
+```bash
+cargo bench --locked -p adze-benchmarks --bench glr_performance_real -- --test
 ```
 
-**Threshold Guidelines**:
-- **5%**: Strict gate for critical paths
-- **10%**: Reasonable for non-critical features
-- **20%**: Experimental features
+## Troubleshoot results
 
-## Troubleshooting
+| Observation | What to check |
+| --- | --- |
+| A large input is as fast as a small one | The parse may stop early. Compare the result to the whole input. |
+| Times change between runs | Close other programs, keep the machine cool and compare Criterion's intervals. |
+| `validate-fixtures` fails | A grammar change made the input invalid. Fix the grammar or generate the fixtures again. |
+| `compare-baseline` lists saved benchmarks with no result | The latest run left them out or their names changed. Run the same benchmarks, or save a new baseline. |
+| A profile fails to start | Check the operating system's permissions for `perf`, or install `heaptrack` or Valgrind. |
 
-### Benchmark Times Don't Scale
+## What is missing
 
-**Problem**: Large fixtures take same time as small fixtures.
+These would make the measurements more useful and don't exist yet:
 
-**Cause**: Likely measuring error recovery, not actual parsing.
-
-**Solution**:
-1. Verify fixtures are **valid** for the grammar
-2. Add validation assertions in benchmark setup
-3. Check fixture generation logic
-
-### Parser Errors on Generated Fixtures
-
-**Problem**: `cargo xtask validate-fixtures` fails.
-
-**Cause**: Generated syntax doesn't match grammar expectations.
-
-**Solution**:
-1. Review grammar rules (comments, whitespace, sequence vs single expressions)
-2. Simplify generated fixtures
-3. Test manually: `cargo run -p <grammar> --example parse_test`
-
-### Inconsistent Results
-
-**Problem**: Benchmark times vary wildly between runs.
-
-**Cause**: System load, thermal throttling, or insufficient iterations.
-
-**Solution**:
-1. Close background applications
-2. Let system cool down
-3. Increase Criterion sample count
-4. Run on dedicated CI infrastructure
-
-## Best Practices
-
-### DO:
-- ✅ Generate fixtures programmatically
-- ✅ Validate fixtures before benchmarking
-- ✅ Use realistic input sizes (not artificial extremes)
-- ✅ Document expected scaling behavior
-- ✅ Compare against baselines regularly
-- ✅ Profile before optimizing
-
-### DON'T:
-- ❌ Manually write large fixtures (maintenance burden)
-- ❌ Benchmark error paths as if they were success paths
-- ❌ Ignore regression warnings without investigation
-- ❌ Optimize without measuring first
-- ❌ Compare different grammars directly (apples to oranges)
-
-## Future Work
-
-### Planned Improvements:
-1. **Language Grammar Benchmarks**: Python, JavaScript, Rust fixtures
-2. **Incremental Parsing Benchmarks**: Measure edit performance
-3. **Memory Benchmarks**: Track allocation counts and peak usage
-4. **Comparative Benchmarks**: adze vs tree-sitter-c
-5. **Stress Tests**: Pathological inputs, deeply nested structures
-
-### Infrastructure TODOs:
-- [ ] Nightly benchmark runs with artifact upload
-- [ ] Performance dashboard (trend visualization)
-- [ ] Automated regression bisection
-- [ ] Per-PR performance reports
-
-## References
-
-- [Criterion Documentation](https://bheisler.github.io/criterion.rs/book/)
-- [Flamegraph Interpretation](http://www.brendangregg.com/flamegraphs.html)
-- [Performance Contracts](../contracts/V0.8.0_PERFORMANCE_CONTRACT.md)
-- [Baseline Format Spec](../specs/BASELINE_FORMAT_SPEC.md)
+- a scheduled run that keeps results from one fixed machine
+- fixtures for the Python, JavaScript and Go grammars

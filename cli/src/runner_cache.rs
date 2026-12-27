@@ -11,7 +11,9 @@
 //! requirements, and this cache does not hold the complete resolved dependency,
 //! lock, Cargo configuration and build-script/environment identity. A source
 //! tree walk or a time-to-live cannot establish that identity. Every production
-//! parse therefore uses the existing Cargo checked temporary-project path.
+//! parse therefore uses the existing Cargo checked temporary-project path. That
+//! path keeps compiled dependencies between runs, never the runner itself; see
+//! `runner_build_dir`.
 //!
 //! The grammar candidate key and atomic entry machinery are retained for a
 //! future fully owned build envelope and exercised with isolated fixtures.
@@ -199,8 +201,9 @@ pub(crate) fn finish_cached_build(
     }
 }
 
-/// Resolve cache configuration from the environment.
-fn cache_config() -> Option<CacheConfig> {
+/// Resolve the private cache root from the environment. `None` means that the
+/// user turned caching off or that no trusted private directory is available.
+pub(crate) fn cache_root() -> Option<PathBuf> {
     if let Ok(flag) = std::env::var("ADZE_RUNNER_CACHE")
         && matches!(
             flag.trim().to_ascii_lowercase().as_str(),
@@ -209,13 +212,38 @@ fn cache_config() -> Option<CacheConfig> {
     {
         return None;
     }
-    let root = std::env::var_os("ADZE_RUNNER_CACHE_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir().join("adze-cli-runner-cache"));
+    let root = match std::env::var_os("ADZE_RUNNER_CACHE_DIR") {
+        Some(root) => PathBuf::from(root),
+        None => user_cache_dir()?.join("adze"),
+    };
     if !prepare_private_root(&root) {
         log::debug!("runner cache skipped: cache root is not private and trusted");
         return None;
     }
+    Some(root)
+}
+
+/// The per-user cache directory. A shared temporary directory would belong to
+/// whichever user of the machine created it first.
+fn user_cache_dir() -> Option<PathBuf> {
+    let absolute = |name| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    absolute("XDG_CACHE_HOME").or_else(|| {
+        let home = absolute("HOME")?;
+        Some(home.join(if cfg!(target_os = "macos") {
+            "Library/Caches"
+        } else {
+            ".cache"
+        }))
+    })
+}
+
+/// Resolve cache configuration from the environment.
+fn cache_config() -> Option<CacheConfig> {
+    let root = cache_root()?;
     let max_entries = match std::env::var("ADZE_RUNNER_CACHE_MAX_ENTRIES") {
         Ok(raw) => raw.trim().parse::<usize>().ok()?,
         Err(std::env::VarError::NotPresent) => MAX_ENTRIES_DEFAULT,
@@ -453,12 +481,15 @@ fn collect_closure(
         .strip_prefix(root_base)
         .map(path_suffix_rooted)
         .unwrap_or_else(|_| canonical.display().to_string());
-    let parsed = syn::parse_file(&String::from_utf8_lossy(&bytes)).map_err(|error| {
-        CacheSkip(format!(
-            "cannot parse {} for module closure: {error}",
-            canonical.display()
-        ))
-    })?;
+    let text = String::from_utf8_lossy(&bytes);
+    let parsed = crate::nesting::check(&text, 0)
+        .and_then(|_| syn::parse_file(&text))
+        .map_err(|error| {
+            CacheSkip(format!(
+                "cannot parse {} for module closure: {error}",
+                canonical.display()
+            ))
+        })?;
     closure.push((relative, bytes));
     // Keep the scan order deterministic: sort before hashing at the end.
     let base_dir = canonical

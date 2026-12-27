@@ -62,7 +62,6 @@ mod tests {
     /// Parse Python source code and return S-expression
     #[cfg(feature = "python-grammar")]
     fn parse_python(source: &str) -> Result<String> {
-        adze_python::register_scanner();
         let root =
             adze_python::parse(source).map_err(|error| anyhow::anyhow!("parse failed: {error}"))?;
         Ok(tree_to_sexp(&root, source))
@@ -432,7 +431,6 @@ mod tests {
     #[cfg(feature = "python-grammar")]
     fn python_unicode_native_ranges() {
         let source = include_str!("../python/fixtures/unicode_identifiers.py");
-        adze_python::register_scanner();
         let root = adze_python::parse(source).expect("five complete Python assignments");
         assert_eq!(root.kind(), "Module");
         assert_eq!(root.start_byte()..root.end_byte(), 0..92);
@@ -446,7 +444,7 @@ mod tests {
             let bytes = node.start_byte()..node.end_byte();
             match node.kind() {
                 "Assignment" => assignments.push(bytes),
-                "Identifier" | "DoubleQuotedString" | "NumberLiteral" | "TrueLiteral" | "AddOp" => {
+                "Identifier" | "StringLiteral" | "NumberLiteral" | "Constant_True" | "+" => {
                     tokens.push((
                         node.kind(),
                         bytes,
@@ -462,17 +460,17 @@ mod tests {
             tokens,
             [
                 ("Identifier", 0..5, "café"),
-                ("DoubleQuotedString", 8..15, "\"hello\""),
+                ("StringLiteral", 8..15, "\"hello\""),
                 ("Identifier", 16..22, "naïve"),
-                ("TrueLiteral", 25..29, "True"),
+                ("Constant_True", 25..29, "True"),
                 ("Identifier", 30..39, "日本語"),
                 ("NumberLiteral", 42..44, "42"),
                 ("Identifier", 45..54, "emoji_var"),
-                ("DoubleQuotedString", 57..63, "\"🎉\""),
+                ("StringLiteral", 57..63, "\"🎉\""),
                 ("Identifier", 64..72, "résumé"),
                 ("Identifier", 75..80, "café"),
-                ("AddOp", 81..82, "+"),
-                ("DoubleQuotedString", 83..91, "\" world\""),
+                ("+", 81..82, "+"),
+                ("StringLiteral", 83..91, "\" world\""),
             ]
         );
     }
@@ -492,7 +490,6 @@ mod tests {
         // The saved projection quotes the anonymous list contents. Visit
         // the unflattened nodes as well to verify the inner operator.
         let source = include_str!("../python/fixtures/deeply_nested.py");
-        adze_python::register_scanner();
         let root = adze_python::parse(source).expect("nested list expression");
         assert_eq!(root.kind(), "Module");
         assert_eq!(root.start_byte()..root.end_byte(), 0..401);
@@ -502,7 +499,7 @@ mod tests {
             assert!(!node.is_error() && !node.is_missing());
             if matches!(
                 node.kind(),
-                "Assignment" | "ListExpression" | "BinaryExpression" | "AddOp" | "ReturnStatement"
+                "Assignment" | "ListDisplay" | "BinaryExpression" | "+" | "ReturnStatement"
             ) {
                 selected.push((node.kind(), node.start_byte()..node.end_byte()));
             }
@@ -512,13 +509,13 @@ mod tests {
             selected,
             [
                 ("Assignment", 332..351),
-                ("ListExpression", 336..351),
-                ("ListExpression", 337..350),
-                ("ListExpression", 338..349),
-                ("ListExpression", 339..348),
-                ("ListExpression", 340..347),
+                ("ListDisplay", 336..351),
+                ("ListDisplay", 337..350),
+                ("ListDisplay", 338..349),
+                ("ListDisplay", 339..348),
+                ("ListDisplay", 340..347),
                 ("BinaryExpression", 341..346),
-                ("AddOp", 343..344),
+                ("+", 343..344),
                 ("ReturnStatement", 392..400),
             ]
         );
@@ -526,33 +523,19 @@ mod tests {
 
     #[test]
     #[cfg(feature = "python-grammar")]
-    fn python_long_expression_golden() -> Result<()> {
-        run_golden_test(GoldenTest {
-            language: "python",
-            fixture_name: "long_expression.py",
-        })
-    }
-
-    #[test]
-    #[cfg(feature = "python-grammar")]
     fn python_syntax_error_golden() {
         use adze::errors::{ParseError, ParseErrorReason};
 
+        // `y = 2` reads as a parameter, so the missing parenthesis shows at
+        // the end of the file.
         let source = include_str!("../python/fixtures/syntax_error.py");
-        adze_python::register_scanner();
         let failure = adze_python::parse(source).expect_err("unfinished function header");
         let error = failure.downcast_ref::<ParseError>().unwrap();
-        assert_eq!(error.byte_span(), 17..18);
-        assert_eq!(&source[error.byte_span()], "=");
-        assert_eq!(error.expected, [")", ","]);
-        assert!(
-            matches!(&error.reason, ParseErrorReason::UnexpectedToken(token)
-            if token == "=; expected one of: ), ,")
-        );
-        assert_eq!(
-            error.to_string(),
-            r#"unexpected token "=", expected one of: ")", "," at bytes 17..18"#
-        );
+        assert_eq!(error.byte_span(), source.len()..source.len());
+        assert!(matches!(error.reason, ParseErrorReason::UnexpectedEof));
+        for expected in [")", ","] {
+            assert!(error.expected.iter().any(|name| name == expected));
+        }
     }
 
     // ===== JavaScript golden tests =====

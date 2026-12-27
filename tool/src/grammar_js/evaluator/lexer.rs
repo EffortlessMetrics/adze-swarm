@@ -200,6 +200,9 @@ impl Lexer<'_> {
             self.bump();
         }
         let digits = text.replace('_', "").to_ascii_lowercase();
+        if digits.starts_with('0') && digits.chars().nth(1).is_some_and(|c| c.is_ascii_digit()) {
+            bail!("line {line}: octal numbers are not supported");
+        }
         let radix = |prefix: &str, radix| {
             digits
                 .strip_prefix(prefix)

@@ -1,5 +1,6 @@
 use super::{Node, Visitor, VisitorAction};
 use std::collections::VecDeque;
+use std::ops::ControlFlow;
 
 /// Walks a parse tree in depth-first, pre-order fashion.
 ///
@@ -31,26 +32,46 @@ impl<'a> TreeWalker<'a> {
     /// Walk the tree depth-first with the given visitor.
     #[cfg(not(feature = "pure-rust"))]
     pub fn walk<V: Visitor>(&self, root: Node, visitor: &mut V) {
-        self.walk_node(root, visitor);
+        let _ = self.walk_node(root, visitor);
     }
 
     /// Walk the tree depth-first with the given visitor.
+    ///
+    /// Tree depth does not consume call-stack space.
     #[cfg(feature = "pure-rust")]
     pub fn walk<V: Visitor>(&self, root: &Node, visitor: &mut V) {
-        self.walk_node(root, visitor);
+        // Each open node keeps its unvisited children until it is left.
+        let mut open = Vec::new();
+        match self.enter(root, visitor) {
+            ControlFlow::Break(()) => return,
+            ControlFlow::Continue(true) => open.push((root, root.children().iter())),
+            ControlFlow::Continue(false) => {}
+        }
+        while let Some((node, children)) = open.last_mut() {
+            if let Some(child) = children.next() {
+                match self.enter(child, visitor) {
+                    ControlFlow::Break(()) => return,
+                    ControlFlow::Continue(true) => open.push((child, child.children().iter())),
+                    ControlFlow::Continue(false) => {}
+                }
+            } else {
+                visitor.leave_node(node);
+                open.pop();
+            }
+        }
     }
 
     #[cfg(not(feature = "pure-rust"))]
-    fn walk_node<V: Visitor>(&self, node: Node, visitor: &mut V) {
+    fn walk_node<V: Visitor>(&self, node: Node, visitor: &mut V) -> ControlFlow<()> {
         if node.is_error() {
             visitor.visit_error(&node);
-            return;
+            return ControlFlow::Continue(());
         }
         match visitor.enter_node(&node) {
-            VisitorAction::Stop => return,
+            VisitorAction::Stop => return ControlFlow::Break(()),
             VisitorAction::SkipChildren => {
                 visitor.leave_node(&node);
-                return;
+                return ControlFlow::Continue(());
             }
             VisitorAction::Continue => {}
         }
@@ -62,7 +83,7 @@ impl<'a> TreeWalker<'a> {
             let mut cursor = node.walk();
             if cursor.goto_first_child() {
                 loop {
-                    self.walk_node(cursor.node(), visitor);
+                    self.walk_node(cursor.node(), visitor)?;
                     if !cursor.goto_next_sibling() {
                         break;
                     }
@@ -70,31 +91,29 @@ impl<'a> TreeWalker<'a> {
             }
         }
         visitor.leave_node(&node);
+        ControlFlow::Continue(())
     }
 
+    /// Visit one node and report whether its children should be walked, or
+    /// break when the visitor stops the walk. A node without open children has
+    /// already been left on return.
     #[cfg(feature = "pure-rust")]
-    fn walk_node<V: Visitor>(&self, node: &Node, visitor: &mut V) {
+    fn enter<V: Visitor>(&self, node: &Node, visitor: &mut V) -> ControlFlow<(), bool> {
         if node.is_error() {
             visitor.visit_error(node);
-            return;
+            return ControlFlow::Continue(false);
         }
         match visitor.enter_node(node) {
-            VisitorAction::Stop => return,
-            VisitorAction::SkipChildren => {
-                visitor.leave_node(node);
-                return;
+            VisitorAction::Stop => return ControlFlow::Break(()),
+            VisitorAction::SkipChildren => {}
+            VisitorAction::Continue if node.child_count() == 0 => {
+                let text = self.get_node_text(node);
+                visitor.visit_leaf(node, &text);
             }
-            VisitorAction::Continue => {}
-        }
-        if node.child_count() == 0 {
-            let text = self.get_node_text(node);
-            visitor.visit_leaf(node, &text);
-        } else {
-            for child in node.children() {
-                self.walk_node(child, visitor);
-            }
+            VisitorAction::Continue => return ControlFlow::Continue(true),
         }
         visitor.leave_node(node);
+        ControlFlow::Continue(false)
     }
 }
 
@@ -157,7 +176,10 @@ impl<'a> BreadthFirstWalker<'a> {
                 VisitorAction::Continue => {}
             }
             if node.child_count() == 0 {
-                let text = &self.source[node.start_byte()..node.end_byte()];
+                let text = self
+                    .source
+                    .get(node.start_byte()..node.end_byte())
+                    .unwrap_or_default();
                 if let Ok(text_str) = std::str::from_utf8(text) {
                     visitor.visit_leaf(node, text_str);
                 }

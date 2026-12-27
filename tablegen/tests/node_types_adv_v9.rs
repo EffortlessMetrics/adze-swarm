@@ -1061,18 +1061,16 @@ fn test_nta_v9_multi_external_generates() {
 }
 
 #[test]
-fn test_nta_v9_extras_do_not_leak_as_named() {
+fn test_nta_v9_visible_extra_is_a_named_kind() {
     let arr = gen_arr(&extras_grammar());
     let named: Vec<&str> = arr
         .iter()
         .filter(|n| n["named"] == true)
         .filter_map(|n| n["type"].as_str())
         .collect();
-    // whitespace is an extra, not a named production
-    assert!(
-        !named.contains(&"whitespace"),
-        "extra 'whitespace' should not be a named node"
-    );
+    // Trees can contain the extra under this name, so it is listed like
+    // Tree-sitter's visible `comment` extras.
+    assert_eq!(named, ["expression", "number", "whitespace"]);
 }
 
 #[test]

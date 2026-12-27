@@ -478,3 +478,130 @@ fn test_document_query_refuses_abi_only_language_without_schema() {
         if language == "abi only")
     );
 }
+
+/// The texts captured by each match of `pattern` on `source`.
+fn matched_texts(source: &str, pattern: &str) -> Vec<Vec<String>> {
+    let (document, _) = document_and_expr_query(source);
+    let query = compile_query_for_document(pattern, &document).unwrap();
+    let matches = query.matches_document(&document).unwrap();
+    matches
+        .iter()
+        .map(|found| {
+            let texts = captured_texts(&document, source, found);
+            texts.into_iter().map(str::to_owned).collect()
+        })
+        .collect()
+}
+
+#[test]
+fn every_child_that_fits_gives_a_match() {
+    assert_eq!(
+        matched_texts("1+2", "(Expr_Add (Expr) @side)"),
+        [["1"], ["2"]]
+    );
+    // A predicate tests each match, so it can select the later child.
+    assert_eq!(
+        matched_texts("1+2", "(Expr_Add (Expr) @side) (#eq? @side \"2\")"),
+        [["2"]]
+    );
+    // A child without a capture does not add matches.
+    assert_eq!(matched_texts("1+2", "(Expr_Add (Expr)) @sum"), [["1+2"]]);
+}
+
+#[test]
+fn a_group_holds_one_pattern_and_its_predicates() {
+    let grouped = "((Expr_Add (Expr) @side) @sum (#eq? @side \"2\"))";
+    assert_eq!(matched_texts("1+2", grouped), [["2", "1+2"]]);
+    // A capture after the group names the pattern in it.
+    assert_eq!(matched_texts("1+2", "((Expr_Add)) @sum"), [["1+2"]]);
+    // Two groups are two patterns.
+    let both = "((Expr_Add) @sum (#eq? @sum \"3\")) ( (Expr_Add) @sum ; note\n )";
+    assert_eq!(matched_texts("1+2", both), [["1+2"]]);
+
+    let (document, _) = document_and_expr_query("1+2");
+    for (pattern, at) in [
+        ("((Expr) @a (Expr) @b)", 11),
+        ("((Expr) @a", 10),
+        ("(((Expr) @a))", 2),
+        ("((#eq? @a \"1\"))", 1),
+        ("((Expr) @a) @b", 12),
+    ] {
+        match compile_query_for_document(pattern, &document) {
+            Err(DocumentQueryError::Query(QueryError::SyntaxError { position, .. })) => {
+                assert_eq!(position, at, "{pattern}");
+            }
+            other => panic!("{pattern}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn every_pair_of_a_long_row_is_refused_but_neighbours_are_not() {
+    let count = 2_100;
+    let source = format!("{{{}}}", vec![r#""k":1"#; count].join(","));
+    let document = adze_example::json_like::grammar::parse_document(&source).unwrap();
+    let run = |pattern| {
+        let query = compile_query_for_document(pattern, &document).unwrap();
+        query.matches_document(&document)
+    };
+    let pairs = run("(Object entries: (Entry) @a entries: (Entry) @b)").unwrap_err();
+    assert_eq!(pairs, QuerySchemaError::TooManyMatches { limit: 4_194_304 });
+    let neighbours = run("(Object entries: (Entry) @a . entries: (Entry) @b)").unwrap();
+    assert_eq!(neighbours.len(), count - 1);
+}
+
+#[test]
+fn neighbours_without_captures_do_not_multiply_the_list() {
+    // One entry for each pair of neighbours and later entry would pass the
+    // limit, while only the last capture tells matches apart.
+    let count = 3_000;
+    let source = format!("{{{}}}", vec![r#""k":1"#; count].join(","));
+    let document = adze_example::json_like::grammar::parse_document(&source).unwrap();
+    let query = compile_query_for_document(
+        "(Object entries: (Entry) . entries: (Entry) entries: (Entry) @hit)",
+        &document,
+    )
+    .unwrap();
+    let matches = query.matches_document(&document).unwrap();
+    assert_eq!(matches.len(), count - 2);
+}
+
+#[test]
+fn a_repeated_capture_restarts_after_each_pair_of_neighbours() {
+    // The commas end each run, so every pair is followed by its own first run.
+    let source = r#"{"a":1,"b":2,"c":3,"d":4}"#;
+    let document = adze_example::json_like::grammar::parse_document(source).unwrap();
+    let hits = |pattern: &str| {
+        let query = compile_query_for_document(pattern, &document).unwrap();
+        let hit = query.capture_index("hit").unwrap();
+        let matches = query.matches_document(&document).unwrap();
+        let captures = matches.iter().flat_map(|found| &found.captures);
+        captures
+            .filter(|capture| capture.index == hit)
+            .map(|capture| document.tree().node(capture.node_id).unwrap().byte_range())
+            .collect::<Vec<_>>()
+    };
+    for pattern in [
+        "(Object entries: (Entry) . entries: (Entry) entries: (Entry) @hit)",
+        "(Object entries: (Entry) . entries: (Entry) entries: (Entry)+ @hit)",
+        "(Object entries: (Entry) . entries: (Entry) @witness entries: (Entry)+ @hit)",
+    ] {
+        assert_eq!(hits(pattern), [13..18, 19..24], "{pattern}");
+    }
+    let last = r#"((Object entries: (Entry) . entries: (Entry) entries: (Entry)+ @hit)
+        (#eq? @hit "\"d\":4"))"#;
+    assert_eq!(hits(last), [19..24]);
+}
+
+#[test]
+fn neighbours_before_a_repeated_capture_do_not_multiply_the_list() {
+    let count = 3_000;
+    let source = format!("{{{}}}", vec![r#""k":1"#; count].join(","));
+    let document = adze_example::json_like::grammar::parse_document(&source).unwrap();
+    let query = compile_query_for_document(
+        "(Object entries: (Entry) . entries: (Entry) entries: (Entry)+ @hit)",
+        &document,
+    )
+    .unwrap();
+    assert_eq!(query.matches_document(&document).unwrap().len(), count - 2);
+}

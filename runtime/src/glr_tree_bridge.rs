@@ -57,6 +57,8 @@ impl GLRTree {
         GLRNode {
             subtree: self.root.clone(),
             tree: self,
+            parent: None,
+            field_id: crate::subtree::FIELD_NONE,
         }
     }
 
@@ -72,9 +74,28 @@ impl GLRTree {
 }
 
 /// A node in the GLR tree that provides Tree-sitter-like API
+///
+/// A node remembers the path it was reached by, so [`Self::parent`] and
+/// [`Self::field_name`] answer for that path. [`GLRTree::root_node`] has neither.
 pub struct GLRNode<'tree> {
     subtree: Arc<Subtree>,
     tree: &'tree GLRTree,
+    parent: Option<Arc<ParentLink<'tree>>>,
+    field_id: u16,
+}
+
+/// The node above another one. Siblings share a link.
+struct ParentLink<'tree>(GLRNode<'tree>);
+
+impl Drop for ParentLink<'_> {
+    fn drop(&mut self) {
+        // Release a long path in a loop. Dropping each link from inside the
+        // one below it would use a stack frame per level.
+        let mut next = self.0.parent.take();
+        while let Some(link) = next {
+            next = Arc::into_inner(link).and_then(|mut link| link.0.parent.take());
+        }
+    }
 }
 
 impl<'tree> GLRNode<'tree> {
@@ -122,17 +143,14 @@ impl<'tree> GLRNode<'tree> {
 
     /// Check if this node has errors (including descendants)
     pub fn has_error(&self) -> bool {
-        if self.is_error() {
-            return true;
-        }
-
-        self.subtree.children.iter().any(|edge| {
-            GLRNode {
-                subtree: edge.subtree.clone(),
-                tree: self.tree,
+        let mut pending = vec![&*self.subtree];
+        while let Some(subtree) = pending.pop() {
+            if subtree.node.is_error {
+                return true;
             }
-            .has_error()
-        })
+            pending.extend(subtree.children.iter().map(|edge| &*edge.subtree));
+        }
+        false
     }
 
     /// Get child count
@@ -142,38 +160,35 @@ impl<'tree> GLRNode<'tree> {
 
     /// Get child at index
     pub fn child(&self, index: usize) -> Option<GLRNode<'tree>> {
-        self.subtree.children.get(index).map(|edge| GLRNode {
-            subtree: edge.subtree.clone(),
-            tree: self.tree,
-        })
+        self.subtree
+            .children
+            .get(index)
+            .map(|edge| self.child_for_edge(edge))
     }
 
     /// Get child at index with field ID
     pub fn child_with_field(&self, index: usize) -> Option<(GLRNode<'tree>, u16)> {
-        self.subtree.children.get(index).map(|edge| {
-            (
-                GLRNode {
-                    subtree: edge.subtree.clone(),
-                    tree: self.tree,
-                },
-                edge.field_id,
-            )
-        })
+        self.subtree
+            .children
+            .get(index)
+            .map(|edge| (self.child_for_edge(edge), edge.field_id))
     }
 
     /// Get all children
     pub fn children(&self) -> impl Iterator<Item = GLRNode<'tree>> {
         let tree = self.tree;
+        let parent = Arc::new(ParentLink(self.clone()));
         self.subtree.children.iter().map(move |edge| GLRNode {
             subtree: edge.subtree.clone(),
             tree,
+            parent: Some(Arc::clone(&parent)),
+            field_id: edge.field_id,
         })
     }
 
-    /// Get the field name for this node
+    /// Get the field that the parent assigns to this node
     pub fn field_name(&self) -> Option<&str> {
-        // Would need parent tracking to determine field name
-        None
+        self.lookup_field_name(self.field_id)
     }
 
     /// Convert node to S-expression format
@@ -238,6 +253,8 @@ impl<'tree> GLRNode<'tree> {
         GLRNode {
             subtree: edge.subtree.clone(),
             tree: self.tree,
+            parent: Some(Arc::new(ParentLink(self.clone()))),
+            field_id: edge.field_id,
         }
     }
 
@@ -257,10 +274,7 @@ impl<'tree> GLRNode<'tree> {
             .children
             .iter()
             .find(|edge| edge.field_id == field_id)
-            .map(|edge| GLRNode {
-                subtree: edge.subtree.clone(),
-                tree: self.tree,
-            })
+            .map(|edge| self.child_for_edge(edge))
     }
 
     /// Get text for this node
@@ -269,11 +283,9 @@ impl<'tree> GLRNode<'tree> {
         std::str::from_utf8(&source[range])
     }
 
-    /// Get parent node (not implemented - would require parent tracking)
+    /// Get the node this one was reached from
     pub fn parent(&self) -> Option<GLRNode<'tree>> {
-        // Tree-sitter nodes track parent pointers, but our Subtrees don't
-        // This would require a different tree structure or parent map
-        None
+        self.parent.as_ref().map(|link| link.0.clone())
     }
 
     /// Create a tree cursor starting at this node
@@ -293,6 +305,8 @@ impl<'tree> Clone for GLRNode<'tree> {
         Self {
             subtree: self.subtree.clone(),
             tree: self.tree,
+            parent: self.parent.clone(),
+            field_id: self.field_id,
         }
     }
 }
@@ -389,10 +403,15 @@ impl<'tree> GLRTreeCursor<'tree> {
         self.root = node;
     }
 
-    /// Get field name of current node (not implemented - would require field tracking)
+    /// Get the field name of the current node.
+    ///
+    /// The node the cursor started at has none, because the cursor cannot
+    /// see above it.
     pub fn field_name(&self) -> Option<&str> {
-        // This would require tracking field information during parsing
-        None
+        match self.stack.as_slice() {
+            [_, .., (node, _)] => node.field_name(),
+            _ => None,
+        }
     }
 }
 
@@ -482,6 +501,71 @@ mod tests {
 
         let right_child = root_node.child_by_field_name("right").unwrap();
         assert_eq!(right_child.kind(), "right");
+
+        // The path to a node supplies its field and parent
+        assert_eq!(root_node.field_name(), None);
+        assert!(root_node.parent().is_none());
+        let fields: Vec<_> = root_node
+            .children()
+            .map(|child| {
+                assert!(child.parent().is_some_and(|parent| parent == root_node));
+                child.field_name().map(str::to_owned)
+            })
+            .collect();
+        assert_eq!(
+            fields,
+            [Some("left".to_string()), Some("right".to_string())]
+        );
+        assert_eq!(child2.field_name(), Some("right"));
+        assert_eq!(right_child.field_name(), Some("right"));
+
+        let mut cursor = root_node.walk();
+        assert_eq!(cursor.field_name(), None);
+        assert!(cursor.goto_first_child());
+        assert_eq!(cursor.field_name(), Some("left"));
+        assert!(cursor.goto_next_sibling());
+        assert_eq!(cursor.field_name(), Some("right"));
+        assert!(cursor.goto_parent());
+        assert_eq!(cursor.field_name(), None);
+
+        // A cursor started below the root cannot see its own field.
+        assert_eq!(child2.walk().field_name(), None);
+    }
+
+    #[test]
+    fn parents_of_a_deep_node_are_walked_and_released_without_recursion() {
+        const DEPTH: usize = 20_000;
+        let node = |id| SubtreeNode {
+            symbol_id: SymbolId(id),
+            is_error: id == 2,
+            byte_range: 0..1,
+        };
+        let mut subtree = Arc::new(Subtree::new(node(2), vec![]));
+        for _ in 0..DEPTH {
+            subtree = Arc::new(Subtree::new(node(1), vec![subtree]));
+        }
+        let tree = GLRTree {
+            root: subtree,
+            source: vec![],
+            grammar: Grammar::new("deep".to_string()),
+            node_map: HashMap::new(),
+            next_node_id: 0,
+        };
+        let mut current = tree.root_node();
+        assert!(current.has_error());
+        while let Some(child) = current.child(0) {
+            current = child;
+        }
+        assert_eq!(current.symbol(), 2);
+
+        let mut depth = 0;
+        let mut above = current.parent();
+        while let Some(node) = above {
+            depth += 1;
+            above = node.parent();
+        }
+        assert_eq!(depth, DEPTH);
+        drop(current);
     }
 
     #[test]

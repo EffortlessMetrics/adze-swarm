@@ -2,7 +2,7 @@
 //!
 //! The engine module (`runtime2/src/engine.rs`) is private, so we test its
 //! behavior through the public `Parser` API which delegates to
-//! `engine::parse_full` and `engine::parse_incremental` internally.
+//! `engine::parse_full` internally.
 //!
 //! Covers:
 //! 1. Engine adapter construction (Parser + Language setup)
@@ -704,7 +704,7 @@ fn engine_parse_bytes_works_same_as_utf8() {
 }
 
 // ===========================================================================
-// 5. Incremental parsing (engine::parse_incremental via Parser)
+// 5. Incremental parsing (an old tree passed to Parser)
 // ===========================================================================
 
 #[test]

@@ -1,201 +1,123 @@
-# GLR Runtime Integration - BDD Scenarios
-# Purpose: Define acceptance criteria for wiring parser_v4.rs as default GLR runtime
-# Related: ARCHITECTURE_ISSUE_GLR_PARSER.md
-# Target: v0.7.0
+# Runs as a test: runtime/tests/feature_scenarios.rs
+#
+# That file defines the grammars and the wording of every step. @glr needs the
+# `glr` feature, and @no-glr describes a build without it. A fully parenthesized
+# tree shows how the operators grouped.
 
-Feature: GLR Runtime Integration
-  As a Adze user
-  I want correct precedence and associativity in pure-Rust mode
-  So that my grammars parse expressions according to their rules
+Feature: Generated parser behavior
+  As an Adze user
+  I want my declared precedence and associativity to decide the tree
+  So that expressions parse the way my grammar says
 
-  Background:
-    Given Adze is configured with pure-rust feature
-    And the GLR runtime (parser_v4.rs) is wired as the default parser
-
-  # ==============================================================================
-  # Scenario Group 1: Left Associativity
-  # ==============================================================================
+  # Left associativity
 
   Scenario: Left-associative multiplication
-    Given a grammar with left-associative multiplication at precedence 2
-    """rust
-    #[adze::prec_left(2)]
-    Mul(Box<Expr>, #[leaf(text = "*")] (), Box<Expr>)
-    """
+    Given the arithmetic grammar
     When I parse "1 * 2 * 3"
-    Then the result should be a left-associative tree
-    And the structure should be ((1 * 2) * 3)
-    And not (1 * (2 * 3))
+    Then the tree is ((1 * 2) * 3)
 
   Scenario: Left-associative addition
-    Given a grammar with left-associative addition at precedence 1
-    """rust
-    #[adze::prec_left(1)]
-    Add(Box<Expr>, #[leaf(text = "+")] (), Box<Expr>)
-    """
+    Given the addition grammar
     When I parse "5 + 10 + 15"
-    Then the result should be ((5 + 10) + 15)
+    Then the tree is ((5 + 10) + 15)
 
   Scenario: Chain of left-associative operations
-    Given a grammar with left-associative subtraction
+    Given the arithmetic grammar
     When I parse "100 - 20 - 10 - 5"
-    Then the result should be (((100 - 20) - 10) - 5)
-    And the final value should be 65
+    Then the tree is (((100 - 20) - 10) - 5)
+    And the value is 65
 
-  # ==============================================================================
-  # Scenario Group 2: Right Associativity
-  # ==============================================================================
+  # Right associativity
 
   Scenario: Right-associative exponentiation
-    Given a grammar with right-associative power operation
-    """rust
-    #[adze::prec_right(3)]
-    Power(Box<Expr>, #[leaf(text = "^")] (), Box<Expr>)
-    """
-    When I parse "2 ^ 3 ^ 4"
-    Then the result should be (2 ^ (3 ^ 4))
-    And not ((2 ^ 3) ^ 4)
+    Given the power grammar
+    When I parse "2^3^4"
+    Then the tree is (2 ^ (3 ^ 4))
 
   Scenario: Right-associative assignment
-    Given a grammar with right-associative assignment
+    Given the operator levels grammar
     When I parse "a = b = c = 5"
-    Then the result should be (a = (b = (c = 5)))
+    Then the tree is (a = (b = (c = 5)))
 
-  # ==============================================================================
-  # Scenario Group 3: Mixed Precedence
-  # ==============================================================================
+  # Mixed precedence
 
   Scenario: Addition and multiplication with correct precedence
-    Given a grammar with:
-      | Operator | Precedence | Associativity |
-      | +        | 1          | left          |
-      | *        | 2          | left          |
+    Given the operator levels grammar
     When I parse "1 + 2 * 3"
-    Then the multiplication should bind tighter
-    And the result should be (1 + (2 * 3))
-    And the final value should be 7
+    Then the tree is (1 + (2 * 3))
+    And the value is 7
 
   Scenario: Three levels of precedence
-    Given a grammar with:
-      | Operator | Precedence | Associativity |
-      | or       | 1          | left          |
-      | and      | 2          | left          |
-      | ==       | 3          | left          |
+    Given the operator levels grammar
     When I parse "a or b and c == d"
-    Then the result should be (a or (b and (c == d)))
+    Then the tree is (a or (b and (c == d)))
 
   Scenario: Parentheses override precedence
-    Given a grammar with parentheses and operators
+    Given the operator levels grammar
     When I parse "(1 + 2) * 3"
-    Then the addition should be evaluated first
-    And the result should be ((1 + 2) * 3)
-    And the final value should be 9
+    Then the tree is ((1 + 2) * 3)
+    And the value is 9
 
-  # ==============================================================================
-  # Scenario Group 4: GLR Fork/Merge Behavior
-  # ==============================================================================
+  Scenario: High precedence levels
+    Given the operator levels grammar
+    When I parse "2 * 3 ^ 4 * 5"
+    Then the tree is ((2 * (3 ^ 4)) * 5)
 
-  Scenario: Ambiguous grammar with multiple valid parses
-    Given an intentionally ambiguous grammar
-    """rust
-    #[adze::grammar("ambig")]
-    pub enum Expr {
-        Binop(Box<Expr>, Op, Box<Expr>),  // No precedence
-        Num(i32),
-    }
-    """
+  # Conflicts and engine selection
+
+  Scenario: Precedence settles a conflict before parsing
+    Given the operator levels grammar
     When I parse "1 + 2 * 3"
-    Then the GLR parser should explore both interpretations:
-      | Parse Tree 1      | Parse Tree 2      |
-      | (1 + 2) * 3       | 1 + (2 * 3)       |
-    And both parse forests should be preserved
-    And the user can select the desired interpretation
+    Then the parse table has no conflicts
+    And the deterministic LR engine is selected
+    And the parse is complete with no diagnostics
+    And 0 complete readings are recorded
 
-  Scenario: Conflict resolution via precedence
-    Given a grammar with shift/reduce conflict
-    And precedence annotations resolve the conflict
-    When parsing encounters the conflict state
-    Then only the higher-precedence action should be taken
-    And no forking should occur
-    And the parse should complete deterministically
+  Scenario: A grammar without precedence keeps its conflicts
+    Given the ambiguous grammar
+    Then the parse table has conflicts
 
-  # ==============================================================================
-  # Scenario Group 5: Runtime Feature Selection
-  # ==============================================================================
+  @glr
+  Scenario: Ambiguous grammar with multiple valid parses
+    Given the ambiguous grammar
+    When I parse "1 + 2 * 3"
+    Then the streaming GLR engine is selected
+    And 2 complete readings are recorded
+    And the tree is ((1 + 2) * 3) or else (1 + (2 * 3))
 
-  Scenario: Feature flag enables GLR runtime
-    Given Cargo.toml contains `features = ["pure-rust", "glr"]`
-    When I compile the grammar
-    Then __private::parse() should use parser_v4::Parser
-    And not pure_parser::Parser
+  @no-glr
+  Scenario: A conflicted grammar without GLR uses the LR parser
+    Given the ambiguous grammar
+    When I parse "1 + 2 * 3"
+    Then the deterministic LR engine is selected
+    And 0 complete readings are recorded
+    And the tree is ((1 + 2) * 3) or else (1 + (2 * 3))
 
-  Scenario: Default feature uses tree-sitter C runtime
-    Given Cargo.toml contains only `Adze = "0.7"`
-    When I compile the grammar
-    Then the tree-sitter C backend should be used
-    And GLR behavior should be correct via C runtime
-
-  Scenario: Pure-rust without GLR uses simple LR
-    Given Cargo.toml contains `features = ["pure-rust"]`
-    And not the "glr" feature
-    When I compile a grammar without conflicts
-    Then pure_parser::Parser should be used
-    And parsing should work for LR-compatible grammars
-
-  # ==============================================================================
-  # Scenario Group 6: Error Cases
-  # ==============================================================================
-
-  Scenario: Grammar with conflicts but no resolution
-    Given a grammar with unresolved shift/reduce conflicts
-    And no precedence annotations
-    When I compile the grammar in GLR mode
-    Then the compiler should warn about conflicts
-    But should still generate a parser
-    And the GLR runtime should handle conflicts via forking
-
-  Scenario: Invalid precedence levels
-    Given a grammar with precedence level 1000
-    When I compile the grammar
-    Then the compiler should warn about unusually high precedence
-    But should accept it and encode correctly
+  # Errors
 
   Scenario: Empty input
-    Given any grammar
+    Given the arithmetic grammar
     When I parse ""
-    Then the parser should handle empty input gracefully
-    And return appropriate error or empty result
+    Then parsing fails at bytes 0..0
 
-  # ==============================================================================
-  # Scenario Group 7: Regression Tests
-  # ==============================================================================
+  Scenario: Empty input for a conflicted grammar
+    Given the ambiguous grammar
+    When I parse ""
+    Then parsing fails at bytes 0..0
 
-  Scenario: Python grammar state 0 bug (Issue #GLR-1)
-    Given the Python grammar with empty module rule
-    """python
-    module: REPEAT(_statement)
-    """
-    When I parse a Python file starting with "def"
-    Then state 0 should have both shift and reduce actions
-    And the GLR runtime should fork correctly
-    And the parse should succeed
+  # Regressions
 
-  Scenario: Arithmetic associativity regression
-    Given the arithmetic example grammar
-    When I parse "1 * 2 * 3"
-    Then this should NOT regress to right-associative
-    And should maintain left-associative behavior
-    And tests in example/src/arithmetic.rs should pass
+  # A module may hold no statements, so state 0 must accept the end of input as
+  # well as the first token of a statement.
+  Scenario: Python module with no statements
+    Given the Python grammar
+    When I parse ""
+    Then state 0 can both shift and reduce
+    And the parse is complete with no diagnostics
 
-  # ==============================================================================
-  # Acceptance Criteria for v0.7.0 Release
-  # ==============================================================================
-
-  # ✅ All tests in runtime/tests/test_action_decoding.rs pass
-  # ✅ All tests in example/src/arithmetic.rs pass (no #[ignore])
-  # ✅ Python grammar (273 symbols) parses correctly
-  # ✅ Feature flags work: default, pure-rust, pure-rust+glr
-  # ✅ No regressions in existing passing tests
-  # ✅ GLR fork/merge logic handles ambiguous grammars
-  # ✅ Precedence and associativity work correctly in all modes
-  # ✅ ARCHITECTURE_ISSUE_GLR_PARSER.md marked as resolved
+  @glr
+  Scenario: Python file starting with a function definition
+    Given the Python grammar
+    When I parse "def f():\n    pass\n"
+    Then the streaming GLR engine is selected
+    And the parse is complete with no diagnostics

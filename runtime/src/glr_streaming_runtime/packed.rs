@@ -8,9 +8,9 @@
 
 use super::*;
 use adze_ir::RuleId;
-use ahash::AHashMap;
 use smallvec::SmallVec;
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
 /// Totals over one complete subtree.
 #[derive(Clone, Copy, Default)]
@@ -140,8 +140,8 @@ pub(super) struct RootTrees<'a> {
     root: u32,
     recorded: bool,
     table_symbols: bool,
-    fields: AHashMap<usize, Vec<(u16, usize)>>,
-    nodes: AHashMap<u32, NodeTrees<'a>>,
+    fields: HashMap<usize, Vec<(u16, usize)>>,
+    nodes: HashMap<u32, NodeTrees<'a>>,
 }
 
 impl<'a> RootTrees<'a> {
@@ -165,8 +165,8 @@ impl<'a> RootTrees<'a> {
             root,
             recorded,
             table_symbols: false,
-            fields: AHashMap::new(),
-            nodes: AHashMap::new(),
+            fields: HashMap::new(),
+            nodes: HashMap::new(),
         };
         trees.table_symbols = !recorded
             && root_uses_table_symbols(
@@ -276,18 +276,24 @@ impl<'a> RootTrees<'a> {
         aliases_follow: bool,
     ) -> Result<Choice<'a>, GlrError> {
         let mut kept: SmallVec<[(Derivation<'a>, Built); 1]> = SmallVec::new();
+        // Positions in `kept` by children. Several rules can share a row.
+        let mut same_children: HashMap<&[u32], SmallVec<[usize; 1]>> = HashMap::new();
         let mut best: Option<(usize, SmallVec<[bool; 4]>)> = None;
         let mut reason: Option<SelectionReason> = None;
         for &(child_ids, rule) in derivations.iter() {
             let (built, follows) = self.derive(id, child_ids, rule, aliases_follow)?;
             // Over the same children, equal keys mean equal fields, aliases
             // and score, whichever tree each child takes.
-            if kept.iter().any(|((known_ids, _), known)| {
-                *known_ids == child_ids && built.contest_in(known, aliases_follow).1.is_none()
-            }) {
+            let rivals = same_children.entry(child_ids).or_default();
+            if rivals
+                .iter()
+                .filter_map(|&at| kept.get(at))
+                .any(|(_, known)| built.contest_in(known, aliases_follow).1.is_none())
+            {
                 continue;
             }
             let index = kept.len();
+            rivals.push(index);
             match best.as_ref().and_then(|(at, _)| kept.get(*at)) {
                 None => best = Some((index, follows)),
                 Some((_, known)) => {

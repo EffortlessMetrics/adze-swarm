@@ -285,7 +285,8 @@ adze doc src/lib.rs --output docs/grammar.md
 
 Without `--output` the command writes Markdown alone to standard output.
 For a project with several grammars, each gets a heading. Use `///` above
-the grammar module, types, variants and fields. Blank lines and Markdown
+the grammar module, types, variants and fields. Each documented type gets a
+heading with its name and a list of its documented members. Blank lines and Markdown
 indentation are preserved. Literal `#[doc = "..."]` attributes also work.
 Module lookup follows the parser generator. It handles the starter's
 `#[path = "grammar.rs"]` in `src/lib.rs`. Some nested `#[path]` declarations
@@ -315,6 +316,11 @@ that needs fixing. The numbers start at one. When an imported file fails,
 the next line points to the module declaration. For instance, a missing
 enum name produces `expected identifier`. Restore the name in
 `pub enum Expr` and repeat the check.
+
+All commands that read a grammar refuse source nested more than 4,096 levels
+deep, counting module files inside the files that import them. The error gives
+the position. A long run of tokens without a comma, semicolon or closing brace
+counts as nested, so split a very long expression into several.
 
 If `src/lib.rs` declares `mod rules;` and neither candidate exists,
 the error lists `src/rules.rs` and `src/rules/mod.rs`. Restore the intended file
@@ -355,8 +361,11 @@ for each grammar that the parser builder constructs.
 adze stats src/lib.rs
 ```
 
+Under the conflict count, each line names the rules that compete and the
+tokens where they do. See [Find conflicts](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/how-to/handle-precedence.md#find-conflicts).
+
 The counts depend on your grammar and the generator version. A conflict
-count alone does not tell you how an ambiguous input will parse. Test the
+alone does not tell you how an ambiguous input will parse. Test the
 expected tree for a specific expression.
 
 ### `version`
@@ -417,6 +426,14 @@ RUST_LOG=debug adze parse grammar.rs input.txt
 # Show only warnings and errors
 RUST_LOG=warn adze build
 ```
+
+### `ADZE_RUNNER_CACHE` and `ADZE_RUNNER_CACHE_DIR`
+
+These control the compiled dependencies that `adze parse` keeps on Linux and
+macOS. Set `ADZE_RUNNER_CACHE=off` to compile everything on each parse. Set
+`ADZE_RUNNER_CACHE_DIR` to a private directory to move them. The
+[CLI README](https://github.com/EffortlessMetrics/adze-swarm/blob/main/cli/README.md#static-runner-builds-and-cache-admission)
+has the default location, the size limit and what turns this off.
 
 ### `ADZE_EMIT_ARTIFACTS`
 
@@ -528,10 +545,12 @@ is not a general cure for a renderer-depth or process-resource failure.
 adze --verbose parse grammar.rs input.txt
 ```
 
-Each static parse currently creates a temporary runner and invokes Cargo.
-Executable reuse is unfinished under
-[#1067](https://github.com/EffortlessMetrics/adze-swarm/issues/1067); a second
-invocation is not a promised zero-Cargo cache hit. Applications that repeatedly
+Each static parse creates a temporary runner and invokes Cargo. The first
+one also compiles Adze and its dependencies. On Linux and macOS the CLI
+[keeps those](https://github.com/EffortlessMetrics/adze-swarm/blob/main/cli/README.md#static-runner-builds-and-cache-admission)
+for later parses. It always generates and compiles the parser from the
+current grammar. Reusing the finished runner is still open under
+[#1067](https://github.com/EffortlessMetrics/adze-swarm/issues/1067). Applications that repeatedly
 parse with an already compiled grammar can call `grammar::parse` or
 `grammar::parse_document` directly. No relative speed or GLR performance claim
 follows from this advice.

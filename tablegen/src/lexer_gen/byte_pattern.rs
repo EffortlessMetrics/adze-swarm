@@ -114,6 +114,11 @@ impl BytePattern {
                 // A required fraction needs the dot and at least one digit
                 // before a longer match can rule out a literal.
                 let integer_stop = if required { None } else { stop };
+                let integer = if required {
+                    quote! { None }
+                } else {
+                    quote! { Some(len) }
+                };
                 quote! {
                     let mut len = 0usize;
                     while (lexer_byte_at_rel(lexer, len) as u8).is_ascii_digit() {
@@ -123,7 +128,7 @@ impl BytePattern {
                     if len == 0 { return None; }
                     if lexer_byte_at_rel(lexer, len) != u32::from(b'.')
                         || !(lexer_byte_at_rel(lexer, len + 1) as u8).is_ascii_digit() {
-                        return (!#required).then_some(len);
+                        return #integer;
                     }
                     len += 2;
                     #stop
@@ -191,13 +196,16 @@ impl BytePattern {
             // first terminator, including the final two bytes of **/.
             Self::BlockComment => quote! {
                 if lexer_byte_at_rel(lexer, 0) != u32::from(b'/')
-                    || lexer_byte_at_rel(lexer, 1) != u32::from(b'*') {
+                    || lexer_byte_at_rel(lexer, 1) != u32::from(b'*')
+                    || !lexer_has(lexer, 4) {
                     return None;
                 }
                 let remaining = (*lexer_view(lexer)).input_len.saturating_sub(lexer_pos(lexer));
                 for pos in 3..remaining {
-                    if lexer_byte_at_rel(lexer, pos - 1) == u32::from(b'*')
-                        && lexer_byte_at_rel(lexer, pos) == u32::from(b'/') {
+                    // Read `pos` first, so that an unclosed comment is known
+                    // to depend on the whole rest of the input.
+                    if lexer_byte_at_rel(lexer, pos) == u32::from(b'/')
+                        && lexer_byte_at_rel(lexer, pos - 1) == u32::from(b'*') {
                         return Some(pos + 1);
                     }
                 }

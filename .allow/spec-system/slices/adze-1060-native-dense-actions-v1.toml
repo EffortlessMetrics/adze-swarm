@@ -51,7 +51,7 @@ shared_seams = [
     "tool/src/pure_rust_builder/build_pipeline.rs",
     "tool/src/pure_rust_builder.rs",
     "docs/reference/parser-engine-ownership.md",
-    "grammars/python/tests/decoder_ir.rs",
+    "grammars/python-subset/tests/decoder_ir.rs",
 ]
 forbidden_seams = ["glr-core", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
 

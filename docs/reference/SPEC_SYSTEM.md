@@ -132,6 +132,7 @@ python3 -B scripts/test_review_spec_system.py
 python3 -B scripts/review_spec_system.py
 python3 -B scripts/test_rehearse_spec_system.py
 python3 -B scripts/rehearse_spec_system.py
+python3 -B scripts/test_enforce_spec_system.py
 cargo run -q --locked -p xtask -- check-doc-artifacts --mode blocking
 cargo run -q --locked -p xtask -- check-spec-system --mode blocking
 ```
@@ -193,15 +194,18 @@ checks path ownership, requirement links and the pilot claim limits.
 
 The adapter reads the working tree, including uncommitted edits. Under
 `target/cargo-allow/`, `spec-graph.json` records the inputs, content digests,
-declarations, edges and findings. `spec-graph-worklist.json` contains
-repairs if validation failed. Otherwise it distinguishes requirements with
-outstanding implementation from those without a slice. A clean graph can
+declarations, edges and findings. `spec-graph-worklist.json` lists the
+repairs first. Unless a finding other than an overlap makes the graph
+unreliable, it also distinguishes requirements with outstanding
+implementation from those without a slice. A clean graph can
 have open work. The digest identifies these inputs only. For a receipt,
 also record the clean source commit and tree.
 
 Use `scripts/spec-system.sh explain ADZE-SPEC-0003` to inspect the original
 artifact fields and the attached `spec_graph`. For qualified requirements
 and slice IDs the wrapper returns the relevant declarations directly.
+An overlap elsewhere is printed to stderr and does not stop an explanation.
+Any other structural finding does.
 A failure in either inventory makes the full check fail even if the other
 report is complete. If bootstrap fails, check the command status and logs
 before reading output. The graph does not execute runtime proof commands.
@@ -237,6 +241,37 @@ per checkout because the wrapper also refreshes `target/cargo-allow/`.
 Review the [parity criteria](GOVERNANCE_PARITY_0.10.0.md#current-comparison-and-retirement-criteria)
 before changing either gate. No artifact here runs product proof.
 
+### Enforce the rehearsed rules
+
+The step **Enforce rehearsed structural rules** reads that comparison and
+fails the Source of Truth job on two things only.
+
+- A finding whose code has a case in `scripts/rehearse_spec_system.py`, except
+  `seam_overlap`. The log names the code and its repair.
+- A comparison that is missing, partial, or made from another commit.
+
+Every other finding is printed as `advisory` and does not fail the job. That
+includes lifecycle and freshness judgments and any structural code without a
+rehearsed case.
+
+Overlapping seams stay advisory for now. Two pull requests can each pass and
+still overlap once both have landed, and no pull request check reports it.
+Repair a reported overlap in the next change to either slice. Enforce the code
+only after a pull request check can show it to the author.
+
+To enforce a new code, add its case to the rehearsal first.
+Run the same check locally on a clean checkout.
+
+```bash
+out=$(mktemp -d)
+python3 -B scripts/review_spec_system.py --out "$out" || true
+python3 -B scripts/enforce_spec_system.py "$out"
+```
+
+The job runs after a push to main, so it reports a bad landing. It does not
+hold a pull request in the merge queue. Rollback is removal of this one step.
+The comparison and its artifacts stay.
+
 ### Rehearse the candidate blocking rules
 
 A rule can become blocking only after an invalid input has been shown to
@@ -254,10 +289,11 @@ Each case injects one fault for a rule listed in #919. The pinned check
 covers profile and ledger syntax, duplicate IDs, missing paths, kind and
 status vocabulary, unknown links and a file without its ID. The graph
 command covers requirement and slice schema, unknown requirements, claim
-transitions and two slices owning one path. Both commands must first pass
-on clean inputs. Each fault must produce a real exit of 1, a fresh report
-with the expected diagnostic and a clean exit of 0 with fresh evidence
-after restoration. The collector verifies the clean pinned inventory and
+transitions and two slices owning one path. Both commands must first run
+without findings, except overlaps that main already has. Each fault must
+produce a real exit of 1 and a fresh report with a new expected diagnostic.
+After restoration the command must return to its starting exit and findings
+with fresh evidence. The collector verifies the clean pinned inventory and
 compares both graph reports to a separate inspection. An absent tool is
 recorded separately and never counts as a pass.
 
@@ -270,8 +306,8 @@ rehearsing nothing. Run `python3 -B scripts/test_rehearse_spec_system.py`
 for the offline checks of the harness itself.
 
 Lifecycle, freshness, closeout and support-proof judgments have no case
-and stay advisory. A passing rehearsal is evidence for a promotion
-decision. It changes no gate.
+and stay advisory. The rehearsal itself is also advisory. Its case list
+decides which codes the enforcement step can block on.
 
 ### Registering an artifact
 
@@ -286,9 +322,9 @@ decision. It changes no gate.
    from implementation plans. The native registry retains all links,
    milestones, owners, claims and original statuses.
 3. Run the checks above. The profile is advisory. Review every finding and
-   repair item. `check-doc-artifacts` stays enforced pending verified
-   parity under #919. It validates the native registry, including its
-   historical goals. `check-spec-system` checks the derived view against
+   repair item. `check-doc-artifacts` stays enforced as the owner of the
+   [native registry contract](GOVERNANCE_PARITY_0.10.0.md#919-enforcement-record).
+   It validates the native registry, including its historical goals. `check-spec-system` checks the derived view against
    that registry and rejects mutable work state. The former
    `check-active-goal` command has no replacement because #920 removed its
    singleton premise. The
@@ -370,8 +406,8 @@ lane waits for a repository-wide position.
 
 Do not introduce a replacement singleton under `.adze/`, `.allow/` or any
 other root. `check-spec-system` fails when `active.toml` returns in either
-goal layout. The native registry check stays enforced until #919 moves its
-contract. See the [parity audit](GOVERNANCE_PARITY_0.10.0.md) for the
+goal layout. The native registry check stays enforced because it owns the
+contract that the pinned tool does not read. See the [parity audit](GOVERNANCE_PARITY_0.10.0.md) for the
 retirement record.
 
 ## Evidence and claims

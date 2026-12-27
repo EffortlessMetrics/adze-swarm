@@ -8,7 +8,7 @@
 use adze_glr_core::{Action, ParseRule, ParseTable, StateId, SymbolId};
 use adze_ir::RuleId;
 use adze_runtime::Token;
-use adze_runtime::glr_engine::{ForestNode, ForestNodeId, GLRConfig, GLREngine, ParseForest};
+use adze_runtime::glr_engine::{ForestNode, ForestNodeId, GLRConfig, GLREngine};
 use std::collections::BTreeMap;
 
 // ---------------------------------------------------------------------------
@@ -21,34 +21,38 @@ fn leak(table: ParseTable) -> &'static ParseTable {
 
 /// Minimal table: state 0 shifts on symbol 1 → state 1, state 1 accepts on symbol 0 (EOF).
 fn shift_accept_table() -> &'static ParseTable {
-    let mut t = ParseTable::default();
-    t.state_count = 2;
-    t.symbol_count = 2;
-    t.action_table = vec![
-        // state 0: no action on sym 0, shift(1) on sym 1
-        vec![vec![], vec![Action::Shift(StateId(1))]],
-        // state 1: accept on sym 0
-        vec![vec![Action::Accept], vec![]],
-    ];
-    t.goto_table = vec![vec![], vec![]];
+    let t = ParseTable {
+        state_count: 2,
+        symbol_count: 2,
+        action_table: vec![
+            // state 0: no action on sym 0, shift(1) on sym 1
+            vec![vec![], vec![Action::Shift(StateId(1))]],
+            // state 1: accept on sym 0
+            vec![vec![Action::Accept], vec![]],
+        ],
+        goto_table: vec![vec![], vec![]],
+        ..Default::default()
+    };
     leak(t)
 }
 
 /// Table that forks: state 0 has two shifts on symbol 1 (→ states 1 & 2).
 /// Both paths accept on EOF.
 fn fork_accept_table() -> &'static ParseTable {
-    let mut t = ParseTable::default();
-    t.state_count = 3;
-    t.symbol_count = 2;
-    t.action_table = vec![
-        vec![
-            vec![],
-            vec![Action::Shift(StateId(1)), Action::Shift(StateId(2))],
+    let t = ParseTable {
+        state_count: 3,
+        symbol_count: 2,
+        action_table: vec![
+            vec![
+                vec![],
+                vec![Action::Shift(StateId(1)), Action::Shift(StateId(2))],
+            ],
+            vec![vec![Action::Accept], vec![]],
+            vec![vec![Action::Accept], vec![]],
         ],
-        vec![vec![Action::Accept], vec![]],
-        vec![vec![Action::Accept], vec![]],
-    ];
-    t.goto_table = vec![vec![], vec![], vec![]];
+        goto_table: vec![vec![], vec![], vec![]],
+        ..Default::default()
+    };
     leak(t)
 }
 
@@ -57,9 +61,11 @@ fn fork_accept_table() -> &'static ParseTable {
 /// State 1: reduce rule 0 on EOF.
 /// State 2 (after goto): accept on EOF.
 fn reduce_table() -> &'static ParseTable {
-    let mut t = ParseTable::default();
-    t.state_count = 3;
-    t.symbol_count = 2;
+    let mut t = ParseTable {
+        state_count: 3,
+        symbol_count: 2,
+        ..Default::default()
+    };
     // nonterminal symbol id for S is SymbolId(2)
     t.nonterminal_to_index = BTreeMap::from([(SymbolId(2), 0)]);
     t.rules = vec![ParseRule {
@@ -84,11 +90,13 @@ fn reduce_table() -> &'static ParseTable {
 
 /// Table whose only action for every input is Error.
 fn error_only_table() -> &'static ParseTable {
-    let mut t = ParseTable::default();
-    t.state_count = 1;
-    t.symbol_count = 2;
-    t.action_table = vec![vec![vec![Action::Error], vec![Action::Error]]];
-    t.goto_table = vec![vec![]];
+    let t = ParseTable {
+        state_count: 1,
+        symbol_count: 2,
+        action_table: vec![vec![vec![Action::Error], vec![Action::Error]]],
+        goto_table: vec![vec![]],
+        ..Default::default()
+    };
     leak(t)
 }
 
@@ -240,14 +248,16 @@ fn parse_error_only_table_returns_syntax_error() {
 #[test]
 fn parse_with_no_valid_parse_returns_error() {
     // Table where shift leads to a dead-end (no accept, no reduce).
-    let mut t = ParseTable::default();
-    t.state_count = 2;
-    t.symbol_count = 2;
-    t.action_table = vec![
-        vec![vec![], vec![Action::Shift(StateId(1))]],
-        vec![vec![], vec![]], // state 1: dead end
-    ];
-    t.goto_table = vec![vec![], vec![]];
+    let t = ParseTable {
+        state_count: 2,
+        symbol_count: 2,
+        action_table: vec![
+            vec![vec![], vec![Action::Shift(StateId(1))]],
+            vec![vec![], vec![]], // state 1: dead end
+        ],
+        goto_table: vec![vec![], vec![]],
+        ..Default::default()
+    };
     let table = leak(t);
 
     let mut engine = GLREngine::new(table, GLRConfig::default());
@@ -266,13 +276,14 @@ fn parse_with_no_valid_parse_returns_error() {
 // ===========================================================================
 
 #[test]
-fn fork_produces_two_roots_when_both_paths_accept() {
+fn fork_paths_with_the_same_tree_share_one_root() {
     let table = fork_accept_table();
     let mut engine = GLREngine::new(table, GLRConfig::default());
     let tokens = vec![sym_token(1, 0, 1), eof_token(1)];
 
     let forest = engine.parse(&tokens).expect("should succeed");
-    assert_eq!(forest.root_count(), 2);
+    // Both paths only shift the token, so there is one tree and no ambiguity.
+    assert_eq!(forest.root_count(), 1);
 }
 
 #[test]
@@ -294,9 +305,11 @@ fn fork_limit_exceeded_returns_error() {
 #[test]
 fn merge_identical_stacks_deduplicates() {
     // Two identical shifts to the same state should merge into one stack.
-    let mut t = ParseTable::default();
-    t.state_count = 3;
-    t.symbol_count = 3;
+    let mut t = ParseTable {
+        state_count: 3,
+        symbol_count: 3,
+        ..Default::default()
+    };
     // state 0: two shifts on sym 1 both go to state 1
     t.action_table = vec![
         vec![
@@ -470,6 +483,7 @@ fn forest_node_id_is_debug() {
 fn forest_node_is_debug_and_clone() {
     let node = ForestNode {
         symbol: SymbolId(3),
+        is_token: false,
         children: vec![ForestNodeId(0)],
         range: 0..5,
     };
@@ -486,11 +500,13 @@ fn forest_node_is_debug_and_clone() {
 fn accept_with_no_prior_shift_is_harmless() {
     // Table where state 0 has Accept on symbol 1.
     // Accept without any nodes pushed is valid (empty parse, no root recorded).
-    let mut t = ParseTable::default();
-    t.state_count = 1;
-    t.symbol_count = 2;
-    t.action_table = vec![vec![vec![], vec![Action::Accept]]];
-    t.goto_table = vec![vec![]];
+    let t = ParseTable {
+        state_count: 1,
+        symbol_count: 2,
+        action_table: vec![vec![vec![], vec![Action::Accept]]],
+        goto_table: vec![vec![]],
+        ..Default::default()
+    };
     let table = leak(t);
 
     let mut engine = GLREngine::new(table, GLRConfig::default());
@@ -506,9 +522,11 @@ fn large_fork_within_limit_succeeds() {
     // Create a table where state 0 has 10 shifts on symbol 1 → states 1..=10,
     // and each of those states accepts on EOF.
     let n = 10;
-    let mut t = ParseTable::default();
-    t.state_count = n + 1;
-    t.symbol_count = 2;
+    let mut t = ParseTable {
+        state_count: n + 1,
+        symbol_count: 2,
+        ..Default::default()
+    };
     let mut actions_for_sym1: Vec<Action> = Vec::new();
     for i in 1..=n {
         actions_for_sym1.push(Action::Shift(StateId(i as u16)));
@@ -531,5 +549,6 @@ fn large_fork_within_limit_succeeds() {
     let tokens = vec![sym_token(1, 0, 1), eof_token(1)];
 
     let forest = engine.parse(&tokens).expect("should succeed with 10 forks");
-    assert_eq!(forest.root_count(), n);
+    // All paths build the same one-token tree.
+    assert_eq!(forest.root_count(), 1);
 }

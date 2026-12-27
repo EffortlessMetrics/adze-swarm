@@ -1,14 +1,16 @@
 //! Experimental incremental parsing of a complete GLR token stream.
 //!
 //! The cache belongs to one parser. Edits that keep all token kinds and byte
-//! spans can share the entire immutable forest, including its alternatives.
+//! spans share the entire immutable forest, including its alternatives. After
+//! any other edit the parser resumes from its state shortly before the first
+//! token that changed, so it processes that token and everything after it.
 //! Check [`IncrementalGLRParser::last_parse_status`] for a full reparse when
-//! tokens move, change kind, or cannot be matched to the previous parse.
+//! the first token changed or the previous parse cannot be used.
 //!
 //! This adapter is separate from generated document parsing.
 #![cfg_attr(feature = "strict_docs", allow(missing_docs))]
 
-use crate::glr_parser::GLRParser;
+use crate::glr_parser::{Checkpoint, GLRParser};
 use crate::subtree::Subtree;
 use adze_glr_core::ParseTable;
 use adze_ir::{Grammar, RuleId, SymbolId};
@@ -63,102 +65,13 @@ pub fn get_reuse_count() -> usize {
 pub struct IncrementalParseStatus {
     /// True when incremental parsing explicitly fell back to a full reparse.
     pub full_reparse_fallback: bool,
-    /// Reused terminal nodes in one derivation, counted once across forks.
+    /// Terminals of one derivation that were not parsed again, counted once
+    /// across forks.
     pub reused_node_count: usize,
     /// Invalidated byte ranges derived from incoming edits.
     pub invalidated_ranges: Vec<Range<usize>>,
     /// Optional machine-readable reason for fallback.
     pub fallback_reason: Option<&'static str>,
-}
-
-/// Helper function to tokenize source code for arithmetic grammar
-#[allow(dead_code)]
-fn tokenize_source(source: &[u8], _grammar: &Grammar) -> Vec<GLRToken> {
-    // Basic tokenization for arithmetic expressions
-    let mut tokens = Vec::new();
-    let mut position = 0;
-
-    while position < source.len() {
-        // Skip whitespace
-        while position < source.len() && source[position].is_ascii_whitespace() {
-            position += 1;
-        }
-
-        if position >= source.len() {
-            break;
-        }
-
-        let start = position;
-
-        // Number
-        if source[position].is_ascii_digit() {
-            while position < source.len() && source[position].is_ascii_digit() {
-                position += 1;
-            }
-            tokens.push(GLRToken {
-                symbol: SymbolId(1), // number
-                text: source[start..position].to_vec(),
-                start_byte: start,
-                end_byte: position,
-            });
-        }
-        // Plus
-        else if source[position] == b'+' {
-            position += 1;
-            tokens.push(GLRToken {
-                symbol: SymbolId(2), // plus
-                text: vec![b'+'],
-                start_byte: start,
-                end_byte: position,
-            });
-        }
-        // Mult
-        else if source[position] == b'*' {
-            position += 1;
-            tokens.push(GLRToken {
-                symbol: SymbolId(3), // mult
-                text: vec![b'*'],
-                start_byte: start,
-                end_byte: position,
-            });
-        }
-        // Minus
-        else if source[position] == b'-' {
-            position += 1;
-            tokens.push(GLRToken {
-                symbol: SymbolId(2), // treating as plus for simplicity
-                text: vec![b'-'],
-                start_byte: start,
-                end_byte: position,
-            });
-        }
-        // Left paren
-        else if source[position] == b'(' {
-            position += 1;
-            tokens.push(GLRToken {
-                symbol: SymbolId(4), // lparen
-                text: vec![b'('],
-                start_byte: start,
-                end_byte: position,
-            });
-        }
-        // Right paren
-        else if source[position] == b')' {
-            position += 1;
-            tokens.push(GLRToken {
-                symbol: SymbolId(5), // rparen
-                text: vec![b')'],
-                start_byte: start,
-                end_byte: position,
-            });
-        }
-        // Unknown - skip
-        else {
-            position += 1;
-        }
-    }
-
-    tokens
 }
 
 /// Experimental reparse hook for the `parser_v4` tree substrate.
@@ -263,6 +176,20 @@ impl ForestNode {
     }
 }
 
+// Free descendants in a loop. The derived drop uses a call frame per level.
+impl Drop for ForestNode {
+    fn drop(&mut self) {
+        let mut pending = std::mem::take(&mut self.alternatives);
+        while let Some(alternative) = pending.pop() {
+            for child in alternative.children {
+                if let Some(mut node) = Arc::into_inner(child) {
+                    pending.append(&mut node.alternatives);
+                }
+            }
+        }
+    }
+}
+
 /// An alternative parse for a forest node
 #[derive(Debug, Clone)]
 pub struct ForkAlternative {
@@ -280,19 +207,16 @@ pub struct ForkAlternative {
 /// prove that joining the corresponding subtrees is safe.
 #[derive(Debug)]
 pub struct ChunkIdentifier {
-    /// The previous forest for potential reuse
-    #[allow(dead_code)]
-    previous_forest: Option<Arc<ForestNode>>,
     /// Byte range of the edit
     edit_range: Range<usize>,
 }
 
 impl ChunkIdentifier {
+    /// The previous forest is not read. Only the edited range matters.
     pub fn new(previous_forest: Option<Arc<ForestNode>>, edit: &GLREdit) -> Self {
-        let edit_range = edit.old_range.clone();
+        let _ = previous_forest;
         Self {
-            previous_forest,
-            edit_range,
+            edit_range: edit.old_range.clone(),
         }
     }
 
@@ -344,10 +268,87 @@ impl ChunkIdentifier {
     }
 }
 
+const TOKEN_LAYOUT_CHANGED: &str = "token_layout_changed";
+
+/// All of a token that the fixed-token parser depends on.
+type TokenKey = (SymbolId, Range<usize>);
+
+/// Parser states along the previous token stream.
+struct Trail {
+    /// Tokens processed before each checkpoint, in ascending order.
+    checkpoints: Vec<(usize, Checkpoint)>,
+    /// Tokens between checkpoints.
+    interval: usize,
+    tokens: Vec<TokenKey>,
+}
+
+impl Trail {
+    /// A deep stack makes each checkpoint proportional to the input, so their
+    /// number is bounded and their spacing grows instead.
+    const MAX_CHECKPOINTS: usize = 64;
+
+    fn new() -> Self {
+        Self {
+            checkpoints: Vec::new(),
+            interval: 1,
+            tokens: Vec::new(),
+        }
+    }
+
+    /// Forget everything from the first changed token on. Returns how many
+    /// tokens need no processing, after moving `engine` to that point.
+    fn rewind(&mut self, tokens: &[GLRToken], engine: &mut GLRParser) -> usize {
+        let same = self
+            .tokens
+            .iter()
+            .zip(tokens)
+            .take_while(|((symbol, span), token)| {
+                *symbol == token.symbol
+                    && span.start == token.start_byte
+                    && span.end == token.end_byte
+            })
+            .count();
+        let kept = self.checkpoints.partition_point(|(at, _)| *at <= same);
+        self.checkpoints.truncate(kept);
+        let Some((at, checkpoint)) = self.checkpoints.last() else {
+            return 0;
+        };
+        engine.resume(checkpoint);
+        self.tokens.truncate(*at);
+        *at
+    }
+
+    fn record(&mut self, processed: usize, engine: &GLRParser) {
+        if processed == 0 || !processed.is_multiple_of(self.interval) {
+            return;
+        }
+        if self
+            .checkpoints
+            .last()
+            .is_some_and(|(at, _)| *at >= processed)
+        {
+            return;
+        }
+        if self.checkpoints.len() == Self::MAX_CHECKPOINTS {
+            self.interval *= 2;
+            let interval = self.interval;
+            self.checkpoints
+                .retain(|(at, _)| at.is_multiple_of(interval));
+            if !processed.is_multiple_of(interval) {
+                return;
+            }
+        }
+        self.checkpoints.push((processed, engine.checkpoint()));
+    }
+}
+
 /// GLR-aware incremental parser
 pub struct IncrementalGLRParser {
-    grammar: Grammar,
+    engine: GLRParser,
+    /// The state before any token.
+    start: Checkpoint,
     table: ParseTable,
+    trail: Trail,
     previous_forest: Option<Arc<ForestNode>>,
     layout: Option<Vec<(SymbolId, Range<usize>)>>,
     last_parse_status: IncrementalParseStatus,
@@ -358,9 +359,6 @@ pub struct IncrementalGLRParser {
 struct ForkTracker {
     /// Maps fork IDs to their parent forks
     fork_parents: HashMap<usize, usize>,
-    /// Maps fork IDs to their merge points
-    #[allow(dead_code)]
-    fork_merges: HashMap<usize, Vec<usize>>,
     /// Active fork IDs
     active_forks: HashSet<usize>,
     /// Next fork ID to assign
@@ -371,7 +369,6 @@ impl ForkTracker {
     pub(crate) fn new() -> Self {
         Self {
             fork_parents: HashMap::new(),
-            fork_merges: HashMap::new(),
             active_forks: HashSet::new(),
             next_fork_id: 0,
         }
@@ -389,20 +386,6 @@ impl ForkTracker {
         self.active_forks.insert(fork_id);
         fork_id
     }
-
-    /// Record a fork merge
-    #[allow(dead_code)]
-    pub(crate) fn merge_forks(&mut self, fork1: usize, fork2: usize, merge_point: usize) {
-        self.fork_merges.entry(fork1).or_default().push(merge_point);
-        self.fork_merges.entry(fork2).or_default().push(merge_point);
-    }
-
-    /// Get all forks affected by an edit
-    #[allow(dead_code)]
-    pub(crate) fn get_affected_forks(&self, _edit: &GLREdit) -> HashSet<usize> {
-        // For now, conservatively mark all active forks as potentially affected
-        self.active_forks.clone()
-    }
 }
 
 impl IncrementalGLRParser {
@@ -418,9 +401,12 @@ impl IncrementalGLRParser {
         table: ParseTable,
         previous_forest: Option<Arc<ForestNode>>,
     ) -> Self {
+        let engine = GLRParser::new(table.clone(), grammar);
         Self {
-            grammar,
+            start: engine.checkpoint(),
+            engine,
             table,
+            trail: Trail::new(),
             previous_forest,
             layout: None,
             last_parse_status: IncrementalParseStatus::default(),
@@ -437,8 +423,11 @@ impl IncrementalGLRParser {
     /// With edits, reuse an immutable forest only when this parser has already
     /// parsed exactly the same token kinds and byte positions. A change in
     /// spelling alone cannot affect the fixed-token parser, which only uses
-    /// the length of each UTF-8 token text. Every other edit takes a full
-    /// parse and records a fallback, including attempts that return an error.
+    /// the length of each UTF-8 token text. After any other edit, keep the
+    /// parser state from before the first changed token. When no token can be
+    /// kept, take a full parse and record a fallback. The status describes an
+    /// attempt that returns an error in the same way, but nothing from it can
+    /// be reused later.
     pub fn parse_incremental(
         &mut self,
         tokens: &[GLRToken],
@@ -449,6 +438,7 @@ impl IncrementalGLRParser {
             ..Default::default()
         };
 
+        let mut resumable = false;
         if edits.is_empty() {
             self.last_parse_status.fallback_reason = Some("fresh_parse_no_edits");
         } else {
@@ -461,6 +451,7 @@ impl IncrementalGLRParser {
                     return Ok(forest);
                 }
                 Err(reason) => {
+                    resumable = reason == TOKEN_LAYOUT_CHANGED;
                     self.last_parse_status.full_reparse_fallback = true;
                     self.last_parse_status.fallback_reason = Some(reason);
                 }
@@ -470,7 +461,25 @@ impl IncrementalGLRParser {
         // Never let a failed attempt leave a reusable prior snapshot.
         self.previous_forest = None;
         self.layout = None;
-        let forest = self.parse_fresh(tokens)?;
+        let mut trail = std::mem::replace(&mut self.trail, Trail::new());
+        if !resumable {
+            trail = Trail::new();
+        }
+        validate_tokens(tokens)?;
+        let kept = trail.rewind(tokens, &mut self.engine);
+        if kept == 0 {
+            trail = Trail::new();
+            self.engine.resume(&self.start);
+        }
+        // The kept tokens saved work even if a later token fails.
+        if kept > 0 {
+            self.last_parse_status.full_reparse_fallback = false;
+            self.last_parse_status.fallback_reason = None;
+            self.last_parse_status.reused_node_count = kept;
+            SUBTREE_REUSE_COUNT.fetch_add(kept, Ordering::SeqCst);
+        }
+        let forest = self.parse_from(tokens, kept, &mut trail)?;
+        self.trail = trail;
         self.layout = terminal_layout(&forest, tokens, &self.table);
         self.previous_forest = Some(Arc::clone(&forest));
         Ok(forest)
@@ -504,7 +513,7 @@ impl IncrementalGLRParser {
                     && span.len() == token.text.len()
             })
         {
-            return Err("token_layout_changed");
+            return Err(TOKEN_LAYOUT_CHANGED);
         }
         if tokens.iter().any(|t| std::str::from_utf8(&t.text).is_err()) {
             return Err("invalid_token_text");
@@ -512,21 +521,23 @@ impl IncrementalGLRParser {
         Ok(Arc::clone(forest))
     }
 
-    fn parse_fresh(&self, tokens: &[GLRToken]) -> Result<Arc<ForestNode>, String> {
-        let mut parser = GLRParser::new(self.table.clone(), self.grammar.clone());
-        let mut total_bytes = 0;
-        for token in tokens {
-            let text = std::str::from_utf8(&token.text)
-                .map_err(|e| format!("Invalid UTF-8 in token at byte {}: {e}", token.start_byte))?;
-            if token.start_byte < total_bytes
-                || token.start_byte.checked_add(text.len()) != Some(token.end_byte)
-            {
-                return Err(format!("Invalid token range at byte {}", token.start_byte));
-            }
+    /// Process `tokens` after the first `kept`, which the engine has seen.
+    fn parse_from(
+        &mut self,
+        tokens: &[GLRToken],
+        kept: usize,
+        trail: &mut Trail,
+    ) -> Result<Arc<ForestNode>, String> {
+        let parser = &mut self.engine;
+        for (index, token) in tokens.iter().enumerate().skip(kept) {
+            trail.record(index, parser);
+            let text = token_text(token)?;
             parser.process_token(token.symbol, text, token.start_byte);
-            total_bytes = token.end_byte;
+            let key = (token.symbol, token.start_byte..token.end_byte);
+            trail.tokens.push(key);
         }
-        parser.process_eof(total_bytes);
+        trail.record(tokens.len(), parser);
+        parser.process_eof(tokens.last().map_or(0, |token| token.end_byte));
         let trees = parser
             .finish_all_alternatives()
             .map_err(|e| format!("Parse error: {e}"))?;
@@ -558,6 +569,25 @@ impl IncrementalGLRParser {
             cached_subtree: None,
         }))
     }
+}
+
+fn token_text(token: &GLRToken) -> Result<&str, String> {
+    std::str::from_utf8(&token.text)
+        .map_err(|e| format!("Invalid UTF-8 in token at byte {}: {e}", token.start_byte))
+}
+
+fn validate_tokens(tokens: &[GLRToken]) -> Result<(), String> {
+    let mut total_bytes = 0;
+    for token in tokens {
+        let text = token_text(token)?;
+        if token.start_byte < total_bytes
+            || token.start_byte.checked_add(text.len()) != Some(token.end_byte)
+        {
+            return Err(format!("Invalid token range at byte {}", token.start_byte));
+        }
+        total_bytes = token.end_byte;
+    }
+    Ok(())
 }
 
 // The fixed-token GLR parser stores symbols and ranges, never token text.
@@ -622,30 +652,44 @@ fn forest_from_subtree(
     fork_id: usize,
     tokens: &[GLRToken],
 ) -> Arc<ForestNode> {
+    struct Open<'a> {
+        subtree: &'a Arc<Subtree>,
+        first_token: usize,
+        children: Vec<Arc<ForestNode>>,
+    }
+    let open = |subtree, first_token| Open {
+        subtree,
+        first_token,
+        children: Vec::new(),
+    };
+
     // Adjacent terminals can share a byte boundary, and synthetic tokens can
     // have zero width. Track terminal order separately for each derivation.
-    fn walk(
-        subtree: &Arc<Subtree>,
-        fork_id: usize,
-        tokens: &[GLRToken],
-        cursor: &mut usize,
-    ) -> Arc<ForestNode> {
-        let start = *cursor;
-        let children = subtree
-            .children
-            .iter()
-            .map(|edge| walk(&edge.subtree, fork_id, tokens, cursor))
-            .collect();
+    let mut cursor = 0;
+    let mut current = open(subtree, cursor);
+    // The ancestors of `current`. A left-recursive rule adds a level per
+    // item, so long input must not use the call stack.
+    let mut ancestors: Vec<Open<'_>> = Vec::new();
+    loop {
+        if let Some(edge) = current.subtree.children.get(current.children.len()) {
+            ancestors.push(std::mem::replace(&mut current, open(&edge.subtree, cursor)));
+            continue;
+        }
+        let Open {
+            subtree,
+            first_token,
+            children,
+        } = current;
         let byte_range = subtree.node.byte_range.clone();
         if subtree.children.is_empty()
-            && tokens.get(start).is_some_and(|token| {
+            && tokens.get(first_token).is_some_and(|token| {
                 token.symbol == subtree.node.symbol_id
                     && byte_range == (token.start_byte..token.end_byte)
             })
         {
-            *cursor += 1;
+            cursor += 1;
         }
-        Arc::new(ForestNode {
+        let node = Arc::new(ForestNode {
             symbol: subtree.node.symbol_id,
             alternatives: vec![ForkAlternative {
                 fork_id,
@@ -654,11 +698,15 @@ fn forest_from_subtree(
                 subtree: Arc::clone(subtree),
             }],
             byte_range,
-            token_range: start..*cursor,
+            token_range: first_token..cursor,
             cached_subtree: Some(Arc::clone(subtree)),
-        })
+        });
+        let Some(parent) = ancestors.pop() else {
+            return node;
+        };
+        current = parent;
+        current.children.push(node);
     }
-    walk(subtree, fork_id, tokens, &mut 0)
 }
 
 #[cfg(test)]
@@ -815,10 +863,5 @@ mod tests {
 
         assert_eq!(tracker.fork_parents[&fork1], fork0);
         assert_eq!(tracker.fork_parents[&fork2], fork0);
-
-        // Record a merge
-        tracker.merge_forks(fork1, fork2, 100);
-        assert!(tracker.fork_merges[&fork1].contains(&100));
-        assert!(tracker.fork_merges[&fork2].contains(&100));
     }
 }

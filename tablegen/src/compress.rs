@@ -10,6 +10,9 @@ use adze_glr_core::{Action, ParseTable};
 use adze_ir::{StateId, SymbolId};
 use std::collections::BTreeMap;
 
+/// Merge of compatible parser states for tables over the native size limit.
+#[doc(hidden)]
+pub mod state_merge;
 mod validation;
 
 /// Compressed parse table representation

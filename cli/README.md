@@ -199,7 +199,9 @@ adze doc src/grammar.rs
 adze doc src/lib.rs --output docs/grammar.md
 ```
 
-The first command prints Markdown to stdout. The second follows the
+Each documented item gets a heading with its name, followed by a
+list of its documented variants and fields. The first command prints
+Markdown to stdout. The second follows the
 modules in `src/lib.rs` and creates the `docs` directory if needed. Use a
 separate file for the output. Invalid or missing modules stop generation
 before the command replaces existing documentation.
@@ -241,6 +243,12 @@ directly and run `cargo test` with the features you intend to ship.
 Pass the file that declares a single top-level `#[adze::grammar(...)]` module.
 For the starter this is `src/grammar.rs`. The crate entry point `src/lib.rs`
 imports that module and works for `check`, `stats`, `doc` and `build`.
+
+`adze parse` compiles that file as a crate of its own. If it is `src/lib.rs`
+with a `pub` grammar module, the crate's other modules can use `crate::` paths
+as usual. The temporary crate depends only on `adze`, so a file that uses
+another package does not compile there. Call the grammar's `parse()` from a
+test or an example in your project instead.
 
 Static `adze parse` output is still advisory. The default `tree`, `json`,
 `sexp`, `dot`, and document projection modes compile a temporary
@@ -383,9 +391,32 @@ console or installed-package proof.
 
 ## Static runner builds and cache admission
 
-Static parsing currently builds a temporary runner through Cargo on every
-invocation. Changing the input always parses fresh. Progress messages go to
-stderr; document output owns stdout.
+Static parsing builds a temporary runner through Cargo on every invocation.
+The parser is always generated and compiled from the current grammar files,
+so an edited grammar never runs with an earlier parser. Changing the input
+always parses fresh. Progress messages go to stderr; document output owns
+stdout.
+
+The first parse also compiles Adze and its dependencies, which takes most of
+the time. On Linux and macOS the CLI keeps those compiled dependencies for
+later parses, and Cargo checks that each one is current before using it.
+
+- **Location:** `$XDG_CACHE_HOME/adze`, or `~/.cache/adze` on Linux and
+  `~/Library/Caches/adze` on macOS. Set `ADZE_RUNNER_CACHE_DIR` to move it.
+  The directory must be private to you, and other users must not be able to
+  write to its parents. On Linux it must also allow programs to run.
+  Otherwise the CLI compiles everything on each parse.
+- **Size:** about 400 MB for one toolchain. The CLI empties the directory
+  before a parse if it holds more than 2 GiB and no other parse is using it.
+  You can delete it whenever no parse is running.
+- **Turning it off:** set `ADZE_RUNNER_CACHE=off`.
+- **Your own target directory:** if you set `CARGO_TARGET_DIR`,
+  `CARGO_BUILD_TARGET_DIR` or `build.target-dir` in a Cargo configuration
+  file, the CLI builds there instead. A configuration file that uses `include`
+  also turns the kept dependencies off.
+
+Windows compiles the dependencies on each parse, because the CLI cannot yet
+check that a Windows directory is private. `CARGO_TARGET_DIR` works there too.
 
 If the temporary parser fails to build, check the reported grammar file
 with `adze check src/grammar.rs`. For example, an undefined operand in
