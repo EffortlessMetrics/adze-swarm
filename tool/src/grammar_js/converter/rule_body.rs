@@ -64,7 +64,7 @@ impl GrammarJsConverter {
                 grammar,
                 lhs,
                 content,
-                Some(PrecedenceKind::Static(*value as i16)),
+                Some(PrecedenceKind::Dynamic(*value as i16)),
                 None,
             ),
         }

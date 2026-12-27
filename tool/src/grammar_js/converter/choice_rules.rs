@@ -383,7 +383,7 @@ impl GrammarJsConverter {
                 ),
                 JsRule::PrecDynamic { value, content } if nested => (
                     &**content,
-                    Some(PrecedenceKind::Static(*value as i16)),
+                    Some(PrecedenceKind::Dynamic(*value as i16)),
                     None,
                 ),
                 _ => (member, None, None),
@@ -678,6 +678,67 @@ mod tests {
         let rule = &grammar.rules[&source_file][0];
         assert_eq!(rule.precedence, Some(PrecedenceKind::Static(5)));
         assert_eq!(rule.associativity, Some(Associativity::Right));
+    }
+
+    #[test]
+    fn dynamic_scores_stay_apart_from_static_levels_and_unscored_rules() {
+        let pair = || {
+            Box::new(JsRule::Seq {
+                members: vec![
+                    JsRule::Symbol { name: "a".into() },
+                    JsRule::Symbol { name: "a".into() },
+                ],
+            })
+        };
+        let mut grammar_js = GrammarJs::new("test".to_string());
+        for (name, rule) in [
+            (
+                "source_file",
+                JsRule::Seq {
+                    members: ["plain", "scored", "lowered", "twin"]
+                        .map(|name| JsRule::Symbol { name: name.into() })
+                        .into(),
+                },
+            ),
+            ("plain", *pair()),
+            (
+                "scored",
+                JsRule::PrecDynamic {
+                    value: 1,
+                    content: pair(),
+                },
+            ),
+            (
+                "lowered",
+                JsRule::PrecDynamic {
+                    value: -1,
+                    content: pair(),
+                },
+            ),
+            (
+                "twin",
+                JsRule::PrecDynamic {
+                    value: 1,
+                    content: pair(),
+                },
+            ),
+            ("a", JsRule::Pattern { value: "a+".into() }),
+        ] {
+            grammar_js.rules.insert(name.into(), rule);
+        }
+
+        let grammar = GrammarJsConverter::new(grammar_js).convert().unwrap();
+        let rule = |name| &grammar.rules[&grammar.find_symbol_by_name(name).unwrap()][0];
+        assert_eq!(rule("plain").precedence, None);
+        assert_eq!(rule("scored").precedence, Some(PrecedenceKind::Dynamic(1)));
+        assert_eq!(
+            rule("lowered").precedence,
+            Some(PrecedenceKind::Dynamic(-1))
+        );
+        // A production slot carries one score for every rule that shares it.
+        assert_eq!(rule("scored").production_id, rule("twin").production_id);
+        assert_ne!(rule("scored").production_id, rule("plain").production_id);
+        assert_ne!(rule("scored").production_id, rule("lowered").production_id);
     }
 
     #[test]

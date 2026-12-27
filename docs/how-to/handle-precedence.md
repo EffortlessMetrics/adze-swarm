@@ -69,6 +69,47 @@ attribute so addition stays below multiplication. To change the grouping,
 replace the original attribute. Run the check again, then run `cargo test`
 in `calc`. The check validates the grammar and the tests verify its behavior.
 
+## Prefer one reading of ambiguous input
+
+Levels remove a choice when the parser is generated. Some choices depend on
+what follows. In `a * b;` the first name could start a pointer declaration
+or a product. Score the reading you prefer with `#[adze::prec_dynamic(1)]`.
+
+```rust
+#[adze::language]
+#[derive(Debug, PartialEq, Eq)]
+pub enum Statement {
+    Multiply(
+        Value,
+        #[adze::leaf(text = "*")] (),
+        Value,
+        #[adze::leaf(text = ";")] (),
+    ),
+    #[adze::prec_dynamic(1)]
+    Declare(
+        Name,
+        #[adze::leaf(text = "*")] (),
+        Name,
+        #[adze::leaf(text = ";")] (),
+    ),
+}
+
+pub struct Value {
+    pub name: Name,
+}
+```
+
+The GLR parser keeps both readings and selects the tree whose rules have the
+highest total. A rule without a score counts as zero, and a negative score
+makes a reading less likely. Scores run from -128 to 127. A rule can have
+either a score or one of the level attributes. Error-free trees are still
+preferred over recovered ones.
+
+Enable the `glr` feature. Without it the parser follows a single path and
+ignores the score. The
+[tests](../../runtime/tests/dynamic_precedence.rs) check a positive and a
+negative score on the same input.
+
 ## Reject chained comparisons
 
 A rule with an expression on each side of `<` can accept another comparison

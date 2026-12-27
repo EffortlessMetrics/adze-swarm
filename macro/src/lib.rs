@@ -129,6 +129,39 @@ pub fn prec_right(
 }
 
 #[proc_macro_attribute]
+/// Score a rule for choosing between complete readings of ambiguous input.
+///
+/// Unlike [`prec`](macro@prec), this does not remove a choice when the parser
+/// is generated. The GLR parser keeps every reading and selects the tree whose
+/// rules have the highest total. The score can be from -128 to 127, and a rule
+/// without one counts as zero. A rule takes either a score or one of the other
+/// precedence attributes.
+///
+/// Here `a * b;` can declare `b` as a pointer or multiply two values. With the
+/// `glr` feature, `statements::parse("a * b;")` returns `Declare`.
+///
+/// ```rust,ignore
+/// #[adze::grammar("statements")]
+/// mod statements {
+///     #[adze::language]
+///     pub enum Statement {
+///         #[adze::prec_dynamic(1)]
+///         Declare(Name, #[adze::leaf(text = "*")] (), Name, #[adze::leaf(text = ";")] ()),
+///         Multiply(Value, #[adze::leaf(text = "*")] (), Value, #[adze::leaf(text = ";")] ()),
+///     }
+///
+///     pub struct Name(#[adze::leaf(pattern = r"[a-z]+")] String);
+///     pub struct Value(Name);
+/// }
+/// ```
+pub fn prec_dynamic(
+    _attr: proc_macro::TokenStream,
+    item: proc_macro::TokenStream,
+) -> proc_macro::TokenStream {
+    item
+}
+
+#[proc_macro_attribute]
 /// Parse a separator between elements of a `Vec<T>` field.
 ///
 /// Give the separator as a type, optionally annotated with [`leaf`](macro@leaf).

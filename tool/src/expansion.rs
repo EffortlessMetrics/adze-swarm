@@ -594,10 +594,11 @@ fn gen_field(
 }
 
 /// One precedence annotation on a struct or enum variant. A plain `prec` sets
-/// the level without choosing left or right associativity.
+/// the level without choosing left or right associativity. `prec_dynamic`
+/// scores the rule at parse time and leaves the conflict in the table.
 struct Precedence {
     kind: &'static str,
-    value: u32,
+    value: i64,
 }
 
 impl Precedence {
@@ -611,6 +612,8 @@ impl Precedence {
                 ("prec_left", "PREC_LEFT", "left-associative precedence")
             } else if attr.path() == &syn::parse_quote!(adze::prec_right) {
                 ("prec_right", "PREC_RIGHT", "right-associative precedence")
+            } else if attr.path() == &syn::parse_quote!(adze::prec_dynamic) {
+                ("prec_dynamic", "PREC_DYNAMIC", "dynamic precedence")
             } else {
                 return None;
             };
@@ -620,15 +623,26 @@ impl Precedence {
             return Ok(None);
         };
         if let Some((extra, other, ..)) = annotations.next() {
+            let choices = if [name, other].contains(&"prec_dynamic") {
+                "prec, prec_left, prec_right, and prec_dynamic"
+            } else {
+                "prec, prec_left, and prec_right"
+            };
             return Err(syn::Error::new(
                 extra.span(),
                 format!(
-                    "only one of prec, prec_left, and prec_right can be specified, but found: {name}, {other}. Keep a single precedence attribute on this rule."
+                    "only one of {choices} can be specified, but found: {name}, {other}. Keep a single precedence attribute on this rule."
                 ),
             ));
         }
 
         let expr: Expr = attr.parse_args()?;
+        if kind == "PREC_DYNAMIC" {
+            return Ok(Some(Self {
+                kind,
+                value: dynamic_score(&expr)?,
+            }));
+        }
         let Expr::Lit(ExprLit {
             lit: Lit::Int(i), ..
         }) = expr
@@ -646,8 +660,35 @@ impl Precedence {
                 format!("Invalid integer literal for {description}: {e} (must be a valid u32)"),
             )
         })?;
-        Ok(Some(Self { kind, value }))
+        Ok(Some(Self {
+            kind,
+            value: i64::from(value),
+        }))
     }
+}
+
+/// Read a signed score. The native action record stores it in eight bits.
+fn dynamic_score(expr: &Expr) -> syn::Result<i64> {
+    let (negative, literal) = match expr {
+        Expr::Unary(unary) if matches!(unary.op, syn::UnOp::Neg(_)) => (true, &*unary.expr),
+        other => (false, other),
+    };
+    let magnitude = match literal {
+        Expr::Lit(ExprLit {
+            lit: Lit::Int(value),
+            ..
+        }) => value.base10_parse::<i64>().ok(),
+        _ => None,
+    };
+    magnitude
+        .map(|value| if negative { -value } else { value })
+        .filter(|&value| i8::try_from(value).is_ok())
+        .ok_or_else(|| {
+            syn::Error::new(
+                expr.span(),
+                "Expected integer literal for dynamic precedence. Use #[adze::prec_dynamic(1)] with a score from -128 to 127.",
+            )
+        })
 }
 
 /// Determine if an enum variant should be inlined directly into the parent enum's CHOICE
@@ -656,7 +697,7 @@ impl Precedence {
 /// Inlining Rules (from ADR-0003):
 /// 1. Explicit opt-out: #[adze::no_inline] → do NOT inline
 /// 2. Unit variants: → do NOT inline (backward compatibility)
-/// 3. Precedence attributes: #[prec], #[prec_left], #[prec_right] → do NOT inline (backward compatibility)
+/// 3. Precedence attributes: #[prec], #[prec_left], #[prec_right], #[prec_dynamic] → do NOT inline (backward compatibility)
 /// 4. Single-field non-leaf wrapper variants: → do NOT inline (preserves
 ///    reduce/reduce variant identity)
 /// 5. A field plus skipped metadata still needs a named node for extraction.

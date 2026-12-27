@@ -894,6 +894,7 @@ fn gen_struct_or_variant(
                 a.path() == &syn::parse_quote!(adze::prec)
                     || a.path() == &syn::parse_quote!(adze::prec_left)
                     || a.path() == &syn::parse_quote!(adze::prec_right)
+                    || a.path() == &syn::parse_quote!(adze::prec_dynamic)
             });
         let mut skipped = 0;
         fields

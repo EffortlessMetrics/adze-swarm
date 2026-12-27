@@ -93,6 +93,7 @@ See [Grammar examples](grammar-examples.md) for more tested shapes.
 | `try_transform` on a leaf | Accepts a conversion that returns `Result`. An error preserves the token range. | [Fallible conversion](parser-cookbook.md#fallible-numeric-conversion) |
 | `#[adze::extra]` | Defines whitespace/comments or other skipped tokens. | Covered by parser proof; scanner-heavy uses may be experimental |
 | `#[adze::prec_left(...)]`, `#[adze::prec_right(...)]` | Defines precedence/associativity for expression grammars. | Stable for documented arithmetic shapes |
+| `#[adze::prec_dynamic(...)]` | Scores a rule from -128 to 127. The GLR parser selects the complete tree with the highest total. | Unstable. Needs the `glr` feature |
 
 See [Getting Started](../tutorials/getting-started.md) and the
 [Parser Cookbook](./parser-cookbook.md) for complete examples.

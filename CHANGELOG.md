@@ -32,6 +32,11 @@ for publication and install verification.
   and the nullable start flag.
 
 ### Added
+- `#[adze::prec_dynamic(n)]` scores a rule so the GLR parser can choose
+  between complete readings of ambiguous input. See
+  [Set and test operator precedence](./docs/how-to/handle-precedence.md#prefer-one-reading-of-ambiguous-input)
+  (#876). Where the importer keeps `prec.dynamic`, it now scores the rule. It no longer
+  resolves a conflict during generation, so such a grammar can need `glr`.
 - `GrammarLexer::try_next_token` distinguishes end of input from a byte that
   matches no token. Use `LexError.position` to locate the error (#1511).
 - The [configuration sample](./samples/config-dsl/README.md) walks through a
@@ -96,7 +101,7 @@ for publication and install verification.
 - **Release tooling**: the xtask release-install dry run no longer overflows the Windows main-thread stack (#1098), and the QUICK_START guide's examples compile and are compile-tested (#1100)
 
 ### Known limitations
-- Nested grammar support is bounded: `ALIAS` is rejected rather than implemented, and dynamic precedence (`PREC_DYNAMIC`) is approximated (#1076).
+- Nested grammar support is bounded: `ALIAS` is rejected rather than implemented, and dynamic precedence (`PREC_DYNAMIC`) is kept on a whole rule and on members of a nested choice, and dropped elsewhere (#1076).
 - Unit leaf variants (for example a keyword-only enum variant) still have no token-root extraction; variant-level leaves with fields are supported (#1107).
 - Check the [Linux and Windows installation results](https://github.com/EffortlessMetrics/adze-swarm/issues/880)
   for the exact candidate. A local registry rehearsal only covers the tested revision.
