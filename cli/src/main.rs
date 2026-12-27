@@ -1253,14 +1253,18 @@ fn run_static_parse_runner(
         #[cfg(any(target_os = "linux", windows))]
         bootstrap: std::env::current_exe().context(runner_invocation::ProcessFailure)?,
     };
-    let library = selected.public.then_some(grammar.as_path());
+    let library = selected.library.then_some(grammar.as_path());
     let spec = runner_cache::RunnerSpec {
         grammar: &grammar,
         module: &selected.module,
         package: &selected.package,
         cargo_toml: parse_runner_cargo_toml(&selected.package, library)?,
         build_rs: parse_runner_build_rs(&grammar),
-        main_rs: parse_runner_main_rs(&grammar, &selected.module, selected.public),
+        main_rs: parse_runner_main_rs(
+            &grammar,
+            &selected.module,
+            library.map(|_| selected.package.as_str()),
+        ),
     };
 
     // Production lookup and build both refuse before cache storage access.
@@ -1362,13 +1366,20 @@ fn run_static_parse_runner_uncached(
         .then(runner_cache::cache_root)
         .flatten()
         .and_then(|root| runner_build_dir::RunnerBuildDir::claim(&root, spec.package));
-    let cargo_toml = match &build_dir {
-        Some(build_dir) => parse_runner_cargo_toml(build_dir.package(), library)?,
-        None => spec.cargo_toml.clone(),
+    let (cargo_toml, main_rs) = match &build_dir {
+        Some(build_dir) => (
+            parse_runner_cargo_toml(build_dir.package(), library)?,
+            parse_runner_main_rs(
+                spec.grammar,
+                spec.module,
+                library.map(|_| build_dir.package()),
+            ),
+        ),
+        None => (spec.cargo_toml.clone(), spec.main_rs.clone()),
     };
     fs::write(runner.path().join("Cargo.toml"), cargo_toml)?;
     fs::write(runner.path().join("build.rs"), &spec.build_rs)?;
-    fs::write(src_dir.join("main.rs"), &spec.main_rs)?;
+    fs::write(src_dir.join("main.rs"), main_rs)?;
 
     use std::io::Write as _;
     let _ = writeln!(
@@ -1475,7 +1486,7 @@ fn static_parse_runner_error(
         .any(|code| root_cause.starts_with(code));
     let root_cause = if missing_name {
         format!(
-            "{root_cause}. `adze parse` compiles this file as its own crate that depends only on `adze`. If the file uses other modules of your crate, declare the grammar in src/lib.rs and pass that file"
+            "{root_cause}. `adze parse` compiles this file as its own crate that depends only on `adze`. If the file uses other modules of your crate, declare the grammar as a `pub mod` in src/lib.rs and pass that file"
         )
     } else {
         root_cause
@@ -1804,7 +1815,8 @@ fn parse_runner_cargo_toml(package: &str, library: Option<&Path>) -> Result<Stri
     // `crate::` paths as they do in the author's crate.
     let library = library.map_or_else(String::new, |grammar| {
         format!(
-            "\n[lib]\nname = \"grammar_input\"\npath = {}\n",
+            "\n[lib]\nname = \"{}\"\npath = {}\n",
+            parse_runner_library(package),
             scaffold_path_literal(grammar)
         )
     });
@@ -1858,14 +1870,19 @@ fn parse_runner_build_rs(grammar: &Path) -> String {
     )
 }
 
-fn parse_runner_main_rs(grammar: &Path, module: &str, library: bool) -> String {
-    // The manifest makes a public grammar a library. A private one has to be
-    // a module here to be reachable.
-    let grammar_input = if library {
-        String::new()
-    } else {
-        let grammar = rust_string_literal(&grammar.display().to_string());
-        format!("#[path = {grammar}]\nmod grammar_input;\n\n")
+/// Crate name of the runner's library. It starts with the package's crate
+/// name, so the shared build directory removes both after the parse.
+fn parse_runner_library(package: &str) -> String {
+    format!("{}_input", package.replace('-', "_"))
+}
+
+fn parse_runner_main_rs(grammar: &Path, module: &str, library: Option<&str>) -> String {
+    let grammar_input = match library {
+        Some(package) => format!("use {} as grammar_input;", parse_runner_library(package)),
+        None => {
+            let grammar = rust_string_literal(&grammar.display().to_string());
+            format!("#[path = {grammar}]\nmod grammar_input;")
+        }
     };
     let protocol_name = rust_string_literal(runner_protocol::PROTOCOL_NAME);
     let protocol_version = runner_protocol::PROTOCOL_VERSION;
@@ -1878,7 +1895,9 @@ fn parse_runner_main_rs(grammar: &Path, module: &str, library: bool) -> String {
     #[cfg(not(any(target_os = "linux", windows)))]
     let stdout_limit = usize::MAX;
     format!(
-        r#"{grammar_input}mod runner_payload {{
+        r#"{grammar_input}
+
+mod runner_payload {{
 {payload_source}
 }}
 

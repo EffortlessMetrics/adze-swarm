@@ -8,8 +8,8 @@ use std::path::Path;
 pub(super) struct StaticGrammar {
     pub module: String,
     pub package: String,
-    /// A `pub` module can be used from another crate.
-    pub public: bool,
+    /// The file is a crate root whose grammar another crate can use.
+    pub library: bool,
 }
 
 impl StaticGrammar {
@@ -34,7 +34,8 @@ impl StaticGrammar {
         Ok(Self {
             module,
             package,
-            public,
+            // Any other file may be a module that needs its parent.
+            library: public && grammar.file_name().is_some_and(|name| name == "lib.rs"),
         })
     }
 }

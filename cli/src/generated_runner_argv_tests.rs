@@ -174,10 +174,9 @@ fn build_once(fixture: &Path) -> (PathBuf, Vec<u8>) {
         format!("adze-cli-parse-runner-{}", digest(&identity))
     );
     let manifest =
-        super::parse_runner_cargo_toml(&package_name, selected.public.then_some(grammar.as_path()))
-            .expect("actual runner manifest helper");
+        super::parse_runner_cargo_toml(&package_name, None).expect("actual runner manifest helper");
     let build = super::parse_runner_build_rs(&grammar);
-    let main = super::parse_runner_main_rs(&grammar, &selected.module, selected.public);
+    let main = super::parse_runner_main_rs(&grammar, &selected.module, None);
     fs::create_dir(fixture.join("src")).expect("create generated source directory");
     fs::write(fixture.join("Cargo.toml"), &manifest).expect("write actual runner manifest");
     fs::write(fixture.join("build.rs"), &build).expect("write actual runner build source");
