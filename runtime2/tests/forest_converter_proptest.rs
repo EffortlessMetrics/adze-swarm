@@ -31,6 +31,7 @@ fn arb_single_leaf_forest() -> impl Strategy<Value = (ParseForest, Vec<u8>)> {
         let forest = ParseForest {
             nodes: vec![ForestNode {
                 symbol: SymbolId(sym),
+                is_token: true,
                 children: vec![],
                 range: 0..len,
             }],
@@ -55,6 +56,7 @@ fn arb_parent_children_forest(
             let end = start + chunk;
             nodes.push(ForestNode {
                 symbol: SymbolId((sym + 1 + i as u16) % 500),
+                is_token: true,
                 children: vec![],
                 range: start..end,
             });
@@ -62,6 +64,7 @@ fn arb_parent_children_forest(
         }
         nodes.push(ForestNode {
             symbol: SymbolId(sym),
+            is_token: child_ids.is_empty(),
             children: child_ids,
             range: 0..total_len,
         });
@@ -89,6 +92,7 @@ fn arb_linear_chain_forest(max_depth: usize) -> impl Strategy<Value = (ParseFore
             };
             nodes.push(ForestNode {
                 symbol: SymbolId((sym + i as u16) % 500),
+                is_token: children.is_empty(),
                 children,
                 range: 0..len,
             });
@@ -407,6 +411,7 @@ proptest! {
         let forest = ParseForest {
             nodes: vec![ForestNode {
                 symbol: SymbolId(sym),
+                is_token: true,
                 children: vec![],
                 range: 0..len,
             }],
@@ -510,6 +515,7 @@ proptest! {
         for i in 0..n_roots {
             nodes.push(ForestNode {
                 symbol: SymbolId(i as u16 + 1),
+                is_token: true,
                 children: vec![],
                 range: 0..1,
             });
@@ -528,6 +534,7 @@ proptest! {
         for i in 0..n_roots {
             nodes.push(ForestNode {
                 symbol: SymbolId(i as u16 + 1),
+                is_token: true,
                 children: vec![],
                 range: 0..1,
             });
@@ -550,6 +557,7 @@ proptest! {
         for i in 0..n_roots {
             nodes.push(ForestNode {
                 symbol: SymbolId(100 + i as u16),
+                is_token: true,
                 children: vec![],
                 range: 0..1,
             });
@@ -585,6 +593,7 @@ fn invalid_child_node_id_returns_error() {
     let forest = ParseForest {
         nodes: vec![ForestNode {
             symbol: SymbolId(1),
+            is_token: false,
             children: vec![ForestNodeId(99)],
             range: 0..1,
         }],
@@ -607,6 +616,7 @@ proptest! {
         let forest = ParseForest {
             nodes: vec![ForestNode {
                 symbol: SymbolId(1),
+                is_token: true,
                 children: vec![],
                 range: 0..1,
             }],
