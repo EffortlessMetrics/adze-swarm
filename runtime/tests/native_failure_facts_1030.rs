@@ -534,10 +534,10 @@ fn native_failure_facts_1030_syntax_failure_keeps_native_authority() {
         Case {
             label: "valid prefix plus trailing number",
             source: "42 43",
-            span: 3..4,
-            expected: &["/[-+*/]/", "end"],
+            span: 3..5,
+            expected: &["/[-+*/]/", "end of input"],
             unexpected_eof: false,
-            found: "4",
+            found: "43",
             outcome: ParseOutcome::Failed,
         },
         Case {

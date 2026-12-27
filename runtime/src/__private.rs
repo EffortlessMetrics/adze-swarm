@@ -976,11 +976,11 @@ fn recovery_diagnostics_for_document_root_with_missing(
         {
             start_byte = separator;
             end_byte = separator + 1;
-            expected_override = Some(vec!["end".to_string()]);
+            expected_override = Some(vec![END_OF_INPUT.to_string()]);
         }
         let (found, message) = if start_byte == end_byte && start_byte == source.len() {
             (
-                Some("end of input".to_string()),
+                Some(END_OF_INPUT.to_string()),
                 "unexpected end of input".to_string(),
             )
         } else if start_byte < end_byte {
@@ -1376,7 +1376,7 @@ fn trailing_separator(
         || missing
             .iter()
             .flat_map(|(_, names)| names)
-            .any(|name| name == "end" || name.as_bytes() == std::slice::from_ref(&delimiter))
+            .any(|name| name == END_OF_INPUT || name.as_bytes() == std::slice::from_ref(&delimiter))
     {
         return None;
     }
@@ -1700,13 +1700,8 @@ struct LrDiagnosticFacts {
 
 /// Interpret one deterministic LR failure before projecting either public view.
 ///
-/// A trailing list delimiter at end of input is reported at the delimiter
-/// itself when the parser was only awaiting a new element after it: the
-/// construct before the delimiter was already complete, so the delimiter
-/// is the unexpected token and only end-of-input was expected after the
-/// complete construct (#1097). When the error already expects the
-/// delimiter or end-of-input among other tokens, the parser state is
-/// reported unchanged.
+/// The parser itself decides whether a final list delimiter is the mistake
+/// (#1097), because only its stack knows if the input was complete before it.
 #[cfg(feature = "pure-rust")]
 fn lr_diagnostic_facts(
     input: &str,
@@ -1714,36 +1709,25 @@ fn lr_diagnostic_facts(
     e: &crate::pure_parser::ParseError,
     token_end: Option<usize>,
 ) -> LrDiagnosticFacts {
-    let mut expected = expected_symbol_names_for_diagnostic(lang, &e.expected);
-    let mut start = e.position;
-    let mut end = token_end
+    let expected = expected_symbol_names_for_diagnostic(lang, &e.expected);
+    let start = e.position;
+    let end = token_end
         .filter(|&end| end > start && input.is_char_boundary(end))
         .unwrap_or_else(|| diagnostic_end_for_byte(input.as_bytes(), start));
-    let mut found_name = diagnostic_found_name_for_error(input, lang, e.found, e.position);
-    // Preserve the existing public classification, including a non-EOF symbol
-    // whose display name is "end of input". Document-to-AST conversion uses the
-    // same found-name convention; changing that contract is separate work.
-    let mut unexpected_eof = found_name == "end of input";
-    if unexpected_eof {
-        let bytes = input.as_bytes();
-        let mut sep_end = e.position.min(bytes.len());
-        while sep_end > 0 && bytes[sep_end - 1].is_ascii_whitespace() {
-            sep_end -= 1;
-        }
-        if sep_end > 0
-            && (bytes[sep_end - 1] == b',' || bytes[sep_end - 1] == b';')
-            && !expected.iter().any(|name| name == "end")
-            && !expected
-                .iter()
-                .any(|name| name == &(bytes[sep_end - 1] as char).to_string())
-        {
-            start = sep_end - 1;
-            end = sep_end;
-            found_name = (bytes[sep_end - 1] as char).to_string();
-            expected = vec![symbol_name_for_diagnostic(lang, lang.eof_symbol)];
-            unexpected_eof = false;
-        }
-    }
+    let unexpected_eof = e.found == lang.eof_symbol && start >= input.len();
+    let found_name = if unexpected_eof {
+        END_OF_INPUT.to_string()
+    } else {
+        // Quote what the reader wrote. A token name such as `identifier`
+        // does not say which one.
+        input
+            .get(start..end)
+            .filter(|text| !text.is_empty())
+            .map_or_else(
+                || diagnostic_found_name_for_error(input, lang, e.found, start),
+                str::to_string,
+            )
+    };
 
     LrDiagnosticFacts {
         start_byte: start,
@@ -2705,6 +2689,10 @@ fn diagnostic_end_for_byte(source: &[u8], start: usize) -> usize {
     })
 }
 
+/// How diagnostics name the place after the last byte.
+#[cfg(feature = "pure-rust")]
+pub(crate) const END_OF_INPUT: &str = "end of input";
+
 #[cfg(feature = "pure-rust")]
 fn symbol_name_for_diagnostic(
     lang: &crate::pure_parser::TSLanguage,
@@ -2736,6 +2724,11 @@ fn symbol_name_for_diagnostic(
             return format!("symbol {symbol} (public {public_symbol})");
         }
 
+        // `end` is the table's own name, and a grammar can have a token
+        // spelled the same way.
+        if symbol == lang.eof_symbol {
+            return END_OF_INPUT.to_string();
+        }
         let raw_name = CStr::from_ptr(symbol_ptr as *const c_char)
             .to_string_lossy()
             .to_string();
@@ -2756,7 +2749,7 @@ fn diagnostic_found_name_for_error(
     }
 
     if found == lang.eof_symbol {
-        return "end of input".to_string();
+        return END_OF_INPUT.to_string();
     }
 
     symbol_name_for_diagnostic(lang, found)
@@ -3376,7 +3369,7 @@ mod tests {
     }
 
     #[test]
-    fn test_lr_diagnostic_views_preserve_trailing_delimiter_and_genuine_eof_facts() {
+    fn test_lr_diagnostic_views_report_end_of_input_where_the_parser_did() {
         let names = [
             c"end".as_ptr() as *const u8,
             c"identifier".as_ptr() as *const u8,
@@ -3391,13 +3384,19 @@ mod tests {
         };
 
         for (source, native_expected, span, found, expected) in [
-            ("alpha;\n \t", vec![1], 5..6, ";", vec!["end"]),
+            (
+                "alpha;\n \t",
+                vec![1],
+                9..9,
+                "end of input",
+                vec!["identifier"],
+            ),
             (
                 "alpha,",
                 vec![0, 1],
                 6..6,
                 "end of input",
-                vec!["end", "identifier"],
+                vec!["end of input", "identifier"],
             ),
             (
                 "alpha,",
@@ -3491,10 +3490,9 @@ mod tests {
     }
 
     #[test]
-    fn test_lr_diagnostic_views_preserve_legacy_eof_display_name_classification() {
-        // Compatibility control, not a new native-symbol classification rule:
-        // the old typed mapper and document projection both treated this
-        // display-name collision as UnexpectedEof even before source EOF.
+    fn test_lr_diagnostic_views_keep_a_token_named_end_of_input_apart_from_the_end() {
+        // A grammar may name a token "end of input". Text before the end is
+        // still an unexpected token, whatever its name.
         let source = "x";
         let names = [
             c"end".as_ptr() as *const u8,
@@ -3521,7 +3519,7 @@ mod tests {
         let diagnostics =
             document_diagnostics_for_parse_errors(&indexed, &language, &[native], &[]);
         assert_eq!(diagnostics.len(), 1);
-        assert_eq!(diagnostics[0].found.as_deref(), Some("end of input"));
+        assert_eq!(diagnostics[0].found.as_deref(), Some("x"));
         assert_eq!(diagnostics[0].byte_span(), 0..1);
         assert_eq!(diagnostics[0].expected, ["identifier"]);
 
@@ -3555,7 +3553,7 @@ mod tests {
         for error in [&typed, &projected[0]] {
             assert!(matches!(
                 error.reason,
-                crate::errors::ParseErrorReason::UnexpectedEof
+                crate::errors::ParseErrorReason::UnexpectedToken(_)
             ));
             assert_eq!(error.byte_span(), 0..1);
             assert_eq!(error.expected, ["identifier"]);

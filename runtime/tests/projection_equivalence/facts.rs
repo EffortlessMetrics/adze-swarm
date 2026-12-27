@@ -331,10 +331,17 @@ const ERROR: &[&str] = &["visible", "terminal", "error", "has_error"];
 const MISSING: &[&str] = &["visible", "terminal", "error", "missing", "has_error"];
 const EXTRA: &[&str] = &["extra", "terminal"];
 
-pub(super) const FAILED_EOF: Fixture = Fixture(
-    ResultFacts::Diagnostic(ParseOutcome::Failed, 3..3, "end of input"),
+pub(super) const UNFINISHED: Fixture = Fixture(
+    ResultFacts::Diagnostic(ParseOutcome::Recovered, 3..3, "end of input"),
     &[
         ("source_file", 0..3, 1, RECOVERING, None),
+        ("Expr", 0..3, 1, RECOVERING, None),
+        ("Expr_Add", 0..3, 4, RECOVERING, None),
+        ("Expr", 0..1, 1, RULE, None),
+        (r"/\d+/", 0..1, 0, TOKEN, None),
+        (r"_/\s/", 1..2, 0, EXTRA, None),
+        (r#""+""#, 2..3, 0, LITERAL, None),
+        ("Expr", 3..3, 1, RECOVERING, None),
         ("end", 3..3, 0, MISSING, None),
     ],
 );

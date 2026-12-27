@@ -23,6 +23,7 @@
 pub(crate) mod dense;
 mod helpers;
 mod progress;
+mod recovery;
 mod reuse;
 pub(crate) mod timeout;
 mod types;
@@ -32,6 +33,9 @@ pub(crate) mod work_budget_tests;
 use crate::lex::native_callback::{InvalidToken, LexContext, lex_once};
 use helpers::{advance_point, append_sentinel, subtree_to_node_with};
 use progress::ProgressBudget;
+#[cfg(feature = "glr")]
+pub(crate) use recovery::unusable_token_end;
+use recovery::{Recovery, Repair, error_node};
 pub(crate) use reuse::NodeReuse;
 use reuse::{Cursor, Goal};
 use timeout::ParseTimeout;
@@ -625,6 +629,7 @@ impl Parser {
 
         // Main parsing loop
         let mut progress = ProgressBudget::new(self.stack.len());
+        let mut recovery = Recovery::default();
         loop {
             if let Err(work_limit) =
                 progress.admit_iteration(position.min(source.len()), self.stack.len())
@@ -932,62 +937,99 @@ impl Parser {
                     if goal.is_some() {
                         break;
                     }
-                    // Record error and try to recover
-                    let expected_symbols = self.get_expected_symbols(language, current_state);
-                    // eprintln!(
-                    // "ERROR: position={}, current_state={}, expected_symbols={:?}, token.symbol={}",
-                    // position, current_state, expected_symbols, token.symbol
-                    // );
-                    errors.push(ParseError {
+                    let token =
+                        self.whole_unusable_token(language, &mut recovery, position, point, token);
+                    let mut expected = self.get_expected_symbols(language, current_state);
+                    let end_byte = position.saturating_add(token.length).min(source.len());
+                    let end_point = advance_point(point, &source[position..end_byte]);
+                    let repair = self.choose_repair(
+                        language,
+                        &mut recovery,
+                        &expected,
+                        position,
+                        end_byte,
+                        point,
+                    );
+                    if let Some(top) = self.stack.last_mut() {
+                        top.dirty = true;
+                    }
+
+                    // One error for each repair. The offending text is the
+                    // token here, except that a needless final separator is
+                    // itself the mistake.
+                    let mut error = ParseError {
                         work_limit: None,
                         position,
                         point,
-                        expected: expected_symbols,
+                        expected: Vec::new(),
                         found: token.symbol,
-                    });
-
-                    let end_byte = position.saturating_add(token.length).min(source.len());
-                    recovered(end_byte);
-                    let end_point = if end_byte > position {
-                        advance_point(point, &source[position..end_byte])
-                    } else {
-                        point
                     };
-                    let error_node = Subtree {
-                        symbol: token.symbol,
-                        children: Vec::new(),
-                        start_byte: position,
-                        end_byte,
-                        start_point: point,
-                        end_point,
-                        is_extra: false,
-                        is_error: true,
-                        is_missing: token.length == 0,
-                        display_alias: None,
-                        field_id: None,
-                        reuse: None,
-                    };
-
-                    if let Some(top) = self.stack.last_mut() {
-                        top.dirty = true;
-                        if top.subtree.is_some() {
-                            top.pending.push(error_node);
-                        } else {
-                            prefix_nodes.push(error_node);
-                        }
-                        top.position = end_byte;
-                        top.point = end_point;
-                    } else {
-                        prefix_nodes.push(error_node);
+                    let mut error_end = end_byte;
+                    if repair == Repair::DropSeparator
+                        && let Some(separator) =
+                            self.stack.last().and_then(|entry| entry.subtree.as_ref())
+                    {
+                        error.position = separator.start_byte;
+                        error.point = separator.start_point;
+                        error.found = separator.symbol;
+                        error_end = separator.end_byte;
+                        expected = vec![language.eof_symbol];
                     }
+                    error.expected = expected;
+                    errors.push(error);
+                    recovered(error_end);
 
-                    // The error node already owns this token. Resume at
-                    // its end rather than inside a UTF-8 scalar or token.
-                    if end_byte <= position {
+                    // Text that no repair keeps, and the symbols it lacked.
+                    let (keep, resume, missing) = match repair {
+                        Repair::Skip => (self.stack.len(), end_byte, Vec::new()),
+                        Repair::Insert(symbol) => (self.stack.len(), position, vec![symbol]),
+                        Repair::Replace(symbol) => (self.stack.len(), end_byte, vec![symbol]),
+                        Repair::Complete(symbols) => (self.stack.len(), position, symbols),
+                        Repair::Discard { keep, resume } => (keep, resume, Vec::new()),
+                        Repair::DropSeparator => (self.stack.len() - 1, position, Vec::new()),
+                        Repair::Stop => {
+                            // Keep the fact that input was missing here.
+                            break;
+                        }
+                    };
+                    let resume_point = advance_point(point, &source[position..resume]);
+                    let nodes =
+                        if keep == self.stack.len() && resume == end_byte && end_byte > position {
+                            vec![error_node(
+                                token.symbol,
+                                position..end_byte,
+                                point..end_point,
+                            )]
+                        } else {
+                            self.discard(language, keep, position..resume, point..resume_point)
+                        };
+                    let Some(top) = self.stack.last_mut() else {
+                        break;
+                    };
+                    top.dirty = true;
+                    top.settled = usize::MAX;
+                    if top.subtree.is_some() {
+                        top.pending.extend(nodes);
+                    } else {
+                        prefix_nodes.extend(nodes);
+                    }
+                    top.position = resume;
+                    top.point = resume_point;
+                    position = resume;
+                    point = resume_point;
+                    let inserted = missing.into_iter().all(|symbol| {
+                        self.insert_missing(
+                            language,
+                            symbol,
+                            source,
+                            (position, point),
+                            record,
+                            &mut observe,
+                        )
+                    });
+                    if !inserted {
                         break;
                     }
-                    position = end_byte;
-                    point = end_point;
                 }
             }
         }
@@ -1562,6 +1604,31 @@ impl Parser {
         unsafe { *language.production_lhs_index.add(production_index as usize) }
     }
 
+    /// The left side and child count of the rule a REDUCE action names.
+    fn rule_shape(&self, language: &TSLanguage, production_id: u16) -> Option<(TSSymbol, usize)> {
+        // Rule numbers in the table start at one.
+        let rule_index = production_id.checked_sub(1)?;
+        let production_index = language.production_for_rule(usize::from(rule_index))?;
+        // Syntax shape is RuleId-keyed; metadata sharing does not imply
+        // equal child counts or LHS symbols.
+        if !language.rules.is_null() {
+            // SAFETY: `production_for_rule` checked the index against
+            // `rule_count`, the length of `rules`.
+            let rule = unsafe { &*language.rules.add(usize::from(rule_index)) };
+            return Some((rule.lhs, usize::from(rule.rhs_len)));
+        }
+        if language.parse_actions.is_null() || language.production_lhs_index.is_null() {
+            return None;
+        }
+        // SAFETY: `production_index` is below `production_id_count`, and both
+        // static arrays hold an entry for every production.
+        let action = unsafe { &*language.parse_actions.add(usize::from(production_index)) };
+        Some((
+            self.lhs_index_of(language, production_index),
+            usize::from(action.child_count),
+        ))
+    }
+
     /// Perform a reduction
     fn reduce(
         &mut self,
@@ -1602,178 +1669,144 @@ impl Parser {
             }
         }
 
-        // SAFETY: `production_id_map`, `parse_actions`, and `production_lhs_index`
-        // are static arrays from TSLanguage. All accesses are guarded by
-        // rule_count (syntax) and production_id_count (metadata) bounds checks.
-        unsafe {
-            // Tree-sitter uses 1-based production IDs in the parse table
-            // We need to subtract 1 and then use production_id_map
-            if production_id == 0 {
-                ////eprintln!("DEBUG reduce: Invalid production_id=0 (production IDs are 1-based)");
-                return false;
+        // Tree-sitter uses 1-based production IDs in the parse table
+        // We need to subtract 1 and then use production_id_map
+        if production_id == 0 {
+            ////eprintln!("DEBUG reduce: Invalid production_id=0 (production IDs are 1-based)");
+            return false;
+        }
+
+        let zero_based_id = production_id - 1;
+
+        let Some(production_index) = language.production_for_rule(zero_based_id as usize) else {
+            return false;
+        };
+        let Some((symbol, child_count)) = self.rule_shape(language, production_id) else {
+            return false;
+        };
+
+        if source.len() < 20 {
+            // eprintln!(
+            // "DEBUG reduce: Production {} (index {}) reduces to symbol {} with {} children (token_count={})",
+            // production_id, production_index, symbol, child_count, language.token_count
+            // );
+            debug_assert!(
+                symbol >= language.token_count as u16,
+                "LHS symbol {} should be a non-terminal (>= token_count {})",
+                symbol,
+                language.token_count
+            );
+        }
+
+        // If child_count is 3 but we only have 2 items on stack, something is wrong
+        if child_count > self.stack.len() {
+            ////eprintln!($
+            //    "DEBUG reduce: ERROR! Need {} children but stack only has {} items",
+            //    child_count,
+            //    self.stack.len()
+            //);
+            return false;
+        }
+
+        // Check if we have enough stack entries
+        if self.stack.len() < child_count {
+            return false;
+        }
+
+        // Validate the destination before consuming entries, so a bad
+        // reduction cannot discard semantic nodes or pending attachments.
+        let base = self.stack.len() - child_count;
+        if base < floor {
+            return false;
+        }
+        let prev_state = base
+            .checked_sub(1)
+            .and_then(|index| self.stack.get(index))
+            .map_or(0, |entry| entry.state);
+        let Some(goto_state) = self.get_goto(language, prev_state, symbol) else {
+            return false;
+        };
+        let consumed_position = self.stack.last().map_or(0, |entry| entry.position);
+        let consumed_point = self
+            .stack
+            .last()
+            .map_or(Point { row: 0, column: 0 }, |entry| entry.point);
+        let entries = self.stack.split_off(base);
+        let mut decided = settled.unwrap_or(0);
+        let mut dirty = false;
+        let mut nodes = 1u32;
+        let mut children = Vec::with_capacity(child_count);
+        let mut attachments = Vec::with_capacity(child_count);
+        for entry in entries {
+            decided = decided.max(entry.settled);
+            dirty |= entry.dirty;
+            if let Some(node) = &entry.subtree {
+                nodes += node.reuse.as_ref().map_or(1, |reuse| reuse.nodes);
             }
+            if let Some(subtree) = entry.subtree {
+                children.push(subtree);
+                attachments.push(entry.pending);
+            }
+        }
+        // Field-map child indices describe semantic RHS slots, never
+        // extras or recovery attachments.
+        self.assign_field_ids_for_production(language, production_index, &mut children);
+        // Alias positions, like fields, address semantic children before
+        // extras and recovery nodes are attached. Never infer a rule
+        // from the surviving child's name, shape or byte range.
+        #[cfg(feature = "pure-rust")]
+        if language.alias_count != 0
+            && children.len() == child_count
+            && let Some(aliases) = crate::decoder::alias_row(
+                language,
+                usize::from(production_index),
+                language.production_id_count as usize,
+            )
+        {
+            for (child, &column) in children.iter_mut().zip(aliases) {
+                if let Some(alias) = std::num::NonZeroU16::new(column)
+                    && u32::from(column) < language.symbol_count
+                {
+                    child.display_alias = Some(alias);
+                }
+            }
+        }
+        let start_byte = children
+            .first()
+            .map_or(consumed_position, |node| node.start_byte);
+        let end_byte = children
+            .last()
+            .map_or(consumed_position, |node| node.end_byte);
+        let start_point = children
+            .first()
+            .map_or(consumed_point, |node| node.start_point);
+        let end_point = children
+            .last()
+            .map_or(consumed_point, |node| node.end_point);
+        let mut pending = Vec::new();
 
-            let zero_based_id = production_id - 1;
+        // Check if this symbol is hidden (e.g., _Expression)
+        let is_hidden = self.is_hidden_symbol(language, symbol);
 
-            let Some(production_index) = language.production_for_rule(zero_based_id as usize)
-            else {
-                return false;
-            };
-            // Syntax shape is RuleId-keyed; metadata sharing does not imply
-            // equal child counts or LHS symbols.
-            let (symbol, child_count) = if !language.rules.is_null() {
-                let rule = &*language.rules.add(zero_based_id as usize);
-                (rule.lhs, rule.rhs_len as usize)
+        // Create parent node or unwrap if hidden
+        let elide_unary = is_hidden && children.len() == 1;
+        if !language.rules.is_null() && children.len() == child_count {
+            // The goto and RHS pop have succeeded. Capture the executed
+            // rule, not the child that may survive the elision below.
+            observe(
+                adze_ir::RuleId(zero_based_id),
+                adze_ir::ProductionId(production_index),
+                symbol,
+                start_byte..end_byte,
+                &children,
+                elide_unary,
+            );
+        }
+        let mut parent = if elide_unary {
+            // Return the child directly, skipping the hidden wrapper
+            if let Some(node) = children.pop() {
+                node
             } else {
-                if language.parse_actions.is_null() || language.production_lhs_index.is_null() {
-                    return false;
-                }
-                let action = &*language.parse_actions.add(production_index as usize);
-                (
-                    self.lhs_index_of(language, production_index),
-                    action.child_count as usize,
-                )
-            };
-
-            if source.len() < 20 {
-                // eprintln!(
-                // "DEBUG reduce: Production {} (index {}) reduces to symbol {} with {} children (token_count={})",
-                // production_id, production_index, symbol, child_count, language.token_count
-                // );
-                debug_assert!(
-                    symbol >= language.token_count as u16,
-                    "LHS symbol {} should be a non-terminal (>= token_count {})",
-                    symbol,
-                    language.token_count
-                );
-            }
-
-            // If child_count is 3 but we only have 2 items on stack, something is wrong
-            if child_count > self.stack.len() {
-                ////eprintln!($
-                //    "DEBUG reduce: ERROR! Need {} children but stack only has {} items",
-                //    child_count,
-                //    self.stack.len()
-                //);
-                return false;
-            }
-
-            // Check if we have enough stack entries
-            if self.stack.len() < child_count {
-                return false;
-            }
-
-            // Validate the destination before consuming entries, so a bad
-            // reduction cannot discard semantic nodes or pending attachments.
-            let base = self.stack.len() - child_count;
-            if base < floor {
-                return false;
-            }
-            let prev_state = base
-                .checked_sub(1)
-                .and_then(|index| self.stack.get(index))
-                .map_or(0, |entry| entry.state);
-            let Some(goto_state) = self.get_goto(language, prev_state, symbol) else {
-                return false;
-            };
-            let consumed_position = self.stack.last().map_or(0, |entry| entry.position);
-            let consumed_point = self
-                .stack
-                .last()
-                .map_or(Point { row: 0, column: 0 }, |entry| entry.point);
-            let entries = self.stack.split_off(base);
-            let mut decided = settled.unwrap_or(0);
-            let mut dirty = false;
-            let mut nodes = 1u32;
-            let mut children = Vec::with_capacity(child_count);
-            let mut attachments = Vec::with_capacity(child_count);
-            for entry in entries {
-                decided = decided.max(entry.settled);
-                dirty |= entry.dirty;
-                if let Some(node) = &entry.subtree {
-                    nodes += node.reuse.as_ref().map_or(1, |reuse| reuse.nodes);
-                }
-                if let Some(subtree) = entry.subtree {
-                    children.push(subtree);
-                    attachments.push(entry.pending);
-                }
-            }
-            // Field-map child indices describe semantic RHS slots, never
-            // extras or recovery attachments.
-            self.assign_field_ids_for_production(language, production_index, &mut children);
-            // Alias positions, like fields, address semantic children before
-            // extras and recovery nodes are attached. Never infer a rule
-            // from the surviving child's name, shape or byte range.
-            #[cfg(feature = "pure-rust")]
-            if language.alias_count != 0
-                && children.len() == child_count
-                && let Some(aliases) = crate::decoder::alias_row(
-                    language,
-                    usize::from(production_index),
-                    language.production_id_count as usize,
-                )
-            {
-                for (child, &column) in children.iter_mut().zip(aliases) {
-                    if let Some(alias) = std::num::NonZeroU16::new(column)
-                        && u32::from(column) < language.symbol_count
-                    {
-                        child.display_alias = Some(alias);
-                    }
-                }
-            }
-            let start_byte = children
-                .first()
-                .map_or(consumed_position, |node| node.start_byte);
-            let end_byte = children
-                .last()
-                .map_or(consumed_position, |node| node.end_byte);
-            let start_point = children
-                .first()
-                .map_or(consumed_point, |node| node.start_point);
-            let end_point = children
-                .last()
-                .map_or(consumed_point, |node| node.end_point);
-            let mut pending = Vec::new();
-
-            // Check if this symbol is hidden (e.g., _Expression)
-            let is_hidden = self.is_hidden_symbol(language, symbol);
-
-            // Create parent node or unwrap if hidden
-            let elide_unary = is_hidden && children.len() == 1;
-            if !language.rules.is_null() && children.len() == child_count {
-                // The goto and RHS pop have succeeded. Capture the executed
-                // rule, not the child that may survive the elision below.
-                observe(
-                    adze_ir::RuleId(zero_based_id),
-                    adze_ir::ProductionId(production_index),
-                    symbol,
-                    start_byte..end_byte,
-                    &children,
-                    elide_unary,
-                );
-            }
-            let mut parent = if elide_unary {
-                // Return the child directly, skipping the hidden wrapper
-                if let Some(node) = children.pop() {
-                    node
-                } else {
-                    Subtree {
-                        symbol,
-                        children,
-                        start_byte,
-                        end_byte,
-                        start_point,
-                        end_point,
-                        is_extra: false,
-                        is_error: false,
-                        is_missing: false,
-                        display_alias: None,
-                        field_id: None,
-                        reuse: None,
-                    }
-                }
-            } else {
-                // Create the parent node normally
                 Subtree {
                     symbol,
                     children,
@@ -1788,74 +1821,90 @@ impl Parser {
                     field_id: None,
                     reuse: None,
                 }
-            };
+            }
+        } else {
+            // Create the parent node normally
+            Subtree {
+                symbol,
+                children,
+                start_byte,
+                end_byte,
+                start_point,
+                end_point,
+                is_extra: false,
+                is_error: false,
+                is_missing: false,
+                display_alias: None,
+                field_id: None,
+                reuse: None,
+            }
+        };
 
-            // Attachments recorded after the last semantic child start at or
-            // beyond that child's end, so they lie outside this production's
-            // own span. They belong to the enclosing node in encounter order,
-            // exactly as an extra between the last value and a closing
-            // delimiter is a sibling of that value in tree-sitter. Keeping
-            // them here would stretch `end_byte`/`end_point` over bytes this
-            // node does not own, corrupting capture text and range math
-            // (#1463). Attachments inside the production stay as children.
-            if attachments.last().is_some_and(|after| !after.is_empty()) {
-                pending = attachments.pop().unwrap_or_default();
-            }
-            // Attachments still listed here become children. Each is a leaf.
-            let attached: usize = attachments.iter().map(Vec::len).sum();
-            nodes += attached as u32;
-            // A hidden unary rule promoted a retained container: the outer
-            // attachment list trails that container, so it keeps propagating
-            // instead of extending the promoted node. Only a node built by
-            // this production owns its own ordered child slots.
-            if !elide_unary && !parent.children.is_empty() {
-                if attached > 0 {
-                    let semantic = std::mem::take(&mut parent.children);
-                    parent.children.reserve_exact(semantic.len() + attached);
-                    for (slot, child) in semantic.into_iter().enumerate() {
-                        parent.children.push(child);
-                        if let Some(after) = attachments.get_mut(slot) {
-                            parent.children.append(after);
-                        }
-                    }
-                }
-                Self::include_child_bounds(&mut parent);
-            }
-            if settled.is_some() {
-                if elide_unary {
-                    // The promoted node replaces its wrapper.
-                    nodes = parent.reuse.as_ref().map_or(0, |reuse| reuse.nodes);
-                }
-                // A promoted node may stand for one from an earlier tree.
-                let kept = parent.reuse.as_ref().map_or(0, |reuse| reuse.kept);
-                let gap = consumed_position.checked_sub(parent.end_byte);
-                let gap = gap.and_then(|gap| u32::try_from(gap).ok());
-                parent.reuse = match gap {
-                    Some(gap) if !dirty => {
-                        let mut reuse = NodeReuse::new(prev_state, goto_state);
-                        reuse.field_id = parent.field_id;
-                        reuse.display_alias = parent.display_alias;
-                        reuse.ahead = NodeReuse::ahead_of(parent.end_byte, decided);
-                        reuse.gap = gap;
-                        reuse.nodes = nodes;
-                        reuse.kept = kept;
-                        Some(Box::new(reuse))
-                    }
-                    _ if kept != 0 => Some(Box::new(NodeReuse::unusable(kept))),
-                    _ => None,
-                };
-            }
-            self.stack.push(StackEntry {
-                state: goto_state,
-                subtree: Some(parent),
-                position: consumed_position,
-                point: consumed_point,
-                pending,
-                settled: decided,
-                dirty,
-            });
-            true
+        // Attachments recorded after the last semantic child start at or
+        // beyond that child's end, so they lie outside this production's
+        // own span. They belong to the enclosing node in encounter order,
+        // exactly as an extra between the last value and a closing
+        // delimiter is a sibling of that value in tree-sitter. Keeping
+        // them here would stretch `end_byte`/`end_point` over bytes this
+        // node does not own, corrupting capture text and range math
+        // (#1463). Attachments inside the production stay as children.
+        if attachments.last().is_some_and(|after| !after.is_empty()) {
+            pending = attachments.pop().unwrap_or_default();
         }
+        // Attachments still listed here become children. Each is a leaf.
+        let attached: usize = attachments.iter().map(Vec::len).sum();
+        nodes += attached as u32;
+        // A hidden unary rule promoted a retained container: the outer
+        // attachment list trails that container, so it keeps propagating
+        // instead of extending the promoted node. Only a node built by
+        // this production owns its own ordered child slots.
+        if !elide_unary && !parent.children.is_empty() {
+            if attached > 0 {
+                let semantic = std::mem::take(&mut parent.children);
+                parent.children.reserve_exact(semantic.len() + attached);
+                for (slot, child) in semantic.into_iter().enumerate() {
+                    parent.children.push(child);
+                    if let Some(after) = attachments.get_mut(slot) {
+                        parent.children.append(after);
+                    }
+                }
+            }
+            Self::include_child_bounds(&mut parent);
+        }
+        if settled.is_some() {
+            if elide_unary {
+                // The promoted node replaces its wrapper.
+                nodes = parent.reuse.as_ref().map_or(0, |reuse| reuse.nodes);
+            }
+            // A promoted node may stand for one from an earlier tree.
+            let kept = parent.reuse.as_ref().map_or(0, |reuse| reuse.kept);
+            let gap = consumed_position.checked_sub(parent.end_byte);
+            let gap = gap.and_then(|gap| u32::try_from(gap).ok());
+            parent.reuse = match gap {
+                Some(gap) if !dirty => {
+                    let mut reuse = NodeReuse::new(prev_state, goto_state);
+                    reuse.field_id = parent.field_id;
+                    reuse.display_alias = parent.display_alias;
+                    reuse.ahead = NodeReuse::ahead_of(parent.end_byte, decided);
+                    reuse.gap = gap;
+                    reuse.nodes = nodes;
+                    reuse.kept = kept;
+                    Some(Box::new(reuse))
+                }
+                _ if kept != 0 => Some(Box::new(NodeReuse::unusable(kept))),
+                _ => None,
+            };
+        }
+        self.stack.push(StackEntry {
+            state: goto_state,
+            subtree: Some(parent),
+            position: consumed_position,
+            point: consumed_point,
+            pending,
+            settled: decided,
+            dirty,
+        });
+        true
     }
 
     /// Extend a retained container around its actual ordered attachments.

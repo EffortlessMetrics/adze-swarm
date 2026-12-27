@@ -1854,6 +1854,11 @@ impl ParseDiagnostic {
         }
     }
 
+    // Source text can read "end of input" too, but then it has a width.
+    fn at_end_of_input(&self) -> bool {
+        self.start_byte == self.end_byte && self.found.as_deref() == Some("end of input")
+    }
+
     // A hard GLR failure stores a complete native error in the message
     // (and JSON). Recovery stores only a short summary. Recognize both
     // exact renderings, reconstructing the reason from structured facts
@@ -1864,7 +1869,7 @@ impl ParseDiagnostic {
             return None;
         }
         let found = self.found.as_ref()?;
-        let (reason, recovered) = if found == "end of input" {
+        let (reason, recovered) = if self.at_end_of_input() {
             (
                 ParseErrorReason::UnexpectedEof,
                 self.message == "unexpected end of input",
@@ -1893,7 +1898,7 @@ impl ParseDiagnostic {
         if let Some(error) = self.native_error() {
             return error;
         }
-        let reason = if self.found.as_deref() == Some("end of input") {
+        let reason = if self.at_end_of_input() {
             crate::errors::ParseErrorReason::UnexpectedEof
         } else {
             crate::errors::ParseErrorReason::UnexpectedToken(self.message.clone())

@@ -478,7 +478,7 @@ fn test_deterministic_grammar_production_surfaces_agree() {
         ("   ", vec![(3, 3)]),
         ("1 +", vec![(3, 3)]),
         ("1 ++2", vec![(3, 4)]),
-        ("1 + @", vec![(4, 5), (5, 5)]),
+        ("1 + @", vec![(4, 5)]),
         ("\x00", vec![(0, 1), (1, 1)]),
     ] {
         let errs = grammar::parse(source).expect_err("malformed must fail");

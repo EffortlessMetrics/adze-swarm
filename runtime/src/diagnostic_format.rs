@@ -106,7 +106,15 @@ pub(crate) fn diagnostic_symbol_name(raw_name: String) -> String {
             .map(str::to_string)
             .unwrap_or_else(|| format!("/{pattern}/"));
     }
-    raw_name
+    // A literal token can be named by its source form, `"+"`. The reader
+    // wrote `+`.
+    match raw_name
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+    {
+        Some(text) if !text.is_empty() => text.to_string(),
+        _ => raw_name,
+    }
 }
 
 /// Stable display name for an exact regex pattern, when one is unambiguous.

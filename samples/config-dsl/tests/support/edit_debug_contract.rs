@@ -30,7 +30,7 @@ fn rejects_backoff() {
     let errors = grammar::parse("retries=3;targets=[api];backoff=7;").expect_err("unknown backoff");
     let first = errors.first().expect("backoff diagnostic");
     assert!(matches!(first.reason, ParseErrorReason::UnexpectedToken(_)));
-    assert_eq!(first.byte_span(), 24..25);
+    assert_eq!(first.byte_span(), 24..31);
 }
 "#;
 

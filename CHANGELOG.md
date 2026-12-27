@@ -60,6 +60,14 @@ for publication and install verification.
   `full_reparse_fallback` is now true only when nothing was kept. Regenerate
   the parser to also keep nodes before the edit. See
   [incremental parsing](./docs/how-to/incremental-parsing.md#performance).
+- One syntax mistake now gives one error in grammars without conflicts. The
+  parser used to report each character of an unexpected word and often lost
+  the text after it. It now reports the whole word, keeps the statements
+  around it, and completes unfinished input with missing nodes, so `1 +`
+  gives a `Recovered` document instead of a `Failed` one. See
+  [one mistake, one error](./docs/reference/diagnostics-and-recovery.md#one-mistake-one-error).
+  **Code that matches on error names must change:** `expected` lists `+`
+  instead of `"+"` and `end of input` instead of `end` (#875).
 - `adze::Spanned<T>` now has its own `PartialEq`, `Eq` and `Hash`, so
   method calls that used to reach the value through `Deref` change.
   `spanned.eq(&value)` and `spanned.ne(&value)` no longer compile.

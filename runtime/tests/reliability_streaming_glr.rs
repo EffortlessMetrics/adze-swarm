@@ -499,8 +499,8 @@ fn test_clean_after_failure_reuse_matches_fresh_instance() {
     reused.reset();
     let failure = reused.parse_string("1 +");
     assert!(
-        failure.root.is_none() && !failure.errors.is_empty(),
-        "failed parse is structured (no partial root)"
+        failure.root.is_some_and(|root| root.has_error()) && !failure.errors.is_empty(),
+        "failed parse is structured (its partial root is marked)"
     );
     reused.reset();
     assert_eq!(
@@ -512,7 +512,7 @@ fn test_clean_after_failure_reuse_matches_fresh_instance() {
     // No explicit reset: the public parse call must not leak prior state.
     let mut implicit = det_parser();
     assert_eq!(parses_cleanly(&mut implicit, "1 + 2"), want);
-    assert!(implicit.parse_string("1 + @").root.is_none());
+    assert!(!implicit.parse_string("1 + @").errors.is_empty());
     assert_eq!(
         parses_cleanly(&mut implicit, "1 + 2"),
         want,
@@ -532,7 +532,7 @@ fn test_clean_after_failure_reuse_matches_fresh_instance() {
     // Byte route reuse after an invalid-UTF-8 failure.
     let mut bytes = det_parser();
     let invalid = bytes.parse_bytes(b"1 + \xff");
-    assert!(invalid.root.is_none() && !invalid.errors.is_empty());
+    assert!(!invalid.errors.is_empty());
     assert_eq!(
         parses_cleanly(&mut bytes, "1 + 2"),
         want,

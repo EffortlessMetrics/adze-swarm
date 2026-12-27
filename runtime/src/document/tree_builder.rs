@@ -19,7 +19,9 @@ impl NodeFlags {
             named: kind.is_some_and(NodeKind::is_named),
             visible: kind.is_some_and(NodeKind::is_visible),
             extra: kind.is_some_and(NodeKind::is_extra),
-            terminal: kind.is_some_and(NodeKind::is_terminal),
+            // A discarded part keeps its own structure inside the error.
+            terminal: kind.is_some_and(NodeKind::is_terminal)
+                && (!error || node.children.is_empty()),
             supertype: kind.is_some_and(NodeKind::is_supertype),
             error,
             missing: error && node.start_byte == node.end_byte,
