@@ -1355,7 +1355,7 @@ fn run_static_parse_runner_uncached(
     let build_dir = runner_build_dir::RunnerBuildDir::is_unclaimed_by_user()
         .then(runner_cache::cache_root)
         .flatten()
-        .and_then(|root| runner_build_dir::RunnerBuildDir::claim(&root, spec.package));
+        .and_then(|root| runner_build_dir::RunnerBuildDir::claim(&root, "adze-cli-parse-runner"));
     let cargo_toml = match &build_dir {
         Some(build_dir) => parse_runner_cargo_toml(build_dir.package())?,
         None => spec.cargo_toml.clone(),

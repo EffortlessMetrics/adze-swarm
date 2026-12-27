@@ -126,12 +126,7 @@ fn cargo_configuration_names_a_target(cache: &Path) -> bool {
 #[test]
 fn test_repeated_parse_keeps_dependencies_and_follows_every_grammar_edit() {
     let temp = tempfile::tempdir().unwrap();
-    // On Windows `é` is in the code page of the linker and `♥` is not.
-    let cache = temp.path().join(if cfg!(windows) {
-        "runner cache é"
-    } else {
-        "runner cache ♥"
-    });
+    let cache = temp.path().join("runner cache ♥");
     cargo_bin_cmd!("adze")
         .args(["init", "calc", "--output"])
         .arg(temp.path())
@@ -293,12 +288,12 @@ fn test_unusable_directory_falls_back_to_a_temporary_build() {
     assert_eq!(std::fs::read(&blocker).unwrap(), b"mine");
 }
 
-/// Microsoft's linker cannot open every path that Windows can.
+/// The Microsoft linker cannot open paths over 259 characters.
 #[cfg(windows)]
 #[test]
 fn test_path_the_linker_cannot_open_falls_back_to_a_temporary_build() {
     let temp = tempfile::tempdir().unwrap();
-    let cache = temp.path().join("runner cache ♥");
+    let cache = temp.path().join("long".repeat(20));
     cargo_bin_cmd!("adze")
         .args(["init", "calc", "--output"])
         .arg(temp.path())
@@ -309,6 +304,6 @@ fn test_path_the_linker_cannot_open_falls_back_to_a_temporary_build() {
     parse(&temp.path().join("calc/src/grammar.rs"), &input, &cache)
         .success()
         .stdout(predicate::str::contains("Expr_Add"))
-        .stderr(predicate::str::contains("the linker cannot open"));
+        .stderr(predicate::str::contains("too long for the linker"));
     assert!(files_below(&cache).is_empty());
 }

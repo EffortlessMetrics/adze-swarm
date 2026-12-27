@@ -17,6 +17,7 @@ fn test_runner_manifest_omits_the_c_backend_and_shares_one_build_of_each_package
     let output = Command::new(env!("CARGO"))
         .args(["tree", "--offline", "--edges", "normal,build"])
         .args(["--prefix", "none", "--format", "{p}|{f}"])
+        .args(["--color", "never"])
         .current_dir(root.path())
         .output()
         .unwrap();

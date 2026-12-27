@@ -18,6 +18,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Compiled dependencies for one toolchain take well under a third of this.
 const MAX_BYTES: u64 = 2 << 30;
 
+/// The Microsoft linker cannot open longer paths, whatever Windows allows.
+const WINDOWS_PATH_UNITS: usize = 259;
+
+/// Room for the longest file a build links, including a target triple.
+const BUILD_PATH_UNITS: usize = 160;
+
 /// Cargo target selection the user already made. It wins over this directory.
 const TARGET_DIR_VARIABLES: [&str; 2] = ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"];
 
@@ -42,7 +48,8 @@ pub(crate) struct RunnerBuildDir {
 }
 
 impl RunnerBuildDir {
-    /// Claim the directory below `root` for a build derived from `package`.
+    /// Claim the directory below `root` for a build of a package named after
+    /// `package`. Keep that name short, because Cargo repeats it in long paths.
     pub(crate) fn claim(root: &Path, package: &str) -> Option<Self> {
         Self::claim_within(root, package, MAX_BYTES, accepts_files)
     }
@@ -70,8 +77,11 @@ impl RunnerBuildDir {
         // A new CLI version resolves different Adze packages.
         let home = root.join(concat!("runner-deps-", env!("CARGO_PKG_VERSION")));
         let target = home.join("target");
-        if !linker_opens(&target) {
-            log::debug!("shared runner dependencies: the linker cannot open {target:?}");
+        if cfg!(windows)
+            && target.to_string_lossy().encode_utf16().count() + BUILD_PATH_UNITS
+                > WINDOWS_PATH_UNITS
+        {
+            log::debug!("shared runner dependencies: {target:?} is too long for the linker");
             return None;
         }
         let claimed = (|| -> std::io::Result<Option<File>> {
@@ -260,46 +270,6 @@ fn allows_execution(dir: &Path) -> bool {
 
 #[cfg(not(target_os = "linux"))]
 fn allows_execution(_dir: &Path) -> bool {
-    true
-}
-
-/// Microsoft's linker converts paths to the system code page. It fails with
-/// LNK1104 when a character is missing there, for example `♥` on a Western
-/// European system.
-#[cfg(windows)]
-fn linker_opens(path: &Path) -> bool {
-    use std::os::windows::ffi::OsStrExt as _;
-    use windows_sys::Win32::Globalization::{
-        CP_ACP, CP_UTF8, GetACP, WC_NO_BEST_FIT_CHARS, WideCharToMultiByte,
-    };
-    // SAFETY: takes no arguments and only reads a system setting.
-    if unsafe { GetACP() } == CP_UTF8 {
-        return true;
-    }
-    let path: Vec<u16> = path.as_os_str().encode_wide().collect();
-    let Ok(len) = i32::try_from(path.len()) else {
-        return false;
-    };
-    let mut replaced = 0;
-    // SAFETY: `len` is the length of `path`. An output length of zero asks only
-    // for the required size, so the null output buffer is never written.
-    let size = unsafe {
-        WideCharToMultiByte(
-            CP_ACP,
-            WC_NO_BEST_FIT_CHARS,
-            path.as_ptr(),
-            len,
-            std::ptr::null_mut(),
-            0,
-            std::ptr::null(),
-            &mut replaced,
-        )
-    };
-    size > 0 && replaced == 0
-}
-
-#[cfg(not(windows))]
-fn linker_opens(_path: &Path) -> bool {
     true
 }
 

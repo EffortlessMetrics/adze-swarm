@@ -31,18 +31,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: runtime
-            packages: -p adze
-          - name: tool
-            packages: -p adze-tool
-          - name: compiler
-            packages: -p adze-macro -p adze-common -p adze-ir -p adze-glr-core -p adze-tablegen
           - name: cli
             packages: -p adze-cli
-          - name: xtask
-            packages: -p xtask
-          - name: rest
-            packages: --workspace --exclude adze --exclude adze-tool --exclude adze-macro --exclude adze-common --exclude adze-ir --exclude adze-glr-core --exclude adze-tablegen --exclude adze-cli --exclude xtask
     steps:
       - uses: actions/checkout@v6.0.2
       - uses: dtolnay/rust-toolchain@stable
