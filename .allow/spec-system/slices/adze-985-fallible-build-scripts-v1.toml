@@ -9,10 +9,10 @@ non_goals = ["No removal of the unit-returning adapter, general panic-freedom gu
 return_conditions = ["Recheck real build failures and repairs on the public entry, the legacy path and both CLI build scripts when backend selection, compiler flags, Cargo diagnostics or grammar loading changes."]
 owned_seams = [
     "tool/tests/build_script_error_diagnostic.rs",
-    "tool/src/build_parsers/pure_rust.rs",
     "tool/src/build_parsers/sysroot.rs",
 ]
 shared_seams = [
+    "tool/src/build_parsers/pure_rust.rs",
     ".allow/spec-system/slices/adze-1128-build-diagnostics-v1.toml",
     "QUICK_START.md",
     "README.md",

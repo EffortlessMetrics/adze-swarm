@@ -1,0 +1,32 @@
+schema_version = "2.0"
+id = "adze.slice.1745.nested-json-depth.v1"
+generation = 1
+source_issue = "issue:1745"
+design_reference = "ADZE-SPEC-0005#structured-recovery"
+change_class = "behavior_change"
+claim_boundary = "The public helpers that turn a parse tree into nested JSON values return an error past 1,024 levels, so a caller cannot receive a value whose drop overflows the stack in the listed controls."
+non_goals = ["No change to output for accepted trees, string writers, document JSON, query matching, or support tiers."]
+return_conditions = ["Recheck the 1,024, 1,025 and 200,000-level controls when nested output values, the depth limit or serde_json changes."]
+owned_seams = ["runtime/tests/serialization_tree_roundtrip.rs"]
+shared_seams = [
+    ".allow/spec-system/slices/adze-879-deep-input-safety-v1.toml",
+    "runtime/src/serialization.rs",
+    "runtime/tests/deep_input_safety.rs",
+    "docs/reference/api.md",
+    "docs/status/api-snapshot/adze-serialization.json",
+    "docs/status/api-snapshot/release-index.json",
+]
+forbidden_seams = ["glr-core", "tablegen", "tool", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0005#structured-recovery"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

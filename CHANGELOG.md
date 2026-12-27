@@ -36,16 +36,39 @@ for publication and install verification.
 - If you still call `compressor.compress(&table)` in `adze-tablegen`, see the
   [compression example](./tablegen/MIGRATING.md) to supply token columns
   and the nullable start flag.
+- **Breaking change for direct callers of `pure_parser`.**
+  `set_cancellation_flag` takes `Option<Arc<AtomicBool>>` rather than a raw
+  pointer. Pass `Some(Arc::clone(&flag))` and keep `flag` to cancel.
 - **Breaking change for direct readers of parsed query patterns.** An entry in
   `query::ast::PatternNode::fields` no longer lists the fields nested inside
   it, so `root.fields["left"].fields["name"]` is absent. Follow
   `PatternChild::Field` in `children`, which holds the complete pattern.
+- **Breaking change for callers of the JSON tree helpers.** In
+  `adze::serialization`, `tree_to_json`, `node_to_json` and
+  `TreeSerializer::serialize_node` return `Result<_, serde_json::Error>`. Add
+  `?` or handle the error, which reports a tree nested deeper than 1,024
+  levels. Dropping such a value could overflow the stack. For deep trees, use
+  `ParseDocument::to_json_string` or `SExpressionSerializer` (#1745).
 
 ### Added
+- The [JavaScript example grammar](./grammars/javascript/README.md) parses
+  everyday code: member assignment, arrow functions, classes, templates,
+  regular expressions, modules and comments. It still needs a semicolon between
+  statements. Its typed nodes changed shape, for example
+  `Program.statements` is now `Program.body`.
+- Parser tables with more than 65,535 action or goto entries are reduced by
+  merging compatible states before the build reports them as too large.
 - On Linux and macOS, `adze parse` keeps its compiled dependencies between
   runs. It still rebuilds the parser from the current grammar each time. See
   [static runner builds](./cli/README.md#static-runner-builds-and-cache-admission)
   for the location, the size limit and how to turn it off (#1067).
+- The `pure_rust_parsers` feature of `adze-tool` provides `build_parsers` and
+  `try_build_parsers` for Rust parsers without compiling the C generator, `cc`
+  or the Tree-sitter C library. The first `adze parse` uses it and compiles
+  about a third fewer packages (#1067).
+- **Changed for `adze-tool` users without default features.** The `cli` module
+  and the `adze-gen` command now need the `cli` feature, which is on by
+  default (#1067).
 - `GrammarLexer::try_next_token` distinguishes end of input from a byte that
   matches no token. Use `LexError.position` to locate the error (#1511).
 - The [configuration sample](./samples/config-dsl/README.md) walks through a
@@ -103,23 +126,10 @@ for publication and install verification.
 - **CLI project handling**: `adze init` refuses a non-empty destination and validates the project name; `adze test` uses the requested project path (#997, #1023, #1024, #1073, #1092)
 
 ### Fixed
-- `glr_query` predicates compare source text. They used to compare symbol
-  IDs, so `#eq?` held for any two nodes of the same kind. Call
-  `QueryCursor::matches_with_source`. `matches` has no source and now finds
-  nothing for a pattern with a predicate. The parser also accepts `#not-eq?`,
-  `#not-match?` and `#any-of?`, and refuses an invalid regex. Regexes must
-  match the whole text, as in document queries (#897).
-- The `glr_query` parser accepts non-ASCII text. Error positions are byte offsets.
-- A `glr_query` match no longer includes captures from branches the matcher tried
-  and gave up on (#897).
-- `GLRNode::parent`, `GLRNode::field_name` and `GLRTreeCursor::field_name`
-  return the parent and field instead of always `None` (#897).
-- `ConflictAnalyzer::analyze_table` counts the conflicts in the table instead
-  of always reporting zero (#897).
-- `adze_tablegen::LanguageBuilder::generate_language_code` emits a
-  `language()` that returns the language instead of a null pointer. A grammar or table
-  it cannot use becomes a `compile_error!` with the reason (#897).
-- `adze-gen info --node-types` prints the generated node types (#897).
+- Precedence attributes now apply to rules whose operator is not their last
+  token, such as `a[i]`, `f(x)` and `a ? b : c`. Regenerated parsers can
+  group these differently. Check grammars that worked around the old
+  grouping (#876).
 - Long lines no longer exhaust memory, time or the call stack. Reparsing with
   a previous tree stopped copying the subtree of every node, tree walkers for
   the pure-Rust runtime no longer recurse, and documents with many errors relate them to nodes in one
@@ -150,12 +160,36 @@ for publication and install verification.
 - **Delimited repetitions**: multi-element separator lists (for example `alpha, beta, gamma`) generate tables and extract exact items instead of being rejected at the first delimiter (#1095)
 - **Nested grammar semantics**: nested grammar.js constructs keep their admitted semantics in conversion, and unsupported constructs such as `ALIAS` are rejected explicitly instead of being silently dropped (#1076)
 - **ABI safety**: generated ABI construction rejects right-hand sides longer than the child-count limit instead of silently truncating them (#1077)
+- `glr_query` predicates compare source text. They used to compare symbol
+  IDs, so `#eq?` held for any two nodes of the same kind. Call
+  `QueryCursor::matches_with_source`. `matches` has no source and now finds
+  nothing for a pattern with a predicate. The parser also accepts `#not-eq?`,
+  `#not-match?` and `#any-of?`, and refuses an invalid regex. Regexes must
+  match the whole text, as in document queries (#897).
+- The `glr_query` parser accepts non-ASCII text. Error positions are byte offsets.
+- A `glr_query` match no longer includes captures from branches the matcher tried
+  and gave up on (#897).
+- `GLRNode::parent`, `GLRNode::field_name` and `GLRTreeCursor::field_name`
+  return the parent and field instead of always `None` (#897).
+- `ConflictAnalyzer::analyze_table` counts the conflicts in the table instead
+  of always reporting zero (#897).
+- `adze_tablegen::LanguageBuilder::generate_language_code` emits a
+  `language()` that returns the language instead of a null pointer. A grammar or table
+  it cannot use becomes a `compile_error!` with the reason (#897).
+- `adze-gen info --node-types` prints the generated node types (#897).
 - **Bool leaf variants**: variant-level `#[adze::leaf(text = "true")]` variants extract by token kind instead of panicking during enum-variant determination (#1107)
 - **Parse-error diagnostics**: GLR CSV parse errors report expected tokens and distinct multi-error diagnostics, and a trailing list delimiter is reported at the delimiter itself (#1097)
 - **CLI build/init**: `adze build` works outside a Cargo build script (no undocumented `OUT_DIR` requirement), `adze-gen init` is retired and points users to `adze init`, and `adze parse` failures surface the runner's root cause instead of an opaque exit code (#1079, #1080, #1099)
 - **Release tooling**: the xtask release-install dry run no longer overflows the Windows main-thread stack (#1098), and the QUICK_START guide's examples compile and are compile-tested (#1100)
 - A grammar field typed `Vec<>`, or another container without an inner type,
   is reported with its location. Builds and `adze check` used to panic.
+- Generated lexers no longer contain constant conditions. One made
+  `cargo clippy` fail in crates with a token such as `//[^\r\n]*`.
+- When C parser generation fails in a crate without a `pure-rust` feature
+  and the pure-Rust parser was generated successfully, the build error shows
+  the `Cargo.toml` lines that select it.
+- The [mini-language example](./examples/comprehensive/README.md) builds
+  from the checkout and parses its sample program.
 
 ### Known limitations
 - Nested grammar support is bounded: `ALIAS` is rejected rather than implemented, and dynamic precedence (`PREC_DYNAMIC`) is approximated (#1076).

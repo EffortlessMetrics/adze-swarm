@@ -26,7 +26,7 @@ macro_rules! debug_trace {
 
 /// File diagnostics are best effort. Never use a grammar name as a path,
 /// overwrite another build's trace, or fall back to a shared temporary file.
-#[cfg(any(debug_assertions, feature = "build_parsers"))]
+#[cfg(any(debug_assertions, feature = "pure_rust_parsers"))]
 pub(crate) fn open_builder_debug_file(out_dir: &str) -> Option<fs::File> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -367,7 +367,7 @@ impl<'ast> syn::visit::Visit<'ast> for MissingModule<'ast> {
     }
 }
 
-#[cfg(feature = "build_parsers")]
+#[cfg(feature = "pure_rust_parsers")]
 pub(crate) fn build_parser_for_crate_with_inputs(
     root_file: &Path,
     options: BuildOptions,

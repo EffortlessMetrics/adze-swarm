@@ -1,6 +1,8 @@
 use super::grammar::{
-    self, AssignmentValue, BinaryOperator, Expression, Literal, PrimaryExpression, Program,
-    Statement, VarKind,
+    self, AdditiveOperator, AssignmentTarget, AssignmentValue, BinaryExpression, EqualityOperator,
+    Expression, ExpressionStatement, Identifier, Literal, NumberLiteral, Pattern,
+    PostfixExpression, PrimaryExpression, Program, SimpleStatementKind, Statement,
+    StatementExpression, StatementList, VarKind, VariableDeclaration,
 };
 use adze::pure_parser::Parser;
 
@@ -19,12 +21,66 @@ fn program(source: &str) -> Program {
     grammar::parse(source).expect("typed extraction")
 }
 
-fn number(expression: &Expression) -> &str {
-    let Expression::Primary(PrimaryExpression::Literal(Literal::Number(literal))) = expression
+fn statements(program: &Program) -> &[Statement] {
+    match &program.body {
+        Some(StatementList::Statements {
+            statements,
+            unterminated: None,
+        }) => statements,
+        _ => panic!("expected terminated statements"),
+    }
+}
+
+fn declaration(statement: &Statement) -> &VariableDeclaration {
+    let Statement::Simple(simple) = statement else {
+        panic!("expected a simple statement");
+    };
+    let SimpleStatementKind::Variable(declaration) = &simple.kind else {
+        panic!("expected a declaration");
+    };
+    declaration
+}
+
+fn expression(statement: &Statement) -> &StatementExpression {
+    let Statement::Simple(simple) = statement else {
+        panic!("expected a simple statement");
+    };
+    let SimpleStatementKind::Expression(ExpressionStatement { expression, rest }) = &simple.kind
     else {
-        panic!("expected a numeric literal");
+        panic!("expected an expression statement");
+    };
+    assert!(rest.is_empty());
+    expression
+}
+
+fn primary(expression: &Expression) -> &PrimaryExpression {
+    let Expression::Postfix(PostfixExpression::Primary(primary)) = expression else {
+        panic!("expected a primary expression");
+    };
+    primary
+}
+
+fn number(expression: &Expression) -> &str {
+    let PrimaryExpression::Literal(Literal::Number(NumberLiteral::Decimal(literal))) =
+        primary(expression)
+    else {
+        panic!("expected a decimal literal");
     };
     &literal.value
+}
+
+fn assigned_number(value: &AssignmentValue) -> &str {
+    let AssignmentValue::Expression(StatementExpression::Operand(operand)) = value else {
+        panic!("expected a plain operand");
+    };
+    number(operand)
+}
+
+fn name(pattern: &Pattern) -> &str {
+    let Pattern::Identifier(Identifier { name }) = pattern else {
+        panic!("expected an identifier");
+    };
+    name
 }
 
 #[test]
@@ -43,9 +99,10 @@ fn test_variable_declarations_keep_each_identifier_and_initializer() {
         ),
     ] {
         let ast = program(source);
-        let [Statement::Variable(declaration)] = ast.statements.as_slice() else {
+        let [statement] = statements(&ast) else {
             panic!("expected one declaration for {source:?}");
         };
+        let declaration = declaration(statement);
         match &declaration.kind {
             VarKind::Var(_) => assert!(source.starts_with("var ")),
             VarKind::Let(_) => assert!(source.starts_with("let ")),
@@ -56,8 +113,8 @@ fn test_variable_declarations_keep_each_identifier_and_initializer() {
             .iter()
             .map(|d| {
                 (
-                    d.id.name.as_str(),
-                    d.init.as_ref().map(|init| number(&init.expression)),
+                    name(&d.target),
+                    d.init.as_ref().map(|init| assigned_number(&init.value)),
                 )
             })
             .collect();
@@ -72,47 +129,67 @@ fn test_assignment_statements_keep_identifiers_and_associate_to_the_right() {
         ("a=b=c=42;", vec!["a", "b", "c"], "42"),
     ] {
         let ast = program(source);
-        let [Statement::Assignment(statement)] = ast.statements.as_slice() else {
+        let [statement] = statements(&ast) else {
             panic!("expected one assignment");
         };
-        let mut assignment = &statement.assignment;
+        let StatementExpression::Assignment(outer) = expression(statement) else {
+            panic!("expected an assignment");
+        };
+        let mut assignment = outer;
         let mut actual = Vec::new();
         let value = loop {
-            actual.push(assignment.left.name.as_str());
+            let AssignmentTarget::Identifier(target) = &assignment.left else {
+                panic!("expected an identifier target");
+            };
+            actual.push(target.name.as_str());
             match &assignment.right {
-                AssignmentValue::Assignment(inner) => assignment = inner,
-                AssignmentValue::Expression(value) => break value,
+                AssignmentValue::Expression(StatementExpression::Assignment(inner)) => {
+                    assignment = inner;
+                }
+                value => break value,
             }
         };
         assert_eq!(actual, targets);
-        assert_eq!(number(value), literal);
+        assert_eq!(assigned_number(value), literal);
     }
 }
 
 #[test]
 fn test_assignment_keeps_binary_rhs_and_equality_is_an_expression() {
     let ast = program("let x=1; x = x + 1; x == 2;");
-    let [
-        Statement::Variable(_),
-        Statement::Assignment(write),
-        Statement::Expression(compare),
-    ] = ast.statements.as_slice()
-    else {
+    let [_, write, compare] = statements(&ast) else {
         panic!("expected a declaration, an assignment and an equality expression");
     };
-    assert_eq!(write.assignment.left.name, "x");
-    let AssignmentValue::Expression(Expression::Binary(sum)) = &write.assignment.right else {
+    let StatementExpression::Assignment(write) = expression(write) else {
+        panic!("expected an assignment");
+    };
+    let AssignmentValue::Expression(StatementExpression::Operand(Expression::Binary(sum))) =
+        &write.right
+    else {
         panic!("expected a binary assignment value");
     };
-    let Expression::Binary(equality) = &compare.expression else {
+    let StatementExpression::Operand(Expression::Binary(equality)) = expression(compare) else {
         panic!("expected equality to remain an expression");
     };
-    assert!(matches!(sum.operator, BinaryOperator::Add(_)));
-    assert!(matches!(equality.operator, BinaryOperator::Equal(_)));
-    assert_eq!(number(&sum.right), "1");
-    assert_eq!(number(&equality.right), "2");
-    for operand in [&sum.left, &equality.left] {
-        let Expression::Primary(PrimaryExpression::Identifier(id)) = operand else {
+    let BinaryExpression::Additive {
+        left: addend,
+        operator: AdditiveOperator::Add(_),
+        right: one,
+    } = sum.as_ref()
+    else {
+        panic!("expected an addition");
+    };
+    let BinaryExpression::Equality {
+        left: compared,
+        operator: EqualityOperator::Equal(_),
+        right: two,
+    } = equality.as_ref()
+    else {
+        panic!("expected an equality");
+    };
+    assert_eq!((number(one), number(two)), ("1", "2"));
+    for operand in [addend, compared] {
+        let PrimaryExpression::Identifier(id) = primary(operand) else {
             panic!("expected an identifier on the left");
         };
         assert_eq!(id.name, "x");
@@ -134,9 +211,7 @@ fn test_invalid_declarations_and_assignment_targets_report_errors() {
         "x = ;",
         "1 = 2;",
         "x + y = z;",
-        "x.y = 2;",
         "f() = 2;",
-        "let z = x = 2;",
     ] {
         let parsed = parse(source);
         assert!(!parsed.errors.is_empty(), "accepted {source:?}");

@@ -1,0 +1,16 @@
+(import (default React) (name useCallback useCallback) (name useEffect useEffect) (name useState useState) 'react')
+(import (default styled) (name css css) 'styled-components')
+(export (name default Button) (name Icon Icon) './button.js')
+(export* './types.js')
+(export* helpers './helpers.js')
+(const (= Card (tag (. styled div) (template «
+  color: » (=> (params (object (prop theme theme))) (. theme color)) «;
+  » (=> (params props) (&& (. props active) (tag css (template «
+    border: 1px solid;
+  »)))) «
+»))))
+(const (= initialState (object (prop items (array)) (prop loading false) (prop error null))))
+(export (function reducer (params (= state initialState) (object (prop type type) (prop payload payload))) (block (switch type (case 'load/start' (return (object (... state) (prop loading true)))) (case 'load/done' (return (object (... state) (prop loading false) (prop items (call (. (. payload items) filter) Boolean)) (prop (computed (. payload key)) (. payload value))))) (case default (return state))))))
+(export (const (= useItems (=> (params url (= (object (prop retries (= retries 3)) (prop onError onError)) (object))) (block (const (= (array items setItems) (call useState (=> (params) (array))))) (const (= (array _ forceUpdate) (call useState 0))) (const (= load (call useCallback (async=> (params) (block (let (= attempt 0)) (while (< attempt retries) (block (try (block (const (= response (await (call fetch url (object (prop method 'GET') (prop headers (object (prop 'Content-Type' 'application/json')))))))) (if (! (. response ok)) (block (throw (new Error (. response statusText))))) (call setItems (await (call (. response json)))) (return)) (catch (block (post++ attempt)))))) (?.call onError))) (array url retries onError)))) (call useEffect (=> (params) (block (const (= id (call setInterval load (* 60 1000)))) (return (=> (params) (call clearInterval id))))) (array load)) (return (array items load)))))))
+(export (const (= store (object (get value (params) (block (return (. this _value)))) (set value (params next) (block (= (. this _value) next))) (async-method refresh (params) (block (await (call load)))) (method* entries (params) (block (yield 1) (yield))) (prop get 1) (prop set 2) (prop async true) (prop static false) (method 'quoted-key' (params) (block (return (void 0)))) (prop 42 'number key')))))
+(export-default (function App (params (object (prop children children) (prop title (= title 'App')))) (block (const (= label (? (> (. title length) 10) (+ (call (. title slice) 0 10) '…') title))) (return (call (. React createElement) Card (object (prop active true)) label (... children))))))

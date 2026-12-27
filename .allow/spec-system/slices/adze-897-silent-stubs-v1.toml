@@ -6,7 +6,7 @@ design_reference = "ADZE-SPEC-0013#checked-query-matching"
 change_class = "behavior_change"
 claim_boundary = "Public helpers that returned a fixed answer compute it or report why they cannot: GLR subtree query predicates, GLR tree parents and fields, table conflict counts, generated language code, playground conflicts and adze-gen node types. Tests that were ignored for reasons that no longer hold run again."
 non_goals = ["No change to generated parser dispatch, document-backed queries, external scanners, incremental parsing or support tiers."]
-return_conditions = ["Recheck the helpers when #897 retires a module, and the two ignored JSON grammar tests when general regex tokens land."]
+return_conditions = ["Recheck the helpers when #897 retires a module."]
 owned_seams = [
     "glr-core/src/advanced_conflict.rs",
     "glr-core/tests/conflict_detection_comprehensive.rs",
