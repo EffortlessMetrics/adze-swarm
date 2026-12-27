@@ -89,6 +89,9 @@ fn invalid_suffix_never_retries_or_returns_a_prefix() {
     assert_failed_once("def hello(): pass;;\n", 18..19);
 }
 
+#[path = "support/refusal.rs"]
+mod refusal;
+
 #[test]
 fn syntax_reports_the_missing_newline_at_the_insertion_point() {
     for (source, offset) in [

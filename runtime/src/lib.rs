@@ -2114,19 +2114,53 @@ pub mod errors {
         }
     }
 
+    pub(crate) fn needs_quoted_names(expected: &[String]) -> bool {
+        expected.iter().any(|name| {
+            name.is_empty()
+                || name.trim() != name
+                || name.contains([',', '"'])
+                || name.chars().any(char::is_control)
+        })
+    }
+
     impl ParseError {
-        pub(crate) fn write_summary(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            let reason = self.reason.to_string();
-            f.write_str(&reason)?;
-            if matches!(
-                self.reason,
-                ParseErrorReason::UnexpectedToken(_) | ParseErrorReason::UnexpectedEof
-            ) && !self.expected.is_empty()
-                && !reason.contains("expected one of:")
-            {
-                write!(f, ", expected one of: {}", self.expected.join(", "))?;
+        fn summary(&self) -> String {
+            if self.expected.is_empty() {
+                return self.reason.to_string();
             }
-            Ok(())
+            let joined = self.expected.join(", ");
+            let unexpected = match &self.reason {
+                ParseErrorReason::UnexpectedToken(token) => {
+                    // The native reason can carry the legacy flattened list.
+                    // Only strip a suffix that matches the structured names.
+                    let found = token
+                        .strip_suffix(&format!("; expected one of: {joined}"))
+                        .unwrap_or(token);
+                    if found == "end of input" {
+                        "unexpected end of input".to_owned()
+                    } else {
+                        format!("unexpected token {found:?}")
+                    }
+                }
+                ParseErrorReason::UnexpectedEof => self.reason.to_string(),
+                _ => return self.reason.to_string(),
+            };
+            // Keep ordinary names readable. Quote the entire list if a name
+            // could be mistaken for a separator or disappear in the output.
+            let names = if needs_quoted_names(&self.expected) {
+                self.expected
+                    .iter()
+                    .map(|name| format!("{name:?}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            } else {
+                joined
+            };
+            format!("{unexpected}, expected one of: {names}")
+        }
+
+        pub(crate) fn write_summary(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(&self.summary())
         }
     }
 
@@ -2148,17 +2182,7 @@ pub mod errors {
     impl std::fmt::Display for ParseErrorWithSource<'_> {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             let span = self.error.source_span(self.source.as_bytes());
-            let reason_text = if matches!(self.error.reason, ParseErrorReason::UnexpectedEof)
-                && !self.error.expected.is_empty()
-            {
-                format!(
-                    "{}, expected one of: {}",
-                    self.error.reason,
-                    self.error.expected.join(", ")
-                )
-            } else {
-                self.error.reason.to_string()
-            };
+            let reason_text = self.error.summary();
             let heading = format!(
                 "{} at {} (bytes {}..{})",
                 reason_text, span.start, self.error.start, self.error.end

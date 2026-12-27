@@ -535,11 +535,24 @@ mod tests {
 
     #[test]
     #[cfg(feature = "python-grammar")]
-    fn python_syntax_error_golden() -> Result<()> {
-        run_golden_test(GoldenTest {
-            language: "python",
-            fixture_name: "syntax_error.py",
-        })
+    fn python_syntax_error_golden() {
+        use adze::errors::{ParseError, ParseErrorReason};
+
+        let source = include_str!("../python/fixtures/syntax_error.py");
+        adze_python::register_scanner();
+        let failure = adze_python::parse(source).expect_err("unfinished function header");
+        let error = failure.downcast_ref::<ParseError>().unwrap();
+        assert_eq!(error.byte_span(), 17..18);
+        assert_eq!(&source[error.byte_span()], "=");
+        assert_eq!(error.expected, [")", ","]);
+        assert!(
+            matches!(&error.reason, ParseErrorReason::UnexpectedToken(token)
+            if token == "=; expected one of: ), ,")
+        );
+        assert_eq!(
+            error.to_string(),
+            r#"unexpected token "=", expected one of: ")", "," at bytes 17..18"#
+        );
     }
 
     // ===== JavaScript golden tests =====

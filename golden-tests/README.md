@@ -84,12 +84,29 @@ including the typed values of `i + j` and `return x` in the original
 [fixture](python/fixtures/deeply_nested.py). This example does not establish
 general Python indentation support.
 
-The [harness](src/lib.rs) fails on parse errors for the empty, simple,
-Unicode and deeply nested Python comparisons. The remaining Python
-fixtures (`long_expression.py` and `syntax_error.py`) can report
-`GOLDEN SKIP [parse-failed]` and still
-return success. Record those as skips. After a successful parse, a missing
-or different hash fails the comparison in either mode.
+The [harness](src/lib.rs) requires successful comparisons for empty, simple,
+Unicode and deeply nested Python. A missing or different hash after a
+successful parse fails the comparison. The fixture inventory still counts
+two parse failures, with different meanings.
+
+- [syntax_error.py](python/fixtures/syntax_error.py) is a required negative
+  case. `python_syntax_error_golden` must report the unexpected `=` at bytes
+  `17..18` and the alternatives `")", ","`. Accepting the input, reporting a
+  different failure or returning only the first assignment fails the test.
+- [long_expression.py](python/fixtures/long_expression.py) remains a
+  `GOLDEN SKIP [parse-failed]`. Streaming GLR reaches its active-stack limit
+  at byte 33. Deterministic LR reaches the unsupported comprehension at
+  byte 264. The saved input has no successful tree comparison.
+
+Run the three [generated checks](../grammars/python/tests/support/refusal.rs)
+in each mode to verify these failures, the UTF-8 and NUL edits, and the
+function and both assignments after repairing the header.
+
+```sh
+cargo test --locked -p adze-golden-tests --features python-grammar --lib python_syntax_error_golden
+cargo test --locked -p adze-python --test syntax_route refusal::
+cargo test --locked -p adze-python --no-default-features --features pure-rust --test syntax_route refusal::
+```
 
 ## Check saved trees without building a parser
 

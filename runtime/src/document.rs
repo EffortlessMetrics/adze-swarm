@@ -1905,6 +1905,19 @@ impl ParseDiagnostic {
     // once. Only an exact native rendering at this checkpoint qualifies.
     // Typed extraction uses the retained driver fact, never this test.
     fn display_error(&self) -> Option<crate::errors::ParseError> {
+        // LR stores the flattened token and list, without a location. Preserve
+        // that field and custom notes, but render an ambiguous list from the
+        // structured names when the stored text matches exactly.
+        if crate::errors::needs_quoted_names(&self.expected)
+            && let Some(found) = &self.found
+            && self.message
+                == crate::diagnostic_format::unexpected_token_message(
+                    found.clone(),
+                    self.expected.clone(),
+                )
+        {
+            return Some(self.to_parse_error());
+        }
         #[cfg(all(feature = "pure-rust", feature = "glr"))]
         if self.found.is_none() && self.expected.is_empty() && self.start_byte == self.end_byte {
             let refusal = crate::errors::ParseError::glr_stack_limit(

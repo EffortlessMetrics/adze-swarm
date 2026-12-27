@@ -1651,6 +1651,91 @@ fn parse_error_display_uses_structured_expected_when_reason_has_no_expected() {
 }
 
 #[test]
+fn parse_error_expected_names_are_unambiguous_in_both_displays() {
+    for (reason, names, summary) in [
+        (
+            ParseErrorReason::UnexpectedToken("=; expected one of: ), ,".into()),
+            vec![")", ","],
+            r#"unexpected token "=", expected one of: ")", ",""#,
+        ),
+        (
+            ParseErrorReason::UnexpectedToken("=".into()),
+            vec![")", ","],
+            r#"unexpected token "=", expected one of: ")", ",""#,
+        ),
+        (
+            ParseErrorReason::UnexpectedToken("end of input; expected one of: a,b, c".into()),
+            vec!["a,b", "c"],
+            r#"unexpected end of input, expected one of: "a,b", "c""#,
+        ),
+        (
+            ParseErrorReason::UnexpectedEof,
+            vec!["", " ", "\n", "\0", "😀"],
+            r#"unexpected end of input, expected one of: "", " ", "\n", "\0", "😀""#,
+        ),
+        (
+            ParseErrorReason::UnexpectedToken(
+                "α; expected one of: ,; expected one of: x, y".into(),
+            ),
+            vec!["x", "y"],
+            r#"unexpected token "α; expected one of: ,", expected one of: x, y"#,
+        ),
+        (
+            ParseErrorReason::UnexpectedToken("=".into()),
+            vec!["number", "string"],
+            r#"unexpected token "=", expected one of: number, string"#,
+        ),
+    ] {
+        let err = ParseError {
+            reason,
+            start: 0,
+            end: 1,
+            expected: names.iter().map(ToString::to_string).collect(),
+        };
+        assert_eq!(err.to_string(), format!("{summary} at bytes 0..1"));
+        let rendered = err.display_with_source("=").to_string();
+        assert!(
+            rendered.starts_with(&format!("{summary} at ")),
+            "{rendered}"
+        );
+        assert_eq!(err.expected, names);
+    }
+}
+
+#[cfg(feature = "pure-rust")]
+#[test]
+fn document_quotes_only_the_exact_ambiguous_lr_message() {
+    use adze::document::{ParseDiagnostic, PointRange};
+
+    let raw = "=; expected one of: ), ,";
+    let mut diagnostic = ParseDiagnostic {
+        start_byte: 0,
+        end_byte: 1,
+        point_range: PointRange::from_byte_range("=", 0..1),
+        found: Some("=".to_owned()),
+        expected: vec![")".to_owned(), ",".to_owned()],
+        related_nodes: Vec::new(),
+        message: raw.to_owned(),
+    };
+    assert_eq!(
+        diagnostic.to_string(),
+        r#"unexpected token "=", expected one of: ")", "," at 1:1 (bytes 0..1)"#
+    );
+    assert_eq!(diagnostic.message, raw);
+    for message in [
+        format!("{raw} in a call"),
+        raw.replace('=', "@"),
+        raw.replace(')', "]"),
+    ] {
+        diagnostic.message = message.clone();
+        assert_eq!(
+            diagnostic.to_string(),
+            format!("{message} at 1:1 (bytes 0..1)")
+        );
+    }
+}
+
+#[test]
 fn missing_token_expected_field_contains_token_name() {
     let err = ParseError {
         reason: ParseErrorReason::MissingToken(";".to_string()),
