@@ -80,3 +80,44 @@ fn rules_on_one_lookahead_share_the_allowance() {
     };
     assert_eq!(least(3) - least(1), 12);
 }
+
+#[test]
+fn abandoned_repairs_return_their_allowance() {
+    let mut grammar = GrammarBuilder::new("abandoned_repairs")
+        .token("a", "a")
+        .token("x", "x")
+        .token("y", "y")
+        .token("q", "q")
+        .rule("S", vec!["E", "x", "y"])
+        .rule("S", vec!["q"])
+        .rule("E", vec!["E", "E"])
+        .rule("E", vec!["a"])
+        .start("S")
+        .build();
+    let ff = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+    let table = build_lr1_automaton(&grammar, &ff).unwrap();
+    let parses = |skipped: usize, allowance: usize| {
+        let input = format!("aaaa{}xy", "q".repeat(skipped));
+        let lex = |input: &str, pos: usize, _: crate::LexMode| {
+            let letter = input.get(pos..pos + 1)?;
+            Some(crate::ts_lexer::NextToken {
+                kind: u32::from(grammar.find_symbol_by_name(letter)?.0),
+                start: pos as u32,
+                end: pos as u32 + 1,
+            })
+        };
+        let mut driver = Driver::new(&table);
+        driver.shared_link_limit = allowance;
+        let result = driver.parse_streaming(&input, lex, None::<fn(&str, usize, &[bool], _) -> _>);
+        result.is_ok()
+    };
+    // Each q makes the driver try to insert x, which reduces the ambiguous
+    // prefix again. No insertion lets it use the q, so it skips the q.
+    let least = (0..500).find(|&allowance| parses(1, allowance));
+    let least = least.expect("a small allowance is enough");
+    assert!(least > 0);
+    assert!(
+        parses(40, least),
+        "40 abandoned repairs need more than {least}"
+    );
+}

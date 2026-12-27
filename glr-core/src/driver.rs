@@ -342,6 +342,7 @@ impl GlrState {
 struct InsertionCheckpoint {
     heads: Vec<Head>,
     mark: Mark,
+    shared_links: usize,
     token_start: usize,
 }
 
@@ -353,6 +354,7 @@ impl InsertionCheckpoint {
         state
             .graph
             .rewind(self.mark, &mut state.forest, &mut state.reductions);
+        state.shared_links = self.shared_links;
         *pos = self.token_start;
     }
 }
@@ -880,6 +882,7 @@ impl<'t> Driver<'t> {
                     checkpoint = Some(InsertionCheckpoint {
                         heads: state.heads.clone(),
                         mark: state.graph.mark(&state.forest),
+                        shared_links: state.shared_links,
                         token_start,
                     });
                 }
