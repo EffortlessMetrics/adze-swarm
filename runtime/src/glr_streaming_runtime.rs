@@ -399,7 +399,7 @@ fn materialize_roots(
         let mut visits = 0usize;
         let mut nodes = 0usize;
         let mut alternatives = Vec::new();
-        let mut known = ahash::AHashMap::new();
+        let mut known = std::collections::HashMap::new();
         'roots: for (root_id, _, trees) in &mut forests {
             let span = view.span(*root_id);
             for index in 0..trees.count()? {
