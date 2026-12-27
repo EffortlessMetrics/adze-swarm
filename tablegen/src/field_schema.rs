@@ -137,7 +137,7 @@ fn shape(grammar: &Grammar, owner: SymbolId) -> Shape<'_> {
     Shape::Choice(rules)
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 struct TargetSet {
     optional: bool,
     multiple: bool,
