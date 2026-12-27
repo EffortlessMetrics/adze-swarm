@@ -663,7 +663,7 @@ proptest! {
         id_val in 1u16..=500,
     ) {
         let mut grammar = Grammar::new("opt".to_string());
-        let lhs = SymbolId(1);
+        let lhs = SymbolId(501); // Outside the full generated input range.
         let inner_id = SymbolId(id_val);
         grammar.tokens.insert(inner_id, Token {
             name: "t".to_string(),
@@ -679,6 +679,7 @@ proptest! {
             production_id: ProductionId(0),
         });
         grammar.normalize();
+        prop_assert!(grammar.all_rules().any(|r| r.rhs.contains(&Symbol::Epsilon)));
         // After normalization no Optional should remain in any rhs
         for rule in grammar.all_rules() {
             for sym in &rule.rhs {
@@ -693,7 +694,7 @@ proptest! {
         id_val in 1u16..=500,
     ) {
         let mut grammar = Grammar::new("rep".to_string());
-        let lhs = SymbolId(1);
+        let lhs = SymbolId(501);
         let inner_id = SymbolId(id_val);
         grammar.tokens.insert(inner_id, Token {
             name: "t".to_string(),
@@ -720,7 +721,7 @@ proptest! {
         id_val in 1u16..=500,
     ) {
         let mut grammar = Grammar::new("rep1".to_string());
-        let lhs = SymbolId(1);
+        let lhs = SymbolId(501);
         let inner_id = SymbolId(id_val);
         grammar.tokens.insert(inner_id, Token {
             name: "t".to_string(),
