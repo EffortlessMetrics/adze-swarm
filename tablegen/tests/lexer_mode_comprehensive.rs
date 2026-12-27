@@ -481,11 +481,7 @@ fn test_hex_class_registers_one_candidate() {
 
 #[test]
 fn unrecognized_regex_produces_no_match() {
-    let code = lexer_code(vec![(
-        1,
-        "hex",
-        TokenPattern::Regex(r"[0-9a-f]+(-[0-9a-f]+)*".into()),
-    )]);
+    let code = lexer_code(vec![(1, "hex", TokenPattern::Regex(r"[0-9a-f]+$".into()))]);
     assert!(
         code.contains("compile_error") && code.contains("hex"),
         "{code}"

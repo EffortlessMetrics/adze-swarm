@@ -344,6 +344,8 @@ dependencies = [
  "proc-macro2",
  "proptest",
  "quote",
+ "regex",
+ "regex-automata",
  "regex-syntax",
  "rustc-hash 2.1.2",
  "rustc_version",
