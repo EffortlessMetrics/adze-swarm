@@ -485,6 +485,34 @@ fn legacy_inline_cannot_disappear_on_an_indirect_object() {
     module.exports = grammar(desc);"#;
     let parsed = adze_tool::parse_grammar_js(indirect).unwrap();
     assert_eq!(parsed.inline, ["letter"]);
+    for (declaration, call) in [
+        ("module.exports = /* header */ grammar", "desc"),
+        ("module /* header */ . exports = grammar", "(desc),"),
+        ("module.exports = grammar", "((desc))"),
+    ] {
+        let value = indirect
+            .replace("desc = {", "desc = ({")
+            .replace("}};", "}});")
+            .replace(
+                "module.exports = grammar(desc)",
+                &format!("{declaration}({call})"),
+            );
+        assert_eq!(
+            adze_tool::parse_grammar_js(&value).unwrap().inline,
+            ["letter"]
+        );
+        for wrong in ["other", "make(desc)", "desc, other"] {
+            let input = indirect.replace(
+                "module.exports = grammar(desc)",
+                &format!("{declaration}({wrong})"),
+            );
+            let err = adze_tool::parse_grammar_js(&input).expect_err("wrong binding");
+            assert!(
+                format!("{err:#}").to_lowercase().contains("inline"),
+                "{err:#}"
+            );
+        }
+    }
     for wrong in [
         indirect.replace("$.letter]", "$.missing]"),
         indirect.replace("$.letter]", "42]"),
@@ -496,6 +524,21 @@ fn legacy_inline_cannot_disappear_on_an_indirect_object() {
             format!("{err:#}").to_lowercase().contains("inline"),
             "{err:#}"
         );
+    }
+}
+
+#[test]
+fn legacy_computed_inline_exports_do_not_select_the_inner_literal() {
+    let selected =
+        "{name:'example',inline:$=>[$.letter],rules:{source_file:$=>$.letter,letter:$=>'a'}}";
+    for arg in [
+        format!("make({selected})"),
+        format!("other,{selected}"),
+        format!("{selected}.other"),
+    ] {
+        let input = format!("module.exports = grammar({arg});");
+        let err = adze_tool::parse_grammar_js(&input).expect_err("computed expression");
+        assert!(format!("{err:#}").contains("inline"), "{err:#}");
     }
 }
 

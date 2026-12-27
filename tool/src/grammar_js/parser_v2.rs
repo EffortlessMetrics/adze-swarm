@@ -31,6 +31,7 @@ pub fn parse_grammar_js_v2(content: &str) -> Result<GrammarJs> {
 }
 
 pub(super) struct GrammarSource<'a> {
+    exported: bool,
     pub(super) body: std::borrow::Cow<'a, str>,
     preamble: std::borrow::Cow<'a, str>,
     constants: Vec<usize>,
@@ -56,8 +57,19 @@ pub(super) fn legacy_inline_grammar(content: &str) -> Result<Option<GrammarJs>> 
     if !content.contains("inline") {
         return Ok(None);
     }
-    let source = grammar_declaration(content, true)?;
+    // Strip comments at token boundaries before matching the legacy
+    // header. A comment around the dot or assignment must not turn an
+    // export into an unrelated fragment. Keep original byte positions.
+    let mut comments = Vec::new();
+    ImprovedGrammarJsParser::scan_until(content, true, |_, _| false, |span| comments.push(span))?;
+    let clean = blank_comments(content, comments)?;
+    let source = grammar_declaration(&clean, true)?;
     let (has_object, mut selected) = legacy_inline_object(&source.body)?;
+    let argument = source.body.trim();
+    let exported = ungroup(argument.strip_suffix(',').unwrap_or(argument));
+    if source.exported && selected.is_some_and(|candidate| candidate != exported) {
+        bail!("computed inline grammar, pass a single object literal directly to grammar(...)");
+    }
     if !has_object
         && source.preamble.contains("inline")
         && let (_, Some(candidate)) = legacy_inline_object(&source.preamble)?
@@ -65,8 +77,6 @@ pub(super) fn legacy_inline_grammar(content: &str) -> Result<Option<GrammarJs>> 
         // grammar(desc) is unambiguous only when this very object is the
         // direct initializer of the exported top-level constant. A marker
         // in another declaration cannot authorize an arbitrary expression.
-        let exported = source.body.trim();
-        let exported = exported.strip_suffix(',').unwrap_or(exported).trim_end();
         let binding = Regex::new(&format!(r"^const\s+({IDENTIFIER})\s*=\s*"))?;
         let mut found = false;
         for start in source.constants() {
@@ -80,7 +90,7 @@ pub(super) fn legacy_inline_grammar(content: &str) -> Result<Option<GrammarJs>> 
                 .get(captures.get(0).context("missing inline binding")?.end()..)
                 .context("invalid inline binding boundary")?;
             let (initializer, _) = next_statement(value)?;
-            if found || initializer != candidate {
+            if found || ungroup(initializer) != candidate {
                 bail!("expected one direct inline grammar object for const {exported}");
             }
             found = true;
@@ -96,6 +106,17 @@ pub(super) fn legacy_inline_grammar(content: &str) -> Result<Option<GrammarJs>> 
     ImprovedGrammarJsParser::new(body)?
         .parse_grammar_object(body)
         .map(Some)
+}
+
+// Grouping may surround a whole identifier or literal, never a call.
+// The surrounding delimiter scan has already verified balance. Compare
+// the entire remainder with the selected binding or object below.
+fn ungroup(mut text: &str) -> &str {
+    text = text.trim();
+    while let Some(inner) = text.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+        text = inner.trim();
+    }
+    text
 }
 
 fn legacy_inline_object(body: &str) -> Result<(bool, Option<&str>)> {
@@ -151,7 +172,11 @@ fn legacy_inline_object(body: &str) -> Result<(bool, Option<&str>)> {
 }
 
 fn grammar_declaration(content: &str, fragment: bool) -> Result<GrammarSource<'_>> {
-    let declaration = Regex::new(r"^module\.exports\s*=\s*grammar\s*\(\s*")?;
+    let declaration = Regex::new(if fragment {
+        r"^module\s*\.\s*exports\s*=\s*grammar\s*\(\s*"
+    } else {
+        r"^module\.exports\s*=\s*grammar\s*\(\s*"
+    })?;
     let mut start = None;
     let mut constants = Vec::new();
     let mut comments = Vec::new();
@@ -180,6 +205,7 @@ fn grammar_declaration(content: &str, fragment: bool) -> Result<GrammarSource<'_
     )?;
     if start.is_none() && fragment {
         return Ok(GrammarSource {
+            exported: false,
             body: blank_comments(content, comments)?,
             preamble: std::borrow::Cow::Borrowed(""),
             constants: vec![],
@@ -199,6 +225,7 @@ fn grammar_declaration(content: &str, fragment: bool) -> Result<GrammarSource<'_
     let end = ImprovedGrammarJsParser::scan_boundary(body, ')', |span| comments.push(span))?;
     let body = body.get(..end).context("Invalid grammar end")?;
     Ok(GrammarSource {
+        exported: true,
         body: blank_comments(body, comments)?,
         preamble,
         constants,
