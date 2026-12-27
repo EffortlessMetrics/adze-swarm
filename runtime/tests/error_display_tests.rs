@@ -1685,6 +1685,16 @@ fn parse_error_expected_names_are_unambiguous_in_both_displays() {
             vec!["number", "string"],
             r#"unexpected token "=", expected one of: number, string"#,
         ),
+        (
+            ParseErrorReason::UnexpectedToken(r#"-; expected one of: "*", "+", end"#.into()),
+            vec![r#""*""#, r#""+""#, "end"],
+            r#"unexpected token "-", expected one of: "*", "+", end"#,
+        ),
+        (
+            ParseErrorReason::UnexpectedToken("~".into()),
+            vec![r#""*""#, r#""+""#, r#""-""#, "end"],
+            r#"unexpected token "~", expected one of: "*", "+", "-", end"#,
+        ),
     ] {
         let err = ParseError {
             reason,

@@ -2118,7 +2118,7 @@ pub mod errors {
         expected.iter().any(|name| {
             name.is_empty()
                 || name.trim() != name
-                || name.contains([',', '"'])
+                || name.contains(',')
                 || name.chars().any(char::is_control)
         })
     }

@@ -1,5 +1,8 @@
 //! Exercise the saved Python failures through each generated public view.
-use super::{ParseError, ParseOutcome, parse, py, selected};
+use super::{
+    EngineDispatch, ParseError, ParseOutcome, engine_dispatch_for_language, get_language, parse,
+    py, selected,
+};
 use adze::document::DocumentPoint;
 use adze::errors::ParseErrorReason;
 
@@ -41,10 +44,11 @@ fn syntax_fixture_and_edits_keep_the_first_literal_and_byte_range() {
         );
         assert_eq!(first.found.as_deref(), Some(found));
         assert_eq!(first.expected, error.expected);
-        #[cfg(not(feature = "glr"))]
-        assert_eq!(first.message, format!("{found}; expected one of: ), ,"));
-        #[cfg(feature = "glr")]
-        assert_eq!(first.message, error.to_string());
+        if engine_dispatch_for_language(get_language()) == EngineDispatch::DeterministicLr {
+            assert_eq!(first.message, format!("{found}; expected one of: ), ,"));
+        } else {
+            assert_eq!(first.message, error.to_string());
+        }
         let summary = format!(r#"unexpected token {found:?}, expected one of: ")", ",""#);
         for display in [
             error.to_string(),
@@ -126,18 +130,20 @@ fn long_expression_never_returns_a_complete_prefix_or_typed_value() {
     assert_eq!(document.source_bytes(), source.as_bytes());
     // The grammar still lacks comprehensions. Streaming also exhausts its
     // active stacks on the preceding chain. Keep those two facts distinct.
-    #[cfg(feature = "glr")]
-    {
+    if engine_dispatch_for_language(get_language()) == EngineDispatch::StreamingGlr {
         assert_eq!(document.outcome(), ParseOutcome::Failed);
         assert_eq!(error.byte_span(), 33..33);
+        assert_eq!(
+            error.to_string(),
+            "GLR active stack limit (1024) exceeded at bytes 33..33"
+        );
+        #[cfg(feature = "glr")]
         assert!(matches!(
             error.reason,
             ParseErrorReason::GlrStackLimit { limit: 1024 }
         ));
         assert!(error.expected.is_empty());
-    }
-    #[cfg(not(feature = "glr"))]
-    {
+    } else {
         assert_eq!(document.outcome(), ParseOutcome::Recovered);
         assert_eq!(error.byte_span(), 264..265);
         assert_eq!(&source[264..267], "for");
