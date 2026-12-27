@@ -63,7 +63,7 @@ cc = {{ version = "1", optional = true }}
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| repository.join("target"))
         .join("native-start-identity-consumer");
-    for (features, expected_count) in [(None, 18), (Some("glr"), 31), (Some("selected-trees"), 35)]
+    for (features, expected_count) in [(None, 18), (Some("glr"), 32), (Some("selected-trees"), 36)]
     {
         let mut command = std::process::Command::new(env!("CARGO"));
         command
@@ -121,6 +121,7 @@ cc = {{ version = "1", optional = true }}
             "candidate_fault::test_required_token_ending_in_semicolon_is_not_a_separator",
             "candidate_fault::test_completeness_precedes_ranking_and_ambiguity",
             "candidate_fault::test_complete_prefix_preserves_trailing_separator_diagnostic",
+            "candidate_fault::test_shifted_newline_prevents_trailing_separator_rewrite",
         ] {
             let expected = format!("test {name} ... ok");
             assert_eq!(

@@ -80,6 +80,51 @@ mod candidate_fault {
         ));
     }
 
+    mod fork_line {
+        include!(concat!(
+            env!("OUT_DIR"),
+            "/grammar_fork_line/parser_fork_line.rs"
+        ));
+    }
+
+    #[test]
+    fn test_shifted_newline_prevents_trailing_separator_rewrite() {
+        let id = fork_line::START_IDENTITY;
+        let language = id.language;
+        assert_eq!(
+            engine_dispatch_for_language(language),
+            EngineDispatch::StreamingGlr
+        );
+        for source in ["x", "x;\nqq", "x;\nrr"] {
+            let doc =
+                parse_document_with_identity(source, language, Some(&id), "fork_line").unwrap();
+            assert_eq!(
+                doc.outcome(),
+                adze::document::ParseOutcome::Complete,
+                "{doc:?}"
+            );
+        }
+        let source = "x;\n";
+        let doc = parse_document_with_identity(source, language, Some(&id), "fork_line").unwrap();
+        let [diagnostic] = doc.diagnostics() else {
+            panic!("one missing terminal: {doc:?}")
+        };
+        assert_eq!(diagnostic.byte_span(), 3..3, "{diagnostic:?}");
+        assert_eq!(diagnostic.found.as_deref(), Some("end of input"));
+        assert!(diagnostic.expected.iter().any(|s| s == "qq" || s == "rr"));
+        assert!(!diagnostic.expected.iter().any(|s| s == "end"));
+        for errors in [
+            parse_with_identity::<Counted>(source, language, Some(&id)).unwrap_err(),
+            doc.ast::<Counted>().unwrap_err(),
+        ] {
+            let [error] = errors.as_slice() else {
+                panic!("one EOF rejection: {errors:?}")
+            };
+            assert_eq!(error.byte_span(), 3..3, "{error:?}");
+            assert_eq!(error.expected, diagnostic.expected);
+        }
+    }
+
     mod fork_pair {
         include!(concat!(
             env!("OUT_DIR"),
@@ -115,22 +160,37 @@ mod candidate_fault {
                 let complete =
                     parse_document_with_identity("x", language, Some(&id), name).unwrap();
                 assert_eq!(complete.outcome(), adze::document::ParseOutcome::Complete);
-                let doc = parse_document_with_identity("x;", language, Some(&id), name).unwrap();
-                let [diagnostic] = doc.diagnostics() else {
-                    panic!("one trailing separator: {doc:?}")
-                };
-                assert_eq!(diagnostic.byte_span(), 1..2, "{name}: {diagnostic:?}");
-                assert_eq!(diagnostic.found.as_deref(), Some(";"));
-                assert_eq!(diagnostic.expected, ["end"]);
-                for errors in [
-                    parse_with_identity::<Counted>("x;", language, Some(&id)).unwrap_err(),
-                    doc.ast::<Counted>().unwrap_err(),
-                ] {
-                    let [error] = errors.as_slice() else {
-                        panic!("one trailing separator: {errors:?}")
+                for source in ["x;", "x;t", "x; "] {
+                    let doc =
+                        parse_document_with_identity(source, language, Some(&id), name).unwrap();
+                    let [diagnostic] = doc.diagnostics() else {
+                        panic!("one trailing separator: {doc:?}")
                     };
-                    assert_eq!(error.byte_span(), 1..2, "{error:?}");
-                    assert_eq!(error.expected, diagnostic.expected);
+                    // Only t is declared extra. The historical fixed-token
+                    // lexer skips spaces, but the generated lexer rejects one.
+                    let (span, found, expected): (_, _, &[&str]) =
+                        if source == "x; " && language.lex_fn.is_some() {
+                            (2..3, " ", &["qq", "rr"])
+                        } else {
+                            (1..2, ";", &["end"])
+                        };
+                    assert_eq!(
+                        diagnostic.byte_span(),
+                        span,
+                        "{name} {source:?}: {diagnostic:?}"
+                    );
+                    assert_eq!(diagnostic.found.as_deref(), Some(found));
+                    assert_eq!(diagnostic.expected, expected);
+                    for errors in [
+                        parse_with_identity::<Counted>(source, language, Some(&id)).unwrap_err(),
+                        doc.ast::<Counted>().unwrap_err(),
+                    ] {
+                        let [error] = errors.as_slice() else {
+                            panic!("one trailing separator: {errors:?}")
+                        };
+                        assert_eq!(error.byte_span(), span, "{error:?}");
+                        assert_eq!(error.expected, diagnostic.expected);
+                    }
                 }
             }
         }

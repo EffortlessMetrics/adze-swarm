@@ -227,7 +227,9 @@ the same state advances the cursor without adding a child. A regular
 shift to another state still contributes a grammar child. When recovery
 inserts a token at EOF, the trailing-separator diagnostic applies only
 to a separately shifted comma or semicolon after a prefix that accepts
-EOF without repair. A required separator or a semicolon inside a longer
+EOF without repair. It must be the final nonempty terminal after
+excluding extras. A shifted newline after a semicolon can still require
+another token at EOF. A required separator or a semicolon inside a longer
 terminal stays part of the input. Several insertions at the same EOF
 describe one failure there. For fixed tokens only roots covering
 the physical end participate in selection and ambiguity summaries.

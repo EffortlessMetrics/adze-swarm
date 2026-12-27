@@ -1360,20 +1360,23 @@ fn trailing_separator(
     if missing.is_empty() || missing.iter().any(|(at, _)| *at != source.len()) {
         return None;
     }
-    let byte = source.iter().rposition(|b| !b.is_ascii_whitespace())?;
-    let delimiter = *source.get(byte)?;
+    // The grammar decides what is trivia. A newline can be a required
+    // terminal and a non-whitespace token can be an extra. Both callers
+    // already exclude extra and error leaves. Ignore nullable reductions.
+    let &(_, byte, end) = leaves.iter().rev().find(|&&(symbol, start, end)| {
+        start != end
+            && !table
+                .nonterminal_to_index
+                .contains_key(&adze_ir::SymbolId(symbol))
+    })?;
+    let &[delimiter] = source.get(byte..end)? else {
+        return None;
+    };
     if !matches!(delimiter, b',' | b';')
         || missing
             .iter()
             .flat_map(|(_, names)| names)
             .any(|name| name == "end" || name.as_bytes() == std::slice::from_ref(&delimiter))
-    {
-        return None;
-    }
-    if !leaves
-        .iter()
-        .rev()
-        .any(|&(_, start, end)| start == byte && end == byte + 1)
     {
         return None;
     }

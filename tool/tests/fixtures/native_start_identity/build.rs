@@ -242,12 +242,16 @@ fn main() {
         ("fork_gaps", "aa;", false, 1),
         ("fork_separator", ";", false, 1),
         ("fork_list", ";", true, 1),
+        ("fork_line", ";", true, 1),
         ("fork_pair", ";", false, 2),
         ("fork_list_pair", ";", true, 2),
         ("fork_list_triple", ";", true, 3),
     ] {
         let tail = |branch, token| {
             let mut parts = vec![branch, required];
+            if name == "fork_line" {
+                parts.push("nl");
+            }
             parts.extend(std::iter::repeat_n(token, width));
             parts.push("pad");
             parts
@@ -258,7 +262,13 @@ fn main() {
             .token("qq", "qq")
             .token("rr", "rr")
             .token("t", "t")
-            .extra("t")
+            .extra("t");
+        let gaps = if name == "fork_line" {
+            gaps.token("nl", "\n")
+        } else {
+            gaps
+        };
+        let gaps = gaps
             .rule("source_file", tail("left", "qq"))
             .rule("source_file", tail("right", "rr"))
             .rule("left", vec!["x"])
