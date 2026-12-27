@@ -18,6 +18,7 @@ mod grammar_docs;
 mod grammar_output;
 mod grammar_source;
 mod parse_diagnostics;
+mod runner_build_dir;
 mod runner_cache;
 mod runner_cache_io;
 mod runner_cache_store;
@@ -1347,7 +1348,17 @@ fn run_static_parse_runner_uncached(
     let runner = tempfile::tempdir()?;
     let src_dir = runner.path().join("src");
     fs::create_dir_all(&src_dir)?;
-    fs::write(runner.path().join("Cargo.toml"), &spec.cargo_toml)?;
+    // Keep compiled dependencies for the next parse. The runner itself is
+    // rebuilt from the current grammar on every run.
+    let build_dir = runner_build_dir::RunnerBuildDir::is_unclaimed_by_user()
+        .then(runner_cache::cache_root)
+        .flatten()
+        .and_then(|root| runner_build_dir::RunnerBuildDir::claim(&root, spec.package));
+    let cargo_toml = match &build_dir {
+        Some(build_dir) => parse_runner_cargo_toml(build_dir.package())?,
+        None => spec.cargo_toml.clone(),
+    };
+    fs::write(runner.path().join("Cargo.toml"), cargo_toml)?;
     fs::write(runner.path().join("build.rs"), &spec.build_rs)?;
     fs::write(src_dir.join("main.rs"), &spec.main_rs)?;
 
@@ -1356,6 +1367,14 @@ fn run_static_parse_runner_uncached(
         std::io::stderr().lock(),
         "compiling temporary parse runner (first run may take a while)..."
     );
+    let mut environment = vec![
+        ("ADZE_USE_PURE_RUST".into(), "1".into()),
+        // These Cargo diagnostics are parsed, never streamed to a terminal.
+        ("CARGO_TERM_COLOR".into(), "never".into()),
+    ];
+    if let Some(build_dir) = &build_dir {
+        environment.extend(build_dir.environment());
+    }
     let invocation = runner_invocation::RunnerInvocation {
         program: "cargo".into(),
         args: vec![
@@ -1368,11 +1387,7 @@ fn run_static_parse_runner_uncached(
             output_format.into(),
             runner_protocol::request_token().into(),
         ],
-        environment: vec![
-            ("ADZE_USE_PURE_RUST".into(), "1".into()),
-            // These Cargo diagnostics are parsed, never streamed to a terminal.
-            ("CARGO_TERM_COLOR".into(), "never".into()),
-        ],
+        environment,
     };
     let started = std::time::Instant::now();
     let output = process

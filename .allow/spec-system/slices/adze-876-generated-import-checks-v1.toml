@@ -9,10 +9,10 @@ non_goals = ["No grammar execution, dynamic JavaScript, lexer extension, general
 return_conditions = ["Rerun helper and build-pipeline tests for importer, generator and lexer changes. Revisit the typed Unicode range refusal if a more general matcher is admitted."]
 owned_seams = [
     "tool/src/grammar_js/parser_v3/function_block.rs",
-    "tool/tests/build_pipeline_edge_cases.rs",
     "tool/tests/test_helper_functions.rs",
 ]
 shared_seams = [
+    "tool/tests/build_pipeline_edge_cases.rs",
     ".allow/spec-system/slices/adze-876-imported-token-identity-v1.toml",
     "tool/src/grammar_js/parser_v2.rs",
     "tool/src/grammar_js/parser_v3.rs",

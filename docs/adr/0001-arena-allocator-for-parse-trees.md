@@ -234,7 +234,7 @@ Measured against v0.8.0-corrected baseline:
 
 ## References
 
-- [Performance Contract v0.8.0](../contracts/V0.8.0_PERFORMANCE_CONTRACT.md)
+- [Performance Contract v0.8.0](../archive/contracts/V0.8.0_PERFORMANCE_CONTRACT.md)
 - [Benchmarking Guide](../guides/PERFORMANCE_BENCHMARKING.md)
 - [Baseline v0.8.0-corrected](../../baselines/v0.8.0-corrected.json)
 - [Typed Arena Pattern](https://docs.rs/typed-arena/)

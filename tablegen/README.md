@@ -31,5 +31,9 @@ with `regex-syntax` and emits a fixed membership mask for new classes.
 Existing specialized matchers still handle common spellings.
 
 This class matcher excludes nullable expressions, non-ASCII ranges and
-compound patterns. Call `lexer_gen::unsupported_pattern_reason` to check
-whether the generator has a matcher for a particular token pattern.
+compound patterns. Any other pattern that consumes input and uses no
+anchor or word boundary, such as `-?\d+` or `\p{L}+`, is compiled to a
+byte automaton of at most 4,096 states and emitted as static tables. It
+matches what the `regex` crate matches for the same pattern at the cursor.
+Call `lexer_gen::unsupported_pattern_reason` to check whether the generator
+has a matcher for a particular token pattern.

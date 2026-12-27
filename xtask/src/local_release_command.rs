@@ -37,7 +37,7 @@ pub(crate) fn plain_canonical_path(path: PathBuf) -> PathBuf {
     path
 }
 
-#[cfg(any(windows, test))]
+/// Also used by the packet reader when inspecting a Windows report on another host.
 pub(crate) fn plain_windows_candidate(verbatim: &str) -> Option<PathBuf> {
     let plain = if let Some(unc) = verbatim.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{unc}")
