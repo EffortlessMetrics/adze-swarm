@@ -159,6 +159,8 @@ pub const MANIFEST: &[ManifestCase] = &[
         command: "-",
         oracle: "-",
         claim_boundary: "non-claim: no real edit-aware API measured",
+        // Saved receipts hold this text and must match it to be compared, so it
+        // still names a benchmark that has been removed.
         status: "deferred: incremental_bench is full-reparse comparison, not a product claim",
     },
 ];
