@@ -34,7 +34,8 @@ contains `;\n`. In the [saved projection](javascript/expected/canary_expression.
 the semicolon is visible. The anonymous whitespace extra is omitted. In the
 native tree the root covers bytes `0..2`, the punctuation `0..1` and the
 newline `1..2`. The second test checks names, flags, parentage and byte
-and point ranges. The statements and the newline are siblings under `Program`.
+and point ranges. The statements and the newline are siblings under
+`StatementList`.
 
 ### Check Go syntax
 
