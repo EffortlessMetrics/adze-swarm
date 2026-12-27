@@ -123,6 +123,13 @@ owner = "#1165"
 note = "Field metadata emission belongs to the compiler pipeline."
 
 [[surface]]
+path = "adze_tablegen::parser"
+class = "accidental"
+desired = "not-public"
+owner = "#897"
+note = "Unfinished parser without callers, deprecated in 0.10.0. It cannot parse real grammars."
+
+[[surface]]
 path = "adze_tablegen::lexer_gen"
 class = "accidental"
 desired = "not-public"

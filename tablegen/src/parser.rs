@@ -1,12 +1,20 @@
 #![cfg_attr(feature = "strict_docs", allow(missing_docs))]
-//! Pure-Rust parser implementation using compressed parse tables.
-
-// Pure-Rust parser implementation using compressed tables
-// This implements Tree-sitter's parsing algorithm with GLR support
+//! Unfinished table-driven parser, kept only so that existing imports compile.
+//!
+//! It can't parse real grammars: it treats every rule as two symbols long,
+//! guesses the next state and recognizes only digits, parentheses and `+-*/`.
+//! No Adze parser uses it. Call the generated `parse` or `parse_document`.
+// The items are deprecated one by one: on the module, the attribute would also
+// reach the test harness, where it cannot be allowed.
+#![allow(deprecated)]
 
 use crate::abi::*;
 
 /// A parser state consisting of the current state ID and lookahead symbol.
+#[deprecated(
+    since = "0.10.0",
+    note = "this parser can't parse real grammars; use the generated `parse` or `parse_document`. It will be removed in a later pre-1.0 release"
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ParseState {
     /// Current parser state index.
@@ -16,6 +24,10 @@ pub struct ParseState {
 }
 
 /// A node in the parse tree produced by the compressed table parser.
+#[deprecated(
+    since = "0.10.0",
+    note = "this parser can't parse real grammars; use the generated `parse` or `parse_document`. It will be removed in a later pre-1.0 release"
+)]
 #[derive(Debug, Clone)]
 pub struct ParseNode {
     /// Symbol ID of this node.
@@ -29,6 +41,10 @@ pub struct ParseNode {
 }
 
 /// A parser that drives parsing using compressed parse tables.
+#[deprecated(
+    since = "0.10.0",
+    note = "this parser can't parse real grammars; use the generated `parse` or `parse_document`. It will be removed in a later pre-1.0 release"
+)]
 pub struct Parser {
     language: &'static TSLanguage,
     stack: Vec<ParseState>,
