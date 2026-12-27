@@ -480,7 +480,8 @@ experimental `IncrementalGLRParser` checks the whole token stream and can
 reuse its own forest when kinds and ranges stay fixed. An empty reduction
 at the lookahead consumes no token. An implicit zero-width terminal still
 consumes one. After a token changes kind or range, the parser resumes from
-its state before that token. Changing the first token requires a full parse.
+the nearest state it saved before that token. A change before the first saved
+state requires a full parse.
 The tests compare edited results, including all alternatives,
 with a fresh fixed-token parser.
 
