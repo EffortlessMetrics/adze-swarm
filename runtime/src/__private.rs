@@ -1931,7 +1931,7 @@ fn parse_with_true_glr_runtime<T: Extract<T>>(
     )
     .map_err(|failure| vec![failure.error])?;
     let source = input.as_bytes();
-    let parsed_node = convert_subtree_to_pure(&parsed.root, language, source);
+    let parsed_node = convert_subtree_to_pure(&parsed.root, language, input);
     finish_typed_extract_from_parsed_node(
         parsed_node,
         source,
@@ -2229,8 +2229,18 @@ fn subtree_pure_flags(
 fn convert_subtree_to_pure(
     subtree: &crate::subtree::Subtree,
     language: &'static crate::pure_parser::TSLanguage,
-    source: &[u8],
+    source: &str,
 ) -> crate::pure_parser::ParsedNode {
+    // Every node needs two points. Index the lines once instead of counting
+    // from the start of the source for each of them.
+    let positions = crate::document::SourceLineIndex::new(source);
+    let point_at = |byte| {
+        let point = positions.point(byte);
+        crate::pure_parser::Point {
+            row: point.row,
+            column: point.column,
+        }
+    };
     // Bottom-up iterative conversion: a deep streaming tree must not
     // consume call-stack depth proportional to its depth.
     let mut frames: Vec<(
@@ -2256,8 +2266,8 @@ fn convert_subtree_to_pure(
             children,
             start_byte: node.node.byte_range.start,
             end_byte: node.node.byte_range.end,
-            start_point: byte_to_point(source, node.node.byte_range.start),
-            end_point: byte_to_point(source, node.node.byte_range.end),
+            start_point: point_at(node.node.byte_range.start),
+            end_point: point_at(node.node.byte_range.end),
             is_extra,
             is_error: node.node.is_error,
             is_missing,
@@ -2667,7 +2677,9 @@ fn field_name_by_id(lang: &crate::pure_parser::TSLanguage, field_id: u16) -> Opt
         .map(str::to_string)
 }
 
-#[allow(dead_code)]
+// One point costs a scan from the start of the source, so parsers must use
+// `SourceLineIndex`. This is the independent reference for its results.
+#[cfg(test)]
 fn byte_to_point(source: &[u8], byte_pos: usize) -> crate::pure_parser::Point {
     let mut row = 0u32;
     let mut column = 0u32;
@@ -2830,6 +2842,43 @@ mod tests {
         );
     }
 
+    /// Typed extraction converts the whole streaming tree. Each point must
+    /// equal the independent scan while the source is indexed only once.
+    #[test]
+    #[cfg(feature = "glr")]
+    fn test_streaming_tree_conversion_indexes_source_once_and_keeps_exact_points() {
+        use crate::subtree::{Subtree, SubtreeNode};
+        use std::sync::Arc;
+
+        let source = "a\r\n\u{e9}\t\u{1f642}\n\nlast".repeat(20);
+        let node = |start: usize, end: usize| SubtreeNode {
+            symbol_id: adze_ir::SymbolId(1),
+            is_error: false,
+            byte_range: start..end,
+        };
+        // Include offsets inside multibyte text and past the end of input.
+        let children = (0..source.len() + 3)
+            .map(|start| Arc::new(Subtree::new(node(start, start + 2), Vec::new())))
+            .collect();
+        let root = Subtree::new(node(0, source.len()), children);
+
+        let before = crate::document::index_build_stats();
+        let language = crate::pure_parser::work_budget_tests::eof_unwind_language();
+        let converted = super::convert_subtree_to_pure(&root, language, &source);
+        let after = crate::document::index_build_stats();
+
+        assert_eq!((after.0 - before.0, after.1 - before.1), (1, source.len()));
+        assert_eq!(converted.children.len(), source.len() + 3);
+        let at = |byte| super::byte_to_point(source.as_bytes(), byte);
+        let spans = (0..source.len() + 3).map(|start| (start, start + 2));
+        let nodes = converted.children.iter().zip(spans);
+        for (node, (start, end)) in nodes.chain([(&converted, (0, source.len()))]) {
+            assert_eq!((node.start_byte, node.end_byte), (start, end));
+            assert_eq!(node.start_point, at(start), "{start}");
+            assert_eq!(node.end_point, at(end), "{end}");
+        }
+    }
+
     /// Shared-production witness for alias-rule resolution (#1060).
     ///
     /// RuleId(1) `A -> a` and RuleId(2) `A -> b` share ProductionId(0);
@@ -2840,7 +2889,7 @@ mod tests {
     fn test_shared_production_alias_rules_resolve_by_rule_identity() {
         use crate::glr_streaming_runtime::match_rule_id as match_production_rule_id;
         use adze_glr_core::{ParseRule, ParseTable};
-        use adze_ir::{Grammar, ProductionId, Rule, RuleId, Symbol, SymbolId};
+        use adze_ir::{Grammar, ProductionId, Rule, Symbol, SymbolId};
 
         let s = SymbolId(10);
         let a = SymbolId(11);
@@ -2871,12 +2920,14 @@ mod tests {
             fields: vec![],
             production_id: ProductionId(0),
         });
-        let mut parse_table = ParseTable::default();
-        parse_table.rules = vec![
-            ParseRule { lhs: s, rhs_len: 1 },
-            ParseRule { lhs: a, rhs_len: 1 },
-            ParseRule { lhs: a, rhs_len: 1 },
-        ];
+        let parse_table = ParseTable {
+            rules: vec![
+                ParseRule { lhs: s, rhs_len: 1 },
+                ParseRule { lhs: a, rhs_len: 1 },
+                ParseRule { lhs: a, rhs_len: 1 },
+            ],
+            ..Default::default()
+        };
 
         assert_eq!(
             match_production_rule_id(&parse_table, &grammar, a, [t_a].into_iter()),

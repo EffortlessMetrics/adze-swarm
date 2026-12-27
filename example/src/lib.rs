@@ -31,6 +31,7 @@ pub mod native_failure_facts_1030;
 pub mod object_like_contract;
 pub mod optionals;
 pub mod performance_test;
+pub mod postfix_precedence;
 pub mod reduce_reduce;
 pub mod regex_grammar;
 pub mod repetitions;

@@ -42,8 +42,8 @@ use adze_ir::{
     Grammar, ProductionId, Rule, Symbol, Token as IrToken, TokenPattern as IrTokenPattern,
 };
 use adze_runtime::language::SymbolMetadata;
-use adze_runtime::tokenizer::{Matcher, TokenPattern, WhitespaceMode};
-use adze_runtime::{Parser, Token, Tree};
+use adze_runtime::tokenizer::{Matcher, TokenPattern};
+use adze_runtime::{Parser, Tree};
 
 /// AST representation for parsed expressions
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -235,7 +235,7 @@ fn main() {
     println!("=== Arithmetic Grammar - GLR Runtime Example ===\n");
 
     // Test scenarios from Phase 3.3 specification
-    let test_cases = vec![
+    let test_cases = [
         ("42", "Simple number"),
         ("1-2", "Basic subtraction"),
         ("3*4", "Basic multiplication"),

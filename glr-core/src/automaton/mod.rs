@@ -18,7 +18,7 @@ use crate::debug_trace;
 use crate::lr_items::RuleIndex;
 use crate::*;
 use adze_ir::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Build an LR(1) parse table from a grammar and its FIRST and FOLLOW sets.
 ///
@@ -220,7 +220,9 @@ pub fn build_lr1_automaton(
     // Handle "extras" (like comments, whitespace, and external tokens marked as extras).
     // In every state, for every "extra" token, if there isn't already a specific
     // action, add a self-looping SHIFT action. This allows extras to appear
-    // anywhere in the grammar without changing the parser's state.
+    // anywhere in the grammar without changing the parser's state. Such a loop
+    // advances no item, so its state says nothing about the shift's precedence.
+    let mut extra_loops = BTreeSet::new();
     for state_idx in 0..state_count {
         for extra_symbol_id in &augmented_grammar.extras {
             if let Some(&symbol_idx) = symbol_to_index.get(extra_symbol_id) {
@@ -230,6 +232,7 @@ pub fn build_lr1_automaton(
                     // Add a self-looping shift that stays in the same state
                     action_table[state_idx][symbol_idx]
                         .push(Action::Shift(StateId(state_idx as u16)));
+                    extra_loops.insert((state_idx, symbol_idx));
                 }
             }
         }
@@ -343,7 +346,10 @@ pub fn build_lr1_automaton(
         // Only resolve a shift if all remaining reductions agree. A tie
         // in level need not imply a tie in associativity.
         if let Some(s) = first_shift {
-            let shifted = collection.sets.get(usize::from(s.0));
+            let shifted = collection
+                .sets
+                .get(usize::from(s.0))
+                .filter(|_| !extra_loops.contains(&(state_idx, symbol_idx)));
             let mut decisions = cell.iter().filter_map(|a| match a {
                 Action::Reduce(r) => Some(decide_with_precedence(
                     symbol_idx,

@@ -1069,14 +1069,47 @@ fn test_wrapped_literal_sequence_keeps_utf8_and_regex_characters_literal() {
 }
 
 #[test]
+fn test_wrapped_pattern_sequence_stays_one_token() {
+    for (sequence, expected) in [
+        ("/[a-z]+/, /[a-z]+/", "(?:[a-z]+)(?:[a-z]+)"),
+        ("/a|b/, /x|y/", "(?:a|b)(?:x|y)"),
+    ] {
+        let source = format!(
+            "module.exports = grammar({{name:'pair',rules:{{root:$=>choice(token.immediate(seq({sequence})),'!')}}}});"
+        );
+        for parsed in [
+            GrammarJsParserV3::new(source.clone()).parse().unwrap(),
+            adze_tool::grammar_js::parse_grammar_js_v2(&source).unwrap(),
+        ] {
+            let grammar = GrammarJsConverter::new(parsed).convert().unwrap();
+            let root = grammar.explicit_start_symbol().unwrap();
+            let patterns = grammar.rules[&root]
+                .iter()
+                .map(|rule| match rule.rhs.as_slice() {
+                    [Symbol::Terminal(token)] => grammar.tokens[token].pattern.clone(),
+                    other => panic!("each alternative must be one token, got {other:?}"),
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                patterns,
+                [
+                    TokenPattern::Regex(expected.into()),
+                    TokenPattern::String("!".into()),
+                ]
+            );
+        }
+    }
+}
+
+#[test]
 fn test_unrepresentable_lexical_wrappers_are_not_syntax() {
     for rule in [
         "token.immediate(repeat('x'))",
         "seq(token(repeat1('ab')),'!')",
-        "choice(token.immediate(seq(/[a-z]+/, /[a-z]+/)),'!')",
+        "choice(token.immediate(seq(/[a-z]+/, /[a-z]+$/)),'!')",
         "token(choice('x', optional('y')))",
         "token(seq('x',choice('a','b')))",
-        "token(seq(/a|b/,/x|y/))",
+        "token(seq(/a|b/,/x|y$/))",
         "token(prec(3,'x'))",
     ] {
         let source = format!("module.exports = grammar({{name:'bad',rules:{{root:$=>{rule}}}}});");
