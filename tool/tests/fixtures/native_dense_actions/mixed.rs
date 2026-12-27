@@ -59,16 +59,36 @@ mod mixed {
 
 #[adze::grammar("mixed_literal")]
 mod flags {
+    // The macro must not bind this constant as a generated local pattern.
+    #[allow(non_upper_case_globals)]
+    pub const value: u8 = 42;
+
     #[adze::language]
-    #[derive(Debug, PartialEq, Eq)]
+    #[derive(Debug)]
     pub enum Flag {
+        #[adze::no_inline]
+        Wrapped(#[adze::leaf(text="W", transform=|s| super::remember(s))] String),
+        SameSpelling {
+            #[adze::field("state")]
+            marker: Marker,
+        },
         On {
             #[adze::field("state")]
-            yes: Yes,
+            yes: Box<Yes>,
         },
         Off {
             #[adze::field("state")]
-            no: No,
+            no: adze::Spanned<No>,
+        },
+        Local {
+            #[adze::field("state")]
+            #[adze::leaf(transform=|s| LocalWord(super::remember(s).to_uppercase()))]
+            word: LocalWord,
+        },
+        Count {
+            #[adze::field("state")]
+            #[adze::leaf(try_transform=|s| super::remember(s).parse::<u8>().map(|n| Level(n / 2)))]
+            level: Level,
         },
         #[adze::no_inline]
         Group {
@@ -80,10 +100,23 @@ mod flags {
             close: (),
         },
     }
-    #[derive(Debug, PartialEq, Eq)]
+    #[derive(Debug)]
+    pub struct Marker(
+        #[adze::leaf(text = "Flag_Wrapped", transform = |s| super::remember(s))] pub String,
+    );
+    #[derive(Debug)]
     pub struct Yes(#[adze::leaf(text = "yes", transform = |s| super::remember(s))] pub String);
-    #[derive(Debug, PartialEq, Eq)]
+    #[derive(Debug)]
     pub struct No(#[adze::leaf(text = "no", transform = |s| super::remember(s))] pub String);
+    #[derive(Debug)]
+    pub struct LocalWord(
+        #[adze::leaf(text = "local", transform = |s| super::remember(s))] pub String,
+    );
+    #[derive(Debug)]
+    pub struct Level(
+        #[adze::leaf(pattern = "[0-9]+", try_transform = |s| super::remember(s).parse::<u8>())]
+        pub u8,
+    );
 }
 
 #[adze::grammar("mixed_duplicate")]
@@ -118,6 +151,15 @@ mod ambiguous {
         Second {
             #[adze::field("value")]
             second: A,
+        },
+        Wrapped {
+            #[adze::field("value")]
+            wrapped: Box<A>,
+        },
+        Override {
+            #[adze::field("value")]
+            #[adze::leaf(transform = |s| A(super::remember(s).to_uppercase()))]
+            converted: A,
         },
     }
     #[derive(Debug, PartialEq, Eq)]
@@ -183,39 +225,51 @@ fn test_mixed_reference_and_direct() {
 
 #[test]
 fn test_mixed_lexical_selection() {
-    use flags::{Flag, No, Yes};
-    for (input, spelling, expected) in [
-        (
-            "yes",
-            "yes",
-            Flag::On {
-                yes: Yes("yes".into()),
-            },
-        ),
-        (
-            "no",
-            "no",
-            Flag::Off {
-                no: No("no".into()),
-            },
-        ),
-        (
-            "[yes]",
-            "yes",
-            Flag::Group {
-                open: (),
-                value: Yes("yes".into()),
-                close: (),
-            },
-        ),
+    use flags::Flag;
+    assert_eq!(flags::value, 42);
+    for input in [
+        "yes",
+        "no",
+        "[yes]",
+        "Flag_Wrapped",
+        "W",
+        "local",
+        "84",
+        "256",
     ] {
         let doc = flags::parse_document(input).unwrap();
         assert_eq!(doc.outcome(), adze::document::ParseOutcome::Complete);
         conversions(&[]);
-        assert_eq!(flags::parse(input).unwrap(), expected);
-        conversions(&[spelling]);
-        assert_eq!(doc.ast::<Flag>().unwrap(), expected);
-        conversions(&[spelling]);
+        for direct in [true, false] {
+            let result = if direct {
+                flags::parse(input)
+            } else {
+                doc.ast::<Flag>()
+            };
+            match (input, result) {
+                ("yes", Ok(Flag::On { yes })) => assert_eq!(yes.0, "yes"),
+                ("no", Ok(Flag::Off { no })) => {
+                    assert_eq!(no.span, (0, 2));
+                    assert_eq!(no.value.0, "no");
+                }
+                ("[yes]", Ok(Flag::Group { value, .. })) => assert_eq!(value.0, "yes"),
+                ("W", Ok(Flag::Wrapped(word))) => assert_eq!(word, "W"),
+                ("Flag_Wrapped", Ok(Flag::SameSpelling { marker })) => {
+                    assert_eq!(marker.0, "Flag_Wrapped")
+                }
+                ("local", Ok(Flag::Local { word })) => assert_eq!(word.0, "LOCAL"),
+                ("84", Ok(Flag::Count { level })) => assert_eq!(level.0, 42),
+                ("256", Err(errors)) => {
+                    assert_eq!(errors[0].byte_span(), 0..3);
+                    assert!(matches!(
+                        errors[0].reason,
+                        adze::errors::ParseErrorReason::ConversionFailed(_)
+                    ));
+                }
+                (input, result) => panic!("{input:?} selected {result:?}"),
+            }
+            conversions(&[if input == "[yes]" { "yes" } else { input }]);
+        }
     }
 }
 
@@ -414,19 +468,64 @@ fn test_mixed_field_rejections() {
 #[cfg(feature = "query")]
 #[test]
 fn test_mixed_field_query() {
+    use adze::document::SyntaxNode;
     use adze::query::{DocumentQueryError, QueryError, compile_query_for_document};
-    for (input, span) in [("(12:)", None), ("(12ok:4)", Some(6..7))] {
+    for (input, expected) in [
+        ("(12:)", &[][..]),
+        ("(12ok:4)", &[(6..7, "4")][..]),
+        (
+            "(12ok:4,abc,_,4)",
+            &[(6..7, "4"), (8..11, "abc"), (12..13, "_"), (14..15, "4")][..],
+        ),
+    ] {
         let doc = mixed::parse_document(input).unwrap();
-        let query = compile_query_for_document("(Row value: (Entry @item))", &doc).unwrap();
-        let found = query.matches_document(&doc).unwrap();
-        assert_eq!(found.len(), usize::from(span.is_some()));
-        if let Some(span) = span {
-            let [capture] = found[0].captures.as_slice() else {
-                panic!("one item")
+        // An unquantified field chooses the first entry. A comma ends
+        // a quantified run, so name all four field positions explicitly.
+        let first = compile_query_for_document("(Row value: (Entry @item))", &doc).unwrap();
+        let single = first.matches_document(&doc).unwrap();
+        assert_eq!(single.len(), usize::from(!expected.is_empty()));
+        let row = doc.tree().root().child(0).unwrap();
+        let typed = mixed::syntax::Row::try_cast(&doc, row.node_id())
+            .unwrap()
+            .unwrap();
+        let entries = typed.value_entry();
+        assert_eq!(entries.len(), expected.len());
+        if let Some(item) = single.first() {
+            let [capture] = item.captures.as_slice() else {
+                panic!("one selected field")
             };
+            assert_eq!(capture.node_id, entries[0].node_id());
+        }
+        let all = compile_query_for_document(
+            "(Row value: (Entry @a) . value: (Entry @b) . value: (Entry @c) . value: (Entry @d))",
+            &doc,
+        )
+        .unwrap();
+        let matches = all.matches_document(&doc).unwrap();
+        assert_eq!(matches.len(), usize::from(expected.len() == 4));
+        if let Some(found) = matches.first() {
+            assert_eq!(found.captures.len(), expected.len());
+            for ((capture, entry), (span, text)) in
+                found.captures.iter().zip(&entries).zip(expected)
+            {
+                assert_eq!(capture.node_id, entry.node_id());
+                let node = doc.tree().node(capture.node_id).unwrap();
+                assert_eq!(&node.byte_range(), span);
+                assert_eq!(node.utf8_text().unwrap(), *text);
+            }
+        }
+        // An unqualified pattern visits every entry independently.
+        let all_entries = compile_query_for_document("(Entry @item)", &doc).unwrap();
+        let matches = all_entries.matches_document(&doc).unwrap();
+        assert_eq!(matches.len(), expected.len());
+        for ((item, entry), (span, text)) in matches.iter().zip(entries.iter()).zip(expected) {
+            let [capture] = item.captures.as_slice() else {
+                panic!("one capture per selected entry")
+            };
+            assert_eq!(capture.node_id, entry.node_id());
             let node = doc.tree().node(capture.node_id).unwrap();
-            assert_eq!(node.byte_range(), span);
-            assert_eq!(node.utf8_text().unwrap(), "4");
+            assert_eq!(&node.byte_range(), span);
+            assert_eq!(node.utf8_text().unwrap(), *text);
         }
         assert!(
             matches!(compile_query_for_document("(Row value: (Row @wrong))",&doc),
