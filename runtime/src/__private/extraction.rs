@@ -6,7 +6,7 @@
 
 use crate::Extract;
 use crate::errors::{ParseError, ParseErrorReason};
-use crate::extract_budget::TYPED_EXTRACTION_DEPTH_LIMIT;
+use crate::extract_budget::depth_limit;
 use std::cell::Cell;
 use std::future::Future;
 use std::pin::Pin;
@@ -23,6 +23,7 @@ type Constructor<'tree> = Pin<Box<dyn Future<Output = ()> + 'tree>>;
 pub struct Stack<'tree> {
     next: Rc<Cell<Option<Constructor<'tree>>>>,
     depth: usize,
+    limit: usize,
 }
 
 /// A concrete return type breaks the dependency between the sizes of
@@ -48,13 +49,13 @@ impl<'tree> Stack<'tree> {
         F: Future<Output = Result<T, ParseError>> + 'tree,
     {
         let result = Rc::new(Cell::new(None));
-        if self.depth > TYPED_EXTRACTION_DEPTH_LIMIT {
+        if self.depth > self.limit {
             // The previous sibling can end before whitespace or extras.
             let at = node.map_or(at, |node| node.start_byte());
             result.set(Some(Err(ParseError {
                 reason: ParseErrorReason::RecursionLimit {
                     depth: self.depth,
-                    limit: TYPED_EXTRACTION_DEPTH_LIMIT,
+                    limit: self.limit,
                 },
                 start: at,
                 end: at,
@@ -65,6 +66,7 @@ impl<'tree> Stack<'tree> {
             let frame = build(Self {
                 next: Rc::clone(&self.next),
                 depth: self.depth + 1,
+                limit: self.limit,
             });
             self.next.set(Some(Box::pin(async move {
                 output.set(Some(frame.await));
@@ -82,6 +84,7 @@ pub fn run<'tree, T: Extract<T>>(
     let stack = Stack {
         next: Rc::default(),
         depth: 0,
+        limit: depth_limit(),
     };
     let mut root = std::pin::pin!(T::__adze_extract(&stack, node, source, at, None));
     let mut active: Vec<Constructor<'_>> = Vec::new();

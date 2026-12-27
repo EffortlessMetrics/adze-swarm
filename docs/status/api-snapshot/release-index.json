@@ -52,7 +52,7 @@
             "default",
             "pure-rust"
           ],
-          "item_count": 2948
+          "item_count": 2949
         },
         "document-query": {
           "args": [
@@ -69,7 +69,7 @@
             "serialization",
             "ts-compat"
           ],
-          "item_count": 3353
+          "item_count": 3354
         },
         "native-glr": {
           "args": [
@@ -81,7 +81,7 @@
             "glr",
             "pure-rust"
           ],
-          "item_count": 3059
+          "item_count": 3060
         },
         "serialization": {
           "args": [
@@ -95,7 +95,7 @@
             "serde_json",
             "serialization"
           ],
-          "item_count": 3058
+          "item_count": 3059
         },
         "tree-sitter-c2rust": {
           "args": [
@@ -107,7 +107,7 @@
             "tree-sitter-c2rust",
             "tree-sitter-runtime-c2rust"
           ],
-          "item_count": 1733
+          "item_count": 1734
         },
         "tree-sitter-standard": {
           "args": [
@@ -118,7 +118,7 @@
           "effective_features": [
             "tree-sitter-standard"
           ],
-          "item_count": 1733
+          "item_count": 1734
         },
         "ts-compat": {
           "args": [
@@ -131,7 +131,7 @@
             "serde_json",
             "ts-compat"
           ],
-          "item_count": 3093
+          "item_count": 3094
         }
       },
       "items": {
@@ -2660,6 +2660,7 @@
           "intended -> intended #871 (adze::external_scanner) | trait adze::external_scanner::types::Lexer {\"trait\":{\"is_auto\":false,\"is_unsafe\":false,\"is_dyn_compatible\":true,\"items\":[\"advance\",\"byte_column\",\"column\",\"is_at_included_range_start\",\"is_eof\",\"lookahead\",\"lookahead_n\",\"mark_end\",\"skip_bytes\"],\"generics\":{\"params\":[],\"where_predicates\":[]},\"bounds\":[]}}",
           "intended -> intended #871 (adze::external_scanner) | type_alias adze::external_scanner::types::DynExternalScanner {\"type_alias\":{\"type\":{\"dyn_trait\":{\"traits\":[{\"trait\":{\"path\":\"adze::external_scanner::types::ExternalScanner\",\"args\":null},\"generic_params\":[]},{\"trait\":{\"path\":\"core::marker::Send\",\"args\":null},\"generic_params\":[]},{\"trait\":{\"path\":\"core::marker::Sync\",\"args\":null},\"generic_params\":[]}],\"lifetime\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]}}}",
           "intended -> intended #871 (adze::extract_budget) | constant adze::extract_budget::TYPED_EXTRACTION_DEPTH_LIMIT {\"constant\":{\"type\":{\"primitive\":\"usize\"},\"const\":{\"expr\":\"1024\",\"value\":\"1_024usize\",\"is_literal\":true}}}",
+          "intended -> intended #871 (adze::extract_budget) | function adze::extract_budget::with_depth_limit {\"function\":{\"sig\":{\"inputs\":[[\"limit\",{\"primitive\":\"usize\"}],[\"body\",{\"impl_trait\":[{\"trait_bound\":{\"trait\":{\"path\":\"core::ops::function::FnOnce\",\"args\":{\"parenthesized\":{\"inputs\":[],\"output\":{\"generic\":\"R\"}}}},\"generic_params\":[],\"modifier\":\"none\"}}]}]],\"output\":{\"generic\":\"R\"},\"is_c_variadic\":false},\"generics\":{\"params\":[{\"name\":\"R\",\"kind\":{\"type\":{\"bounds\":[],\"default\":null,\"is_synthetic\":false}}},{\"name\":\"impl FnOnce() -> R\",\"kind\":{\"type\":{\"bounds\":[{\"trait_bound\":{\"trait\":{\"path\":\"core::ops::function::FnOnce\",\"args\":{\"parenthesized\":{\"inputs\":[],\"output\":{\"generic\":\"R\"}}}},\"generic_params\":[],\"modifier\":\"none\"}}],\"default\":null,\"is_synthetic\":true}}}],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null}}",
           "intended -> intended #871 (adze::extract_budget) | module adze::extract_budget",
           "intended -> intended #871 (adze::linecol) | module adze::linecol",
           "intended -> intended #871 (adze::linecol) | reexport adze::linecol -> adze_linecol_core::* = adze_linecol_core",
