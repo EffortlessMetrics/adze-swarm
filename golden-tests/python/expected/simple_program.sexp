@@ -2,30 +2,78 @@
   (Module_statements_vec_contents
     (Statement
       (Statement_Simple
-        (SimpleStatement
-          (SimpleStmt
-            (SimpleStmt_Assignment
-              (Assignment
-                (Expression
-                  (Expression_Primary
-                    (PrimaryExpression
-                      (PrimaryExpression_Identifier
-                        (Identifier
-                          "x"
+        (SimpleLine
+          (SimpleStatements
+            (SimpleStatements_Only
+              (SimpleStatement
+                (SimpleStatement_Assignment
+                  (Assignment
+                    (Assignment_targets_vec_contents
+                      (AssignmentTarget
+                        (ExpressionList
+                          (ExpressionList_One
+                            (Element
+                              (Element_Expression
+                                (Expression
+                                  (Expression_Boolean
+                                    (Disjunction
+                                      (Disjunction_Operation
+                                        (Operation
+                                          (Operation_Postfix
+                                            (Postfix
+                                              (Postfix_Atom
+                                                (Atom
+                                                  (Atom_Name
+                                                    (Identifier
+                                                      "x"
+                                                    )
+                                                  )
+                                                )
+                                              )
+                                            )
+                                          )
+                                        )
+                                      )
+                                    )
+                                  )
+                                )
+                              )
+                            )
+                          )
                         )
+                        "="
                       )
                     )
-                  )
-                )
-                "="
-                (Expression
-                  (Expression_Primary
-                    (PrimaryExpression
-                      (PrimaryExpression_Literal
-                        (Literal
-                          (Literal_Number
-                            (NumberLiteral
-                              "1"
+                    (ExpressionValue
+                      (ExpressionValue_List
+                        (ExpressionList
+                          (ExpressionList_One
+                            (Element
+                              (Element_Expression
+                                (Expression
+                                  (Expression_Boolean
+                                    (Disjunction
+                                      (Disjunction_Operation
+                                        (Operation
+                                          (Operation_Postfix
+                                            (Postfix
+                                              (Postfix_Atom
+                                                (Atom
+                                                  (Atom_Number
+                                                    (NumberLiteral
+                                                      "1"
+                                                    )
+                                                  )
+                                                )
+                                              )
+                                            )
+                                          )
+                                        )
+                                      )
+                                    )
+                                  )
+                                )
+                              )
                             )
                           )
                         )
@@ -36,7 +84,7 @@
               )
             )
           )
-          "\n"
+          (Newline "\n")
         )
       )
     )

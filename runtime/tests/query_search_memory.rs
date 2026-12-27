@@ -136,6 +136,44 @@ fn test_dense_sibling_search_uses_linear_memory() {
             over.push(("QueryMatcher", shape(&text), peak));
         }
     }
+    // All ways to split the row between the terms capture the same nodes.
+    // They must not wait in memory for the one match they lead to.
+    let split = [
+        (512, "(b)+ @x (b) @x".to_owned()),
+        (1_000, "(b)+ @x (b) @x".to_owned()),
+        (8, "(b)? @x ".repeat(8)),
+        (10, "(b)? @x ".repeat(10)),
+    ];
+    for (width, terms) in split {
+        let children = (0..width).map(|at| {
+            let mut child = node(2, vec![]);
+            (child.start_byte, child.end_byte) = (at, at + 1);
+            child
+        });
+        let row = node(1, children.collect());
+        let query = compile_query(&format!("(a {terms})"), &grammar).unwrap();
+        let peak = peak_bytes(|| {
+            let matches = QueryMatcher::new(&query).matches(&row);
+            assert_eq!(matches.len(), 1);
+            let starts = matches[0].captures.iter().map(|c| c.node.start_byte);
+            assert!(starts.eq(0..width), "{width} {terms}");
+        });
+        if peak >= 2 * 1024 * 1024 {
+            over.push(("QueryMatcher", format!("{width} {terms}"), peak));
+        }
+    }
+    // Each repetition keeps its first way. Listing every pair first would
+    // pass the match limit and lose the match.
+    let nested = node(1, vec![node(2, vec![node(3, vec![]); 2_100])]);
+    let query = compile_query("(a (b (c) @x (c) @y)+)", &grammar).unwrap();
+    let peak = peak_bytes(|| {
+        let matches = QueryMatcher::new(&query).matches(&nested);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].captures.len(), 2);
+    });
+    if peak >= 2 * 1024 * 1024 {
+        over.push(("QueryMatcher", "nested pairs".to_owned(), peak));
+    }
     let dense = both.iter().chain(&anchored).map(|case| (case, &tree));
     for ((text, expected), tree) in dense.chain([(&far, &far_tree), (&far_anchored, &far_tree)]) {
         let query = compile_query(text, &grammar).unwrap();

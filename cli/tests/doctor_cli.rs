@@ -117,6 +117,9 @@ fn doctor_command() -> assert_cmd::Command {
     for key in OVERRIDE_ENV {
         command.env_remove(key);
     }
+    // Let the generated project's own pin choose: Cargo passes on the
+    // toolchain that runs these tests, and doctor rejects beta and nightly.
+    command.env_remove("RUSTUP_TOOLCHAIN");
     command
 }
 

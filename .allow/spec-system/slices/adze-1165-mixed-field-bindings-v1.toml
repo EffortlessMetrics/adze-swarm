@@ -7,8 +7,9 @@ change_class = "spec_or_policy_change"
 claim_boundary = "Follow one generated field through required, optional and repeated occurrences and through alternatives. Verify schema, projection, selected token conversions and checked query facts in the annotated Rust consumer."
 non_goals = ["No new syntax, alias annotation, language ABI, recovery policy or support tier. No change to the Tree-sitter provider."]
 return_conditions = ["Rerun the native dense consumer in LR, GLR and query profiles plus the extraction backend tests on changes to field projection, lexical wrappers or variant dispatch."]
-owned_seams = ["tool/tests/fixtures/native_dense_actions/mixed.rs", "tool/tests/fixtures/native_dense_actions/mixed_terminals.rs"]
+owned_seams = ["tool/tests/fixtures/native_dense_actions/mixed_terminals.rs"]
 shared_seams = [
+    "tool/tests/fixtures/native_dense_actions/mixed.rs",
     "docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md",
     "macro/src/expansion.rs",
     "tool/src/pure_rust_builder/build_pipeline.rs",

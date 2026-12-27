@@ -90,8 +90,9 @@ impl QuerySchemaIdentity {
 
 /// Structured refusal from schema-bound document matching.
 ///
-/// Every variant means "this query/document pair was not verified", never "the
-/// pattern did not match". A caller can therefore separate a refusal from a
+/// No variant means "the pattern did not match". All but
+/// [`TooManyMatches`](Self::TooManyMatches) mean "this query/document pair was
+/// not verified". A caller can therefore separate a refusal from a
 /// genuine empty result without inspecting capture lists.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum QuerySchemaError {
@@ -143,6 +144,18 @@ pub enum QuerySchemaError {
         expected: String,
         /// Kind name the document's language reports for the same symbol id.
         actual: String,
+    },
+    /// The pair was verified, but the pattern fits in too many ways to list.
+    ///
+    /// A pattern that captures several children matches every combination of
+    /// them. Use fields or anchors, or capture fewer children.
+    #[error(
+        "query went through more than {limit} captured nodes; use fields, anchors or fewer captures"
+    )]
+    TooManyMatches {
+        /// The limit that was reached: captured nodes in the matches after the
+        /// first one of each pattern and node, or in dropped shorter forms.
+        limit: usize,
     },
 }
 

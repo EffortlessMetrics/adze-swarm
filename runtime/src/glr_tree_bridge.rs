@@ -544,14 +544,13 @@ mod tests {
         for _ in 0..DEPTH {
             subtree = Arc::new(Subtree::new(node(1), vec![subtree]));
         }
-        // The tree itself is leaked: this test is about the node path.
-        let tree = Box::leak(Box::new(GLRTree {
+        let tree = GLRTree {
             root: subtree,
             source: vec![],
             grammar: Grammar::new("deep".to_string()),
             node_map: HashMap::new(),
             next_node_id: 0,
-        }));
+        };
         let mut current = tree.root_node();
         assert!(current.has_error());
         while let Some(child) = current.child(0) {

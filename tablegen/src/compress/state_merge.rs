@@ -427,8 +427,10 @@ fn renumber_action(action: &mut Action, renumber: &impl Fn(StateId) -> StateId) 
 
 /// What each terminal column can match.
 struct LexicalOverlap {
-    /// `None` for a column whose pattern is unknown, such as a scanner token.
+    /// `None` for a column whose pattern is unknown.
     tokens: Vec<Option<TokenStart>>,
+    /// Columns that only the external scanner produces.
+    externals: BTreeSet<usize>,
     /// Columns that another active stack may need. Empty for a table without
     /// conflicts, where only one stack exists.
     shared: Vec<usize>,
@@ -485,6 +487,13 @@ impl LexicalOverlap {
                 literal: false,
             }),
         );
+        let externals = grammar
+            .externals
+            .iter()
+            .map(|external| external.symbol_id)
+            .filter(|symbol| !grammar.tokens.contains_key(symbol))
+            .filter_map(|symbol| table.symbol_to_index.get(&symbol).copied())
+            .collect();
         let conflicted = table
             .action_table
             .iter()
@@ -498,6 +507,7 @@ impl LexicalOverlap {
         Self {
             displaced: tokens.iter().map(|_| OnceCell::new()).collect(),
             tokens,
+            externals,
             shared,
         }
     }
@@ -523,7 +533,13 @@ impl LexicalOverlap {
     /// Whether adding the token in column `added` to a state could change what
     /// the lexer returns where the token in column `present` matches now.
     /// The longest match wins, so a shorter token never displaces it.
+    ///
+    /// The external scanner runs before the lexer, and states only merge when
+    /// it may return the same tokens in both, so no added token hides one.
     fn can_displace(&self, added: usize, present: usize) -> bool {
+        if self.externals.contains(&present) && !self.externals.contains(&added) {
+            return false;
+        }
         let (Some(Some(added)), Some(Some(present))) =
             (self.tokens.get(added), self.tokens.get(present))
         else {
@@ -757,7 +773,20 @@ mod tests {
             .token("word", "[a-z]+")
             .token("if", "if")
             .token("text", r"`[^`]*")
-            .rule("s", vec!["minus", "decrement", "word", "if", "text"])
+            .external("newline")
+            .external("indent")
+            .rule(
+                "s",
+                vec![
+                    "minus",
+                    "decrement",
+                    "word",
+                    "if",
+                    "text",
+                    "newline",
+                    "indent",
+                ],
+            )
             .start("s")
             .build();
         let table = table(&mut grammar);
@@ -777,7 +806,15 @@ mod tests {
         assert!(displaces("if", "word"));
         assert!(!displaces("text", "word"));
         assert!(!displaces("word", "minus"));
-        // A scanner token has no known pattern.
+        // The scanner runs before the lexer. What it reads is unknown.
+        let scanned = |name: &str| {
+            let external = grammar.externals.iter().find(|token| token.name == name);
+            table.symbol_to_index[&external.expect("declared external").symbol_id]
+        };
+        assert!(!overlap.can_displace(column("word"), scanned("newline")));
+        assert!(overlap.can_displace(scanned("newline"), column("word")));
+        assert!(overlap.can_displace(scanned("indent"), scanned("newline")));
+        // An unknown column has no known pattern.
         assert!(overlap.can_displace(table.symbol_count, column("minus")));
     }
 
