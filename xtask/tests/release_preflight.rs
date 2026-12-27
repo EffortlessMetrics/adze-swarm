@@ -294,3 +294,194 @@ esac
         assert!(message.contains(label), "{message}");
     }
 }
+
+/// A throwaway release repository with the real scripts and stub graph readers.
+/// `cargo` is a stub that logs its arguments and serves `metadata`.
+#[cfg(unix)]
+struct ReleaseFixture {
+    root: tempfile::TempDir,
+}
+
+#[cfg(unix)]
+impl ReleaseFixture {
+    fn new(origin: &str) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let fixture = Self { root };
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("scripts");
+        fs::create_dir_all(fixture.path("scripts")).unwrap();
+        fs::create_dir_all(fixture.path("bin")).unwrap();
+        for name in ["release.sh", "dry-run-publish.sh", "update-versions.sh"] {
+            fs::copy(source.join(name), fixture.path("scripts").join(name)).unwrap();
+        }
+        for name in ["release-surface.sh", "release-graph-crates.sh"] {
+            fixture.script(&format!("scripts/{name}"), "printf 'leaf\\ntop\\n'");
+        }
+        fixture.script("scripts/validate-release-surface.sh", "exit 0");
+        fixture.script(
+            "bin/cargo",
+            r#"printf '%s|%s\n' "$PWD" "$*" >> "$CARGO_LOG"
+case "$1" in
+  metadata) printf '{"packages":[{"name":"leaf","version":"1.2.3"},{"name":"top","version":"1.2.3"}]}' ;;
+  info) [[ "$*" == *"$PUBLISHED"* ]] ;;
+esac"#,
+        );
+        fs::write(
+            fixture.path("rust-toolchain.toml"),
+            "[toolchain]\nchannel = \"1.95.0\"\n",
+        )
+        .unwrap();
+        fixture.git(&["init", "-q"]);
+        fixture.git(&["remote", "add", "origin", origin]);
+        fixture
+    }
+
+    fn path(&self, relative: &str) -> std::path::PathBuf {
+        self.root.path().join(relative)
+    }
+
+    fn script(&self, relative: &str, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(self.path(relative), format!("#!/bin/bash\n{body}\n")).unwrap();
+        fs::set_permissions(self.path(relative), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn git(&self, args: &[&str]) {
+        let status = Command::new("git")
+            .args(args)
+            .current_dir(self.root.path())
+            .status();
+        assert!(status.unwrap().success(), "git {args:?}");
+    }
+
+    fn run(&self, script: &str, args: &[&str], published: &str) -> (bool, String, String) {
+        let path = std::env::join_paths(
+            std::iter::once(self.path("bin"))
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap();
+        let log = self.path("cargo.log");
+        fs::write(&log, "").unwrap();
+        let output = Command::new(self.path("scripts").join(script))
+            .args(args)
+            .current_dir(self.root.path())
+            .env("PATH", path)
+            .env("CARGO_LOG", &log)
+            .env("PUBLISHED", published)
+            .env("SLEEP_SECS", "0")
+            .env_remove("CARGO_TARGET_DIR")
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        (
+            output.status.success(),
+            text,
+            fs::read_to_string(log).unwrap(),
+        )
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_release_rejects_wrong_version_and_wrong_repository_before_publishing() {
+    let swarm = ReleaseFixture::new("https://github.com/EffortlessMetrics/adze-swarm.git");
+    for (args, expected) in [
+        (&["9.9.9"][..], "leaf is at version '1.2.3', not 9.9.9"),
+        (&["--dry-run", "9.9.9"], "not 9.9.9"),
+        (&["1.2.3"], "publish from EffortlessMetrics/adze"),
+    ] {
+        let (success, text, log) = swarm.run("release.sh", args, "none");
+        assert!(!success, "{args:?}: {text}");
+        assert!(text.contains(expected), "{args:?}: {text}");
+        assert!(!log.contains("|publish"), "{args:?}: {log}");
+    }
+    let (success, text, log) = swarm.run("release.sh", &["--dry-run", "1.2.3"], "none");
+    assert!(success, "{text}");
+    assert!(!log.contains("|publish"), "{log}");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_release_resumes_after_a_partial_publish() {
+    // A local bare repository stands in for GitHub. Its path ends in the
+    // owner and name that the origin check looks for.
+    let remote = tempfile::tempdir().unwrap();
+    let bare = remote.path().join("EffortlessMetrics/adze");
+    let public = ReleaseFixture::new(bare.to_str().unwrap());
+    public.git(&["init", "-q", "--bare", bare.to_str().unwrap()]);
+    for (key, value) in [("user.name", "t"), ("user.email", "t@example.com")] {
+        public.git(&["config", key, value]);
+    }
+    public.git(&["commit", "-q", "--allow-empty", "-m", "release"]);
+
+    let (success, text, log) = public.run("release.sh", &["1.2.3"], "leaf@1.2.3");
+    assert!(success, "{text}");
+    assert!(text.contains("Skipping leaf 1.2.3"), "{text}");
+    let published: Vec<_> = log.lines().filter(|l| l.contains("|publish")).collect();
+    assert_eq!(published.len(), 1, "{log}");
+    assert!(
+        published[0].ends_with("|publish --locked --registry crates-io -p top"),
+        "{log}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_dry_run_packages_the_graph_together_outside_the_checkout() {
+    let fixture = ReleaseFixture::new("https://github.com/EffortlessMetrics/adze-swarm.git");
+    let (success, text, log) = fixture.run("dry-run-publish.sh", &[], "none");
+    assert!(success, "{text}");
+    let (directory, command) = log.trim().split_once('|').unwrap();
+    assert!(!std::path::Path::new(directory).starts_with(fixture.root.path()));
+    assert!(command.starts_with("package --locked --registry crates-io"));
+    assert!(command.ends_with("-p leaf -p top"), "{command}");
+    assert!(!command.contains("--no-verify"), "{command}");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_update_versions_changes_only_release_crates_and_their_dependents() {
+    let fixture = ReleaseFixture::new("https://github.com/EffortlessMetrics/adze-swarm.git");
+    let write = |name: &str, text: &str| {
+        fs::create_dir_all(fixture.path(name)).unwrap();
+        fs::write(fixture.path(name).join("Cargo.toml"), text).unwrap();
+    };
+    write("leaf", "[package]\nname = \"leaf\"\nversion = \"1.2.3\"\n");
+    write(
+        "top",
+        "[package]\nname = \"top\"\nversion = \"1.2.3\"\n\n[dependencies]\n\
+         leaf = { version = \"1.2.3\", path = \"../leaf\" }\nother = { version = \"1.2.3\" }\n\n\
+         [dev-dependencies]\nleaf = { path = \"../leaf\" }\n",
+    );
+    write(
+        "tool",
+        "[package]\nname = \"tool\"\nversion = \"1.2.3\"\n\n[dependencies]\n\
+         top = { version = \"1.2.3\", path = \"../top\" }\n",
+    );
+    fixture.git(&["add", "."]);
+
+    let (success, text, _) = fixture.run("update-versions.sh", &["1.3.0"], "none");
+    assert!(success, "{text}");
+    let read = |name: &str| fs::read_to_string(fixture.path(name).join("Cargo.toml")).unwrap();
+    assert!(read("leaf").contains("version = \"1.3.0\""));
+    let top = read("top");
+    assert!(top.contains("name = \"top\"\nversion = \"1.3.0\""), "{top}");
+    assert!(
+        top.contains("leaf = { version = \"1.3.0\", path = \"../leaf\" }"),
+        "{top}"
+    );
+    assert!(top.contains("other = { version = \"1.2.3\" }"), "{top}");
+    assert!(top.contains("leaf = { path = \"../leaf\" }"), "{top}");
+    let tool = read("tool");
+    assert!(
+        tool.contains("name = \"tool\"\nversion = \"1.2.3\""),
+        "{tool}"
+    );
+    assert!(tool.contains("top = { version = \"1.3.0\""), "{tool}");
+}

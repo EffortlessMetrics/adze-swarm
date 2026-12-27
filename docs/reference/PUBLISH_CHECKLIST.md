@@ -64,7 +64,16 @@ The graph above is the complete 12-crate release surface for 0.10.0 work.
 
 ## Check archives before publication
 
-From a clean source checkout, verify a crate against the local versions
+From a clean source checkout, package the whole release graph and build
+every crate from its archive. This uploads nothing and works before the
+versions are on crates.io, because Cargo resolves each crate's siblings
+from the archives it just built.
+
+```bash
+./scripts/dry-run-publish.sh
+```
+
+To check a single crate, verify it against the local versions
 of its unpublished dependencies. For example, run these checks for the
 grammar IR and GLR core. The helper passes `--allow-dirty`, so first
 check that `git status --short` prints nothing.
@@ -151,7 +160,7 @@ For each crate, before running `cargo publish`:
 ## Publishing a release
 
 Prepare version edits for the crates, their published dependencies and
-`Cargo.lock` in the candidate commit. If any file changes, qualify
+`Cargo.lock` in the candidate commit with `./scripts/update-versions.sh X.Y.Z`. If any file changes, qualify
 the new commit. Promote that candidate through the public promotion PR.
 Only continue from a clean checkout of the matching public
 `EffortlessMetrics/adze` main after explicit release authorization.
@@ -168,7 +177,10 @@ STRICT_PUBLISH_SURFACE=1 PACKAGE_BOUNDARY_RELEASE_GATE=1 ./scripts/validate-rele
 ```
 
 The release helper publishes in graph order, then creates and pushes the
-single release tag. It rejects an existing tag. Leave tag creation to the
+single release tag. It rejects an existing tag, a version that differs from
+the manifests and a checkout whose `origin` is not public `adze`. If a
+publish fails partway, fix the cause and run it again. It skips versions
+that are already on crates.io. Leave tag creation to the
 helper. If publishing manually, follow the verified graph order, wait for
 each dependency to appear on crates.io and tag only after every publish
 succeeds.

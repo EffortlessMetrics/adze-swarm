@@ -37,6 +37,26 @@ if [[ ${#CRATES_TO_PUBLISH[@]} -eq 0 ]]; then
   exit 1
 fi
 
+# The tag must name the version that is actually uploaded.
+versions="$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | "\(.name) \(.version)"')"
+versions="${versions//$'\r'/}"
+for crate in "${CRATES_TO_PUBLISH[@]}"; do
+  actual="$(awk -v crate="$crate" '$1 == crate { print $2 }' <<<"$versions")"
+  if [[ "$actual" != "$release_version" ]]; then
+    echo "Error: ${crate} is at version '${actual}', not ${release_version}." >&2
+    exit 1
+  fi
+done
+
+# docs/reference/PUBLISH_CHECKLIST.md: publish only from public adze.
+if ! $DRY_RUN; then
+  origin="$(git remote get-url origin)"
+  if [[ ! "${origin%.git}" =~ [/:][Ee]ffortless[Mm]etrics/adze$ ]]; then
+    echo "Error: publish from EffortlessMetrics/adze, not ${origin}." >&2
+    exit 1
+  fi
+fi
+
 echo "=== Release helper ==="
 echo "Tag: ${tag}"
 echo "Dry run: ${DRY_RUN}"
@@ -73,10 +93,15 @@ SLEEP_SECS="${SLEEP_SECS:-75}"
 publish() {
   crate=$1
   if $DRY_RUN; then
-    echo "DRY RUN: cargo publish -p ${crate}"
+    echo "DRY RUN: cargo publish --locked --registry crates-io -p ${crate}"
   else
+    # A failed run can stop partway. Skip what it already uploaded.
+    if cargo info --registry crates-io "${crate}@${release_version}" >/dev/null 2>&1; then
+      echo "Skipping ${crate} ${release_version}: already on crates.io"
+      return
+    fi
     echo "Publishing ${crate} ..."
-    cargo publish -p "${crate}"
+    cargo publish --locked --registry crates-io -p "${crate}"
     echo "Sleeping ${SLEEP_SECS}s to allow crates.io indexing..."
     sleep "${SLEEP_SECS}"
   fi

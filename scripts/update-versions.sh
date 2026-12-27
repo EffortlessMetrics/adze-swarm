@@ -1,56 +1,53 @@
 #!/usr/bin/env bash
+# Set one version on every release crate and on each dependency that names it.
 set -euo pipefail
 
-if [[ $# -lt 1 || $# -gt 2 ]]; then
-  echo "Usage: $0 <new-version> [old-version]" >&2
+if [[ $# -ne 1 || -z "${1#v}" ]]; then
+  echo "Usage: $0 <new-version>" >&2
   exit 1
 fi
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-VERSION="$1"
-OLD_VERSION="${2:-}"
+graph="$(scripts/release-graph-crates.sh)"
+python3 - "${1#v}" "$graph" <<'PY'
+import re
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
 
-VERSION="${VERSION#v}"
-if [[ -z "$VERSION" ]]; then
-  echo "New version cannot be empty." >&2
-  exit 1
-fi
+version, crates = sys.argv[1], set(sys.argv[2].split())
+if not re.fullmatch(r"\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?", version):
+    sys.exit(f"Not a release version: {version}")
 
-if [[ $# -eq 2 && -z "$OLD_VERSION" ]]; then
-  echo "Old version cannot be empty." >&2
-  exit 1
-fi
+files = subprocess.check_output(["git", "ls-files", "-z", "*Cargo.toml"], text=True)
+manifests = [Path(name) for name in files.split("\0") if name]
+updates, found = {}, set()
+for path in manifests:
+    text = path.read_text(encoding="utf-8")
+    name = tomllib.loads(text).get("package", {}).get("name")
+    section, lines = "", []
+    for line in text.splitlines(keepends=True):
+        if header := re.match(r"\[+([^\]]+)\]", line):
+            section = header[1].strip()
+        key = line.split("=", 1)[0].strip()
+        if section == "package" and key == "version" and name in crates:
+            line = re.sub(r'"[^"]*"', f'"{version}"', line, count=1)
+            found.add(name)
+        elif section.endswith("dependencies") and key in crates and "path" in line:
+            line = re.sub(r'(\bversion\s*=\s*)"[^"]*"', rf'\g<1>"{version}"', line, count=1)
+        lines.append(line)
+    if "".join(lines) != text:
+        updates[path] = "".join(lines)
 
-if [[ -z "$OLD_VERSION" ]]; then
-  OLD_VERSION="$(cargo metadata --no-deps --format-version 1 2>/dev/null | jq -r '.packages[] | select(.name == "adze") | .version' | head -n 1)"
-else
-  OLD_VERSION="${OLD_VERSION#v}"
-fi
+if missing := crates - found:
+    sys.exit(f"No literal package version found for: {', '.join(sorted(missing))}")
+for path, text in updates.items():
+    path.write_text(text, encoding="utf-8")
+    print(f"  {path}")
+PY
 
-if [[ -z "$OLD_VERSION" ]]; then
-  echo "Could not determine current version. Pass old version as second argument." >&2
-  exit 1
-fi
-
-echo "Updating all crate versions from $OLD_VERSION to $VERSION"
-
-# Update workspace members
-sed -i "s/version = \"$OLD_VERSION\"/version = \"$VERSION\"/g" runtime/Cargo.toml
-sed -i "s/version = \"$OLD_VERSION\"/version = \"$VERSION\"/g" macro/Cargo.toml
-sed -i "s/version = \"$OLD_VERSION\"/version = \"$VERSION\"/g" tool/Cargo.toml
-sed -i "s/version = \"$OLD_VERSION\"/version = \"$VERSION\"/g" common/Cargo.toml
-sed -i "s/version = \"$OLD_VERSION\"/version = \"$VERSION\"/g" ir/Cargo.toml
-sed -i "s/version = \"$OLD_VERSION\"/version = \"$VERSION\"/g" glr-core/Cargo.toml
-sed -i "s/version = \"$OLD_VERSION\"/version = \"$VERSION\"/g" tablegen/Cargo.toml
-
-# Update internal dependencies
-sed -i "s/adze-macro = { version = \"$OLD_VERSION\"/adze-macro = { version = \"$VERSION\"/g" runtime/Cargo.toml
-sed -i "s/adze-common = { version = \"$OLD_VERSION\"/adze-common = { version = \"$VERSION\"/g" macro/Cargo.toml
-sed -i "s/adze-common = { version = \"$OLD_VERSION\"/adze-common = { version = \"$VERSION\"/g" tool/Cargo.toml
-sed -i "s/adze-ir = { version = \"$OLD_VERSION\"/adze-ir = { version = \"$VERSION\"/g" glr-core/Cargo.toml
-sed -i "s/adze-ir = { version = \"$OLD_VERSION\"/adze-ir = { version = \"$VERSION\"/g" tablegen/Cargo.toml
-sed -i "s/adze-glr-core = { version = \"$OLD_VERSION\"/adze-glr-core = { version = \"$VERSION\"/g" tablegen/Cargo.toml
-sed -i "s/adze = { version = \"$OLD_VERSION\"/adze = { version = \"$VERSION\"/g" example/Cargo.toml
-sed -i "s/adze-tool = { version = \"$OLD_VERSION\"/adze-tool = { version = \"$VERSION\"/g" example/Cargo.toml
-
-echo "Version update complete!"
-echo
+# Record the new workspace versions without upgrading other dependencies.
+cargo update --workspace --offline
+echo "Set the release crates to ${1#v}."
+echo "Standalone lockfiles outside the workspace, such as example/Cargo.lock, still need a refresh."
