@@ -1105,12 +1105,9 @@ fn test_wrapped_pattern_sequence_stays_one_token() {
 fn test_unrepresentable_lexical_wrappers_are_not_syntax() {
     for rule in [
         "token.immediate(repeat('x'))",
-        "seq(token(repeat1('ab')),'!')",
         "choice(token.immediate(seq(/[a-z]+/, /[a-z]+$/)),'!')",
         "token(choice('x', optional('y')))",
-        "token(seq('x',choice('a','b')))",
         "token(seq(/a|b/,/x|y$/))",
-        "token(prec(3,'x'))",
     ] {
         let source = format!("module.exports = grammar({{name:'bad',rules:{{root:$=>{rule}}}}});");
         for parsed in [
@@ -1122,6 +1119,24 @@ fn test_unrepresentable_lexical_wrappers_are_not_syntax() {
                 format!("{error:#}").contains("unsupported lexical wrapper"),
                 "{rule}: {error:#}"
             );
+        }
+    }
+}
+
+#[test]
+fn test_compound_wrappers_become_one_token() {
+    for (rule, length) in [
+        ("seq(token(repeat1('ab')),'!')", 2),
+        ("token(seq('x',choice('a','b')))", 1),
+        ("token(prec(3,'x'))", 1),
+    ] {
+        let source = format!("module.exports = grammar({{name:'good',rules:{{root:$=>{rule}}}}});");
+        for parsed in [
+            GrammarJsParserV3::new(source.clone()).parse().unwrap(),
+            adze_tool::grammar_js::parse_grammar_js_v2(&source).unwrap(),
+        ] {
+            let grammar = GrammarJsConverter::new(parsed).convert().unwrap();
+            assert_eq!(grammar.tokens.len(), length, "{rule}");
         }
     }
 }

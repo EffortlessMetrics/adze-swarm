@@ -3,7 +3,10 @@ use super::c_scanner::{CScanner, ScannerBuild};
 use super::open_builder_debug_file;
 use super::vector_fields::{PreparedFields, VectorOrigins};
 use super::{BuildOptions, BuildResult, compute_build_stats, desugar_pattern_wrappers};
-use adze_glr_core::{FirstFollowSets, ParseTable, build_lr1_automaton};
+use adze_glr_core::{
+    FirstFollowSets, ParseTable, StepPrecedences, build_lr1_automaton,
+    build_lr1_automaton_with_steps,
+};
 use adze_ir::{Grammar, Symbol, SymbolId};
 use adze_tablegen::{AbiLanguageBuilder, NodeTypesGenerator, ScannerSource, TypedCstGenerator};
 use anyhow::{Context, Result};
@@ -19,6 +22,8 @@ pub(super) struct BuildPipeline {
     options: BuildOptions,
     grammar_name: String,
     vectors: VectorOrigins,
+    /// Precedence of each step, when the grammar declares it.
+    steps: Option<StepPrecedences>,
     c_scanner: Option<CScanner>,
     /// Type alias marked `#[adze::external_scanner]`.
     rust_scanner: Option<String>,
@@ -91,6 +96,7 @@ impl BuildPipeline {
             grammar,
             options,
             vectors: VectorOrigins::default(),
+            steps: None,
             c_scanner: None,
             rust_scanner: None,
             trace_file: true,
@@ -102,6 +108,15 @@ impl BuildPipeline {
         let registry = pipeline.grammar.try_build_registry()?;
         pipeline.grammar.symbol_registry.get_or_insert(registry);
         adze_tablegen::lexer_gen::prepare_native_lexer(&mut pipeline.grammar)?;
+        Ok(pipeline)
+    }
+
+    pub(super) fn from_flat(
+        flat: crate::grammar_js::FlatGrammar,
+        options: BuildOptions,
+    ) -> Result<Self> {
+        let mut pipeline = Self::new(flat.grammar, options)?;
+        pipeline.steps = Some(flat.steps);
         Ok(pipeline)
     }
 
@@ -229,7 +244,16 @@ impl BuildPipeline {
     }
 
     fn build_parse_table(&self, first_follow: &FirstFollowSets) -> Result<ParseTable> {
-        match build_lr1_automaton(&self.grammar, first_follow) {
+        let table = match &self.steps {
+            Some(steps) => build_lr1_automaton_with_steps(
+                &self.grammar,
+                first_follow,
+                steps,
+                &adze_tablegen::lexer_gen::lexical_interference(&self.grammar),
+            ),
+            None => build_lr1_automaton(&self.grammar, first_follow),
+        };
+        match table {
             Ok(table) => {
                 // The ABI reserves column zero for EOF. A manually authored
                 // grammar may already use public ID zero. In that case keep
@@ -241,10 +265,13 @@ impl BuildPipeline {
                 };
                 // The automaton orders shifts first for deterministic readers.
                 // Keep every action so GLR can still explore reductions.
-                let normalized = adze_tablegen::compress::state_merge::merge_states_to_fit(
-                    &self.grammar,
-                    table.with_detected_goto_indexing(),
-                );
+                let table = table.with_detected_goto_indexing();
+                // An imported grammar merged its states with the automaton.
+                let normalized = if self.steps.is_some() {
+                    table
+                } else {
+                    adze_tablegen::compress::state_merge::merge_states_to_fit(&self.grammar, table)
+                };
 
                 // Ensure invariants
                 debug_assert_eq!(
@@ -508,7 +535,25 @@ impl BuildPipeline {
             (None, None) => ScannerSource::Registered,
         };
         let builder = AbiLanguageBuilder::new(&self.grammar, parse_table).with_scanner(scanner);
-        if self.options.compress_tables {
+        // The intermediate form indexes its entries with u16. The generated
+        // module does not, so a larger grammar is packed from the automaton.
+        let limit = usize::from(u16::MAX);
+        let entries: usize = parse_table
+            .action_table
+            .iter()
+            .flatten()
+            .map(|cell| cell.len())
+            .sum();
+        // Each run of equal targets in a GOTO row takes at most two words.
+        let goto_words: usize = parse_table
+            .goto_table
+            .iter()
+            .flat_map(|row| row.chunk_by(|a, b| a == b))
+            .map(|run| run.len().min(2))
+            .sum();
+        if self.options.compress_tables && (entries > limit || goto_words > limit) {
+            Ok(builder.with_packed_states().try_generate_for_module()?)
+        } else if self.options.compress_tables {
             use adze_tablegen::compress::TableCompressor;
 
             let compressor = TableCompressor::new();

@@ -1,0 +1,72 @@
+schema_version = "2.0"
+id = "adze.slice.879.everyday-python.v1"
+generation = 1
+source_issue = "issue:879"
+design_reference = "ADZE-SPEC-0012#generated-lexer-selection"
+change_class = "behavior_change"
+claim_boundary = "The Python fixture parses Python 3 source with indentation into typed trees that group as in CPython's ast module, and refuses the listed malformed programs. State merging treats scanner tokens as read before lexer tokens. The earlier conflicted grammar moves unchanged to its own fixture crate for the engine tests."
+non_goals = ["No semantic checks after parsing, runtime, table format, scanner interface or support tier change."]
+return_conditions = ["Replay the Python tree and scanner tests when the external scanner interface, lexer selection, table compression or the state merge changes."]
+owned_seams = [
+    "grammars/python-subset/Cargo.toml",
+    "grammars/python-subset/build.rs",
+    "grammars/python-subset/src",
+    "grammars/python/README.md",
+    "grammars/python/build.rs",
+    "grammars/python/examples",
+    "grammars/python/src/scanner.rs",
+    "grammars/python/tests/cpython_ast.py",
+    "grammars/python/tests/fixtures",
+    "grammars/python/tests/scanner.rs",
+    "grammars/python/tests/support/ast.rs",
+    "grammars/python/tests/trees.rs",
+]
+shared_seams = [
+    ".gitattributes",
+    "AGENTS.md",
+    "CHANGELOG.md",
+    "Cargo.lock",
+    "Cargo.toml",
+    "book/src/development/golden-tests.md",
+    "book/src/microcrates.md",
+    "book/src/reference/language-support.md",
+    "docs/reference/known-limitations.md",
+    "docs/reference/language-support.md",
+    "docs/reference/parser-engine-ownership.md",
+    "golden-tests/README.md",
+    "golden-tests/python/expected/deeply_nested.sexp",
+    "golden-tests/python/expected/deeply_nested.sha256",
+    "golden-tests/python/expected/simple_program.sexp",
+    "golden-tests/python/expected/simple_program.sha256",
+    "golden-tests/references.py",
+    "golden-tests/src/lib.rs",
+    "grammars/README.md",
+    "grammars/python-subset/tests/decoder_ir.rs",
+    "grammars/python-subset/tests/incremental_glr_test.rs",
+    "grammars/python-subset/tests/support/refusal.rs",
+    "grammars/python-subset/tests/syntax_route.rs",
+    "grammars/python/Cargo.toml",
+    "grammars/python/src/lib.rs",
+    "policy/package-boundary.toml",
+    "runtime/Cargo.toml",
+    "runtime/examples/external_scanner_demo.rs",
+    "runtime/examples/lang_probe.rs",
+    "runtime/tests/decoder_regression.rs",
+    "runtime/tests/generated_engine_execution.rs",
+    "runtime/tests/generated_streaming_modes.rs",
+    "tablegen/src/compress/state_merge.rs",
+]
+forbidden_seams = ["runtime/src", "glr-core/src", "ir/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#generated-lexer-selection"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

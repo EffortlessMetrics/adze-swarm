@@ -65,7 +65,7 @@ The post-collapse support crates are intentionally few:
 | CLI/tooling | `cli/`, `lsp-generator/`, `xtask/` | Support-tiered; not automatically stable |
 | Benchmarks/perf | `benchmarks/` | Advisory receipts, not merge-blocking product proof by default |
 | Golden/test support | `golden-tests/`, `testing/`, `glr-test-support/`, `test-mini/` | Dev/test proof infrastructure |
-| Grammar fixtures | `grammars/python/`, `grammars/javascript/`, `grammars/go/`, `grammars/python-simple/`, `grammars/test-vec-wrapper/` | Reference/dev fixtures unless promoted by support tiers |
+| Grammar fixtures | `grammars/python/`, `grammars/javascript/`, `grammars/go/`, `grammars/python-simple/`, `grammars/python-subset/`, `grammars/test-vec-wrapper/` | Reference/dev fixtures unless promoted by support tiers |
 | Demos | `playground/`, `wasm-demo/`, `samples/downstream-demo/` | Advisory/demo surfaces |
 
 ## Adding Or Keeping A Package

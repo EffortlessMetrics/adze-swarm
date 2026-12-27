@@ -1,0 +1,202 @@
+//! Build an Adze parser and an upstream C parser from each shared grammar.
+use adze_ir::{
+    Associativity, FieldId, Grammar, PrecedenceKind, ProductionId, Rule, Symbol, SymbolId, Token,
+    TokenPattern,
+};
+use grammars::{SPECS, Spec};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fmt::Write;
+use std::path::Path;
+
+#[path = "src/grammars.rs"]
+mod grammars;
+
+fn main() {
+    println!("cargo::rustc-check-cfg=cfg(adze_unsafe_attrs)");
+    println!("cargo::rustc-cfg=adze_unsafe_attrs");
+    let out = std::env::var("OUT_DIR").unwrap();
+    let out = Path::new(&out);
+    let headers = out.join("tree_sitter");
+    std::fs::create_dir_all(&headers).unwrap();
+    std::fs::write(headers.join("parser.h"), tree_sitter::PARSER_HEADER).unwrap();
+    let mut compiler = cc::Build::new();
+    compiler.std("c11").include(out);
+    let (mut modules, mut entries, mut rows) = (String::new(), String::new(), String::new());
+    for spec in SPECS {
+        let name = spec.name;
+        assert!(!spec.inputs.is_empty(), "{name} is never parsed");
+        let source = out.join(format!("{name}.c"));
+        std::fs::write(&source, upstream(spec)).unwrap();
+        compiler.file(source);
+
+        let options = adze_tool::BuildOptions {
+            out_dir: out.to_str().unwrap().to_owned(),
+            ..Default::default()
+        };
+        let parser = adze_tool::build_parser(native(spec), options).unwrap();
+        std::fs::write(
+            out.join(format!("{name}.rs")),
+            format!(
+                "const GRAMMAR_NAME: &str = {name:?}; {}",
+                parser.parser_code
+            ),
+        )
+        .unwrap();
+        writeln!(
+            modules,
+            "pub mod {name} {{ include!(concat!(env!(\"OUT_DIR\"), \"/{name}.rs\")); }}"
+        )
+        .unwrap();
+        writeln!(entries, "fn tree_sitter_{name}() -> *const ();").unwrap();
+        writeln!(
+            rows,
+            "Parsers {{ native: {name}::parse_document, upstream: tree_sitter_{name}, \
+             compat: || Language::from_generated({name:?}, &{name}::LANGUAGE_DESCRIPTOR_V2, \
+             &{name}::START_IDENTITY).unwrap() }},"
+        )
+        .unwrap();
+    }
+    compiler.compile("ambiguous_reference");
+    std::fs::write(
+        out.join("parsers.rs"),
+        format!(
+            "{modules}\nunsafe extern \"C\" {{ {entries} }}\n\
+             static PARSERS: &[Parsers] = &[{rows}];"
+        ),
+    )
+    .unwrap();
+}
+
+/// Generate the C parser. Tree-sitter needs each conflict declared, and its
+/// error names the rules to declare.
+fn upstream(spec: &Spec) -> String {
+    let rules: serde_json::Map<_, _> = spec
+        .rules
+        .iter()
+        .map(|(owner, productions)| {
+            let members: Vec<_> = productions
+                .iter()
+                .map(|production| {
+                    let members: Vec<_> = production
+                        .rhs
+                        .iter()
+                        .map(|(symbol, field)| {
+                            let content = if spec.productions(symbol).is_some() {
+                                json!({"type": "SYMBOL", "name": symbol})
+                            } else {
+                                json!({"type": "STRING", "value": symbol})
+                            };
+                            match field {
+                                Some(name) => {
+                                    json!({"type": "FIELD", "name": name, "content": content})
+                                }
+                                None => content,
+                            }
+                        })
+                        .collect();
+                    let sequence = json!({"type": "SEQ", "members": members});
+                    let (kind, value) = match (production.level, production.score) {
+                        (Some(level), None) => ("PREC_LEFT", level),
+                        (None, Some(score)) => ("PREC_DYNAMIC", score),
+                        (None, None) => return sequence,
+                        (Some(_), Some(_)) => panic!("{owner}: a level and a score"),
+                    };
+                    json!({"type": kind, "value": value, "content": sequence})
+                })
+                .collect();
+            let choice = json!({"type": "CHOICE", "members": members});
+            ((*owner).to_owned(), choice)
+        })
+        .collect();
+    let mut conflicts: Vec<Value> = Vec::new();
+    loop {
+        let grammar = json!({
+            "name": spec.name, "rules": rules, "conflicts": conflicts, "extras": []
+        });
+        let error = match tree_sitter_generate::generate_parser_for_grammar(
+            &grammar.to_string(),
+            Some((0, 25, 10)),
+        ) {
+            Ok((_, source)) => return source,
+            Err(error) => error.to_string(),
+        };
+        let marker = "Add a conflict for these rules: ";
+        let (_, names) = error
+            .split_once(marker)
+            .unwrap_or_else(|| panic!("{}: {error}", spec.name));
+        let names = names.lines().next().unwrap();
+        let conflict = names
+            .split(", ")
+            .map(|name| name.trim_matches('`'))
+            .collect();
+        assert!(!conflicts.contains(&conflict), "{}: {error}", spec.name);
+        conflicts.push(conflict);
+    }
+}
+
+fn native(spec: &Spec) -> Grammar {
+    let mut grammar = Grammar::new(spec.name.into());
+    let productions = || spec.rules.iter().flat_map(|(_, productions)| *productions);
+    let mut ids = BTreeMap::new();
+    let mut fields = BTreeMap::new();
+    for (symbol, field) in productions().flat_map(|production| production.rhs) {
+        if spec.productions(symbol).is_none() && !ids.contains_key(symbol) {
+            let id = SymbolId(u16::try_from(ids.len() + 1).unwrap());
+            ids.insert(*symbol, id);
+            grammar.tokens.insert(
+                id,
+                Token {
+                    name: (*symbol).into(),
+                    pattern: TokenPattern::String((*symbol).into()),
+                    fragile: false,
+                },
+            );
+        }
+        if let Some(name) = field {
+            fields.insert(*name, FieldId(0));
+        }
+    }
+    for (owner, _) in spec.rules {
+        let id = SymbolId(u16::try_from(ids.len() + 1).unwrap());
+        ids.insert(*owner, id);
+        grammar.rule_names.insert(id, (*owner).into());
+    }
+    for (index, (name, id)) in fields.iter_mut().enumerate() {
+        *id = FieldId(u16::try_from(index + 1).unwrap());
+        grammar.fields.insert(*id, (*name).into());
+    }
+    grammar.set_start_symbol(ids["source_file"]);
+    let owned = spec
+        .rules
+        .iter()
+        .flat_map(|(owner, productions)| productions.iter().map(move |rule| (owner, rule)));
+    for (index, (owner, production)) in owned.enumerate() {
+        grammar.add_rule(Rule {
+            lhs: ids[owner],
+            rhs: production
+                .rhs
+                .iter()
+                .map(|(symbol, _)| match spec.productions(symbol) {
+                    Some(_) => Symbol::NonTerminal(ids[symbol]),
+                    None => Symbol::Terminal(ids[symbol]),
+                })
+                .collect(),
+            precedence: production
+                .level
+                .map(PrecedenceKind::Static)
+                .or(production.score.map(PrecedenceKind::Dynamic)),
+            associativity: production.level.map(|_| Associativity::Left),
+            fields: production
+                .rhs
+                .iter()
+                .enumerate()
+                .filter_map(|(position, (_, field))| field.map(|name| (fields[name], position)))
+                .collect(),
+            production_id: ProductionId(u16::try_from(index).unwrap()),
+        });
+    }
+    grammar.refresh_production_ids().unwrap();
+    grammar.validate().unwrap();
+    grammar
+}

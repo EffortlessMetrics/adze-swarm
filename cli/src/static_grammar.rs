@@ -41,7 +41,8 @@ impl StaticGrammar {
 }
 
 fn single_top_level_grammar_module(grammar: &Path, content: &str) -> Result<(String, bool)> {
-    let file = syn::parse_file(content)
+    let file = crate::nesting::check(content, 0)
+        .and_then(|_| syn::parse_file(content))
         .map_err(|e| crate::grammar_source::syntax_error(grammar, content, &e))?;
 
     let modules = file

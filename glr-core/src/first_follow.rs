@@ -4,6 +4,7 @@ use crate::GLRError;
 use adze_ir::*;
 use fixedbitset::FixedBitSet;
 use indexmap::IndexMap;
+use std::collections::VecDeque;
 
 const FIRST_FOLLOW_OPERATION: &str = "FIRST/FOLLOW computation";
 
@@ -165,6 +166,47 @@ struct FirstFollowBuilder<'grammar> {
     symbol_count: usize,
 }
 
+/// Rules waiting to add to their sets. A rule returns only when a set that it
+/// reads has grown, so a long chain of rules settles without a sweep over the
+/// whole grammar per link. Sets only grow, so the order does not matter.
+struct RuleQueue<'grammar> {
+    waiting: VecDeque<usize>,
+    rules: Vec<(&'grammar Rule, bool)>,
+    readers: IndexMap<SymbolId, Vec<usize>>,
+}
+
+impl<'grammar> RuleQueue<'grammar> {
+    /// `reads` reports each symbol whose sets a rule depends on.
+    fn new(grammar: &'grammar Grammar, reads: impl Fn(&Rule, &mut dyn FnMut(SymbolId))) -> Self {
+        let rules: Vec<_> = grammar.all_rules().map(|rule| (rule, true)).collect();
+        let mut readers: IndexMap<SymbolId, Vec<usize>> = IndexMap::new();
+        for (index, (rule, _)) in rules.iter().enumerate() {
+            reads(rule, &mut |id| readers.entry(id).or_default().push(index));
+        }
+        Self {
+            waiting: (0..rules.len()).collect(),
+            rules,
+            readers,
+        }
+    }
+
+    fn next(&mut self) -> Option<&'grammar Rule> {
+        let (rule, queued) = self.rules.get_mut(self.waiting.pop_front()?)?;
+        *queued = false;
+        Some(*rule)
+    }
+
+    fn changed(&mut self, symbol: SymbolId) {
+        for &index in self.readers.get(&symbol).into_iter().flatten() {
+            if let Some((_, queued)) = self.rules.get_mut(index)
+                && !std::mem::replace(queued, true)
+            {
+                self.waiting.push_back(index);
+            }
+        }
+    }
+}
+
 impl<'grammar> FirstFollowBuilder<'grammar> {
     fn new(
         grammar: &'grammar Grammar,
@@ -207,13 +249,23 @@ impl<'grammar> FirstFollowBuilder<'grammar> {
         })
     }
 
-    fn compute_first_sets(&mut self) -> Result<(), GLRError> {
-        let mut changed = true;
-        while changed {
-            changed = false;
+    fn first_queue(&self) -> RuleQueue<'grammar> {
+        RuleQueue::new(self.grammar, |rule, id| {
+            rule.rhs
+                .iter()
+                .filter_map(|symbol| match symbol {
+                    Symbol::NonTerminal(read) => Some(*read),
+                    _ => None,
+                })
+                .for_each(id);
+        })
+    }
 
-            for rule in self.grammar.all_rules() {
-                changed |= self.absorb_rule_first_set(rule)?;
+    fn compute_first_sets(&mut self) -> Result<(), GLRError> {
+        let mut work = self.first_queue();
+        while let Some(rule) = work.next() {
+            if self.absorb_rule_first_set(rule)? {
+                work.changed(rule.lhs);
             }
         }
 
@@ -266,14 +318,12 @@ impl<'grammar> FirstFollowBuilder<'grammar> {
     fn compute_follow_sets(&mut self) -> Result<(), GLRError> {
         self.seed_start_follow_set();
 
-        let mut changed = true;
-        while changed {
-            changed = false;
-
-            for rule in self.grammar.all_rules() {
-                changed |= self.propagate_left_recursive_follow(rule);
-                changed |= self.propagate_rule_follow_sets(rule)?;
+        let mut work = RuleQueue::new(self.grammar, |rule, id| id(rule.lhs));
+        while let Some(rule) = work.next() {
+            if self.propagate_left_recursive_follow(rule) {
+                work.changed(rule.lhs);
             }
+            self.propagate_rule_follow_sets(rule, |id| work.changed(id))?;
         }
 
         Ok(())
@@ -307,9 +357,11 @@ impl<'grammar> FirstFollowBuilder<'grammar> {
         false
     }
 
-    fn propagate_rule_follow_sets(&mut self, rule: &Rule) -> Result<bool, GLRError> {
-        let mut changed = false;
-
+    fn propagate_rule_follow_sets(
+        &mut self,
+        rule: &Rule,
+        mut on_change: impl FnMut(SymbolId),
+    ) -> Result<(), GLRError> {
         for (i, symbol) in rule.rhs.iter().enumerate() {
             let id = match symbol {
                 Symbol::NonTerminal(id) | Symbol::External(id) => id,
@@ -322,16 +374,19 @@ impl<'grammar> FirstFollowBuilder<'grammar> {
             let remaining = &rule.rhs[i + 1..];
             let first_of_remaining =
                 first_of_sequence_static(remaining, &self.first, &self.nullable)?;
-            changed |= union_fixed_set(&mut self.follow, *id, &first_of_remaining);
+            let mut changed = union_fixed_set(&mut self.follow, *id, &first_of_remaining);
 
             if sequence_is_nullable(remaining, &self.nullable)
                 && let Some(lhs_follow) = self.follow.get(&rule.lhs).cloned()
             {
                 changed |= union_fixed_set(&mut self.follow, *id, &lhs_follow);
             }
+            if changed {
+                on_change(*id);
+            }
         }
 
-        Ok(changed)
+        Ok(())
     }
 }
 
@@ -618,6 +673,9 @@ fn complex_symbol_error() -> GLRError {
         operation: FIRST_FOLLOW_OPERATION.to_string(),
     }
 }
+
+#[cfg(test)]
+mod queue_tests;
 
 #[cfg(test)]
 mod tests {

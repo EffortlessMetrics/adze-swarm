@@ -187,11 +187,30 @@ mod walk;
 /// Preserve the legacy JSON delimited-list facts (#1061). This producer
 /// binds the first item directly and reuses its field on the delimiter
 /// sequence, without allocating a repeat-field origin. This check never
-/// projects a target through the recursive auxiliary.
-fn legacy_delimited_tail(grammar: &Grammar, rule: &adze_ir::Rule, name: &str) -> bool {
-    let [first, tail @ Symbol::NonTerminal(id)] = rule.rhs.as_slice() else {
-        return false;
+/// projects a target through the recursive auxiliary. A list that may end
+/// with a delimiter has a second alternative holding that delimiter.
+fn legacy_delimited_tail(
+    grammar: &Grammar,
+    rules: &[adze_ir::Rule],
+    rule: &adze_ir::Rule,
+    name: &str,
+) -> bool {
+    let (first, tail, id, end) = match rule.rhs.as_slice() {
+        [first, tail @ Symbol::NonTerminal(id)] => (first, tail, id, None),
+        [first, tail @ Symbol::NonTerminal(id), end] => (first, tail, id, Some(end)),
+        _ => return false,
     };
+    let paired = match rules {
+        [_] => end.is_none(),
+        [list, ended] => {
+            matches!(ended.rhs.split_last(), Some((_, rest)) if rest == list.rhs)
+                && list.fields == ended.fields
+        }
+        _ => false,
+    };
+    if !paired {
+        return false;
+    }
     let [(field, 0)] = rule.fields.as_slice() else {
         return false;
     };
@@ -215,7 +234,8 @@ fn legacy_delimited_tail(grammar: &Grammar, rule: &adze_ir::Rule, name: &str) ->
     empty.rhs.is_empty()
         && head == tail
         && item.fields == [(*field, 1)]
-        && matches!(item.rhs.as_slice(), [_, target] if target == first)
+        && matches!(item.rhs.as_slice(), [delimiter, target]
+            if target == first && end.is_none_or(|end| end == delimiter))
 }
 
 /// Compute canonical field semantics for every rule left-hand side that
@@ -293,9 +313,8 @@ pub(crate) fn field_semantics_with_hoists(
                                 .fields
                                 .get(field)
                                 .is_some_and(|name| name == field_name)
-                    }) || (rules.len() == 1
-                        && position == 1
-                        && legacy_delimited_tail(grammar, rule, field_name))
+                    }) || (position == 1
+                        && legacy_delimited_tail(grammar, rules, rule, field_name))
                     {
                         continue;
                     }
