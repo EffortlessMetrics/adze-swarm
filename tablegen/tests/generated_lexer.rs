@@ -399,6 +399,15 @@ fn test_reported_lookahead_covers_everything_that_decides_a_token() {
         (r"\$[a-z]+", &["$", "a", "1"]),
         (r"true|false", &["t", "rue", "false", "f"]),
         (r"[^\n]", &["a", "é", "\n"]),
+        // Compiled to byte tables.
+        (r"/\*.*?\*/", &["/", "*", "a", "\n"]),
+        (r"[a-z]+(-[a-z]+)*", &["a", "-", "1"]),
+        (r"\d+[a-z]*", &["1", "a", "."]),
+        (r"\d{2}-\d{2}", &["1", "-", "a"]),
+        (r"(a|ab)(c|bcd)", &["a", "b", "c", "d"]),
+        (r"a+?b*", &["a", "b", "c"]),
+        (r"\p{L}+", &["a", "é", "1"]),
+        (r"[a-z]+[?!]?", &["a", "?", "1"]),
     ];
     let mut modules = String::new();
     let mut calls = String::new();

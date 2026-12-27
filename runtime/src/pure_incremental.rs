@@ -6,9 +6,12 @@
 //! The parser finds the edit by comparing the previous source with the new
 //! one. It reuses nodes when the previous tree came from the same language
 //! and an unmodified [`ParseResult`](crate::pure_parser::ParseResult) of [`IncrementalParser`]
-//! or of a [`Parser`] method that accepts a previous tree. Other trees, and
-//! languages with an external scanner, are parsed in full.
-//! [`last_parse_status`] reports which happened.
+//! or of a [`Parser`] method that accepts a previous tree. A tree from
+//! another parse method, and any tree of a language with an external scanner,
+//! is parsed in full. [`last_parse_status`] reports which happened.
+//!
+//! Do not pass a tree whose nodes you have changed. The parser cannot tell,
+//! and the changes can end up in the new tree. Pass `None` instead.
 //!
 //! [`IncrementalParser`]: crate::pure_incremental::IncrementalParser
 //! [`Parser`]: crate::pure_parser::Parser
@@ -67,7 +70,9 @@ pub struct IncrementalParseStatus {
 
 impl Tree {
     /// Create a new tree from a parse result. `source` must be the text that
-    /// produced `root`; the tree is otherwise parsed again in full.
+    /// produced `root`; the tree is otherwise parsed again in full. So is a
+    /// tree from [`Parser::parse_string`], which records nothing to reuse.
+    /// `root` must be unchanged since it was parsed.
     pub fn new(root: ParsedNode, language: &'static TSLanguage, source: &[u8]) -> Self {
         Tree {
             root,

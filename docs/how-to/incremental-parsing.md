@@ -176,7 +176,9 @@ full parse of the new source:
   the tree and copies them, which can cost as much as a full parse. Nodes
   after the edit still need new positions, so an edit near the end of a file
   costs least. A grammar with an external scanner, or a new source that
-  leaves nothing to keep, gets a full parse.
+  leaves nothing to keep, gets a full parse. Pass the tree as the
+  parser returned it. Changes that you made to its nodes go unnoticed and can
+  end up in the new tree.
 - `IncrementalGLRParser` returns the previous forest when every token keeps
   its kind and byte range, wherever the edit is. After any other edit it
   uses parser states saved before the first token that changed kind or

@@ -163,9 +163,12 @@ impl Change {
         self.start == self.old_end && self.start == self.new_end
     }
 
-    /// The new place of an old position at or after the edit.
+    /// The new place of an old position at or after the edit. Positions are
+    /// public fields, so a tree changed by hand can hold any number.
     fn moved(&self, position: usize) -> usize {
-        position - self.old_end + self.new_end
+        position
+            .saturating_sub(self.old_end)
+            .saturating_add(self.new_end)
     }
 
     /// The old place of a new position that lies outside the edit.
@@ -372,7 +375,7 @@ impl<'a> Cursor<'a> {
     }
 
     fn keep(&mut self, node: &ParsedNode, reuse: &NodeReuse) -> Option<Found> {
-        let resume = node.end_byte + reuse.gap as usize;
+        let resume = node.end_byte.saturating_add(reuse.gap as usize);
         // The extras skipped before this node was completed follow it.
         let mut pending = Vec::new();
         let mut end = node.end_byte;
@@ -402,11 +405,11 @@ impl<'a> Cursor<'a> {
         let point = pending
             .last()
             .map_or(kept.end_point, |extra| extra.end_point);
-        let position = kept.end_byte + reuse.gap as usize;
+        let position = kept.end_byte.saturating_add(reuse.gap as usize);
         let settled = if reuse.ahead == u32::MAX {
             usize::MAX
         } else {
-            kept.end_byte + reuse.ahead as usize
+            kept.end_byte.saturating_add(reuse.ahead as usize)
         };
         Some(Found {
             node: kept,
@@ -512,7 +515,7 @@ fn pieces<'a>(root: &'a ParsedNode, change: &Change) -> Vec<(&'a ParsedNode, usi
 /// Whether the extras after a new piece are the ones that followed the old
 /// node. Those stay where they are, outside the piece.
 fn same_extras(root: &ParsedNode, piece: &Piece<'_>, new: &[Subtree], change: &Change) -> bool {
-    let resume = piece.node.end_byte + piece.reuse.gap as usize;
+    let resume = piece.node.end_byte.saturating_add(piece.reuse.gap as usize);
     let mut levels = Vec::with_capacity(piece.path.len());
     let mut parent = root;
     for &index in &piece.path {
@@ -656,6 +659,8 @@ impl Parser {
         let around = pieces(&root, change);
         let mut depth = around.len();
         let mut stride = 1;
+        // Bytes that failed attempts went through.
+        let mut spent = 0usize;
         let mut found = None;
         while depth > 0 {
             let Some(&(node, _)) = around.get(depth - 1) else {
@@ -664,17 +669,26 @@ impl Parser {
             if let Some(reuse) = node.reuse.as_deref()
                 && reuse.before != NEVER
             {
+                // An edit such as an open bracket fails every piece at the
+                // end of the input. Give up before that costs a full parse.
+                let size = node.end_byte.saturating_sub(node.start_byte);
+                if spent > 0 && spent.saturating_add(size) > source.len() {
+                    break;
+                }
                 let path = around.iter().take(depth).skip(1).map(|(_, index)| *index);
                 let piece = Piece {
                     node,
                     reuse,
                     path: path.collect(),
                 };
-                if let Some((entry, steps, kept)) =
-                    self.try_piece(language, source, &root, &piece, change, timeout)
-                {
-                    found = Some((piece.path, entry, steps, kept));
-                    break;
+                match self.try_piece(language, source, &root, &piece, change, timeout) {
+                    Ok((entry, steps, kept)) => {
+                        found = Some((piece.path, entry, steps, kept));
+                        break;
+                    }
+                    Err(reached) => {
+                        spent = spent.saturating_add(reached.saturating_sub(node.start_byte));
+                    }
                 }
             }
             // A failed attempt usually needs much more context. Growing the
@@ -691,6 +705,7 @@ impl Parser {
         replace_piece(root, &path, piece, &steps, kept_nodes, change, language)
     }
 
+    /// Parse one piece. On failure, returns the position it reached.
     fn try_piece(
         &mut self,
         language: &'static TSLanguage,
@@ -699,8 +714,8 @@ impl Parser {
         piece: &Piece<'_>,
         change: &Change,
         timeout: &ParseTimeout,
-    ) -> Option<(StackEntry, Vec<Step>, usize)> {
-        let old_resume = piece.node.end_byte + piece.reuse.gap as usize;
+    ) -> Result<(StackEntry, Vec<Step>, usize), usize> {
+        let old_resume = piece.node.end_byte.saturating_add(piece.reuse.gap as usize);
         self.discard_stack_iteratively();
         self.stack.push(StackEntry::base(
             piece.reuse.before,
@@ -713,13 +728,15 @@ impl Parser {
         };
         let mut cursor = Cursor::new(piece.node, *change);
         let run = self.run(language, source, Some(&goal), Some(&mut cursor), timeout);
-        let entry = run.piece?;
+        let Some(entry) = run.piece else {
+            return Err(run.reached);
+        };
         if fits(root, piece, &entry, change) {
-            Some((entry, cursor.steps, cursor.kept_nodes))
+            Ok((entry, cursor.steps, cursor.kept_nodes))
         } else {
             // The rejected node can be deep, so let the parser release it.
             self.stack.push(entry);
-            None
+            Err(run.reached)
         }
     }
 
@@ -788,7 +805,7 @@ fn replace_piece(
         if reuse.ahead == u32::MAX {
             usize::MAX
         } else {
-            piece.end_byte + reuse.ahead as usize
+            piece.end_byte.saturating_add(reuse.ahead as usize)
         }
     });
     let count = |node: &ParsedNode| node.reuse.as_ref().map_or(0, |reuse| reuse.nodes);

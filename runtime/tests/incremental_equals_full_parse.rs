@@ -337,3 +337,55 @@ fn a_cancelled_parse_reports_no_reused_tree() {
     }
     parser.set_cancellation_flag(None);
 }
+
+/// Every field of a node is public. A changed tree may give a tree that does
+/// not match the text, but it must not panic.
+#[test]
+fn a_tree_changed_by_hand_does_not_panic() {
+    let language = adze_example::arithmetic::grammar::language();
+    let positions = [0, 3, usize::MAX - 1, usize::MAX];
+    for (start, end) in positions.iter().flat_map(|a| positions.map(|b| (*a, b))) {
+        for place in 0..4 {
+            for new in ["1 - 2", "1 - 23", "13 - 2", " 1 - 2", "1 -", ""] {
+                let mut parser = IncrementalParser::new();
+                parser.set_language(language).unwrap();
+                let mut root = parser.parse("1 - 2", None).root.unwrap();
+                let mut node = &mut root;
+                for _ in 0..place {
+                    if !node.children.is_empty() {
+                        node = &mut node.children[0];
+                    }
+                }
+                node.start_byte = start;
+                node.end_byte = end;
+                parser.parse(new, Some(&Tree::new(root, language, b"1 - 2")));
+            }
+        }
+    }
+}
+
+/// A bracket left open changes everything after it, so no small node round
+/// the edit can stand. Trying many of them costs far more than one parse.
+#[test]
+fn a_breaking_edit_in_a_deep_tree_costs_a_few_parses() {
+    let language = adze_example::lambda_calculus::grammar::language();
+    let source = "let a = b in ".repeat(20_000) + "c";
+    let mut broken = source.clone();
+    broken.insert(source.len() / 2, '(');
+    let mut parser = IncrementalParser::new();
+    parser.set_language(language).unwrap();
+    let first = parser.parse(&source, None);
+    let tree = Tree::new(first.root.unwrap(), language, source.as_bytes());
+    let fastest = |parse: &mut dyn FnMut()| {
+        let times = (0..3).map(|_| {
+            let start = std::time::Instant::now();
+            parse();
+            start.elapsed()
+        });
+        times.min().unwrap()
+    };
+    let whole = fastest(&mut || drop(full(language, &broken)));
+    let edited = fastest(&mut || drop(parser.parse(&broken, Some(&tree))));
+    // This took twelve parses before failed attempts were limited.
+    assert!(edited < whole * 6, "{edited:?} against {whole:?}");
+}

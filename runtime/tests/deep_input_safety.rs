@@ -55,7 +55,10 @@ fn test_reparse_long_chain_does_not_copy_every_subtree() {
     // Copying each node's subtree needs over 6 GB from about 4,000 terms.
     with_stack(256, || {
         let source = chain(TERMS);
-        let root = parse(&source);
+        // Only a parse that accepts a previous tree records what it can keep.
+        let mut parser = IncrementalParser::new();
+        parser.set_language(grammar::language()).unwrap();
+        let root = parser.parse(&source, None).root.unwrap();
         assert!(depth(&root) > TERMS);
         let mut tree = Tree::new(root, grammar::language(), source.as_bytes());
         let origin = Point { row: 0, column: 0 };
