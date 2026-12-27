@@ -66,8 +66,11 @@ def classify(folder: Path, commit: str) -> tuple[list[str], list[str]]:
         if blocks and code in REPAIRS:
             line += f" Repair: {REPAIRS[code]}"
         (blocking if blocks else advisory).append(line)
-    # The pinned command also checks that every artifact, link and support row
-    # was read. A failure without any finding is a partial scan.
+    # The review records an inventory only after it has checked that every
+    # artifact, link and support row was read. An advisory finding must not
+    # hide a partial scan.
+    if not blocking and not review.get("inventory"):
+        raise ValueError("The comparison did not confirm full coverage. Inspect spec-system.log and review.md")
     if review["exits"].get("pinned") != 0 and not found:
         raise ValueError("The pinned command failed without a finding. Inspect spec-system.log")
     if not audit["artifacts"] or not graph["summary"]["requirements"] or not graph["summary"]["slices"]:

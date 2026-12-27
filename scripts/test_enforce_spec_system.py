@@ -19,7 +19,7 @@ class Enforcement(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.out = Path(temporary.name)
         self.review = {"source": {"commit": HEAD, "clean": True}, "revision": PIN,
-                       "exits": {"native": 0, "pinned": 0}}
+                       "exits": {"native": 0, "pinned": 0}, "inventory": {"native_artifacts": 1}}
         self.pinned, self.graph = [], []
 
     def classify(self):
@@ -82,13 +82,22 @@ class Enforcement(unittest.TestCase):
             lambda: self.review.update(revision="d" * 40),
             lambda: self.review["exits"].update(pinned=1),
             lambda: self.review["exits"].update(pinned=None),
+            lambda: self.review.pop("inventory"),
         ):
             with self.subTest():
                 self.review = {"source": {"commit": HEAD, "clean": True}, "revision": PIN,
-                               "exits": {"native": 0, "pinned": 0}}
+                               "exits": {"native": 0, "pinned": 0}, "inventory": {"native_artifacts": 1}}
                 change()
                 with self.assertRaises(ValueError):
                     self.classify()
+
+    def test_an_advisory_finding_does_not_hide_a_partial_scan(self):
+        self.graph = [{"code": "seam_overlap", "subject": "s", "message": "m"}]
+        self.review["exits"]["pinned"] = 1
+        self.assertEqual(self.classify()[0], [])
+        del self.review["inventory"]
+        with self.assertRaisesRegex(ValueError, "did not confirm full coverage"):
+            self.classify()
 
     def test_missing_reports_fail_the_command(self):
         result = subprocess.run([sys.executable, "-B", "scripts/enforce_spec_system.py", self.out],
