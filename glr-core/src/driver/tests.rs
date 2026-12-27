@@ -50,6 +50,19 @@ fn a_long_deterministic_unwind_uses_no_allowance() {
     }
 }
 
+// At the end every `S` ends on one vertex, so it gains a link for each item.
+// Looking at the earlier links again for each new one takes minutes here.
+#[test]
+fn a_long_right_recursive_list_takes_linear_time() {
+    let builder = GrammarBuilder::new("right_recursive")
+        .token("z", "z")
+        .rule("S", vec!["z", "S"])
+        .rule("S", vec![]);
+    let (result, _) = parse(builder, &"z".repeat(60_000), 0);
+    let forest = result.unwrap();
+    assert_eq!(forest.view().span(forest.view().roots()[0]).end, 60_000);
+}
+
 #[test]
 fn equal_rules_on_one_path_use_the_allowance() {
     let builder = || {

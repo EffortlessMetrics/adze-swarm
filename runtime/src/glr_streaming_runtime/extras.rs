@@ -33,9 +33,18 @@ impl SkippedExtras {
         let end = gap.end;
         // An inverted range would panic. It has no room for an extra.
         let gap = gap.start..gap.end.max(gap.start);
+        // Another reading can stop inside an extra of this one and find a
+        // different extra there. The reading of this tree has them end to end.
+        let mut free = gap.start;
         self.0
             .range(gap)
-            .filter(move |(_, (stop, _))| *stop <= end)
+            .filter(move |&(&start, &(stop, _))| {
+                let fits = start >= free && stop <= end;
+                if fits {
+                    free = stop;
+                }
+                fits
+            })
             .map(|(&start, &(stop, symbol))| {
                 ChildEdge::new_without_field(Arc::new(Subtree::new(
                     SubtreeNode {
@@ -151,5 +160,20 @@ mod tests {
             spans(vec![child(0..1), child(1..1)]),
             [(1, 0..1), (1, 1..1)]
         );
+    }
+
+    // `a<b<//*c*/`: one reading takes `<` and a line comment, another takes
+    // `</` and finds a block comment one byte later.
+    #[test]
+    fn an_extra_inside_another_one_belongs_to_a_different_reading() {
+        let extras = SkippedExtras([(4, (10, 7)), (5, (10, 8)), (10, (12, 8))].into());
+        let found = |gap: Range<usize>| {
+            let nodes = extras.within(gap).map(|edge| edge.subtree.node.clone());
+            nodes
+                .map(|node| (node.symbol_id.0, node.byte_range))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(found(4..12), [(7, 4..10), (8, 10..12)]);
+        assert_eq!(found(5..12), [(8, 5..10), (8, 10..12)]);
     }
 }
