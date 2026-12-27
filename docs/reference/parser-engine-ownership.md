@@ -323,7 +323,7 @@ structure and shared storage. Its timings are advisory.
 | `grammar::parse` | canonical production | Checked typed entry. The fast path can construct the value without allocating a document. |
 | `grammar::parse_document` | canonical production | Checked descriptor and start identity. Projects the selected tree and diagnostics into `AdzeDocument`. |
 | Raw `__private::parse` and `__private::parse_document` | compatibility adapters | Older callers can supply a raw language without the checked start identity. |
-| `ts_compat::Parser::parse` | compatibility adapter | A native language uses raw document dispatch. A grammar/table pair uses `parser_v4`. The optional old tree does not imply reuse. |
+| `ts_compat::Parser::parse` | compatibility adapter | A language from `Language::from_generated` uses the checked descriptor and start identity. One from `from_ts_language` uses raw document dispatch. A grammar/table pair uses `parser_v4`. The optional old tree does not imply reuse. |
 | `adze_python::parse` and Python in `golden-tests` | advisory syntax adapter | Uses generated start identity and dispatch. Returns the selected raw node and checks statement boundaries. The boxed error carries the first native diagnostic on parser failure. |
 | JavaScript and Go in `golden-tests` | advisory LR callers | These fixture readers still call the raw LR parser. |
 | `pure_parser::Parser::parse_string` | canonical deterministic LR engine | The `DeterministicLr` engine; also the tree-sitter-shaped `Parser`/`Language` compat surface in `tree_sitter` module aliases. |
