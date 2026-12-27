@@ -186,10 +186,16 @@ fn a_rule_without_anything_to_read_is_located() {
     );
     for body in [
         "#[adze::language]\npub enum Root { }",
-        "#[adze::language]\npub struct Item { #[adze::leaf(text = \"a\")] n: () }\npub enum Root {}",
+        "#[adze::language]\npub struct Item { #[adze::leaf(text = \"a\")] n: (), r: Option<Root> }\npub enum Root {}",
     ] {
-        refuses(body, "Root", &["enum `Root` has no variants"]);
+        refuses(body, "Root {", &["enum `Root` has no variants"]);
     }
+    // It has no rule even when nothing uses it, so no parser can be built.
+    refuses(
+        &format!("#[adze::language]\n{ITEM}\npub enum Unused {{}}"),
+        "Unused",
+        &["enum `Unused` has no variants"],
+    );
 }
 
 #[test]
@@ -275,4 +281,54 @@ fn a_unit_field_without_a_leaf_asks_for_its_text() {
     ] {
         refuses(body, at, &["does not say what text to read", advice]);
     }
+}
+
+/// Both lists get the same generated rule, which then contains itself.
+#[test]
+fn a_list_directly_in_a_list_is_refused_instead_of_looping() {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        refuses(
+            &format!(
+                "#[adze::language]\npub struct Root {{ #[adze::repeat(non_empty = true)] items: Vec<Vec<Item>> }}\n{ITEM}"
+            ),
+            "Root",
+            &["no input can ever match `Root`", "its own struct"],
+        );
+        sender.send(()).unwrap();
+    });
+    receiver
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("the check must refuse this grammar");
+}
+
+#[test]
+fn a_misspelled_scanner_attribute_is_located() {
+    refuses(
+        &format!(
+            "#[adze::language]\n{ITEM}\n#[adze::external_scannner]\ntype Scanner = super::Scanner;"
+        ),
+        "#[adze::external_scannner",
+        &["`Scanner`", "Did you mean `#[adze::external_scanner]`?"],
+    );
+}
+
+#[test]
+fn a_separator_follows_the_rules_for_list_settings() {
+    let root = |separator: &str| {
+        format!(
+            "#[adze::language]\npub struct Root {{ #[adze::delimited({separator})] v: Vec<Item> }}\n{ITEM}"
+        )
+    };
+    refuses(
+        &root("#[adze::repeat(non_empty = true)] #[adze::leaf(text = \",\")] ()"),
+        "#[adze::repeat",
+        &["#[adze::repeat] only applies to a `Vec` field", "field `v`"],
+    );
+    refuses(
+        &root("#[adze::repeat(nonempty = true)] Vec<Item>"),
+        "nonempty",
+        &["unknown #[adze::repeat] parameter `nonempty`"],
+    );
+    accepts(&root("#[adze::leaf(text = \",\")] ()"));
 }

@@ -153,6 +153,7 @@ fn list_field(field: &Field) -> syn::Result<()> {
 fn fields(fields: &Fields) -> syn::Result<()> {
     for field in fields {
         known_attributes(&field.attrs)?;
+        let skipped = is_skipped_field(field);
         // A separator can carry its own attributes, including a separator.
         // A malformed one is reported by `list_field`.
         let separator = |attrs: &[Attribute]| delimiter_field(attrs).ok().flatten();
@@ -160,9 +161,12 @@ fn fields(fields: &Fields) -> syn::Result<()> {
             std::iter::successors(separator(&field.attrs), |s| separator(&s.field.attrs))
         {
             known_attributes(&separator.field.attrs)?;
+            if !skipped {
+                list_field(&separator.field)?;
+            }
         }
         // A skipped field is never read, so its other attributes are inert.
-        if !is_skipped_field(field) {
+        if !skipped {
             list_field(field)?;
         }
     }
@@ -254,6 +258,15 @@ pub(super) fn declarations(
                     )?;
                 }
             }
+            Item::Type(alias) => {
+                let checked = known_attributes(&alias.attrs);
+                locate(
+                    checked,
+                    alias.span(),
+                    &Fields::Unit,
+                    alias.ident.to_string(),
+                )?;
+            }
             _ => {}
         }
     }
@@ -328,7 +341,19 @@ pub(super) fn root_can_finish(
     }
     // Follow what the root waits for until a type repeats. That type is
     // part of the cycle, while the root may only contain it.
+    let refuse = |ident: &Ident, item: &Item, message: String| {
+        declaration_error(
+            syn::Error::new(ident.span(), message).into(),
+            root_file,
+            item.span(),
+            &Fields::Unit,
+            format_args!("grammar `{grammar}`"),
+        )
+    };
     let mut seen = HashSet::new();
+    // The last declared type on the way, and the rules met since then.
+    let mut owner = None;
+    let mut generated = HashSet::new();
     let mut current = root;
     while endless.contains(current) {
         let declaration = items.iter().find_map(|item| match item {
@@ -336,21 +361,29 @@ pub(super) fn root_can_finish(
             Item::Enum(e) if e.ident == current => Some((&e.ident, item)),
             _ => None,
         });
-        if !seen.insert(current)
-            && let Some((ident, item)) = declaration
-        {
-            return Err(declaration_error(
-                syn::Error::new(
-                    ident.span(),
+        if let Some((ident, item)) = declaration {
+            if !seen.insert(current) {
+                return Err(refuse(
+                    ident,
+                    item,
                     format!(
                         "no input can ever match `{ident}`, because each way to write it needs another `{ident}` inside. Add a variant that ends without one, or make the field that leads back to it an `Option`"
                     ),
-                )
-                .into(),
-                root_file,
-                item.span(),
-                &Fields::Unit,
-                format_args!("grammar `{grammar}`"),
+                ));
+            }
+            owner = declaration;
+            generated.clear();
+        } else if !generated.insert(current) {
+            // Only rules generated for one field lead back to each other.
+            let Some((ident, item)) = owner else {
+                break;
+            };
+            return Err(refuse(
+                ident,
+                item,
+                format!(
+                    "no input can ever match `{ident}`, because a list in it contains itself. Give the inner list of a `Vec<Vec<...>>` its own struct"
+                ),
             ));
         }
         let Some(next) = rules.get(current).and_then(|rule| blocker(rule, &endless)) else {
