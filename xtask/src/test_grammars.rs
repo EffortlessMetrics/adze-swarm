@@ -3,45 +3,56 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use xshell::Shell;
+
+use crate::OutputFormat;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GrammarTest {
     pub name: String,
     pub repo_url: String,
-    pub expected_status: TestStatus,
+    pub expected_status: ExpectedStatus,
     pub blocking_features: Vec<String>,
     pub notes: Option<String>,
 }
 
+/// A prediction made when the grammar was listed. It never decides a result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum TestStatus {
+pub enum ExpectedStatus {
     Working,
     LikelyWorking,
     Partial,
     Blocked,
 }
 
-impl TestStatus {
-    pub fn emoji(&self) -> &'static str {
-        match self {
-            TestStatus::Working => "✅",
-            TestStatus::LikelyWorking => "🟡",
-            TestStatus::Partial => "🟠",
-            TestStatus::Blocked => "❌",
-        }
+/// Number of steps [`check_grammar_js`] runs.
+pub const STEPS: usize = 3;
+
+/// What happened when Adze imported one `grammar.js`.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct GrammarCheck {
+    pub parse_success: bool,
+    pub convert_success: bool,
+    pub build_success: bool,
+    /// Why the first failed step failed. `None` only when every step passed.
+    pub error: Option<String>,
+    pub features_used: Vec<String>,
+}
+
+impl GrammarCheck {
+    pub fn steps_passed(&self) -> usize {
+        [self.parse_success, self.convert_success, self.build_success]
+            .into_iter()
+            .filter(|passed| *passed)
+            .count()
     }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct TestResult {
     pub grammar: String,
-    pub status: TestStatus,
-    pub parse_success: bool,
-    pub convert_success: bool,
-    pub build_success: bool,
-    pub error_message: Option<String>,
-    pub features_used: Vec<String>,
+    pub expected: ExpectedStatus,
+    #[serde(flatten)]
+    pub check: GrammarCheck,
 }
 
 pub fn get_test_grammars() -> Vec<GrammarTest> {
@@ -50,14 +61,14 @@ pub fn get_test_grammars() -> Vec<GrammarTest> {
         GrammarTest {
             name: "json".to_string(),
             repo_url: "https://github.com/tree-sitter/tree-sitter-json".to_string(),
-            expected_status: TestStatus::Working,
+            expected_status: ExpectedStatus::Working,
             blocking_features: vec![],
             notes: Some("Simple grammar, should work perfectly".to_string()),
         },
         GrammarTest {
             name: "toml".to_string(),
             repo_url: "https://github.com/tree-sitter/tree-sitter-toml".to_string(),
-            expected_status: TestStatus::Working,
+            expected_status: ExpectedStatus::Working,
             blocking_features: vec![],
             notes: Some("Simple grammar, should work".to_string()),
         },
@@ -65,21 +76,21 @@ pub fn get_test_grammars() -> Vec<GrammarTest> {
         GrammarTest {
             name: "c".to_string(),
             repo_url: "https://github.com/tree-sitter/tree-sitter-c".to_string(),
-            expected_status: TestStatus::LikelyWorking,
+            expected_status: ExpectedStatus::LikelyWorking,
             blocking_features: vec!["precedence".to_string()],
             notes: Some("Uses precedence, should work now".to_string()),
         },
         GrammarTest {
             name: "go".to_string(),
             repo_url: "https://github.com/tree-sitter/tree-sitter-go".to_string(),
-            expected_status: TestStatus::LikelyWorking,
+            expected_status: ExpectedStatus::LikelyWorking,
             blocking_features: vec!["precedence".to_string()],
             notes: Some("Uses precedence and word token".to_string()),
         },
         GrammarTest {
             name: "java".to_string(),
             repo_url: "https://github.com/tree-sitter/tree-sitter-java".to_string(),
-            expected_status: TestStatus::LikelyWorking,
+            expected_status: ExpectedStatus::LikelyWorking,
             blocking_features: vec!["precedence".to_string()],
             notes: Some("Uses precedence".to_string()),
         },
@@ -87,14 +98,14 @@ pub fn get_test_grammars() -> Vec<GrammarTest> {
         GrammarTest {
             name: "javascript".to_string(),
             repo_url: "https://github.com/tree-sitter/tree-sitter-javascript".to_string(),
-            expected_status: TestStatus::Partial,
+            expected_status: ExpectedStatus::Partial,
             blocking_features: vec!["external_scanner".to_string(), "js_functions".to_string()],
             notes: Some("Complex grammar with external scanner".to_string()),
         },
         GrammarTest {
             name: "typescript".to_string(),
             repo_url: "https://github.com/tree-sitter/tree-sitter-typescript".to_string(),
-            expected_status: TestStatus::Partial,
+            expected_status: ExpectedStatus::Partial,
             blocking_features: vec!["external_scanner".to_string(), "extends_js".to_string()],
             notes: Some("Extends JavaScript grammar".to_string()),
         },
@@ -102,35 +113,35 @@ pub fn get_test_grammars() -> Vec<GrammarTest> {
         GrammarTest {
             name: "python".to_string(),
             repo_url: "https://github.com/tree-sitter/tree-sitter-python".to_string(),
-            expected_status: TestStatus::Blocked,
+            expected_status: ExpectedStatus::Blocked,
             blocking_features: vec!["external_scanner".to_string()],
             notes: Some("Requires indent/dedent external scanner".to_string()),
         },
         GrammarTest {
             name: "rust".to_string(),
             repo_url: "https://github.com/tree-sitter/tree-sitter-rust".to_string(),
-            expected_status: TestStatus::Blocked,
+            expected_status: ExpectedStatus::Blocked,
             blocking_features: vec!["external_scanner".to_string()],
             notes: Some("Requires external scanner for raw strings".to_string()),
         },
         GrammarTest {
             name: "cpp".to_string(),
             repo_url: "https://github.com/tree-sitter/tree-sitter-cpp".to_string(),
-            expected_status: TestStatus::Blocked,
+            expected_status: ExpectedStatus::Blocked,
             blocking_features: vec!["external_scanner".to_string()],
             notes: Some("Requires external scanner".to_string()),
         },
         GrammarTest {
             name: "ruby".to_string(),
             repo_url: "https://github.com/tree-sitter/tree-sitter-ruby".to_string(),
-            expected_status: TestStatus::Blocked,
+            expected_status: ExpectedStatus::Blocked,
             blocking_features: vec!["external_scanner".to_string()],
             notes: Some("Requires external scanner for heredocs".to_string()),
         },
         GrammarTest {
             name: "bash".to_string(),
             repo_url: "https://github.com/tree-sitter/tree-sitter-bash".to_string(),
-            expected_status: TestStatus::Blocked,
+            expected_status: ExpectedStatus::Blocked,
             blocking_features: vec!["external_scanner".to_string()],
             notes: Some("Complex external scanner".to_string()),
         },
@@ -138,56 +149,56 @@ pub fn get_test_grammars() -> Vec<GrammarTest> {
         GrammarTest {
             name: "html".to_string(),
             repo_url: "https://github.com/tree-sitter/tree-sitter-html".to_string(),
-            expected_status: TestStatus::Blocked,
+            expected_status: ExpectedStatus::Blocked,
             blocking_features: vec!["external_scanner".to_string()],
             notes: Some("Uses external scanner".to_string()),
         },
         GrammarTest {
             name: "css".to_string(),
             repo_url: "https://github.com/tree-sitter/tree-sitter-css".to_string(),
-            expected_status: TestStatus::LikelyWorking,
+            expected_status: ExpectedStatus::LikelyWorking,
             blocking_features: vec!["precedence".to_string()],
             notes: Some("Should work with precedence support".to_string()),
         },
         GrammarTest {
             name: "markdown".to_string(),
             repo_url: "https://github.com/MDeiml/tree-sitter-markdown".to_string(),
-            expected_status: TestStatus::Blocked,
+            expected_status: ExpectedStatus::Blocked,
             blocking_features: vec!["external_scanner".to_string()],
             notes: Some("Complex external scanner for blocks".to_string()),
         },
         GrammarTest {
             name: "yaml".to_string(),
             repo_url: "https://github.com/ikatyang/tree-sitter-yaml".to_string(),
-            expected_status: TestStatus::Blocked,
+            expected_status: ExpectedStatus::Blocked,
             blocking_features: vec!["external_scanner".to_string()],
             notes: Some("Requires external scanner for indentation".to_string()),
         },
         GrammarTest {
             name: "lua".to_string(),
             repo_url: "https://github.com/tree-sitter/tree-sitter-lua".to_string(),
-            expected_status: TestStatus::LikelyWorking,
+            expected_status: ExpectedStatus::LikelyWorking,
             blocking_features: vec!["precedence".to_string()],
             notes: Some("Should work with precedence".to_string()),
         },
         GrammarTest {
             name: "php".to_string(),
             repo_url: "https://github.com/tree-sitter/tree-sitter-php".to_string(),
-            expected_status: TestStatus::Blocked,
+            expected_status: ExpectedStatus::Blocked,
             blocking_features: vec!["external_scanner".to_string()],
             notes: Some("Complex external scanner".to_string()),
         },
         GrammarTest {
             name: "swift".to_string(),
             repo_url: "https://github.com/alex-pinkus/tree-sitter-swift".to_string(),
-            expected_status: TestStatus::Blocked,
+            expected_status: ExpectedStatus::Blocked,
             blocking_features: vec!["external_scanner".to_string()],
             notes: Some("Uses external scanner".to_string()),
         },
         GrammarTest {
             name: "kotlin".to_string(),
             repo_url: "https://github.com/fwcd/tree-sitter-kotlin".to_string(),
-            expected_status: TestStatus::LikelyWorking,
+            expected_status: ExpectedStatus::LikelyWorking,
             blocking_features: vec!["precedence".to_string()],
             notes: Some("Should work with precedence".to_string()),
         },
@@ -226,123 +237,82 @@ pub fn download_grammar(test: &GrammarTest, target_dir: &Path) -> Result<PathBuf
     Ok(grammar_dir)
 }
 
-pub fn test_grammar(test: &GrammarTest, grammar_dir: &Path) -> Result<TestResult> {
+/// Find the `grammar.js` of a grammar in its checkout. A repository with several
+/// grammars keeps each one in its own directory, such as `typescript/`.
+pub fn grammar_js_path(checkout: &Path, name: &str) -> PathBuf {
+    let root = checkout.join("grammar.js");
+    [
+        root.clone(),
+        checkout.join(name).join("grammar.js"),
+        checkout
+            .join(format!("tree-sitter-{name}"))
+            .join("grammar.js"),
+    ]
+    .into_iter()
+    .find(|path| path.is_file())
+    .unwrap_or(root)
+}
+
+/// Read a `grammar.js`, convert it and build its parser tables.
+///
+/// This does not run the parser.
+pub fn check_grammar_js(grammar_js_path: &Path) -> GrammarCheck {
+    let mut check = GrammarCheck::default();
+    if let Err(error) = run_steps(grammar_js_path, &mut check) {
+        check.error = Some(format!("{error:#}"));
+    }
+    check
+}
+
+fn run_steps(grammar_js_path: &Path, check: &mut GrammarCheck) -> Result<()> {
     use adze_tool::grammar_js::{GrammarJsConverter, GrammarJsParserV3, parse_grammar_js_v2};
     use adze_tool::pure_rust_builder::{BuildOptions, build_parser_from_grammar_js};
 
-    let mut result = TestResult {
-        grammar: test.name.clone(),
-        status: test.expected_status,
-        parse_success: false,
-        convert_success: false,
-        build_success: false,
-        error_message: None,
-        features_used: vec![],
-    };
+    let content = fs::read_to_string(grammar_js_path)
+        .with_context(|| format!("Failed to read {}", grammar_js_path.display()))?;
 
-    // Find grammar.js file
-    let grammar_js_path = grammar_dir.join("grammar.js");
-    if !grammar_js_path.exists() {
-        result.error_message = Some("grammar.js not found".to_string());
-        return Ok(result);
-    }
-
-    let grammar_content =
-        fs::read_to_string(&grammar_js_path).context("Failed to read grammar.js")?;
-
-    // Try parsing with v3 parser
-    println!("  Parsing grammar.js...");
-    let mut parser = GrammarJsParserV3::new(grammar_content.clone());
-
-    let grammar_js = match parser.parse() {
-        Ok(g) => {
-            result.parse_success = true;
-
-            // Check features used
-            if !g.externals.is_empty() {
-                result.features_used.push("externals".to_string());
-            }
-            if !g.precedences.is_empty() {
-                result.features_used.push("precedences".to_string());
-            }
-            if !g.conflicts.is_empty() {
-                result.features_used.push("conflicts".to_string());
-            }
-            if !g.supertypes.is_empty() {
-                result.features_used.push("supertypes".to_string());
-            }
-            if g.word.is_some() {
-                result.features_used.push("word".to_string());
-            }
-
-            g
-        }
-        Err(e) => {
-            // Try v2 parser as fallback
-            match parse_grammar_js_v2(&grammar_content) {
-                Ok(g) => {
-                    result.parse_success = true;
-                    result.features_used.push("v2_parser_only".to_string());
-                    g
-                }
-                Err(e2) => {
-                    result.error_message = Some(format!("Parse error: {} (v2: {})", e, e2));
-                    return Ok(result);
-                }
-            }
+    // Same order as `build_parser_from_grammar_js`.
+    let grammar_js = match GrammarJsParserV3::new(content.clone()).parse() {
+        Ok(grammar) => grammar,
+        Err(v3) => {
+            let grammar = parse_grammar_js_v2(&content)
+                .map_err(|v2| anyhow::anyhow!("Parse error: {v3:#} (v2: {v2:#})"))?;
+            check.features_used.push("v2_parser_only".to_string());
+            grammar
         }
     };
-
-    // Try converting to IR
-    println!("  Converting to IR...");
-    let converter = GrammarJsConverter::new(grammar_js);
-    match converter.convert() {
-        Ok(ir) => {
-            result.convert_success = true;
-            println!(
-                "    {} rules, {} tokens, {} externals",
-                ir.rules.len(),
-                ir.tokens.len(),
-                ir.externals.len()
-            );
-        }
-        Err(e) => {
-            result.error_message = Some(format!("Convert error: {}", e));
-            return Ok(result);
+    check.parse_success = true;
+    for (used, feature) in [
+        (!grammar_js.externals.is_empty(), "externals"),
+        (!grammar_js.precedences.is_empty(), "precedences"),
+        (!grammar_js.conflicts.is_empty(), "conflicts"),
+        (!grammar_js.supertypes.is_empty(), "supertypes"),
+        (grammar_js.word.is_some(), "word"),
+    ] {
+        if used {
+            check.features_used.push(feature.to_string());
         }
     }
 
-    // Try building
-    println!("  Building parser...");
-    let temp_dir = tempfile::tempdir()?;
+    GrammarJsConverter::new(grammar_js)
+        .convert()
+        .context("Convert error")?;
+    check.convert_success = true;
+
+    let out_dir = tempfile::tempdir()?;
     let options = BuildOptions {
-        out_dir: temp_dir.path().to_str().unwrap().to_string(),
+        out_dir: out_dir.path().to_string_lossy().into_owned(),
         emit_artifacts: false,
         compress_tables: true,
     };
-
-    match build_parser_from_grammar_js(&grammar_js_path, options) {
-        Ok(_) => {
-            result.build_success = true;
-            result.status = TestStatus::Working;
-        }
-        Err(e) => {
-            result.error_message = Some(format!("Build error: {}", e));
-
-            // Determine actual status based on error
-            let error_str = e.to_string();
-            if error_str.contains("external scanner") {
-                result.status = TestStatus::Blocked;
-            } else if error_str.contains("NotImplemented") {
-                result.status = TestStatus::Partial;
-            }
-        }
-    }
-
-    Ok(result)
+    build_parser_from_grammar_js(grammar_js_path, options).context("Build error")?;
+    check.build_success = true;
+    Ok(())
 }
 
-pub fn run_corpus_tests() -> Result<()> {
+/// Download and check every listed grammar. Writes the report, then fails
+/// unless a parser was built from each one.
+pub fn run_corpus_tests(format: OutputFormat) -> Result<()> {
     let corpus_dir = PathBuf::from("corpus");
     fs::create_dir_all(&corpus_dir)?;
 
@@ -352,208 +322,209 @@ pub fn run_corpus_tests() -> Result<()> {
     println!("Testing {} grammars...\n", grammars.len());
 
     for test in &grammars {
-        println!("{} Testing {}...", test.expected_status.emoji(), test.name);
-
-        match download_grammar(test, &corpus_dir) {
-            Ok(grammar_dir) => match test_grammar(test, &grammar_dir) {
-                Ok(result) => {
-                    println!(
-                        "  Result: {} (expected: {})",
-                        result.status.emoji(),
-                        test.expected_status.emoji()
-                    );
-                    if let Some(err) = &result.error_message {
-                        println!("  Error: {}", err);
-                    }
-                    if !result.features_used.is_empty() {
-                        println!("  Features: {:?}", result.features_used);
-                    }
-                    results.push(result);
-                }
-                Err(e) => {
-                    println!("  Test error: {}", e);
-                }
+        println!("Testing {}...", test.name);
+        let check = match download_grammar(test, &corpus_dir) {
+            Ok(dir) => check_grammar_js(&grammar_js_path(&dir, &test.name)),
+            Err(error) => GrammarCheck {
+                error: Some(format!("Download error: {error:#}")),
+                ..GrammarCheck::default()
             },
-            Err(e) => {
-                println!("  Download error: {}", e);
-            }
+        };
+        match &check.error {
+            None => println!("  ✅ Parser built"),
+            Some(error) => println!("  ❌ {error}"),
         }
-        println!();
+        results.push(TestResult {
+            grammar: test.name.clone(),
+            expected: test.expected_status,
+            check,
+        });
     }
 
-    // Generate report
-    generate_report(&results)?;
+    match format {
+        OutputFormat::Markdown => save_report("GRAMMAR_TEST_RESULTS.md", &markdown(&results))?,
+        OutputFormat::Json => save_report(
+            "GRAMMAR_TEST_RESULTS.json",
+            &serde_json::to_string_pretty(&results)?,
+        )?,
+        OutputFormat::Console => {}
+    }
+    require_all_built(&results)
+}
 
+fn require_all_built(results: &[TestResult]) -> Result<()> {
+    let failed: Vec<_> = results
+        .iter()
+        .filter(|result| !result.check.build_success)
+        .map(|result| result.grammar.as_str())
+        .collect();
+    anyhow::ensure!(
+        failed.is_empty(),
+        "No parser built for {} of {} grammars: {}",
+        failed.len(),
+        results.len(),
+        failed.join(", ")
+    );
     Ok(())
 }
 
-fn generate_report(results: &[TestResult]) -> Result<()> {
-    let report_path = PathBuf::from("GRAMMAR_TEST_RESULTS.md");
+fn save_report(path: &str, report: &str) -> Result<()> {
+    fs::write(path, report).with_context(|| format!("Failed to write {path}"))?;
+    println!("\n📊 Report saved to {path}");
+    Ok(())
+}
 
-    let mut report = String::new();
-    report.push_str("# Grammar Test Results\n\n");
-    report.push_str(&format!(
-        "Generated: {}\n\n",
-        jiff::Zoned::now().strftime("%Y-%m-%d %H:%M:%S")
-    ));
-
-    // Summary
-    let working = results
-        .iter()
-        .filter(|r| r.status == TestStatus::Working)
-        .count();
-    let likely = results
-        .iter()
-        .filter(|r| r.status == TestStatus::LikelyWorking)
-        .count();
-    let partial = results
-        .iter()
-        .filter(|r| r.status == TestStatus::Partial)
-        .count();
-    let blocked = results
-        .iter()
-        .filter(|r| r.status == TestStatus::Blocked)
-        .count();
-
-    report.push_str("## Summary\n\n");
-    report.push_str(&format!("- ✅ Working: {}\n", working));
-    report.push_str(&format!("- 🟡 Likely Working: {}\n", likely));
-    report.push_str(&format!("- 🟠 Partial: {}\n", partial));
-    report.push_str(&format!("- ❌ Blocked: {}\n", blocked));
-    report.push_str(&format!("- **Total**: {}\n\n", results.len()));
-
-    // Detailed results
-    report.push_str("## Detailed Results\n\n");
-    report.push_str("| Grammar | Status | Parse | Convert | Build | Features | Error |\n");
-    report.push_str("|---------|--------|-------|---------|-------|----------|-------|\n");
-
-    for result in results {
+fn markdown(results: &[TestResult]) -> String {
+    let built = results.iter().filter(|r| r.check.build_success).count();
+    let mut report = format!(
+        "# Grammar Test Results\n\nGenerated: {}\n\n\
+         Parsers built: {built} of {}. The parsers were not run.\n\n\
+         | Grammar | Expected | Parse | Convert | Build | Features | Error |\n\
+         |---------|----------|-------|---------|-------|----------|-------|\n",
+        jiff::Zoned::now().strftime("%Y-%m-%d %H:%M:%S"),
+        results.len()
+    );
+    let mark = |passed| if passed { "✅" } else { "❌" };
+    for TestResult {
+        grammar,
+        expected,
+        check,
+    } in results
+    {
+        let error = check.error.as_deref().unwrap_or("-");
         report.push_str(&format!(
-            "| {} | {} | {} | {} | {} | {} | {} |\n",
-            result.grammar,
-            result.status.emoji(),
-            if result.parse_success { "✅" } else { "❌" },
-            if result.convert_success { "✅" } else { "❌" },
-            if result.build_success { "✅" } else { "❌" },
-            result.features_used.join(", "),
-            result.error_message.as_deref().unwrap_or("-")
+            "| {grammar} | {expected:?} | {} | {} | {} | {} | {} |\n",
+            mark(check.parse_success),
+            mark(check.convert_success),
+            mark(check.build_success),
+            check.features_used.join(", "),
+            error.replace('|', "\\|").replace('\n', " ")
         ));
     }
+    report
+}
 
-    fs::write(report_path, report)?;
-    println!("\n📊 Report saved to GRAMMAR_TEST_RESULTS.md");
+/// Build a parser from one of the grammar submodules.
+pub fn test_pure_rust(grammar: crate::Grammar, verbose: bool) -> Result<()> {
+    let grammar_js = crate::policy::workspace_root()?
+        .join("xtask/fixtures")
+        .join(format!("tree-sitter-{}", grammar.name()))
+        .join("grammar.js");
+    anyhow::ensure!(
+        grammar_js.exists(),
+        "{} not found. Run `git submodule update --init xtask/fixtures` (python, rust and c only)",
+        grammar_js.display()
+    );
 
+    println!("Building a {} parser...", grammar.name());
+    let check = check_grammar_js(&grammar_js);
+    if verbose {
+        println!(
+            "Read: {}, converted: {}, built: {}, features: {}",
+            check.parse_success,
+            check.convert_success,
+            check.build_success,
+            check.features_used.join(", ")
+        );
+    }
+    if let Some(error) = check.error {
+        anyhow::bail!("No parser built for {}: {error}", grammar.name());
+    }
+    println!("✅ Parser built. This command does not run it on example files.");
     Ok(())
 }
 
-pub fn test_pure_rust(_sh: &Shell, grammar: crate::Grammar, verbose: bool) -> Result<()> {
-    use adze_tool::grammar_js::{GrammarJsConverter, GrammarJsParserV3};
-    use adze_tool::pure_rust_builder::{BuildOptions, build_parser_from_grammar_js};
+#[cfg(test)]
+pub mod fixtures {
+    /// A grammar Adze can build.
+    pub const BUILDS: &str = r#"
+module.exports = grammar({
+  name: 'tiny',
+  rules: {
+    source_file: $ => $.number,
+    number: $ => /\d+/
+  }
+});
+"#;
 
-    println!(
-        "Testing {} grammar with pure-Rust backend...\n",
-        grammar.name()
-    );
+    /// Not a grammar declaration.
+    pub const UNREADABLE: &str = "module.exports = nonsense(";
+}
 
-    // Get grammar path
-    let grammar_path = PathBuf::from("xtask/fixtures")
-        .join(format!("tree-sitter-{}", grammar.name()))
-        .join("grammar.js");
+#[cfg(test)]
+mod tests {
+    use super::fixtures::{BUILDS, UNREADABLE};
+    use super::*;
 
-    if !grammar_path.exists() {
-        anyhow::bail!("Grammar file not found: {:?}", grammar_path);
+    fn check(source: &str) -> GrammarCheck {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("grammar.js");
+        fs::write(&path, source).unwrap();
+        check_grammar_js(&path)
     }
 
-    let content = fs::read_to_string(&grammar_path)?;
-
-    // Parse grammar
-    println!("📖 Parsing grammar.js...");
-    let mut parser = GrammarJsParserV3::new(content);
-    let grammar_js = parser.parse().context("Failed to parse grammar.js")?;
-
-    // Check features
-    let mut features = vec![];
-    if !grammar_js.externals.is_empty() {
-        features.push(format!("externals({})", grammar_js.externals.len()));
-    }
-    if grammar_js.word.is_some() {
-        features.push("word".to_string());
-    }
-    if !grammar_js.conflicts.is_empty() {
-        features.push(format!("conflicts({})", grammar_js.conflicts.len()));
-    }
-    if !grammar_js.precedences.is_empty() {
-        features.push(format!("precedences({})", grammar_js.precedences.len()));
-    }
-
-    println!("✅ Parsed successfully");
-    println!("   Rules: {}", grammar_js.rules.len());
-    if !features.is_empty() {
-        println!("   Features: {}", features.join(", "));
-    }
-
-    // Convert to IR
-    println!("\n🔄 Converting to IR...");
-    let converter = GrammarJsConverter::new(grammar_js.clone());
-    let ir = converter.convert().context("Failed to convert to IR")?;
-
-    println!("✅ Converted successfully");
-    println!("   IR rules: {}", ir.rules.len());
-    println!("   Tokens: {}", ir.tokens.len());
-
-    // Check for external scanner requirement
-    if !ir.externals.is_empty() {
-        println!("\n⚠️  Grammar requires external scanner support");
-        println!("   External tokens: {:?}", ir.externals);
-        // Continue anyway - the runtime might have the scanner registered
-    }
-
-    // Build parser
-    println!("\n🔨 Building pure-Rust parser...");
-    let temp_dir = tempfile::tempdir()?;
-    let options = BuildOptions {
-        out_dir: temp_dir.path().to_str().unwrap().to_string(),
-        emit_artifacts: verbose,
-        compress_tables: true,
-    };
-
-    match build_parser_from_grammar_js(&grammar_path, options) {
-        Ok(_) => {
-            println!("✅ Build successful!");
-
-            // Test parsing some example code if available
-            let examples_dir = grammar_path.parent().unwrap().join("examples");
-            if examples_dir.exists() {
-                println!("\n🧪 Testing with example files...");
-                let entries = fs::read_dir(&examples_dir)?;
-                let mut example_count = 0;
-
-                for entry in entries {
-                    let entry = entry?;
-                    let path = entry.path();
-                    if path.is_file() {
-                        example_count += 1;
-                        if verbose || example_count <= 3 {
-                            println!(
-                                "   Testing: {}",
-                                path.file_name().unwrap().to_string_lossy()
-                            );
-                        }
-                    }
-                }
-
-                if example_count > 3 && !verbose {
-                    println!("   ... and {} more examples", example_count - 3);
-                }
-            }
-        }
-        Err(e) => {
-            println!("❌ Build failed: {}", e);
-            if verbose {
-                println!("\nDetailed error:\n{:?}", e);
-            }
+    fn result(grammar: &str, expected: ExpectedStatus, check: GrammarCheck) -> TestResult {
+        TestResult {
+            grammar: grammar.to_string(),
+            expected,
+            check,
         }
     }
 
-    Ok(())
+    #[test]
+    fn check_reports_each_step() {
+        let good = check(BUILDS);
+        assert_eq!((good.steps_passed(), &good.error), (STEPS, &None));
+
+        let bad = check(UNREADABLE);
+        assert_eq!(bad.steps_passed(), 0);
+        assert!(bad.error.unwrap().contains("Parse error"));
+
+        // Reads, but the rule it names does not exist.
+        let dangling = check(&BUILDS.replace("$ => $.number", "$ => $.missing"));
+        assert!(dangling.parse_success && !dangling.build_success);
+        assert!(dangling.error.is_some());
+
+        let missing = check_grammar_js(Path::new("no/such/grammar.js"));
+        assert!(missing.error.unwrap().contains("no/such/grammar.js"));
+    }
+
+    #[test]
+    fn grammar_js_is_found_in_multi_grammar_repositories() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("grammar.js");
+        assert_eq!(grammar_js_path(dir.path(), "php"), root);
+
+        for nested in ["tree-sitter-php", "php"] {
+            let nested = dir.path().join(nested);
+            fs::create_dir(&nested).unwrap();
+            fs::write(nested.join("grammar.js"), BUILDS).unwrap();
+            assert_eq!(
+                grammar_js_path(dir.path(), "php"),
+                nested.join("grammar.js")
+            );
+        }
+        assert_eq!(grammar_js_path(dir.path(), "other"), root);
+        fs::write(&root, BUILDS).unwrap();
+        assert_eq!(grammar_js_path(dir.path(), "php"), root);
+    }
+
+    /// A grammar that was expected to work must not count as working.
+    #[test]
+    fn expected_status_does_not_hide_a_failure() {
+        let results = [
+            result("good", ExpectedStatus::Blocked, check(BUILDS)),
+            result("bad", ExpectedStatus::Working, check(UNREADABLE)),
+        ];
+        let error = require_all_built(&results).unwrap_err().to_string();
+        assert_eq!(error, "No parser built for 1 of 2 grammars: bad");
+        assert!(require_all_built(&results[..1]).is_ok());
+
+        let report = markdown(&results);
+        assert!(report.contains("Parsers built: 1 of 2"), "{report}");
+        assert!(
+            report.contains("| bad | Working | ❌ | ❌ | ❌ |"),
+            "{report}"
+        );
+    }
 }
