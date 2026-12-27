@@ -193,7 +193,8 @@ importing aliases.
 ### Ambiguous Input
 
 Another downstream crate builds ten small grammars for both parsers. It also
-lists every derivation of each input straight from the rules.
+lists every derivation of each input straight from the rules, and builds these
+grammars and five more from a `grammar.js`.
 
 ```bash
 cargo test --locked -p adze-tool --test ambiguous_equivalence
@@ -212,7 +213,7 @@ On every input:
   apart from the [listed anchor cases](query-compatibility.md#field-constraints-and-anchors)
   and [one kind of shorter match](query-compatibility.md#how-many-matches-a-pattern-gives).
 
-A tie is broken differently, on purpose. Adze compares the trees and takes the
+A tie in a grammar written in Rust is broken differently, on purpose. Adze compares the trees and takes the
 one with the smallest structure in source order, so the choice depends only on
 the grammar and the text. Tree-sitter compares scores and then symbols. When
 those are equal it keeps the subtree that reached the shared stack first.
@@ -232,6 +233,23 @@ each difference. Other grammars can differ elsewhere. With another
 rule order, for example, Tree-sitter can give the `else` to an outer `if`.
 Declare a level when the grouping matters.
 
+#### Ties in an imported grammar
+
+A parser built from a `grammar.js` or `grammar.json` breaks ties as
+Tree-sitter does, because its authors tested against that choice. In C, for
+example, `(a)(b)` is a call and not a cast. The selection reason is
+`TreeSitterOrder`. To find that choice, Adze repeats the order in which
+Tree-sitter's parser handles its stacks, with the same limits.
+
+The highest total score still wins first. Tree-sitter can lose that reading,
+because it follows at most 6 stacks and stores 8 ways down from one stack
+entry. Adze keeps it, so the trees differ there. In Go this happens in a
+parameter list with ten or more entries.
+
+In a comparison of random imported grammars without scores, the trees matched
+on 950 of 954 ambiguous inputs. With scores, 427 of 431 matched. In the other
+four, Tree-sitter's reading has a lower score.
+
 A document keeps at most 1,024 alternatives, so a longer input can have more
 derivations than it lists.
 
@@ -246,7 +264,7 @@ every node kind, field, byte range and anonymous token agrees.
 | Grammar | Generates | Equal trees | What differs |
 | --- | --- | --- | --- |
 | JSON | yes | 293 of 294 valid files | The root starts at byte 0 when the file starts with a newline. |
-| Go | yes | 145 of 147 files | Empty raw strings have no content node. One tie in dynamic precedence selects another parse. |
+| Go | yes | 297 of 302 valid files | Empty raw strings have no content node. A list of ten or more parameters keeps the reading with the higher score, which [Tree-sitter drops](#ties-in-an-imported-grammar). |
 | JavaScript | yes | 120 of 120 files | Nothing in this sample. |
 | Python | yes | 119 of 120 files | The literal `_` keeps quotes in its node kind, and two comments before a closing block are missing. |
 

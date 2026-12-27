@@ -8,7 +8,7 @@
 //! parser still reports the error before it shifts that token.
 
 use super::rows::{Row, Rows, Step};
-use crate::canonical::CanonicalCollection;
+use crate::canonical::{CanonicalCollection, Core};
 use crate::lr_items::MAX_STATES;
 use crate::{Action, ActionCell, GLRError};
 use adze_ir::{StateId, SymbolId};
@@ -37,6 +37,13 @@ pub(super) struct Groups {
 }
 
 impl Groups {
+    /// One canonical state behind each final state.
+    pub(super) fn first_members(&self) -> impl Iterator<Item = usize> + '_ {
+        self.members
+            .iter()
+            .map(|group| group.first().copied().unwrap_or_default())
+    }
+
     /// Build the rows of the final states.
     pub(super) fn tables(&self, merger: &Merger<'_>) -> (Vec<Vec<ActionCell>>, Vec<Vec<StateId>>) {
         // The number of groups was checked, so each one fits a state number.
@@ -120,6 +127,16 @@ impl Merger<'_> {
         members.sort_unstable_by_key(|group| group.first().copied());
         assign(&members, &mut group_of);
         Ok(Groups { members, group_of })
+    }
+
+    /// The items of a state that have read something.
+    pub(super) fn kernel(&self, state: usize) -> impl Iterator<Item = Core> + '_ {
+        let shape = self.collection.shape_of(state);
+        shape
+            .into_iter()
+            .flat_map(|shape| self.collection.cores(shape))
+            .map(|(core, _)| *core)
+            .filter(|(_, position)| *position > 0)
     }
 
     /// Column of each transition of a state.
@@ -215,7 +232,9 @@ impl Merger<'_> {
                     rest.retain_mut(|states| {
                         let stays = states.first().is_some_and(|&state| {
                             let row = self.row(state);
-                            row.is_some_and(|row| joined.admit(row, facts.keeps_out(state, row)))
+                            row.is_some_and(|row| {
+                                joined.admit(row, facts.keeps_out(Some(state), row))
+                            })
                         });
                         if stays || kept.is_empty() {
                             kept.append(states);
@@ -339,7 +358,7 @@ fn add(into: &mut Columns, from: &Columns) {
 }
 
 /// The rows that stay together so far.
-struct Joined<'r> {
+pub(super) struct Joined<'r> {
     /// Columns that at least one of them occupies.
     present: Columns,
     /// Columns that at least one of them neither occupies nor may gain.
@@ -348,7 +367,7 @@ struct Joined<'r> {
 }
 
 impl<'r> Joined<'r> {
-    fn new(facts: &Facts) -> Self {
+    pub(super) fn new(facts: &Facts) -> Self {
         Self {
             present: facts.no_columns(),
             refused: facts.no_columns(),
@@ -358,7 +377,7 @@ impl<'r> Joined<'r> {
 
     /// Add a row that may not gain the columns in `keeps_out`, unless it
     /// disagrees with a row that is already here.
-    fn admit(&mut self, row: &'r Row, mut keeps_out: Columns) -> bool {
+    pub(super) fn admit(&mut self, row: &'r Row, mut keeps_out: Columns) -> bool {
         let mut present = vec![0; self.present.len()];
         for (column, _) in &row.steps {
             insert(&mut present, *column);
@@ -388,7 +407,7 @@ impl<'r> Joined<'r> {
 /// would beat one accepted in any of those states stays out of all of them.
 /// This is stricter than the driver needs since each stack reads its own token
 /// (#928).
-struct Facts {
+pub(super) struct Facts {
     words: usize,
     /// Columns that would take input from a token.
     beaten_by: Vec<Columns>,
@@ -401,6 +420,18 @@ struct Facts {
 
 impl Facts {
     fn new(merger: &Merger<'_>, interference: &LexicalInterference) -> Self {
+        let mut facts = Self::lexical(merger, interference);
+        facts.entered_by = vec![None; merger.collection.len()];
+        // One stack lexes for itself, so nothing is shared.
+        let mut cells = merger.rows.rows.iter().flat_map(Row::cells);
+        if cells.any(|(_, cell)| cell.len() > 1) {
+            facts.share_tokens(merger);
+        }
+        facts
+    }
+
+    /// Only what the tokens of one state do to each other.
+    pub(super) fn lexical(merger: &Merger<'_>, interference: &LexicalInterference) -> Self {
         let words = merger.symbols.len().div_ceil(64);
         let mut column_of: FxHashMap<SymbolId, usize> = FxHashMap::default();
         let mut externals = vec![0; words];
@@ -418,19 +449,13 @@ impl Facts {
                 insert(beaten_by, added);
             }
         }
-        let mut facts = Self {
+        Self {
             words,
             beaten_by,
             externals,
-            entered_by: vec![None; merger.collection.len()],
+            entered_by: Vec::new(),
             refused: FxHashMap::default(),
-        };
-        // One stack lexes for itself, so nothing is shared.
-        let mut cells = merger.rows.rows.iter().flat_map(Row::cells);
-        if cells.any(|(_, cell)| cell.len() > 1) {
-            facts.share_tokens(merger);
         }
-        facts
     }
 
     fn no_columns(&self) -> Columns {
@@ -484,11 +509,12 @@ impl Facts {
         }
     }
 
-    /// Columns that a state with this row may not gain.
-    fn keeps_out(&self, state: usize, row: &Row) -> Columns {
+    /// Columns that a state with this row may not gain. `None` leaves out
+    /// what other states have to do with it.
+    pub(super) fn keeps_out(&self, state: Option<usize>, row: &Row) -> Columns {
         // A scanner decides from the whole set of tokens it is offered.
         let mut columns = self.externals.clone();
-        let token = self.entered_by.get(state).copied().flatten();
+        let token = state.and_then(|state| self.entered_by.get(state).copied().flatten());
         if let Some(refused) = token.and_then(|token| self.refused.get(&token)) {
             add(&mut columns, refused);
         }
@@ -501,7 +527,7 @@ impl Facts {
     }
 }
 
-fn assign(groups: &[Vec<usize>], group_of: &mut [usize]) {
+pub(super) fn assign(groups: &[Vec<usize>], group_of: &mut [usize]) {
     for (index, group) in groups.iter().enumerate() {
         for &state in group {
             if let Some(slot) = group_of.get_mut(state) {

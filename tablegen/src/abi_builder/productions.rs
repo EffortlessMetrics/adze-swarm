@@ -1,5 +1,5 @@
 use super::AbiLanguageBuilder;
-use proc_macro2::TokenStream;
+use proc_macro2::{Literal, TokenStream};
 use quote::quote;
 
 impl<'a> AbiLanguageBuilder<'a> {
@@ -436,6 +436,8 @@ impl<'a> AbiLanguageBuilder<'a> {
         // Syntax facts cannot be stored in shareable metadata slots: two
         // rules sharing fields/aliases may have different LHS or RHS length.
         let mut ts_rules = Vec::with_capacity(self.grammar.all_rules().count());
+        // The runtime reads this as `TREE_SITTER_ORDER`.
+        let order = Literal::u8_unsuffixed(self.primary_states.is_some().into());
         for rule in self.grammar.all_rules() {
             let lhs = self.checked_lhs_column(rule)?;
             let rhs_len = self.checked_rhs_len(rule)?;
@@ -443,7 +445,7 @@ impl<'a> AbiLanguageBuilder<'a> {
                 TSRule {
                     lhs: #lhs,
                     rhs_len: #rhs_len,
-                    _pad: 0,
+                    _pad: #order,
                 }
             });
         }

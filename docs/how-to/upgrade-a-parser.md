@@ -230,6 +230,10 @@ A lookup such as `root.fields["left"].fields["name"]` finds nothing. Follow
 releases can add a reason. Add a `_ =>` arm to a `match` on it. Comparing with
 `==` works as before.
 
+The first new reason is `TreeSitterOrder`. Only a parser built from a
+Tree-sitter grammar reports it. See
+[Ambiguous Input](../reference/tree-sitter-compatibility.md#ties-in-an-imported-grammar).
+
 #### `adze-tool` without default features
 
 The `cli` module and the `adze-gen` command need the `cli` feature. It is on

@@ -214,8 +214,13 @@ pub type Language = TSLanguage;
 pub struct TSRule {
     pub lhs: u16,    // SymbolId of LHS
     pub rhs_len: u8, // number of symbols on RHS
-    pub _pad: u8,    // keep alignment
+    pub _pad: u8,    // TREE_SITTER_ORDER for an imported grammar, else 0
 }
+
+/// Value of [`TSRule::_pad`] in a parser generated from a Tree-sitter grammar.
+/// Its unranked readings follow Tree-sitter's order.
+#[cfg(all(feature = "glr", feature = "pure-rust"))]
+pub(crate) const TREE_SITTER_ORDER: u8 = 1;
 
 /// Friendly name for [`TSRule`]; both names denote the same type.
 pub type Rule = TSRule;

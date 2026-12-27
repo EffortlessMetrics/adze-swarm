@@ -73,7 +73,7 @@ pub use automaton::build_lr1_automaton;
 #[doc(hidden)]
 pub use automaton::{
     Level, LexicalInterference, ProductionPrecedence, RankedEntry, StepPrecedences,
-    build_lr1_automaton_with_steps,
+    build_imported_automaton, build_lr1_automaton_with_steps,
 };
 
 // Re-export key types from adze-ir for API consumers

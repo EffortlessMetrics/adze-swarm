@@ -52,6 +52,7 @@ pub struct AbiLanguageBuilder<'a> {
     compressed_tables: Option<&'a CompressedTables>,
     pair_stream: bool,
     scanner: ScannerSource,
+    primary_states: Option<&'a [u16]>,
 }
 
 /// The scanner behind a grammar's external tokens.
@@ -83,6 +84,7 @@ impl<'a> AbiLanguageBuilder<'a> {
             compressed_tables: None,
             pair_stream: false,
             scanner: ScannerSource::default(),
+            primary_states: None,
         }
     }
 
@@ -90,6 +92,15 @@ impl<'a> AbiLanguageBuilder<'a> {
     #[doc(hidden)]
     pub fn with_scanner(mut self, scanner: ScannerSource) -> Self {
         self.scanner = scanner;
+        self
+    }
+
+    /// For a grammar imported from Tree-sitter, name for each state the first
+    /// one that Tree-sitter would not tell apart. The parser then chooses
+    /// between unranked readings as Tree-sitter does.
+    #[doc(hidden)]
+    pub fn with_primary_states(mut self, states: &'a [u16]) -> Self {
+        self.primary_states = Some(states);
         self
     }
 
