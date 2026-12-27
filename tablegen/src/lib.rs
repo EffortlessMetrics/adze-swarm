@@ -75,6 +75,8 @@ pub use helpers::{collect_token_indices, eof_accepts_or_reduces};
 
 // Re-export key types
 /// ABI-compatible language struct builder.
+#[doc(hidden)]
+pub use abi_builder::c_scanner_log_symbol;
 pub use abi_builder::{AbiLanguageBuilder, MAX_ABI_RHS_LENGTH};
 /// Compressed table types and compressor.
 pub use compress::{

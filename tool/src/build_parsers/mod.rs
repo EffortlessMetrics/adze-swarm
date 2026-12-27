@@ -10,7 +10,9 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
+use crate::pure_rust_builder::ScannerBuild;
 use pure_rust::run_pure_rust_builder;
+pub(crate) use sysroot::write_wasm_sysroot_if_needed;
 
 /// Compatibility wrapper for build scripts that return `()`.
 ///
@@ -73,7 +75,7 @@ fn prepare_c(root_file: &Path) -> Result<CBuild> {
     // `include!(.../parser_<grammar>.rs)` path. Generating the Rust parser here
     // avoids that mismatch and keeps C codegen behavior unchanged.
     // Cargo directives occupy one line even for multiline source errors.
-    let rust_failure = run_pure_rust_builder(root_file)
+    let rust_failure = run_pure_rust_builder(root_file, ScannerBuild::LogOnly)
         .err()
         .map(|error| format!("{error:#}").replace(['\r', '\n'], " "));
     if let Some(error) = &rust_failure {

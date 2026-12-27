@@ -17,6 +17,9 @@ use crate::document::IndexedSource;
 pub use crate::document::typed_conversion::selected_vector;
 #[cfg(feature = "pure-rust")]
 #[doc(hidden)]
+pub use crate::external_scanner::generated::hooks as scanner_hooks;
+#[cfg(feature = "pure-rust")]
+#[doc(hidden)]
 pub use crate::pure_parser::dense::dense_action_header_v1;
 #[cfg(feature = "pure-rust")]
 use core::ffi::{CStr, c_char};

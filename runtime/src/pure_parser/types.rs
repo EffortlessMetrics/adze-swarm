@@ -4,7 +4,8 @@
 //! that receive [`ParseResult`].
 
 use super::{Point, TSLanguage, TSStateId, TSSymbol};
-use std::ffi::c_void;
+use crate::external_scanner::generated::{LanguageScanner, ScannedToken};
+use crate::lex::native_callback::InvalidToken;
 
 /// Stack entry for LR parsing
 #[derive(Debug, Clone)]
@@ -25,8 +26,56 @@ pub(super) struct Lexer {
     pub(super) context: crate::lex::native_callback::LexContext,
     #[allow(dead_code)]
     pub(super) position: usize,
-    #[allow(dead_code)]
-    pub(super) external_scanner: Option<*mut c_void>,
+    pub(super) external: Option<ExternalState>,
+}
+
+/// The external scanner of one parse.
+#[derive(Debug)]
+pub(super) struct ExternalState {
+    pub(super) scanner: LanguageScanner<'static>,
+    /// State after the last external token on the stack. `None` when the
+    /// scanner has no hooks to save it, so every scan shares one instance.
+    pub(super) committed: Option<Vec<u8>>,
+    /// State to commit if the current token is shifted.
+    pub(super) pending: Option<Vec<u8>>,
+}
+
+impl ExternalState {
+    /// Scan from the committed state. `enabled` has one bit per slot.
+    ///
+    /// A token in a slot that the parser cannot use is no token.
+    pub(super) fn scan(
+        &mut self,
+        source: &[u8],
+        position: usize,
+        enabled: u16,
+    ) -> Result<Option<ScannedToken>, InvalidToken> {
+        let slots = self.scanner.language().external_token_count as usize;
+        let valid: Vec<bool> = (0..slots)
+            .map(|slot| slot < 16 && enabled >> slot & 1 != 0)
+            .collect();
+        self.pending = None;
+        if let Some(state) = &self.committed {
+            self.scanner
+                .restore(state)
+                .map_err(|_| InvalidToken::ScannerState)?;
+        }
+        let Some(token) = self
+            .scanner
+            .scan(source, position, &valid)
+            .filter(|token| valid.get(token.slot) == Some(&true))
+        else {
+            return Ok(None);
+        };
+        if self.committed.is_some() {
+            self.pending = Some(
+                self.scanner
+                    .save()
+                    .map_err(|_| InvalidToken::ScannerState)?,
+            );
+        }
+        Ok(Some(token))
+    }
 }
 
 /// Internal node representation during parsing

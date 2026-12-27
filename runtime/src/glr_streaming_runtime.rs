@@ -35,7 +35,6 @@ pub(crate) use forest_symbols::match_rule_id;
 use forest_symbols::root_uses_table_symbols;
 use packed::{Built, RootTrees, closer_reason};
 
-#[cfg(feature = "external_scanners")]
 use crate::glr_streaming_external_scanner::{
     GeneratedExternalStreamingScanner, make_generated_external_streaming_scanner,
 };
@@ -477,7 +476,6 @@ pub fn materialize_streaming_forest_document(
 /// Scanners without serializable state (`snapshot` unsupported) keep the legacy
 /// direct-call behavior bit-for-bit: isolation is impossible there, and the
 /// Experimental boundary (#931 Option A) still applies.
-#[cfg(feature = "external_scanners")]
 fn scan_candidate_isolated(
     scanner: &mut GeneratedExternalStreamingScanner<'_>,
     input: &str,
@@ -499,57 +497,50 @@ fn scan_candidate_isolated(
 fn parse_with_optional_external_scanner<L>(
     driver: &mut Driver<'_>,
     input: &str,
-    #[cfg_attr(
-        not(feature = "external_scanners"),
-        expect(
-            unused_variables,
-            reason = "policy:pr4-external-gate: language only needed when external_scanners is enabled"
-        )
-    )]
     language: &'static TSLanguage,
     internal_lexer: L,
 ) -> Result<adze_glr_core::Forest, GlrError>
 where
     L: FnMut(&str, usize, LexMode) -> Option<adze_glr_core::ts_lexer::NextToken>,
 {
-    #[cfg(feature = "external_scanners")]
-    {
-        if language.external_scanner.scan.is_some() {
-            let mut external_scanner = make_generated_external_streaming_scanner(language);
-            // Clean-state capture (#931): snapshot once at creation so a failed
-            // parse can reset before surfacing the error. `None`
-            // (unserializable state) skips the reset; the per-candidate
-            // fallback already preserves legacy behavior.
-            let clean_snapshot = external_scanner.snapshot().ok();
-            let outcome = if clean_snapshot.is_some() {
-                // Per-branch threading (#931): driver clones snapshot on fork
-                // and commits post-scan state only to shifting branches.
-                driver.parse_streaming_with_branch_scanner(
-                    input,
-                    internal_lexer,
-                    Some(&mut external_scanner),
-                )
-            } else {
-                let external_lexer =
-                    |scan_input: &str,
-                     pos: usize,
-                     valid: &[bool],
-                     mode: LexMode|
-                     -> Option<adze_glr_core::ts_lexer::NextToken> {
-                        scan_candidate_isolated(&mut external_scanner, scan_input, pos, valid, mode)
-                    };
-                driver.parse_streaming(input, internal_lexer, Some(external_lexer))
+    if language.external_scanner.scan.is_some() {
+        let mut external_scanner = make_generated_external_streaming_scanner(language);
+        // Clean-state capture (#931): snapshot once at creation so a failed
+        // parse can reset before surfacing the error. `None`
+        // (unserializable state) skips the reset; the per-candidate
+        // fallback already preserves legacy behavior.
+        let clean_snapshot = external_scanner.snapshot().ok();
+        let outcome = if clean_snapshot.is_some() {
+            // Per-branch threading (#931): driver clones snapshot on fork
+            // and commits post-scan state only to shifting branches.
+            driver.parse_streaming_with_branch_scanner(
+                input,
+                internal_lexer,
+                Some(&mut external_scanner),
+            )
+        } else {
+            let external_lexer = |scan_input: &str,
+                                  pos: usize,
+                                  valid: &[bool],
+                                  mode: LexMode|
+             -> Option<adze_glr_core::ts_lexer::NextToken> {
+                scan_candidate_isolated(&mut external_scanner, scan_input, pos, valid, mode)
             };
-            if outcome.is_err()
-                && let Some(clean) = clean_snapshot.as_deref()
-            {
-                // A failed parse must not leak speculative scanner mutations:
-                // roll back to clean state even though this wrapper drops here,
-                // enforcing the contract at the seam for any future reuse.
-                let _ = external_scanner.restore(clean);
-            }
-            return outcome;
+            driver.parse_streaming(input, internal_lexer, Some(external_lexer))
+        };
+        if outcome.is_err()
+            && let Some(clean) = clean_snapshot.as_deref()
+        {
+            // A failed parse must not leak speculative scanner mutations:
+            // roll back to clean state even though this wrapper drops here,
+            // enforcing the contract at the seam for any future reuse.
+            let _ = external_scanner.restore(clean);
         }
+        // A refused token otherwise looks like a syntax error.
+        if let Some(error) = external_scanner.state_failure() {
+            return Err(GlrError::Lex(error.to_string()));
+        }
+        return outcome;
     }
 
     driver.parse_streaming(
@@ -898,7 +889,6 @@ mod tests {
 
     /// Branch-isolation proof for the streaming scanner seam (#931). A
     /// counter-mutating stub scanner makes cross-branch leakage observable.
-    #[cfg(feature = "external_scanners")]
     mod branch_isolation_tests {
         use super::super::scan_candidate_isolated;
         use crate::glr_streaming_external_scanner::GeneratedExternalStreamingScanner;
