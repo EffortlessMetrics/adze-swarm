@@ -312,7 +312,7 @@ fn leading_whitespace(line: &str) -> &str {
 
 fn emit_violation(violation: &Violation) {
     if env::var_os("GITHUB_ACTIONS").is_some() {
-        let rel = repo_relative_path(&violation.path).unwrap_or_else(|| violation.path.clone());
+        let rel = repo_relative_path(&violation.path).unwrap_or_else(|_| violation.path.clone());
         let rel = rel
             .to_string_lossy()
             .replace(std::path::MAIN_SEPARATOR, "/");
@@ -330,14 +330,27 @@ fn emit_violation(violation: &Violation) {
     }
 }
 
-fn repo_relative_path(path: &Path) -> Option<PathBuf> {
-    let root = repo_root().ok()?;
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        env::current_dir().ok()?.join(path)
-    };
-    absolute.strip_prefix(root).ok().map(Path::to_path_buf)
+fn repo_relative_path(path: &Path) -> Result<PathBuf> {
+    let root = repo_root()?;
+    let absolute = env::current_dir()?.join(path);
+    // Git and the caller can name one directory differently, through a link or
+    // a Windows short name such as `RUNNER~1`.
+    resolve_parent(&absolute)
+        .strip_prefix(root.canonicalize()?)
+        .map(Path::to_path_buf)
+        .with_context(|| format!("{} is outside {}", path.display(), root.display()))
+}
+
+/// Resolve the directories above `path` that still exist. The last component
+/// can itself be a link that Git tracks, so keep it.
+fn resolve_parent(path: &Path) -> PathBuf {
+    path.ancestors()
+        .skip(1)
+        .find_map(|parent| {
+            let rest = path.strip_prefix(parent).ok()?;
+            Some(parent.canonicalize().ok()?.join(rest))
+        })
+        .unwrap_or_else(|| path.to_path_buf())
 }
 
 fn read_worktree_lossy(path: &Path) -> Result<String> {
@@ -346,15 +359,7 @@ fn read_worktree_lossy(path: &Path) -> Result<String> {
 }
 
 fn read_index(path: &Path) -> Result<String> {
-    let root = repo_root()?;
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        env::current_dir()?.join(path)
-    };
-    let rel = absolute
-        .strip_prefix(&root)
-        .with_context(|| format!("{} is outside {}", path.display(), root.display()))?;
+    let rel = repo_relative_path(path)?;
     let rel = rel
         .to_string_lossy()
         .replace(std::path::MAIN_SEPARATOR, "/");

@@ -50,6 +50,7 @@ pub struct AbiLanguageBuilder<'a> {
     grammar: &'a Grammar,
     parse_table: &'a ParseTable,
     compressed_tables: Option<&'a CompressedTables>,
+    pair_stream: bool,
     scanner: ScannerSource,
 }
 
@@ -80,6 +81,7 @@ impl<'a> AbiLanguageBuilder<'a> {
             grammar,
             parse_table,
             compressed_tables: None,
+            pair_stream: false,
             scanner: ScannerSource::default(),
         }
     }
@@ -93,6 +95,15 @@ impl<'a> AbiLanguageBuilder<'a> {
 
     pub fn with_compressed_tables(mut self, tables: &'a CompressedTables) -> Self {
         self.compressed_tables = Some(tables);
+        self
+    }
+
+    /// Emit every state in the packed form that compressed tables use, without
+    /// an intermediate [`CompressedTables`]. Its u16 row offsets cannot index
+    /// the tables of a large grammar, but the generated module can.
+    #[doc(hidden)]
+    pub fn with_packed_states(mut self) -> Self {
+        self.pair_stream = true;
         self
     }
 

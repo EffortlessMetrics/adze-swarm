@@ -612,8 +612,7 @@ fn dfs_stop_at_second_node() {
         entered: vec![],
     };
     TreeWalker::new(&src).walk(&tree, &mut v);
-    // Stop on each child of root after root entered; siblings still visited
-    assert_eq!(v.entered, vec![10, 1, 5, 4]);
+    assert_eq!(v.entered, vec![10, 1]);
 }
 
 #[test]

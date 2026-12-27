@@ -1,0 +1,33 @@
+schema_version = "2.0"
+id = "adze.slice.897.runtime-answers.v1"
+generation = 1
+source_issue = "issue:897"
+design_reference = "ADZE-SPEC-0005#invalid-input-diagnostics"
+change_class = "behavior_change"
+claim_boundary = "Runtime helpers report what the parser state and tree hold: expected symbols come from non-error actions, error positions count skipped text, overlapping highlights resolve to disjoint ranges, and a depth-first walk ends at VisitorAction::Stop."
+non_goals = ["No change to generated parsing, query matching, error recovery decisions or support tiers."]
+return_conditions = ["Recheck the helpers when #897 retires a module."]
+owned_seams = [
+    "crates/linecol-core/src/tracker.rs",
+    "crates/linecol-core/tests/comprehensive.rs",
+    "runtime/src/error_reporting.rs",
+    "runtime/src/glr_forest.rs",
+    "runtime/src/query/highlights.rs",
+    "runtime/src/visitor",
+    "runtime/tests",
+]
+shared_seams = ["runtime/src/glr_query.rs", "runtime/src/query/predicate_eval.rs", "runtime/src/glr_parser.rs", "runtime/src/parser_v4.rs", "CHANGELOG.md", "docs/status/API_STABILITY.md"]
+forbidden_seams = ["docs/status/SUPPORT_TIERS.md", "glr-core/src/driver.rs", "runtime/src/pure_incremental.rs"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0005#invalid-input-diagnostics"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

@@ -590,7 +590,7 @@ fn test_external_masks_cannot_authorize_guessed_generated_modes() {
         prepare_streaming_parse_table,
         should_route_conflict_table_through_streaming_driver as routable,
     };
-    use adze_python::grammar as py;
+    use adze_python_subset::grammar as py;
     let source = "x = 1 + 2\nπ=3.14\n";
     let original = py::START_IDENTITY.decode_for(py::language()).unwrap();
     assert!(routable(py::language(), &original));

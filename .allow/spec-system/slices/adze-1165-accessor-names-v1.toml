@@ -1,0 +1,44 @@
+schema_version = "2.0"
+id = "adze.slice.1165.accessor-names.v1"
+generation = 1
+source_issue = "issue:1165"
+design_reference = "ADZE-SPEC-0010#shared-language-schema"
+change_class = "behavior_change"
+claim_boundary = "Generated typed accessors compile for fields named like handle constructors, and keep their numbered names for keywords, typed handle names follow symbol IDs instead of insertion order, and the node types a build writes list each visible named token and external once."
+non_goals = ["No alias rows in node types, change to accessor return types, field or symbol renaming, descriptor layout change, support-tier promotion or public release."]
+return_conditions = ["Recheck names and inventories when accessor allocation, token visibility or the static generator changes."]
+owned_seams = [
+    "tool/tests/fixtures/native_dense_actions/accessor_names.rs",
+]
+shared_seams = [
+    "tablegen/src/node_types.rs",
+    "tablegen/src/typed_cst.rs",
+    "tablegen/tests/node_types_adv_v9.rs",
+    "tablegen/tests/node_types_comprehensive.rs",
+    "tablegen/tests/node_types_json_comprehensive.rs",
+    "tablegen/tests/node_types_proptest.rs",
+    "tablegen/tests/proptest_node_types_v5.rs",
+    "tablegen/tests/snapshots/node_types_snapshots__node_types_with_extras.snap",
+    "tablegen/tests/snapshots/typed_cst_schema_consumer__node_types_schema_fixture_output.snap",
+    "tool/tests/json_output_v8.rs",
+    "tool/tests/node_types_proptest.rs",
+    "tool/tests/fixtures/native_dense_actions/build.rs",
+    "tool/tests/fixtures/native_dense_actions/lib.rs",
+    "tool/tests/native_dense_actions.rs",
+    "docs/reference/generated-field-schema-transport.md",
+    "CHANGELOG.md",
+]
+forbidden_seams = ["glr-core", "ir", "macro", "runtime", "tool/src", ".github/workflows", "policy", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#shared-language-schema"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

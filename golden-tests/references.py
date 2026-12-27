@@ -9,8 +9,8 @@ import subprocess
 import sys
 
 
-# Legacy Python cases can fail to parse and have no baseline. Keep the reviewed
-# pairs explicit so deleting both files cannot silently reduce coverage.
+# An invalid program has no baseline. Keep the reviewed pairs explicit so
+# deleting both files cannot silently reduce coverage.
 LANGUAGES = {
     "javascript": (".js", "Program", {"canary_expression"}),
     "go": (".go", "SourceFile", {"canary_declaration"}),

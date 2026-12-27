@@ -1,0 +1,25 @@
+schema_version = "2.0"
+id = "adze.slice.880.nightly-windows.v1"
+generation = 1
+source_issue = "issue:880"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "A nightly and manual workflow runs every workspace test, the installed-package script tests and a new user's first commands on hosted Windows. Files whose digests are recorded in receipts keep LF line endings on checkout, and check-debug-blocks accepts a repository directory that Git names differently."
+non_goals = ["No change to required checks, support tiers or release qualification, and no Windows run on pull requests."]
+return_conditions = ["Recheck a full Windows run after changing the workflow, the package split or the tests it found failing."]
+owned_seams = [".github/workflows/windows.yml"]
+shared_seams = [".gitattributes", ".github/CI_LANES.md", "docs/ci/inventory.md", "policy/ci-lane-whitelist.toml", "tool/src/build_parsers/artifacts.rs", "xtask/src/debug_blocks.rs", "xtask/tests/lint_command.rs"]
+forbidden_seams = ["runtime/src", "glr-core/src", "tablegen/src", ".github/workflows/product-proof.yml", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

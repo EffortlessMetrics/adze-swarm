@@ -88,10 +88,11 @@ impl<'a> AbiLanguageBuilder<'a> {
                         .get(symbol_id)
                         .cloned()
                         .unwrap_or_else(|| format!("rule_{}", symbol_id.0));
-                    let visible = !name.starts_with('_');
-                    let named = visible;
+                    let named = !name.starts_with('_');
                     let hidden = false; // Non-terminals are never hidden
                     let supertype = self.grammar.supertypes.contains(symbol_id);
+                    // Only the subtype shows in a tree.
+                    let visible = named && !supertype;
                     let meta_byte = symbol_metadata_byte(
                         self.grammar,
                         *symbol_id,

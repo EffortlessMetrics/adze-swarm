@@ -126,8 +126,10 @@ impl ConflictResolver {
                 }
             }
 
-            // Check for conflicts
+            // Check for conflicts. Several items can propose the same action, such
+            // as one shift shared by two rules, which is not a conflict.
             for (symbol_id, actions) in actions_by_symbol {
+                let actions = crate::conflict_inspection::effective_actions(&actions);
                 if actions.len() > 1 {
                     let conflict_type = if actions.iter().any(|a| matches!(a, Action::Shift(_)))
                         && actions.iter().any(|a| matches!(a, Action::Reduce(_)))
@@ -238,24 +240,25 @@ impl ConflictResolver {
         }
     }
 
-    fn resolve_reduce_reduce_conflict(&self, conflict: &mut Conflict, _grammar: &Grammar) {
-        // Choose the rule that appears first in the grammar
-        // This is Tree-sitter's default behavior for reduce/reduce conflicts
+    fn resolve_reduce_reduce_conflict(&self, conflict: &mut Conflict, grammar: &Grammar) {
+        // The highest static precedence wins; the earliest rule breaks a tie.
+        // A rule without precedence counts as level 0, as in Tree-sitter.
+        let level =
+            |rule_id: RuleId| match grammar.rule_by_id(rule_id).and_then(|rule| rule.precedence) {
+                Some(PrecedenceKind::Static(level)) => level,
+                _ => 0,
+            };
+        let best = conflict
+            .actions
+            .iter()
+            .filter_map(|action| match action {
+                Action::Reduce(rule_id) => Some(*rule_id),
+                _ => None,
+            })
+            .max_by_key(|&rule_id| (level(rule_id), std::cmp::Reverse(rule_id.0)));
 
-        let mut best_action = None;
-        let mut best_rule_id = u16::MAX;
-
-        for action in &conflict.actions {
-            if let Action::Reduce(rule_id) = action
-                && rule_id.0 < best_rule_id
-            {
-                best_rule_id = rule_id.0;
-                best_action = Some(action.clone());
-            }
-        }
-
-        if let Some(action) = best_action {
-            conflict.actions = vec![action];
+        if let Some(rule_id) = best {
+            conflict.actions = vec![Action::Reduce(rule_id)];
         }
     }
 }

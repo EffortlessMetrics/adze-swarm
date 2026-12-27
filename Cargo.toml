@@ -18,6 +18,7 @@ members = [
   "grammars/javascript",
   "grammars/python",
   "grammars/python-simple",
+  "grammars/python-subset",
   "grammars/test-vec-wrapper",
   "grammars/go",
   "lsp-generator",

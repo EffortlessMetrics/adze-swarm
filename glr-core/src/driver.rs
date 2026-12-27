@@ -291,8 +291,12 @@ impl GlrState {
     }
 
     /// Remove unreachable repairs and reductions from rejected branches.
-    fn into_accepted_forest(mut self, tables: &ParseTable) -> Forest {
-        if self.tried_insertions || self.rejected_accept.is_some() {
+    /// Refuse a parse that is one of infinitely many.
+    fn into_accepted_forest(mut self, tables: &ParseTable) -> Result<Forest, GlrError> {
+        if self.tried_insertions
+            || self.rejected_accept.is_some()
+            || !self.reductions.cyclic.is_empty()
+        {
             // The driver allocates dense IDs. Walk every alternative of every
             // root iteratively, visiting shared prefixes only once.
             let mut reachable = vec![false; self.forest.next_node_id];
@@ -303,6 +307,14 @@ impl GlrState {
                 }
                 reachable[id] = true;
                 let node = self.forest.nodes.get(&id);
+                if let Some(node) = node
+                    && self.reductions.cyclic.contains(&id)
+                {
+                    return Err(GlrError::Parse(format!(
+                        "parse aborted: reduction cycle at bytes {}..{}: symbol {} can derive itself, so the input has infinitely many parses",
+                        node.span.0, node.span.1, node.symbol.0
+                    )));
+                }
                 for alternative in node.iter().flat_map(|node| &node.alternatives) {
                     pending.extend(&alternative.children);
                 }
@@ -341,7 +353,7 @@ impl GlrState {
                 })
                 .collect(),
         );
-        forest
+        Ok(forest)
     }
 }
 
@@ -1280,7 +1292,7 @@ impl<'t> Driver<'t> {
             // returning a forest for an explicitly supplied EOF.
             state.check_accepts()?;
             if !state.forest.roots.is_empty() {
-                return Ok(state.into_accepted_forest(self.tables));
+                return state.into_accepted_forest(self.tables);
             }
             if next.is_empty() {
                 // Restore previous stacks for recovery
@@ -1345,7 +1357,7 @@ impl<'t> Driver<'t> {
         }
         state.check_accepts()?;
         if !state.forest.roots.is_empty() {
-            return Ok(state.into_accepted_forest(self.tables));
+            return state.into_accepted_forest(self.tables);
         }
         Err(GlrError::UnexpectedToken(Box::new(GlrUnexpectedToken {
             byte_start: eof_byte,
@@ -1529,12 +1541,6 @@ impl<'t> Driver<'t> {
                                     CONTEXT,
                                 ));
                             }
-                        }
-                        Reduced::Cycle => {
-                            return Err(GlrError::Parse(format!(
-                                "parse aborted: reduction cycle in state {} on lookahead {} at byte {}",
-                                target.0, lookahead.0, lookahead_start
-                            )));
                         }
                     }
                 }

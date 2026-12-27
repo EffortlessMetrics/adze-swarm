@@ -1,0 +1,139 @@
+name: Windows
+
+# Merge checks run a selection of Windows tests in product-proof.yml. This runs
+# the whole workspace and a new user's first commands. It takes about 40 minutes.
+on:
+  schedule:
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Debug information for hundreds of test programs fills the runner's disk.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  test:
+    name: Tests (${{ matrix.name }})
+    runs-on: windows-2022
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        # Testing the workspace in one command turns on features that other
+        # members ask for. Name them, or tests that need them are left out.
+        include:
+          - name: runtime
+            packages: -p adze --features adze/glr,adze/runtime-e2e,adze/serialization,adze/ts-compat
+          - name: tool
+            packages: -p adze-tool
+          - name: compiler
+            packages: >-
+              -p adze-macro -p adze-common -p adze-ir -p adze-glr-core -p adze-tablegen
+              --features adze-macro/pure-rust,adze-tablegen/serialization
+              --features adze-glr-core/glr_telemetry,adze-glr-core/serialization
+          - name: cli
+            packages: -p adze-cli
+          - name: xtask
+            packages: -p xtask
+          - name: rest
+            packages: --workspace --exclude adze --exclude adze-tool --exclude adze-macro --exclude adze-common --exclude adze-ir --exclude adze-glr-core --exclude adze-tablegen --exclude adze-cli --exclude xtask
+    steps:
+      - uses: actions/checkout@v6.0.2
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+          components: clippy,rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Some tests build a small consumer offline from the locked packages.
+      - name: Fetch every locked dependency
+        run: cargo fetch --locked
+      - name: Test
+        run: cargo test --locked --no-fail-fast ${{ matrix.packages }}
+
+  scripts:
+    name: Release scripts
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6.0.2
+      - name: Test the installed-package checks
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          $failed = @()
+          foreach ($name in 'starter', 'config', 'timing') {
+            python -B "scripts/test_installed_$name.py" -v
+            if ($LASTEXITCODE -ne 0) { $failed += $name }
+          }
+          if ($failed) { throw "Failed: $($failed -join ', ')" }
+
+  journey:
+    name: New user journey
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6.0.2
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+      - name: Install the CLI from this checkout
+        run: cargo install --locked --debug --path cli
+      - name: Create, test and parse a starter
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $root = Join-Path $env:RUNNER_TEMP "My projects é"
+          New-Item -ItemType Directory -Force "$root/.cargo" | Out-Null
+          $meta = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          $lines = @('[patch.crates-io]')
+          foreach ($p in $meta.packages) {
+            if ($p.name -like 'adze*' -and $null -eq $p.publish) {
+              $dir = (Split-Path $p.manifest_path).Replace('\', '/')
+              $lines += "$($p.name) = { path = `"$dir`" }"
+            }
+          }
+          $lines -join "`n" | Set-Content -Encoding utf8NoBOM "$root/.cargo/config.toml"
+          Get-Content "$root/.cargo/config.toml"
+          $failed = @()
+          function Step([string]$name, [scriptblock]$body) {
+            Write-Output "::group::$name"
+            $watch = [Diagnostics.Stopwatch]::StartNew()
+            & $body
+            $code = $LASTEXITCODE
+            Write-Output "::endgroup::"
+            Write-Output "$name exit=$code seconds=$([int]$watch.Elapsed.TotalSeconds)"
+            if ($code -ne 0) { $script:failed += $name }
+          }
+          Set-Location $root
+          Step init { adze init calc }
+          Set-Location calc
+          Step 'cargo test' { cargo test }
+          Step 'cargo run' { cargo run --example parse -- "1 + 2 * 3" }
+          Step doctor { adze doctor --path . }
+          Step check { adze check src/lib.rs }
+          Step stats { adze stats src/lib.rs }
+          Step doc { adze doc src/lib.rs --output docs/grammar.md }
+          Step build { adze build . }
+          Step 'build with backslashes' { adze build src\grammar.rs }
+          "1 + 2 * 3" | Set-Content -NoNewline input.txt
+          "1 +`r`n2 * 3`r`n" | Set-Content -NoNewline crlf.txt
+          Step 'parse 1' { adze parse src/grammar.rs input.txt }
+          Step 'parse 2' { adze parse src\grammar.rs crlf.txt }
+          Step 'parse json' { adze parse src/grammar.rs crlf.txt --output document-json }
+          (Get-Content -Raw src/grammar.rs).Replace("`r`n", "`n").Replace("`n", "`r`n") | Set-Content -NoNewline src/grammar.rs
+          Step 'CRLF grammar test' { cargo test }
+          Step 'CRLF grammar parse' { adze parse src/grammar.rs input.txt }
+          Step 'adze test' { adze test . }
+          if ($failed) { throw "Failed: $($failed -join ', ')" }
+          exit 0

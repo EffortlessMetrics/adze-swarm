@@ -4,7 +4,7 @@ use adze::decoder::{decode_grammar, decode_parse_table};
 use adze::document::ParseOutcome;
 use adze::glr_incremental::GLREdit;
 use adze::{GLRToken, IncrementalGLRParser};
-use adze_python::{get_language, grammar as py};
+use adze_python_subset::{get_language, grammar as py};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -19,7 +19,10 @@ fn tokens(source: &str) -> (Vec<GLRToken>, usize) {
     assert_eq!(doc.source_bytes(), source.as_bytes());
     assert_eq!(doc.ast::<py::Module>().unwrap().statements.len(), 1);
     assert_eq!(py::parse(source).unwrap().statements.len(), 1);
-    assert_eq!(adze_python::parse(source).unwrap().end_byte(), source.len());
+    assert_eq!(
+        adze_python_subset::parse(source).unwrap().end_byte(),
+        source.len()
+    );
     let grammar = decode_grammar(get_language());
     let mut pending = vec![doc.tree().root()];
     let mut tokens = Vec::new();
@@ -147,7 +150,6 @@ fn test_incremental_unicode() {
 
 #[test]
 fn legacy_adapter_refuses_the_conflict() {
-    adze_python::register_scanner();
     // This was the only caller in the old ignored edit examples. Its
     // deliberate refusal is separate from the generated parser's success.
     let mut legacy = adze::parser_v4::Parser::from_language(get_language(), "unknown".to_owned());

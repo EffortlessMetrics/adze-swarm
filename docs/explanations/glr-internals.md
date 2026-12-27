@@ -67,17 +67,17 @@ all of them.
 
 ## Follow more than one path
 
-`adze_glr_core::Driver` reads a conflicted table. It keeps a list of parse
-stacks. Each stack has its own LR states, the forest nodes it has built and
-its recovery cost.
+`adze_glr_core::Driver` reads a conflicted table. It keeps every live parse
+stack in one graph. A path from the top of the graph to the bottom is one
+stack.
 
-For each token, the driver does this for every stack:
+For each token, the driver does this for every stack top:
 
-1. Apply the reductions that the token allows. Each reduction makes a new
-   stack.
-2. If the original stack can also shift the token, keep it too.
-3. Shift the token on every stack that accepts it.
-4. Drop the stacks that can't continue.
+1. Apply the reductions that the token allows. Each reduction leads to
+   another top.
+2. If the original top can also shift the token, keep it too.
+3. Shift the token on every top that accepts it.
+4. Drop the tops that can't continue.
 
 Take a grammar with `E → E + E` and no precedence. After reading `1 + 2` in
 `1 + 2 + 3`, the next `+` can end the first sum or begin a nested one:
@@ -89,16 +89,21 @@ shift first:   E + E + 3  gives 1 + (2 + 3)
 
 Both stacks reach the end of the input, so both trees are complete.
 
-The stacks are separate lists. They refer to forest nodes by number, so they
-share the trees built before they split. The driver discards a stack only
-when another has the same top state, the same top node and the same scanner
-state. It doesn't yet join stacks that reach the same state with different
-trees.
+Stacks that reach the same state at the same position share one top, unless
+their scanner states differ. The parser's next steps depend on nothing else,
+so sharing loses no tree. Two ways to build the same symbol from the same
+text become two alternatives of one forest node.
 
-That makes heavy ambiguity expensive. The driver stops with an error above
-`Driver::MAX_ACTIVE_STACKS`, which is 1,024. It also stops when reductions
-repeat without reading a token. Both limits report an error in place of an
-endless parse.
+Ambiguity still costs time and memory. `E → E + E` parses about 180 operands
+before it reaches a limit. The driver has two:
+
+- `Driver::MAX_ACTIVE_STACKS`, 1,024 different tops at one position
+- `Driver::MAX_SHARED_LINKS`, about a million extra links and alternatives
+  in one parse, or 1,024 for each token of an input over 1,024 tokens
+
+It also stops when reductions repeat without reading a token. Each limit
+reports an error in place of an endless parse. See
+[shared stacks and capacity](../reference/parser-engine-ownership.md#shared-stacks-and-capacity).
 
 ## Recover from an error
 
@@ -114,8 +119,9 @@ what `parse()` and `parse_document()` report for them.
 
 ## Choose one tree
 
-The parse forest records every complete tree as a root. Generated functions
-return one of them. The choice compares, in order:
+The parse forest holds every complete tree. Trees that cover the same text
+share a root and differ in the alternatives below it. Generated functions
+return one tree. The choice compares, in order:
 
 1. whether the tree contains an error
 2. its recovery cost
@@ -141,9 +147,10 @@ See [how to handle precedence](../how-to/handle-precedence.md) and
 | Actions and tables | [`glr-core/src/parse_table.rs`](../../glr-core/src/parse_table.rs) |
 | Precedence decisions | [`glr-core/src/automaton/precedence.rs`](../../glr-core/src/automaton/precedence.rs) |
 | Driver, reductions and recovery | [`glr-core/src/driver.rs`](../../glr-core/src/driver.rs) |
+| Shared stacks | [`glr-core/src/driver/graph.rs`](../../glr-core/src/driver/graph.rs) |
 | Forest nodes | [`glr-core/src/parse_forest.rs`](../../glr-core/src/parse_forest.rs) |
 
-The crate also contains a graph-structured stack in `gss.rs`. The driver
+The crate also contains an older graph-structured stack in `gss.rs`. The driver
 doesn't use it.
 
 For the original algorithm, see

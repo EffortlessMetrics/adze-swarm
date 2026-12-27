@@ -206,3 +206,27 @@ fn a_repeated_derivation_uses_no_allowance() {
     assert_eq!(limit, None);
     assert!(result.is_ok());
 }
+
+#[test]
+fn nodes_that_cover_one_span_are_not_walked_for_every_derivation() {
+    // `S` and `A` derive each other, so most derivations hold a child with
+    // their own span, and many would contain themselves.
+    let builder = GrammarBuilder::new("mutual")
+        .token("a", "a")
+        .token("b", "b")
+        .rule("S", vec!["A"])
+        .rule("S", vec!["S", "A", "A", "A", "S", "A", "S", "A"])
+        .rule("S", vec!["S", "A"])
+        .rule("S", vec!["A", "a"])
+        .rule("A", vec!["a", "b", "a"])
+        .rule("A", vec!["a", "a"])
+        .rule("A", vec!["S"])
+        .rule("A", vec![]);
+    let started = std::time::Instant::now();
+    let (result, limit) = parse(builder, &"a".repeat(8), Driver::MAX_SHARED_LINKS);
+    assert_eq!(limit, None);
+    let error = result.err().expect("the input has infinitely many parses");
+    assert!(error.to_string().contains("can derive itself"), "{error}");
+    // Walking every derivation took 4 seconds in an optimized build.
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+}

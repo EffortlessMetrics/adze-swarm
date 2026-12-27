@@ -79,8 +79,10 @@ Conservative changed ranges are acceptable. Silent false precision is not.
 
 ## Reuse Metadata
 
-Future incremental implementations may reuse tokens, subtrees, GLR states, or
-projection caches. That reuse must be observable through explicit metadata or
+Two low-level parsers
+[reuse work today](../how-to/incremental-parsing.md#performance).
+`AdzeDocument` doesn't use them yet. Later work may also reuse projection
+caches. Any reuse must be observable through explicit metadata or
 proof APIs before documentation can claim it.
 
 Adze should not document claims like:

@@ -20,7 +20,7 @@
 use super::helpers::subtree_to_node_with;
 use super::timeout::ParseTimeout;
 use super::types::{ParsedNode, StackEntry, Subtree};
-use super::{Parser, Point, TSLanguage, TSStateId};
+use super::{Parser, Point, TSLanguage, TSStateId, TSSymbol};
 use crate::lex::native_callback::LexContext;
 use std::num::NonZeroU16;
 use std::rc::Rc;
@@ -40,6 +40,8 @@ pub(crate) struct NodeReuse {
     /// The name and field it had before its parent assigned any.
     pub(super) field_id: Option<u16>,
     pub(super) display_alias: Option<NonZeroU16>,
+    /// The hidden rule it had replaced, which its parent may bring back.
+    pub(super) promoted_from: Option<TSSymbol>,
     /// Bytes past the node's end that decided it. `u32::MAX` is unknown.
     pub(super) ahead: u32,
     /// Extras skipped after the node before the parser completed it.
@@ -60,6 +62,7 @@ impl NodeReuse {
             after,
             field_id: None,
             display_alias: None,
+            promoted_from: None,
             ahead: u32::MAX,
             gap: 0,
             nodes: 1,
@@ -401,6 +404,7 @@ impl<'a> Cursor<'a> {
         let mut kept = self.placed(node);
         kept.field_id = reuse.field_id;
         kept.display_alias = reuse.display_alias;
+        kept.promoted_from = reuse.promoted_from;
         kept.reuse.as_mut()?.kept = self.kept;
         let point = pending
             .last()
@@ -435,6 +439,7 @@ impl<'a> Cursor<'a> {
             is_missing: node.is_missing,
             display_alias: node.display_alias,
             field_id: node.field_id,
+            promoted_from: None,
             reuse: node.reuse.clone(),
         };
         if let Some(reuse) = placed.reuse.as_deref_mut() {
@@ -563,6 +568,7 @@ fn fits(root: &ParsedNode, piece: &Piece<'_>, entry: &StackEntry, change: &Chang
         || reuse.display_alias == piece.reuse.display_alias;
     field
         && alias
+        && reuse.promoted_from == piece.reuse.promoted_from
         && new.start_byte == piece.node.start_byte
         && new.end_byte == change.moved(piece.node.end_byte)
         && same_extras(root, piece, &entry.pending, change)

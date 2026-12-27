@@ -1,0 +1,40 @@
+schema_version = "2.0"
+id = "adze.slice.1130.source-nesting.v1"
+generation = 1
+source_issue = "issue:1130"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "The adze command reads Rust grammar source nested up to 4,096 levels, counted in unseparated tokens and added up across module files, and refuses deeper source with an error that names the file, line and column."
+non_goals = ["No limit in the build script API, the grammar macro or rustc, and no change to which shallower source is accepted."]
+return_conditions = ["Recheck the stack margin when syn, the module loader or a syntax tree walk in the command changes."]
+owned_seams = [
+    "cli/src/nesting.rs",
+    "cli/tests/grammar_nesting.rs",
+]
+shared_seams = [
+    "cli/src/main.rs",
+    "cli/src/grammar_source.rs",
+    "cli/src/static_grammar.rs",
+    "cli/src/runner_cache.rs",
+    "cli/tests/runner_cache_process_contract.rs",
+    "book/src/reference/cli-reference.md",
+]
+forbidden_seams = [
+    "macro/src",
+    "tool/src",
+    "docs/status/SUPPORT_TIERS.md",
+    "policy/release-graph.toml",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

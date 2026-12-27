@@ -244,6 +244,19 @@ last_changed = "2026-05-12"
 last_changed_pr = "#694"
 
 [[package]]
+name = "adze-python-subset"
+path = "grammars/python-subset"
+category = "dev-only"
+owner = "grammar-fixtures/python-subset"
+production_use = false
+publish_intent = "none"
+support_tier_impact = "dev/test/tooling only; excluded from product claims"
+ci_impact = "dev/test/tooling lane only"
+removal_or_promotion_condition = "Keep as dev-only while it has active test/tooling ownership; reclassify before any product claim."
+last_changed = "2026-12-27"
+last_changed_pr = "#879"
+
+[[package]]
 name = "adze-runtime"
 path = "runtime2"
 category = "dev-only"
