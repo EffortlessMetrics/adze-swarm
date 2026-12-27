@@ -534,6 +534,11 @@ fn expected_symbols_at_start() {
         expected.contains(&number_id),
         "expected symbols should include NUMBER at start, got: {expected:?}"
     );
+    assert_eq!(
+        parser.expected_symbol_names(),
+        ["NUMBER"],
+        "nothing but NUMBER can start a sum"
+    );
 }
 
 #[test]
@@ -560,6 +565,10 @@ fn expected_symbols_after_partial_input() {
     assert!(
         expected.contains(&plus_id),
         "after NUMBER, expected symbols should include '+', got: {expected:?}"
+    );
+    assert!(
+        !expected.contains(&number_id),
+        "a second NUMBER cannot follow the first, got: {expected:?}"
     );
 }
 

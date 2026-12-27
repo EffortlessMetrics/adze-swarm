@@ -1401,7 +1401,10 @@ impl Parser {
         }
     }
 
-    /// Get the GLR parser statistics
+    /// Get the GLR parser statistics.
+    ///
+    /// This parser refuses tables with conflicts and follows one action at a
+    /// time, so it never forks or merges and every count stays zero.
     pub fn get_glr_stats(&self) -> &crate::glr_forest::GLRStats {
         self.glr_state.get_stats()
     }

@@ -218,6 +218,16 @@ for publication and install verification.
   `language()` that returns the language instead of a null pointer. A grammar or table
   it cannot use becomes a `compile_error!` with the reason (#897).
 - `adze-gen info --node-types` prints the generated node types (#897).
+- `GLRParser::expected_symbols` lists the symbols the parser can act on. It used
+  to list every token, so error messages called the rejected token expected.
+  `ErrorReporter` positions count whitespace between tokens (#897).
+- `#match?` accepts a verbose regex that ends in a comment, such as
+  `(?x)foo # word` (#897).
+- `Highlighter::highlight` returns disjoint ranges in source order. Nested
+  captures could color text that nothing matched or lose the inner range (#897).
+- `TreeWalker` ends the walk at `VisitorAction::Stop`, as documented and as
+  `BreadthFirstWalker` does. It used to visit the remaining siblings. Return
+  `SkipChildren` to skip one subtree (#897).
 - **Bool leaf variants**: variant-level `#[adze::leaf(text = "true")]` variants extract by token kind instead of panicking during enum-variant determination (#1107)
 - **Parse-error diagnostics**: GLR CSV parse errors report expected tokens and distinct multi-error diagnostics, and a trailing list delimiter is reported at the delimiter itself (#1097)
 - **CLI build/init**: `adze build` works outside a Cargo build script (no undocumented `OUT_DIR` requirement), `adze-gen init` is retired and points users to `adze init`, and `adze parse` failures surface the runner's root cause instead of an opaque exit code (#1079, #1080, #1099)
