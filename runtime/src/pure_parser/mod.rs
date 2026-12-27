@@ -386,8 +386,8 @@ impl Parser {
         self.parse_string_with_tree(source, None)
     }
 
-    /// Parses a UTF-8 string, optionally reusing nodes from a previous tree for
-    /// incremental parsing.
+    /// Parses a UTF-8 string. The previous tree is accepted for compatibility.
+    /// No nodes are reused yet, so this always performs a full parse.
     pub fn parse_string_with_tree(
         &mut self,
         source: &str,
@@ -407,7 +407,8 @@ impl Parser {
         self.parse_bytes_with_tree(source, None)
     }
 
-    /// Parses raw bytes, optionally reusing nodes from a previous tree.
+    /// Parses raw bytes. As with [`parse_string_with_tree`](Self::parse_string_with_tree),
+    /// the previous tree does not avoid any work yet.
     pub fn parse_bytes_with_tree(
         &mut self,
         source: &[u8],
@@ -495,8 +496,9 @@ impl Parser {
             external_scanner: None,
         });
 
-        // Get reusable nodes from old tree if available
-        let _reusable_nodes = old_tree.map(|tree| tree.get_reusable_nodes());
+        // The parser always starts from the first byte. Accept the previous
+        // tree for API compatibility without spending work on it.
+        let _ = old_tree;
 
         let mut errors = Vec::new();
         let mut position = 0;
@@ -608,6 +610,7 @@ impl Parser {
                     is_missing: false,
                     display_alias: None,
                     field_id: None,
+                    promoted_from: None,
                 };
 
                 // Extras are not grammar RHS children. Keep them beside the
@@ -699,6 +702,7 @@ impl Parser {
                         is_missing: false,
                         display_alias: None,
                         field_id: None,
+                        promoted_from: None,
                     };
 
                     // Push onto stack
@@ -803,6 +807,7 @@ impl Parser {
                         is_missing: token.length == 0,
                         display_alias: None,
                         field_id: None,
+                        promoted_from: None,
                     };
 
                     if let Some(top) = self.stack.last_mut() {
@@ -1508,27 +1513,57 @@ impl Parser {
                     attachments.push(entry.pending);
                 }
             }
-            // Field-map child indices describe semantic RHS slots, never
-            // extras or recovery attachments.
-            self.assign_field_ids_for_production(language, production_index, &mut children);
             // Alias positions, like fields, address semantic children before
             // extras and recovery nodes are attached. Never infer a rule
             // from the surviving child's name, shape or byte range.
             #[cfg(feature = "pure-rust")]
-            if language.alias_count != 0
-                && children.len() == child_count
-                && let Some(aliases) = crate::decoder::alias_row(
+            let aliases = if language.alias_count != 0 && children.len() == child_count {
+                crate::decoder::alias_row(
                     language,
                     usize::from(production_index),
                     language.production_id_count as usize,
                 )
-            {
-                for (child, &column) in children.iter_mut().zip(aliases) {
-                    if let Some(alias) = std::num::NonZeroU16::new(column)
-                        && u32::from(column) < language.symbol_count
-                    {
-                        child.display_alias = Some(alias);
-                    }
+            } else {
+                None
+            }
+            .unwrap_or_default();
+            #[cfg(feature = "pure-rust")]
+            for (child, &column) in children.iter_mut().zip(aliases) {
+                if column != 0
+                    && u32::from(column) < language.symbol_count
+                    && let Some(symbol) = child.promoted_from.take()
+                {
+                    // The alias names the hidden rule, so bring its node
+                    // back around the child that had replaced it.
+                    let (start_byte, end_byte) = (child.start_byte, child.end_byte);
+                    let (start_point, end_point) = (child.start_point, child.end_point);
+                    let wrapper = Subtree {
+                        symbol,
+                        children: Vec::with_capacity(1),
+                        start_byte,
+                        end_byte,
+                        start_point,
+                        end_point,
+                        is_extra: false,
+                        is_error: false,
+                        is_missing: false,
+                        display_alias: None,
+                        field_id: None,
+                        promoted_from: None,
+                    };
+                    let only = std::mem::replace(child, wrapper);
+                    child.children.push(only);
+                }
+            }
+            // Field-map child indices describe semantic RHS slots, never
+            // extras or recovery attachments.
+            self.assign_field_ids_for_production(language, production_index, &mut children);
+            #[cfg(feature = "pure-rust")]
+            for (child, &column) in children.iter_mut().zip(aliases) {
+                if let Some(alias) = std::num::NonZeroU16::new(column)
+                    && u32::from(column) < language.symbol_count
+                {
+                    child.display_alias = Some(alias);
                 }
             }
             let start_byte = children
@@ -1564,7 +1599,8 @@ impl Parser {
             }
             let mut parent = if elide_unary {
                 // Return the child directly, skipping the hidden wrapper
-                if let Some(node) = children.pop() {
+                if let Some(mut node) = children.pop() {
+                    node.promoted_from = Some(symbol);
                     node
                 } else {
                     Subtree {
@@ -1579,6 +1615,7 @@ impl Parser {
                         is_missing: false,
                         display_alias: None,
                         field_id: None,
+                        promoted_from: None,
                     }
                 }
             } else {
@@ -1595,6 +1632,7 @@ impl Parser {
                     is_missing: false,
                     display_alias: None,
                     field_id: None,
+                    promoted_from: None,
                 }
             };
 
@@ -3009,6 +3047,7 @@ mod tests {
                 is_missing: false,
                 display_alias: None,
                 field_id: None,
+                promoted_from: None,
             },
             Subtree {
                 symbol: 1,
@@ -3022,6 +3061,7 @@ mod tests {
                 is_missing: false,
                 display_alias: None,
                 field_id: None,
+                promoted_from: None,
             },
         ];
 
@@ -3083,6 +3123,7 @@ mod tests {
             is_missing: false,
             display_alias: None,
             field_id: None,
+            promoted_from: None,
         }];
 
         Parser::new().assign_field_ids_for_production(&language, 0, &mut children);

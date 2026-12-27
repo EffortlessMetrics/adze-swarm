@@ -8,7 +8,8 @@
 
 use crate::{Action, ActionCell, ItemSetCollection};
 use adze_ir::{StateId, SymbolId};
-use rustc_hash::FxHashMap;
+use indexmap::IndexMap;
+use rustc_hash::{FxBuildHasher, FxHashMap};
 use std::collections::BTreeSet;
 
 /// Pairs `(added, present)` of tokens where offering `added` in a state that
@@ -24,30 +25,6 @@ pub(super) struct Merger<'a> {
     pub(super) externals: &'a BTreeSet<SymbolId>,
     pub(super) extras: &'a BTreeSet<SymbolId>,
     pub(super) interference: &'a LexicalInterference,
-}
-
-/// Tokens that a state may not gain because another stack could need the text.
-///
-/// All active stacks take the same token (#928), and the lexer runs right
-/// after they shifted one. So the states that lex together were all entered
-/// by the same token. A token that would beat one accepted in any of those
-/// states has to stay out of all of them.
-#[derive(Default)]
-struct SharedTokens {
-    /// The token that enters each state, if one does.
-    entered_by: Vec<Option<SymbolId>>,
-    refused: FxHashMap<SymbolId, BTreeSet<SymbolId>>,
-}
-
-impl SharedTokens {
-    fn refuses(&self, state: usize, added: SymbolId) -> bool {
-        self.entered_by
-            .get(state)
-            .copied()
-            .flatten()
-            .and_then(|token| self.refused.get(&token))
-            .is_some_and(|refused| refused.contains(&added))
-    }
 }
 
 /// The new number of every old state, and one old member per new state.
@@ -106,7 +83,7 @@ impl Merged {
 
 impl Merger<'_> {
     pub(super) fn run(&self) -> Merged {
-        let shared = self.shared_tokens();
+        let facts = Facts::new(self);
         let mut groups = self.cores();
         let mut group_of = vec![0; self.actions.len()];
         assign(&groups, &mut group_of);
@@ -114,9 +91,14 @@ impl Merger<'_> {
         // until every group is stable. Each round only adds groups.
         loop {
             let before = groups.len();
+            let mut cells = Cells::default();
             let mut next = Vec::with_capacity(before);
             for group in groups {
-                self.split(group, &group_of, &shared, &mut next);
+                if group.len() < 2 {
+                    next.push(group);
+                } else {
+                    self.split(&group, &group_of, &facts, &mut cells, &mut next);
+                }
             }
             groups = next;
             assign(&groups, &mut group_of);
@@ -137,65 +119,6 @@ impl Merger<'_> {
         Merged {
             state_of,
             members: groups,
-        }
-    }
-
-    /// Merging joins only states that the same token enters. The accepted
-    /// tokens behind each entering token therefore stay the same throughout.
-    fn shared_tokens(&self) -> SharedTokens {
-        // One stack lexes for itself, so nothing is shared.
-        if self.actions.iter().flatten().all(|cell| cell.len() < 2) {
-            return SharedTokens::default();
-        }
-        let mut entered_by = vec![None; self.actions.len()];
-        for (state, row) in self.actions.iter().enumerate() {
-            for (cell, symbol) in row.iter().zip(self.symbols) {
-                for action in cell {
-                    if let Action::Shift(to) = action
-                        && usize::from(to.0) != state
-                        && let Some(entry) = entered_by.get_mut(usize::from(to.0))
-                    {
-                        *entry = Some(*symbol);
-                    }
-                }
-            }
-        }
-        let mut accepted: FxHashMap<SymbolId, BTreeSet<SymbolId>> = FxHashMap::default();
-        for (token, row) in entered_by.iter().zip(self.actions) {
-            if let Some(token) = token {
-                let present = row.iter().zip(self.symbols);
-                accepted.entry(*token).or_default().extend(
-                    present
-                        .filter(|(cell, _)| !cell.is_empty())
-                        .map(|(_, symbol)| *symbol),
-                );
-            }
-        }
-        // One stack can skip an extra that another one shifts. The first
-        // stays in its state, so it lexes together with the second.
-        let is_extra = |token: &SymbolId| self.extras.contains(token);
-        let beside_extra: BTreeSet<SymbolId> = accepted
-            .iter()
-            .filter(|(token, _)| is_extra(token))
-            .flat_map(|(_, present)| present.iter().copied())
-            .collect();
-        let refused = accepted
-            .iter()
-            .map(|(token, present)| {
-                let refused = self
-                    .interference
-                    .iter()
-                    .filter(|(_, other)| {
-                        is_extra(token) || present.contains(other) || beside_extra.contains(other)
-                    })
-                    .map(|(added, _)| *added)
-                    .collect();
-                (*token, refused)
-            })
-            .collect();
-        SharedTokens {
-            entered_by,
-            refused,
         }
     }
 
@@ -245,88 +168,248 @@ impl Merger<'_> {
     /// most one distinct cell among them.
     fn split(
         &self,
-        group: Vec<usize>,
+        group: &[usize],
         group_of: &[usize],
-        shared: &SharedTokens,
+        facts: &Facts,
+        cells: &mut Cells,
         out: &mut Vec<Vec<usize>>,
     ) {
-        let mut rest = group;
+        // Equal rows always stay together, so compare each of them once.
+        let mut distinct: IndexMap<Row, Vec<usize>, FxBuildHasher> = IndexMap::default();
+        for &state in group {
+            let row = self.row(state, group_of, facts, cells);
+            distinct.entry(row).or_default().push(state);
+        }
+        let mut rest: Vec<_> = distinct.into_iter().collect();
         while !rest.is_empty() {
-            let mut kept: Vec<usize> = Vec::with_capacity(rest.len());
+            let mut kept: Vec<(Row, Vec<usize>)> = Vec::new();
             let mut moved = Vec::new();
-            for state in rest {
-                if kept
-                    .iter()
-                    .all(|&other| self.compatible(other, state, group_of, shared))
-                {
-                    kept.push(state);
+            for (row, states) in rest {
+                if kept.iter().all(|(other, _)| facts.compatible(other, &row)) {
+                    kept.push((row, states));
                 } else {
-                    moved.push(state);
+                    moved.push((row, states));
                 }
             }
+            let mut kept: Vec<_> = kept.into_iter().flat_map(|(_, states)| states).collect();
+            kept.sort_unstable();
             out.push(kept);
             rest = moved;
         }
     }
 
-    fn compatible(
-        &self,
-        left: usize,
-        right: usize,
-        group_of: &[usize],
-        shared: &SharedTokens,
-    ) -> bool {
-        let (Some(left_row), Some(right_row)) = (self.actions.get(left), self.actions.get(right))
-        else {
-            return false;
-        };
-        // Zero marks a missing transition. The initial state has no source.
-        let same_gotos = self
-            .gotos
-            .get(left)
-            .zip(self.gotos.get(right))
-            .is_some_and(|(a, b)| {
-                a.iter().zip(b).all(|(a, b)| {
-                    a == b
-                        || a.0 == 0
-                        || b.0 == 0
-                        || group_of.get(usize::from(a.0)) == group_of.get(usize::from(b.0))
-                })
-            });
-        if !same_gotos {
-            return false;
-        }
-        let target = |action: &Action, state: usize| match action {
+    /// Describe what `state` does in terms of the current groups.
+    fn row(&self, state: usize, group_of: &[usize], facts: &Facts, cells: &mut Cells) -> Row {
+        let target = |action: &Action| match action {
             Action::Shift(to) if usize::from(to.0) == state => (0, usize::MAX),
             Action::Shift(to) => (0, group_of.get(usize::from(to.0)).copied().unwrap_or(0)),
             Action::Reduce(rule) => (1, usize::from(rule.0)),
             Action::Accept => (2, 0),
             _ => (3, 0),
         };
-        left_row
-            .iter()
-            .zip(right_row)
-            .zip(self.symbols)
-            .all(|((a, b), &symbol)| match (a.is_empty(), b.is_empty()) {
-                (true, true) => true,
-                (true, false) => !shared.refuses(left, symbol) && self.can_add(symbol, left_row),
-                (false, true) => !shared.refuses(right, symbol) && self.can_add(symbol, right_row),
-                (false, false) => {
-                    a.len() == b.len()
-                        && a.iter()
-                            .zip(b)
-                            .all(|(a, b)| target(a, left) == target(b, right))
-                }
+        let mut present = facts.no_columns();
+        let mut actions = Vec::new();
+        for (column, cell) in self.actions.get(state).into_iter().flatten().enumerate() {
+            if !cell.is_empty() {
+                insert(&mut present, column);
+                actions.push((column, cells.number(cell.iter().map(target).collect())));
+            }
+        }
+        // Zero marks a missing transition. The initial state has no source.
+        let gotos = self.gotos.get(state).into_iter().flatten().enumerate();
+        let gotos = gotos
+            .filter(|(_, to)| to.0 != 0)
+            .map(|(column, to)| {
+                (
+                    column,
+                    group_of.get(usize::from(to.0)).copied().unwrap_or(0),
+                )
             })
+            .collect();
+        Row {
+            entered_by: facts.entered_by.get(state).copied().flatten(),
+            present,
+            actions,
+            gotos,
+        }
+    }
+}
+
+/// One bit per action column.
+type Columns = Vec<u64>;
+
+fn insert(columns: &mut Columns, column: usize) {
+    if let Some(word) = columns.get_mut(column / 64) {
+        *word |= 1 << (column % 64);
+    }
+}
+
+fn contains(columns: &Columns, column: usize) -> bool {
+    columns
+        .get(column / 64)
+        .is_some_and(|word| word & (1 << (column % 64)) != 0)
+}
+
+fn overlap(left: &Columns, right: &Columns) -> bool {
+    left.iter().zip(right).any(|(a, b)| a & b != 0)
+}
+
+/// Numbers for the distinct action cells of one round.
+#[derive(Default)]
+struct Cells(FxHashMap<Vec<(u8, usize)>, usize>);
+
+impl Cells {
+    fn number(&mut self, cell: Vec<(u8, usize)>) -> usize {
+        let next = self.0.len();
+        *self.0.entry(cell).or_insert(next)
+    }
+}
+
+/// The occupied cells of one state, by column.
+#[derive(PartialEq, Eq, Hash)]
+struct Row {
+    entered_by: Option<SymbolId>,
+    present: Columns,
+    actions: Vec<(usize, usize)>,
+    gotos: Vec<(usize, usize)>,
+}
+
+/// What the lexer allows, by action column.
+///
+/// All active stacks take the same token (#928), and the lexer runs right
+/// after they shifted one. So the states that lex together were all entered
+/// by the same token. A token that would beat one accepted in any of those
+/// states has to stay out of all of them.
+struct Facts {
+    words: usize,
+    /// Columns that a token would take input from.
+    beats: Vec<Columns>,
+    externals: Columns,
+    /// The token that enters each state, if one does.
+    entered_by: Vec<Option<SymbolId>>,
+    /// Columns that no state entered by the token may gain.
+    refused: FxHashMap<SymbolId, Columns>,
+}
+
+impl Facts {
+    fn new(merger: &Merger<'_>) -> Self {
+        let words = merger.symbols.len().div_ceil(64);
+        let mut column_of: FxHashMap<SymbolId, usize> = FxHashMap::default();
+        let mut externals = vec![0; words];
+        for (column, symbol) in merger.symbols.iter().enumerate() {
+            column_of.insert(*symbol, column);
+            if merger.externals.contains(symbol) {
+                insert(&mut externals, column);
+            }
+        }
+        let mut beats = vec![vec![0; words]; merger.symbols.len()];
+        for (added, present) in merger.interference {
+            if let (Some(&added), Some(&present)) = (column_of.get(added), column_of.get(present))
+                && let Some(beaten) = beats.get_mut(added)
+            {
+                insert(beaten, present);
+            }
+        }
+        let mut facts = Self {
+            words,
+            beats,
+            externals,
+            entered_by: vec![None; merger.actions.len()],
+            refused: FxHashMap::default(),
+        };
+        // One stack lexes for itself, so nothing is shared.
+        if merger.actions.iter().flatten().any(|cell| cell.len() > 1) {
+            facts.share_tokens(merger);
+        }
+        facts
     }
 
-    fn can_add(&self, symbol: SymbolId, row: &[ActionCell]) -> bool {
-        // A scanner decides from the whole set of tokens it is offered.
-        !self.externals.contains(&symbol)
-            && row.iter().zip(self.symbols).all(|(cell, present)| {
-                cell.is_empty() || !self.interference.contains(&(symbol, *present))
-            })
+    fn no_columns(&self) -> Columns {
+        vec![0; self.words]
     }
+
+    /// Merging joins only states that the same token enters. The accepted
+    /// tokens behind each entering token therefore stay the same throughout.
+    fn share_tokens(&mut self, merger: &Merger<'_>) {
+        for (state, row) in merger.actions.iter().enumerate() {
+            for (cell, symbol) in row.iter().zip(merger.symbols) {
+                for action in cell {
+                    if let Action::Shift(to) = action
+                        && usize::from(to.0) != state
+                        && let Some(entry) = self.entered_by.get_mut(usize::from(to.0))
+                    {
+                        *entry = Some(*symbol);
+                    }
+                }
+            }
+        }
+        // One stack can skip an extra that another one shifts. The first
+        // stays in its state, so it lexes together with the second.
+        let mut beside_extra = self.no_columns();
+        let mut accepted: FxHashMap<SymbolId, Columns> = FxHashMap::default();
+        for (token, row) in self.entered_by.iter().zip(merger.actions) {
+            let Some(token) = token else { continue };
+            let present = accepted.entry(*token).or_insert_with(|| self.no_columns());
+            for (column, cell) in row.iter().enumerate() {
+                if !cell.is_empty() {
+                    insert(present, column);
+                    if merger.extras.contains(token) {
+                        insert(&mut beside_extra, column);
+                    }
+                }
+            }
+        }
+        for (token, present) in accepted {
+            let mut refused = self.no_columns();
+            for (added, beaten) in self.beats.iter().enumerate() {
+                let any = merger.extras.contains(&token) && beaten.iter().any(|word| *word != 0);
+                if any || overlap(beaten, &present) || overlap(beaten, &beside_extra) {
+                    insert(&mut refused, added);
+                }
+            }
+            self.refused.insert(token, refused);
+        }
+    }
+
+    fn compatible(&self, left: &Row, right: &Row) -> bool {
+        pairs(&left.gotos, &right.gotos).all(|pair| match pair {
+            (_, Some(a), Some(b)) => a == b,
+            _ => true,
+        }) && pairs(&left.actions, &right.actions).all(|pair| match pair {
+            (_, Some(a), Some(b)) => a == b,
+            (column, Some(_), None) => self.can_add(column, right),
+            (column, None, _) => self.can_add(column, left),
+        })
+    }
+
+    fn can_add(&self, column: usize, row: &Row) -> bool {
+        let refused = row.entered_by.and_then(|token| self.refused.get(&token));
+        // A scanner decides from the whole set of tokens it is offered.
+        !contains(&self.externals, column)
+            && !refused.is_some_and(|refused| contains(refused, column))
+            && self
+                .beats
+                .get(column)
+                .is_none_or(|beaten| !overlap(beaten, &row.present))
+    }
+}
+
+/// Walk two sorted sparse rows together.
+fn pairs<'a>(
+    left: &'a [(usize, usize)],
+    right: &'a [(usize, usize)],
+) -> impl Iterator<Item = (usize, Option<usize>, Option<usize>)> + 'a {
+    let (mut left, mut right) = (left.iter().peekable(), right.iter().peekable());
+    std::iter::from_fn(move || {
+        let column = match (left.peek(), right.peek()) {
+            (Some(a), Some(b)) => a.0.min(b.0),
+            (Some(one), None) | (None, Some(one)) => one.0,
+            (None, None) => return None,
+        };
+        let a = left.next_if(|cell| cell.0 == column).map(|cell| cell.1);
+        let b = right.next_if(|cell| cell.0 == column).map(|cell| cell.1);
+        Some((column, a, b))
+    })
 }
 
 fn assign(groups: &[Vec<usize>], group_of: &mut [usize]) {

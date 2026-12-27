@@ -13,6 +13,7 @@ pub use field_projection::{FieldProjectionError, FieldProjectionView, ProjectedT
 mod diagnostics;
 #[cfg(feature = "serialization")]
 mod json_projection;
+mod node_diagnostics;
 mod runtime_metadata;
 mod source_position;
 mod syntax_tree;
@@ -27,6 +28,7 @@ use diagnostics::{attach_related_nodes, build_diagnostics};
 use json_projection::{
     ambiguity_to_json, diagnostic_to_json, document_to_json_string, node_to_document_json,
 };
+use node_diagnostics::NodeDiagnostics;
 pub(crate) use runtime_metadata::{DocumentFieldSchema, DocumentRuntime};
 pub use runtime_metadata::{IncrementalFallbackReason, ParseMetadata};
 #[cfg(any(test, all(feature = "runtime-e2e", feature = "pure-rust")))]
@@ -115,6 +117,7 @@ struct DocumentSnapshot {
     language: LanguageMetadata,
     projection: field_projection::ProjectionIndex,
     diagnostics: Vec<ParseDiagnostic>,
+    node_diagnostics: NodeDiagnostics,
     #[cfg(all(feature = "pure-rust", feature = "glr"))]
     streaming_rejection: Option<StreamingRejection>,
     ambiguities: Vec<crate::glr_parser::AmbiguitySummary>,
@@ -231,6 +234,7 @@ impl AdzeDocument {
     ) -> Self {
         let mut diagnostics = diagnostics;
         attach_related_nodes(&syntax, &mut diagnostics);
+        let node_diagnostics = NodeDiagnostics::new(&diagnostics);
         let mut document = Self {
             snapshot: Arc::new(DocumentSnapshot {
                 source: source.to_owned(),
@@ -238,6 +242,7 @@ impl AdzeDocument {
                 syntax,
                 language,
                 diagnostics,
+                node_diagnostics,
                 #[cfg(all(feature = "pure-rust", feature = "glr"))]
                 streaming_rejection: None,
                 ambiguities,
@@ -506,9 +511,9 @@ impl AdzeDocument {
         node_id: NodeId,
     ) -> impl Iterator<Item = &ParseDiagnostic> + '_ {
         self.snapshot
-            .diagnostics
-            .iter()
-            .filter(move |diagnostic| diagnostic.related_nodes.contains(&node_id))
+            .node_diagnostics
+            .indices(node_id)
+            .filter_map(|index| self.snapshot.diagnostics.get(index))
     }
 
     /// Extract a typed AST from this document's selected tree.
@@ -1920,12 +1925,12 @@ impl ParseDiagnostic {
         }
         #[cfg(all(feature = "pure-rust", feature = "glr"))]
         if self.found.is_none() && self.expected.is_empty() && self.start_byte == self.end_byte {
-            use adze_glr_core::Driver;
-            for limit in [Driver::MAX_ACTIVE_STACKS, Driver::MAX_SHARED_LINKS] {
-                let refusal = crate::errors::ParseError::glr_stack_limit(self.start_byte, limit);
-                if self.message == refusal.to_string() {
-                    return Some(refusal);
-                }
+            let refusal = crate::errors::ParseError::glr_stack_limit(
+                self.start_byte,
+                adze_glr_core::Driver::MAX_ACTIVE_STACKS,
+            );
+            if self.message == refusal.to_string() {
+                return Some(refusal);
             }
         }
         self.native_error()
@@ -2328,11 +2333,7 @@ impl<'doc> AdzeNode<'doc> {
 
     /// Return diagnostics directly related to this node.
     pub fn diagnostics(&self) -> impl Iterator<Item = &'doc ParseDiagnostic> + 'doc {
-        let node_id = self.id;
-        self.document
-            .diagnostics()
-            .iter()
-            .filter(move |diagnostic| diagnostic.related_nodes.contains(&node_id))
+        self.document.diagnostics_for_node(self.id)
     }
 }
 

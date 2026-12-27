@@ -201,7 +201,7 @@ every node kind, field, byte range and anonymous token agrees.
 | Grammar | Generates | Equal trees | What differs |
 | --- | --- | --- | --- |
 | JSON | yes | 293 of 294 valid files | The root starts at byte 0 when the file starts with a newline. |
-| Go | yes | 145 of 147 files | Empty raw strings have no content node. One tie in dynamic precedence selects another parse. |
+| Go | yes | 43 of 147 files | The others need more parse stacks than the GLR driver allows ([#858](https://github.com/EffortlessMetrics/adze-swarm/issues/858)). They return an error, never another tree. |
 | JavaScript | yes | 41 of 120 files | `? :`, omitted semicolons, templates and regular expressions need the external scanner. |
 | Python | yes | none | Every line needs the external scanner. |
 
@@ -229,7 +229,8 @@ comparison for JSON and for a grammar that combines the features below. Add
 - `token.immediate` keeps its lexical precedence. The generated lexer does not
   yet refuse whitespace before it. `reserved` word sets are ignored.
 - A newline written as the string `'\n'` ends at the first line break. The
-  pattern `/\n/` runs on over blank lines, as in Tree-sitter.
+  pattern `/\n/` also takes the empty lines after it, as in Tree-sitter.
+- Rules that nothing refers to are left out, as in Tree-sitter.
 - Large grammars build much faster when Cargo optimizes the build script:
   set `opt-level = 2` under `[profile.dev.build-override]`.
 

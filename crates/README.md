@@ -21,12 +21,6 @@ The release gate must stay free of `owner-module-migration-target` entries.
 | [`linecol-core`](linecol-core) | Byte-to-line/column position tracking for diagnostics and scanner/lexer surfaces. | Published support crate |
 | [`parsetable-metadata`](parsetable-metadata) | Shared `.parsetable` metadata model and parsing helpers. | Published support crate |
 
-## Excluded Harness
-
-| Crate | Purpose | Boundary |
-|-------|---------|----------|
-| [`ts-c-harness`](ts-c-harness) | Tree-sitter C FFI parity test harness. | Excluded from workspace; build explicitly when the C/Tree-sitter environment is present |
-
 ## Boundary Rules
 
 - Do not add a new crate under `crates/` without updating

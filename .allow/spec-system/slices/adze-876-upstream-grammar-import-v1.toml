@@ -33,7 +33,6 @@ owned_seams = [
 ]
 shared_seams = [
     ".allow/spec-system/slices/adze-1060-native-dense-actions-v1.toml",
-    ".allow/spec-system/slices/adze-858-shared-glr-stacks-v1.toml",
     ".allow/spec-system/slices/adze-871-api-documentation-v1.toml",
     ".allow/spec-system/slices/adze-876-regex-token-automata-v1.toml",
     ".allow/spec-system/slices/adze-897-synthetic-token-driver-v1.toml",
@@ -52,7 +51,9 @@ shared_seams = [
     "runtime/src/glr_streaming_internal_lexer.rs",
     "runtime/src/glr_streaming_runtime.rs",
     "runtime/src/glr_streaming_runtime/fixed_tokens.rs",
-    "runtime/src/glr_streaming_runtime/packed.rs",
+    "runtime/src/pure_parser/helpers.rs",
+    "runtime/src/pure_parser/mod.rs",
+    "runtime/src/pure_parser/types.rs",
     "tablegen/src/abi_builder.rs",
     "tablegen/src/abi_builder/dense.rs",
     "tablegen/src/abi_builder/metadata.rs",

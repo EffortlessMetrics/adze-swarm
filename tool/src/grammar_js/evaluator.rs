@@ -334,7 +334,13 @@ impl Value {
         Self::list(rules.iter().cloned().map(Self::Rule).collect())
     }
 
-    fn record(members: IndexMap<Rc<str>, Value>) -> Result<Self> {
+    fn record(mut members: IndexMap<Rc<str>, Value>) -> Result<Self> {
+        // JavaScript lists integer names first, in numeric order.
+        let index = |name: &str| {
+            let index = name.parse::<u32>().ok()?;
+            (index != u32::MAX && index.to_string() == name).then_some(index)
+        };
+        members.sort_by_cached_key(|name, _| index(name).map_or((1, 0), |index| (0, index)));
         let depth = Self::nest(members.values())?;
         Ok(Self::Record(Rc::new(Record { members, depth })))
     }
@@ -405,7 +411,7 @@ impl Value {
     fn text(&self) -> Result<Rc<str>> {
         Ok(match self {
             Self::Str(value) => value.clone(),
-            Self::Number(value) => value.to_string().into(),
+            Self::Number(value) => number_text(*value)?.into(),
             Self::Bool(value) => value.to_string().into(),
             Self::Null => "null".into(),
             other => bail!("cannot use {} as text", other.describe()),
@@ -428,6 +434,19 @@ impl Value {
             _ => false,
         })
     }
+}
+
+/// A number as JavaScript writes it.
+fn number_text(value: f64) -> Result<String> {
+    if value.is_infinite() {
+        return Ok(if value > 0.0 { "Infinity" } else { "-Infinity" }.into());
+    }
+    let size = value.abs();
+    if size >= 1e21 || (size > 0.0 && size < 1e-6) {
+        bail!("cannot use the number {value:e} as text");
+    }
+    // Negative zero loses its sign.
+    Ok((value + 0.0).to_string())
 }
 
 #[derive(Default)]
@@ -636,7 +655,9 @@ impl Machine {
         });
         // The parser runs on the stack that the pending calls already use, and
         // one of its levels takes about as much as two of theirs.
-        let program = syntax::parse_program(&lexer::tokenize(source)?, self.depth / 2)?;
+        // JavaScript reads every line break as one newline, also in a template.
+        let source = source.replace("\r\n", "\n");
+        let program = syntax::parse_program(&lexer::tokenize(&source)?, self.depth / 2)?;
         self.scopes.push(Scope {
             module,
             ..Scope::default()
@@ -1335,6 +1356,9 @@ impl Machine {
                 Value::string(text)
             }
             "includes" => {
+                if arguments.len() > 1 {
+                    bail!("`includes` with a position is not supported");
+                }
                 for item in items {
                     if item.same(first.unwrap_or(&Value::Undefined))? {
                         return Ok(Value::Bool(true));
@@ -1531,6 +1555,12 @@ impl Machine {
                 let flags = match argument(1) {
                     Value::Undefined => flags,
                     _ => text(1, "of flags")?,
+                };
+                // An empty literal would be a comment.
+                let source = if source.is_empty() {
+                    "(?:)".into()
+                } else {
+                    source
                 };
                 Ok(Value::Regex { source, flags })
             }
@@ -1946,6 +1976,9 @@ fn string_method(text: &str, name: &str, arguments: &[Value]) -> Result<Value> {
                 joined.push_str(&value.text()?);
             }
             Value::string(joined)
+        }
+        "includes" | "startsWith" | "endsWith" | "split" if arguments.len() > 1 => {
+            bail!("string method `{name}` is only supported with one argument")
         }
         "includes" => Ok(Value::Bool(text.contains(&*argument()?))),
         "startsWith" => Ok(Value::Bool(text.starts_with(&*argument()?))),

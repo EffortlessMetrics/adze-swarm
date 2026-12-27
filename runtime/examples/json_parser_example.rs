@@ -184,7 +184,6 @@ fn build_json_grammar() -> Grammar {
         fields: vec![],
         production_id: prod_id,
     });
-    next_symbol_id += 1;
 
     let prod_id = alloc_production();
     grammar.add_rule(Rule {
@@ -195,7 +194,6 @@ fn build_json_grammar() -> Grammar {
         fields: vec![],
         production_id: prod_id,
     });
-    next_symbol_id += 1;
 
     let prod_id = alloc_production();
     grammar.add_rule(Rule {
@@ -206,7 +204,6 @@ fn build_json_grammar() -> Grammar {
         fields: vec![],
         production_id: prod_id,
     });
-    next_symbol_id += 1;
 
     let prod_id = alloc_production();
     grammar.add_rule(Rule {
@@ -217,7 +214,6 @@ fn build_json_grammar() -> Grammar {
         fields: vec![],
         production_id: prod_id,
     });
-    next_symbol_id += 1;
 
     let prod_id = alloc_production();
     grammar.add_rule(Rule {
@@ -228,7 +224,6 @@ fn build_json_grammar() -> Grammar {
         fields: vec![],
         production_id: prod_id,
     });
-    next_symbol_id += 1;
 
     let prod_id = alloc_production();
     grammar.add_rule(Rule {
@@ -239,7 +234,6 @@ fn build_json_grammar() -> Grammar {
         fields: vec![],
         production_id: prod_id,
     });
-    next_symbol_id += 1;
 
     // object → { } | { members }
     let prod_id = alloc_production();
@@ -265,7 +259,6 @@ fn build_json_grammar() -> Grammar {
         fields: vec![],
         production_id: prod_id,
     });
-    next_symbol_id += 1;
 
     // members → member | member , members
     let prod_id = alloc_production();
@@ -291,7 +284,6 @@ fn build_json_grammar() -> Grammar {
         fields: vec![],
         production_id: prod_id,
     });
-    next_symbol_id += 1;
 
     // member → string : value (with field names)
     let prod_id = alloc_production();
@@ -332,7 +324,6 @@ fn build_json_grammar() -> Grammar {
         fields: vec![],
         production_id: prod_id,
     });
-    next_symbol_id += 1;
 
     // elements → value | value , elements
     let prod_id = alloc_production();

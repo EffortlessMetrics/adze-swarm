@@ -171,6 +171,7 @@ mod tests {
                 is_missing: false,
                 display_alias: None,
                 field_id: None,
+                promoted_from: None,
             };
             let node = super::subtree_to_node(subtree, Some(&language));
             assert!(
@@ -212,6 +213,7 @@ mod tests {
                 is_missing: false,
                 display_alias: None,
                 field_id: None,
+                promoted_from: None,
             };
             let parsed = super::subtree_to_node(subtree, Some(&language));
             assert_eq!(

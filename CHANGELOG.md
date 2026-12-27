@@ -48,8 +48,16 @@ for publication and install verification.
 - If you still call `compressor.compress(&table)` in `adze-tablegen`, see the
   [compression example](./tablegen/MIGRATING.md) to supply token columns
   and the nullable start flag.
+- **Breaking change for direct readers of parsed query patterns.** An entry in
+  `query::ast::PatternNode::fields` no longer lists the fields nested inside
+  it, so `root.fields["left"].fields["name"]` is absent. Follow
+  `PatternChild::Field` in `children`, which holds the complete pattern.
 
 ### Added
+- On Linux and macOS, `adze parse` keeps its compiled dependencies between
+  runs. It still rebuilds the parser from the current grammar each time. See
+  [static runner builds](./cli/README.md#static-runner-builds-and-cache-admission)
+  for the location, the size limit and how to turn it off (#1067).
 - `GrammarLexer::try_next_token` distinguishes end of input from a byte that
   matches no token. Use `LexError.position` to locate the error (#1511).
 - The [configuration sample](./samples/config-dsl/README.md) walks through a
@@ -93,12 +101,13 @@ for publication and install verification.
 - **CLI project handling**: `adze init` refuses a non-empty destination and validates the project name; `adze test` uses the requested project path (#997, #1023, #1024, #1073, #1092)
 
 ### Fixed
-- Conflicted grammars parse much longer ambiguous input. The streaming GLR
-  driver kept a separate stack for every parse and refused at 1,024, so a sum
-  of nine operands without precedence failed. Equal stacks are now shared, and
-  that sum parses up to about 180 operands. A document lists at most 1,024
-  alternatives. Direct users of `Forest` can see fewer roots; see
-  [API stability](./docs/status/API_STABILITY.md) (#858).
+- Long lines no longer exhaust memory, time or the call stack. Reparsing with
+  a previous tree stopped copying the subtree of every node, tree walkers for
+  the pure-Rust runtime no longer recurse, and documents with many errors relate them to nodes in one
+  pass. Printing an error past column 65,535 no longer panics. Query patterns
+  nest at most 128 levels, match any number of siblings, and no longer double
+  in size for each nested field. `parse_sexpr` and the JSON tree serializers accept
+  1,024 levels and return an error for deeper input.
 - `adze init` accounts for `--output` in its next steps and handles
   mixed-case and hyphenated project names. [`adze doctor`](./cli/README.md#inspecting-a-project)
   explains what to do when a new project has no lockfile (#1532, #1544).
@@ -126,6 +135,8 @@ for publication and install verification.
 - **Parse-error diagnostics**: GLR CSV parse errors report expected tokens and distinct multi-error diagnostics, and a trailing list delimiter is reported at the delimiter itself (#1097)
 - **CLI build/init**: `adze build` works outside a Cargo build script (no undocumented `OUT_DIR` requirement), `adze-gen init` is retired and points users to `adze init`, and `adze parse` failures surface the runner's root cause instead of an opaque exit code (#1079, #1080, #1099)
 - **Release tooling**: the xtask release-install dry run no longer overflows the Windows main-thread stack (#1098), and the QUICK_START guide's examples compile and are compile-tested (#1100)
+- A grammar field typed `Vec<>`, or another container without an inner type,
+  is reported with its location. Builds and `adze check` used to panic.
 
 ### Known limitations
 - Nested grammar support is bounded: `ALIAS` is rejected rather than implemented, and dynamic precedence (`PREC_DYNAMIC`) is approximated (#1076).

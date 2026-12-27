@@ -71,6 +71,7 @@ impl<'a> AbiLanguageBuilder<'a> {
     /// Emit every state in the packed form that compressed tables use, without
     /// an intermediate [`CompressedTables`]. Its u16 row offsets cannot index
     /// the tables of a large grammar, but the generated module can.
+    #[doc(hidden)]
     pub fn with_packed_states(mut self) -> Self {
         self.pair_stream = true;
         self

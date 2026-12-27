@@ -11,7 +11,7 @@ concurrency:
 jobs:
   core:
     timeout-minutes: 30
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6.0.2
       - uses: dtolnay/rust-toolchain@stable
@@ -23,9 +23,8 @@ jobs:
       
       - name: Install Tree-sitter development libraries
         run: |
-          set -euo pipefail
-          command -v pkg-config
-          pkg-config --exists tree-sitter
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libtree-sitter-dev
       
       - name: Format (rustfmt)
         run: cargo fmt --all -- --check
