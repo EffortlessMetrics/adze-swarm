@@ -7,6 +7,7 @@ mod c_backend;
 #[cfg(not(feature = "build_parsers"))]
 #[path = "no_c_backend.rs"]
 mod c_backend;
+mod glr_feature;
 mod pure_rust;
 #[cfg(feature = "build_parsers")]
 mod scanner;

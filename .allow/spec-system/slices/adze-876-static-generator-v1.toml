@@ -21,7 +21,6 @@ shared_seams = [
     "tablegen/tests",
     "tool/tests",
     "tablegen/MIGRATING.md",
-    "CHANGELOG.md",
     "docs/status/api-snapshot/release-index.json",
 ]
 forbidden_seams = ["glr-core", "runtime/src", "ir", "tablegen/src/lexer_gen.rs", "tablegen/src/compress.rs", "docs/status/SUPPORT_TIERS.md"]

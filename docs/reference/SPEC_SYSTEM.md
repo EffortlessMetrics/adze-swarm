@@ -286,10 +286,11 @@ Each case injects one fault for a rule listed in #919. The pinned check
 covers profile and ledger syntax, duplicate IDs, missing paths, kind and
 status vocabulary, unknown links and a file without its ID. The graph
 command covers requirement and slice schema, unknown requirements, claim
-transitions and two slices owning one path. Both commands must first pass
-on clean inputs. Each fault must produce a real exit of 1, a fresh report
-with the expected diagnostic and a clean exit of 0 with fresh evidence
-after restoration. The collector verifies the clean pinned inventory and
+transitions and two slices owning one path. Both commands must first run
+without findings, except overlaps that main already has. Each fault must
+produce a real exit of 1 and a fresh report with a new expected diagnostic.
+After restoration the command must return to its starting exit and findings
+with fresh evidence. The collector verifies the clean pinned inventory and
 compares both graph reports to a separate inspection. An absent tool is
 recorded separately and never counts as a pass.
 

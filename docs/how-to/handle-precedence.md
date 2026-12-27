@@ -45,6 +45,39 @@ and no level decides between them. Without the `glr` feature the later
 operator takes that operand, so `a - b - c` becomes `a - (b - c)`. It also
 warns about a level on a rule that is only a token.
 
+## Find conflicts
+
+A conflict is a place where the next token does not decide which rule
+applies. Without the `glr` feature the parser follows one rule there, so it
+can reject valid input. `build.rs` prints a Cargo warning for the first
+conflict. It stays quiet when the crate enables `glr` on its `adze`
+dependency, because GLR follows every rule.
+
+List every conflict, with or without `glr`:
+
+```bash
+adze stats src/lib.rs
+```
+
+A list field followed by an optional separator gives output such as:
+
+```text
+Conflicts: 2 (each line below can cover several)
+  empty `Next+?` in `Table` can end, or `Table` can go on, at `,`
+  `Next+` in `Table` can end or go on, at `,`
+```
+
+`Next+` is a `Vec<Next>` field and `?` marks an optional part. A variant
+appears as `Expr_Sub`, or as `Expr: Expr "-" Expr` when it has no rule of
+its own. Rewrite the rules so that the next token decides, add a level, or
+enable `glr`.
+
+A level removes a conflict from this list by choosing one rule. If that is
+the wrong rule, the parser still rejects valid input. Test an input for each
+rule that was listed.
+
+## Check the grouping
+
 Check the shape even when evaluation gives the same number for both
 groupings. Add `tests/grouping.rs` to `calc`.
 

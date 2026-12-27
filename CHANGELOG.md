@@ -9,6 +9,12 @@ All notable changes to this project will be documented in this file.
   automaton in the generated lexer and matches what the `regex` crate
   matches at the cursor. Zero-width patterns, anchors, word boundaries and
   automata over 4,096 states are still refused during generation.
+- `\d`, `\w` and `\s` in a token pattern match ASCII only, as in Tree-sitter.
+  Before, `\d+` was ASCII but `-?\d+` also accepted digits such as `٣`, and
+  `\s+` stopped at a vertical tab. Write `\p{Nd}` or `\p{L}` for Unicode
+  (#876).
+- A named pattern rule accepts named groups such as `(?P<id>a)`, as an inline
+  pattern already did (#876).
 
 ## [0.10.0] - In development
 
@@ -51,6 +57,10 @@ for publication and install verification.
   `ParseDocument::to_json_string` or `SExpressionSerializer` (#1745).
 
 ### Added
+- **Experimental:** `AdzeDocument::reparse` takes the new source and a list of
+  `adze::document::SourceEdit`, and returns the next document. It parses the
+  whole source for now and records that in the metadata. Documents from parsers
+  that were generated earlier return an error, so generate them again.
 - The [JavaScript example grammar](./grammars/javascript/README.md) parses
   everyday code: member assignment, arrow functions, classes, templates,
   regular expressions, modules and comments. It still needs a semicolon between
@@ -85,26 +95,18 @@ for publication and install verification.
 - **Fallible leaf transforms**: `try_transform` extraction with structured conversion diagnostics and invalid-leaf failures that never call the converter (#864, #1045, #1082, #1085)
 - **Release graph authority**: explicit Cargo publish metadata, a package-policy checker, and the generated ledger-selected release crate graph consumed by release tooling (#855, #904–#908)
 - **Local-registry testing**: tooling to exercise packaging, installation, and `adze init` against an isolated registry (#856, #909–#912)
+- `build.rs` prints a Cargo warning when the next token cannot decide between
+  two rules and the crate does not enable `glr`. Such a parser can reject
+  valid input. `adze stats` now lists the rules and tokens of every conflict.
+  `BuildStats` has a new `conflicts` field, so code that builds one by hand
+  must supply it. See
+  [Find conflicts](./docs/how-to/handle-precedence.md#find-conflicts) (#876).
 - **Conformance profile**: nullable/FIRST/FOLLOW spec, corpus, independent Python reference, and denominator-complete Rust/Python agreement receipt (#974–#977)
 - **`Spanned` comparisons**: `adze::Spanned<T>` implements `PartialEq`, `Eq` and `Hash` when `T` does, comparing the value and the span, so grammar types with spanned fields can derive them (#871)
 - **Root node path for handwritten `Extract`**: `adze::ParsedNode` and `adze::ParsedNodeBuilder` name the pure-Rust node type without importing `pure_parser`, and a checked manifest classifies every public `adze` item (#871, #1072)
 - **Friendly ABI aliases** for TS-prefixed runtime types and node-types field cardinality derived from grammar structure (#871, #1055, #1032)
 
 ### Changed
-- `StaticLanguageGenerator::generate_language_code` and
-  `LanguageGenerator::generate` in `adze-tablegen` now emit the module that
-  adze's own build uses. The old output held a placeholder parse action and
-  did not compile. A table that the generator refuses for its grammar now gives a
-  `compile_error!` with the reason. See the
-  [migration notes](./tablegen/MIGRATING.md#regenerate-code-from-staticlanguagegenerator).
-- `LanguageBuilder::generate_language` in `adze-tablegen` is deprecated and
-  returns null parse tables, so `LanguageValidator` refuses the result. It used
-  to return a table of errors that passed validation but could not parse. Use
-  `generate_language_code`. See the
-  [migration notes](./tablegen/MIGRATING.md#stop-reading-parse-tables-from-languagebuildergenerate_language).
-- `adze_tablegen::LanguageValidator` reports a missing `parse_table`,
-  `small_parse_table` or `small_parse_table_map` that some state needs, and a
-  `large_state_count` above `state_count`. It used to accept them.
 - **Experimental:** `pure_incremental::IncrementalParser` and the
   `parse_*_with_tree` methods now keep unchanged nodes from the previous
   tree, and `IncrementalGLRParser` resumes from before the first changed
@@ -146,6 +148,9 @@ for publication and install verification.
 - **CLI project handling**: `adze init` refuses a non-empty destination and validates the project name; `adze test` uses the requested project path (#997, #1023, #1024, #1073, #1092)
 
 ### Fixed
+- An enum variant holding one literal, such as `Comma(#[adze::leaf(text = ",")] ())`,
+  can share that literal with a list separator or a struct field. Such input
+  used to fail with "Could not determine enum variant from tree structure".
 - Precedence attributes now apply to rules whose operator is not their last
   token, such as `a[i]`, `f(x)` and `a ? b : c`. Regenerated parsers can
   group these differently. Check grammars that worked around the old

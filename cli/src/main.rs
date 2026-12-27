@@ -2156,11 +2156,19 @@ fn print_stats_summary(result: &BuildResult) {
         "Symbols:".bright_black(),
         result.build_stats.symbol_count
     );
+    let grouped = if result.build_stats.conflicts.is_empty() {
+        ""
+    } else {
+        " (each line below can cover several)"
+    };
     println!(
-        "    {} {}",
+        "    {} {}{grouped}",
         "Conflicts:".bright_black(),
         result.build_stats.conflict_cells
     );
+    for conflict in &result.build_stats.conflicts {
+        println!("      {conflict}");
+    }
 }
 
 fn print_version() {
