@@ -2,7 +2,7 @@
 //! that uses the same token.
 
 use adze_glr_core::{Driver, FirstFollowSets, build_lr1_automaton};
-use adze_ir::{Associativity, builder::GrammarBuilder};
+use adze_ir::{Associativity, TokenPattern, builder::GrammarBuilder};
 
 /// `e: a e e [left 0] | e e [2] | a a`, where only `a a` has no level.
 #[test]
@@ -71,5 +71,37 @@ fn a_rule_without_a_level_ends_at_level_zero() {
                 "{level} {unrelated:?} {input}"
             );
         }
+    }
+}
+
+/// `s: x sep y | a b z`, where `sep` is also skipped between tokens.
+#[test]
+fn a_ranked_rule_leaves_room_to_skip_an_extra() {
+    let grammar = GrammarBuilder::new("skipped")
+        .token("a", "a")
+        .token("b", "b")
+        .token("sep", ";")
+        .token("y", "y")
+        .token("z", "z")
+        .extra("sep")
+        .rule("s", vec!["x", "sep", "y"])
+        .rule("s", vec!["a", "b", "z"])
+        .rule_with_precedence("x", vec!["a", "b"], 2, Associativity::None)
+        .start("s")
+        .build();
+    let sets = FirstFollowSets::compute(&grammar).unwrap();
+    let table = build_lr1_automaton(&grammar, &sets).unwrap();
+    for input in ["abz", "ab;z", "ab;y", "a;b;y"] {
+        let tokens = input.chars().zip(0..).map(|(c, at)| {
+            let mut tokens = grammar.tokens.iter();
+            let (id, _) = tokens
+                .find(|(_, token)| {
+                    matches!(&token.pattern, TokenPattern::String(text) if *text == c.to_string())
+                })
+                .unwrap();
+            (u32::from(id.0), at, at + 1)
+        });
+        let parsed = Driver::new(&table).parse_tokens(tokens);
+        assert!(parsed.is_ok(), "{input}");
     }
 }

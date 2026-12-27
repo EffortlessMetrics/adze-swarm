@@ -130,7 +130,7 @@ impl ShiftItems<'_> {
 /// Choose between a reduction and a shift of the same token.
 ///
 /// Only declared levels count. `shift` is absent when the shift skips an
-/// extra. No rule reads that token, so a ranked reduction comes first.
+/// extra. No rule reads that token, so no level can rank the skip.
 #[inline]
 pub(super) fn decide_with_precedence(
     reduce_rule_id: u16,
@@ -153,9 +153,7 @@ pub(super) fn decide_with_precedence(
         None => unranked = true,
     };
     let Some(shift) = shift else {
-        return rulep
-            .prec
-            .map_or(PrecDecision::NoInfo, |_| PrecDecision::PreferReduce);
+        return PrecDecision::NoInfo;
     };
     for &((rule_id, position), _) in shift.shifted {
         if position == 0 {
@@ -284,15 +282,12 @@ mod tests {
     // ---- decide_with_precedence ----------------------------------------
 
     #[test]
-    fn skipping_an_extra_yields_to_a_ranked_reduction_only() {
+    fn no_level_ranks_a_skipped_extra() {
         let prec = tables_for_decision(vec![(1, Assoc::Right), (0, Assoc::None)]);
-        for (rule, expected) in [
-            (0, PrecDecision::PreferReduce),
-            (1, PrecDecision::NoInfo),
-            // Outside the table.
-            (5, PrecDecision::NoInfo),
-        ] {
-            assert_eq!(decide_with_precedence(rule, &prec, None), expected);
+        // The last rule is outside the table.
+        for rule in [0, 1, 5] {
+            let decision = decide_with_precedence(rule, &prec, None);
+            assert_eq!(decision, PrecDecision::NoInfo);
         }
     }
 
@@ -895,9 +890,13 @@ mod tests {
         g.rules.insert(a, vec![priority_rule(a, vec![T(t)], 2, 2)]);
         let table = build_lr1_automaton(&g, &FirstFollowSets::compute(&g).unwrap()).unwrap();
         // `S -> t . z` waits here, but skipping an extra `t` does not
-        // advance it. `t t q` needs the reduction.
+        // advance it, so its level does not count. `t t q` needs the
+        // reduction and `t t z` needs the skip.
         let state = shift(&table, table.initial_state, t);
-        assert_eq!(table.actions(state, t), &[Action::Reduce(RuleId(2))]);
+        assert_eq!(
+            table.actions(state, t),
+            &[Action::Shift(state), Action::Reduce(RuleId(2))]
+        );
     }
 
     #[test]
