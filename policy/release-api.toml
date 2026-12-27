@@ -200,6 +200,20 @@ owner = "#1165"
 note = "Macro expansion reaches this helper through __private. The containing document module has its own disposition."
 
 [[surface]]
+path = "adze_ir::AFTER_SEPARATOR"
+class = "accidental"
+desired = "not-public"
+owner = "#876"
+note = "Shared by the generated lexer and the runtime to mark whitespace in front of a token."
+
+[[surface]]
+path = "adze_ir::lexical::AFTER_SEPARATOR"
+class = "accidental"
+desired = "not-public"
+owner = "#876"
+note = "Shared by the generated lexer and the runtime to mark whitespace in front of a token."
+
+[[surface]]
 path = "adze_ir::repeat_field_origin"
 class = "compat"
 desired = "not-public"
