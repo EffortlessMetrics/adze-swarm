@@ -2,9 +2,18 @@
 name = "comprehensive-example"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.95.0"
+publish = false
+
+# Detached from the parent workspace, like examples/cookbook.
+[workspace]
 
 [dependencies]
-adze = { path = "../../runtime" }
+adze = { path = "../../runtime", default-features = false }
 
 [build-dependencies]
 adze-tool = { path = "../../tool" }
+
+[features]
+default = ["pure-rust"]
+pure-rust = ["adze/pure-rust"]

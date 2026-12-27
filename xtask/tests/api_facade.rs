@@ -546,33 +546,6 @@ fn intended_item_naming_an_unclassified_definition_is_reported() {
     );
 }
 
-/// A hidden definition loses its canonical path in the documented snapshots.
-#[test]
-fn intended_item_naming_a_hidden_definition_is_reported() {
-    let manifest = parse_manifest(&small_manifest()).unwrap();
-    let mut items = CLASSIFIED.to_vec();
-    items.push("function adze::errors::peek {\"path\":\"crate::engine::Thing\"}");
-    items.push("function adze::errors::poke {\"path\":\"Arena\"}");
-    let report = classify_snapshots(&manifest, &[snap(Profile::Default, &items)]).unwrap();
-    let leaks: Vec<_> = report.leaks.keys().map(String::as_str).collect();
-    assert_eq!(
-        leaks,
-        [
-            "adze::errors::peek -> adze::engine::Thing (unclassified)",
-            "adze::errors::poke -> Arena (unclassified)",
-        ]
-    );
-    // An intended re-export gives the first one a facade path. A re-export
-    // from an experimental module does not.
-    items.push("reexport adze::document::Thing -> crate::engine::Thing");
-    let report = classify_snapshots(&manifest, &[snap(Profile::Default, &items)]).unwrap();
-    assert_eq!(report.leaks.len(), 2);
-    items.push("reexport adze::errors::Thing -> crate::engine::Thing");
-    let report = classify_snapshots(&manifest, &[snap(Profile::Default, &items)]).unwrap();
-    let leaks: Vec<_> = report.leaks.keys().map(String::as_str).collect();
-    assert_eq!(leaks, ["adze::errors::poke -> Arena (unclassified)"]);
-}
-
 #[test]
 fn signature_exception_excuses_its_pair_and_nothing_else() {
     let mut text = small_manifest();

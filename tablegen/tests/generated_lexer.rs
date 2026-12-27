@@ -40,6 +40,29 @@ fn generated_lexer_uses_non_destructive_byte_peek() {
 }
 
 #[test]
+fn generated_run_matchers_have_no_constant_conditions() {
+    // Clippy denies `!false || ..` by default and warns about the others.
+    // This code is compiled as part of the user's crate. The tokens select
+    // an optional run, a required run and an optional fraction.
+    let grammar = GrammarBuilder::new("runs")
+        .token("comment", r"//[^\r\n]*")
+        .token("prefixed", r"x[0-9]+")
+        .token("fraction", r"\d+(?:\.\d+)?")
+        .rule("S", vec!["comment", "prefixed", "fraction"])
+        .start("S")
+        .build();
+    let code = codegen(&grammar, None);
+    assert!(code.contains("run_limit"), "a run matcher was selected");
+    assert!(
+        code.contains("(pos > start) . then_some (pos)"),
+        "a required run was selected"
+    );
+    for constant in ["! false", "! true", "!= true", "!= false"] {
+        assert!(!code.contains(constant), "{constant} in {code}");
+    }
+}
+
+#[test]
 fn generated_lexer_maximal_munch_emits_both_eq_candidates() {
     let grammar = GrammarBuilder::new("eq")
         .token("assign", "=")

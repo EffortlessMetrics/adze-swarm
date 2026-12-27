@@ -4,11 +4,11 @@ generation = 1
 source_issue = "issue:871"
 design_reference = "ADZE-SPEC-0010#shared-language-schema"
 change_class = "behavior_change"
-claim_boundary = "Hide implementation modules of the published crates from generated documentation, deprecate adze::optimizations, and give the two payload types that intended signatures name a public path. Every existing Rust path still compiles."
+claim_boundary = "Hide implementation modules of the published crates from generated documentation, deprecate adze::optimizations, and give the two payload types that intended signatures name a public path. Every existing Rust path still compiles. The #1072 slices own the two backend snapshots and the release inventory extractor that this also touches."
 non_goals = ["No path removal, signature change, support tier change, engine or storage retirement (#897, #901), package publication or release authorization."]
 return_conditions = ["Recheck the documented snapshots, release inventory, facade classification and external consumer when a hidden module gains a caller or an intended signature names a hidden type."]
 owned_seams = [
-    ".allow/spec-system/slices/adze-871-internal-module-visibility-v1.toml",
+    "xtask/tests/api_facade_hidden.rs",
 ]
 shared_seams = [
     "runtime/src/lib.rs",
@@ -20,9 +20,14 @@ shared_seams = [
     "policy/api-facade.toml",
     "policy/release-api.toml",
     "xtask/src/api_facade.rs",
-    "xtask/tests/api_facade.rs",
+    "tablegen/src/compress.rs",
     "xtask/tests/api_consumer/app.rs",
-    "docs/status/api-snapshot",
+    "docs/status/api-snapshot/README.md",
+    "docs/status/api-snapshot/adze-default.json",
+    "docs/status/api-snapshot/adze-native-glr.json",
+    "docs/status/api-snapshot/adze-serialization.json",
+    "docs/status/api-snapshot/adze-ts-compat.json",
+    "docs/status/api-snapshot/release-index.json",
     "docs/status/API_STABILITY.md",
     "docs/status/API_SURFACE_0.10.0.md",
     "docs/how-to/upgrade-a-parser.md",
