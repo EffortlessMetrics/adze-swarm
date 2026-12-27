@@ -808,7 +808,7 @@ fn test_lr_external_terminals_are_action_columns() {
     use core::ffi::c_void;
 
     // This controlled callback selects a known column. The fixture has
-    // generated masks and no installed external scanner.
+    // generated masks. No scanner is registered, so its hook declines.
     unsafe extern "C" fn handoff(state: *mut c_void, _: TSLexState) -> bool {
         let lexer = state.cast::<TsLexer>();
         // SAFETY: the parser supplies a live TsLexer until this call ends.
@@ -827,7 +827,7 @@ fn test_lr_external_terminals_are_action_columns() {
             (generated.token_count, generated.external_token_count),
             (1, 1)
         );
-        assert!(generated.external_scanner.scan.is_none());
+        assert!(generated.external_scanner.scan.is_some());
         let table = adze::decoder::decode_parse_table(generated);
         assert!(matches!(&table.action_table[0][1][..], [Action::Shift(_)]));
         let mut language = *generated;
@@ -925,7 +925,6 @@ fn test_declared_external_extra_keeps_its_state_zero_loop() {
         &dense_wrapped::LANGUAGE,
         &paired_wrapped::LANGUAGE,
     ] {
-        assert!(lang.external_scanner.scan.is_none());
         let table = adze::decoder::decode_parse_table(lang);
         assert_eq!(table.grammar.externals.len(), 1);
         let token = &table.grammar.externals[0];

@@ -211,14 +211,82 @@ pub fn repeat(
 /// Declare a token supplied by an external scanner.
 ///
 /// A declaration such as `#[adze::external] pub struct Indent;` only names the
-/// token. The application must also provide scanner logic that recognizes it.
+/// token. Name the scanner that recognizes it with
+/// [`external_scanner`](macro@external_scanner).
 /// For a literal or pattern, use [`leaf`](macro@leaf).
+///
+/// A rule with a field of this type requires the token. A token that no rule
+/// uses, or one that is also marked [`extra`](macro@extra), can appear
+/// between any other tokens.
 #[proc_macro_attribute]
 pub fn external(
     _attr: proc_macro::TokenStream,
     item: proc_macro::TokenStream,
 ) -> proc_macro::TokenStream {
     item
+}
+
+/// Name the Rust scanner for a grammar's [`external`](macro@external) tokens.
+///
+/// Experimental. Put a type alias in the grammar module. The type needs
+/// `Default` and `adze::external_scanner::ExternalScanner`. Its `scan` gets one
+/// `valid_symbols` entry per external token, in declaration order, and
+/// `ScanResult::symbol` is an index into that slice.
+///
+/// ```rust,ignore
+/// use adze::external_scanner::{ExternalScanner, Lexer, ScanResult};
+///
+/// /// Ends a line at a line break or at the end of the input.
+/// #[derive(Default)]
+/// pub struct LineEnds;
+///
+/// impl ExternalScanner for LineEnds {
+///     fn scan(&mut self, lexer: &mut dyn Lexer, _valid: &[bool]) -> Option<ScanResult> {
+///         let length = match lexer.lookahead() {
+///             Some(b'\n') => 1,
+///             Some(_) => return None,
+///             None => 0,
+///         };
+///         Some(ScanResult { symbol: 0, length })
+///     }
+///
+///     // This scanner remembers nothing between tokens.
+///     fn serialize(&self, _buffer: &mut Vec<u8>) {}
+///     fn deserialize(&mut self, _buffer: &[u8]) {}
+/// }
+///
+/// #[adze::grammar("lines")]
+/// pub mod lines {
+///     #[adze::external_scanner]
+///     type Scanner = super::LineEnds;
+///
+///     #[adze::external]
+///     pub struct LineEnd;
+///
+///     #[adze::language]
+///     pub struct Lines {
+///         #[adze::repeat(non_empty = true)]
+///         pub lines: Vec<Line>,
+///     }
+///
+///     pub struct Line {
+///         #[adze::leaf(pattern = r"[a-z]+", transform = |text| text.to_string())]
+///         pub word: String,
+///         pub end: LineEnd,
+///     }
+/// }
+/// ```
+///
+/// Only the pure-Rust backend uses this scanner. A Tree-sitter backend needs
+/// a C scanner in `src/scanner.c`.
+#[proc_macro_attribute]
+pub fn external_scanner(
+    _attr: proc_macro::TokenStream,
+    item: proc_macro::TokenStream,
+) -> proc_macro::TokenStream {
+    // A Tree-sitter build never reads the alias.
+    let item = proc_macro2::TokenStream::from(item);
+    quote::quote! { #[allow(dead_code)] #item }.into()
 }
 
 /// Mark the word token used to distinguish keywords from identifiers.

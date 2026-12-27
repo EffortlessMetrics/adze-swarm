@@ -60,6 +60,7 @@ now reports optional planning and selected docs-only formatting only.
 | `em-ci-routed-rust.yml` | `Runner Capacity / Fallback Policy` | PR + merge_group | PR-only | Hosted control-plane diagnostic that fails intentionally when no trusted runner is idle and hosted fallback is not allowed; optional signal only |
 | `pr-gate.yml` | `PR Planning Result` | merge_group + dispatch | Advisory | Requires a successful plan and consistent selected Docs Gate result; does not claim Rust/product qualification. Emits per-workflow `ci-actuals`. |
 | `pr-gate.yml` | `PR Plan` | merge_group + dispatch | Advisory | Computes docs_only, estimated LEM, budget band and retains `ci-plan`. |
+| `pr-gate.yml` | `Queue Admission (observed)` | merge_group | Advisory | Requires the group's tree to equal the live pull request head merged into its base, with no open review finding. Gates nothing (#1026). |
 | `pr-gate.yml` | `Docs Gate` | Selected merge_group + dispatch | Advisory | Preserves `cargo fmt --all -- --check` for successful docs-only plans. |
 | `ci.yml` | `ci-supported` | Schedule + dispatch | Scheduled/manual | Legacy public full-CI support lane; routed swarm PRs use `Rust Small Result` |
 | `ci.yml` | `semver-checks` | PR only | PR-only | Detects breaking API changes |
