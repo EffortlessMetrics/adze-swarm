@@ -31,6 +31,10 @@ env:
   TOKIO_WORKER_THREADS: 2
   TOKIO_BLOCKING_THREADS: 8
   CARGO_BUILD_JOBS: 4
+  # Hosted runners have limited disk
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
   OMP_NUM_THREADS: 1
   OPENBLAS_NUM_THREADS: 1
   MKL_NUM_THREADS: 1
@@ -40,7 +44,7 @@ jobs:
   lint:
     if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.run_full_ci)
     name: Lint
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6.0.2
       - uses: dtolnay/rust-toolchain@stable
@@ -99,8 +103,9 @@ jobs:
     name: Test (${{ matrix.os }} / ${{ matrix.features }} / ${{ matrix.toolchain }})
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
-        os: [self-hosted-linux]
+        os: [ubuntu-latest]
         features:
           - ""  # default features
           - "--no-default-features --features tree-sitter-c2rust"
@@ -108,7 +113,7 @@ jobs:
           - "--features incremental_glr"
         toolchain: [stable, beta]
         exclude:
-          # Reduce CI load: only test beta on the default self-hosted lane
+          # Reduce CI load: only test beta on the default lane
           # with default features.
           - features: "--no-default-features --features tree-sitter-c2rust"
             toolchain: beta
@@ -116,7 +121,7 @@ jobs:
             toolchain: beta
           - features: "--features incremental_glr"
             toolchain: beta
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     defaults:
       run:
         shell: bash
@@ -184,7 +189,7 @@ jobs:
   matrix-smoke:
     if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.run_full_ci)
     name: Matrix Smoke Test
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6.0.2
       - uses: dtolnay/rust-toolchain@stable
@@ -194,9 +199,8 @@ jobs:
       
       - name: Install Tree-sitter development libraries
         run: |
-          set -euo pipefail
-          command -v pkg-config
-          pkg-config --exists tree-sitter
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libtree-sitter-dev
       
       - name: Test (workspace, default features)
         run: cargo test --workspace --locked --no-fail-fast -- --test-threads=$RUST_TEST_THREADS
@@ -208,7 +212,7 @@ jobs:
   test-debug-assertions:
     if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.run_full_ci)
     name: Test with Debug Assertions
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6.0.2
       - uses: dtolnay/rust-toolchain@stable
@@ -236,9 +240,10 @@ jobs:
   test-release:
     if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.run_full_ci)
     name: Test Release Mode (${{ matrix.features }})
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         features:
           - ""  # default features
@@ -265,7 +270,7 @@ jobs:
   benchmarks:
     if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.run_full_ci)
     name: Benchmark Compilation
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6.0.2
       - uses: dtolnay/rust-toolchain@stable
@@ -285,9 +290,10 @@ jobs:
   backend-matrix:
     if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.run_full_ci)
     name: Backend Build Matrix (${{ matrix.backend.name }})
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         backend:
           - name: pure-rust
@@ -323,7 +329,7 @@ jobs:
   miri:
     if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.run_full_ci)
     name: Advisory / Miri
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     continue-on-error: true   # advisory — nightly miri component can be unavailable
     steps:
       - uses: actions/checkout@v6.0.2
@@ -354,7 +360,7 @@ jobs:
   ts-compat:
     if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.run_full_ci)
     name: Tree-sitter Compatibility API
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6.0.2
       - uses: dtolnay/rust-toolchain@stable
@@ -379,7 +385,7 @@ jobs:
   sanitizers:
     if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.run_full_ci)
     name: Advisory / Sanitizers
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     continue-on-error: true   # advisory — nightly + -Zbuild-std can break
     steps:
       - uses: actions/checkout@v6.0.2
@@ -409,7 +415,7 @@ jobs:
   minimal-versions:
     if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.run_full_ci)
     name: Advisory / Minimal Versions
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     continue-on-error: true   # advisory — minimal-versions resolution can lag behind
     steps:
       - uses: actions/checkout@v6.0.2
@@ -426,7 +432,7 @@ jobs:
 
   semver-checks:
     name: API Breaking Change Detection
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     if: github.event_name == 'pull_request'
     steps:
       - uses: actions/checkout@v6.0.2
@@ -478,7 +484,7 @@ jobs:
   deterministic-codegen:
     if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.run_full_ci)
     name: Deterministic Codegen
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6.0.2
       - uses: dtolnay/rust-toolchain@stable
@@ -508,9 +514,10 @@ jobs:
   feature-matrix:
     if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.run_full_ci || inputs.run_ci_supported_examples)
     name: Feature Matrix (${{ matrix.crate }} / ${{ matrix.name }})
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         include:
           # adze runtime — default, all, no-default, and targeted features
@@ -591,7 +598,7 @@ jobs:
   feature-matrix-extras:
     if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.run_full_ci || inputs.run_ci_supported_examples)
     name: Feature Matrix Extras
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6.0.2
       - uses: dtolnay/rust-toolchain@stable
@@ -604,12 +611,13 @@ jobs:
         with:
           tool: cargo-hack
       
-      - name: Test feature powerset (adze)
+      - name: Test each feature (adze)
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_full_ci }}
         run: |
-          cargo hack test -p adze --feature-powerset \
-            --exclude-features default \
-            --skip tree-sitter-standard \
+          # The runtime has over 20 features, so a full powerset would be
+          # millions of builds. Test each feature on its own instead.
+          cargo hack test -p adze --each-feature \
+            --exclude-features default,tree-sitter-standard \
             --lib --tests
       
       - name: Test incremental_glr feature
@@ -623,7 +631,7 @@ jobs:
   msrv:
     if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.run_full_ci)
     name: MSRV (1.95.0)
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6.0.2
       - uses: dtolnay/rust-toolchain@1.95.0
@@ -645,7 +653,7 @@ jobs:
 
   api-stability:
     name: API Stability
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     if: github.event_name == 'pull_request'
     steps:
       - uses: actions/checkout@v6.0.2
@@ -678,7 +686,7 @@ jobs:
   security:
     if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.run_full_ci)
     name: Security & Supply Chain
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6.0.2
       - uses: dtolnay/rust-toolchain@stable
@@ -697,7 +705,7 @@ jobs:
   docs:
     if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.run_full_ci)
     name: Documentation
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6.0.2
       - uses: dtolnay/rust-toolchain@stable
@@ -707,9 +715,8 @@ jobs:
       
       - name: Install Tree-sitter development libraries
         run: |
-          set -euo pipefail
-          command -v pkg-config
-          pkg-config --exists tree-sitter
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libtree-sitter-dev
       
       - name: Build docs (deny warnings)
         env:
@@ -745,7 +752,7 @@ jobs:
   adze-python:
     if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.run_full_ci)
     name: adze-python (Optimized Build)
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
       CARGO_TERM_COLOR: always
@@ -776,13 +783,14 @@ jobs:
   cross-compile:
     if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.run_full_ci)
     name: Advisory / Cross Compilation (${{ matrix.target }})
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     continue-on-error: true   # advisory — cross toolchains can drift
     defaults:
       run:
         shell: bash
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         target:
           - i686-unknown-linux-gnu      # 32-bit x86
@@ -804,11 +812,11 @@ jobs:
         if: matrix.target != 'wasm32-unknown-unknown'
         run: |
           set -euo pipefail
-          command -v gcc
-          command -v g++
+          sudo apt-get update
           if [ "${{ matrix.target }}" = "aarch64-unknown-linux-gnu" ]; then
-            command -v aarch64-linux-gnu-gcc
-            command -v aarch64-linux-gnu-g++
+            sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
+          else
+            sudo apt-get install -y --no-install-recommends gcc-multilib g++-multilib
           fi
 
       - name: Configure linker for aarch64
@@ -838,7 +846,7 @@ jobs:
   coverage:
     if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.run_full_ci)
     name: Code Coverage
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6.0.2
       - uses: dtolnay/rust-toolchain@stable
@@ -848,9 +856,8 @@ jobs:
       
       - name: Install Tree-sitter development libraries
         run: |
-          set -euo pipefail
-          command -v pkg-config
-          pkg-config --exists tree-sitter
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libtree-sitter-dev
       
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@v2
@@ -895,7 +902,7 @@ jobs:
   unsafe-audit:
     if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.run_full_ci)
     name: Advisory / Unsafe Audit
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6.0.2
       - uses: dtolnay/rust-toolchain@stable
@@ -929,7 +936,7 @@ jobs:
 
   fuzz:
     name: Fuzz Testing
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run_full_ci)
     steps:
       - uses: actions/checkout@v6.0.2
@@ -966,9 +973,10 @@ jobs:
   test-connectivity:
     if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.run_full_ci)
     name: Test Connectivity (Tripwires)
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         features: ["", "--features external_scanners", "--features incremental_glr", "--no-default-features --features tree-sitter-c2rust"]
     steps:
@@ -980,10 +988,8 @@ jobs:
       
       - name: Install dependencies
         run: |
-          set -euo pipefail
-          command -v jq
-          command -v pkg-config
-          pkg-config --exists tree-sitter
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libtree-sitter-dev
 
       # 1) Block silently disabled tests (files renamed to .disabled)
       - name: Fail on disabled test files
@@ -1072,7 +1078,7 @@ jobs:
 
   package-validation:
     name: Package Validation
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     if: github.event_name == 'pull_request'
     steps:
       - uses: actions/checkout@v6.0.2
@@ -1099,7 +1105,7 @@ jobs:
 
   benches-unstable:
     name: Benches (unstable, opt-in)
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     if: github.event_name == 'workflow_dispatch' && inputs.run_full_ci
     steps:
       - uses: actions/checkout@v6.0.2
@@ -1113,7 +1119,7 @@ jobs:
   # Required PR gate only; other workflow jobs skip PR event
   ci-supported:
     name: ci-supported
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     concurrency:
       group: ci-supported-${{ github.ref }}
       cancel-in-progress: true
@@ -1134,7 +1140,7 @@ jobs:
 
   wasm-check:
     name: Advisory / WASM Build
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     continue-on-error: true
     steps:
       - uses: actions/checkout@v6.0.2
@@ -1159,11 +1165,12 @@ jobs:
 
   cross-platform:
     name: Cross-platform (${{ matrix.os }})
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
-        os: [self-hosted-linux]
+        os: [ubuntu-latest]
     steps:
       - uses: actions/checkout@v6.0.2
       - uses: dtolnay/rust-toolchain@stable
