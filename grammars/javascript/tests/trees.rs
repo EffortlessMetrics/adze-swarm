@@ -514,17 +514,123 @@ fn test_documented_unsupported_forms_are_rejected() {
         "a = class {} || b;",
         "a = b?.5:0;",
         "a = b && {} || c;",
-        "{ if (a) b }",
     ] {
         assert!(parse(source).is_err(), "accepted {source:?}");
     }
 }
 
-/// A newline does not end a statement here. The input is refused rather than
-/// joined into the wrong tree.
+/// A missing semicolon is added at a line break, a closing brace or the end.
 #[test]
-fn test_newline_without_semicolon_is_rejected() {
-    for source in ["a = 1\nb = 2\n", "let a\nlet b\n", "f()\ng()\n"] {
+fn test_line_breaks_end_statements() {
+    assert_trees(&[
+        ("a = 1\nb = 2", "(= a 1)\n(= b 2)"),
+        ("let a\nlet b\n", "(let a)\n(let b)"),
+        ("f()\ng()\n", "(call f)\n(call g)"),
+        ("a\n++b", "a\n(++pre b)"),
+        ("if (a) b\nelse c", "(if a b c)"),
+        ("do a()\nwhile (b)\nc", "(do (call a) b)\nc"),
+        ("a // one\n/* two\n*/ b", "a\nb"),
+        ("a /* x\n*/ b", "a\nb"),
+        ("a\ninside", "a\ninside"),
+        ("a\n!b", "a\n(! b)"),
+        ("a\n.5", "a\n.5"),
+        (
+            "class A {\n  a = 1\n  b\n  c() {}\n  static d\n}",
+            "(class A _ (field a 1) (field b) (method c (params) (block)) (static-field d))",
+        ),
+        (
+            "import a from \"a\"\nexport { a }\nexport default a\n",
+            "(import (default a) \"a\")\n(export (name a a))\n(export-default a)",
+        ),
+        (
+            "const f = () => {\n  g()\n}\nf()",
+            "(const (= f (=> (params) (block (call g)))))\n(call f)",
+        ),
+        ("throw a\n", "(throw a)"),
+        ("var a = 1\n  , b = 2\nc", "(var (= a 1) (= b 2))\nc"),
+        ("let x = a\n  ? b\n  : c\nd", "(let (= x (? a b c)))\nd"),
+        ("if (a) { if (b) c }", "(if a (block (if b c)))"),
+        ("if (a) b; else c", "(if a b c)"),
+        ("a = {\n  b\n}\nc", "(= a (object (prop b b)))\nc"),
+        ("a;\n;b", "a\n(empty)\nb"),
+        ("for (;;) a\nb", "(for _ _ _ a)\nb"),
+        ("a\r\nb", "a\nb"),
+        ("debug\nlet e = 1", "debug\n(let (= e 1))"),
+        (
+            "x = function () {}\ny = 1",
+            "(= x (function _ (params) (block)))\n(= y 1)",
+        ),
+        ("a--\nb", "(post-- a)\nb"),
+        ("a\n--b", "a\n(--pre b)"),
+    ]);
+}
+
+/// A line break right after these keywords ends the statement.
+#[test]
+fn test_line_breaks_after_jump_keywords_end_the_statement() {
+    assert_trees(&[
+        (
+            "function f() {\n  return\n  (a)\n}",
+            "(function f (params) (block (return) a))",
+        ),
+        (
+            "function f() { return // note\n a }",
+            "(function f (params) (block (return) a))",
+        ),
+        ("while (1) { break\na }", "(while 1 (block (break) a))"),
+        (
+            "x: while (1) { continue x\n}",
+            "(label x (while 1 (block (continue x))))",
+        ),
+    ]);
+}
+
+/// The next token continues the expression, so no semicolon is added.
+#[test]
+fn test_line_breaks_inside_an_expression_continue_it() {
+    assert_trees(&[
+        ("a\n(b)", "(call a b)"),
+        ("a\n[b]", "([] a b)"),
+        ("a\n/b/c", "(/ (/ a b) c)"),
+        ("a = b\n+ c", "(= a (+ b c))"),
+        ("a\n.b\n?.c", "(?. (. a b) c)"),
+        ("return_\n`x`", "(tag return_ (template «x»))"),
+        ("a\nin b", "(in a b)"),
+        ("a\ninstanceof b", "(instanceof a b)"),
+        ("a\n!= b", "(!= a b)"),
+        ("a\n.b", "(. a b)"),
+        (
+            "switch (a) { case 1: b\ncase 2: c }",
+            "(switch a (case 1 b) (case 2 c))",
+        ),
+        ("a = b\n<c", "(= a (< b c))"),
+    ]);
+}
+
+/// The language adds a semicolon in these programs because the next token does
+/// not fit. The scanner cannot see that, so the input is refused.
+#[test]
+fn test_line_break_before_a_token_that_can_continue_is_rejected() {
+    for source in ["let a\n(b)", "a++\n(b)", "class A { a\n[b] }"] {
+        assert!(parse(source).is_err(), "accepted {source:?}");
+    }
+}
+
+#[test]
+fn test_missing_semicolons_without_a_line_break_are_rejected() {
+    for source in [
+        "a b",
+        "a /* x */ b",
+        "if (a) b else c",
+        "do a while (b)",
+        "a = \n;",
+        "a.\n",
+        "for (a\nb;c) {}",
+        "f(a\nb)",
+        "x = { a\nb }",
+        "switch (a) { case 1: b case 2: c }",
+        "/* open",
+    ] {
         assert!(parse(source).is_err(), "accepted {source:?}");
     }
 }

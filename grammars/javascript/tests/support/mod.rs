@@ -4,9 +4,7 @@
 use adze_javascript::grammar::*;
 
 pub fn render(program: &Program) -> String {
-    let mut out = Vec::new();
-    list(program.body.as_ref(), &mut out);
-    out.join("\n")
+    list(&program.body).collect::<Vec<_>>().join("\n")
 }
 
 fn node(name: &str, parts: impl IntoIterator<Item = String>) -> String {
@@ -19,29 +17,25 @@ fn node(name: &str, parts: impl IntoIterator<Item = String>) -> String {
     out
 }
 
-fn list(body: Option<&StatementList>, out: &mut Vec<String>) {
-    match body {
-        None => {}
-        Some(StatementList::Unterminated(last)) => out.push(simple(last)),
-        Some(StatementList::Statements {
-            statements,
-            unterminated,
-        }) => {
-            out.extend(statements.iter().map(statement));
-            out.extend(unterminated.iter().map(simple));
-        }
-    }
+fn list(body: &[Statement]) -> impl Iterator<Item = String> + '_ {
+    body.iter().map(statement)
 }
 
 fn block(body: &BlockStatement) -> String {
-    let mut out = Vec::new();
-    list(body.body.as_ref(), &mut out);
-    node("block", out)
+    node("block", list(&body.body))
 }
 
 fn statement(value: &Statement) -> String {
     match value {
         Statement::Simple(s) => simple(&s.kind),
+        Statement::Jump(s) => node(
+            match s.keyword {
+                JumpKeyword::Return(_) => "return",
+                JumpKeyword::Break(_) => "break",
+                JumpKeyword::Continue(_) => "continue",
+            },
+            [],
+        ),
         Statement::Function(f) => function_declaration(f),
         Statement::Class(c) => class_declaration(c),
         Statement::If(IfStatement::If {
@@ -96,9 +90,7 @@ fn statement(value: &Statement) -> String {
                         SwitchLabel::Case(c) => values(&c.test),
                         SwitchLabel::Default(_) => "default".into(),
                     };
-                    let mut parts = vec![label];
-                    list(case.body.as_ref(), &mut parts);
-                    node("case", parts)
+                    node("case", [label].into_iter().chain(list(&case.body)))
                 })),
         ),
         Statement::Try(s) => {

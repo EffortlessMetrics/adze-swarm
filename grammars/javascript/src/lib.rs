@@ -23,30 +23,35 @@
     reason = "variants hold grammar nodes directly so that patterns stay readable"
 )]
 
+mod scanner;
+
 #[adze::grammar("javascript")]
 pub mod grammar {
     #[adze::language]
     pub struct Program {
-        pub body: Option<StatementList>,
+        #[adze::repeat]
+        pub body: Vec<Statement>,
     }
 
-    /// Statements in order. Only the last one may omit its semicolon, right
-    /// before the end of the input or a closing brace.
-    // The first variant keeps an optional tail. With a variant for each case the
-    // parser would have to choose one before it can see the last semicolon.
-    pub enum StatementList {
-        Statements {
-            #[adze::repeat(non_empty = true)]
-            statements: Vec<Statement>,
-            unterminated: Option<SimpleStatementKind>,
-        },
-        Unterminated(SimpleStatementKind),
-    }
+    #[adze::external_scanner]
+    type Scanner = crate::scanner::LineBreakScanner;
+
+    /// A place where the language adds a missing semicolon: at a line break, a
+    /// closing brace or the end of the input. The scanner finds it, and it has
+    /// no text.
+    #[adze::external]
+    pub struct AutomaticSemicolon;
+
+    /// A line break right after `return`, `break` or `continue`. It ends the
+    /// statement whatever follows.
+    #[adze::external]
+    pub struct LineBreak;
 
     // ---- Statements ----
 
     pub enum Statement {
         Simple(SimpleStatement),
+        Jump(JumpStatement),
         Function(FunctionDeclaration),
         Class(ClassDeclaration),
         If(IfStatement),
@@ -63,11 +68,47 @@ pub mod grammar {
         Empty(EmptyStatement),
     }
 
-    /// A statement that ends with a semicolon.
+    /// A statement that ends with a semicolon, written or automatic.
     pub struct SimpleStatement {
         pub kind: SimpleStatementKind,
+        pub end: StatementEnd,
+    }
+
+    pub enum StatementEnd {
+        Semicolon(Semicolon),
+        Automatic(AutomaticSemicolon),
+    }
+
+    pub struct Semicolon {
         #[adze::leaf(text = ";")]
         _semicolon: (),
+    }
+
+    /// `return`, `break` or `continue` with nothing else on its line.
+    pub struct JumpStatement {
+        pub keyword: JumpKeyword,
+        _end: LineBreak,
+    }
+
+    pub enum JumpKeyword {
+        Return(ReturnKeyword),
+        Break(BreakKeyword),
+        Continue(ContinueKeyword),
+    }
+
+    pub struct ReturnKeyword {
+        #[adze::leaf(text = "return")]
+        _return: (),
+    }
+
+    pub struct BreakKeyword {
+        #[adze::leaf(text = "break")]
+        _break: (),
+    }
+
+    pub struct ContinueKeyword {
+        #[adze::leaf(text = "continue")]
+        _continue: (),
     }
 
     pub enum SimpleStatementKind {
@@ -323,7 +364,8 @@ pub mod grammar {
         pub label: SwitchLabel,
         #[adze::leaf(text = ":")]
         _colon: (),
-        pub body: Option<StatementList>,
+        #[adze::repeat]
+        pub body: Vec<Statement>,
     }
 
     pub enum SwitchLabel {
@@ -386,7 +428,8 @@ pub mod grammar {
     pub struct BlockStatement {
         #[adze::leaf(text = "{")]
         _open: (),
-        pub body: Option<StatementList>,
+        #[adze::repeat]
+        pub body: Vec<Statement>,
         #[adze::leaf(text = "}")]
         _close: (),
     }
@@ -756,8 +799,7 @@ pub mod grammar {
     pub struct ClassField {
         pub name: PropertyName,
         pub init: Option<Initializer>,
-        #[adze::leaf(text = ";")]
-        _semicolon: (),
+        pub end: StatementEnd,
     }
 
     pub struct StaticBlock {
