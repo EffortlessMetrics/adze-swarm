@@ -9,6 +9,7 @@ non_goals = ["No newline semicolon insertion, JSX, external scanner, runtime, ta
 return_conditions = ["Replay the JavaScript tree tests and the state merge tests when lexer selection, table compression or the state merge changes, or when another merge replaces this one."]
 owned_seams = ["grammars/javascript"]
 shared_seams = [
+    "tablegen/src/compress/state_merge.rs",
     ".gitattributes",
     "CHANGELOG.md",
     "book/src/reference/language-support.md",

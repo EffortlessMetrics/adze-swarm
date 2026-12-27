@@ -167,6 +167,18 @@ pub mod trailing {
     }
 }
 
+#[adze::grammar("foreign_classes")]
+pub mod classes {
+    #[derive(Debug, PartialEq, Eq)]
+    #[adze::language]
+    pub struct Item {
+        #[adze::leaf(pattern = r"-?\d+")]
+        pub number: String,
+        #[adze::leaf(pattern = r"(?P<id>:\w+)")]
+        pub name: String,
+    }
+}
+
 #[adze::grammar("foreign_container_leaf")]
 pub mod container_leaf {
     #[derive(Debug, PartialEq, Eq)]
@@ -802,6 +814,15 @@ mod tests {
         assert_eq!(CALLS.get(), (0, 0));
         let source = "  λ 12 mm  ";
         assert_eq!(parse(source, true, (1, 1)).unwrap().count, 12);
+    }
+
+    #[test]
+    fn named_groups_and_ascii_classes() {
+        let item = super::classes::parse("-12:a_1").unwrap();
+        assert_eq!((item.number.as_str(), item.name.as_str()), ("-12", ":a_1"));
+        for source in ["٣:a", "-1٣:a", "1:é", "1:aé"] {
+            assert!(super::classes::parse(source).is_err(), "{source}");
+        }
     }
 
     #[test]
