@@ -11,6 +11,7 @@ owned_seams = ["glr-core/src/canonical.rs", "tool/src/pure_rust_builder/format.r
 shared_seams = [
     "CHANGELOG.md",
     "glr-core/src/automaton/mod.rs",
+    "glr-core/src/automaton/precedence.rs",
     "glr-core/src/first_follow.rs",
     "glr-core/src/lib.rs",
     "glr-core/src/lr_items.rs",

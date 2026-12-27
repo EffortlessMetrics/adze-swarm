@@ -18,7 +18,7 @@ use rustc_hash::FxHashMap;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A rule and the position of its dot.
-type Core = (RuleId, usize);
+pub(crate) type Core = (RuleId, usize);
 
 /// A set of lookaheads, as bits over [`Lookaheads::symbols`].
 type Bits = Box<[u64]>;
@@ -123,12 +123,11 @@ struct Transition {
 
 /// The part of a state that does not depend on lookaheads.
 ///
-/// Slots number the lookahead sets of a state. The first `kernel.len()` slots
-/// belong to the kernel items. Each nonterminal in the closure has one more
+/// Slots number the lookahead sets of a state. The first slots
+/// belong to the kernel items, in order. Each nonterminal in the closure has one more
 /// slot, because its alternatives always share their lookaheads. The initial
 /// state has no kernel. Its slot zero holds the end of input.
 struct Shape {
-    kernel: Vec<Core>,
     /// Every item with the slot of its lookaheads, in item order.
     items: Vec<(Core, usize)>,
     slots: usize,
@@ -266,12 +265,11 @@ impl<'g> CanonicalCollection<'g> {
         })
     }
 
-    /// The items of a state that led to it, without its closure.
-    pub(crate) fn kernel(&self, id: StateId) -> Option<ItemSet> {
+    /// Every (rule, dot) of a state once, in item order, each with the slot of
+    /// its lookaheads.
+    pub(crate) fn cores(&self, id: StateId) -> Option<&[(Core, usize)]> {
         let state = self.states.get(usize::from(id.0))?;
-        let shape = self.shapes.get(state.shape)?;
-        let items = shape.kernel.iter().enumerate();
-        Some(self.item_set(id, state, items.map(|(slot, core)| (*core, slot))))
+        Some(&self.shapes.get(state.shape)?.items)
     }
 
     /// List every item of every state.
@@ -429,7 +427,7 @@ impl Builder<'_, '_> {
             passes: true,
         };
         let sources = start.map(|start| (0, start, flow)).into_iter().collect();
-        self.add_shape(Vec::new(), 1, sources)?;
+        self.add_shape(&[], 1, sources)?;
         Ok(())
     }
 
@@ -438,14 +436,14 @@ impl Builder<'_, '_> {
             return Ok(known);
         }
         let sources = self.next_nonterminals(kernel.iter().copied())?;
-        let id = self.add_shape(kernel.clone(), kernel.len(), sources)?;
+        let id = self.add_shape(&kernel, kernel.len(), sources)?;
         self.shape_ids.insert(kernel, id);
         Ok(id)
     }
 
     fn add_shape(
         &mut self,
-        kernel: Vec<Core>,
+        kernel: &[Core],
         mut slots: usize,
         sources: Vec<(usize, SymbolId, Flow)>,
     ) -> Result<usize, GLRError> {
@@ -476,7 +474,6 @@ impl Builder<'_, '_> {
         }
         items.sort_unstable();
         self.shapes.push(Shape {
-            kernel,
             items,
             slots,
             entries,

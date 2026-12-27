@@ -1,0 +1,53 @@
+schema_version = "2.0"
+id = "adze.slice.873.xtask-real-checks.v1"
+generation = 1
+source_issue = "issue:873"
+design_reference = "ADZE-SPEC-0010#shared-language-schema"
+change_class = "behavior_change"
+claim_boundary = "Contributor commands for golden files, grammar imports, fixtures, profiling, the dashboard, CI lanes, document links and risk packs do the check they name and fail when it fails. They report only measured results."
+non_goals = ["No change to grammar import, node type generation, CI workflows, lane renewal, benchmark baselines, performance claims or support tiers."]
+return_conditions = ["Recheck the failure paths when the import API, node type output, fixture layout, or lane and risk pack schemas change."]
+owned_seams = [
+    ".allow/spec-system/slices/adze-873-xtask-real-checks-v1.toml",
+    "dashboard-template",
+    "tests/golden/arithmetic",
+    "xtask/src/ci_plan.rs",
+    "xtask/src/corpus.rs",
+    "xtask/src/dashboard.rs",
+    "xtask/src/fixtures.rs",
+    "xtask/src/golden.rs",
+    "xtask/src/policy/ci_lane_whitelist.rs",
+    "xtask/src/policy/doc_artifacts.rs",
+    "xtask/src/profile.rs",
+    "xtask/src/test_grammars.rs",
+    "xtask/src/test_local_grammars.rs",
+]
+shared_seams = [
+    "benchmarks/src/arithmetic.rs",
+    "benchmarks/tests/verify_fixture_parsing.rs",
+    "docs/ci/ci-lane-whitelist.md",
+    "docs/guides/PERFORMANCE_BENCHMARKING.md",
+    "xtask/src/main.rs",
+    "xtask/src/policy/no_panic.rs",
+]
+forbidden_seams = [
+    ".github/workflows",
+    "Cargo.lock",
+    "docs/status/SUPPORT_TIERS.md",
+    "policy",
+    "runtime/src",
+    "tool/src",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#shared-language-schema"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

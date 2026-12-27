@@ -460,8 +460,7 @@ fn pure_parser_cancellation_works() {
     let mut parser = Parser::new();
     parser.set_language(test_language()).unwrap();
 
-    let cancel = AtomicBool::new(true);
-    parser.set_cancellation_flag(Some(&cancel as *const AtomicBool));
+    parser.set_cancellation_flag(Some(std::sync::Arc::new(AtomicBool::new(true))));
 
     let result = parser.parse_string("1 + 2");
     assert!(

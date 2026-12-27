@@ -9,7 +9,7 @@ use self::actions::{add_action_with_conflict, normalize_action_table};
 use self::augmentation::augment_grammar;
 use self::metadata::{build_external_scanner_states, build_symbol_metadata};
 use self::precedence::{
-    PrecDecision, build_prec_tables, decide_reduce_reduce, decide_with_precedence,
+    PrecDecision, ShiftItems, build_prec_tables, decide_reduce_reduce, decide_with_precedence,
 };
 use self::symbols::{
     SymbolPartitions, build_nonterminal_to_index, build_reverse_symbol_index, build_symbol_index,
@@ -326,16 +326,19 @@ pub fn build_lr1_automaton(
         // Only resolve a shift if all remaining reductions agree. A tie
         // in level need not imply a tie in associativity.
         if let Some(s) = first_shift {
-            let shifted = collection
-                .kernel(s)
-                .filter(|_| !extra_loops.contains(&(state_idx, symbol_idx)));
+            let shift = collection
+                .cores(StateId(state_idx as u16))
+                .zip(collection.cores(s))
+                .filter(|_| !extra_loops.contains(&(state_idx, symbol_idx)))
+                .map(|(source, shifted)| ShiftItems {
+                    source,
+                    shifted,
+                    rules: &indexed_rules,
+                });
             let mut decisions = cell.iter().filter_map(|a| match a {
-                Action::Reduce(r) => Some(decide_with_precedence(
-                    symbol_idx,
-                    r.0,
-                    &prec_tables,
-                    shifted.as_ref(),
-                )),
+                Action::Reduce(r) => {
+                    Some(decide_with_precedence(symbol_idx, r.0, &prec_tables, shift))
+                }
                 _ => None,
             });
             let Some(first) = decisions.next() else {

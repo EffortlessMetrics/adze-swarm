@@ -10,7 +10,7 @@
 # Example
 
 With `pure-rust` enabled, [`Tree::root_node`](crate::parser_v4::Tree::root_node)
-returns a borrowed [`Node`](crate::node::Node). This example checks child
+returns [a borrowed node](crate::node::Node). This example checks child
 ranges using the grammar from [`Parser::with_arena_capacity`](crate::parser_v4::Parser::with_arena_capacity).
 
 ```

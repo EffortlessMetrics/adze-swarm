@@ -1,8 +1,10 @@
-use adze_tool::grammar_js::{GrammarJsConverter, GrammarJsParserV3};
-use anyhow::Result;
+use anyhow::{Result, ensure};
+
+use crate::test_grammars::check_grammar_js;
 
 pub fn test_local_grammars() -> Result<()> {
     println!("Testing local grammar files...\n");
+    let mut failed = vec![];
 
     // Test 1: Simple arithmetic grammar
     let arithmetic_grammar = r#"
@@ -27,7 +29,9 @@ module.exports = grammar({
 });
 "#;
 
-    test_grammar_string("arithmetic", arithmetic_grammar)?;
+    if !test_grammar_string("arithmetic", arithmetic_grammar)? {
+        failed.push("arithmetic");
+    }
 
     // Test 2: C-style grammar with precedence
     let c_style_grammar = r#"
@@ -176,9 +180,11 @@ function commaSep(rule) {
 }
 "#;
 
-    test_grammar_string("c_style", c_style_grammar)?;
+    if !test_grammar_string("c_style", c_style_grammar)? {
+        failed.push("c_style");
+    }
 
-    // Test 3: Grammar with externals (should parse but not build)
+    // Test 3: Grammar with externals
     let python_style_grammar = r#"
 module.exports = grammar({
   name: 'python_style',
@@ -224,63 +230,46 @@ module.exports = grammar({
 });
 "#;
 
-    test_grammar_string("python_style", python_style_grammar)?;
+    if !test_grammar_string("python_style", python_style_grammar)? {
+        failed.push("python_style");
+    }
 
-    println!("\nLocal grammar tests complete!");
+    ensure!(
+        failed.is_empty(),
+        "No parser built for: {}",
+        failed.join(", ")
+    );
+    println!("A parser was built from every local grammar.");
     Ok(())
 }
 
-fn test_grammar_string(name: &str, content: &str) -> Result<()> {
-    println!("Testing {} grammar...", name);
+/// Build a parser from the grammar text. Returns whether every step passed.
+fn test_grammar_string(name: &str, content: &str) -> Result<bool> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("grammar.js");
+    std::fs::write(&path, content)?;
 
-    // Parse
-    let mut parser = GrammarJsParserV3::new(content.to_string());
-    match parser.parse() {
-        Ok(grammar_js) => {
-            println!("  ✅ Parsed successfully");
-            println!("    Rules: {}", grammar_js.rules.len());
+    let check = check_grammar_js(&path);
+    match &check.error {
+        None => println!("✅ {name}: parser built"),
+        Some(error) => println!("❌ {name}: {error}"),
+    }
+    Ok(check.build_success)
+}
 
-            // Check features
-            let mut features = vec![];
-            if !grammar_js.externals.is_empty() {
-                features.push(format!("externals({})", grammar_js.externals.len()));
-            }
-            if grammar_js.word.is_some() {
-                features.push("word".to_string());
-            }
-            if !grammar_js.conflicts.is_empty() {
-                features.push("conflicts".to_string());
-            }
-            if !features.is_empty() {
-                println!("    Features: {}", features.join(", "));
-            }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_grammars::fixtures::{BUILDS, UNREADABLE};
 
-            // Convert to IR
-            let converter = GrammarJsConverter::new(grammar_js);
-            match converter.convert() {
-                Ok(ir) => {
-                    println!("  ✅ Converted to IR");
-                    println!(
-                        "    IR rules: {}, tokens: {}",
-                        ir.rules.len(),
-                        ir.tokens.len()
-                    );
-
-                    // For grammars with externals, we expect build to fail
-                    if !ir.externals.is_empty() {
-                        println!("  ⚠️  Has external scanner - build would fail at runtime");
-                    }
-                }
-                Err(e) => {
-                    println!("  ❌ Convert failed: {}", e);
-                }
-            }
-        }
-        Err(e) => {
-            println!("  ❌ Parse failed: {}", e);
-        }
+    #[test]
+    fn failed_grammar_is_reported() {
+        assert!(test_grammar_string("good", BUILDS).unwrap());
+        assert!(!test_grammar_string("bad", UNREADABLE).unwrap());
     }
 
-    println!();
-    Ok(())
+    #[test]
+    fn local_grammars_build() {
+        test_local_grammars().unwrap();
+    }
 }

@@ -131,7 +131,7 @@ fn test_incremental_edit_simple() {
 }
 #[test]
 fn test_incremental_edit_into_ambiguity() {
-    compare("x = 1 + 2", 9..9, " * 3", false, 2);
+    compare("x = 1", 0..5, "def foo():\n    return 1", false, 3);
 }
 #[test]
 fn test_incremental_edit_multi_line() {
@@ -139,7 +139,11 @@ fn test_incremental_edit_multi_line() {
 }
 #[test]
 fn test_incremental_glr_fork_tracking() {
-    compare("x = 1 + 2 * 3 + 4", 16..17, "5", true, 5);
+    compare("def foo():\n    return 1", 22..23, "2", true, 3);
+}
+#[test]
+fn operator_chain_has_one_reading() {
+    compare("x = 1 + 2 * 3 + 4", 16..17, "5", true, 1);
 }
 #[test]
 fn test_incremental_unicode() {

@@ -19,11 +19,11 @@ owned_seams = [
     "macro/src/snapshots/adze_macro__tests__struct_repeat__pure_rust.snap",
     "macro/src/snapshots/adze_macro__tests__struct_repeat_non_empty__pure_rust.snap",
     "macro/src/snapshots/adze_macro__tests__struct_with_skip_field__pure_rust.snap",
-    "runtime/src/__private/fields.rs",
     "runtime/tests/glr_streaming_lex_modes.rs",
     "runtime/tests/test_e2e_ambiguous_grammar_glr.rs",
 ]
 shared_seams = [
+    "runtime/src/__private/fields.rs",
     "macro/src/snapshots/adze_macro__tests__enum_with_named_field__pure_rust.snap",
     "macro/src/snapshots/adze_macro__tests__grammar_unboxed_field__pure_rust.snap",
     "macro/src/snapshots/adze_macro__tests__struct_extra__pure_rust.snap",
