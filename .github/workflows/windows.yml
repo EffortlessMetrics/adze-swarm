@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: true
 
 env:
@@ -48,8 +48,28 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.name }}
+      # Some tests build a small consumer offline from the locked packages.
+      - name: Fetch every locked dependency
+        run: cargo fetch --locked
       - name: Test
         run: cargo test --locked --no-fail-fast ${{ matrix.packages }}
+
+  scripts:
+    name: Release scripts
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6.0.2
+      - name: Test the installed-package checks
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          $failed = @()
+          foreach ($name in 'starter', 'config', 'timing') {
+            python -B "scripts/test_installed_$name.py" -v
+            if ($LASTEXITCODE -ne 0) { $failed += $name }
+          }
+          if ($failed) { throw "Failed: $($failed -join ', ')" }
 
   journey:
     name: New user journey

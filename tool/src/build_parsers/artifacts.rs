@@ -64,9 +64,14 @@ mod tests {
 
     #[test]
     fn required_artifact_errors_keep_the_destination_and_io_error() {
-        for path in ["parser.c", "fixture.json", "tree_sitter/parser.h"] {
+        for path in [
+            &["parser.c"][..],
+            &["fixture.json"],
+            &["tree_sitter", "parser.h"],
+        ] {
             let root = tempfile::tempdir().unwrap();
-            let blocked = root.path().join("grammar_fixture").join(path);
+            let mut blocked = root.path().join("grammar_fixture");
+            blocked.extend(path);
             std::fs::create_dir_all(&blocked).unwrap();
             let sentinel = blocked.join("retain");
             std::fs::write(&sentinel, "other owner").unwrap();
