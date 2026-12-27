@@ -40,6 +40,7 @@ use types::{Lexer, StackEntry};
 pub use types::{ParseError, ParseResult, ParsedNode, ParsedNodeBuilder};
 
 use std::ffi::{CStr, c_char, c_void};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 // Import ABI types from tablegen
@@ -276,7 +277,7 @@ pub struct Parser {
     language: Option<&'static TSLanguage>,
     stack: Vec<StackEntry>,
     timeout_micros: u64,
-    cancellation_flag: Option<*const AtomicBool>,
+    cancellation_flag: Option<Arc<AtomicBool>>,
     lexer: Option<Lexer>,
     // An invalid successful callback terminates this parse. The final
     // raw error carries its byte position, even after prior recovery.
@@ -412,13 +413,12 @@ impl Parser {
         self.timeout_micros = timeout;
     }
 
-    /// Sets an atomic flag that, when set to `true`, cancels the current parse.
+    /// Sets a shared flag that cancels a parse once it becomes `true`.
     ///
-    /// # Safety
-    ///
-    /// The caller must ensure the pointed-to [`AtomicBool`] outlives the parse
-    /// operation.
-    pub fn set_cancellation_flag(&mut self, flag: Option<*const AtomicBool>) {
+    /// Keep a clone of the [`Arc`] to cancel from another thread. The parser
+    /// holds the flag until it is replaced or cleared with `None`, so later
+    /// parses observe it too.
+    pub fn set_cancellation_flag(&mut self, flag: Option<Arc<AtomicBool>>) {
         self.cancellation_flag = flag;
     }
 
@@ -555,11 +555,9 @@ impl Parser {
     }
 
     fn cancelled(&self) -> bool {
-        // SAFETY: `flag` is a raw pointer to an AtomicBool provided by the caller.
-        // The caller guarantees the pointer remains valid for the duration of the parse.
-        // Relaxed ordering is sufficient for a cancellation check.
         self.cancellation_flag
-            .is_some_and(|flag| unsafe { (*flag).load(Ordering::Relaxed) })
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
     }
 
     /// Run the parse loop, recording what a later parse needs.

@@ -462,7 +462,7 @@ mod serialization {
     use super::*;
     use adze::serialization::{
         BinaryDecodeError, BinarySerializer, CompactSerializer, SExpressionSerializer,
-        TreeSerializer, parse_sexpr, tree_to_json,
+        TreeSerializer, node_to_json, parse_sexpr, tree_to_json,
     };
 
     #[test]
@@ -521,9 +521,37 @@ mod serialization {
             let text = compact.serialize_tree(&shallow).unwrap();
             assert_eq!(text.matches("\"t\"").count(), 1);
             assert!(full.serialize_tree(&shallow).is_err());
+        });
+    }
 
-            let value = tree_to_json(&accepted.root, b"1", grammar::language());
+    #[test]
+    fn test_nested_values_refuse_only_past_the_depth_limit() {
+        // Comparing and dropping these values recurses once per level.
+        with_stack(2048, || {
+            let language = grammar::language();
+            let serializer = TreeSerializer::new(b"1");
+            let mut root = node(0, 1, vec![]);
+            for _ in 1..1024 {
+                root = node(0, 1, vec![root]);
+            }
+            let value = tree_to_json(&root, b"1", language).unwrap();
             assert_eq!(value["children"][0]["end_byte"], 1);
+            assert_eq!(value, node_to_json(&root, b"1", language).unwrap());
+            let serialized = serializer.serialize_node(&root).unwrap();
+            assert_eq!(serialized.children[0].end_byte, 1);
+
+            for levels in [1, 200_000] {
+                for _ in 0..levels {
+                    root = node(0, 1, vec![root]);
+                }
+                for error in [
+                    tree_to_json(&root, b"1", language).unwrap_err(),
+                    node_to_json(&root, b"1", language).unwrap_err(),
+                    serializer.serialize_node(&root).unwrap_err(),
+                ] {
+                    assert!(error.to_string().contains("1024 levels"), "{error}");
+                }
+            }
         });
     }
 

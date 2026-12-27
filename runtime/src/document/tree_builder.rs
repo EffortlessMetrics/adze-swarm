@@ -1,6 +1,6 @@
 //! Build preorder node records and contiguous outgoing edges without recursion.
 
-use super::diagnostics::is_error_parse_node;
+use super::source_nodes::{SourceNode, SourceNodes};
 use super::source_position::SourceLineIndex;
 use super::*;
 use std::collections::HashMap;
@@ -8,13 +8,13 @@ use std::num::NonZeroUsize;
 
 impl NodeFlags {
     /// Classify a selected node before the postorder propagation of child errors.
-    pub(crate) fn from_parse_node(
+    fn from_source_node(
         language: &LanguageMetadata,
-        node: &ParseNode,
+        node: &SourceNode,
         root_has_errors: bool,
     ) -> Self {
         let kind = language.display_kind(node.symbol_id, node.alias_symbol_id);
-        let error = is_error_parse_node(node);
+        let error = node.is_error;
         Self {
             named: kind.is_some_and(NodeKind::is_named),
             visible: kind.is_some_and(NodeKind::is_visible),
@@ -22,7 +22,7 @@ impl NodeFlags {
             terminal: kind.is_some_and(NodeKind::is_terminal),
             supertype: kind.is_some_and(NodeKind::is_supertype),
             error,
-            missing: error && node.start_byte == node.end_byte,
+            missing: error && node.bytes.start == node.bytes.end,
             has_error: error || root_has_errors,
         }
     }
@@ -34,23 +34,40 @@ pub(super) fn build_flat_tree(
     language: &LanguageMetadata,
     error_count: usize,
 ) -> SyntaxTree {
-    build_from_index(root, &SourceLineIndex::new(source), language, error_count)
+    build_from_index(
+        &SourceNodes::from_parse_node(root),
+        &SourceLineIndex::new(source),
+        language,
+        error_count,
+    )
 }
 
 pub(super) fn build_vector_tree(
-    root: &mut ParseNode,
+    source: &mut SourceNodes<'_>,
     positions: &SourceLineIndex,
     language: &LanguageMetadata,
     program: &crate::generated_schema::GeneratedFieldProjectionV1,
 ) -> SyntaxTree {
-    let vectors = vector_fields::prepare(root, program, language, positions);
-    let mut tree = build_from_index(root, positions, language, 0);
+    let (vectors, node_count) = vector_fields::prepare(source, program, language, positions);
+    let mut tree = build_nodes(source, node_count, positions, language, 0);
     tree.vectors = vectors;
     tree
 }
 
 pub(super) fn build_from_index(
-    root: &ParseNode,
+    source: &SourceNodes<'_>,
+    positions: &SourceLineIndex,
+    language: &LanguageMetadata,
+    error_count: usize,
+) -> SyntaxTree {
+    build_nodes(source, source.len(), positions, language, error_count)
+}
+
+/// `node_count` is the number of rows below the root, including it. The
+/// document keeps these tables, so they should not reserve room for others.
+fn build_nodes(
+    source: &SourceNodes<'_>,
+    node_count: usize,
     positions: &SourceLineIndex,
     language: &LanguageMetadata,
     error_count: usize,
@@ -65,14 +82,25 @@ pub(super) fn build_from_index(
         fields.entry(field.as_str()).or_insert(id);
     }
 
-    let mut nodes = Vec::new();
-    let mut edges: Vec<EdgeRecord> = Vec::new();
-    let mut links = Vec::new();
-    let mut pending = vec![(root, None::<NonZeroUsize>)];
-    while let Some((node, incoming)) = pending.pop() {
+    let field_ids: Vec<_> = source
+        .field_names()
+        .iter()
+        .map(|name| fields.get(name).copied())
+        .collect();
+
+    let mut nodes = Vec::with_capacity(node_count);
+    let mut edges: Vec<EdgeRecord> = Vec::with_capacity(node_count.saturating_sub(1));
+    let mut links = Vec::with_capacity(node_count);
+    let mut pending = vec![(source.root(), None::<NonZeroUsize>)];
+    let mut line = 0;
+    while let Some((row, incoming)) = pending.pop() {
         #[cfg(test)]
         PREORDER_VISITS.with(|visits| visits.set(visits.get().saturating_add(1)));
 
+        let Some(node) = source.node(row) else {
+            continue;
+        };
+        let children = source.children(row);
         let id = NodeId::new(nodes.len());
         if let Some(index) = incoming {
             edges[index.get() - 1].child_id = id;
@@ -81,11 +109,11 @@ pub(super) fn build_from_index(
         nodes.push(NodeRecord {
             visible_id,
             grammar_id: node.symbol_id,
-            byte_range: node.start_byte..node.end_byte,
-            point_range: positions.point_range(node.start_byte..node.end_byte),
-            edge_range: EdgeRange::new(edges.len(), node.children.len()),
+            byte_range: node.bytes.clone(),
+            point_range: positions.point_range_near(node.bytes.clone(), &mut line),
+            edge_range: EdgeRange::new(edges.len(), children.len()),
             alias_symbol_id: node.alias_symbol_id,
-            flags: NodeFlags::from_parse_node(
+            flags: NodeFlags::from_source_node(
                 language,
                 node,
                 incoming.is_none() && error_count > 0,
@@ -99,15 +127,21 @@ pub(super) fn build_from_index(
         // Allocate each parent's edges together. The child fills in its own
         // preorder id on arrival, after all preceding subtrees have finished.
         let base = pending.len();
-        for (child_index, child) in node.children.iter().enumerate() {
-            let name = child.field_name.as_deref();
-            let field_id = name.and_then(|name| fields.get(name).copied());
+        for (child_index, &child) in children.iter().enumerate() {
+            let field_id = source
+                .node(child)
+                .and_then(|child| child.field)
+                .and_then(|field| field_ids.get(field).copied().flatten());
             edges.push(EdgeRecord {
                 parent_id: id,
                 child_id: NodeId::new(0), // the root is never an edge target
                 child_index,
                 field_id,
-                unresolved_field_name: name.filter(|_| field_id.is_none()).map(Box::from),
+                unresolved_field_name: field_id
+                    .is_none()
+                    .then(|| source.field_name(child))
+                    .flatten()
+                    .map(Box::from),
             });
             pending.push((child, NonZeroUsize::new(edges.len())));
         }
@@ -122,6 +156,7 @@ pub(super) fn build_from_index(
         links[parent].subtree_end = links[parent].subtree_end.max(links[child].subtree_end);
         nodes[parent].flags.has_error |= nodes[child].flags.has_error;
     }
+    debug_assert_eq!(nodes.len(), node_count);
     let tree = SyntaxTree {
         root_id: NodeId::new(0),
         nodes,

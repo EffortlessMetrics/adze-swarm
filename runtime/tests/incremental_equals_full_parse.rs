@@ -328,7 +328,7 @@ fn a_cancelled_parse_reports_no_reused_tree() {
     let root = parser.parse("1 - 2", None).root.unwrap();
     let tree = Tree::new(root, language, b"1 - 2");
     let cancelled = std::sync::atomic::AtomicBool::new(true);
-    parser.set_cancellation_flag(Some(&cancelled));
+    parser.set_cancellation_flag(Some(std::sync::Arc::new(cancelled)));
     for source in ["1 - 2", "1 - 23"] {
         let result = parser.parse(source, Some(&tree));
         assert!(result.root.is_none());
