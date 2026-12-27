@@ -210,7 +210,9 @@ pub fn variant_node<'tree>(mut node: Node<'tree>, name: &str) -> (Node<'tree>, &
             return (node, kind, 0);
         };
         let count = 1 + semantic.count();
-        if kind == "source_file" || kind.starts_with('_') || (kind == name && count == 1) {
+        // A root type can be named `source_file` itself. Then it is no wrapper.
+        let wrapper = kind == "source_file" && name != kind;
+        if wrapper || kind.starts_with('_') || (kind == name && count == 1) {
             node = first;
         } else {
             return (node, kind, count);

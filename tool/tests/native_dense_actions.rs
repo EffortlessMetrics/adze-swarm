@@ -55,6 +55,11 @@ serde_json = "1"
     )
     .unwrap();
     std::fs::write(
+        dir.join("src/source_file_root.rs"),
+        include_str!("fixtures/source_file_root_cases.rs"),
+    )
+    .unwrap();
+    std::fs::write(
         dir.join("src/alternatives.rs"),
         include_str!("fixtures/native_dense_actions/alternatives.rs"),
     )
@@ -111,6 +116,9 @@ serde_json = "1"
             String::from_utf8_lossy(&output.stderr)
         );
         let mut cases = vec![
+            "source_file_root::source_file_tests::a_struct_named_source_file_keeps_its_value",
+            "source_file_root::source_file_tests::an_enum_named_source_file_keeps_its_variant",
+            "source_file_root::source_file_tests::the_document_gives_the_same_value",
             "field_labels::label_tests::absent_references_leave_the_later_field_alone",
             "field_labels::label_tests::optional_operators_keep_their_own_matchers",
             "field_labels::label_tests::a_present_hidden_part_keeps_its_value",

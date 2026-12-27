@@ -577,7 +577,7 @@ impl AdzeDocument {
 
         // Convert only the extraction-target subtree from flat records: no
         // path replay, full-root conversion, or additional source scan.
-        let extraction_target = self.typed_ast_extraction_target();
+        let extraction_target = self.typed_ast_extraction_target(T::IS_SOURCE_FILE);
         let target_id = extraction_target
             .child_index
             .and_then(|child_index| {
@@ -656,9 +656,11 @@ impl AdzeDocument {
         })
     }
 
-    fn typed_ast_extraction_target(&self) -> TypedAstExtractionTarget {
+    /// The declared root type, inside the `source_file` rule that adze adds
+    /// unless the type has that name (`is_source_file`).
+    fn typed_ast_extraction_target(&self, is_source_file: bool) -> TypedAstExtractionTarget {
         let root = self.tree().root();
-        if root.kind_name() != Some("source_file") {
+        if is_source_file || root.kind_name() != Some("source_file") {
             return TypedAstExtractionTarget {
                 child_index: None,
                 provenance: Provenance::Node(root.node_id()),

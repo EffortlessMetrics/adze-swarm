@@ -83,6 +83,8 @@ cc = "1"
             include_str!("fixtures/tree_sitter_transforms/lib.rs"),
             "\n",
             include_str!("fixtures/field_label_cases.rs"),
+            "\n",
+            include_str!("fixtures/source_file_root_cases.rs"),
             "\ninclude!(\"native.rs\");\n"
         ),
     )?;
@@ -128,7 +130,7 @@ cc = "1"
         assert!(output.status.success(), "{backend}: {stdout}\n{stderr}");
         assert!(
             stdout.contains(
-                "test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
+                "test result: ok. 34 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
             ),
             "{backend}: {stdout}"
         );
@@ -172,6 +174,13 @@ cc = "1"
                 "absent_optional_does_not_convert_the_later_field",
             ]
             .map(|case| format!("label_tests::{case}")),
+        )
+        .chain(
+            [
+                "a_struct_named_source_file_keeps_its_value",
+                "an_enum_named_source_file_keeps_its_variant",
+            ]
+            .map(|case| format!("source_file_tests::{case}")),
         ) {
             let line = format!("test {case} ... ok");
             assert_eq!(

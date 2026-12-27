@@ -419,6 +419,12 @@ pub trait Extract<Output> {
     #[cfg(feature = "pure-rust")]
     const OPTIONAL_TUPLE_SLOT: bool = false;
 
+    /// Whether the type itself is named `source_file`. The document then has
+    /// no wrapper of that name around it.
+    #[cfg(feature = "pure-rust")]
+    #[doc(hidden)]
+    const IS_SOURCE_FILE: bool = false;
+
     /// Optional conflict hint, which defaults to `false`.
     ///
     /// A default value says nothing about conflicts in the decoded table.
@@ -1294,6 +1300,9 @@ impl<T: Extract<U>, U> Extract<Box<U>> for Box<T> {
     #[cfg(feature = "pure-rust")]
     const OPTIONAL_TUPLE_SLOT: bool = T::OPTIONAL_TUPLE_SLOT;
 
+    #[cfg(feature = "pure-rust")]
+    const IS_SOURCE_FILE: bool = T::IS_SOURCE_FILE;
+
     #[cfg(not(feature = "pure-rust"))]
     fn extract(
         node: Option<crate::tree_sitter::Node>,
@@ -1691,6 +1700,9 @@ impl<T: Extract<U>, U> Extract<Spanned<U>> for Spanned<T> {
 
     #[cfg(feature = "pure-rust")]
     const OPTIONAL_TUPLE_SLOT: bool = T::OPTIONAL_TUPLE_SLOT;
+
+    #[cfg(feature = "pure-rust")]
+    const IS_SOURCE_FILE: bool = T::IS_SOURCE_FILE;
 
     #[cfg(not(feature = "pure-rust"))]
     fn extract(

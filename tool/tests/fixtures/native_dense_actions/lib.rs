@@ -6,6 +6,9 @@ use std::collections::BTreeSet;
 mod field_labels {
     include!("field_labels.rs");
 }
+mod source_file_root {
+    include!("source_file_root.rs");
+}
 mod alternatives {
     include!("alternatives.rs");
 }

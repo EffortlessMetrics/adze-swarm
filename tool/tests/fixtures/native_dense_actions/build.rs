@@ -1370,6 +1370,15 @@ fn main() {
     )
     .unwrap();
     assert_eq!(labels.len(), 10);
+    let roots = adze_tool::build_parser_for_crate(
+        std::path::Path::new("src/source_file_root.rs"),
+        BuildOptions {
+            compress_tables: std::env::var_os("CARGO_FEATURE_GLR").is_some(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(roots.len(), 2);
     let alternatives = adze_tool::build_parser_for_crate(
         std::path::Path::new("src/alternatives.rs"),
         BuildOptions {

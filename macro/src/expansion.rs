@@ -1175,9 +1175,13 @@ fn generated_extract(
     kind: &str,
     body: proc_macro2::TokenStream,
 ) -> Item {
+    let is_source_file = (name == "source_file").then(|| {
+        quote! { const IS_SOURCE_FILE: bool = true; }
+    });
     let grammar_name = cfg!(feature = "pure-rust").then(|| {
         quote! {
             const GRAMMAR_NAME: &'static str = #grammar;
+            #is_source_file
         }
     });
     let c_provider = (!cfg!(feature = "pure-rust")).then(|| {
