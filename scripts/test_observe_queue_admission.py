@@ -204,6 +204,24 @@ class RealGit(unittest.TestCase):
         self.write("c", "conflicts with the base\n")
         self.assertEqual(self.codes(group, self.commit()), ["content_mismatch"])
 
+    def test_a_binary_conflict_cannot_match_the_older_group(self):
+        # Git keeps the base's file here, so the conflict's tree equals the group's.
+        self.git("checkout", "-q", "main")
+        Path("image").write_bytes(b"\0base")
+        self.base = self.commit()
+        group = self.squash(self.head)
+        self.git("checkout", "-q", "topic")
+        Path("image").write_bytes(b"\0topic")
+        self.assertEqual(self.codes(group, self.commit()), ["content_mismatch"])
+
+    def test_a_reworded_head_matches_by_content(self):
+        group = self.squash(self.head)
+        self.git("checkout", "-q", "topic")
+        self.git("commit", "-q", "--amend", "-m", "reworded")
+        reworded = self.git("rev-parse", "HEAD")
+        self.assertNotEqual(reworded, self.head)
+        self.assertEqual(self.codes(group, reworded), [])
+
 
 class Entrypoints(unittest.TestCase):
     def test_command_refuses_a_bad_event_and_writes_the_reason(self):

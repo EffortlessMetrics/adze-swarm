@@ -63,7 +63,10 @@ checker from main, not from the candidate.
 2. H is the live pull request head at the time of the run.
 3. Git merges H into the base again. The result must be the exact tree of G,
    and G must be a single commit on that base. A backdated commit or a
-   changed head cannot pass.
+   head with other content cannot pass, and neither can a merge conflict.
+   GitHub does not record which head it built G from, so a match proves the
+   same content, not the same commit. A head that changed only its commit
+   messages still matches.
 4. The run refuses a closed, draft or fork pull request, one with an
    unresolved review thread, and one where a reviewer with write access
    requests changes. A new finding therefore counts even when H is unchanged.

@@ -3,6 +3,8 @@
 H is the live pull request head, G is the integration commit GitHub built.
 The check rebuilds the merge of H into G's parent and requires G's exact tree.
 Queue ref suffixes, dates and commit counts are never used as identity.
+A match is about content: GitHub does not say which head it built G from, so
+a head that changed only its commit messages or history still matches.
 
 This reads GitHub and Git only. It runs no code from the candidate and
 changes no pull request, queue entry or setting. It does not verify local
@@ -127,20 +129,27 @@ def refusals(item: dict, live: dict, content: dict) -> list[dict]:
     return found
 
 
-def git(*args: str, ok=(0,)) -> str:
+def git(*args: str) -> str:
     result = subprocess.run(["git", *args], capture_output=True, text=True)
-    if result.returncode not in ok:
+    if result.returncode:
         raise Refused("live_state_unavailable", f"git {args[0]} failed")
     return result.stdout.strip()
 
 
 def integration(item: dict, head: str) -> dict:
-    """Rebuild the merge. A conflict prints a tree too, and it cannot match."""
-    merged = git("merge-tree", "--write-tree", item["base_sha"], head, ok=(0, 1)).splitlines()
+    """Rebuild the merge. A conflict has no expected tree.
+
+    Git prints a tree for a conflict too. For a binary file it keeps the base's
+    version, so that tree can equal an older group's.
+    """
+    merged = subprocess.run(["git", "merge-tree", "--write-tree", item["base_sha"], head],
+                            capture_output=True, text=True)
+    if merged.returncode not in (0, 1):
+        raise Refused("live_state_unavailable", "git merge-tree failed")
     return {
         "parents": git("rev-list", "--parents", "-n", "1", item["integration_sha"]).split()[1:],
         "tree": git("rev-parse", item["integration_sha"] + "^{tree}"),
-        "expected_tree": merged[0] if merged else None,
+        "expected_tree": merged.stdout.strip() if merged.returncode == 0 else None,
     }
 
 
