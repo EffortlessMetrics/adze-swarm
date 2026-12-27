@@ -958,7 +958,7 @@ jobs:
         timeout-minutes: 10
         run: |
           rustup toolchain install nightly-2026-11-12 --profile minimal --no-self-update
-          just check-api
+          just check-api check-api-inventory
 
       - name: Run supported proof (fmt + clippy + tests on 7 core crates)
         env:

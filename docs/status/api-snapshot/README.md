@@ -199,13 +199,14 @@ An all-features run is not a substitute for these per-profile snapshots.
 
 Install the [pinned nightly](#check-a-profile) and run `just check-api`
 from the repository root. To run the checks without Just, run these
-commands in order and check each exit code. The merge queue runs the same
-recipe, so a pull request that changes the public API without updating these
-files doesn't land.
+commands in order and check both exit codes. On Linux x86_64 also run
+`just check-api-inventory`, which compares the [release index](#check-release-packages).
+It fails on other hosts, because the index records its host. The merge queue
+runs both recipes, so a pull request that changes the public API without
+updating these files doesn't land.
 
 ```sh
 cargo run --locked -q -p xtask -- api-snapshot --all-profiles --check
-cargo run --locked -q -p xtask -- api-inventory --check
 cargo check --locked -p adze --lib --no-default-features
 ```
 
@@ -216,9 +217,7 @@ an extraction error. The command exits unsuccessfully if the classification
 or any profile fails. Review the listed checks and the individual errors
 above the summary.
 
-The second command compares the [release index](#check-release-packages).
-
-The third command compiles the compatibility module used when the
+The second command compiles the compatibility module used when the
 runtime has no backend features. Checking the library alone matters
 because test dependencies can enable `pure-rust`. This build check adds
 no snapshot or support tier. Applications that use generated grammars
