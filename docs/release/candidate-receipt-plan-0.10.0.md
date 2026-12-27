@@ -131,6 +131,41 @@ python3 -B scripts/run-required-test.py --label "Checkout first hour" -- \
   checkout_first_hour_journey_init_build_test_parse_query_diagnostics -- --exact --nocapture
 ```
 
+### Tests that the merge queue does not run
+
+The merge queue builds `adze` mostly with its default features. Test files
+that need `glr`, `query`, `serialization` or `ts-compat` report
+`running 0 tests` there, and a few suites are opt-in. A green merge group
+is therefore no evidence for them. Run these at `$C` on Linux.
+
+```bash
+set -euo pipefail
+cargo test --locked -p adze --all-features --no-fail-fast
+cargo test --locked --manifest-path example/Cargo.toml --no-fail-fast
+python3 -B scripts/run-required-test.py --label "Kept build directory" -- \
+  cargo test --locked -p adze-cli --test runner_build_dir_test
+python3 -B scripts/run-required-test.py --label "Outside consumer" -- \
+  cargo test --locked -p xtask --test api_consumer -- \
+  --ignored --exact isolated_generated_consumer
+python3 -B scripts/run-required-test.py --label "API change detection" -- \
+  cargo test --locked -p xtask --bin xtask -- \
+  --ignored --exact release_api::tests::isolated_compiler_mutations
+```
+
+In the first log, check that `generated_mutations_1071`, `query_document`,
+`query_schema_binding`, `query_validated_refusal`, `query_cursor_captures`,
+`upstream_query_differential`, `adze_document_alpha`, `recovery_matrix` and
+the `reliability_*` suites each report at least one passed test.
+
+Three workflows take a manual start. Each tests the commit of the ref it is
+started from, so check that the run's commit equals `$C`.
+
+| Workflow | Setting | Evidence for |
+| --- | --- | --- |
+| [Product Proof](../../.github/workflows/product-proof.yml) | lane `stable-with-upgrade` | Upgrade of the preserved 0.9.0 application on Linux and Windows (#1139) |
+| [Package-wide support proof](../../.github/workflows/package-wide-proof.yml) | none | All package-wide support commands (#1058) |
+| [Generated replay](../../.github/workflows/generated-replay.yml) | none | Seeded and mutated input on generated parsers (#879) |
+
 Any row whose owner issue (#1261/#1267 validator, #1270 journal wiring,
 #1187/#1066 custody, #880, #869, #915–#920) is still open at freeze stays
 `UNPROVED` in the receipt — command output for a sub-scope must not be
@@ -285,11 +320,11 @@ trial separate from fixed-runner evidence and package qualification.
 For the starter's rejected `1 + @`, inspect `commands/00000003/`.
 The request uses `cargo run --quiet --example parse -- "1 + @"` to keep Cargo
 progress out of stderr. Require a natural exit of 1, empty stdout and exactly
-two diagnostics, each with its source line and caret. The bad token spans
-bytes `4..5` and the missing operand at EOF spans `5..5`. The raw stream ends
+one diagnostic with its source line and caret. The bad token spans
+bytes `4..5`. The raw stream ends
 in a newline. Only the summary normalizes line endings and omits the last
-newline. An earlier receipt showing only the first diagnostic cannot prove
-this check.
+newline. An earlier receipt that also reports the end of the input comes
+from an older parser and cannot prove this check.
 
 Inspect each Cargo request in `intent.json`. The recorded `CARGO_BUILD_BUILD_DIR`
 and `CARGO_TARGET_DIR` must point to the same temporary directory for that

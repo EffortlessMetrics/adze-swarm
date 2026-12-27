@@ -29,7 +29,12 @@ fn syntax_fixture_and_edits_keep_the_first_literal_and_byte_range() {
         );
 
         let document = selected(|| py::parse_document(&source)).unwrap();
-        assert_eq!(document.outcome(), ParseOutcome::Failed);
+        // Only the LR route keeps the assignments around the broken header.
+        let outcome = match engine_dispatch_for_language(get_language()) {
+            EngineDispatch::DeterministicLr => ParseOutcome::Recovered,
+            _ => ParseOutcome::Failed,
+        };
+        assert_eq!(document.outcome(), outcome);
         assert_eq!(document.source_bytes(), source.as_bytes());
         let first = &document.diagnostics()[0];
         assert_eq!(first.byte_span(), span);
@@ -135,7 +140,7 @@ fn long_expression_never_returns_a_complete_prefix_or_typed_value() {
         _ => ParseOutcome::Recovered,
     };
     assert_eq!(document.outcome(), outcome);
-    assert_eq!(error.byte_span(), 264..265);
+    assert_eq!(error.byte_span(), 264..267);
     assert_eq!(&source[264..267], "for");
     assert!(matches!(error.reason, ParseErrorReason::UnexpectedToken(_)));
     assert!(error.expected.iter().any(|name| name == ","));

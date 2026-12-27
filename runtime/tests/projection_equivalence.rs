@@ -6,7 +6,8 @@
 //! separate parse-shaped products.
 //!
 //! The fixture manifest in `projection_equivalence/facts.rs` covers the generated
-//! arithmetic, object, optional, ambiguity, newline, recovery, comment and conversion cases.
+//! arithmetic, object, optional, ambiguity, newline, recovery, comment, scanner and
+//! conversion cases.
 //! A manual arithmetic table supplies the production alias. The generated
 //! examples do not provide one. Tree-sitter sees only the selected tree.
 //! `facts::MATRIX` records this suite's test names, external proof and
@@ -30,6 +31,10 @@ use adze::{
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
+
+#[path = "support/shown_children.rs"]
+mod shown_children;
+use shown_children::shown_children;
 
 #[path = "projection_equivalence/facts.rs"]
 mod facts;
@@ -207,7 +212,7 @@ fn diagnostic_document_and_json_projection_agree_for_recovered_input() {
     assert_eq!(parse_errors.len(), 1);
     assert_eq!(parse_errors[0].byte_span(), 3..3);
     assert_eq!(parse_errors[0].expected, ["number"]);
-    facts::FAILED_EOF.check(source, &document, &json, grammar::language());
+    facts::UNFINISHED.check(source, &document, &json, grammar::language());
 }
 
 #[test]
@@ -342,6 +347,48 @@ fn delimited_field_repeats_across_a_line_break() {
 }
 
 #[test]
+fn scanner_tokens_keep_their_fields_and_empty_ranges() {
+    use adze_example::scanned_outline::grammar;
+
+    let source = "ab\n  c\n";
+    let document = grammar::parse_document(source).unwrap();
+    facts::SCANNED.check(
+        source,
+        &document,
+        &document.to_json_value(),
+        grammar::language(),
+    );
+    let section = document.tree().root().child(0).unwrap();
+    let syntax = grammar::syntax::Section::cast(&document, section.node_id()).unwrap();
+    assert_same_node(syntax.line().unwrap(), section.child(1).unwrap());
+    assert_same_node(syntax.open().unwrap(), section.child(2).unwrap());
+    assert_same_node(syntax.close().unwrap(), section.child(7).unwrap());
+    let expected = grammar::Section {
+        title: "ab".into(),
+        line: grammar::Newline,
+        open: grammar::Indent,
+        item: "c".into(),
+        end: grammar::Newline,
+        close: grammar::Dedent,
+    };
+    assert_eq!(grammar::parse(source).unwrap(), expected);
+    assert_eq!(document.ast::<grammar::Section>().unwrap(), expected);
+
+    #[cfg(feature = "query")]
+    {
+        let pattern = "(Section open: (Indent) @open close: (Dedent) @close)";
+        let query = adze::query::compile_query_for_document(pattern, &document).unwrap();
+        let matches = query.matches_document(&document).unwrap();
+        assert_eq!(matches.len(), 1);
+        let captured: Vec<_> = matches[0].captures.iter().map(|c| c.node_id).collect();
+        assert_eq!(
+            captured,
+            [2, 7].map(|index| section.child(index).unwrap().node_id())
+        );
+    }
+}
+
+#[test]
 fn repeated_and_post_failure_parses_project_identically() {
     use adze_example::csv_list::grammar;
 
@@ -399,7 +446,7 @@ fn query_captures_name_the_same_document_nodes() {
         std::ops::Range<usize>,
         Option<&'static str>,
     );
-    let rows: [(&str, &[Capture]); 5] = [
+    let rows: [(&str, &[Capture]); 8] = [
         (
             "(Expr_Add left: (Expr) @left right: (Expr) @right)",
             &[
@@ -423,6 +470,21 @@ fn query_captures_name_the_same_document_nodes() {
         (
             r#"(Expr_Mul "*") @product"#,
             &[("product", 7, "Expr_Mul", 2..5, None)],
+        ),
+        (
+            r#""+" @operator"#,
+            &[("operator", 5, r#""+""#, 1..2, Some("operator"))],
+        ),
+        (
+            "(Expr_Mul left: (_) @named operator: _ @any)",
+            &[
+                ("named", 8, "Expr", 2..3, Some("left")),
+                ("any", 10, r#""*""#, 3..4, Some("operator")),
+            ],
+        ),
+        (
+            "[(Expr_Mul) \"-\"] @alternative",
+            &[("alternative", 7, "Expr_Mul", 2..5, None)],
         ),
     ];
     for (pattern, expected) in rows {
@@ -468,13 +530,8 @@ fn query_captures_name_the_same_document_nodes() {
     }
 
     // The gap recorded in `facts::MATRIX`: these forms do not compile, so no
-    // capture exists to compare. A literal is not a pattern of its own.
-    for pattern in [
-        "(_) @any",
-        "(ERROR) @error",
-        "(MISSING) @missing",
-        r#""+" @operator"#,
-    ] {
+    // capture exists to compare.
+    for pattern in ["(ERROR) @error", "(MISSING) @missing"] {
         assert!(
             compile_query_for_document(pattern, &document).is_err(),
             "{pattern} now compiles; give it a capture row"
@@ -582,7 +639,7 @@ fn matrix_names_every_test_and_every_gap() {
         ("repeated runs and reuse after a failure", false),
         ("one conversion per typed projection", false),
         ("query captures beyond named kinds and fields", true),
-        ("external scanner", true),
+        ("external scanner", false),
     ];
     let listed: Vec<&str> = MATRIX.iter().map(|(family, _)| *family).collect();
     let expected: Vec<&str> = required.iter().map(|(family, _)| *family).collect();
@@ -756,38 +813,25 @@ fn assert_ts_node_matches_document(
     assert_eq!(ts_node.is_error(), document_node.is_error());
     assert_eq!(ts_node.is_missing(), document_node.is_missing());
     assert_eq!(ts_node.has_error(), document_node.has_error());
-    assert_eq!(ts_node.child_count(), document_node.child_count());
+    let shown = shown_children(&document_node);
+    assert_eq!(ts_node.child_count(), shown.len());
     assert_eq!(
         ts_node.named_child_count(),
-        (0..document_node.child_count())
-            .filter_map(|index| document_node.child(index))
-            .filter(AdzeNode::is_named)
-            .count()
+        shown.iter().filter(|(child, _)| child.is_named()).count()
     );
 
-    for child_index in 0..document_node.child_count() {
-        assert_eq!(
-            ts_node.field_name_for_child(child_index),
-            document_node.field_name_for_child(child_index)
-        );
+    for (child_index, (document_child, edge)) in shown.into_iter().enumerate() {
+        assert_eq!(ts_node.field_name_for_child(child_index), edge.field_name());
         assert_eq!(
             ts_node
                 .field_id_for_child(child_index)
                 .map(|field_id| field_id.get()),
-            document_node
-                .field_id_for_child(child_index)
-                .map(|field_id| field_id.get())
+            edge.field_id().map(|field_id| field_id.get())
         );
-        let document_child = document_node
-            .child(child_index)
-            .expect("document child should resolve");
         let ts_child = ts_node
             .child(child_index)
             .expect("Tree-sitter projection child should resolve");
-        assert_eq!(
-            ts_child.field_name(),
-            document_node.field_name_for_child(child_index)
-        );
+        assert_eq!(ts_child.field_name(), edge.field_name());
         assert_ts_node_matches_document(document_child, ts_child, source);
     }
 }
@@ -858,6 +902,25 @@ fn glr_reduce_reduce_document_ambiguity_matches_json() {
     let again = grammar::parse_document(source).unwrap();
     assert_eq!(again.ambiguities(), document.ambiguities());
     assert_eq!(again.ast::<grammar::Choice>().unwrap(), selected);
+}
+
+#[cfg(feature = "glr")]
+#[test]
+fn glr_score_selects_the_declaration_in_every_projection() {
+    use adze_example::dynamic_precedence::grammar::{self, Name, Statement};
+
+    let source = "a*b;";
+    let document = grammar::parse_document(source).unwrap();
+    facts::SCORED.check(
+        source,
+        &document,
+        &document.to_json_value(),
+        grammar::language(),
+    );
+    let name = |text: &str| Name { text: text.into() };
+    let expected = Statement::Declare(name("a"), (), name("b"), ());
+    assert_eq!(grammar::parse(source).unwrap(), expected);
+    assert_eq!(document.ast::<Statement>().unwrap(), expected);
 }
 
 #[cfg(feature = "glr")]

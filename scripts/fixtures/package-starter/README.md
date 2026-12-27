@@ -47,20 +47,20 @@ serialization dependencies for that parser (for example, `postcard`).
 3. The original three tests passed before the script added `consumer.rs`.
    The example printed the exact precedence tree and rejected invalid input
    with a byte range, source line and caret. Three new tests compare typed
-   values and document trees, check failed and recovered syntax including
+   values and document trees, check recovered syntax including
    UTF-8 and CRLF, and distinguish integer conversion errors from syntax errors.
 4. `adze parse src/grammar.rs INPUT --output document-json` ran from the
    starter with the installed binary. For `1 + 2 * 3` the document places
    multiplication inside addition. For `1 + @` the command exits successfully
-   because it produced a document. The document reports a failed parse and
-   two diagnostics at bytes `4..5` and `5..5`.
+   because it produced a document. The document reports a recovered parse
+   and one diagnostic at bytes `4..5`.
 5. The same starter and target directory went through four grammar states.
    Subtraction first fails, then parses after an edit saved with LF.
    The broken and repaired grammars use CRLF on both hosts. The missing
    operand type `MissingOperand880` must break the build with exit 101.
    The diagnostic must point at its first character in `src/grammar.rs`.
    The repair accepts both `-` and a new `~` alias, catching a stale parser.
-   The installed CLI reports a recovered document and two diagnostics
+   The installed CLI reports a recovered document and one diagnostic
    for `9 ~ 2` before the repair. The same input must produce a clean
    subtraction tree with the new operator after the repair. The checks cover
    token kinds, source spans, error flags, messages and diagnostic locations.

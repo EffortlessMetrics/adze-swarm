@@ -367,7 +367,7 @@ impl<'a> QueryParser<'a> {
             "match" | "not-match" => {
                 let capture_id = self.parse_predicate_capture(capture_names)?;
                 let pattern = self.parse_string()?;
-                if let Err(error) = compile_full_string_regex(&pattern) {
+                if let Err(error) = regex::Regex::new(&pattern) {
                     return Err(QueryError::InvalidPredicate(format!(
                         "{predicate_name}? has an invalid regex: {error}"
                     )));
@@ -612,6 +612,7 @@ impl QueryCursor {
             node_stack: vec![(root, 0)],
             max_depth: self.max_depth,
             captures: Vec::new(),
+            regexes: HashMap::new(),
         }
     }
 }
@@ -624,7 +625,10 @@ struct QueryMatches<'a> {
     pattern_index: usize,
     node_stack: Vec<(&'a Subtree, usize)>,
     max_depth: Option<usize>,
-    captures: Vec<QueryCapture>,
+    /// The nodes captured so far. A match copies them once it is complete.
+    captures: Vec<(u32, &'a Subtree)>,
+    /// Compiled `#match?` patterns. One that is not valid has no regex.
+    regexes: HashMap<&'a str, Option<regex::Regex>>,
 }
 
 /// Pairs of pattern and node child from which matching has failed.
@@ -742,7 +746,14 @@ impl<'a> QueryMatches<'a> {
                     // Found a match!
                     let result = QueryMatch {
                         pattern_index: self.pattern_index,
-                        captures: self.captures.clone(),
+                        captures: self
+                            .captures
+                            .iter()
+                            .map(|&(index, subtree)| QueryCapture {
+                                index,
+                                subtree: subtree.clone(),
+                            })
+                            .collect(),
                     };
 
                     // Continue searching from children
@@ -779,10 +790,7 @@ impl<'a> QueryMatches<'a> {
         if let Some(ref capture_name) = pattern.capture
             && let Some(&capture_id) = self.query.capture_names.get(capture_name)
         {
-            self.captures.push(QueryCapture {
-                index: capture_id,
-                subtree: node.clone(),
-            });
+            self.captures.push((capture_id, node));
         }
 
         // Match children
@@ -954,14 +962,15 @@ impl<'a> QueryMatches<'a> {
 
     /// Whether every predicate the pattern names holds. An index with no
     /// predicate behind it is a malformed query, and never holds.
-    fn check_predicates(&self, pattern: &Pattern) -> bool {
+    fn check_predicates(&mut self, pattern: &Pattern) -> bool {
+        let query = self.query;
         pattern.predicate_indices.iter().all(|&index| {
-            let predicate = self.query.predicates.get(index);
+            let predicate = query.predicates.get(index);
             predicate.is_some_and(|predicate| self.check_predicate(predicate))
         })
     }
 
-    fn check_predicate(&self, predicate: &Predicate) -> bool {
+    fn check_predicate(&mut self, predicate: &'a Predicate) -> bool {
         match predicate {
             Predicate::Equal(capture_ids) => self.all_equal(capture_ids) == Some(true),
             Predicate::NotEqual(capture_ids) => self.all_equal(capture_ids) == Some(false),
@@ -997,9 +1006,13 @@ impl<'a> QueryMatches<'a> {
     /// Whether every occurrence matches in full, or `None` when any text is
     /// unavailable. The parser refuses an invalid pattern. A hand-built one
     /// is unavailable too.
-    fn all_match(&self, capture_id: u32, pattern: &str) -> Option<bool> {
+    fn all_match(&mut self, capture_id: u32, pattern: &'a str) -> Option<bool> {
         let texts = self.capture_texts(capture_id)?;
-        let regex = compile_full_string_regex(pattern).ok()?;
+        let regex = self
+            .regexes
+            .entry(pattern)
+            .or_insert_with(|| regex::Regex::new(pattern).ok())
+            .as_ref()?;
         Some(texts.iter().all(|text| regex.is_match(text)))
     }
 
@@ -1010,8 +1023,8 @@ impl<'a> QueryMatches<'a> {
         let texts: Vec<_> = self
             .captures
             .iter()
-            .filter(|capture| capture.index == capture_id)
-            .map(|capture| source.get(capture.subtree.start_byte..capture.subtree.end_byte))
+            .filter(|(index, _)| *index == capture_id)
+            .map(|(_, subtree)| source.get(subtree.start_byte..subtree.end_byte))
             .collect::<Option<_>>()?;
         (!texts.is_empty()).then_some(texts)
     }
@@ -1022,23 +1035,6 @@ impl<'a> QueryMatches<'a> {
             self.node_stack.push((child, depth));
         }
     }
-}
-
-/// Compile `pattern` so the regex operation itself requires a full-string
-/// match. `\A`/`\z` are absolute anchors, unaffected by multiline flags
-/// inside the pattern, and the non-capturing group keeps alternation and
-/// lazy quantifiers inside the anchors so the engine can backtrack into a
-/// longer alternative (for example `a|ab` on `"ab"`).
-pub(crate) fn compile_full_string_regex(pattern: &str) -> Result<regex::Regex, regex::Error> {
-    // Validate the raw pattern before wrapping: interpolation alone can
-    // balance malformed syntax (for example `a)|(b` becomes the valid
-    // `\A(?:a)|(b)\z`, whose alternatives escape the anchors), turning a
-    // user error into a silently wrong matcher.
-    regex::Regex::new(pattern)?;
-    // A verbose pattern can end in a comment that swallows the closing group.
-    // The newline ends the comment, and verbose mode ignores it otherwise.
-    regex::Regex::new(&format!(r"\A(?:{pattern})\z"))
-        .or_else(|_| regex::Regex::new(&format!("\\A(?:{pattern}\n)\\z")))
 }
 
 /// Query parsing and execution errors
@@ -1237,10 +1233,11 @@ mod tests {
             ("#match? @b \"t.*\"", "one one", false),
             ("#not-match? @b \"t.*\"", "one one", true),
             ("#not-match? @b \"t.*\"", "one two", false),
-            // A regex must match the whole text.
+            // A regex can match anywhere in the text.
             ("#match? @b \"tw|two\"", "one two", true),
-            ("#match? @b \"tw\"", "one two", false),
-            ("#not-match? @b \"tw\"", "one two", true),
+            ("#match? @b \"w\"", "one two", true),
+            ("#match? @b \"^w\"", "one two", false),
+            ("#not-match? @b \"w\"", "one two", false),
             // Predicate text can hold any characters, also before another one.
             ("#any-of? @b \"你好界\"", "one 你好界", true),
             (

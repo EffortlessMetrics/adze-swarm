@@ -24,6 +24,10 @@ For the local contributor-facing boundary, see
 
 ## Importing Tree-sitter Grammars
 
+There are two separate tools. `adze-gen generate` builds a Rust parser from a
+`grammar.js` file. See [importing grammar.js](tree-sitter-compatibility.md#importing-grammarjs)
+for the grammars that were compared with Tree-sitter and what differs.
+
 The experimental [ts-bridge](../../tools/ts-bridge/README.md) extracts
 parse tables from a compiled grammar. It produces JSON for inspection.
 The [interop smoke checks](../status/SUPPORT_TIERS.md) are advisory.

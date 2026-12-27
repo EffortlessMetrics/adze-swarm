@@ -14,6 +14,10 @@ use adze_ir::{Grammar, Rule, Symbol, SymbolId, TokenPattern};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 
+// Tests and an example include this file by path.
+#[path = "glr_validation/classes.rs"]
+mod classes;
+
 /// Detailed error information with suggestions
 #[derive(Debug, Clone)]
 pub struct ValidationError {
@@ -111,8 +115,14 @@ pub struct GrammarStats {
     pub rule_count: usize,
     pub max_rule_length: usize,
     pub has_left_recursion: bool,
+    /// Whether the grammar is LL(1): one token of lookahead picks each rule.
+    /// False when validation found errors.
     pub is_ll1: bool,
+    /// Whether the grammar is LR(1) without help from precedence.
+    /// False when validation found errors.
     pub is_lr1: bool,
+    /// Whether a quick pattern check found a likely ambiguity. It can miss
+    /// some and can flag grammars that are LR(1).
     pub requires_glr: bool,
 }
 
@@ -1219,11 +1229,12 @@ impl GLRGrammarValidator {
             .max()
             .unwrap_or(0);
 
-        // Simple LL(1) check - no left recursion and no ambiguity
-        stats.is_ll1 = !stats.has_left_recursion && !stats.requires_glr;
-
-        // LR(1) can handle left recursion but not ambiguity
-        stats.is_lr1 = !stats.requires_glr;
+        if self.errors.is_empty()
+            && let Some(classes) = classes::classify(grammar)
+        {
+            stats.is_ll1 = classes.ll1;
+            stats.is_lr1 = classes.lr1;
+        }
     }
 
     fn generate_suggestions(&self, grammar: &Grammar, stats: &GrammarStats) -> Vec<String> {

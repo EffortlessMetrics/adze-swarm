@@ -85,10 +85,10 @@ live at the repository root and under [`docs/`](./docs/).
 
 | Document | Purpose |
 |----------|---------|
-| [PR_CLUSTER_MAP.md](./PR_CLUSTER_MAP.md) | Grouping of related in-flight PRs |
-| [PR_OVERLAP_MAP.md](./PR_OVERLAP_MAP.md) | Overlap between in-flight PRs |
-| [PR_QUEUE_PROGRESS.md](./PR_QUEUE_PROGRESS.md) | PR queue burn-down snapshot |
-| [CURRENT_FAILURE_MAP.md](./CURRENT_FAILURE_MAP.md) | Known-failure snapshot |
+| [PR_CLUSTER_MAP.md](./docs/archive/PR_CLUSTER_MAP.md) | Grouping of related in-flight PRs |
+| [PR_OVERLAP_MAP.md](./docs/archive/PR_OVERLAP_MAP.md) | Overlap between in-flight PRs |
+| [PR_QUEUE_PROGRESS.md](./docs/archive/PR_QUEUE_PROGRESS.md) | PR queue burn-down snapshot |
+| [CURRENT_FAILURE_MAP.md](./docs/archive/CURRENT_FAILURE_MAP.md) | Known-failure snapshot |
 
 ---
 

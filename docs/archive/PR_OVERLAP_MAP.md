@@ -1,5 +1,8 @@
 # PR Overlap Map
 
+> Archived. This list describes the pull requests that were open on
+> 2026-04-26. None of it is current.
+
 - Family overlaps:
   - GLR conflict semantics (`#388`, `#389`, `#390`) all target conflict-cell semantics in `adze-glr-core`.
   - parser_v4 fallback/diagnostics (`#404`, `#405`, `#406`, `#411`) all target conflict handling behavior for `parser_v4`.

@@ -219,13 +219,10 @@ fn unreachable_rule_produces_warning() {
         .build();
 
     let r = validate(&g);
-    // Unreachable symbols appear as UnusedToken warnings
-    assert!(
-        has_warning(&r, |w| matches!(
-            w,
-            ValidationWarning::UnusedToken { name, .. } if name.contains("orphan") || name.contains("b") || name.contains("rule_")
-        )) || has_warning(&r, |w| matches!(w, ValidationWarning::UnusedToken { .. }))
-    );
+    assert!(has_warning(&r, |w| matches!(
+        w,
+        ValidationWarning::UnreachableRule { name, .. } if name == "orphan"
+    )));
 }
 
 #[test]

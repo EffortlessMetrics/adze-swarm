@@ -1,6 +1,6 @@
 # Adze Friction Log
 
-**Last updated:** 2026-05-30
+**Last updated:** 2026-12-27
 
 If it happens twice, it's not "user error". It's friction we own until we remove it or document it well enough that it stops recurring.
 
@@ -18,10 +18,10 @@ If it happens twice, it's not "user error". It's friction we own until we remove
 | FR-006 | Macro | `Extract` trait signature mismatch in `pure-rust` mode | Compilation errors (E0053, E0308) in user code | Resolved | - |
 | FR-007 | Runtime | Lexer state pointer layout mismatch in `pure-rust` mode | Runtime `UnexpectedToken("end")` errors | Resolved | - |
 | FR-008 | Tooling | `just` has permission issues on some systems | Commands fail with `/run/user/1000/just` errors | Mitigated | - |
-| FR-009 | Dev loop | Workspace build is very slow (10+ min for full check) | Developers avoid full validation locally | Open | - |
+| FR-009 | Dev loop | Workspace build is very slow (10+ min for full check) | Developers avoid full validation locally | Mitigated | - |
 | FR-010 | Runtime | `runtime/src/pure_parser.rs` has parse errors | Blocks `cargo fmt` on entire workspace | Resolved | - |
 | FR-011 | Docs | `rustdoc::private_intra_doc_links` warning in runtime | Cosmetic noise in doc build | Resolved | - |
-| FR-012 | Publishing | No `cargo package` dry-run in CI | Broken publishes not caught early | Resolved | - |
+| FR-012 | Publishing | No `cargo package` dry-run in CI | Broken publishes not caught early | Open | - |
 | FR-013 | Tooling | No CLI binary yet (`adze check`, `adze stats`) | Grammar validation requires writing Rust | Resolved | - |
 | FR-014 | Runtime | Some `adze` runtime integration tests fail to compile | Stale API references in test files (Node, etc) | Resolved | - |
 | FR-015 | Testing | Feature matrix expected failure (`feature_profile_resolve_backend`) | 11/12 pass, 1 expected failure | Resolved | - |
@@ -32,7 +32,7 @@ If it happens twice, it's not "user error". It's friction we own until we remove
 | FR-020 | CI | `just ci-supported` formatting can hit Windows command-line length limits | Blocks the local supported proof on Windows | Resolved | `adze-swarm#157` |
 | FR-021 | CI | `just ci-supported` can flood local logs with per-test names on cold Windows runs | Makes the supported proof look less bounded and can create pipe/timeout artifacts in local runners | Mitigated | `ci-supported` uses quiet test harness output |
 | FR-022 | CI | Pure Rust PR lane can exhaust linker/debug pressure during supported crate tests | Creates noisy red advisory checks after the required gates pass | Mitigated | `.github/workflows/pure-rust-ci.yml` |
-| FR-023 | CI | `Supported Rust Gate` can exceed its 25-minute step timeout without a test failure | Blocks otherwise green source-of-truth PRs when the supported proof is slow | Mitigated | `.github/workflows/pr-gate.yml` |
+| FR-023 | CI | `Supported Rust Gate` can exceed its 25-minute step timeout without a test failure | Blocks otherwise green source-of-truth PRs when the supported proof is slow | Mitigated | `.github/workflows/em-ci-routed-rust.yml` |
 | FR-024 | PR process | Negative PR wording can still trigger GitHub issue auto-close keywords | Blocked trackers drift closed after merge and must be reopened manually | Mitigated | `.github/PULL_REQUEST_TEMPLATE.md`; `adze-swarm#601` |
 
 ---
@@ -164,20 +164,20 @@ microcrates do not return before release.
 **Area:** publishing
 **Symptom:** Publishing errors (missing files, bad metadata) are only discovered at `cargo publish` time.
 **Expected:** CI catches packaging issues before merge.
-**Actual:** No `cargo package` step in the CI pipeline.
-**Fix:** Added `package-validation` job to `.github/workflows/ci.yml` that runs `cargo package --no-verify` for all publishable crates in the core release surface. Also updated `scripts/release-crates.txt` to remove non-publishable crates (`adze-ir`, `adze-glr-core`, `adze-tablegen` have `publish = false`).
-**Status:** Resolved
+**Actual:** The `package-validation` job in `.github/workflows/ci.yml` lists the package files of every release crate. It only runs on pull request events, and that workflow has no pull request trigger, so it never runs.
+**Fix:** Run `just check-publishable` locally until a CI job does. The release crates are listed in `scripts/release-crates.txt`.
+**Status:** Open
 
 ### FR-013 - No CLI Binary
 
 **Area:** tooling
 **Symptom:** To validate a grammar, users must write a full Rust program with `build.rs` integration.
 **Expected:** A CLI command like `adze check grammar.rs` validates grammars without a full project.
-**Actual:** `adze check`, `adze stats`, `adze init`, `adze build`, `adze test`, and `adze doc` exist. Static `adze parse` output now has document-backed `tree`, `sexp`, `json`, `dot`, and document projection smoke receipts. Dynamic parse output remains experimental and unimplemented.
+**Actual:** `adze check`, `adze stats`, `adze init`, `adze build`, `adze test`, and `adze doc` exist. Static `adze parse` output now has document-backed `tree`, `sexp`, `json`, `dot`, and document projection smoke receipts. `adze parse --dynamic` is not implemented, and the CLI refuses it.
 **Fix:** Implement `adze check` and `adze stats` subcommands; keep parse-mode documentation and errors explicit until parse output is behavior-backed.
 **Status:** Resolved
 **Discovered:** Wave 14
-**Resolved:** Wave 15 (2026-03-25) - CLI validation and project scaffolding exist in `cli/`. Static parse output later gained document-backed smoke receipts; dynamic parse output remains a developing surface, tracked separately under CLI truthfulness/product-proof work.
+**Resolved:** Wave 15 (2026-03-25) - CLI validation and project scaffolding exist in `cli/`. Static parse output later gained document-backed smoke receipts; `adze parse --dynamic` is refused before a library is loaded (#872).
 
 ### FR-014 - Stale Runtime Test API References
 
@@ -233,7 +233,7 @@ microcrates do not return before release.
 **Expected:** Required merge-blocking jobs should either provide clear signal or finish quickly once build/test are done.
 **Actual:** The long pole on the final green path for PR #264 was the `Run benchmarks (check compilation)` step in `.github/workflows/pure-rust-ci.yml` on `windows-latest`. Later PRs still spent about 40 minutes in the pure-rust job because the default Ubuntu/stable PR lane ran `cargo bench --no-run` across all crates after the meaningful formatting, clippy, build, and test signal had completed.
 **Repro:** PR #264 merged green only after the `Test Pure Rust Implementation (windows-latest, stable)` and `(..., nightly)` jobs eventually completed their final `cargo bench --no-run` step. PRs #631/#632 showed the same low-signal tail shape on the default Ubuntu/stable pull-request lane.
-**Fix:** OS-segmented benchmark compile checks added in `.github/workflows/pure-rust-ci.yml` (PR #276). Windows PR benchmark compile checks were later skipped. Routine pull requests now also skip the all-crate pure-rust benchmark compile check; benchmark compile/performance ownership lives in `performance.yml`, `benchmarks.yml`, and explicit `ci:perf`/`benchmarks`/`full-ci` opt-in lanes. Push and workflow-dispatch pure-rust runs still keep the all-crate compile check.
+**Fix:** OS-segmented benchmark compile checks added in `.github/workflows/pure-rust-ci.yml` (PR #276). Windows PR benchmark compile checks were later skipped. Routine pull requests now also skip the all-crate pure-rust benchmark compile check; `criterion-smoke.yml` compiles the benchmark crate weekly and on request. `pure-rust-ci.yml` runs only on request and keeps the all-crate compile check.
 **Status:** Resolved for routine PRs
 **Links:** [Issue #269](https://github.com/EffortlessMetrics/adze/issues/269), [PR #276](https://github.com/EffortlessMetrics/adze/pull/276), [PR #280](https://github.com/EffortlessMetrics/adze/pull/280)
 
@@ -326,9 +326,11 @@ test assertion failure.
 **Fix:** Increase the `Supported Rust Gate` job timeout to 45 minutes and the
 `Run supported lane` step timeout to 40 minutes. This preserves the supported
 proof surface while giving the self-hosted gate enough headroom to report real
-test failures.
+test failures. That job is gone now. `em-ci-routed-rust.yml` runs the supported
+proof in three parallel parts of at most 40 minutes, and `Rust Small Result`
+requires all of them.
 **Status:** Mitigated
-**Links:** `.github/workflows/pr-gate.yml`
+**Links:** `.github/workflows/em-ci-routed-rust.yml`
 
 ### FR-024 - PR Body Auto-Close Keyword Drift
 

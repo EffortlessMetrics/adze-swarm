@@ -9,9 +9,10 @@
 
 use super::rows::{Row, Rows, Step};
 use crate::canonical::CanonicalCollection;
+use crate::lexical_commitment::is_operator;
 use crate::lr_items::MAX_STATES;
 use crate::{Action, ActionCell, GLRError};
-use adze_ir::{StateId, SymbolId};
+use adze_ir::{StateId, SymbolId, Token, TokenPattern};
 use indexmap::{IndexMap, IndexSet};
 use rustc_hash::{FxBuildHasher, FxHashMap};
 use std::collections::BTreeSet;
@@ -27,6 +28,7 @@ pub(super) struct Merger<'a> {
     pub(super) symbols: &'a [SymbolId],
     pub(super) externals: &'a BTreeSet<SymbolId>,
     pub(super) extras: &'a [SymbolId],
+    pub(super) tokens: &'a IndexMap<SymbolId, Token>,
 }
 
 /// The canonical states behind each final state, which are the group's
@@ -383,11 +385,11 @@ impl<'r> Joined<'r> {
 
 /// What the lexer allows, by action column.
 ///
-/// The lexer runs right after the active stacks shifted a token, so the states
-/// that lex at one position were all entered by the same token. A token that
-/// would beat one accepted in any of those states stays out of all of them.
-/// This is stricter than the driver needs since each stack reads its own token
-/// (#928).
+/// The active stacks share a token unless one reads a shorter operator (#928),
+/// and the lexer runs right after they shifted one. So the states that lex
+/// together were all entered by the same token, or by operators that end alike.
+/// A token that would beat one accepted in any of those states has to stay out
+/// of all of them.
 struct Facts {
     words: usize,
     /// Columns that would take input from a token.
@@ -462,6 +464,26 @@ impl Facts {
             let present = accepted.entry(token).or_insert_with(|| self.no_columns());
             for (column, _) in merger.rows.rows.get(row).into_iter().flat_map(|r| &r.steps) {
                 insert(present, *column);
+            }
+        }
+        // A stack that read `>` twice stands beside one that read `>>`. The
+        // last token of one is then the end of the other's.
+        let operator = |id: &SymbolId| match &merger.tokens.get(id)?.pattern {
+            TokenPattern::String(text) if is_operator(text) => Some(text.as_str()),
+            _ => None,
+        };
+        let operators: Vec<_> = accepted
+            .iter()
+            .filter_map(|(token, present)| Some((*token, operator(token)?, present.clone())))
+            .collect();
+        for (token, text, _) in &operators {
+            let beside = operators.iter().filter(|(other, end, _)| {
+                other != token && (text.ends_with(end) || end.ends_with(text))
+            });
+            if let Some(present) = accepted.get_mut(token) {
+                for (_, _, other) in beside {
+                    add(present, other);
+                }
             }
         }
         // One stack can skip an extra that another one shifts. The first

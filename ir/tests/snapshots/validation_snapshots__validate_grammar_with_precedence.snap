@@ -2,7 +2,6 @@
 source: ir/tests/validation_snapshots.rs
 expression: msgs
 ---
-ERROR: Cyclic dependency detected: [SymbolId(4)]
 WARNING: Rule for symbol SymbolId(4) has no field names
 WARNING: Rule for symbol SymbolId(4) has no field names
 WARNING: Rule for symbol SymbolId(4) has no field names

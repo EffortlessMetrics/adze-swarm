@@ -32,11 +32,12 @@ fn test_only_declared_extras_can_disappear() {
         for language in [original, fixed] {
             id.language = language;
             for (source, start) in [("xnotwhitespace", 1), ("notwhitespacex", 0)] {
-                // Streaming has no eligible token in this mode. The fixed
+                // Streaming has no eligible token in this mode, so the error
+                // covers the text up to the declared extra `t`. The fixed
                 // lexer supplies the whole unexpected literal to the driver.
                 let end = start
                     + if language.lex_fn.is_some() {
-                        1
+                        "no".len()
                     } else {
                         "notwhitespace".len()
                     };

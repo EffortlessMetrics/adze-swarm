@@ -1,22 +1,22 @@
 //! Lexical commitment contract for stack-aware GLR streaming lexing (#928).
 //!
-//! Policy: **each stack commits to the token of its own lex mode**. Two stacks
-//! at one position can expect different tokens. In `List<List<T>> x`, a stack
-//! inside type arguments reads `>`, while an expression stack reads `>>`.
+//! Policy: **one token for all stacks, unless a stack reads a shorter
+//! operator**. In `List<List<T>> x`, a stack inside type arguments reads `>`,
+//! while an expression stack reads `>>`. Both can be right about the text.
 //!
 //! At each position the driver selects one candidate per active mode, then the
-//! best of those with [`select_global_lexical_candidate`]. That token goes
-//! first, to the stacks whose mode found it. The remaining stacks stay in place
-//! and lex again. Stacks behind the others always go next, and stacks that
-//! reach one position in one state join again.
+//! best of those with [`select_global_lexical_candidate`]. All stacks take that
+//! token. Those that cannot shift it end. Only stacks whose own token is a
+//! shorter operator at the same place wait and lex again there. Stacks behind
+//! the others always go next, and stacks that reach one position in one state
+//! join again.
 //!
-//! What one stack reads never depends on another, with two exceptions. A
-//! zero-width scanner token goes before the others' tokens. A scanner that
-//! cannot save its state is shared, so its calls for one mode can affect its
-//! answers for the next.
+//! Every other difference between modes is a stack that knows less. It would
+//! read the keyword that another stack expects as a name, or skip the line end
+//! that another stack reads.
 //!
-//! A stack that has no token, or no action for it, ends. If no stack can use any token,
-//! recovery starts from all of them with the first token.
+//! If no stack can use any token, recovery starts from all of them with the
+//! first token.
 
 use crate::driver::GlrError;
 use crate::ts_lexer::NextToken;
@@ -25,9 +25,16 @@ use crate::{ParseTable, StateId, SymbolId};
 /// Identifier of the former policy, one token for all stacks.
 #[deprecated(
     since = "0.10.0",
-    note = "each stack now reads the token of its own lex mode"
+    note = "a stack can now read a shorter operator than the others"
 )]
 pub const GLOBAL_LEXICAL_COMMITMENT_POLICY: &str = "global";
+
+/// Whether a token with this text can be split into shorter ones. Quotes begin
+/// text that another token would not continue, and `_` belongs to words.
+pub(crate) fn is_operator(text: &str) -> bool {
+    text.bytes()
+        .all(|byte| byte.is_ascii_punctuation() && !matches!(byte, b'"' | b'\'' | b'`' | b'_'))
+}
 
 /// Maximum token candidates considered at one position before failing closed.
 pub const MAX_LEX_CANDIDATES_PER_POSITION: usize = 64;

@@ -1,6 +1,5 @@
 // Predicate evaluation for query patterns
 use super::ast::Predicate;
-pub(crate) use crate::glr_query::compile_full_string_regex;
 use crate::parser_v4::ParseNode;
 use regex::Regex;
 use std::cell::RefCell;
@@ -122,7 +121,8 @@ impl<'a> PredicateContext<'a> {
         }
     }
 
-    /// Evaluate #match? over resolved texts.
+    /// Evaluate #match? over resolved texts. The regex can match anywhere in
+    /// a text, as in Tree-sitter.
     fn evaluate_match_texts(
         &self,
         capture: u32,
@@ -131,15 +131,13 @@ impl<'a> PredicateContext<'a> {
     ) -> Option<bool> {
         let resolved = Self::available_texts(texts.get(&capture)?)?;
         let mut cache = self.regex_cache.borrow_mut();
-        let regex = if let Some(regex) = cache.get(regex_str) {
-            regex.clone()
-        } else {
+        if !cache.contains_key(regex_str) {
             // Manually constructed patterns bypass compile-time validation;
             // an invalid pattern is unavailable (`None`), never a match.
-            let regex = compile_full_string_regex(regex_str).ok()?;
-            cache.insert(regex_str.to_string(), regex.clone());
-            regex
-        };
+            let regex = Regex::new(regex_str).ok()?;
+            cache.insert(regex_str.to_string(), regex);
+        }
+        let regex = cache.get(regex_str)?;
         Some(resolved.iter().all(|text| regex.is_match(text)))
     }
 
@@ -523,7 +521,7 @@ mod tests {
     }
 
     #[test]
-    fn test_full_string_regex_fixtures() {
+    fn match_searches_the_captured_text() {
         // (text, pattern, expected Match result); NotMatch must be its inverse.
         let cases: &[(&str, &str, bool)] = &[
             ("ab", "a|ab", true),
@@ -534,21 +532,28 @@ mod tests {
             ("ab", ".+?", true),
             ("abc", "^[a-z]+$", true),
             ("abc1", "^[a-z]+$", false),
+            // Alternatives and comments need no wrapping.
+            ("xab", "^a|b$", true),
+            ("fox", "(?x)^fo # exact (word", true),
             ("abc", "[a-z]+", true),
-            ("abc1", "[a-z]+", false),
+            ("abc1", "[a-z]+", true),
+            ("abc1", "^[a-z]", true),
+            ("1abc", "^[a-z]", false),
+            ("abc1", "[a-z]$", false),
             ("", "a*", true),
             ("", "a+", false),
             ("", "", true),
-            ("a", "", false),
+            ("a", "", true),
             ("abc", "(?m)^[a-z]+$", true),
             ("a\nb", "(?s).*", true),
-            ("a\nb", "(?m)^b$", false),
+            ("a\nb", "(?m)^b$", true),
+            ("a\nb", "^b$", false),
             ("abc\ndef", "(?m)(?:^[a-z]+$\\n?)+", true),
             ("λλ", "λ+", true),
-            ("λλa", "λ+", false),
+            ("λλa", "λ+", true),
             ("αβγ", r"\p{Greek}+", true),
             ("λ", ".", true),
-            ("λλ", ".", false),
+            ("λλ", "^.$", false),
         ];
         for (text, pattern, expected) in cases {
             let ctx = PredicateContext::new(text);
@@ -604,21 +609,6 @@ mod tests {
         for predicate in predicates {
             assert!(!ctx.evaluate(&predicate, &captures));
         }
-    }
-
-    #[test]
-    fn test_full_string_regex_rejects_pattern_balanced_only_by_wrapping() {
-        // `a)|(b` is invalid standalone, but interpolation alone balances it
-        // into `\A(?:a)|(b)\z`, whose alternatives escape the anchors. The
-        // raw pattern must be validated before wrapping.
-        assert!(compile_full_string_regex("a)|(b").is_err());
-        let commented = compile_full_string_regex("(?x)foo | fo # exact (word").unwrap();
-        assert!(commented.is_match("foo") && commented.is_match("fo"));
-        assert!(!commented.is_match("foo\n") && !commented.is_match("food"));
-        // Balanced patterns still compile and stay fully anchored.
-        let anchored = compile_full_string_regex("a|ab").expect("balanced alternation");
-        assert!(anchored.is_match("ab"));
-        assert!(!anchored.is_match("abc"));
     }
 
     #[test]

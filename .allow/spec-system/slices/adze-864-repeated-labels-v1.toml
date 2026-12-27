@@ -1,0 +1,36 @@
+schema_version = "2.0"
+id = "adze.slice.864.repeated-labels.v1"
+generation = 1
+source_issue = "issue:864"
+design_reference = "ADZE-SPEC-0004#fallible-typed-extraction"
+change_class = "behavior_change"
+claim_boundary = "A field label may equal the Rust name of another field in the same constructor. Each field keeps its own matcher and value on the native backend and both C backends. Two declarations that need one rule name with different content stop the build."
+non_goals = ["No change to the names of rules whose fields have distinct labels, to shared lexical prefixes, to engines or to support tiers."]
+return_conditions = ["Run the generated native and C consumers after changing how field rules are named or how absent fields are extracted."]
+owned_seams = ["common/src/helper_names.rs", "tool/tests/fixtures/field_label_cases.rs"]
+shared_seams = [
+    "common/src/lib.rs",
+    "macro/src/expansion.rs",
+    "runtime/src/__private/extraction.rs",
+    "tool/src/expansion.rs",
+    "tool/tests/generated_rule_names.rs",
+    "tool/tests/generated_tree_sitter_transforms.rs",
+    "tool/tests/native_dense_actions.rs",
+    "tool/tests/fixtures/native_dense_actions/build.rs",
+    "tool/tests/fixtures/native_dense_actions/lib.rs",
+    "docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md",
+]
+forbidden_seams = ["ir/src", "tablegen/src", "glr-core/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0004#fallible-typed-extraction"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

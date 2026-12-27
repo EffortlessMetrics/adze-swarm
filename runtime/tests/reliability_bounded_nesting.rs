@@ -105,8 +105,8 @@ fn test_unclosed_nesting_returns_clean_structured_error() {
             .unwrap_or_else(|error| panic!("depth {depth}: document facts: {error:?}"));
         assert_eq!(
             document.outcome(),
-            ParseOutcome::Failed,
-            "depth {depth}: unclosed nesting is Failed"
+            ParseOutcome::Recovered,
+            "depth {depth}: unclosed nesting keeps its open parts"
         );
         assert_eq!(
             document.diagnostics().len(),
@@ -169,7 +169,7 @@ fn test_document_builder_and_drop_are_stack_safe() {
 
     let unclosed_source = unclosed(DOCUMENT_SAFE_DEPTH);
     let document = mixed::parse_document(&unclosed_source).expect("deep failure facts");
-    assert_eq!(document.outcome(), ParseOutcome::Failed);
+    assert_eq!(document.outcome(), ParseOutcome::Recovered);
     drop(document);
 
     eprintln!("w4-receipt nesting-document-bounds depth={DOCUMENT_SAFE_DEPTH} elapsed={elapsed:?}");

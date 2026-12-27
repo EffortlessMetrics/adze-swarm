@@ -16,9 +16,8 @@ owned_seams = [
     "glr-core/tests/snapshots",
     "tablegen/src/parsetable_writer.rs",
     "tablegen/tests/test_parsetable_writer.rs",
-    "tool/src/visualization.rs",
 ]
-shared_seams = ["tablegen/src/schema.rs", "CHANGELOG.md"]
+shared_seams = ["tool/src/visualization.rs", "tablegen/src/schema.rs", "CHANGELOG.md"]
 forbidden_seams = ["docs/status/SUPPORT_TIERS.md", "glr-core/src/driver.rs", "glr-core/src/automaton", "tablegen/src/generate.rs", "tablegen/src/validation.rs"]
 
 [[requirement_delta]]

@@ -2,7 +2,6 @@
 // Parses Tree-sitter's S-expression query syntax
 
 use super::ast::*;
-use super::predicate_eval::compile_full_string_regex;
 use adze_ir::{Grammar, SymbolId};
 use std::collections::HashMap;
 
@@ -28,6 +27,10 @@ pub struct QueryParser<'a> {
     check_modifiers: bool,
     capture_names: HashMap<String, u32>,
     next_capture_id: u32,
+    /// Conditions of the pattern that is being read.
+    predicates: Vec<Predicate>,
+    property_settings: Vec<PropertySetting>,
+    property_predicates: Vec<PropertyPredicate>,
 }
 
 impl<'a> QueryParser<'a> {
@@ -53,6 +56,9 @@ impl<'a> QueryParser<'a> {
             check_modifiers: false,
             capture_names: HashMap::new(),
             next_capture_id: 0,
+            predicates: Vec::new(),
+            property_settings: Vec::new(),
+            property_predicates: Vec::new(),
         }
     }
 
@@ -66,89 +72,26 @@ impl<'a> QueryParser<'a> {
     /// Parse the query
     pub fn parse(mut self) -> Result<Query, QueryError> {
         let mut patterns = Vec::new();
-        let mut property_settings = Vec::new();
-        let mut property_predicates = Vec::new();
-
         self.skip_whitespace();
 
         while !self.is_at_end() {
             let start_byte = self.position;
 
-            // Each pattern starts with a '('
-            if !self.consume_char('(') {
-                return Err(self.syntax_error("Expected '(' to start pattern"));
-            }
             // `((kind) @name (#eq? @name "text"))` keeps a pattern and its
             // predicates in one group, as Tree-sitter requires.
-            self.skip_whitespace();
-            let grouped = !self.peek_ahead("(#") && self.consume_char('(');
-
-            // Parse the pattern - the opening paren was already consumed
-            let mut root = self.parse_pattern_node_no_paren(true)?;
-
-            // Consume closing paren of pattern
-            if !self.consume_char(')') {
-                return Err(self.syntax_error("Expected ')' to close pattern"));
+            let grouped = self.opens_group();
+            if grouped {
+                self.consume_char('(');
+                self.skip_whitespace();
             }
-            self.parse_postfix_modifiers(&mut root, true)?;
+            if !matches!(self.peek_char(), Some('(' | '[' | '"')) && !self.at_wildcard() {
+                return Err(self.syntax_error("Expected '(', '[', '_' or '\"' to start pattern"));
+            }
+            let mut root = self.parse_pattern_node(true)?;
 
-            let mut predicates = Vec::new();
-
-            // Parse predicates after the pattern
             self.skip_whitespace();
-            while self.peek_char() == Some('(') {
-                if self.peek_ahead("(#") {
-                    self.consume_char('(');
-                    self.consume_char('#');
-
-                    let predicate = self.parse_predicate()?;
-
-                    // Handle property settings and predicates
-                    match &predicate {
-                        Predicate::Set {
-                            property,
-                            capture,
-                            value,
-                        } => {
-                            property_settings.push(PropertySetting {
-                                key: property.clone(),
-                                value: value.clone(),
-                                capture: *capture,
-                            });
-                        }
-                        Predicate::Is {
-                            property,
-                            capture,
-                            value,
-                        } => {
-                            property_predicates.push(PropertyPredicate {
-                                key: property.clone(),
-                                value: value.clone(),
-                                capture: *capture,
-                                is_positive: true,
-                            });
-                        }
-                        Predicate::IsNot {
-                            property,
-                            capture,
-                            value,
-                        } => {
-                            property_predicates.push(PropertyPredicate {
-                                key: property.clone(),
-                                value: value.clone(),
-                                capture: *capture,
-                                is_positive: false,
-                            });
-                        }
-                        _ => predicates.push(predicate),
-                    }
-
-                    if !self.consume_char(')') {
-                        return Err(self.syntax_error("Expected ')' after predicate"));
-                    }
-                } else {
-                    break;
-                }
+            while self.peek_ahead("(#") {
+                self.parse_condition()?;
                 self.skip_whitespace();
             }
 
@@ -163,7 +106,7 @@ impl<'a> QueryParser<'a> {
 
             patterns.push(Pattern {
                 root,
-                predicates,
+                predicates: std::mem::take(&mut self.predicates),
                 start_byte,
             });
 
@@ -174,8 +117,8 @@ impl<'a> QueryParser<'a> {
             source: self.input.to_string(),
             patterns,
             capture_names: self.capture_names,
-            property_settings,
-            property_predicates,
+            property_settings: self.property_settings,
+            property_predicates: self.property_predicates,
             subtype_targets: match self.symbols {
                 Symbols::Grammar(grammar) => subtype_targets_for(grammar),
                 #[cfg(feature = "query")]
@@ -196,11 +139,130 @@ impl<'a> QueryParser<'a> {
         })
     }
 
+    /// Whether this `(` holds a pattern instead of a node kind.
+    fn opens_group(&self) -> bool {
+        let Some(inside) = self.rest(self.position).strip_prefix('(') else {
+            return false;
+        };
+        let start = self.after_whitespace(self.input.len() - inside.len());
+        let first = self.rest(start);
+        first.starts_with(['(', '[', '"']) && !first.starts_with("(#")
+    }
+
+    /// Whether `_` stands here on its own.
+    fn at_wildcard(&self) -> bool {
+        self.rest(self.position)
+            .strip_prefix('_')
+            // `_?` is an optional wildcard.
+            .is_some_and(|rest| rest.starts_with('?') || !rest.starts_with(is_identifier_char))
+    }
+
+    /// Parse a predicate or directive, wherever it is in the pattern.
+    fn parse_condition(&mut self) -> Result<(), QueryError> {
+        self.consume_char('(');
+        self.consume_char('#');
+        let predicate = self.parse_predicate()?;
+        match predicate {
+            Predicate::Set {
+                property,
+                capture,
+                value,
+            } => self.property_settings.push(PropertySetting {
+                key: property,
+                value,
+                capture,
+            }),
+            Predicate::Is {
+                property,
+                capture,
+                value,
+            } => self.property_predicates.push(PropertyPredicate {
+                key: property,
+                value,
+                capture,
+                is_positive: true,
+            }),
+            Predicate::IsNot {
+                property,
+                capture,
+                value,
+            } => self.property_predicates.push(PropertyPredicate {
+                key: property,
+                value,
+                capture,
+                is_positive: false,
+            }),
+            predicate => self.predicates.push(predicate),
+        }
+        self.skip_whitespace();
+        if !self.consume_char(')') {
+            return Err(self.syntax_error("Expected ')' after predicate"));
+        }
+        Ok(())
+    }
+
+    /// Parse `[...]`, whose branches are nodes, quoted tokens or fields.
+    fn parse_alternatives(&mut self) -> Result<PatternNode, QueryError> {
+        self.check_depth()?;
+        self.depth += 1;
+        self.consume_char('[');
+        let mut branches = Vec::new();
+        self.skip_whitespace();
+        while !self.consume_char(']') {
+            if self.is_at_end() {
+                return Err(self.syntax_error("Expected ']' to close alternatives"));
+            }
+            let branch_at = self.position;
+            let branch = if let Ok(name) = self.peek_field_name() {
+                self.parse_field(name)?
+            } else {
+                self.parse_pattern_child()?
+            };
+            let fits = match &branch {
+                PatternChild::Anchor => false,
+                PatternChild::Token(_) => true,
+                PatternChild::Node(node) => node.quantifier == Quantifier::One,
+                PatternChild::Field { node, .. } => node.quantifier == Quantifier::One,
+            };
+            if !fits {
+                self.position = branch_at;
+                return Err(self.syntax_error(
+                    "Each alternative is one node. Put an anchor or quantifier outside the brackets",
+                ));
+            }
+            branches.push(branch);
+            self.skip_whitespace();
+        }
+        if branches.is_empty() {
+            return Err(self.syntax_error("Expected a pattern between '[' and ']'"));
+        }
+        self.depth -= 1;
+        Ok(PatternNode::matching(NodeTest::OneOf(branches)))
+    }
+
+    /// Parse the `name:` that was seen here and its pattern.
+    fn parse_field(&mut self, name: String) -> Result<PatternChild, QueryError> {
+        self.parse_identifier()?;
+        self.consume_char(':');
+        let node = Box::new(self.parse_pattern_node(false)?);
+        Ok(PatternChild::Field { name, node })
+    }
+
     // Grouped and bare nodes share the same inline modifiers.
-    fn parse_node_head(&mut self, is_root: bool) -> Result<PatternNode, QueryError> {
-        let node_type = self.parse_identifier()?;
-        let symbol = self.find_symbol(&node_type)?;
-        let mut node = PatternNode::new(symbol, self.is_named_symbol(symbol));
+    fn parse_node_head(&mut self, is_root: bool, bare: bool) -> Result<PatternNode, QueryError> {
+        self.skip_whitespace();
+        let mut node = if self.at_wildcard() {
+            self.advance();
+            PatternNode::matching(if bare {
+                NodeTest::Any
+            } else {
+                NodeTest::AnyNamed
+            })
+        } else {
+            let node_type = self.parse_identifier()?;
+            let symbol = self.find_symbol(&node_type)?;
+            PatternNode::new(symbol, self.is_named_symbol(symbol))
+        };
         self.skip_whitespace();
         self.parse_capture(&mut node)?;
         self.skip_whitespace();
@@ -222,7 +284,7 @@ impl<'a> QueryParser<'a> {
     fn parse_pattern_node_no_paren(&mut self, is_root: bool) -> Result<PatternNode, QueryError> {
         self.check_depth()?;
         self.depth += 1;
-        let mut node = self.parse_node_head(is_root)?;
+        let mut node = self.parse_node_head(is_root, false)?;
 
         // Parse children and fields
         self.skip_whitespace();
@@ -242,12 +304,13 @@ impl<'a> QueryParser<'a> {
             // Try to parse as field first
             match self.peek_field_name() {
                 Ok(field_name) => {
-                    self.parse_identifier()?; // consume field name
-                    self.consume_char(':');
-                    self.skip_whitespace(); // Skip whitespace after colon
-                    let field_node = self.parse_pattern_node()?;
-                    node.add_field(field_name, field_node);
+                    if let PatternChild::Field { name, node: field } =
+                        self.parse_field(field_name)?
+                    {
+                        node.add_field(name, *field);
+                    }
                 }
+                Err(_) if self.peek_ahead("(#") => self.parse_condition()?,
                 Err(_) => {
                     // Not a field, parse as regular child
                     let child = self.parse_pattern_child()?;
@@ -264,19 +327,29 @@ impl<'a> QueryParser<'a> {
     }
 
     /// Parse a pattern node
-    fn parse_pattern_node(&mut self) -> Result<PatternNode, QueryError> {
+    fn parse_pattern_node(&mut self, is_root: bool) -> Result<PatternNode, QueryError> {
         self.skip_whitespace();
-
-        if !self.consume_char('(') {
-            self.check_depth()?;
-            return self.parse_node_head(false);
-        }
-
-        let mut node = self.parse_pattern_node_no_paren(false)?;
-        if !self.consume_char(')') {
-            return Err(self.syntax_error("Expected ')' to close node"));
-        }
-        self.parse_postfix_modifiers(&mut node, false)?;
+        let mut node = match self.peek_char() {
+            Some('(') => {
+                self.advance();
+                let node = self.parse_pattern_node_no_paren(is_root)?;
+                if !self.consume_char(')') {
+                    return Err(self.syntax_error("Expected ')' to close node"));
+                }
+                node
+            }
+            Some('[') => self.parse_alternatives()?,
+            Some('"') => PatternNode::matching(NodeTest::Token(self.parse_string()?)),
+            _ => {
+                self.check_depth()?;
+                let node = self.parse_node_head(is_root, true)?;
+                if matches!(node.test, NodeTest::Kind) {
+                    return Ok(node);
+                }
+                node
+            }
+        };
+        self.parse_postfix_modifiers(&mut node, is_root)?;
         Ok(node)
     }
 
@@ -340,14 +413,16 @@ impl<'a> QueryParser<'a> {
 
         if self.consume_char('.') {
             Ok(PatternChild::Anchor)
-        } else if self.peek_char() == Some('"') {
-            // String literal (anonymous token)
-            let token = self.parse_string()?;
-            Ok(PatternChild::Token(token))
         } else {
-            // Pattern node
-            let node = self.parse_pattern_node()?;
-            Ok(PatternChild::Node(node))
+            let node = self.parse_pattern_node(false)?;
+            Ok(match node.test {
+                NodeTest::Token(token)
+                    if node.capture.is_none() && node.quantifier == Quantifier::One =>
+                {
+                    PatternChild::Token(token)
+                }
+                _ => PatternChild::Node(node),
+            })
         }
     }
 
@@ -438,7 +513,7 @@ impl<'a> QueryParser<'a> {
     }
 
     fn validate_predicate_regex(&self, regex: &str, position: usize) -> Result<(), QueryError> {
-        compile_full_string_regex(regex)
+        regex::Regex::new(regex)
             .map(|_| ())
             .map_err(|error| QueryError::RegexError {
                 position,
@@ -596,8 +671,7 @@ impl<'a> QueryParser<'a> {
         }
 
         while let Some(ch) = self.peek_char() {
-            if ch.is_alphanumeric() || ch == '_' || ch == '-' || ch == '.' || ch == '!' || ch == '?'
-            {
+            if is_identifier_char(ch) {
                 self.advance();
             } else {
                 break;
@@ -684,31 +758,34 @@ impl<'a> QueryParser<'a> {
         result
     }
 
+    /// The input from this position on.
+    fn rest(&self, position: usize) -> &'a str {
+        self.input.get(position..).unwrap_or_default()
+    }
+
     fn peek_ahead(&self, s: &str) -> bool {
-        self.input[self.position..].starts_with(s)
+        self.rest(self.position).starts_with(s)
     }
 
     fn skip_whitespace(&mut self) {
-        while let Some(ch) = self.peek_char() {
-            if ch.is_whitespace() || ch == ';' {
-                self.advance();
-                if ch == ';' {
-                    // Skip comment to end of line
-                    while let Some(ch) = self.peek_char() {
-                        self.advance();
-                        if ch == '\n' {
-                            break;
-                        }
-                    }
-                }
-            } else {
-                break;
+        self.position = self.after_whitespace(self.position);
+    }
+
+    /// The position after white space and `;` comments.
+    fn after_whitespace(&self, mut position: usize) -> usize {
+        loop {
+            let rest = self.rest(position);
+            let text = rest.trim_start();
+            position += rest.len() - text.len();
+            if !text.starts_with(';') {
+                return position;
             }
+            position += text.find('\n').unwrap_or(text.len());
         }
     }
 
     fn peek_char(&self) -> Option<char> {
-        self.input[self.position..].chars().next()
+        self.rest(self.position).chars().next()
     }
 
     fn consume_char(&mut self, expected: char) -> bool {
@@ -736,6 +813,10 @@ impl<'a> QueryParser<'a> {
             message: message.to_string(),
         }
     }
+}
+
+fn is_identifier_char(ch: char) -> bool {
+    ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.' | '!' | '?')
 }
 
 /// Resolved subtype targets per supertype, from the canonical schema.

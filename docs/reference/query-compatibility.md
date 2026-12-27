@@ -34,13 +34,14 @@ shows how to turn captured node IDs into byte ranges.
 | Child sequences | Supported subset | Ordered child patterns are matched. |
 | Match enumeration | Supported subset | Every way to fit the pattern gives a match, as in Tree-sitter. See [how many matches](#how-many-matches-a-pattern-gives). |
 | Grouped patterns | Supported subset | `((kind) @name (#eq? @name "x"))` holds one pattern and its predicates. A group of sibling patterns is rejected. |
-| Wildcard, `ERROR` and `MISSING` patterns | Not supported | Adze looks up `(_)`, `(ERROR)` and `(MISSING)` as ordinary node kinds. Checked compilation rejects each name absent from the schema. These spellings have no special matching behavior. |
+| Wildcards | Supported subset | `(_)` matches any named node and `_` any node. See [wildcards and alternatives](#wildcards-and-alternatives). |
+| `ERROR` and `MISSING` patterns | Not supported | Adze looks up `(ERROR)` and `(MISSING)` as ordinary node kinds. Checked compilation rejects each name absent from the schema. These spellings have no special matching behavior. |
 | Child quantifiers | Supported subset | `?`, `*`, and `+` have targeted backtracking canaries. |
-| Anonymous token patterns | Source-aware only | Literal text must match a terminal. Missing source or terminal metadata yields no match. |
+| Anonymous token patterns | Source-aware only | `"text"` matches an anonymous token, also at the start of a pattern and with a capture or quantifier. Missing source or terminal metadata yields no match. |
 | Field constraints | Supported subset | Covered by matcher canaries for matching and missing/wrong-field rejection. |
 | Anchors | Supported subset | Covered for first-child, last-child, and adjacent sibling constraints. |
-| Alternation | Advisory/future | Requires parser and matcher matrix coverage. |
-| Predicates | Source-aware subset | Text predicates need source text. |
+| Alternatives | Supported subset | `[ ... ]` matches what any of its branches matches. |
+| Predicates | Source-aware subset | Text predicates need source text. A predicate can stand anywhere in its pattern after the captures it names. |
 | Directives | Parsed/advisory | No highlighting or injection semantics claim yet. |
 | Byte-range filtering | Supported subset | Cursor filtering is covered by canaries. |
 | Root-only matching | Supported subset | Cursor root-only matching is covered by canaries. |
@@ -65,6 +66,59 @@ the second. Use `(Expr_Add right: (Expr) @side)` to select the right operand
 whatever its text is. The two operands are separate fields, so checked
 compilation rejects `(Expr_Add (Expr)+ @side)`.
 
+### Helper rules are looked through
+
+A generated parser nests helper rules for repetitions, and a rule can be hidden
+by a leading underscore or by being a supertype. As in Tree-sitter, a pattern
+does not see such a rule. Its children count as children of the nearest shown
+ancestor. Those without a field of their own take over its field, except
+comments and other extras. So `(array (number) @n)` on `[1, 2, 3]` gives
+three matches, although the document nests the last two. A captured node keeps
+its own place in the document.
+
+### Wildcards and alternatives
+
+```scheme
+(pair key: (_) @key)
+[(true) (false) (null)] @constant.builtin
+["(" ")" "," (operator)] @punctuation
+```
+
+`(_)` matches any named node. `_` also matches anonymous tokens, but not skipped
+white space. Neither matches an error node. Without source text and metadata,
+`query::matcher::QueryMatcher` can't tell the two apart, so there `(_)` matches
+nothing.
+
+Each branch of `[ ... ]` is a node, a quoted token, a wildcard, another list or
+a `field: pattern`. A branch can have its own captures. A capture or quantifier
+after the closing bracket applies to whichever branch matches. Sequences,
+anchors and quantifiers inside a branch are rejected. Checked compilation
+accepts a list when at least one branch can occur in its place. The children of
+each accepted branch are checked as usual, so one impossible pattern inside a
+branch rejects the query, as in Tree-sitter.
+
+The highlight files that the JSON, Java properties, Python, Go and JavaScript
+grammars publish load and select the same nodes as in Tree-sitter.
+
+A few rare patterns give other matches than Tree-sitter 0.25:
+
+| Pattern | Adze | Tree-sitter |
+| --- | --- | --- |
+| `[(p) @x (q)]` where both occur | only the match with a capture | also an empty match |
+| `[[(p) (q)] "a"] @x`, a list in a list | captures every branch | captures only some branches |
+| `[(p) @x (p) @y]+`, two branches for one node in a repetition | takes the first branch | lists every combination |
+| `[(p) (q)] (p)+ @x`, a repetition after a list without captures | the first run after the first node that fits the list | also the first run after each other branch |
+| `(target name: (_) @n)` where `target` is an alias for a hidden rule | captures the field | can refuse the query as impossible |
+| `(assignment left: (target) @t)` where the field holds a hidden list | every target | only the first |
+
+### Renamed nodes
+
+A grammar can show a node under another name with `alias`. A pattern sees that
+name, as in Tree-sitter: `(type_identifier)` finds an `identifier` that the
+grammar shows as `type_identifier`, and `(identifier)` does not. A token shown
+under an alias no longer matches its own quoted text. Checked compilation does
+not check which children a renamed node can have, only that the field names exist.
+
 ### How many matches a pattern gives
 
 Each set of children that fits a pattern gives a separate match. Predicates
@@ -77,13 +131,26 @@ then test each match on its own.
   pattern and node. That is every pair of about 2,000 children. Past the limit,
   the checked calls return `QuerySchemaError::TooManyMatches`. The unchecked
   calls and the `ParseNode` matchers cannot return an error. They log a warning
-  and return the matches found so far. On long rows, write an anchor
+  and leave out matches of the pattern that passed the limit, from the node
+  where it did so on. The other patterns keep theirs, but share what is left of
+  the limit. On long rows, write an anchor
   (`(p) @x . (p) @y`), use fields, or capture one child and compare in your own
   code. A predicate does not help, because it runs on the listed matches.
 - The same error ends a search that drops far too many shorter forms of its
   matches, more than 16,777,216 captured nodes on one run beyond a small
   allowance for each child. `(row (p)+ @x (p) @x)` reaches it between 5,000
   and 6,000 children, although it has one match. Write `(p)+ @x` instead.
+  `(row (p)* . (p)* @x)` does the same.
+- A search also ends with this error after 67,108,864 visits to child nodes,
+  beyond eight for each child and pattern child. Common patterns stay far below
+  that on rows of 100,000 children. `(row (p) @x . (p)* .)` reaches it between
+  10,000 and 20,000, because each `@x` starts a run of its own up to the end.
+- The first match of each pattern and node is always listed. Memory for the
+  result therefore grows with the number of nodes times the number of patterns:
+  about 250 bytes for each match with one capture.
+- `ParseNode` matchers return each captured node as a copy with everything below
+  it. `(row (p) @x) @y` on a row of 6,000 children copies the row 6,000 times
+  and needs gigabytes. The document calls return node IDs instead.
 - A child without a capture adds no match of its own. It can only move the
   start of a later run: `(row (q)? (p)+ @x)` on `p q p` gives one match for
   each `p`, because the second run is the first one after `q`.
@@ -171,7 +238,7 @@ Covered source-aware predicates:
 | --- | --- |
 | `#eq?` | capture text equals literal or another capture's text |
 | `#not-eq?` | inverse of `#eq?`; missing captures fail closed |
-| `#match?` | regex matches the full captured text |
+| `#match?` | regex matches anywhere in the captured text; write `^` and `$` to compare all of it |
 | `#not-match?` | inverse of `#match?`; missing captures fail closed |
 | `#any-of?` | capture text equals one listed literal |
 
@@ -276,15 +343,16 @@ runs one input for each.
 | `(row (p) . (q) @y)`, first `p` uncaptured | tries every `p` | tries only the first `p` |
 | `(row (p)+ . (q) @y)` | tries a later run when the first one fails | tries only the first run |
 
-A parenthesized kind pattern uses the grammar symbol and its own named
-flag. A quoted token matches the source text of a grammar terminal. A
-display alias cannot turn an anonymous token into a named grammar kind
-or make its enclosing rule match the token literal.
+After `_`, an anchor allows no sibling in between, not even punctuation.
+
+A parenthesized kind pattern uses the kind that the tree shows, so an
+[alias](#renamed-nodes) counts and the name under it does not. A quoted token
+matches an anonymous terminal by its source text, or an anonymous alias by its
+name. A named token that is spelled the same does not match.
 
 The independent JSON matrix compares punctuation, anchors and quantified
 captures with Tree-sitter. The [generated sum comparison](tree-sitter-compatibility.md)
-checks two aliases that reuse real rule names. Adze captures the owner
-of each anonymous letter and reads its field. Tree-sitter captures the
+checks two aliases that reuse real rule names. Both engines capture the
 aliased child directly. Both can capture the named operands of the outer
 sum, but choose different groupings for `x+y+x`.
 
@@ -305,9 +373,9 @@ For example, when two fields are hoisted from one hidden helper, a
 pattern that requests both sees their targets in inner slot order. A
 pattern that requests one sees only that field from the helper. A
 verified absent occurrence contributes no child.
-The physical parent of each capture stays unchanged. Unchecked matching,
-ordinary traversal and patterns that name no fields on that parent keep
-the physical structure. A query for `(letter @item)` still visits each letter once.
+The physical parent of each capture stays unchanged. Unchecked matching
+and patterns that name no fields on that parent only
+[look through hidden rules](#helper-rules-are-looked-through). A query for `(letter @item)` still visits each letter once.
 On a complete document a failed projection cannot authorize a field
 match, even with `?` or `*`. A recovered document still exposes its
 direct physical fields. A repeated, optional or hidden-helper transition
@@ -357,9 +425,9 @@ cargo test -p adze --features query --example query_highlighting -- --nocapture
 These features are not product claims yet:
 
 - full Tree-sitter query parity;
-- wildcard, `ERROR` and `MISSING` node patterns;
+- `ERROR` and `MISSING` node patterns;
+- groups of sibling patterns, such as `((comment)* @doc . (function))`;
 - directive-driven highlighting and injection semantics;
-- alternation parity across imported grammar fixtures;
 - query matching over every GLR forest alternative;
 - query JSON schema stability;
 - broad imported grammar corpus compatibility.

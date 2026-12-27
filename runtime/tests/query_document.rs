@@ -524,6 +524,13 @@ fn a_group_holds_one_pattern_and_its_predicates() {
         ("((Expr) @a", 10),
         ("(((Expr) @a))", 2),
         ("((#eq? @a \"1\"))", 1),
+        ("(Expr) @a [", 11),
+        ("[] @a", 2),
+        ("[(Expr) (Expr_Add]", 17),
+        ("[(Expr)+] @a", 1),
+        ("[(Expr) . (Expr_Add)]", 8),
+        ("(Expr_Add [(Expr)]++)", 19),
+        ("Expr @a", 0),
         ("((Expr) @a) @b", 12),
     ] {
         match compile_query_for_document(pattern, &document) {
@@ -532,6 +539,26 @@ fn a_group_holds_one_pattern_and_its_predicates() {
             }
             other => panic!("{pattern}: {other:?}"),
         }
+    }
+}
+
+#[test]
+fn alternatives_and_wildcards_work_in_a_grammar_written_in_rust() {
+    for (pattern, expected) in [
+        ("(Expr_Add left: (_) @l right: _ @r)", vec!["1 2"]),
+        ("[(Expr_Add) (Expr_Mul)] @x", vec!["1+2"]),
+        ("(Expr_Add [(Expr) \"+\"] @x)", vec!["1", "+", "2"]),
+        ("(Expr_Add \"+\" @op (Expr) @r)", vec!["+ 2"]),
+        (
+            "(Expr_Add (Expr) @side (#not-eq? @side \"1\")) @sum",
+            vec!["2 1+2"],
+        ),
+    ] {
+        let found: Vec<_> = matched_texts("1+2", pattern)
+            .iter()
+            .map(|texts| texts.join(" "))
+            .collect();
+        assert_eq!(found, expected, "{pattern}");
     }
 }
 
