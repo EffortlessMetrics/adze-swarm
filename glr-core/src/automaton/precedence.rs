@@ -155,7 +155,7 @@ pub(super) fn build_prec_tables(
             tok_prec_by_index[idx].map(|level| (idx, level))
         });
         if let Some((idx, derived)) = ranked
-           .contains(&idx)
+            && !overloaded.contains(&idx)
         {
             rule_prec[rid] = RulePrec {
                 prec: Some(derived.prec),
