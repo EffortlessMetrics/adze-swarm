@@ -40,9 +40,20 @@ fn test_a_stray_token_does_not_swallow_the_rest_of_the_file() {
         let source = format!("{first}{rest}");
         assert_eq!(errors(&source), [span], "{source:?}");
     }
+    // Text after an escape may be part of a regular expression, which ends
+    // with its line.
+    for escape in ["\\$", "\\`", "\\\\"] {
+        let source = format!("f(1); {escape} g(2);{rest}");
+        let found = errors(&source);
+        assert!(
+            found.iter().all(|span| span.end <= 14),
+            "{source:?}: {found:?}"
+        );
+    }
     // Two stray brackets in a row are given up together.
     let source = "f(1);\n} }\ng(2)\n";
-    assert_eq!(errors(source), [6..7]);
+    let first_bracket = 6..7;
+    assert_eq!(errors(source), [first_bracket]);
     let document = parse_document(source).expect("document");
     assert!(keeps(document.tree().root(), 10..14), "g(2) is kept");
 }

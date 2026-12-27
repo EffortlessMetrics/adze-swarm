@@ -86,8 +86,6 @@ pub(super) struct Recovery {
     scanned: usize,
     /// Every distinct way this language reads text, found at the first error.
     lex_modes: Option<Vec<TSStateId>>,
-    /// Tokens for free text, found together with `lex_modes`.
-    free_text: Vec<TSSymbol>,
 }
 
 impl Recovery {
@@ -218,39 +216,31 @@ impl Parser {
             .map_or(0, crate::lex::native_callback::recovery_width)
     }
 
-    /// The tokens for free text, which no delimiter ends: the text inside a
-    /// quotation or a template, or what follows a `}` inside one. Elsewhere
+    /// Whether `token` is free text, which no delimiter ends: the text inside
+    /// a quotation or a template, or what follows a `}` inside one. Elsewhere
     /// such a token matches the rest of the input and would hide everything
-    /// after a mistake. Each mode shows them by reading [`free_text_samples`]
-    /// to the end.
-    fn free_text(&mut self, language: &TSLanguage, modes: &[TSStateId]) -> Vec<TSSymbol> {
+    /// after a mistake. It shows by reading a [`free_text_sample`] to the end.
+    fn is_free_text(
+        &mut self,
+        language: &TSLanguage,
+        state: TSStateId,
+        position: usize,
+        token: Token,
+    ) -> bool {
         let Some(lexer) = self.lexer.as_mut() else {
-            return Vec::new();
+            return false;
         };
-        let input = std::mem::take(&mut lexer.input);
-        let adjacency = std::mem::replace(&mut lexer.adjacency, Adjacency::new(language));
-        let mut symbols = Vec::new();
+        let text = lexer.input.get(position..position + token.length);
+        let sample = free_text_sample(text.unwrap_or_default());
+        let length = sample.len();
+        let input = std::mem::replace(&mut lexer.input, append_sentinel(&sample));
         let mut steps = usize::MAX;
-        for sample in free_text_samples() {
-            let length = sample.len();
-            if let Some(lexer) = self.lexer.as_mut() {
-                lexer.input = append_sentinel(&sample);
-            }
-            for &state in modes {
-                // A broken result here says nothing about the real input.
-                if let Ok(Some(token)) = self.try_lex(language, state, 0, &mut steps)
-                    && token.length == length
-                    && !symbols.contains(&token.symbol)
-                {
-                    symbols.push(token.symbol);
-                }
-            }
-        }
+        // A broken result here says nothing about the real input.
+        let read = self.try_lex(language, state, 0, &mut steps);
         if let Some(lexer) = self.lexer.as_mut() {
             lexer.input = input;
-            lexer.adjacency = adjacency;
         }
-        symbols
+        matches!(read, Ok(Some(read)) if read.symbol == token.symbol && read.length == length)
     }
 
     /// The longest token any state reads here, extras included and free text
@@ -262,11 +252,10 @@ impl Parser {
         recovery: &mut Recovery,
         position: usize,
     ) -> Result<Option<Token>, BrokenLexer> {
-        let modes = recovery.lex_modes.take().unwrap_or_else(|| {
-            let modes = distinct_lex_modes(language);
-            recovery.free_text = self.free_text(language, &modes);
-            modes
-        });
+        let modes = recovery
+            .lex_modes
+            .take()
+            .unwrap_or_else(|| distinct_lex_modes(language));
         let mut best: Result<Option<Token>, BrokenLexer> = Ok(None);
         for &state in &modes {
             if !recovery.may_scan() {
@@ -280,7 +269,7 @@ impl Parser {
             match (found, &best) {
                 (Ok(Some(found)), Ok(longest))
                     if longest.is_none_or(|longest| found.length > longest.length)
-                        && !recovery.free_text.contains(&found.symbol) =>
+                        && !self.is_free_text(language, state, position, found) =>
                 {
                     best = Ok(Some(found));
                 }
@@ -1035,19 +1024,24 @@ pub(super) fn error_node(
     }
 }
 
-/// Texts that only a token without an end of its own reads to the last byte.
-/// After a closing bracket two words are enough. After other punctuation the
+/// Text that starts like `token` and that only a token without an end of its
+/// own reads to the last byte. After a closing bracket, or without any
+/// punctuation in front, two words are enough. After other punctuation the
 /// words are on two lines, so a directive or comment that takes the rest of
 /// its line still counts as one whole token.
-fn free_text_samples() -> impl Iterator<Item = Vec<u8>> {
-    let punctuation = (b'!'..=b'~').filter(u8::is_ascii_punctuation);
-    std::iter::once(b"x x".to_vec()).chain(punctuation.map(|first| {
-        let space = match first {
-            b')' | b']' | b'}' | b'>' => b' ',
-            _ => b'\n',
-        };
-        vec![first, b'x', space, b'x']
-    }))
+fn free_text_sample(token: &[u8]) -> Vec<u8> {
+    let opening = token
+        .iter()
+        .take(8)
+        .take_while(|byte| byte.is_ascii_punctuation())
+        .count();
+    let mut sample = token.get(..opening).unwrap_or_default().to_vec();
+    let space = match sample.first() {
+        None | Some(b')' | b']' | b'}' | b'>') => b' ',
+        Some(_) => b'\n',
+    };
+    sample.extend([b'x', space, b'x']);
+    sample
 }
 
 /// One state for every distinct lexer mode.
