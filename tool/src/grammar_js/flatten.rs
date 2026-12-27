@@ -1142,7 +1142,7 @@ fn children(rule: &JsRule) -> &[JsRule] {
 
 #[cfg(test)]
 mod tests {
-    use crate::grammar_js::{Imported, import_grammar_js};
+    use crate::grammar_js::{evaluate_grammar_js, import_grammar_json};
 
     #[test]
     fn test_the_outer_of_two_equal_dynamic_levels_counts() {
@@ -1150,11 +1150,7 @@ mod tests {
             let source = format!(
                 "module.exports = grammar({{ name: 't', rules: {{ a: $ => ['x'].map(_ => {body})[0] }} }});"
             );
-            let Imported::Flat(flat) =
-                import_grammar_js(&source, std::path::Path::new("grammar.js")).unwrap()
-            else {
-                panic!("an evaluated grammar");
-            };
+            let flat = import_grammar_json(evaluate_grammar_js(&source).unwrap()).unwrap();
             let mut levels = flat.steps.productions.values().map(|entry| entry.dynamic);
             levels.find(|level| *level != 0).unwrap_or(0)
         };
