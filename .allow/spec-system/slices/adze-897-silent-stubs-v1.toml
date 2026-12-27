@@ -15,6 +15,7 @@ owned_seams = [
     "runtime/tests/test_pure_rust_e2e.rs",
     "runtime/tests/tree_cursor_tests.rs",
     "tablegen/tests/generate_proptest.rs",
+    "tablegen/tests/language_code_consumer.rs",
     "tablegen/tests/language_gen_comprehensive.rs",
     "tool/src/cli/parse.rs",
     "tool/src/cli/test.rs",

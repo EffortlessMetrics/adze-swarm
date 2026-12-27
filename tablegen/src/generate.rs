@@ -329,15 +329,30 @@ impl LanguageBuilder {
         vec![0xFFFE; table_size] // Fill with error actions for now
     }
 
-    /// Generate a Rust module that defines the language.
+    /// Generate Rust code that defines `language()`, which returns the language.
     ///
-    /// This is the output of
-    /// [`AbiLanguageBuilder::try_generate_for_module`](crate::AbiLanguageBuilder::try_generate_for_module).
+    /// Include the output in a module that imports
+    /// `adze::pure_parser::TSLanguage`. The output of
+    /// [`AbiLanguageBuilder::try_generate_for_module`](crate::AbiLanguageBuilder::try_generate_for_module)
+    /// sits in a private module, so its names and imports stay apart from yours.
     /// A grammar and table that it refuses produce a `compile_error!` with the
     /// reason. Call it directly to handle the error.
     pub fn generate_language_code(&self) -> TokenStream {
         crate::AbiLanguageBuilder::new(&self.grammar, &self.parse_table)
             .try_generate_for_module()
+            .map(|module| {
+                quote! {
+                    #[allow(dead_code)]
+                    mod adze_generated_language {
+                        #module
+                    }
+
+                    /// Return a pointer to the static Adze language.
+                    pub fn language() -> *const TSLanguage {
+                        &adze_generated_language::LANGUAGE
+                    }
+                }
+            })
             .unwrap_or_else(|error| {
                 let message = format!("cannot generate `{}`: {error}", self.grammar.name);
                 quote! { compile_error!(#message); }
@@ -834,8 +849,8 @@ mod tests {
         let code = LanguageBuilder::new(grammar, table)
             .generate_language_code()
             .to_string();
-        assert_eq!(code, expected);
-        assert!(code.contains("fn tree_sitter_numbers"));
+        assert!(code.contains(&expected), "{code}");
+        assert!(code.contains("pub fn language () -> * const TSLanguage"));
     }
 
     #[test]

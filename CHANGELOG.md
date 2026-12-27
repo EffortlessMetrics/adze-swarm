@@ -80,8 +80,8 @@ for publication and install verification.
   return the parent and field instead of always `None` (#897).
 - `ConflictAnalyzer::analyze_table` counts the conflicts in the table instead
   of always reporting zero (#897).
-- `adze_tablegen::LanguageBuilder::generate_language_code` emits the language
-  module instead of a function that returns a null pointer. A grammar or table
+- `adze_tablegen::LanguageBuilder::generate_language_code` emits a
+  `language()` that returns the language instead of a null pointer. A grammar or table
   it cannot use becomes a `compile_error!` with the reason (#897).
 - `adze-gen info --node-types` prints the generated node types (#897).
 - `adze init` accounts for `--output` in its next steps and handles
