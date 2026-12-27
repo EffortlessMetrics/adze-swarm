@@ -3,6 +3,8 @@ name: Windows
 # Merge checks run a selection of Windows tests in product-proof.yml. This runs
 # the whole workspace and a new user's first commands. It takes about 35 minutes.
 on:
+  push: # Temporary, to prove this branch. Removed before merging.
+    branches: [claude/project-thread-kif6sa]
   schedule:
     - cron: "0 4 * * *"
   workflow_dispatch:
