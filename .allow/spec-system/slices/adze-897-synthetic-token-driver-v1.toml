@@ -9,9 +9,9 @@ non_goals = ["No generated lexer fallback, public parser removal, incremental re
 return_conditions = ["Repeat entry observations, native sparse symbol and alias consumers, diagnostic and ambiguity checks if driver selection, token spans, symbol alignment or forest materialization changes."]
 owned_seams = [
     "runtime/src/glr_streaming_runtime/fixed_tokens.rs",
-    "glr-core/tests/driver_declared_extras.rs",
 ]
 shared_seams = [
+    "glr-core/tests/driver_declared_extras.rs",
     "runtime/src/__private/engine_observation.rs",
     "runtime/src/__private.rs",
     "runtime/src/glr_streaming_runtime.rs",

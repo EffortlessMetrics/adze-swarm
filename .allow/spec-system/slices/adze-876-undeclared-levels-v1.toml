@@ -1,0 +1,29 @@
+schema_version = "2.0"
+id = "adze.slice.876.undeclared-levels.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0012#shared-operator-precedence"
+change_class = "behavior_change"
+claim_boundary = "Settle a shift/reduce conflict only with levels that the competing rules declare. A rule without a level does not take one from another rule that uses the same token."
+non_goals = ["No change to how declared levels compare, to reduce/reduce conflicts or to imported grammar.js levels. No support tier change."]
+return_conditions = ["Rerun the precedence unit tests and the random Tree-sitter comparison when conflict resolution or closure construction changes."]
+owned_seams = ["glr-core/tests/undeclared_levels.rs"]
+shared_seams = [
+    "glr-core/tests/driver_declared_extras.rs",
+    "glr-core/src/automaton/precedence.rs",
+    "glr-core/src/automaton/mod.rs",
+]
+forbidden_seams = ["ir/src", "tool/src", "runtime/src", "macro/src", "tablegen/src", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#shared-operator-precedence"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

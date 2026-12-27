@@ -125,6 +125,11 @@ for publication and install verification.
 - A declared level also applies when the operator is inside its own struct or
   enum. `Binary(Expr, Operator, Expr)` with `prec_left` used to group
   `a - b - c` from the right (#876).
+- A rule without a level no longer takes one from another rule that uses the
+  same token. The borrowed level settled conflicts between unrelated rules
+  without a warning, and the parser then rejected valid input. If your grammar
+  relied on it, `adze stats` now lists the conflict. Give both rules a level
+  (#876).
 - Generated builds warn when no level decides which operator takes a shared
   operand, and when a level is on a rule that is only one token. See
   [Choose a grouping](./docs/how-to/handle-precedence.md#choose-a-grouping) (#876).

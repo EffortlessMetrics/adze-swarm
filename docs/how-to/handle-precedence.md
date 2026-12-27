@@ -40,6 +40,10 @@ All operators in one `SumOperator` enum share the level of `Sum`. If `*` must
 bind before `+`, give it its own variant, such as `Product`, with a higher
 level.
 
+A rule without a level has none, even when another rule ranks the same
+token. Give a level to both rules that compete. A level on one of them alone
+leaves the choice open.
+
 `build.rs` prints a Cargo warning when two rules can claim the same operand
 and no level decides between them. Without the `glr` feature the later
 operator takes that operand, so `a - b - c` becomes `a - (b - c)`. It also
