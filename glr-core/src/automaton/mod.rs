@@ -14,6 +14,7 @@ use self::precedence::{
 use self::symbols::{
     SymbolPartitions, build_nonterminal_to_index, build_reverse_symbol_index, build_symbol_index,
 };
+use crate::canonical::CanonicalCollection;
 use crate::debug_trace;
 use crate::lr_items::RuleIndex;
 use crate::*;
@@ -74,7 +75,7 @@ pub fn build_lr1_automaton(
 
     // Build canonical collection of LR(1) item sets with augmented grammar
     let indexed_rules = RuleIndex::new(augmented_grammar)?;
-    let collection = ItemSetCollection::try_build(
+    let collection = CanonicalCollection::build(
         &indexed_rules,
         first_follow,
         Some(augmented_start),
@@ -90,7 +91,7 @@ pub fn build_lr1_automaton(
     let indexed_symbol_count = symbol_to_index.len();
 
     // Create parse table with proper dimensions
-    let state_count = collection.sets.len();
+    let state_count = collection.len();
     let symbol_count = indexed_symbol_count; // Keep for compatibility
 
     let mut action_table = vec![vec![Vec::new(); indexed_symbol_count]; state_count];
@@ -101,7 +102,7 @@ pub fn build_lr1_automaton(
 
     debug_trace!(
         "DEBUG: Collection goto table has {} entries",
-        collection.goto_table.len()
+        collection.transitions().count()
     );
     debug_trace!(
         "DEBUG: Augmented grammar has {} tokens",
@@ -127,19 +128,13 @@ pub fn build_lr1_automaton(
             .collect::<Vec<_>>()
     );
     debug_trace!("Original grammar tokens: {}", grammar.tokens.len());
-    debug_trace!(
-        "Collection goto_table size: {}",
-        collection.goto_table.len()
-    );
 
     // Debug state 0 specifically
-    let state0_gotos: Vec<_> = collection
-        .goto_table
-        .iter()
-        .filter(|((from, _), _)| from.0 == 0)
-        .collect();
-    debug_trace!("State 0 has {} goto entries", state0_gotos.len());
-    for ((_, _symbol), _to_state) in &state0_gotos {
+    for (from, _symbol, _to_state) in collection.transitions() {
+        // Transitions are grouped by source, and the initial state is first.
+        if from.0 != 0 {
+            break;
+        }
         debug_trace!("  Symbol {} -> State {}", _symbol.0, _to_state.0);
     }
 
@@ -148,13 +143,13 @@ pub fn build_lr1_automaton(
     let mut _terminal_count = 0;
     let mut _non_terminal_count = 0;
 
-    for ((from_state, symbol), to_state) in &collection.goto_table {
+    for (from_state, symbol, to_state) in collection.transitions() {
         // Check if this symbol is a terminal using the tracking from collection
         let is_terminal = collection
             .symbol_is_terminal
-            .get(symbol)
+            .get(&symbol)
             .copied()
-            .unwrap_or(*symbol == eof_symbol); // EOF is a terminal
+            .unwrap_or(symbol == eof_symbol); // EOF is a terminal
 
         if from_state.0 == 0 {
             debug_trace!(
@@ -162,22 +157,22 @@ pub fn build_lr1_automaton(
                 symbol.0,
                 to_state.0,
                 is_terminal,
-                augmented_grammar.tokens.contains_key(symbol),
+                augmented_grammar.tokens.contains_key(&symbol),
                 augmented_grammar
                     .externals
                     .iter()
-                    .any(|e| e.symbol_id == *symbol),
+                    .any(|e| e.symbol_id == symbol),
                 symbol.0 == 0
             );
         }
 
         if is_terminal {
             _terminal_count += 1;
-            if let Some(&symbol_idx) = symbol_to_index.get(symbol) {
+            if let Some(&symbol_idx) = symbol_to_index.get(&symbol) {
                 let state_idx = from_state.0 as usize;
                 if state_idx < action_table.len() && symbol_idx < action_table[state_idx].len() {
                     // Add as a shift action
-                    let new_action = Action::Shift(*to_state);
+                    let new_action = Action::Shift(to_state);
                     if state_idx == 0 {
                         debug_trace!(
                             "DEBUG: Adding shift action to state 0: symbol {} (idx={}) -> state {}",
@@ -239,46 +234,31 @@ pub fn build_lr1_automaton(
     }
 
     // Now fill action table with reduce actions
-    for item_set in &collection.sets {
-        let state_idx = item_set.id.0 as usize;
-
-        for item in &item_set.items {
-            let source = indexed_rules.get(item.rule_id).ok_or_else(|| {
-                GLRError::StateMachine(format!("Unknown LR(1) rule {}", item.rule_id.0))
-            })?;
-            if item.reduces(source) {
-                // Check if this is a reduce by the augmented start rule
-                if source.lhs == augmented_start {
-                    if item.lookahead == eof_symbol {
-                        // This is S' -> S • with lookahead $, add accept action
-                        if let Some(&eof_idx) = symbol_to_index.get(&eof_symbol) {
-                            add_action_with_conflict(
-                                &mut action_table,
-                                &mut conflicts_by_state,
-                                state_idx,
-                                eof_idx,
-                                Action::Accept,
-                            );
-                        }
-                    }
-                    // NEVER add a regular reduce action for the augmented start rule
-                    continue;
-                }
-
-                // An LR(1) reduction is specific to its item's lookahead,
-                // including empty alternatives. Global FOLLOW would fork on
-                // tokens reachable only after a different prefix.
-                if let Some(&lookahead_idx) = symbol_to_index.get(&item.lookahead) {
-                    add_action_with_conflict(
-                        &mut action_table,
-                        &mut conflicts_by_state,
-                        state_idx,
-                        lookahead_idx,
-                        Action::Reduce(item.rule_id),
-                    );
-                }
-            }
-            // Note: Shift actions were already added before this loop
+    for (state, rule, lookahead) in collection.reductions() {
+        let state_idx = usize::from(state.0);
+        let source = indexed_rules
+            .get(rule)
+            .ok_or_else(|| GLRError::StateMachine(format!("Unknown LR(1) rule {}", rule.0)))?;
+        // The augmented start rule accepts at the end of input. It never
+        // becomes a regular reduce action.
+        let action = if source.lhs != augmented_start {
+            Action::Reduce(rule)
+        } else if lookahead == eof_symbol {
+            Action::Accept
+        } else {
+            continue;
+        };
+        // An LR(1) reduction is specific to its item's lookahead, including
+        // empty alternatives. Global FOLLOW would fork on tokens reachable
+        // only after a different prefix.
+        if let Some(&lookahead_idx) = symbol_to_index.get(&lookahead) {
+            add_action_with_conflict(
+                &mut action_table,
+                &mut conflicts_by_state,
+                state_idx,
+                lookahead_idx,
+                action,
+            );
         }
     }
 
@@ -347,9 +327,8 @@ pub fn build_lr1_automaton(
         // in level need not imply a tie in associativity.
         if let Some(s) = first_shift {
             let shift = collection
-                .sets
-                .get(state_idx)
-                .zip(collection.sets.get(usize::from(s.0)))
+                .cores(StateId(state_idx as u16))
+                .zip(collection.cores(s))
                 .filter(|_| !extra_loops.contains(&(state_idx, symbol_idx)))
                 .map(|(source, shifted)| ShiftItems {
                     source,
@@ -376,54 +355,16 @@ pub fn build_lr1_automaton(
         }
     }
 
-    // Add non-terminal goto entries to the goto table
-    for ((from_state, symbol), _to_state) in &collection.goto_table {
-        // Check if this symbol is a non-terminal using the tracking from collection
-        let is_terminal = collection
-            .symbol_is_terminal
-            .get(symbol)
-            .copied()
-            .unwrap_or(*symbol == eof_symbol); // EOF is a terminal
-
-        if !is_terminal && let Some(&symbol_idx) = symbol_to_index.get(symbol) {
-            let state_idx = from_state.0 as usize;
-            if state_idx < goto_table.len() && symbol_idx < goto_table[state_idx].len() {
-                // "DEBUG: Setting goto for state {} non-terminal {} (id={}) -> state {}"
-            }
-        }
-    }
-
-    // Fill goto table from collection's goto_table (kept for compatibility)
-    for ((from_state, symbol), to_state) in &collection.goto_table {
+    // Fill the goto table from the collection's transitions
+    for (from_state, symbol, to_state) in collection.transitions() {
         let from_idx = from_state.0 as usize;
-        if let Some(&symbol_idx) = symbol_to_index.get(symbol) {
-            goto_table[from_idx][symbol_idx] = *to_state;
+        if let Some(&symbol_idx) = symbol_to_index.get(&symbol) {
+            goto_table[from_idx][symbol_idx] = to_state;
         }
     }
 
-    // Post-process is no longer needed with proper augmentation
-    // The accept action is added when we see S' -> S • with EOF lookahead
-
-    // But we still need to handle the original grammar's symbol mapping
-    if let Some(_start_symbol) = crate::grammar_start::analysis_start_symbol(grammar) {
-        // Find all states and check if they need EOF reduce actions
-        for (state_idx, _item_set) in collection.sets.iter().enumerate() {
-            // Skip this post-processing - handled by augmentation
-            let needs_eof_reduce = false;
-            let reduce_rule_id: Option<RuleId> = None;
-
-            // If we found a reduce item that needs EOF action, ensure it's in the action table
-            if needs_eof_reduce
-                && let Some(rule_id) = reduce_rule_id
-                && let Some(&eof_idx) = symbol_to_index.get(&SymbolId(0))
-            {
-                // Check if EOF action already exists
-                if action_table[state_idx][eof_idx].is_empty() {
-                    action_table[state_idx][eof_idx].push(Action::Reduce(rule_id));
-                }
-            }
-        }
-    }
+    // Augmentation supplies the accept action when S' -> S • meets EOF, so no
+    // further EOF reductions are needed here.
 
     let symbol_metadata = build_symbol_metadata(grammar);
     let external_scanner_states = build_external_scanner_states(

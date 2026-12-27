@@ -56,7 +56,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("a x c  {status:?}");
 
     // The second edit starts from the revised input.
-    // Adding a token changes the layout, so plan for a full parse.
+    // Adding a token changes the layout, so only the tokens before it are kept.
     let appended = tokenize(&grammar, "a x c d")?;
     let append = GLREdit {
         old_range: 5..5,
@@ -70,8 +70,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let status = parser.last_parse_status();
     assert_eq!(after.token_range, 0..4);
     assert_eq!(after.byte_range, 0..7);
-    assert!(status.full_reparse_fallback);
-    assert_eq!(status.reused_node_count, 0);
+    assert!(!status.full_reparse_fallback);
+    assert_eq!(status.reused_node_count, 3);
     println!("a x c d  {status:?}");
     Ok(())
 }

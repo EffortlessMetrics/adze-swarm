@@ -113,8 +113,9 @@ fn deletion_rebases_tokens_at_each_position() {
         let after = p.parse_incremental(&new, &[edit]).unwrap();
         check(&g, &after, &new);
         let status = p.last_parse_status();
-        assert!(status.full_reparse_fallback);
-        assert_eq!(status.reused_node_count, 0);
+        // Every token before the deleted one keeps its place.
+        assert_eq!(status.reused_node_count, at);
+        assert_eq!(status.full_reparse_fallback, at == 0);
         check(&g, &before, &old);
     }
 }
@@ -144,9 +145,11 @@ fn replacements_match_fresh_across_width_and_symbol_changes() {
         assert_eq!(status.invalidated_ranges, vec![range]);
         let reuse = matches!(replacement, "5" | "3");
         assert_eq!(Arc::ptr_eq(&before, &after), reuse);
-        assert_eq!(status.full_reparse_fallback, !reuse);
-        assert_eq!(status.fallback_reason.is_some(), !reuse);
-        assert_eq!(status.reused_node_count, if reuse { new.len() } else { 0 });
+        // Another layout keeps only the tokens before the replaced one.
+        let kept = if reuse { new.len() } else { at };
+        assert_eq!(status.reused_node_count, kept);
+        assert_eq!(status.full_reparse_fallback, kept == 0);
+        assert_eq!(status.fallback_reason.is_some(), kept == 0);
     }
 }
 
@@ -162,7 +165,8 @@ fn moved_tokens_invalidate_an_equal_length_snapshot() {
     edit.new_text = b"+ ".to_vec();
     let after = p.parse_incremental(&new, &[edit]).unwrap();
     check(&g, &after, &new);
-    assert!(p.last_parse_status().full_reparse_fallback);
+    // Only the first number is still where it was.
+    assert_eq!(p.last_parse_status().reused_node_count, 1);
 }
 
 #[test]
@@ -170,7 +174,9 @@ fn a_failed_edit_cannot_return_or_reuse_a_stale_success() {
     let g = arithmetic();
     let mut p = parser(&g);
     let old = lex(&g, "1+2");
-    for mut bad in [old.clone(), lex(&g, "1++")] {
+    // Invalid text is refused before any work. A syntax error at the third
+    // token still kept the first two.
+    for (mut bad, kept) in [(old.clone(), 0), (lex(&g, "1++"), 2)] {
         let before = p.parse_incremental(&old, &[]).unwrap();
         if bad[2].symbol == old[2].symbol {
             bad[2].text = vec![0xff];
@@ -183,8 +189,8 @@ fn a_failed_edit_cannot_return_or_reuse_a_stale_success() {
             status.invalidated_ranges,
             std::iter::once(2..3).collect::<Vec<_>>()
         );
-        assert!(status.full_reparse_fallback);
-        assert_eq!(status.reused_node_count, 0);
+        assert_eq!(status.full_reparse_fallback, kept == 0);
+        assert_eq!(status.reused_node_count, kept);
 
         let mut retry = change(&old, &before, 2, Some(&old[2]));
         retry.old_forest = None;
@@ -245,7 +251,7 @@ fn multiple_edits_account_for_all_ranges_and_preserve_ambiguity() {
     ];
     let rebuilt = p.parse_incremental(&wider, &edits).unwrap();
     check(&g, &rebuilt, &wider);
-    assert!(p.last_parse_status().full_reparse_fallback);
+    assert_eq!(p.last_parse_status().reused_node_count, 4);
     assert_eq!(p.last_parse_status().invalidated_ranges, vec![1..2, 5..6]);
 
     p.parse_incremental(&old, &[]).unwrap();
@@ -343,4 +349,81 @@ fn empty_reductions_do_not_consume_the_adjacent_zero_width_token() {
     assert!(Arc::ptr_eq(&before, &after), "{:?}", p.last_parse_status());
     assert_eq!(p.last_parse_status().reused_node_count, 3);
     assert!(!p.last_parse_status().full_reparse_fallback);
+}
+
+/// Type into a list long enough to thin out the saved parser states, and into
+/// an ambiguous sum. Each result must equal a parse by a new parser.
+#[test]
+fn many_edits_match_fresh_parses() {
+    let ambiguous = GrammarBuilder::new("ambiguous")
+        .token("N", r"/[0-9]+/")
+        .token("+", "+")
+        .token("-", "-")
+        .rule("source_file", vec!["source_file", "+", "source_file"])
+        .rule("source_file", vec!["source_file", "-", "source_file"])
+        .rule("source_file", vec!["N"])
+        .start("source_file")
+        .build();
+    let nested = GrammarBuilder::new("right")
+        .token("N", r"/[0-9]+/")
+        .token("+", "+")
+        .token("-", "-")
+        .rule("source_file", vec!["N", "+", "source_file"])
+        .rule("source_file", vec!["N", "-", "source_file"])
+        .rule("source_file", vec!["N"])
+        .start("source_file")
+        .build();
+    for (g, terms) in [(arithmetic(), 40), (ambiguous, 4), (nested, 40)] {
+        let mut random = 0x2545_f491_4f6c_dd1du64;
+        let mut below = |limit: usize| {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            (random >> 16) as usize % limit
+        };
+        let mut p = parser(&g);
+        let mut source = vec!["1"; terms].join(" + ");
+        let mut old = lex(&g, &source);
+        let mut forest = p.parse_incremental(&old, &[]).unwrap();
+        let (mut resumed, mut failed) = (0, 0);
+        for _ in 0..150 {
+            let at = below(source.len() + 1);
+            let end = (at + below(3)).min(source.len());
+            let text = ["", "7", "42", " ", "+", "-", " - 3", "5 + "][below(8)];
+            let mut edited = source.clone();
+            edited.replace_range(at..end, text);
+            let new = lex(&g, &edited);
+            // The sum's alternatives grow quickly with each further term.
+            if new.is_empty() || (terms < 10 && new.len() > 11) {
+                continue;
+            }
+            let edit = GLREdit {
+                old_range: at..end,
+                new_text: text.into(),
+                old_token_range: 0..0,
+                new_tokens: vec![],
+                old_tokens: vec![],
+                old_forest: Some(Arc::clone(&forest)),
+            };
+            let fresh = parser(&g).parse_incremental(&new, &[]);
+            match (p.parse_incremental(&new, &[edit]), fresh) {
+                (Ok(after), Ok(expected)) => {
+                    assert_eq!(format!("{after:?}"), format!("{expected:?}"), "{edited}");
+                    let status = p.last_parse_status();
+                    resumed += usize::from((1..new.len()).contains(&status.reused_node_count));
+                    (source, old, forest) = (edited, new, after);
+                }
+                (Err(error), Err(expected)) => {
+                    failed += 1;
+                    assert_eq!(error, expected, "{edited}");
+                    forest = p.parse_incremental(&old, &[]).unwrap();
+                }
+                (after, expected) => {
+                    panic!("{edited}: {} but {}", after.is_ok(), expected.is_ok())
+                }
+            }
+        }
+        assert!(resumed > 10, "{}: {resumed} resumed", g.name);
+        assert!(failed > 0, "{}: no failed edit", g.name);
+    }
 }

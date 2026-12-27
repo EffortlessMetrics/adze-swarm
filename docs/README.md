@@ -31,8 +31,8 @@ before changing dependencies.
 - [**LSP generator prototype**](./how-to/generate-lsp.md) - Inspect the files produced from a serialized Adze grammar.
 - [**Using the Playground**](./how-to/use-playground.md) - Inspect a generated arithmetic parser in your browser or terminal.
 - [**Visualizing GLR**](./how-to/visualize-glr.md) - Inspecting conflict reports and DOT automaton graphs.
-- [**Querying with Metadata**](./how-to/query-with-metadata.md) - Using symbol metadata in Tree-sitter queries.
-- [**C++ Templates Cookbook**](./how-to/cookbook-cpp-templates.md) - Best practices for parsing complex C++ constructs.
+- [**Query a parsed document**](./how-to/query-with-metadata.md) - Find the locations of matching syntax.
+- [**Parse nested template arguments**](./how-to/cookbook-cpp-templates.md) - Accept `>>` as a shift or as two closing brackets.
 
 ---
 
@@ -51,7 +51,7 @@ before changing dependencies.
 - [**Tree-sitter Compatibility**](./reference/tree-sitter-compatibility.md) - Supported selected-tree adapter subset and table-format invariants.
 - [**Migrating From Tree-sitter**](./reference/migrating-from-tree-sitter.md) - Mapping from Tree-sitter trees, nodes, fields, node-types, queries, errors, and ambiguity to Adze's document-centered model.
 - [**Query Compatibility**](./reference/query-compatibility.md) - Supported Tree-sitter query subset, source-aware behavior, and known gaps.
-- [**Tree-sitter Alias Semantics**](./reference/ts-compat-alias-semantics.md) - Draft target contract for alias-visible compatibility behavior.
+- [**Tree-sitter Alias Semantics**](./reference/ts-compat-alias-semantics.md) - What alias-aware node identity covers and what remains.
 - [**Empty Rules Reference**](./reference/empty-rules-reference.md) - Quick reference for handling ε-productions.
 - [**Adze-swarm Operating Model**](./reference/adze-swarm-operating-model.md) - Development/proof forge boundary, self-hosted CI expectations, promotion rules, and release-surface stop conditions.
 - [**Release Candidate Bundle**](./reference/RELEASE_CANDIDATE_BUNDLE.md) - Pre-promotion checklist for selected swarm commits, proof receipts, public drift, claim boundaries, and blocked release actions.
