@@ -708,17 +708,39 @@ fn tagged_overlap() {
         .unwrap();
         assert_eq!(result.build_stats.conflict_cells, 1);
     }
-    for (name, conflict) in [
-        ("dense_optional_direct", false),
-        ("paired_optional_direct", true),
+    for (name, conflict, carrier) in [
+        ("dense_optional_direct", false, Carrier::Optional),
+        ("paired_optional_direct", true, Carrier::Optional),
+        ("dense_plus_direct", false, Carrier::Plus),
+        ("paired_plus_direct", true, Carrier::Plus),
+        ("dense_star_direct", false, Carrier::Star),
+        ("paired_star_direct", true, Carrier::Star),
+        ("dense_choice_direct", false, Carrier::Choice),
+        ("paired_choice_direct", true, Carrier::Choice),
+        ("dense_sequence_direct", false, Carrier::Sequence),
+        ("paired_sequence_direct", true, Carrier::Sequence),
     ] {
-        let generated =
-            build_parser(optional_direct(name, conflict), BuildOptions::default()).unwrap();
+        let generated = build_parser(
+            normalized_direct(name, conflict, carrier),
+            BuildOptions {
+                compress_tables: conflict,
+                ..BuildOptions::default()
+            },
+        )
+        .unwrap();
         assert_eq!(generated.build_stats.conflict_cells, usize::from(conflict));
     }
 }
 
-fn optional_direct(label: &str, conflict: bool) -> adze_ir::Grammar {
+#[derive(Copy, Clone)]
+enum Carrier {
+    Optional,
+    Plus,
+    Star,
+    Choice,
+    Sequence,
+}
+fn normalized_direct(label: &str, conflict: bool, carrier: Carrier) -> adze_ir::Grammar {
     let mut builder = adze_ir::builder::GrammarBuilder::new(label)
         .token("digits", "/[0-9]+/")
         .token("letters", "/[a-z]+/")
@@ -732,6 +754,11 @@ fn optional_direct(label: &str, conflict: bool) -> adze_ir::Grammar {
         .rule("name", vec!["letters"])
         .supertype("_value")
         .start("source_file");
+    if matches!(carrier, Carrier::Choice | Carrier::Sequence) {
+        builder = builder
+            .token("more", "?")
+            .rule("extra_suffix", vec!["more"]);
+    }
     if conflict {
         builder = builder.rule("number", vec!["digits"]);
     }
@@ -745,8 +772,18 @@ fn optional_direct(label: &str, conflict: bool) -> adze_ir::Grammar {
         .extend([(adze_ir::FieldId(1), 1), (adze_ir::FieldId(2), 2)]);
     rules[1].fields.push((adze_ir::FieldId(2), 0));
     let value = g.find_symbol_by_name("_value").unwrap();
+    let extra = g.find_symbol_by_name("extra_suffix");
     let slot = &mut g.rules.get_mut(&value).unwrap()[1].rhs[0];
-    *slot = adze_ir::Symbol::Optional(Box::new(slot.clone()));
+    use adze_ir::Symbol;
+    *slot = match carrier {
+        Carrier::Optional => Symbol::Optional(Box::new(slot.clone())),
+        Carrier::Plus => Symbol::RepeatOne(Box::new(slot.clone())),
+        Carrier::Star => Symbol::Repeat(Box::new(slot.clone())),
+        Carrier::Choice => Symbol::Choice(vec![slot.clone(), Symbol::NonTerminal(extra.unwrap())]),
+        Carrier::Sequence => {
+            Symbol::Sequence(vec![slot.clone(), Symbol::NonTerminal(extra.unwrap())])
+        }
+    };
     g.try_normalize().unwrap();
     g
 }

@@ -664,9 +664,17 @@ impl<'a> Programs<'a> {
                 );
             } else if kind.is_terminal() || (kind.is_visible() && targets.contains(&id)) {
                 leaves.insert(id);
-            } else if !kind.is_visible()
-                && let Some(helper) = self.owners.get(&id)
-            {
+            } else if let Some(helper) = self.owners.get(&id) {
+                // Normalization can give an internal helper a visible ABI name.
+                // Only look through that owner when its parent does not
+                // declare it as a concrete child in the source schema.
+                if kind.is_visible()
+                    && language
+                        .child_semantics(parent)
+                        .is_some_and(|facts| facts.target_kinds.contains(&id))
+                {
+                    return false;
+                }
                 for rule in &helper.alternatives {
                     let fielded: BTreeSet<_> =
                         rule.fields.iter().map(|field| field.position).collect();

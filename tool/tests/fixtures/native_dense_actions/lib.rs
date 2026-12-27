@@ -57,6 +57,18 @@ generated!(wrapped_overlap);
 generated!(dense_optional_direct);
 #[cfg(feature = "glr")]
 generated!(paired_optional_direct);
+generated!(dense_plus_direct);
+#[cfg(feature = "glr")]
+generated!(paired_plus_direct);
+generated!(dense_star_direct);
+#[cfg(feature = "glr")]
+generated!(paired_star_direct);
+generated!(dense_choice_direct);
+#[cfg(feature = "glr")]
+generated!(paired_choice_direct);
+generated!(dense_sequence_direct);
+#[cfg(feature = "glr")]
+generated!(paired_sequence_direct);
 #[cfg(feature = "glr")]
 generated!(paired_anonymous);
 #[cfg(feature = "glr")]

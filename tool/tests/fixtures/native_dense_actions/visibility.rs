@@ -380,7 +380,7 @@ fn direct_tag_selects_the_ordinary_alternative() {
 }
 
 #[test]
-fn omitted_field_with_an_opaque_alternative_keeps_its_sibling() {
+fn normalized_alternatives_keep_nominal_fields_and_siblings() {
     macro_rules! check {
         ($module:ident,$engine:expr,$inputs:expr) => {{
             assert_eq!(
@@ -417,7 +417,39 @@ fn omitted_field_with_an_opaque_alternative_keeps_its_sibling() {
     check!(
         paired_optional_direct,
         EngineDispatch::StreamingGlr,
-        ["!", "(1!", "(a!", "(!"]
+        ["(1!", "(a!", "(!", "!"]
+    );
+    check!(dense_plus_direct, EngineDispatch::DeterministicLr, ["!"]);
+    #[cfg(feature = "glr")]
+    check!(
+        paired_plus_direct,
+        EngineDispatch::StreamingGlr,
+        ["(1!", "(a!", "!"]
+    );
+    check!(dense_star_direct, EngineDispatch::DeterministicLr, ["!"]);
+    #[cfg(feature = "glr")]
+    check!(
+        paired_star_direct,
+        EngineDispatch::StreamingGlr,
+        ["(1!", "(a!", "(!", "!"]
+    );
+    check!(dense_choice_direct, EngineDispatch::DeterministicLr, ["!"]);
+    #[cfg(feature = "glr")]
+    check!(
+        paired_choice_direct,
+        EngineDispatch::StreamingGlr,
+        ["(1!", "(a!", "(?!", "!"]
+    );
+    check!(
+        dense_sequence_direct,
+        EngineDispatch::DeterministicLr,
+        ["!"]
+    );
+    #[cfg(feature = "glr")]
+    check!(
+        paired_sequence_direct,
+        EngineDispatch::StreamingGlr,
+        ["(1!", "(a?!", "!"]
     );
 }
 
