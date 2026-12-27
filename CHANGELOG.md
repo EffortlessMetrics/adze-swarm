@@ -117,6 +117,8 @@ for publication and install verification.
 - `adze init` accounts for `--output` in its next steps and handles
   mixed-case and hyphenated project names. [`adze doctor`](./cli/README.md#inspecting-a-project)
   explains what to do when a new project has no lockfile (#1532, #1544).
+- `adze parse` works when the grammar is in `src/lib.rs` and other modules
+  refer to it with `crate::` paths. It used to stop with an unresolved import.
 - [`adze build --watch`](./cli/README.md#generating-parsers) picks up edits to
   sibling modules. After the first successful build, a grammar error leaves
   the previous parser in place and the watcher running. `adze doc` follows
