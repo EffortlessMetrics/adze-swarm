@@ -144,6 +144,11 @@ pub(super) fn extract_field_with<'tree, T, E>(
                 None
             };
             if positional || name == Some(field_name) || retained.is_some() {
+                let node = if positional {
+                    node.through_hidden_unary()
+                } else {
+                    node
+                };
                 // CHOICE(BLANK, FIELD(...)) leaves an unfielded BLANK in
                 // the absent position. It consumes a slot, never a value.
                 let value = if let Some(selected) = retained {
@@ -163,8 +168,9 @@ pub(super) fn extract_field_with<'tree, T, E>(
                 *last_idx = node.end_byte;
                 return Ok(value);
             }
-            // This child is the next named field. Leave it for that field.
-            if name.is_some() {
+            // This child is the next named field. Leave it for that field,
+            // also when a retained optional carrier holds the name inside.
+            if name.is_some() || node.through_hidden_unary().field_id.is_some() {
                 return convert(None, *last_idx);
             }
         }

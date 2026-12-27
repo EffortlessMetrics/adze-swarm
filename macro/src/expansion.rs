@@ -179,6 +179,13 @@ fn vector_field(field: &Field) -> bool {
     try_extract_inner_type(&field.ty, "Vec", &HashSet::from(["Spanned", "Box"])).1
 }
 
+/// A field that may be absent or repeated. The generator never lowers its
+/// short token to a bare operator, so it always keeps a field label.
+fn variable_field(field: &Field) -> bool {
+    vector_field(field)
+        || try_extract_inner_type(&field.ty, "Option", &HashSet::from(["Spanned", "Box"])).1
+}
+
 fn named_leaf(fields: &Fields) -> Option<&Field> {
     let field = single_named_field(fields)?;
     (!vector_field(field)
@@ -914,12 +921,14 @@ fn gen_struct_or_variant(
                     // constructor path and original Rust slot for tuples.
                     // A short, unlabelled precedence operator is emitted
                     // without a FIELD. Its anonymous kind is the literal.
-                    let operator =
-                        if inline_operators && declared_field_name(&field.attrs)?.is_none() {
-                            leaf_token_kind(&field.attrs, true).filter(|text| text.len() <= 2)
-                        } else {
-                            None
-                        };
+                    let operator = if inline_operators
+                        && !variable_field(field)
+                        && declared_field_name(&field.attrs)?.is_none()
+                    {
+                        leaf_token_kind(&field.attrs, true).filter(|text| text.len() <= 2)
+                    } else {
+                        None
+                    };
                     let ident_str = match (operator, &field.ident) {
                         (Some(text), _) => text,
                         (_, Some(ident)) => {
