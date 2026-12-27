@@ -13,19 +13,15 @@ pub enum ProfileType {
     Memory,
 }
 
-/// Grammar to profile
+/// Grammars with a parser benchmark to profile
 #[derive(Clone, Copy, Debug)]
 pub enum ProfileGrammar {
-    Python,
-    Javascript,
     Arithmetic,
 }
 
 impl ProfileGrammar {
     pub fn name(&self) -> &'static str {
         match self {
-            Self::Python => "python",
-            Self::Javascript => "javascript",
             Self::Arithmetic => "arithmetic",
         }
     }
@@ -149,7 +145,7 @@ fn profile_memory(
         "cargo build -p adze-benchmarks --release --bench {PERF_BENCH_NAME}"
     )
     .run()?;
-    let bench_binary = resolve_bench_binary(PERF_BENCH_NAME)?;
+    let bench_binary = resolve_bench_binary(Path::new("target/release/deps"), PERF_BENCH_NAME)?;
 
     // Check if heaptrack is available
     let heaptrack_available = cmd!(sh, "heaptrack --version")
@@ -175,7 +171,7 @@ fn profile_memory(
 
     let output_file = target_dir.join(format!("heaptrack_{}_{}.txt", grammar.name(), size.name()));
     let command = format!(
-        "heaptrack --output {} {} -- --bench {}",
+        "heaptrack --output {} {} --bench {}",
         output_file.display(),
         bench_binary.display(),
         bench_filter
@@ -183,7 +179,7 @@ fn profile_memory(
     println!("Running heaptrack...");
     cmd!(
         sh,
-        "heaptrack --output {output_file} {bench_binary} -- --bench {bench_filter}"
+        "heaptrack --output {output_file} {bench_binary} --bench {bench_filter}"
     )
     .run()
     .context("Failed to run heaptrack profile")?;
@@ -229,14 +225,14 @@ fn profile_memory_valgrind(
     println!("Using valgrind massif for memory profiling...");
     let output_file = target_dir.join(format!("massif_{}_{}.out", grammar.name(), size.name()));
     let command = format!(
-        "valgrind --tool=massif --massif-out-file {} {} -- --bench {}",
+        "valgrind --tool=massif --massif-out-file={} {} --bench {}",
         output_file.display(),
         bench_binary.display(),
         bench_filter
     );
     cmd!(
         sh,
-        "valgrind --tool=massif --massif-out-file={output_file} {bench_binary} -- --bench {bench_filter}"
+        "valgrind --tool=massif --massif-out-file={output_file} {bench_binary} --bench {bench_filter}"
     )
     .run()
     .context("Valgrind massif failed")?;
@@ -261,24 +257,28 @@ fn parser_benchmark_filter(size: FixtureSize) -> String {
     format!("{}/{}", PERF_BENCH_FILTER_PREFIX, size.name())
 }
 
-fn resolve_bench_binary(bench_name: &str) -> Result<PathBuf> {
-    let direct_binary = PathBuf::from("target/release/deps")
-        .join(bench_name)
-        .with_extension(std::env::consts::EXE_EXTENSION);
-
-    if direct_binary.exists() {
-        return Ok(direct_binary);
+/// The newest build of the benchmark. Older builds stay next to it under other hashes.
+fn resolve_bench_binary(deps_dir: &Path, bench_name: &str) -> Result<PathBuf> {
+    let prefix = format!("{bench_name}-");
+    let mut newest = None;
+    for entry in std::fs::read_dir(deps_dir)
+        .with_context(|| format!("Failed to read {}", deps_dir.display()))?
+    {
+        let path = entry?.path();
+        let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        let is_binary = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .is_some_and(|stem| stem.starts_with(&prefix))
+            && extension == std::env::consts::EXE_EXTENSION;
+        if is_binary {
+            let modified = path.metadata()?.modified()?;
+            newest = newest.max(Some((modified, path)));
+        }
     }
-
-    let pattern = format!(
-        "target/release/deps/{}-*{}",
-        bench_name,
-        if cfg!(windows) { ".exe" } else { "" }
-    );
-    let mut iter = glob::glob(&pattern)?;
-    iter.next()
-        .and_then(|entry| entry.ok())
-        .context("Benchmark binary not found. Run `cargo build -p adze-benchmarks --release --bench glr_performance_real` first.")
+    newest
+        .map(|(_, path)| path)
+        .with_context(|| format!("No {bench_name} benchmark binary in {}", deps_dir.display()))
 }
 
 #[derive(serde::Serialize)]
@@ -322,4 +322,32 @@ fn write_profile_metadata(
 
     println!("📊 Profile metadata: {}", json_path.display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn newest_benchmark_binary_is_profiled() {
+        let dir = tempfile::tempdir().unwrap();
+        resolve_bench_binary(dir.path(), "bench").unwrap_err();
+
+        let now = SystemTime::now();
+        let exe = std::env::consts::EXE_SUFFIX;
+        for (name, age) in [
+            (format!("bench-aaa{exe}"), 60),
+            (format!("bench-bbb{exe}"), 10),
+            ("bench-bbb.d".to_string(), 0),
+            (format!("bench_other-ccc{exe}"), 0),
+        ] {
+            let file = std::fs::File::create(dir.path().join(name)).unwrap();
+            file.set_modified(now - Duration::from_secs(age)).unwrap();
+        }
+        assert_eq!(
+            resolve_bench_binary(dir.path(), "bench").unwrap(),
+            dir.path().join(format!("bench-bbb{exe}"))
+        );
+    }
 }
