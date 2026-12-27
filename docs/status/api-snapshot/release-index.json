@@ -5757,7 +5757,7 @@
             "default",
             "tree-sitter-c2rust"
           ],
-          "item_count": 561
+          "item_count": 563
         }
       },
       "items": {
@@ -5896,6 +5896,7 @@
           "intended -> intended #876 (adze_tablegen) | function adze_tablegen::compress::TableCompressor::compress_goto_table_small {\"function\":{\"sig\":{\"inputs\":[[\"self\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"generic\":\"Self\"}}}],[\"goto_table\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"slice\":{\"resolved_path\":{\"path\":\"alloc::vec::Vec\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"resolved_path\":{\"path\":\"adze_ir::StateId\",\"args\":null}}}],\"constraints\":[]}}}}}}}]],\"output\":{\"resolved_path\":{\"path\":\"adze_tablegen::error::Result\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"resolved_path\":{\"path\":\"adze_tablegen::compress::CompressedGotoTable\",\"args\":null}}}],\"constraints\":[]}}}},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null},\"impl\":{\"for\":{\"resolved_path\":{\"path\":\"adze_tablegen::compress::TableCompressor\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]}}}",
           "intended -> intended #876 (adze_tablegen) | function adze_tablegen::compress::TableCompressor::encode_action_small {\"function\":{\"sig\":{\"inputs\":[[\"self\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"generic\":\"Self\"}}}],[\"action\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"resolved_path\":{\"path\":\"adze_glr_core::parse_table::Action\",\"args\":null}}}}]],\"output\":{\"resolved_path\":{\"path\":\"adze_tablegen::error::Result\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"primitive\":\"u16\"}}],\"constraints\":[]}}}},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null},\"impl\":{\"for\":{\"resolved_path\":{\"path\":\"adze_tablegen::compress::TableCompressor\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]}}} attrs=[{\"must_use\":{\"reason\":\"encoding result must be checked\"}}]",
           "intended -> intended #876 (adze_tablegen) | function adze_tablegen::compress::TableCompressor::new {\"function\":{\"sig\":{\"inputs\":[],\"output\":{\"generic\":\"Self\"},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null},\"impl\":{\"for\":{\"resolved_path\":{\"path\":\"adze_tablegen::compress::TableCompressor\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]}}} attrs=[{\"must_use\":{\"reason\":null}}]",
+          "intended -> intended #876 (adze_tablegen) | function adze_tablegen::compress::state_merge::merge_states_to_fit {\"function\":{\"sig\":{\"inputs\":[[\"grammar\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"resolved_path\":{\"path\":\"adze_ir::Grammar\",\"args\":null}}}}],[\"table\",{\"resolved_path\":{\"path\":\"adze_glr_core::parse_table::ParseTable\",\"args\":null}}]],\"output\":{\"resolved_path\":{\"path\":\"adze_glr_core::parse_table::ParseTable\",\"args\":null}},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null}} attrs=[{\"must_use\":{\"reason\":null}}]",
           "intended -> intended #876 (adze_tablegen) | function adze_tablegen::compression::BitPackedActionTable::decompress {\"function\":{\"sig\":{\"inputs\":[[\"self\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"generic\":\"Self\"}}}],[\"state\",{\"primitive\":\"usize\"}],[\"symbol\",{\"primitive\":\"usize\"}]],\"output\":{\"resolved_path\":{\"path\":\"adze_glr_core::parse_table::Action\",\"args\":null}},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null},\"impl\":{\"for\":{\"resolved_path\":{\"path\":\"adze_tablegen::compression::BitPackedActionTable\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]}}}",
           "intended -> intended #876 (adze_tablegen) | function adze_tablegen::compression::BitPackedActionTable::from_table {\"function\":{\"sig\":{\"inputs\":[[\"table\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"slice\":{\"resolved_path\":{\"path\":\"alloc::vec::Vec\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"resolved_path\":{\"path\":\"adze_glr_core::parse_table::Action\",\"args\":null}}}],\"constraints\":[]}}}}}}}]],\"output\":{\"generic\":\"Self\"},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null},\"impl\":{\"for\":{\"resolved_path\":{\"path\":\"adze_tablegen::compression::BitPackedActionTable\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]}}}",
           "intended -> intended #876 (adze_tablegen) | function adze_tablegen::compression::compress_action_table {\"function\":{\"sig\":{\"inputs\":[[\"table\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"slice\":{\"resolved_path\":{\"path\":\"alloc::vec::Vec\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"resolved_path\":{\"path\":\"alloc::vec::Vec\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"resolved_path\":{\"path\":\"adze_glr_core::parse_table::Action\",\"args\":null}}}],\"constraints\":[]}}}}}],\"constraints\":[]}}}}}}}]],\"output\":{\"resolved_path\":{\"path\":\"adze_tablegen::compression::CompressedActionTable\",\"args\":null}},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null}}",
@@ -5937,6 +5938,7 @@
           "intended -> intended #876 (adze_tablegen) | hidden-impl adze_tablegen::abi::TSStateId {\"trait\":{\"path\":\"core::clone::TrivialClone\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze_tablegen::abi::TSStateId\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
           "intended -> intended #876 (adze_tablegen) | hidden-impl adze_tablegen::abi::TSSymbol {\"trait\":{\"path\":\"core::clone::TrivialClone\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze_tablegen::abi::TSSymbol\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
           "intended -> intended #876 (adze_tablegen) | hidden-impl adze_tablegen::parser::ParseState {\"trait\":{\"path\":\"core::clone::TrivialClone\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze_tablegen::parser::ParseState\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
+          "intended -> intended #876 (adze_tablegen) | hidden-module adze_tablegen::compress::state_merge",
           "intended -> intended #876 (adze_tablegen) | impl adze_tablegen::abi::ExternalScanner {\"trait\":{\"path\":\"core::clone::Clone\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze_tablegen::abi::ExternalScanner\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
           "intended -> intended #876 (adze_tablegen) | impl adze_tablegen::abi::ExternalScanner {\"trait\":{\"path\":\"core::default::Default\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze_tablegen::abi::ExternalScanner\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
           "intended -> intended #876 (adze_tablegen) | impl adze_tablegen::abi::ExternalScanner {\"trait\":{\"path\":\"core::fmt::Debug\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze_tablegen::abi::ExternalScanner\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
@@ -6341,9 +6343,11 @@
       ],
       "declared_features": [
         "build_parsers",
+        "cli",
         "default",
         "no_opt",
         "optimize",
+        "pure_rust_parsers",
         "serialization",
         "strict_docs"
       ],
@@ -6352,7 +6356,9 @@
           "args": [],
           "effective_features": [
             "build_parsers",
-            "default"
+            "cli",
+            "default",
+            "pure_rust_parsers"
           ],
           "item_count": 294
         }

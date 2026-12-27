@@ -16,7 +16,9 @@ proof = runpy.run_path(str(fixture / "config.py"))
 class ConfigExampleTests(unittest.TestCase):
     def test_config_uses_committed_bytes_and_requires_a_clean_candidate(self):
         with tempfile.TemporaryDirectory() as folder:
-            repo = Path(folder, "repo")
+            # The driver resolves its own location. A Windows temporary folder
+            # can use a short 8.3 name, which would not match.
+            repo = Path(folder).resolve() / "repo"
             script = repo / "scripts/check-installed-starter.py"
             script.parent.mkdir(parents=True)
             shutil.copyfile(Path(__file__).with_name(script.name), script)

@@ -291,14 +291,14 @@ impl<T: Default> MemoryPool<T> {
     note = "no Adze parser uses this helper and it will be removed in a later pre-1.0 release"
 )]
 pub struct SubtreeCache {
-    cache: ahash::AHashMap<u64, crate::pure_parser::ParsedNode>,
+    cache: std::collections::HashMap<u64, crate::pure_parser::ParsedNode>,
     max_size: usize,
 }
 
 impl SubtreeCache {
     pub fn new(max_size: usize) -> Self {
         Self {
-            cache: ahash::AHashMap::with_capacity(max_size),
+            cache: std::collections::HashMap::with_capacity(max_size),
             max_size,
         }
     }
@@ -322,14 +322,14 @@ impl SubtreeCache {
     }
 }
 
-/// Compute a fast hash for cache keys
+/// Compute a hash for cache keys
 #[deprecated(
     since = "0.10.0",
     note = "no Adze parser uses this helper and it will be removed in a later pre-1.0 release"
 )]
 pub fn compute_cache_key(source: &[u8], start: usize, end: usize) -> u64 {
     use std::hash::{Hash, Hasher};
-    let mut hasher = ahash::AHasher::default();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
 
     start.hash(&mut hasher);
     end.hash(&mut hasher);
