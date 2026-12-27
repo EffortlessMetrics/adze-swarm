@@ -376,10 +376,10 @@ Add `--offline` with a warm Cargo cache. Keep `replay.log` and
 compiler, locked dependencies, build profile, features, executables,
 corpus digest, commands and outcomes. The runner checks Cargo's selected
 artifacts and requires five distinct executable paths and SHA-256 digests.
-Two suites each have six tests, so a repeated executable could pass the
+Two suites each have seven tests, so a repeated executable could pass the
 count check twice. It uses the [required-test guard](../../scripts/run-required-test.py)
 for each complete suite. Check for a zero exit and the final
-`complete suites=5 passed=36` line. A timeout, cancellation, missing target,
+`complete suites=5 passed=37` line. A timeout, cancellation, missing target,
 failed initialization, crash or truncated run cannot establish a pass.
 
 | Target | Tests | Evidence |
@@ -388,7 +388,7 @@ failed initialization, crash or truncated run cannot establish a pass.
 | `streaming_replay_invariants` | 9 | Batch boundaries, actual streaming driver, malformed input, EOF and multiparse selection |
 | `reliability_campaign` | 6 | 39 rows, ten observations per row, typed values, document structure, points, fields, optional and repeated elements |
 | `reliability_streaming_glr` | 7 | Dispatch, ambiguous growth, parser reuse after failure and constructed aliases with matching and distinct visible IDs |
-| `reliability_bounded_nesting` | 6 | Typed depth 256, refusal above it, flat documents through depth 4096 and drop |
+| `reliability_bounded_nesting` | 7 | Typed depth 1024, a 1,000-term sum, refusal above it, flat documents through depth 4096 and drop |
 
 For the [generated controls](../../runtime/tests/support/generated_corpus.rs),
 look for 11 rows each on arithmetic LR and conflicted streaming GLR.
@@ -405,7 +405,7 @@ constructs up to 8193 bytes. The build has 20 minutes. Each single-threaded
 test executable shares a 20-second deadline across its cases and a 1 GiB
 address-space limit. The full test phase has 120 seconds. GNU `timeout`
 normally reports exit 124 when it stops a suite. The streaming
-driver's explicit 1024-stack refusal on 12 and 16 operands is a checked
+driver's explicit refusal of a 200-operand ambiguous sum is a checked
 parser result. A bare driver returning a partial root on truncated input
 still requires the generated parser to reject it.
 

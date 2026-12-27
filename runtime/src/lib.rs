@@ -1033,6 +1033,7 @@ mod tests {
             field_id: None,
             display_alias: None,
             language: None,
+            reuse: None,
         };
 
         let mut errors = vec![];
@@ -1064,6 +1065,7 @@ mod tests {
             field_id: None,
             display_alias: None,
             language: None,
+            reuse: None,
         };
 
         let mut errors = vec![];
@@ -1102,6 +1104,7 @@ mod tests {
             field_id: None,
             display_alias: None,
             language: None,
+            reuse: None,
         };
 
         // 'static counter: WithTryLeaf::LeafFn is `dyn Fn...` ('static).
@@ -1946,11 +1949,13 @@ pub mod errors {
         /// or byte range. The zero-width checkpoint marks the invocation.
         #[cfg(feature = "pure-rust")]
         InvalidLexerResult(&'static str),
-        /// Streaming GLR refused to grow its active stack set. The span
-        /// is a zero-width byte checkpoint. The input may be valid.
+        /// Streaming GLR refused to retain more ambiguity. The span is a
+        /// zero-width byte checkpoint. The input may be valid.
         #[cfg(all(feature = "pure-rust", feature = "glr"))]
         GlrStackLimit {
-            /// Maximum number of active stacks allowed by the driver.
+            /// The driver bound that was reached, either
+            /// `Driver::MAX_ACTIVE_STACKS` or `Driver::MAX_SHARED_LINKS`.
+            /// The second one grows with input over 1,024 tokens.
             limit: usize,
         },
         /// The conflicted language has a lexer but no compatible streaming

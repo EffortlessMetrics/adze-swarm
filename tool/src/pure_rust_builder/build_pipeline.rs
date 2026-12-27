@@ -40,7 +40,8 @@ impl Drop for BuildTable {
 /// formatting. Only explicit artifact requests retain a parse table.
 pub(super) struct GeneratedParser {
     /// Advice for the author. It does not affect the generated files.
-    pub(super) warning: Option<String>,
+    pub(super) grouping_warning: Option<String>,
+    pub(super) conflict_warning: Option<String>,
     result: BuildResult,
     directory: PathBuf,
     source: Vec<u8>,
@@ -185,15 +186,24 @@ impl BuildPipeline {
         let mut source = Vec::new();
         self.write_parser_header(&mut source)?;
         self.write_formatted_language_code(&mut source, &language_code)?;
+        let clashes = super::conflicts::find(&self.grammar, parse_table);
+        let (grouping_warning, covered) =
+            super::grouping::undecided(&self.grammar, parse_table, &first_follow).unzip();
+        let conflict_warning =
+            super::conflicts::warning(&self.grammar, &clashes, &covered.unwrap_or_default());
         let result = BuildResult {
             grammar_name: self.grammar_name.clone(),
             parser_path: parser_path.to_string_lossy().to_string(),
             parser_code: language_code.to_string(),
             node_types_json,
-            build_stats: compute_build_stats(parse_table),
+            build_stats: compute_build_stats(
+                parse_table,
+                super::conflicts::describe(&self.grammar, &clashes),
+            ),
         };
         Ok(GeneratedParser {
-            warning: super::grouping::undecided(&self.grammar, parse_table, &first_follow),
+            grouping_warning,
+            conflict_warning,
             result,
             directory,
             source,
@@ -473,6 +483,7 @@ impl BuildPipeline {
                 input: &str,
             ) -> ::core::result::Result<::adze::document::AdzeDocument, ::std::vec::Vec<::adze::errors::ParseError>> {
                 ::adze::__private::parse_document_with_descriptor_v2_and_identity(input, &LANGUAGE_DESCRIPTOR_V2, ::core::option::Option::Some(&START_IDENTITY), GRAMMAR_NAME)
+                    .map(|document| ::adze::__private::with_document_parser(document, parse_document))
             }
         };
         let typed_cst_code = TypedCstGenerator::new(&fields.source).generate();
@@ -642,16 +653,12 @@ impl BuildPipeline {
         parser_file: &mut impl Write,
         language_code: &TokenStream,
     ) -> Result<()> {
-        use prettyplease::unparse as pretty_unparse;
-        use syn::{File, parse2};
-
-        let file_ast: File = parse2(language_code.clone()).with_context(|| {
+        let formatted = super::format::format_module(language_code.clone()).with_context(|| {
             format!(
                 "failed to parse generated Rust for grammar '{}'",
                 self.grammar_name
             )
         })?;
-        let formatted = pretty_unparse(&file_ast);
 
         // Always end with a trailing newline (avoids include! edge cases).
         if formatted.ends_with('\n') {

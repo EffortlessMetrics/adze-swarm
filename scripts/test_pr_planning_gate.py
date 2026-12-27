@@ -142,7 +142,7 @@ class WorkflowContracts(unittest.TestCase):
         for event in ("merge_group", "workflow_dispatch", "pull_request", "push", "schedule"):
             with self.subTest(event=event):
                 self.assertEqual(event in {"merge_group", "workflow_dispatch"}, event in events)
-        self.assertEqual({"plan", "docs-gate", "success"},
+        self.assertEqual({"plan", "queue-admission", "docs-gate", "success"},
                          set(re.findall(r"^  ([\w-]+):", text.split("jobs:\n", 1)[1], re.M)))
         self.assertNotIn("just ci-supported", text)
         self.assertNotIn("scripts/ci-supported.sh", text)
@@ -177,7 +177,7 @@ class WorkflowContracts(unittest.TestCase):
         self.assertEqual((".github/workflows/em-ci-routed-rust.yml", "supported-proof"),
                          (supported[0]["workflow"], supported[0]["job"]))
         remaining = [lane for lane in ledger["lane"] if lane["workflow"].endswith("pr-gate.yml")]
-        self.assertEqual({"plan", "docs-gate", "success"}, {lane["job"] for lane in remaining})
+        self.assertEqual({"plan", "queue-admission", "docs-gate", "success"}, {lane["job"] for lane in remaining})
         self.assertTrue(all(not lane["blocking"] for lane in remaining))
         producer = job_block(ROOT / ".github/workflows/em-ci-routed-rust.yml", "supported-proof")
         self.assertIn("run: just ci-supported", producer)

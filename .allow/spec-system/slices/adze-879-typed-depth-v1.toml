@@ -1,0 +1,40 @@
+schema_version = "2.0"
+id = "adze.slice.879.typed-depth.v1"
+generation = 1
+source_issue = "issue:879"
+design_reference = "ADZE-SPEC-0004#fallible-typed-extraction"
+change_class = "behavior_change"
+claim_boundary = "Accept typed values up to 1,024 levels below the root, so an operator chain of 1,000 terms converts. Keep one structured refusal above the limit. Values at the limit drop on a 256 KiB thread and can be formatted and compared on a 2 MiB thread."
+non_goals = ["No configurable limit, custom destructor, thread, stack probe, parser, document, open Extract or support-tier change."]
+return_conditions = ["Measure stack use per level again and rerun the small-stack, streaming and C backend boundary tests after changing the limit or the constructor driver."]
+owned_seams = [
+    "runtime/src/extract_budget.rs",
+]
+shared_seams = [
+    "runtime/tests/generated_streaming_depth.rs",
+    "runtime/tests/reliability_bounded_nesting.rs",
+    "macro/tests/fixtures/depth_backends/lib.rs",
+    "docs/adr/ADZE-ADR-0010-extraction-depth-safety.md",
+    "docs/reference/verification.md",
+    "docs/status/API_STABILITY.md",
+    "docs/status/api-snapshot/release-index.json",
+    "docs/status/api-snapshot/adze-default.json",
+    "docs/status/api-snapshot/adze-native-glr.json",
+    "docs/status/api-snapshot/adze-serialization.json",
+    "docs/status/api-snapshot/adze-ts-compat.json",
+    "CHANGELOG.md",
+]
+forbidden_seams = ["glr-core/src", "tablegen/src", "macro/src", "runtime/src/pure_parser", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0004#fallible-typed-extraction"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

@@ -385,34 +385,137 @@ fn main() {
     );
 }
 
+/// Text past the reported lookahead must never change a token. Incremental
+/// parsing keeps tokens on the strength of that report.
+#[test]
+fn test_reported_lookahead_covers_everything_that_decides_a_token() {
+    // Each pattern with the pieces its inputs are built from.
+    let cases: &[(&str, &[&str])] = &[
+        (r"/\*[^*]*\*+(?:[^/*][^*]*\*+)*/", &["/", "*", "a"]),
+        (r"\d+(?:\.\d+)?", &["1", ".", "a"]),
+        (r"\d+\.\d+", &["1", ".", "a"]),
+        (r"(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?", &["1", ".", "e", "+"]),
+        (r"\d+", &["1", "a", "."]),
+        (r"\w+", &["a", "1", "é", "."]),
+        (r"[a-z]", &["a", "1"]),
+        (r"[a-z]+", &["a", "1", "é"]),
+        (r"[a-z_]+", &["a", "_", "1"]),
+        (r"[a-z][a-z0-9]*", &["a", "1", "_"]),
+        (r"[a-zA-Z0-9]", &["a", "1", "_"]),
+        (r"[a-zA-Z_][a-zA-Z0-9_]*", &["a", "1", "é"]),
+        (r"[a-zA-Z_$][a-zA-Z0-9_$]*", &["a", "1", "$", "é"]),
+        (
+            r"[\p{XID_Start}_][\p{XID_Continue}_]*",
+            &["a", "é", "1", "."],
+        ),
+        (r"[-+*/]", &["-", "a"]),
+        (r"\s", &[" ", "\n", "a"]),
+        (r"\s+", &[" ", "\n", "a"]),
+        (r"[ \t]+", &[" ", "\n", "a"]),
+        (r#""[^"]*""#, &["\"", "a", "é"]),
+        (r#""[^"]*"|'[^']*'"#, &["\"", "'", "a"]),
+        (r"'([^'\\]|\\.)*'", &["'", "\\", "a", "\n"]),
+        (r"#[^\r\n]*", &["#", "a", "\n"]),
+        (r"[^\r\n]+", &["a", "é", "\n"]),
+        (r"[0-9a-f]+", &["1", "a", "z"]),
+        (r"//[^\n]*", &["/", "a", "é", "\n"]),
+        (r"\$[a-z]+", &["$", "a", "1"]),
+        (r"true|false", &["t", "rue", "false", "f"]),
+        (r"[^\n]", &["a", "é", "\n"]),
+        // Compiled to byte tables.
+        (r"/\*.*?\*/", &["/", "*", "a", "\n"]),
+        (r"[a-z]+(-[a-z]+)*", &["a", "-", "1"]),
+        (r"\d+[a-z]*", &["1", "a", "."]),
+        (r"\d{2}-\d{2}", &["1", "-", "a"]),
+        (r"(a|ab)(c|bcd)", &["a", "b", "c", "d"]),
+        (r"a+?b*", &["a", "b", "c"]),
+        (r"\p{L}+", &["a", "é", "1"]),
+        (r"[a-z]+[?!]?", &["a", "?", "1"]),
+    ];
+    let mut modules = String::new();
+    let mut calls = String::new();
+    for (index, (pattern, pieces)) in cases.iter().enumerate() {
+        // Literals of two lengths also exercise the early stops of a run.
+        let mut grammar = GrammarBuilder::new("reach")
+            .token("pattern", &format!("/{pattern}/"))
+            .token("short", "a1")
+            .token("long", "/a*")
+            .rule("S", vec!["pattern", "short", "long"])
+            .start("S")
+            .build();
+        for token in grammar.tokens.values_mut() {
+            if token.name == "pattern" {
+                token.pattern = adze_ir::TokenPattern::Regex((*pattern).to_string());
+            }
+        }
+        let code = codegen(&grammar, None);
+        modules += &format!(
+            "mod p{index} {{ use super::adze; {code} pub fn run(p: *mut std::ffi::c_void) -> bool {{ unsafe {{ lexer_fn(p, adze::pure_parser::TSLexState {{ lex_state: 0 }}) }} }} }}\n"
+        );
+        calls += &format!("    explore({pattern:?}, &{pieces:?}, p{index}::run);\n");
+    }
+    let control = r###"
+type Token = Option<(u16, usize)>;
+fn lex(input: &[u8], run: fn(*mut std::ffi::c_void) -> bool) -> (Token, usize) {
+    let mut backing = Backing { input, pos: 0 };
+    let mut lexer = adze::lex::TsLexer {
+        data: &mut backing as *mut _ as *mut std::ffi::c_void,
+        result_symbol: u16::MAX,
+        mark_end,
+    };
+    let matched = run(&mut lexer as *mut _ as *mut std::ffi::c_void);
+    let furthest = adze::lex::FURTHEST.get();
+    // The same rule as `adze::lex::lookahead::settled`.
+    let read = furthest.max(backing.pos + 1);
+    let settled = if read >= input.len() { input.len() + 1 } else { read };
+    (matched.then_some((lexer.result_symbol, backing.pos)), settled)
+}
+fn explore(pattern: &str, pieces: &[&str], run: fn(*mut std::ffi::c_void) -> bool) {
+    let mut inputs = vec![String::new()];
+    let mut from = 0;
+    for _ in 0..7 {
+        let end = inputs.len();
+        for index in from..end {
+            for piece in pieces {
+                inputs.push(format!("{}{piece}", inputs[index]));
+            }
+        }
+        from = end;
+    }
+    // What each prefix alone was said to decide.
+    let mut decided = std::collections::HashMap::<&[u8], (Token, &str)>::new();
+    for input in &inputs {
+        let (token, settled) = lex(input.as_bytes(), run);
+        if settled < input.len() {
+            decided.entry(&input.as_bytes()[..settled]).or_insert((token, input));
+        }
+    }
+    let mut matches = 0;
+    for input in &inputs {
+        let (token, _) = lex(input.as_bytes(), run);
+        matches += usize::from(token.is_some());
+        for end in 0..=input.len() {
+            if let Some((expected, source)) = decided.get(&input.as_bytes()[..end]) {
+                assert_eq!(token, *expected, "{pattern}: {source:?} -> {input:?}");
+            }
+        }
+    }
+    assert!(matches > 0 && !decided.is_empty(), "{pattern}");
+}
+"###;
+    run_program(
+        &modules,
+        &format!("{control}\nfn main() {{\n{calls}}}\n"),
+        "text past the reported lookahead changed a token",
+    );
+}
+
 fn run_generated_lexer_control(
     grammar: &Grammar,
     table: Option<&adze_glr_core::ParseTable>,
     control: &str,
 ) {
-    use std::process::Command;
-
-    let generated = codegen(grammar, table);
-    // Compile and execute the emitted matcher. The minimal callback ABI below
-    // provides the same repr(C) input-slice/position backing as the runtime.
-    let source = [
-        r###"
-mod adze {
-    pub mod pure_parser { pub struct TSLexState { pub lex_state: u16 } }
-    pub mod lex {
-        pub struct TsLexer {
-            pub data: *mut std::ffi::c_void,
-            pub result_symbol: u16,
-            pub mark_end: unsafe extern "C" fn(*mut TsLexer),
-        }
-    }
-}
-"###,
-        &generated,
-        r###"
-#[repr(C)]
-struct Backing<'a> { input: &'a [u8], pos: usize }
-unsafe extern "C" fn mark_end(_: *mut adze::lex::TsLexer) {}
+    let check = r###"
 fn check(input: &str, expected: Option<(u16, usize)>) {
     let mut backing = Backing { input: input.as_bytes(), pos: 0 };
     let mut lexer = adze::lex::TsLexer {
@@ -429,6 +532,39 @@ fn check(input: &str, expected: Option<(u16, usize)>) {
         assert_eq!(backing.pos, 0, "failed candidates must not consume input {input:?}");
     }
 }
+"###;
+    run_program(
+        &codegen(grammar, table),
+        &[check, control].concat(),
+        "generated lexer must honor exact byte spans",
+    );
+}
+
+fn run_program(generated: &str, control: &str, failure: &str) {
+    use std::process::Command;
+
+    // Compile and execute the emitted matcher. The minimal callback ABI below
+    // provides the same repr(C) input-slice/position backing as the runtime.
+    let source = [
+        r###"
+mod adze {
+    pub mod pure_parser { pub struct TSLexState { pub lex_state: u16 } }
+    pub mod lex {
+        thread_local! { pub static FURTHEST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+        pub fn report_lookahead(furthest: usize) { FURTHEST.set(furthest); }
+        pub struct TsLexer {
+            pub data: *mut std::ffi::c_void,
+            pub result_symbol: u16,
+            pub mark_end: unsafe extern "C" fn(*mut TsLexer),
+        }
+    }
+}
+"###,
+        generated,
+        r###"
+#[repr(C)]
+struct Backing<'a> { input: &'a [u8], pos: usize }
+unsafe extern "C" fn mark_end(_: *mut adze::lex::TsLexer) {}
 "###,
         control,
     ]
@@ -444,7 +580,7 @@ fn check(input: &str, expected: Option<(u16, usize)>) {
     let executable = directory.join(format!("lexer{}", std::env::consts::EXE_SUFFIX));
     std::fs::write(&source_path, source).expect("generated lexer source");
     let compiler = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
-        .arg("--edition=2024")
+        .args(["--edition=2024", "-Copt-level=1", "-Dunused-variables"])
         .arg(&source_path)
         .arg("-o")
         .arg(&executable)
@@ -460,7 +596,7 @@ fn check(input: &str, expected: Option<(u16, usize)>) {
         .expect("execute emitted matcher");
     assert!(
         execution.status.success(),
-        "generated lexer must honor exact byte spans: {}",
+        "{failure}: {}",
         String::from_utf8_lossy(&execution.stderr)
     );
     std::fs::remove_dir_all(directory).expect("remove only the owned compiler test directory");

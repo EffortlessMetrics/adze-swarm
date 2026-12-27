@@ -15,7 +15,7 @@ cannot silently select a different engine.
 
 | Decoded table | Capability | Decision | Engine |
 | --- | --- | --- | --- |
-| Conflict-free / precedence-resolved | any | `DeterministicLr` | `pure_parser::Parser::parse_string` |
+| Conflict-free / precedence-resolved | any | `DeterministicLr` | `pure_parser::Parser` (`parse_bytes_observing`) |
 | Genuinely conflicted | generated `lex_fn`, streaming-routable | `StreamingGlr` | `adze_glr_core::Driver::parse_streaming` via `glr_streaming_runtime` |
 | Genuinely conflicted | no generated `lex_fn` | `LegacyGlrWithoutLexFn` | `glr_lexer` feeds fixed tokens to `adze_glr_core::Driver::parse_tokens` (synthetic languages only) |
 | Genuinely conflicted | lexer not streaming-routable (`glr` on) | `UnsupportedConflictedTable` | none: explicit capability/init error |
@@ -84,10 +84,11 @@ Low-level byte parsing accepts binary input without checking UTF-8.
 
 For a configuration error, check that the language and mode table came
 from the same build. A capacity refusal can occur on valid input. In the
-twelve-operand example the LR-only profile accepts a right-nested expression.
-Streaming GLR refuses at byte 15 without running a converter.
+200-operand example the LR-only profile accepts a right-nested expression.
+Streaming GLR refuses at byte 369 without running a converter.
 `Driver::active_stack_limit_failure()` returns the checkpoint and bound
-until the next parse starts on that driver. The raw driver keeps its
+until the next parse starts on that driver. See
+[how the driver shares stacks](#shared-stacks-and-capacity). The raw driver keeps its
 existing `GlrError` variants.
 
 If the driver reports an inconsistent reduction, verify that the rules
@@ -114,6 +115,30 @@ parsing in separate Cargo invocations, plus streaming depth and native
 failure tests. To rerun those checks alone, use
 `bash scripts/check-generated-views.sh`. Each suite requires its named
 passes, including the LR-only control and serialized GLR diagnostics.
+
+### Shared stacks and capacity
+
+The streaming driver keeps its live parses in one graph. Two parses in the
+same parser state at the same input position share a stack top, unless their
+external scanner states differ. Later actions depend on nothing else, so
+sharing drops no parse and adds none. Different derivations between the same
+two graph vertices with the same symbol and span become alternatives of one
+forest node. `ForestView::best_children` reports the first of them and
+`Forest::later_derivations` the rest. The streaming adapter compares them all.
+
+A grammar such as `Expr + Expr` with no precedence has one tree per way to
+bracket the operands. The driver keeps them in space that grows with the
+cube of the operand count, instead of one stack for each. Two bounds remain:
+
+- `Driver::MAX_ACTIVE_STACKS` (1,024) limits the different parser states
+  live at one position. It depends on the grammar more than on input length.
+- `Driver::MAX_SHARED_LINKS` (1,048,576) limits the extra links and
+  derivations that one parse of up to 1,024 tokens retains. A longer parse may
+  retain 1,024 for each token. A single live stack uses none. The
+  `Expr + Expr` example reaches the bound at the 185th operand.
+
+`GlrStackLimit { limit }` carries whichever bound was reached. Declaring
+precedence and associativity removes the ambiguity and the cost.
 
 ### Streaming rule identity and selected roots
 
@@ -324,20 +349,21 @@ structure and shared storage. Its timings are advisory.
 | `grammar::parse` | canonical production | Checked typed entry. The fast path can construct the value without allocating a document. |
 | `grammar::parse_document` | canonical production | Checked descriptor and start identity. Projects the selected tree and diagnostics into `AdzeDocument`. |
 | Raw `__private::parse` and `__private::parse_document` | compatibility adapters | Older callers can supply a raw language without the checked start identity. |
-| `ts_compat::Parser::parse` | compatibility adapter | A native language uses raw document dispatch. A grammar/table pair uses `parser_v4`. The optional old tree does not imply reuse. |
+| `ts_compat::Parser::parse` | compatibility adapter | A language from `Language::from_generated` uses the checked descriptor and start identity. One from `from_ts_language` uses raw document dispatch. A grammar/table pair uses `parser_v4`. The optional old tree does not imply reuse. |
 | `adze_python::parse`, `adze_python_subset::parse` and Python in `golden-tests` | advisory syntax adapters | Use generated start identity and dispatch. Return the selected raw node. The subset also checks statement boundaries. The boxed error carries the first native diagnostic on parser failure. |
 | JavaScript and Go in `golden-tests` | advisory LR callers | These fixture readers still call the raw LR parser. |
-| `pure_parser::Parser::parse_string` | canonical deterministic LR engine | The `DeterministicLr` engine; also the tree-sitter-shaped `Parser`/`Language` compat surface in `tree_sitter` module aliases. |
-| `adze_glr_core::Driver` (`parse_streaming`) | canonical GLR engine | The one streaming GLR engine for conflicted tables. |
+| `pure_parser::Parser` | canonical deterministic LR engine | The `DeterministicLr` engine. Every entry, such as `parse_string`, runs `parse_bytes_observing`. It is also the tree-sitter-shaped `Parser`/`Language` compat surface in `tree_sitter` module aliases. |
+| `adze_glr_core::Driver` | canonical GLR engine | `parse_streaming` handles conflicted tables with a generated lexer. `parse_tokens` handles synthetic conflicted tables without one. |
 | `glr_streaming_runtime` | canonical adapter | Lex-mode preparation, forest materialization, native error projection for the streaming driver. |
 | `glr_lexer` | compatibility adapter | Tokenizes synthetic input for the core driver and provides a direct token callback. |
 | `glr_parser::GLRParser` | legacy public parser | Direct clients and `glr_incremental` retain this parser. Generated entry points no longer instantiate it. |
-| `parser_v4` (`parser` alias) | adapter / document-tree substrate | Supplies `ParseNode` conversion and document materialization. Its conflict path already refuses ordered first-success fallback; it does not own generated dispatch. The "main GLR parser" wording for it is retired. |
+| `parser_v4::Parser` (`parser` alias) | second LR engine, no generated caller | A complete table-driven LR parser with its own lexer. `ts_compat` runs it for a `Language::new` pair, and direct callers can build one. It refuses a table with conflicts. |
+| `parser_v4::ParseNode` | document-tree substrate | The tree that generated documents and queries are built from. Generated parsing uses this type and never `parser_v4::Parser`. |
 | `parser_v2`, `parser_v3`, `glr` (legacy), `incremental`, `incremental_v2`, `incremental_v3`, `parallel_parser` | deleted (see #897) | Modules and the former `legacy-parsers` feature were removed by the #897 retirement. These are historical entries, not available engines. |
 | `pure_incremental`, `glr_incremental` | experimental adapters | Incremental/reparse helpers; not selected by the generated dispatch. |
 | `unified_parser` | deleted experimental adapter (#897 / #871) | Intentional 0.10.0 pre-1.0 facade cleanup after #1205 migrated its six in-tree callers. Generated `parse()` / `parse_document()` remain the intended entry points; this retirement does not promote `parser_v4` or qualify incremental reuse. |
 | `parser_selection` / `adze_bdd_governance_core::ParserBackend` | governance/reporting shim | Describes feature profiles for BDD governance. It no longer selects the generated engine; the table-derived dispatch above does. |
-| `runtime2/` | experimental, dev-only | Proving ground. Non-claim: not a production runtime, not promoted by this map. |
+| `runtime2/` | experimental, dev-only | It has its own `GLREngine` and a second path through `adze_glr_core::Driver`. It is not a production runtime, and this map does not promote it. |
 | Tree-sitter C (`__private::parse`, non-`pure-rust`) | compatibility surface | Selected by profile, not by table dispatch; unchanged. |
 | Test-only harnesses (`runtime-e2e` helpers such as `lex_with_language_fn`, `glr-test-support`) | test-only | Characterization seams; production routes must not call them. |
 
@@ -385,8 +411,9 @@ boundaries remain:
 - `glr_parser::GLRParser` remains public for existing direct clients and
   the incremental adapter. Removing that API requires a separate migration.
   The generated routes share the driver's forest and selection policy.
-- `parser_v4` remains as the document/`ParseNode` substrate. Deleting
-  it is not dispatch work; #897 owns any further consolidation.
+- `parser_v4::Parser` remains an LR engine for `ts_compat::Language::new`
+  and direct callers. #897 owns its retirement. `ParseNode` stays, because
+  documents are built from it.
 - `runtime2` remains an experimental, dev-only proving ground. Its non-claim
   above remains in effect; this retirement does not promote it.
 
@@ -482,8 +509,10 @@ generated documents. Each document is a fresh parse. The separate
 experimental `IncrementalGLRParser` checks the whole token stream and can
 reuse its own forest when kinds and ranges stay fixed. An empty reduction
 at the lookahead consumes no token. An implicit zero-width terminal still
-consumes one. Changing a token kind or moving its range requires a full
-parse. The tests compare edited results, including all alternatives,
+consumes one. After a token changes kind or range, the parser resumes from
+the nearest state it saved before that token. A change before the first saved
+state requires a full parse.
+The tests compare edited results, including all alternatives,
 with a fresh fixed-token parser.
 
 ```bash

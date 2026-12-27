@@ -21,7 +21,8 @@
 //!
 //! Tables that fit are returned unchanged.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use adze_glr_core::{Action, GotoIndexing, ParseTable, build_lex_modes_from_usable_lookahead};
 use adze_ir::{Grammar, StateId, SymbolId, TokenPattern};
@@ -57,6 +58,8 @@ fn fits(table: &ParseTable) -> bool {
 /// The occupied cells of one state.
 struct SparseState<'a> {
     actions: Vec<(usize, &'a [Action])>,
+    /// The columns of `actions`, as bits.
+    columns: Vec<u64>,
     gotos: Vec<(usize, StateId)>,
 }
 
@@ -82,11 +85,19 @@ fn merge_compatible_states(grammar: &Grammar, mut table: ParseTable) -> ParseTab
         .filter_map(|symbol| table.symbol_to_index.get(symbol).copied())
         .collect();
     let groups = {
+        // Nonterminals fill most columns and hold no actions.
+        let used = table
+            .action_table
+            .iter()
+            .filter_map(|row| row.iter().rposition(|cell| !cell.is_empty()))
+            .max()
+            .map_or(0, |last| last + 1);
         let states: Vec<_> = table
             .action_table
             .iter()
             .zip(&table.goto_table)
             .map(|(actions, gotos)| SparseState {
+                columns: column_bits(actions.iter().take(used).map(|cell| !cell.is_empty())),
                 actions: actions
                     .iter()
                     .enumerate()
@@ -218,6 +229,7 @@ fn partition(
     // Splitting one group can separate the targets of another, so repeat
     // until every group is stable. Each round only adds groups.
     let mut group_of = vec![0usize; states.len()];
+    let mut cells = CellCodes::default();
     loop {
         for (group, members) in groups.iter().enumerate() {
             for &member in members {
@@ -227,9 +239,13 @@ fn partition(
             }
         }
         let before = groups.len();
+        let rows: Vec<_> = states
+            .iter()
+            .map(|state| cells.row(state, &group_of))
+            .collect();
         groups = groups
             .into_iter()
-            .flat_map(|members| split(members, states, &group_of, lexical))
+            .flat_map(|members| split(members, &rows, lexical))
             .collect();
         if groups.len() == before {
             break;
@@ -239,32 +255,90 @@ fn partition(
     groups
 }
 
+/// Columns that are compared together.
+const BLOCK: usize = 16;
+
+/// Numbers for cells, so that equal numbers mean equal actions once every
+/// target state is replaced by its group.
+#[derive(Default)]
+struct CellCodes {
+    known: HashMap<Vec<Action>, u32>,
+}
+
+/// One state as the current groups see it.
+#[derive(PartialEq)]
+struct Row<'a> {
+    /// The code of each action column. Zero is an empty cell.
+    actions: Vec<u32>,
+    /// The target group of each goto. Equal shapes have equal goto columns.
+    gotos: Vec<usize>,
+    columns: &'a [u64],
+}
+
+impl CellCodes {
+    fn row<'a>(&mut self, state: &'a SparseState<'_>, group_of: &[usize]) -> Row<'a> {
+        let group = |state: StateId| group_of.get(usize::from(state.0)).copied();
+        let mut actions = vec![0; state.columns.len() * 64];
+        for (column, cell) in &state.actions {
+            if let Some(slot) = actions.get_mut(*column) {
+                *slot = self.code(cell, &group);
+            }
+        }
+        Row {
+            actions,
+            gotos: state
+                .gotos
+                .iter()
+                .map(|(_, target)| group(*target).unwrap_or(usize::MAX))
+                .collect(),
+            columns: &state.columns,
+        }
+    }
+
+    fn code(&mut self, cell: &[Action], group: &impl Fn(StateId) -> Option<usize>) -> u32 {
+        // The low bits keep the three kinds of code apart, and none is zero.
+        match cell {
+            [Action::Shift(target)] => group(*target).map_or(u32::MAX, |id| id as u32) << 2 | 1,
+            [Action::Reduce(rule)] => u32::from(rule.0) << 2 | 2,
+            _ => {
+                let mut cell = cell.to_vec();
+                for action in &mut cell {
+                    // There are no more groups than states, which fit.
+                    renumber_action(action, &|state| {
+                        group(state).map_or(state, |id| StateId(id as u16))
+                    });
+                }
+                let next = self.known.len() as u32;
+                *self.known.entry(cell).or_insert(next) << 2 | 3
+            }
+        }
+    }
+}
+
 /// Move each state that disagrees with an earlier one to a new group.
-fn split(
-    members: Vec<usize>,
-    states: &[SparseState<'_>],
-    group_of: &[usize],
-    lexical: &LexicalOverlap,
-) -> Vec<Vec<usize>> {
+fn split(members: Vec<usize>, rows: &[Row<'_>], lexical: &LexicalOverlap) -> Vec<Vec<usize>> {
     let mut groups = Vec::new();
     let mut remaining = members;
     while !remaining.is_empty() {
-        let mut kept: Vec<(usize, &SparseState<'_>)> = Vec::new();
+        let mut kept = Vec::new();
+        let mut distinct: Vec<&Row<'_>> = Vec::new();
         let mut moved = Vec::new();
         for id in remaining {
-            let Some(state) = states.get(id) else {
+            let Some(row) = rows.get(id) else {
                 continue;
             };
-            if kept
-                .iter()
-                .all(|(_, other)| compatible(other, state, group_of, lexical))
-            {
-                kept.push((id, state));
+            // Compatibility depends only on the rows, so equal rows agree with
+            // the same others.
+            if distinct.contains(&row) {
+                kept.push(id);
+            } else if distinct.iter().all(|other| compatible(other, row, lexical)) {
+                kept.push(id);
+                distinct.push(row);
             } else {
                 moved.push(id);
             }
         }
-        groups.push(kept.into_iter().map(|(id, _)| id).collect());
+        groups.push(kept);
         remaining = moved;
     }
     groups
@@ -305,76 +379,38 @@ fn shape(state: &SparseState<'_>, externals: Vec<bool>) -> Shape {
     result
 }
 
-fn compatible(
-    left: &SparseState<'_>,
-    right: &SparseState<'_>,
-    group_of: &[usize],
-    lexical: &LexicalOverlap,
-) -> bool {
-    let same = |a: StateId, b: StateId| {
-        a == b
-            || group_of
-                .get(usize::from(a.0))
-                .is_some_and(|group| Some(group) == group_of.get(usize::from(b.0)))
-    };
-    // Equal shapes already guarantee equal goto columns.
-    if left
-        .gotos
-        .iter()
-        .zip(&right.gotos)
-        .any(|((_, a), (_, b))| !same(*a, *b))
-    {
+fn compatible(left: &Row<'_>, right: &Row<'_>, lexical: &LexicalOverlap) -> bool {
+    if left.gotos != right.gotos {
         return false;
     }
-    let mut only_left = Vec::new();
-    let mut only_right = Vec::new();
-    let mut a = left.actions.iter().peekable();
-    let mut b = right.actions.iter().peekable();
-    loop {
-        match (a.peek(), b.peek()) {
-            (None, None) => break,
-            (Some((x, _)), Some((y, _))) if x == y => {
-                let (Some((_, x)), Some((_, y))) = (a.next(), b.next()) else {
-                    break;
-                };
-                if !same_actions(x, y, &same) {
+    // Most rows agree on whole blocks of columns.
+    let blocks = left.actions.chunks(BLOCK).zip(right.actions.chunks(BLOCK));
+    for (a, b) in blocks {
+        if a != b && a.iter().zip(b).any(|(&a, &b)| a != b && a != 0 && b != 0) {
+            return false;
+        }
+    }
+    let independent = |from: &Row<'_>, to: &Row<'_>| {
+        let words = from.columns.iter().zip(to.columns).enumerate();
+        for (index, (from, present)) in words {
+            let mut added = from & !present;
+            while added != 0 {
+                let column = index * 64 + added.trailing_zeros() as usize;
+                added &= added - 1;
+                let harmless = lexical.displaced_by(column).is_some_and(|displaced| {
+                    displaced
+                        .iter()
+                        .zip(to.columns)
+                        .all(|(displaced, present)| displaced & present == 0)
+                });
+                if !harmless {
                     return false;
                 }
             }
-            (Some((x, _)), other) if other.is_none_or(|(y, _)| x < y) => {
-                only_left.push(*x);
-                a.next();
-            }
-            _ => {
-                if let Some((y, _)) = b.next() {
-                    only_right.push(*y);
-                }
-            }
         }
-    }
-    let independent = |added: &[usize], state: &SparseState<'_>| {
-        added.iter().all(|&column| {
-            !lexical.can_displace_shared(column)
-                && state
-                    .actions
-                    .iter()
-                    .all(|(other, _)| !lexical.can_displace(column, *other))
-        })
+        true
     };
-    independent(&only_left, right) && independent(&only_right, left)
-}
-
-fn same_actions(
-    left: &[Action],
-    right: &[Action],
-    same: &impl Fn(StateId, StateId) -> bool,
-) -> bool {
-    left.len() == right.len()
-        && left.iter().zip(right).all(|pair| match pair {
-            (Action::Shift(a), Action::Shift(b)) => same(*a, *b),
-            (Action::Fork(a), Action::Fork(b)) => same_actions(a, b, same),
-            (a, b) => a == b,
-        })
+    independent(left, right) && independent(right, left)
 }
 
 fn renumber_action(action: &mut Action, renumber: &impl Fn(StateId) -> StateId) {
@@ -398,6 +434,22 @@ struct LexicalOverlap {
     /// Columns that another active stack may need. Empty for a table without
     /// conflicts, where only one stack exists.
     shared: Vec<usize>,
+    /// Answers of `displaced_by`, because every pair of states asks again.
+    displaced: Vec<OnceCell<Option<Vec<u64>>>>,
+}
+
+/// Pack one flag per column into words.
+fn column_bits(flags: impl Iterator<Item = bool>) -> Vec<u64> {
+    let mut words = Vec::new();
+    for (column, flag) in flags.enumerate() {
+        if column % 64 == 0 {
+            words.push(0);
+        }
+        if let Some(word) = words.last_mut() {
+            *word |= u64::from(flag) << (column % 64);
+        }
+    }
+    words
 }
 
 struct TokenStart {
@@ -453,10 +505,22 @@ impl LexicalOverlap {
             Vec::new()
         };
         Self {
+            displaced: tokens.iter().map(|_| OnceCell::new()).collect(),
             tokens,
             externals,
             shared,
         }
+    }
+
+    /// The columns whose tokens `added` could displace, or `None` if a state
+    /// must never gain `added`.
+    fn displaced_by(&self, added: usize) -> Option<&[u64]> {
+        let answer = self.displaced.get(added)?.get_or_init(|| {
+            (!self.can_displace_shared(added)).then(|| {
+                column_bits((0..self.tokens.len()).map(|present| self.can_displace(added, present)))
+            })
+        });
+        answer.as_deref()
     }
 
     /// Whether `added` could take input from a token of another active stack.
@@ -499,7 +563,11 @@ impl TokenStart {
     fn new(pattern: &TokenPattern) -> Option<Self> {
         let hir = match pattern {
             TokenPattern::String(text) => Hir::literal(text.as_bytes()),
-            TokenPattern::Regex(regex) => regex_syntax::Parser::new().parse(regex).ok()?,
+            // Read the pattern as the generated lexer does.
+            TokenPattern::Regex(regex) => {
+                let regex = crate::lexer_gen::ascii_shorthand_classes(regex)?;
+                regex_syntax::Parser::new().parse(&regex).ok()?
+            }
         };
         let mut first = ClassUnicode::empty();
         if add_first_characters(&hir, &mut first)? {
@@ -663,6 +731,26 @@ mod tests {
         // After the sum one context reads `in`, the other any word. A shared
         // state would offer both, and `in` could no longer be a plain word.
         let mut grammar = two_contexts(("in", "in"), ("word", "[a-z]+"));
+        let before = table(&mut grammar);
+        let after = merge_compatible_states(&grammar, before.clone());
+        assert_eq!(after.state_count, before.state_count);
+    }
+
+    #[test]
+    fn test_merge_reads_shorthand_classes_as_the_lexer_does() {
+        // `\D` is every character except `0` to `9`, so `\D+` can take `٣`.
+        // The contexts share no operator, which `\D+` would also match.
+        let mut grammar = GrammarBuilder::new("contexts")
+            .token("p", "<")
+            .token("q", ">")
+            .token("x", "x")
+            .token("three", "٣")
+            .token("other", r"\D+")
+            .rule("s", vec!["p", "body", "three"])
+            .rule("s", vec!["q", "body", "other"])
+            .rule("body", vec!["x"])
+            .start("s")
+            .build();
         let before = table(&mut grammar);
         let after = merge_compatible_states(&grammar, before.clone());
         assert_eq!(after.state_count, before.state_count);

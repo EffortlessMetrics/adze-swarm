@@ -1,0 +1,51 @@
+schema_version = "2.0"
+id = "adze.slice.858.shared-glr-stacks.v1"
+generation = 1
+source_issue = "issue:858"
+design_reference = "ADZE-SPEC-0012#streaming-glr"
+change_class = "behavior_change"
+claim_boundary = "Share equal stacks and equivalent derivations in the core GLR driver. Keep the same trees, recovery and failures as separate stacks for input that both can parse. Select the best tree from the shared forest and list a bounded number of alternatives. Refuse at an explicit bound on live states or retained links."
+non_goals = ["No change to lexical commitment, recovery policy, conflict resolution, generated tables, the legacy GLR parser, incremental parsing or support tiers."]
+return_conditions = ["Repeat the tree count, bounded refusal, recovery, scanner snapshot and selection checks after changing reductions, head merging, forest packing or ranking."]
+owned_seams = [
+    "glr-core/src/driver/graph.rs",
+    "glr-core/src/driver/tests.rs",
+    "glr-core/tests/support/trees.rs",
+    "runtime/src/glr_streaming_runtime/packed.rs",
+]
+shared_seams = [
+    "glr-core/src/forest_view.rs",
+    "runtime/src/glr_parser/ambiguity.rs",
+    "runtime/tests/streaming_forest_document.rs",
+    "runtime/tests/generated_streaming_depth.rs",
+    "runtime/tests/reliability_streaming_glr.rs",
+    "runtime/src/document.rs",
+    "runtime/src/glr_parser.rs",
+    "grammars/python-subset/tests/support/refusal.rs",
+    "docs/reference/verification.md",
+    "glr-core/src/driver.rs",
+    "glr-core/tests/parser_driver_tests.rs",
+    "runtime/src/glr_streaming_runtime.rs",
+    "runtime/src/lib.rs",
+    "runtime/tests/generated_engine_execution.rs",
+    "docs/reference/parser-engine-ownership.md",
+    "docs/status/API_STABILITY.md",
+]
+forbidden_seams = ["ir", "macro", "tablegen", "tool/src", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#streaming-glr"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0007#canonical-ambiguity-summary"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

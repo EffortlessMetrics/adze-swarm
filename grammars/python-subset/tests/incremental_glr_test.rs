@@ -64,7 +64,7 @@ fn parser() -> IncrementalGLRParser {
     )
 }
 
-fn compare(old: &str, range: Range<usize>, replacement: &str, reuse: bool, forks: usize) {
+fn compare(old: &str, range: Range<usize>, replacement: &str, kept: usize, forks: usize) {
     let mut edited = old.to_owned();
     edited.replace_range(range.clone(), replacement);
     let (old_tokens, _) = tokens(old);
@@ -116,41 +116,36 @@ fn compare(old: &str, range: Range<usize>, replacement: &str, reuse: bool, forks
     assert_eq!(result.byte_range, 0..edited.len());
     assert_eq!(result.token_range, 0..new_tokens.len());
     assert_eq!(status.invalidated_ranges, [range]);
-    assert_eq!(Arc::ptr_eq(&result, &prior), reuse);
-    assert_eq!(status.full_reparse_fallback, !reuse);
-    assert_eq!(
-        status.fallback_reason,
-        (!reuse).then_some("token_layout_changed")
-    );
-    assert_eq!(
-        status.reused_node_count,
-        if reuse { new_tokens.len() } else { 0 }
-    );
+    assert_eq!(Arc::ptr_eq(&result, &prior), kept == new_tokens.len());
+    assert_eq!(status.full_reparse_fallback, kept == 0);
+    let reason = (kept == 0).then_some("token_layout_changed");
+    assert_eq!(status.fallback_reason, reason);
+    assert_eq!(status.reused_node_count, kept);
 }
 
 #[test]
 fn test_incremental_edit_simple() {
-    compare("x = 1", 5..5, " + 2", false, 1);
+    compare("x = 1", 5..5, " + 2", 3, 1);
 }
 #[test]
 fn test_incremental_edit_into_ambiguity() {
-    compare("x = 1", 0..5, "def foo():\n    return 1", false, 3);
+    compare("x = 1", 0..5, "def foo():\n    return 1", 0, 3);
 }
 #[test]
 fn test_incremental_edit_multi_line() {
-    compare("def foo():\n    return 1", 8..8, "x", false, 3);
+    compare("def foo():\n    return 1", 8..8, "x", 3, 3);
 }
 #[test]
 fn test_incremental_glr_fork_tracking() {
-    compare("def foo():\n    return 1", 22..23, "2", true, 3);
+    compare("def foo():\n    return 1", 22..23, "2", 8, 3);
 }
 #[test]
 fn operator_chain_has_one_reading() {
-    compare("x = 1 + 2 * 3 + 4", 16..17, "5", true, 1);
+    compare("x = 1 + 2 * 3 + 4", 16..17, "5", 9, 1);
 }
 #[test]
 fn test_incremental_unicode() {
-    compare("π = 1", 0..2, "λ", true, 1);
+    compare("π = 1", 0..2, "λ", 3, 1);
 }
 
 #[test]

@@ -14,7 +14,7 @@ fn literal(text: &str) -> TokenPattern {
 fn test_checked_tokens_distinguish_a_bad_byte_after_trivia_from_eof() {
     let mut lexer = GrammarLexer::new(&[
         (SymbolId(1), regex(r"\p{L}+"), 0),
-        (SymbolId(2), regex(r"\s+"), 0),
+        (SymbolId(2), regex(r"[\s\p{Zs}]+"), 0),
     ]);
     lexer.set_skip_symbols(vec![SymbolId(2)]);
     // The first token and skipped non-breaking space are each two bytes.

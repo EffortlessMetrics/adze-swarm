@@ -205,9 +205,10 @@ just ci-supported
 
 ## Troubleshooting
 
-If the parser reports `active stack limit`, the number of alternatives
-grew too large. Try a shorter chain of operators. If the language has a
-fixed evaluation order, add precedence and associativity rules. See the
+If the parser reports `active stack limit`, the input was too ambiguous to
+keep every alternative. A sum with no precedence reaches this after about
+180 operands. If the language has a fixed evaluation order, add precedence
+and associativity rules. Otherwise try a shorter chain of operators. See the
 [streaming GLR tests](../../runtime/tests/reliability_streaming_glr.rs)
 for examples of how a document records this failure.
 
