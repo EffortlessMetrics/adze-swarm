@@ -148,6 +148,9 @@ jobs:
         with:
           toolchain: ${{ matrix.toolchain }}
           components: rustfmt
+      # Doctor's tests check projects pinned to it, and doctor installs nothing.
+      - name: Install the pinned toolchain
+        run: env -u RUSTUP_TOOLCHAIN rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
