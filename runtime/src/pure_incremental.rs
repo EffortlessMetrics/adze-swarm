@@ -159,8 +159,11 @@ impl IncrementalParser {
         self.parser.set_timeout_micros(timeout);
     }
 
-    /// Set cancellation flag
-    pub fn set_cancellation_flag(&mut self, flag: Option<*const std::sync::atomic::AtomicBool>) {
+    /// Share a flag that cancels a parse once it becomes `true`.
+    pub fn set_cancellation_flag(
+        &mut self,
+        flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    ) {
         self.parser.set_cancellation_flag(flag);
     }
 

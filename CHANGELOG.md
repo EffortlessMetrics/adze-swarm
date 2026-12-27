@@ -30,6 +30,9 @@ for publication and install verification.
 - If you still call `compressor.compress(&table)` in `adze-tablegen`, see the
   [compression example](./tablegen/MIGRATING.md) to supply token columns
   and the nullable start flag.
+- **Breaking change for direct callers of `pure_parser`.**
+  `set_cancellation_flag` takes `Option<Arc<AtomicBool>>` rather than a raw
+  pointer. Pass `Some(Arc::clone(&flag))` and keep `flag` to cancel.
 
 ### Added
 - `GrammarLexer::try_next_token` distinguishes end of input from a byte that
