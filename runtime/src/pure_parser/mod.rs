@@ -17,8 +17,8 @@
 //!   with child accessors, byte ranges, and node-kind queries.
 #![cfg_attr(feature = "strict_docs", allow(missing_docs))]
 
-// Pure-Rust Tree-sitter compatible parser runtime
-// This implements the core parsing algorithm with GLR support
+// The deterministic LR engine. A cell with several actions follows one of
+// them. The GLR engine is `adze_glr_core::Driver`.
 
 pub(crate) mod dense;
 mod helpers;

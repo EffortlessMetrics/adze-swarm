@@ -9,6 +9,12 @@ All notable changes to this project will be documented in this file.
   automaton in the generated lexer and matches what the `regex` crate
   matches at the cursor. Zero-width patterns, anchors, word boundaries and
   automata over 4,096 states are still refused during generation.
+- `\d`, `\w` and `\s` in a token pattern match ASCII only, as in Tree-sitter.
+  Before, `\d+` was ASCII but `-?\d+` also accepted digits such as `٣`, and
+  `\s+` stopped at a vertical tab. Write `\p{Nd}` or `\p{L}` for Unicode
+  (#876).
+- A named pattern rule accepts named groups such as `(?P<id>a)`, as an inline
+  pattern already did (#876).
 
 ## [0.10.0] - In development
 
@@ -51,6 +57,10 @@ for publication and install verification.
   `ParseDocument::to_json_string` or `SExpressionSerializer` (#1745).
 
 ### Added
+- **Experimental:** `AdzeDocument::reparse` takes the new source and a list of
+  `adze::document::SourceEdit`, and returns the next document. It parses the
+  whole source for now and records that in the metadata. Documents from parsers
+  that were generated earlier return an error, so generate them again.
 - The [JavaScript example grammar](./grammars/javascript/README.md) parses
   everyday code: member assignment, arrow functions, classes, templates,
   regular expressions, modules and comments. It still needs a semicolon between
@@ -81,21 +91,16 @@ for publication and install verification.
   [Set and test operator precedence](./docs/how-to/handle-precedence.md#prefer-one-reading-of-ambiguous-input)
   (#876). Where the importer keeps `prec.dynamic`, it now scores the rule. It no longer
   resolves a conflict during generation, so such a grammar can need `glr`.
-- **Upstream `grammar.js` files**: `build_parser_from_grammar_js` and
-  `adze-gen generate` evaluate the JavaScript in the file, including
-  constants, helper functions and array methods. The JSON, Go, JavaScript and
-  Python grammars published by the Tree-sitter project now generate parsers.
-  Named precedences, `conflicts`, `prec.dynamic`, `inline` and supertypes
-  follow Tree-sitter. External scanners are not called, so Python and much
-  everyday JavaScript generate a parser that cannot read them yet. See
-  [importing grammars](./docs/reference/tree-sitter-compatibility.md#importing-grammarjs).
-- GLR parsers keep visible extras, such as comments, in the tree, and apply
-  dynamic precedence when they choose between complete parses.
-- A declared supertype is no longer visible in a tree. Its subtype is.
 - **Explicit document outcome**: generated `parse_document` reports Complete/Recovered/Failed, with direct flat-record traversal, sibling access, and construction validation (#1036, #1094)
 - **Fallible leaf transforms**: `try_transform` extraction with structured conversion diagnostics and invalid-leaf failures that never call the converter (#864, #1045, #1082, #1085)
 - **Release graph authority**: explicit Cargo publish metadata, a package-policy checker, and the generated ledger-selected release crate graph consumed by release tooling (#855, #904–#908)
 - **Local-registry testing**: tooling to exercise packaging, installation, and `adze init` against an isolated registry (#856, #909–#912)
+- `build.rs` prints a Cargo warning when the next token cannot decide between
+  two rules and the crate does not enable `glr`. Such a parser can reject
+  valid input. `adze stats` now lists the rules and tokens of every conflict.
+  `BuildStats` has a new `conflicts` field, so code that builds one by hand
+  must supply it. See
+  [Find conflicts](./docs/how-to/handle-precedence.md#find-conflicts) (#876).
 - **Conformance profile**: nullable/FIRST/FOLLOW spec, corpus, independent Python reference, and denominator-complete Rust/Python agreement receipt (#974–#977)
 - **`Spanned` comparisons**: `adze::Spanned<T>` implements `PartialEq`, `Eq` and `Hash` when `T` does, comparing the value and the span, so grammar types with spanned fields can derive them (#871)
 - **Root node path for handwritten `Extract`**: `adze::ParsedNode` and `adze::ParsedNodeBuilder` name the pure-Rust node type without importing `pure_parser`, and a checked manifest classifies every public `adze` item (#871, #1072)
@@ -143,6 +148,9 @@ for publication and install verification.
 - **CLI project handling**: `adze init` refuses a non-empty destination and validates the project name; `adze test` uses the requested project path (#997, #1023, #1024, #1073, #1092)
 
 ### Fixed
+- An enum variant holding one literal, such as `Comma(#[adze::leaf(text = ",")] ())`,
+  can share that literal with a list separator or a struct field. Such input
+  used to fail with "Could not determine enum variant from tree structure".
 - Precedence attributes now apply to rules whose operator is not their last
   token, such as `a[i]`, `f(x)` and `a ? b : c`. Regenerated parsers can
   group these differently. Check grammars that worked around the old

@@ -9,7 +9,7 @@
 mod byte_pattern;
 mod dfa;
 mod interference;
-pub use interference::lexical_interference;
+mod shorthand;
 mod simple;
 
 use adze_glr_core::{Action, ParseTable};
@@ -18,6 +18,10 @@ use byte_pattern::BytePattern;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use std::collections::{BTreeMap, BTreeSet};
+
+pub use interference::lexical_interference;
+#[doc(hidden)]
+pub use shorthand::ascii_shorthand_classes;
 
 /// Distance between the priorities of consecutive explicit lexical precedences.
 ///
@@ -695,13 +699,18 @@ fn pattern_to_candidate(pattern: &TokenPattern, _is_word_token: bool) -> Option<
                 r"'([^'\\]|\\.)*'" => Some(CandidatePattern::QuotedString(b'\'')),
                 r#""([^"\\]|\\.)*""# => Some(CandidatePattern::QuotedString(b'"')),
                 // Word metadata does not widen a declared character class.
-                _ => BytePattern::ascii_class(regex)
-                    .map(CandidatePattern::Byte)
-                    .or_else(|| simple::SimplePattern::lower(regex).map(CandidatePattern::Simple))
-                    .or_else(|| {
-                        dfa::DfaPattern::lower(regex)
-                            .map(|pattern| CandidatePattern::Dfa(std::sync::Arc::new(pattern)))
-                    }),
+                _ => {
+                    let regex = &*shorthand::ascii_shorthand_classes(regex)?;
+                    BytePattern::ascii_class(regex)
+                        .map(CandidatePattern::Byte)
+                        .or_else(|| {
+                            simple::SimplePattern::lower(regex).map(CandidatePattern::Simple)
+                        })
+                        .or_else(|| {
+                            dfa::DfaPattern::lower(regex)
+                                .map(|pattern| CandidatePattern::Dfa(std::sync::Arc::new(pattern)))
+                        })
+                }
             }
         }
     }
@@ -1330,13 +1339,18 @@ fn generate_match_expr(pattern: &CandidatePattern, literal_limit: Option<usize>)
             }
         }
         CandidatePattern::Whitespace => quote! {
-            if !(lexer_byte_at_rel(lexer, 0) as u8).is_ascii_whitespace() {
-                return None;
-            }
-            let mut len = 1usize;
-            while (lexer_byte_at_rel(lexer, len) as u8).is_ascii_whitespace() {
+            let mut len = 0usize;
+            loop {
+                // `is_ascii_whitespace` omits the vertical tab.
+                let byte = lexer_byte_at_rel(lexer, len) as u8;
+                if !(byte.is_ascii_whitespace() || byte == 0x0b) {
+                    break;
+                }
                 len += 1;
                 #stop
+            }
+            if len == 0 {
+                return None;
             }
             Some(len)
         },

@@ -1,0 +1,37 @@
+schema_version = "2.0"
+id = "adze.slice.879.document-reparse.v1"
+generation = 1
+source_issue = "issue:879"
+design_reference = "ADZE-SPEC-0009#current-attempt-edit-status"
+change_class = "behavior_change"
+claim_boundary = "AdzeDocument::reparse returns the document that parse_document gives for the new source and always reports a full reparse."
+non_goals = ["No document-level reuse, speed claim, stable node identity, typed AST reuse or support promotion."]
+return_conditions = ["Compare reused documents with fresh ones over random edits before reparse reports any reuse."]
+owned_seams = [
+    "runtime/src/document/reparse.rs",
+    "runtime/tests/document_reparse.rs",
+]
+shared_seams = [
+    "runtime/src/document.rs",
+    "runtime/src/__private.rs",
+    "tool/src/pure_rust_builder/build_pipeline.rs",
+]
+forbidden_seams = [
+    "runtime/src/pure_parser",
+    "runtime/src/glr_incremental.rs",
+    "docs/status/SUPPORT_TIERS.md",
+    "policy/release-graph.toml",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0009#current-attempt-edit-status"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
