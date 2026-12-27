@@ -60,8 +60,9 @@ the source text of literals. It does not compare source positions.
 - The input is UTF-8. An encoding declaration has no effect. A carriage return
   without a line feed does not end a line.
 - Escape sequences and the values of literals are not decoded.
-- Typed extraction stops at 256 nested values. A sum with more than about 120
-  terms reaches that limit.
+- Typed extraction stops at 1,024 nested values. Each operator nests two, so a
+  sum reaches the limit at about 500 terms. A program that reads longer sums can
+  [raise the limit](../../docs/reference/api.md#depth-of-typed-values).
 - A build with an unoptimized build script takes about 90 seconds on four
   cores. To shorten it, set `opt-level = 2` in `[profile.dev.build-override]`.
 

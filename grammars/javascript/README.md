@@ -58,4 +58,5 @@ return a recovered root beside its errors.
   = 1` are not checked after parsing. A line break after `throw` is allowed.
   There are no scope or binding checks, such as requiring a `const` initializer.
 - Typed extraction stops at 1,024 nested values. A long chain such as `exports.a =
-  exports.b = ...` can reach that limit.
+  exports.b = ...` can reach that limit. A program can
+  [raise it](../../docs/reference/api.md#depth-of-typed-values).
