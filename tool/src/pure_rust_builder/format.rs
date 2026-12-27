@@ -2,7 +2,7 @@
 //!
 //! The tables of a large grammar hold hundreds of thousands of numbers.
 //! Parsing each one as an expression and laying it out takes several seconds
-//! in an unoptimized build script. Long tables of literals are therefore
+//! in an unoptimized build script. Long tables of integers are therefore
 //! written directly, in the layout that `prettyplease` gives them.
 
 use proc_macro2::{Delimiter, Group, Ident, Span, TokenStream, TokenTree};
@@ -20,7 +20,7 @@ pub(super) fn format_module(code: TokenStream) -> syn::Result<String> {
         .into_iter()
         .map(|token| match token {
             TokenTree::Group(group) if group.delimiter() == Delimiter::Bracket => {
-                let Some(table) = literals(group.stream()) else {
+                let Some(table) = integers(group.stream()) else {
                     return TokenTree::Group(group);
                 };
                 let name = format!("{PLACEHOLDER}{}", tables.len());
@@ -47,13 +47,20 @@ pub(super) fn format_module(code: TokenStream) -> syn::Result<String> {
     Ok(result)
 }
 
-/// The elements of a long array that contains only literals.
-fn literals(elements: TokenStream) -> Option<Vec<String>> {
+/// The elements of a long array that contains only integers.
+fn integers(elements: TokenStream) -> Option<Vec<String>> {
     let mut result = Vec::new();
     let mut expect_literal = true;
     for token in elements {
         match token {
-            TokenTree::Literal(literal) if expect_literal => result.push(literal.to_string()),
+            TokenTree::Literal(literal) if expect_literal => {
+                let text = literal.to_string();
+                // `prettyplease` gives each string or float its own line.
+                if text.starts_with(|c: char| !c.is_ascii_digit()) || text.contains('.') {
+                    return None;
+                }
+                result.push(text);
+            }
             TokenTree::Punct(punct) if !expect_literal && punct.as_char() == ',' => {}
             _ => return None,
         }
@@ -67,10 +74,11 @@ fn push_table(out: &mut String, elements: &[String]) {
     out.push_str(INDENT);
     let mut column = INDENT.len();
     for (index, element) in elements.iter().enumerate() {
-        // Each element is followed by a comma.
-        let width = element.chars().count() + 1;
+        let width = element.len() + 1;
         if index > 0 {
-            if column + 1 + width > LINE_WIDTH {
+            // The comma after the last element does not count.
+            let needed = width - usize::from(index + 1 == elements.len());
+            if column + 1 + needed > LINE_WIDTH {
                 out.push('\n');
                 out.push_str(INDENT);
                 column = INDENT.len();
@@ -118,10 +126,12 @@ mod tests {
     #[test]
     fn test_arrays_with_other_elements_are_left_to_prettyplease() {
         let values = 0..200i32;
+        let ratios = (0..200).map(f64::from);
         let names = (0..200).map(|i| format!("name \" {i}"));
         let code = quote! {
             static NEGATIVE: &[i32] = &[#(-#values),*];
             static NAMES: &[&str] = &[#(#names),*];
+            static RATIOS: &[f64] = &[#(#ratios),*];
             static EMPTY: &[u8] = &[];
         };
         assert_eq!(format_module(code.clone()).unwrap(), reference(code));
