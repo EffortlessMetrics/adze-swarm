@@ -25,6 +25,10 @@ use std::collections::HashMap;
 const MAX_PRODUCTIONS: usize = 4096;
 /// Inline rules may refer to each other, but only to this depth.
 const MAX_INLINE_DEPTH: usize = 32;
+/// Children of one production, as in the generated tables.
+const MAX_STEPS: usize = u8::MAX as usize;
+/// Expressions expanded for the whole grammar, counting every inlined copy.
+const MAX_EXPANSIONS: usize = 1 << 20;
 /// Whitespace yields to every token that matches at the same position.
 const SEPARATOR_PRECEDENCE: i16 = -100;
 
@@ -83,6 +87,7 @@ struct Lowering<'a> {
     aliases: IndexMap<Alias, Symbol>,
     inline: IndexSet<String>,
     next_symbol: u16,
+    expansions: usize,
 }
 
 impl std::hash::Hash for Alias {
@@ -92,6 +97,18 @@ impl std::hash::Hash for Alias {
     }
 }
 impl Eq for Alias {}
+
+impl Alias {
+    /// The name in an alias sequence. Quotes select a literal, so that it
+    /// stays apart from a node kind of the same spelling.
+    fn reference(&self) -> String {
+        if self.named {
+            self.name.clone()
+        } else {
+            format!("\"{}\"", self.name)
+        }
+    }
+}
 
 /// Convert an evaluated grammar to the generator's representation.
 pub(crate) fn lower(source: &GrammarJs, ranks: &NamedPrecedences) -> Result<FlatGrammar> {
@@ -119,6 +136,7 @@ pub(crate) fn lower(source: &GrammarJs, ranks: &NamedPrecedences) -> Result<Flat
         aliases: IndexMap::new(),
         inline: source.inline.iter().cloned().collect(),
         next_symbol: 1,
+        expansions: 0,
     };
     lowering.run(&start)?;
     lowering.steps.orderings = ranks
@@ -349,7 +367,7 @@ impl Lowering<'_> {
             .extras
             .iter()
             .any(|extra| matches!(extra, JsRule::Pattern { value } if value == r"\s"));
-        if !one_blank || !skips_whitespace || expression == r"(\s)" {
+        if !one_blank || !skips_whitespace || expression == r"([\t-\r ])" {
             return pattern;
         }
         TokenPattern::Regex(format!(
@@ -449,7 +467,7 @@ impl Lowering<'_> {
             if steps.iter().any(|step| step.alias.is_some()) {
                 let aliases: Vec<_> = steps
                     .iter()
-                    .map(|step| step.alias.as_ref().map(|alias| alias.name.clone()))
+                    .map(|step| step.alias.as_ref().map(Alias::reference))
                     .collect();
                 self.grammar.max_alias_sequence_length =
                     self.grammar.max_alias_sequence_length.max(aliases.len());
@@ -509,6 +527,11 @@ impl Lowering<'_> {
             associativity: associativity.or(context.associativity),
             ..context.clone()
         };
+        self.expansions += 1;
+        ensure!(
+            self.expansions <= MAX_EXPANSIONS,
+            "rule '{owner}' takes the grammar past {MAX_EXPANSIONS} expanded expressions"
+        );
         match rule {
             JsRule::Blank => Ok(vec![Production::default()]),
             JsRule::Choice { members } => {
@@ -530,6 +553,13 @@ impl Lowering<'_> {
                     let last = at_end && index + 1 == members.len();
                     let next = self.flatten(member, context, last, owner, inlined)?;
                     check_productions(all.len().saturating_mul(next.len()), owner)?;
+                    let longest = |list: &[Production]| {
+                        list.iter().map(|one| one.steps.len()).max().unwrap_or(0)
+                    };
+                    ensure!(
+                        longest(&all) + longest(&next) <= MAX_STEPS,
+                        "an alternative of rule '{owner}' has more than {MAX_STEPS} children"
+                    );
                     all = all
                         .iter()
                         .flat_map(|left| next.iter().map(|right| join(left, right)))
@@ -706,25 +736,47 @@ impl Lowering<'_> {
         Ok(id)
     }
 
-    /// An alias may introduce a node kind that no rule produces. The parse
-    /// table still needs a symbol for it, so give it an unreachable rule.
+    /// An alias may introduce a node kind that nothing produces. The parse
+    /// table still needs a symbol for it, so give a named kind an unreachable
+    /// rule and an anonymous one a literal that no rule uses.
     fn declare_alias_kinds(&mut self) -> Result<()> {
         for (alias, symbol) in std::mem::take(&mut self.aliases) {
-            let declared = self
-                .grammar
-                .tokens
-                .values()
-                .any(|token| token.name == alias.name)
-                || self
-                    .grammar
-                    .rule_names
-                    .values()
-                    .any(|name| *name == alias.name)
-                || self.externals.contains_key(&alias.name);
+            let literal = |token: &Token| matches!(token.pattern, TokenPattern::String(_));
+            let mut tokens = self.grammar.tokens.values();
+            let reference = alias.reference();
+            let declared = if alias.named {
+                tokens.any(|token| token.name == alias.name && !literal(token))
+                    || self
+                        .grammar
+                        .rule_names
+                        .values()
+                        .any(|name| *name == alias.name)
+                    || self.externals.contains_key(&alias.name)
+            } else {
+                tokens.any(|token| {
+                    literal(token) && (token.name == alias.name || token.name == reference)
+                })
+            };
             if declared {
                 continue;
             }
             let id = self.symbol()?;
+            if !alias.named {
+                // A declared token with this text is a named node, so it
+                // cannot stand in.
+                let hidden = alias.name.starts_with('_');
+                let token = Token {
+                    name: if hidden {
+                        reference
+                    } else {
+                        alias.name.clone()
+                    },
+                    pattern: TokenPattern::String(alias.name),
+                    fragile: false,
+                };
+                self.grammar.tokens.insert(id, token);
+                continue;
+            }
             self.grammar.rule_names.insert(id, alias.name.clone());
             let step = Step {
                 symbol,

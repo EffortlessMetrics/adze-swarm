@@ -309,12 +309,8 @@ impl Merger<'_> {
             .zip(self.symbols)
             .all(|((a, b), &symbol)| match (a.is_empty(), b.is_empty()) {
                 (true, true) => true,
-                (true, false) => {
-                    !shared.refuses(left, symbol) && self.can_add(symbol, left_row)
-                },
-                (false, true) => {
-                    !shared.refuses(right, symbol) && self.can_add(symbol, right_row)
-                },
+                (true, false) => !shared.refuses(left, symbol) && self.can_add(symbol, left_row),
+                (false, true) => !shared.refuses(right, symbol) && self.can_add(symbol, right_row),
                 (false, false) => {
                     a.len() == b.len()
                         && a.iter()

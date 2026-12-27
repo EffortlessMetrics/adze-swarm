@@ -55,8 +55,11 @@ A token pattern is a regular expression matched at the current position.
 It finds the same text as the `regex` crate would for that pattern: the
 first alternative that matches wins, `+` and `*` are greedy and `+?` and
 `*?` are lazy. A compound pattern such as `[0-9a-f]+(-[0-9a-f]+)*` or
-`-?\d+` is compiled into the generated lexer. When two tokens match at the
-same position, the longer match wins.
+`-?\d+` is compiled into the generated lexer. A pattern imported from a
+`grammar.js` file follows Tree-sitter instead and takes its longest match, so
+an imported `/a|ab/` consumes all of `ab`. When two tokens match at the same
+position, the one with the higher explicit lexical precedence wins. Without
+such a difference, the longer match wins.
 
 A token must consume input, and it cannot look at its surroundings. For
 example, the following declaration stops generation because `$` is an

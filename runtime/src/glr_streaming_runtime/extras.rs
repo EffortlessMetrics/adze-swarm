@@ -70,6 +70,9 @@ impl SkippedExtras {
             end = Some(span.end);
             result.push(child);
         }
+        if let (Some(end), Some(first)) = (end, empty.first()) {
+            result.extend(self.within(end..first.subtree.node.byte_range.start));
+        }
         result.append(&mut empty);
         result
     }
@@ -94,5 +97,54 @@ impl SkippedExtras {
             .chain(after)
             .collect();
         Arc::new(root)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_extra_goes_before_the_empty_children_that_follow_it() {
+        let child = |range: Range<usize>| {
+            ChildEdge::new_without_field(Arc::new(Subtree::new(
+                SubtreeNode {
+                    symbol_id: SymbolId(1),
+                    is_error: false,
+                    byte_range: range,
+                },
+                Vec::new(),
+            )))
+        };
+        let extras = SkippedExtras([(1, (2, 7)), (3, (4, 7))].into());
+        let spans = |children: Vec<ChildEdge>| {
+            let children = extras.between(children);
+            let node = |edge: &ChildEdge| edge.subtree.node.clone();
+            children
+                .iter()
+                .map(node)
+                .map(|node| (node.symbol_id.0, node.byte_range))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            spans(vec![child(0..1), child(2..2)]),
+            [(1, 0..1), (7, 1..2), (1, 2..2)]
+        );
+        assert_eq!(
+            spans(vec![child(0..1), child(3..3), child(2..3), child(4..4)]),
+            [
+                (1, 0..1),
+                (7, 1..2),
+                (1, 3..3),
+                (1, 2..3),
+                (7, 3..4),
+                (1, 4..4)
+            ]
+        );
+        // The parent restores an extra after an empty child.
+        assert_eq!(
+            spans(vec![child(0..1), child(1..1)]),
+            [(1, 0..1), (1, 1..1)]
+        );
     }
 }

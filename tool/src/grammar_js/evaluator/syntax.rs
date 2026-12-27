@@ -81,10 +81,30 @@ pub(super) enum Body {
     Block(Vec<Statement>),
 }
 
+/// How a declaration binds its names.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Kind {
+    Const,
+    Let,
+    /// Shared by the whole function, and may be repeated.
+    Var,
+}
+
+impl Kind {
+    fn of(word: &str) -> Option<Self> {
+        match word {
+            "const" => Some(Self::Const),
+            "let" => Some(Self::Let),
+            "var" => Some(Self::Var),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) enum Statement {
     Declare {
-        constant: bool,
+        kind: Kind,
         bindings: Vec<Binding>,
     },
     Function(Rc<str>, Rc<Function>),
@@ -92,7 +112,7 @@ pub(super) enum Statement {
     Return(Option<Expr>),
     If(Expr, Box<Statement>, Option<Box<Statement>>),
     ForOf {
-        constant: bool,
+        kind: Kind,
         pattern: Pattern,
         iterable: Expr,
         body: Box<Statement>,
@@ -285,11 +305,11 @@ impl<'a> Parser<'a> {
         match &**word {
             "const" | "let" | "var" => {
                 self.position += 1;
-                let constant = &**word == "const";
+                let kind = Kind::of(word).unwrap_or(Kind::Let);
                 let mut bindings = Vec::new();
                 loop {
                     let binding = self.binding()?;
-                    if constant && binding.default.is_none() {
+                    if kind == Kind::Const && binding.default.is_none() {
                         bail!("line {line}: a const declaration needs a value");
                     }
                     bindings.push(binding);
@@ -297,7 +317,7 @@ impl<'a> Parser<'a> {
                         break;
                     }
                 }
-                out.push(Statement::Declare { constant, bindings });
+                out.push(Statement::Declare { kind, bindings });
                 self.end_statement()
             }
             "function" => {
@@ -343,10 +363,14 @@ impl<'a> Parser<'a> {
             "for" => {
                 self.position += 1;
                 self.require("(")?;
-                let constant = self.is_word("const");
-                if !(self.eat_word("const") || self.eat_word("let") || self.eat_word("var")) {
+                let kind = match self.kind() {
+                    TokenKind::Ident(word) => Kind::of(word),
+                    _ => None,
+                };
+                let Some(kind) = kind else {
                     bail!("line {line}: only `for (const item of list)` loops are supported");
-                }
+                };
+                self.position += 1;
                 let pattern = self.pattern()?;
                 if !self.eat_word("of") {
                     bail!("line {line}: only `for (const item of list)` loops are supported");
@@ -355,7 +379,7 @@ impl<'a> Parser<'a> {
                 self.require(")")?;
                 let body = Box::new(self.nested_statement()?);
                 out.push(Statement::ForOf {
-                    constant,
+                    kind,
                     pattern,
                     iterable,
                     body,

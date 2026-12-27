@@ -164,6 +164,54 @@ fn unsupported_source_names_its_line() {
     assert!(refusal("const a = 1;").contains("module.exports"));
 }
 
+/// The evaluator must agree with Tree-sitter's own `dsl.js`, which wrote the
+/// JSON file.
+#[test]
+fn the_fixture_evaluates_as_tree_sitter_does() {
+    let ours = evaluate_grammar_js(include_str!("fixtures/upstream_grammar_import/features.js"));
+    let mut expected: Value = serde_json::from_str(include_str!(
+        "fixtures/upstream_grammar_import/features.json"
+    ))
+    .unwrap();
+    expected.as_object_mut().unwrap().remove("$schema");
+    assert_eq!(ours.unwrap(), expected);
+}
+
+#[test]
+fn assignments_callbacks_and_declarations_follow_javascript() {
+    let level = |declarations: &str| {
+        rule(declarations, "prec(n, 'a')")["value"]
+            .as_i64()
+            .unwrap()
+    };
+    assert_eq!(level("let n = 1; n += (n = 2);"), 3);
+    assert_eq!(level("let n = 9; n -= (n = 2);"), 7);
+    // `of` is a name here, so both slashes divide.
+    assert_eq!(level("const of = 8, x = 2, y = 2;\nconst n = of\n/x/y;"), 2);
+    // `var` belongs to the function and `let` to the block.
+    assert_eq!(level("var n = 1; if (true) { var n = 2; }"), 2);
+    assert_eq!(level("var n = 1; for (var n of [2, 3]) { var n; }"), 3);
+    assert_eq!(level("let n = 1; if (true) { let n = 2; }"), 1);
+    assert_eq!(
+        level("var n = 1; function f() { if (true) { var n = 2; } return n; } f();"),
+        1
+    );
+    assert!(refusal("let a = 1; var a = 2;").contains("declared twice"));
+
+    let kept = json!({"type": "SEQ", "members": [string("a")]});
+    for call in [
+        "map((x, i, all) => all ? x : 'b')",
+        "filter((x, i, all) => all.length === 1)",
+        "reduce((list, x, i, all) => list.concat(all), [])",
+    ] {
+        assert_eq!(rule("", &format!("seq(...['a'].{call})")), kept, "{call}");
+    }
+    assert_eq!(
+        rule("", "seq(...['a'].map(token))"),
+        json!({"type": "SEQ", "members": [{"type": "TOKEN", "content": string("a")}]})
+    );
+}
+
 /// Hostile input must end in an error on an ordinary thread's stack.
 #[test]
 fn work_and_nesting_are_bounded() {
@@ -198,6 +246,16 @@ fn work_and_nesting_are_bounded() {
             "r = seq(r, r);\n".repeat(60)
         ),
         format!("let r = [];\n{}{export}", "r = [r];\n".repeat(5_000)),
+        // Few nodes that hold much text, in a rule and across many strings.
+        format!(
+            "let s = 'xxxxxxxxxxxxxxxx';\n{}let r = s;\n{}module.exports = grammar({{ name: 't', rules: {{ a: $ => r }} }});",
+            "s = s + s;\n".repeat(15),
+            "r = seq(r, r);\n".repeat(12)
+        ),
+        format!(
+            "let s = 'xxxxxxxxxxxxxxxx';\n{}function f(n) {{ const t = s + n; return n < 1 ? t : [f(n - 1), f(n - 1)]; }}\nf(12);\n{export}",
+            "s = s + s;\n".repeat(15)
+        ),
     ];
     std::thread::Builder::new()
         .stack_size(2 << 20)
@@ -254,6 +312,8 @@ fn an_import_reports_what_it_cannot_represent() {
         ),
         ("", r"a: $ => same(/a\b/)", "word boundaries"),
         ("", "a: $ => prec(70000, same('a'))", "out of range"),
+        // This number stands for a named level inside the importer.
+        ("", "a: $ => prec.left(1048576, same('a'))", "out of range"),
     ] {
         let error = format!("{:#}", import(&grammar(members, rules)).unwrap_err());
         assert!(error.contains(expected), "{rules}: {error}");

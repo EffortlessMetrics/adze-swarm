@@ -562,9 +562,25 @@ fn validated_extras(
 
 /// Longest text of an imported token that is built from literals only, such as
 /// `true: $ => 'true'` or `token(choice('if', 'for'))`. It obeys the word
-/// boundary. The importer captures authored patterns, which do not.
+/// boundary. The importer captures authored patterns, which do not. Neither
+/// does a pattern with a character class, whoever wrote it.
 fn fixed_text_len(pattern: &str) -> Option<usize> {
+    fn is_text(ast: &Ast) -> bool {
+        match ast {
+            Ast::Empty(_) | Ast::Literal(_) => true,
+            Ast::Repetition(repeated) => is_text(&repeated.ast),
+            Ast::Group(group) => is_text(&group.ast),
+            Ast::Alternation(members) => members.asts.iter().all(is_text),
+            Ast::Concat(parts) => parts.asts.iter().all(is_text),
+            _ => false,
+        }
+    }
+    use regex_syntax::ast::Ast;
     let text = pattern.strip_prefix(LONGEST_MATCH_PREFIX)?;
+    let ast = regex_syntax::ast::parse::Parser::new().parse(text).ok()?;
+    if !is_text(&ast) {
+        return None;
+    }
     let hir = regex_syntax::Parser::new().parse(text).ok()?;
     let properties = hir.properties();
     (properties.explicit_captures_len() == 0)

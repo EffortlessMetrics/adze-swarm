@@ -485,9 +485,13 @@ fn simplify(rule: &mut Value, ranks: &NamedPrecedences) -> Result<()> {
     }
     if kind.starts_with("PREC")
         && let Some(level) = rule.get_mut("value")
-        && let Some(name) = level.as_str()
     {
-        *level = ranks.level(name)?.into();
+        if let Some(name) = level.as_str() {
+            *level = ranks.level(name)?.into();
+        } else if level.as_i64().is_none_or(|n| i16::try_from(n).is_err()) {
+            // Larger numbers stand for named levels from here on.
+            bail!("precedence {level} is out of range");
+        }
     }
     if let Some(content) = rule.get_mut("content") {
         simplify(content, ranks)?;

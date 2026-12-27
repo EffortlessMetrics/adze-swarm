@@ -342,7 +342,14 @@ impl<'a> RootTrees<'a> {
         let mut later = aliases_follow;
         let mut follows: SmallVec<[bool; 4]> = SmallVec::new();
         let mut children = Vec::with_capacity(child_ids.len());
-        for (edge, &child) in built.tree.children.iter().zip(child_ids).rev() {
+        let mut edges = built.tree.children.iter().rev();
+        for &child in child_ids.iter().rev() {
+            // Restored extras sit between the edges and are no children of
+            // the forest node.
+            let shown = &self.below(child)?.last.best.tree;
+            let edge = edges
+                .find(|edge| Arc::ptr_eq(&edge.subtree, shown))
+                .ok_or_else(|| GlrError::Parse("missing child of a forest node".into()))?;
             let best = &self.below(child)?.choice(later).best;
             follows.push(later);
             children.push(best.clone());
@@ -563,7 +570,9 @@ impl<'a> RootTrees<'a> {
                 .collect()
         };
 
+        let own = children.len();
         let children = self.extras.between(children);
+        stats.node_count += children.len() - own;
 
         stats.aliased |= children.iter().any(|edge| edge.display_alias().is_some());
         let is_error = skipped(forest, id) || error_meta.missing;
@@ -624,5 +633,66 @@ mod tests {
             (Ordering::Less, Some(SelectionReason::DynamicPrecedence))
         );
         assert_eq!(built(limit).contest(&built(limit)), (Ordering::Equal, None));
+    }
+
+    /// `s = a e c` with two reductions of `e`, one of them aliased.
+    #[test]
+    fn restored_extras_change_neither_the_choice_nor_its_context() {
+        let mut grammar = adze_ir::builder::GrammarBuilder::new("restored")
+            .token("a", "a")
+            .token("b", "b")
+            .token("c", "c")
+            .rule("s", vec!["a", "e", "c"])
+            .rule("e", vec!["b"])
+            .rule("e", vec!["b"])
+            .start("s")
+            .build();
+        let sets = adze_glr_core::FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+        let mut table = adze_glr_core::build_lr1_automaton(&grammar, &sets).unwrap();
+        let symbol = |name: &str| {
+            let mut tokens = table.grammar.tokens.iter();
+            *tokens.find(|(_, token)| token.name == name).unwrap().0
+        };
+        let (a, b, c) = (symbol("a"), symbol("b"), symbol("c"));
+        let forest = adze_glr_core::Driver::new(&table)
+            .parse_tokens([(a, 0), (b, 2), (c, 3)].map(|(id, at)| (id.0.into(), at, at + 1)))
+            .unwrap();
+        let root = *forest.view().roots().first().unwrap();
+        let language = crate::pure_parser::work_budget_tests::eof_unwind_language();
+        let mut extras = SkippedExtras::default();
+        extras.record(language, 1, 1..2);
+
+        // The alias on `c` decides between the two reductions.
+        let twin = table
+            .rules
+            .iter()
+            .position(|rule| rule.rhs_len == 1)
+            .unwrap();
+        for (alias_on_c, aliased_twin) in [(false, twin), (true, twin), (true, twin + 1)] {
+            table.alias_sequences = table
+                .rules
+                .iter()
+                .map(|rule| vec![None; usize::from(rule.rhs_len)])
+                .collect();
+            table.alias_sequences[aliased_twin][0] = Some(c);
+            let parent = table.rules.iter().position(|rule| rule.rhs_len == 3);
+            table.alias_sequences[parent.unwrap()][2] = alias_on_c.then_some(b);
+            let best = |extras: &SkippedExtras| {
+                RootTrees::new(&forest, root, language, &table, &table.grammar, extras)
+                    .unwrap()
+                    .best()
+                    .unwrap()
+                    .clone()
+            };
+            let (plain, restored) = (best(&SkippedExtras::default()), best(&extras));
+            let alias = |built: &Built, child: usize| {
+                let child = &built.tree.children[child].subtree;
+                child.children[0].display_alias()
+            };
+            assert_eq!(plain.tree.children.len(), 3);
+            assert_eq!(restored.tree.children.len(), 4);
+            assert_eq!(alias(&plain, 1), alias(&restored, 2), "{alias_on_c}");
+            assert_eq!(restored.stats.node_count, plain.stats.node_count + 1);
+        }
     }
 }

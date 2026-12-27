@@ -1,5 +1,6 @@
 //! Import each grammar with Adze and generate the reference with Tree-sitter.
-use adze_tool::grammar_js::evaluate_grammar_js;
+//! The reference starts from `features.json`, which Tree-sitter's own
+//! `dsl.js` wrote, so that it does not depend on Adze's evaluator.
 use adze_tool::pure_rust_builder::{BuildOptions, build_parser_from_grammar_js};
 use std::path::{Path, PathBuf};
 
@@ -18,11 +19,10 @@ fn import(grammar: &Path, out: &Path) {
 
 fn main() {
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
-    let features = Path::new("features.js");
-    import(features, &out);
+    import(Path::new("features.js"), &out);
 
-    let source = std::fs::read_to_string(features).unwrap();
-    let document = evaluate_grammar_js(&source).unwrap().to_string();
+    println!("cargo::rerun-if-changed=features.json");
+    let document = std::fs::read_to_string("features.json").unwrap();
     let (_, c) =
         tree_sitter_generate::generate_parser_for_grammar(&document, Some((0, 25, 10))).unwrap();
     std::fs::create_dir_all(out.join("tree_sitter")).unwrap();
