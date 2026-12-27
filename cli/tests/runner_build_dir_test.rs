@@ -98,18 +98,11 @@ fn has_trusted_ancestors(cache: &Path) -> bool {
     })
 }
 
-/// The temporary directory is inside the user's profile, which Windows keeps
-/// private. A refusal there would leave every user without kept dependencies.
-#[cfg(windows)]
-fn has_trusted_ancestors(_cache: &Path) -> bool {
-    true
-}
-
 /// A plain text search: a false positive fails the test instead of passing it.
-#[cfg(any(unix, windows))]
+#[cfg(unix)]
 fn cargo_configuration_names_a_target(cache: &Path) -> bool {
     let home = std::env::var_os("CARGO_HOME").map_or_else(
-        || std::env::home_dir().unwrap().join(".cargo"),
+        || Path::new(&std::env::var_os("HOME").unwrap()).join(".cargo"),
         PathBuf::from,
     );
     cache
@@ -122,7 +115,7 @@ fn cargo_configuration_names_a_target(cache: &Path) -> bool {
         .any(|text| text.contains("target-dir") || text.contains("include"))
 }
 
-#[cfg(any(unix, windows))] // Other platforms refuse the directory.
+#[cfg(unix)] // Other platforms refuse the directory until its ACL is checked.
 #[test]
 fn test_repeated_parse_keeps_dependencies_and_follows_every_grammar_edit() {
     let temp = tempfile::tempdir().unwrap();
@@ -286,24 +279,4 @@ fn test_unusable_directory_falls_back_to_a_temporary_build() {
     files.retain(|path| *path != home.join("lock"));
     assert_eq!(files, [blocker.as_path()]);
     assert_eq!(std::fs::read(&blocker).unwrap(), b"mine");
-}
-
-/// The Microsoft linker cannot open paths over 259 characters.
-#[cfg(windows)]
-#[test]
-fn test_path_the_linker_cannot_open_falls_back_to_a_temporary_build() {
-    let temp = tempfile::tempdir().unwrap();
-    let cache = temp.path().join("long".repeat(20));
-    cargo_bin_cmd!("adze")
-        .args(["init", "calc", "--output"])
-        .arg(temp.path())
-        .assert()
-        .success();
-    let input = temp.path().join("input.txt");
-    std::fs::write(&input, "1 + 2").unwrap();
-    parse(&temp.path().join("calc/src/grammar.rs"), &input, &cache)
-        .success()
-        .stdout(predicate::str::contains("Expr_Add"))
-        .stderr(predicate::str::contains("too long for the linker"));
-    assert!(files_below(&cache).is_empty());
 }

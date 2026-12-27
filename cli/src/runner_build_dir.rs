@@ -18,12 +18,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Compiled dependencies for one toolchain take well under a third of this.
 const MAX_BYTES: u64 = 2 << 30;
 
-/// The Microsoft linker cannot open longer paths, whatever Windows allows.
-const WINDOWS_PATH_UNITS: usize = 259;
-
-/// Room for the longest file a build links, including a target triple.
-const BUILD_PATH_UNITS: usize = 160;
-
 /// Cargo target selection the user already made. It wins over this directory.
 const TARGET_DIR_VARIABLES: [&str; 2] = ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"];
 
@@ -48,8 +42,7 @@ pub(crate) struct RunnerBuildDir {
 }
 
 impl RunnerBuildDir {
-    /// Claim the directory below `root` for a build of a package named after
-    /// `package`. Keep that name short, because Cargo repeats it in long paths.
+    /// Claim the directory below `root` for a build derived from `package`.
     pub(crate) fn claim(root: &Path, package: &str) -> Option<Self> {
         Self::claim_within(root, package, MAX_BYTES, accepts_files)
     }
@@ -77,13 +70,6 @@ impl RunnerBuildDir {
         // A new CLI version resolves different Adze packages.
         let home = root.join(concat!("runner-deps-", env!("CARGO_PKG_VERSION")));
         let target = home.join("target");
-        if cfg!(windows)
-            && target.to_string_lossy().encode_utf16().count() + BUILD_PATH_UNITS
-                > WINDOWS_PATH_UNITS
-        {
-            log::debug!("shared runner dependencies: {target:?} is too long for the linker");
-            return None;
-        }
         let claimed = (|| -> std::io::Result<Option<File>> {
             std::fs::create_dir_all(&home)?;
             refuse_non_directory(&target)?;
@@ -217,7 +203,7 @@ fn cargo_config_files() -> Vec<PathBuf> {
     };
     let cargo_home = match std::env::var_os("CARGO_HOME") {
         Some(home) => Some(cwd.join(home)),
-        None => std::env::home_dir().map(|home| home.join(".cargo")),
+        None => std::env::var_os("HOME").map(|home| Path::new(&home).join(".cargo")),
     };
     cwd.ancestors()
         .map(|dir| dir.join(".cargo"))

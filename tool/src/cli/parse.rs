@@ -43,6 +43,11 @@ pub fn parse_file(
         eprintln!();
         eprintln!("HOW TO USE ADZE TODAY:");
         eprintln!();
+        eprintln!("To parse a file with a Rust grammar, use the adze-cli package:");
+        eprintln!("   adze parse <grammar.rs> {}", file_path.display());
+        eprintln!();
+        eprintln!("To call the parser from Rust:");
+        eprintln!();
         eprintln!("1. Define your grammar in Rust:");
         eprintln!("   ```rust");
         eprintln!("   #[adze::grammar(\"my_language\")]");
@@ -81,16 +86,13 @@ pub fn parse_file(
     }
 
     // No parser specified - provide helpful message
-    eprintln!("adze parse - No parser specified");
+    eprintln!("adze-gen parse - No parser specified");
     eprintln!("========================================");
     eprintln!();
     eprintln!("To parse files with adze:");
     eprintln!();
-    eprintln!("Option 1: Use a parser crate (not yet implemented)");
-    eprintln!(
-        "  adze parse --parser <parser-crate> {}",
-        file_path.display()
-    );
+    eprintln!("Option 1: Use the adze-cli package with a Rust grammar");
+    eprintln!("  adze parse <grammar.rs> {}", file_path.display());
     eprintln!();
     eprintln!("Option 2: Integrate directly in Rust code (working today)");
     eprintln!("  1. Define your grammar using #[adze::grammar]");
@@ -103,8 +105,8 @@ pub fn parse_file(
     eprintln!("  let result = parse(\"input text\");");
     eprintln!("  ```");
     eprintln!();
-    eprintln!("Note: Full CLI functionality including dynamic parser loading");
-    eprintln!("      is planned but not available in this release.");
+    eprintln!("Note: adze-gen cannot load a compiled parser, so --parser is");
+    eprintln!("      not available in this release.");
 
     // Return error to indicate no parser was specified
     std::process::exit(64) // EX_USAGE - command line usage error

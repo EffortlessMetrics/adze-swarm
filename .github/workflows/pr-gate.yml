@@ -19,6 +19,39 @@ jobs:
     name: PR Plan
     uses: ./.github/workflows/pr-plan.yml
 
+  # #1026: observation only. Rust Small Result and Product Proof Result stay
+  # the required checks, so a refusal here is visible and blocks nothing.
+  queue-admission:
+    name: Queue Admission (observed)
+    if: github.event_name == 'merge_group'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # The checker comes from main, never from the candidate being checked.
+      # Full commit history finds the merge base. File contents load on demand.
+      - uses: actions/checkout@v6.0.2
+        with:
+          ref: main
+          fetch-depth: 0
+          filter: blob:none
+      - name: Compare the merge group with the live pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ ! -f scripts/observe_queue_admission.py ]; then
+            echo "::notice::main does not have the checker yet. Nothing was observed."
+            exit 0
+          fi
+          python3 -B scripts/observe_queue_admission.py --out target/queue-admission | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Upload the observation
+        if: always()
+        uses: actions/upload-artifact@v7.0.0
+        with:
+          name: queue-admission
+          path: target/queue-admission
+          if-no-files-found: warn
+
   docs-gate:
     name: Docs Gate
     needs: plan

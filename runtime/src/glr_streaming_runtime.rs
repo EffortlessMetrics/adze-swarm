@@ -6,10 +6,10 @@
 use crate::decoder::decode_rule_fields;
 use crate::glr_parser::{
     AlternativeSummary, AmbiguitySummary, SelectionReason, canonicalize_alternatives,
-    subtree_selection_key,
+    compare_subtrees, subtree_selection_key,
 };
 use crate::glr_streaming_internal_lexer::{
-    CandidateError, StreamingInternalLexError, driver_candidate,
+    CandidateError, Extras, StreamingInternalLexError, driver_candidate,
 };
 use crate::glr_streaming_lex_contract::{
     fixed_mode_bridge_uses_only_state_zero_lex_mode,
@@ -28,14 +28,16 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 mod fixed_tokens;
 mod forest_symbols;
+mod packed;
 pub(crate) use forest_symbols::forest_rule_id;
 #[cfg(test)]
 pub(crate) use forest_symbols::match_rule_id;
 use forest_symbols::root_uses_table_symbols;
+use packed::{Built, RootTrees, closer_reason};
 
-#[cfg(feature = "external_scanners")]
 use crate::glr_streaming_external_scanner::{
-    GeneratedExternalStreamingScanner, make_generated_external_streaming_scanner,
+    GeneratedExternalStreamingScanner, StreamingExternalScanError,
+    make_generated_external_streaming_scanner,
 };
 
 /// Which engine executed the most recent true-GLR parse.
@@ -257,6 +259,16 @@ fn parse_streaming_inner(
     let mut driver = Driver::new(&parse_table);
     let mut lex_failure_pos = None;
     let mut invalid_candidate = None;
+    let external_scanner = language
+        .external_scanner
+        .scan
+        .map(|_| make_generated_external_streaming_scanner(language));
+    // A scanner may recognize a token right after a comment, so the driver
+    // has to see each extra. Only its branch scanner takes them as tokens.
+    let extras = match &external_scanner {
+        Some(scanner) if scanner.snapshot().is_ok() => Extras::Return,
+        _ => Extras::Skip,
+    };
     let internal_lexer = |source: &str, pos, mode| {
         // An ordinary no-match in one mode can be superseded by another
         // candidate. Invalid ABI output cannot establish trustworthy
@@ -264,7 +276,7 @@ fn parse_streaming_inner(
         if invalid_candidate.is_some() {
             return None;
         }
-        match driver_candidate(language, source, pos, mode) {
+        match driver_candidate(language, source, pos, mode, extras) {
             Ok(token) => {
                 lex_failure_pos = None;
                 Some(token)
@@ -284,7 +296,8 @@ fn parse_streaming_inner(
     crate::__private::engine_observation::record(
         crate::__private::engine_observation::Event::StreamingInput,
     );
-    let result = parse_with_optional_external_scanner(&mut driver, input, language, internal_lexer);
+    let result =
+        parse_with_optional_external_scanner(&mut driver, input, external_scanner, internal_lexer);
     if let Some((checkpoint, error)) = invalid_candidate {
         failure.checkpoint = checkpoint;
         return Err(GlrError::Lex(error.to_string()));
@@ -342,6 +355,10 @@ pub fn materialize_streaming_forest(
     )
 }
 
+/// Most tree nodes that one ambiguity summary visits. A packed forest can
+/// hold exponentially many trees, so a summary lists a bounded selection.
+const MAX_SUMMARY_NODES: usize = 1 << 20;
+
 // Callers supplying fixed tokens know the required physical end. Filter
 // those candidates before projecting, ranking or enumerating ambiguities.
 fn materialize_roots(
@@ -358,84 +375,94 @@ fn materialize_roots(
         ));
     }
 
-    let mut alternatives = Vec::with_capacity(roots.len());
-    let mut subtrees = Vec::with_capacity(roots.len());
-    for (index, &root_id) in roots.iter().enumerate() {
-        let (subtree, recovery) =
-            forest_view_to_subtree(forest, root_id, language, parse_table, grammar)?;
-        let span = view.span(root_id);
-        alternatives.push(AlternativeSummary {
-            index,
-            root_symbol: subtree.node.symbol_id,
-            span: span.start as usize..span.end as usize,
-            dynamic_precedence: subtree.dynamic_prec,
-            in_error: recovery.in_error,
-            cost: recovery.cost,
-            node_count: recovery.node_count,
-        });
-        subtrees.push(subtree);
+    let mut forests = roots
+        .iter()
+        .map(|&root| {
+            let trees = RootTrees::new(forest, root, language, parse_table, grammar)?;
+            let best = trees.best()?.clone();
+            Ok((root, best, trees))
+        })
+        .collect::<Result<Vec<_>, GlrError>>()?;
+    // The first of several equal roots wins. List it first so a bounded
+    // summary always holds the selected tree.
+    forests.sort_by(|(_, left, _), (_, right, _)| left.contest(right).0);
+    let mut reason = None;
+    let mut trees = 0usize;
+    let mut selected: Option<&Built> = None;
+    for (_, best, below) in &forests {
+        trees = trees.saturating_add(below.count()?);
+        let against = match selected {
+            Some(selected) => selected.contest(best).1,
+            None => below.reason()?,
+        };
+        reason = closer_reason(reason, against);
+        selected.get_or_insert(best);
     }
+    let best = selected
+        .cloned()
+        .ok_or_else(|| GlrError::Parse("missing forest alternatives".into()))?;
+    let root = best.tree.clone();
 
-    let (selected_index, ambiguities) = if roots.len() > 1 {
-        let mut span_start = usize::MAX;
-        let mut span_end = 0usize;
-        for alt in &alternatives {
-            span_start = span_start.min(alt.span.start);
-            span_end = span_end.max(alt.span.end);
-        }
-        let structural_keys: Vec<_> = subtrees
-            .iter()
-            .map(|tree| subtree_selection_key(tree))
-            .collect();
-        // Prefer a complete root, then the cleanest parse and highest
-        // signed score. A display alias breaks only a structural tie.
-        let candidates = alternatives.iter().zip(&subtrees).zip(&structural_keys);
-        let ((best, _), best_key) = candidates
-            .clone()
-            .min_by_key(|((alt, tree), key)| {
-                (
-                    tree.node.is_error,
-                    alt.in_error,
-                    alt.cost,
-                    std::cmp::Reverse(alt.dynamic_precedence),
-                    *key,
-                )
-            })
-            .ok_or_else(|| GlrError::Parse("missing forest alternatives".into()))?;
-        let selected_index = best.index;
-        let mut selection_reason = SelectionReason::ErrorCost;
-        for ((other, tree), key) in candidates {
-            if tree.node.is_error || (other.in_error, other.cost) != (best.in_error, best.cost) {
-                continue;
+    let ambiguities = if trees > 1 {
+        // Count only different parses toward the limit, and bound the total
+        // size of the trees visited to find them. Losing trees can be much
+        // larger than the selected one. Always visit two.
+        let mut visits = 0usize;
+        let mut nodes = 0usize;
+        let mut alternatives = Vec::new();
+        let mut known = std::collections::HashMap::new();
+        'roots: for (root_id, _, trees) in &mut forests {
+            let span = view.span(*root_id);
+            for index in 0..trees.count()? {
+                if alternatives.len() == Driver::MAX_ACTIVE_STACKS {
+                    break 'roots;
+                }
+                let Built { tree, stats } = trees.tree(index)?;
+                visits += 1;
+                nodes = nodes.saturating_add(stats.node_count);
+                if visits > 2 && nodes > MAX_SUMMARY_NODES {
+                    break 'roots;
+                }
+                let entry = known.entry((
+                    subtree_selection_key(&tree),
+                    tree.dynamic_prec,
+                    (stats.in_error, stats.cost),
+                    (span.start, span.end),
+                ));
+                let std::collections::hash_map::Entry::Vacant(entry) = entry else {
+                    continue;
+                };
+                entry.insert(alternatives.len());
+                alternatives.push(AlternativeSummary {
+                    index: alternatives.len(),
+                    root_symbol: tree.node.symbol_id,
+                    span: span.start as usize..span.end as usize,
+                    dynamic_precedence: tree.dynamic_prec,
+                    in_error: stats.in_error,
+                    cost: stats.cost,
+                    node_count: stats.node_count,
+                });
             }
-            if other.dynamic_precedence != best.dynamic_precedence {
-                selection_reason = SelectionReason::DynamicPrecedence;
-            } else if key != best_key {
-                selection_reason = SelectionReason::StableStructuralTieBreak;
-                break;
-            }
         }
+        let mut keys: Vec<_> = known.into_iter().collect();
+        keys.sort_unstable_by_key(|&(_, index)| index);
+        let structural_keys = keys.into_iter().map(|((key, ..), _)| key).collect();
+        let spans = || roots.iter().map(|&root| view.span(root));
+        let start = spans().map(|span| span.start).min().unwrap_or(0) as usize;
+        let end = spans().map(|span| span.end).max().unwrap_or(0) as usize;
         let (alternatives, selected) =
-            canonicalize_alternatives(alternatives, structural_keys, Some(selected_index));
-        // Distinct roots can still describe the same parse; that is not an
-        // ambiguity worth reporting.
-        let summary = (alternatives.len() > 1).then_some(AmbiguitySummary {
-            span: span_start..span_end,
+            canonicalize_alternatives(alternatives, structural_keys, Some(0));
+        // Distinct derivations can still describe the same parse; that is
+        // not an ambiguity worth reporting.
+        (alternatives.len() > 1).then_some(AmbiguitySummary {
+            span: start..end,
             alternatives,
             selected,
-            selection_reason,
-        });
-        (selected_index, summary)
+            selection_reason: reason.unwrap_or(SelectionReason::ErrorCost),
+        })
     } else {
-        (0, None)
+        None
     };
-
-    let root = subtrees.into_iter().nth(selected_index).ok_or_else(|| {
-        GlrError::Parse(format!(
-            "streaming forest selected index {selected_index} is out of range for {} roots",
-            roots.len()
-        ))
-    })?;
 
     if root.node.is_error {
         return Err(GlrError::Parse(
@@ -481,7 +508,6 @@ pub fn materialize_streaming_forest_document(
 /// Scanners without serializable state (`snapshot` unsupported) keep the legacy
 /// direct-call behavior bit-for-bit: isolation is impossible there, and the
 /// Experimental boundary (#931 Option A) still applies.
-#[cfg(feature = "external_scanners")]
 fn scan_candidate_isolated(
     scanner: &mut GeneratedExternalStreamingScanner<'_>,
     input: &str,
@@ -503,57 +529,56 @@ fn scan_candidate_isolated(
 fn parse_with_optional_external_scanner<L>(
     driver: &mut Driver<'_>,
     input: &str,
-    #[cfg_attr(
-        not(feature = "external_scanners"),
-        expect(
-            unused_variables,
-            reason = "policy:pr4-external-gate: language only needed when external_scanners is enabled"
-        )
-    )]
-    language: &'static TSLanguage,
+    external_scanner: Option<GeneratedExternalStreamingScanner<'_>>,
     internal_lexer: L,
 ) -> Result<adze_glr_core::Forest, GlrError>
 where
     L: FnMut(&str, usize, LexMode) -> Option<adze_glr_core::ts_lexer::NextToken>,
 {
-    #[cfg(feature = "external_scanners")]
-    {
-        if language.external_scanner.scan.is_some() {
-            let mut external_scanner = make_generated_external_streaming_scanner(language);
-            // Clean-state capture (#931): snapshot once at creation so a failed
-            // parse can reset before surfacing the error. `None`
-            // (unserializable state) skips the reset; the per-candidate
-            // fallback already preserves legacy behavior.
-            let clean_snapshot = external_scanner.snapshot().ok();
-            let outcome = if clean_snapshot.is_some() {
-                // Per-branch threading (#931): driver clones snapshot on fork
-                // and commits post-scan state only to shifting branches.
-                driver.parse_streaming_with_branch_scanner(
-                    input,
-                    internal_lexer,
-                    Some(&mut external_scanner),
-                )
-            } else {
-                let external_lexer =
-                    |scan_input: &str,
-                     pos: usize,
-                     valid: &[bool],
-                     mode: LexMode|
-                     -> Option<adze_glr_core::ts_lexer::NextToken> {
-                        scan_candidate_isolated(&mut external_scanner, scan_input, pos, valid, mode)
-                    };
-                driver.parse_streaming(input, internal_lexer, Some(external_lexer))
-            };
-            if outcome.is_err()
-                && let Some(clean) = clean_snapshot.as_deref()
-            {
-                // A failed parse must not leak speculative scanner mutations:
-                // roll back to clean state even though this wrapper drops here,
-                // enforcing the contract at the seam for any future reuse.
-                let _ = external_scanner.restore(clean);
+    if let Some(mut external_scanner) = external_scanner {
+        // Clean-state capture (#931): snapshot once at creation so a failed
+        // parse can reset before surfacing the error. `None` (no hooks to
+        // save the state) skips the reset; the per-candidate fallback
+        // already preserves legacy behavior.
+        let clean_snapshot = match external_scanner.snapshot() {
+            Ok(state) => Some(state),
+            // The hooks exist, so sharing one state would hide the problem.
+            Err(error @ StreamingExternalScanError::SnapshotTooLarge { .. }) => {
+                return Err(GlrError::Lex(error.to_string()));
             }
-            return outcome;
+            Err(_) => None,
+        };
+        let outcome = if clean_snapshot.is_some() {
+            // Per-branch threading (#931): driver clones snapshot on fork
+            // and commits post-scan state only to shifting branches.
+            driver.parse_streaming_with_branch_scanner(
+                input,
+                internal_lexer,
+                Some(&mut external_scanner),
+            )
+        } else {
+            let external_lexer = |scan_input: &str,
+                                  pos: usize,
+                                  valid: &[bool],
+                                  mode: LexMode|
+             -> Option<adze_glr_core::ts_lexer::NextToken> {
+                scan_candidate_isolated(&mut external_scanner, scan_input, pos, valid, mode)
+            };
+            driver.parse_streaming(input, internal_lexer, Some(external_lexer))
+        };
+        if outcome.is_err()
+            && let Some(clean) = clean_snapshot.as_deref()
+        {
+            // A failed parse must not leak speculative scanner mutations:
+            // roll back to clean state even though this wrapper drops here,
+            // enforcing the contract at the seam for any future reuse.
+            let _ = external_scanner.restore(clean);
         }
+        // A refused token otherwise looks like a syntax error.
+        if let Some(error) = external_scanner.state_failure() {
+            return Err(GlrError::Lex(error.to_string()));
+        }
+        return outcome;
     }
 
     driver.parse_streaming(
@@ -561,216 +586,6 @@ where
         internal_lexer,
         None::<fn(&str, usize, &[bool], LexMode) -> Option<adze_glr_core::ts_lexer::NextToken>>,
     )
-}
-
-#[derive(Default)]
-struct ForestStats {
-    in_error: bool,
-    cost: usize,
-    node_count: usize,
-}
-
-fn forest_view_to_subtree(
-    forest: &Forest,
-    node_id: u32,
-    language: &'static TSLanguage,
-    parse_table: &ParseTable,
-    grammar: &Grammar,
-) -> Result<(Arc<Subtree>, ForestStats), GlrError> {
-    #[derive(Clone, Copy)]
-    struct PendingNode {
-        id: u32,
-        expanded: bool,
-    }
-
-    let view = forest.view();
-    let root = SymbolId(view.kind(node_id) as u16);
-    let skipped = |id| view.kind(id) == u32::from(ERROR_SYMBOL.0) || view.error_meta(id).is_error;
-    let recorded = forest.symbol_column(root).is_some();
-    let table_symbols = !recorded
-        && root_uses_table_symbols(
-            language,
-            parse_table,
-            root,
-            view.best_children(node_id)
-                .iter()
-                .filter(|&&id| !skipped(id))
-                .count(),
-        );
-    let mut pending = vec![PendingNode {
-        id: node_id,
-        expanded: false,
-    }];
-    let mut built: Vec<Arc<Subtree>> = Vec::new();
-    let mut stats = ForestStats::default();
-
-    while let Some(node) = pending.pop() {
-        if !node.expanded {
-            pending.push(PendingNode {
-                id: node.id,
-                expanded: true,
-            });
-            for &child_id in view.best_children(node.id).iter().rev() {
-                pending.push(PendingNode {
-                    id: child_id,
-                    expanded: false,
-                });
-            }
-            continue;
-        }
-
-        let span = view.span(node.id);
-        let symbol = SymbolId(view.kind(node.id) as u16);
-        let symbol = if !language.public_symbol_map.is_null()
-            && let Some(column) = forest.symbol_column(symbol)
-        {
-            SymbolId(u16::try_from(column).map_err(|_| {
-                GlrError::Parse(format!(
-                    "forest symbol {} column {column} exceeds u16",
-                    symbol.0
-                ))
-            })?)
-        } else if table_symbols {
-            parse_table
-                .symbol_to_index
-                .get(&symbol)
-                .and_then(|&column| u16::try_from(column).ok())
-                .map(SymbolId)
-                .unwrap_or(symbol)
-        } else {
-            symbol
-        };
-        let error_meta = view.error_meta(node.id);
-        let child_ids = view.best_children(node.id);
-        let split_at = built.len().saturating_sub(child_ids.len());
-        let child_subtrees = built.split_off(split_at);
-
-        let rule_id = if recorded {
-            let reduction = forest.reduction_rule(node.id);
-            if let Some(rule) = reduction {
-                let arity = child_ids.iter().filter(|&&id| !skipped(id)).count();
-                let lhs = if language.public_symbol_map.is_null() {
-                    symbol
-                } else {
-                    parse_table
-                        .index_to_symbol
-                        .get(usize::from(symbol.0))
-                        .copied()
-                        .unwrap_or(symbol)
-                };
-                if !parse_table
-                    .rules
-                    .get(usize::from(rule.0))
-                    .is_some_and(|syntax| syntax.lhs == lhs && usize::from(syntax.rhs_len) == arity)
-                {
-                    return Err(GlrError::Parse(format!(
-                        "forest node {} reduction {} disagrees with the supplied syntax table",
-                        node.id, rule.0
-                    )));
-                }
-            }
-            reduction.map(|id| usize::from(id.0))
-        } else {
-            // Only a constructed forest can lack the driver's rule witness.
-            forest_rule_id(
-                language,
-                parse_table,
-                grammar,
-                symbol,
-                child_subtrees
-                    .iter()
-                    .zip(child_ids)
-                    .filter(|&(_, &id)| !skipped(id))
-                    .map(|(child, _)| child.node.symbol_id)
-                    .collect::<Vec<_>>()
-                    .into_iter(),
-            )?
-        };
-        let dynamic_prec = rule_id
-            .and_then(|id| parse_table.dynamic_prec_by_rule.get(id))
-            .copied()
-            .unwrap_or(0) as i32;
-
-        let children = if child_subtrees.is_empty() {
-            Vec::new()
-        } else if let Some(rule_id) = rule_id {
-            let fields = fields_for_production(language, parse_table, rule_id);
-            let row = parse_table.alias_sequences.get(rule_id);
-            let mut slot = 0usize;
-            child_subtrees
-                .into_iter()
-                .zip(child_ids)
-                .map(|(subtree, &id)| {
-                    if skipped(id) {
-                        return ChildEdge {
-                            subtree,
-                            field_id: FIELD_NONE,
-                            alias: EdgeAlias::Resolved(None),
-                        };
-                    }
-                    let child_index = slot;
-                    slot += 1;
-                    let alias = if subtree.node.is_error {
-                        None
-                    } else {
-                        row.and_then(|row| row.get(child_index))
-                            .copied()
-                            .flatten()
-                            .map(|id| {
-                                crate::__private::public_table_symbol_id(language, parse_table, id)
-                            })
-                    };
-                    let field_id = fields
-                        .iter()
-                        .find(|(_, position)| *position == child_index)
-                        .map(|(field_id, _)| *field_id)
-                        .unwrap_or(FIELD_NONE);
-                    ChildEdge {
-                        subtree,
-                        field_id,
-                        alias: EdgeAlias::Resolved(alias),
-                    }
-                })
-                .collect()
-        } else {
-            child_subtrees
-                .into_iter()
-                .map(ChildEdge::new_without_field)
-                .collect()
-        };
-
-        let is_error = skipped(node.id) || error_meta.missing;
-        stats.node_count += 1;
-        stats.in_error |= is_error;
-        stats.cost = stats.cost.saturating_add(error_meta.cost as usize);
-        let byte_range = if error_meta.missing {
-            let pos = span.start as usize;
-            pos..pos
-        } else {
-            span.start as usize..span.end as usize
-        };
-        // Legacy constructors propagate a nonnegative maximum. A driver
-        // reduction contributes its signed precedence exactly once.
-        let score = children.iter().fold(dynamic_prec, |total, edge| {
-            total.saturating_add(edge.subtree.dynamic_prec)
-        });
-        let subtree = Arc::new(Subtree {
-            node: SubtreeNode {
-                symbol_id: symbol,
-                is_error,
-                byte_range,
-            },
-            children,
-            dynamic_prec: score,
-            alternatives: Default::default(),
-        });
-        built.push(subtree);
-    }
-
-    built
-        .pop()
-        .map(|tree| (tree, stats))
-        .ok_or_else(|| GlrError::Parse("missing selected forest root".into()))
 }
 
 fn fields_for_production(
@@ -1114,7 +929,6 @@ mod tests {
 
     /// Branch-isolation proof for the streaming scanner seam (#931). A
     /// counter-mutating stub scanner makes cross-branch leakage observable.
-    #[cfg(feature = "external_scanners")]
     mod branch_isolation_tests {
         use super::super::scan_candidate_isolated;
         use crate::glr_streaming_external_scanner::GeneratedExternalStreamingScanner;

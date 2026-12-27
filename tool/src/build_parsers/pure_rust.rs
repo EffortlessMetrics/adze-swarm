@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use crate::pure_rust_builder::ScannerBuild;
 use anyhow::Context;
 
 pub(super) fn build_required_or_panic(root_file: &Path) {
@@ -13,7 +14,7 @@ pub(super) fn build_required_or_panic(root_file: &Path) {
 pub(super) fn build_required(root_file: &Path) -> anyhow::Result<()> {
     // The installed starter and the configuration DSL use this first
     // diagnostic to identify the offending field in the authored source.
-    run_pure_rust_builder(root_file)
+    run_pure_rust_builder(root_file, ScannerBuild::Scanner)
         .inspect_err(|error| {
             eprintln!("Failed to build pure-Rust parser: {error}");
             // The CLI uses these lines to select the deepest grammar
@@ -85,8 +86,10 @@ pub(super) fn invalidate_stale_module(
     Ok(())
 }
 
-pub(super) fn run_pure_rust_builder(root_file: &Path) -> anyhow::Result<()> {
-    use crate::pure_rust_builder::{BuildOptions, build_parser_for_crate_with_inputs};
+pub(super) fn run_pure_rust_builder(root_file: &Path, scanner: ScannerBuild) -> anyhow::Result<()> {
+    use crate::pure_rust_builder::{
+        BuildOptions, BuildWarning, build_parser_for_crate_with_inputs,
+    };
     let options = BuildOptions::default();
     // These are read by BuildParserOptions, BuildOptions, logging, or the
     // legacy backend. Cargo itself owns OUT_DIR, target, package and feature
@@ -100,7 +103,7 @@ pub(super) fn run_pure_rust_builder(root_file: &Path) -> anyhow::Result<()> {
     ] {
         println!("cargo:rerun-if-env-changed={variable}");
     }
-    let results = build_parser_for_crate_with_inputs(root_file, options.clone(), |inputs| {
+    let watch = |inputs: &crate::GrammarInputs| {
         if let Err(error) = emit_input_watches(inputs, Path::new(&options.out_dir)) {
             // Optional generation may still fall through to C. Never admit an
             // untracked success if a discovered path cannot be represented.
@@ -108,13 +111,36 @@ pub(super) fn run_pure_rust_builder(root_file: &Path) -> anyhow::Result<()> {
             return Err(error);
         }
         Ok(())
-    })?;
+    };
+    let results = build_parser_for_crate_with_inputs(
+        root_file,
+        options.clone(),
+        scanner,
+        watch,
+        |warning| {
+            let text = match warning {
+                BuildWarning::Grouping(text) => text,
+                // GLR follows every reading, so these conflicts reject nothing.
+                BuildWarning::Conflict(_) if uses_glr() => return,
+                BuildWarning::Conflict(text) => text,
+            };
+            println!("cargo:warning={}", text.replace(['\r', '\n'], " "));
+        },
+    )?;
     if std::env::var("RUST_LOG").is_ok_and(|log| log.contains("debug")) {
         for result in results {
             println!("Built pure-Rust parser for {}", result.grammar_name);
         }
     }
     Ok(())
+}
+
+fn uses_glr() -> bool {
+    let Some(directory) = std::env::var_os("CARGO_MANIFEST_DIR") else {
+        return false;
+    };
+    // Cargo reruns the build script by itself when a feature changes.
+    super::glr_feature::enabled(Path::new(&directory), |name| std::env::var(name).ok())
 }
 
 /// Source-directory watches observe the existing resolver's candidate topology

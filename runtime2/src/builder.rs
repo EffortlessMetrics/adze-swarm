@@ -244,12 +244,12 @@ fn build_node_with_metrics(
         let child_count = view.best_children(node.id).len();
         let split_at = built.len() - child_count;
         let children = built.split_off(split_at);
-        built.push(TreeNode::new_with_children(
-            kind,
-            span.start as usize,
-            span.end as usize,
-            children,
-        ));
+        let mut tree_node =
+            TreeNode::new_with_children(kind, span.start as usize, span.end as usize, children);
+        let meta = view.error_meta(node.id);
+        tree_node.missing = meta.missing;
+        tree_node.error = meta.is_error;
+        built.push(tree_node);
     }
 
     built

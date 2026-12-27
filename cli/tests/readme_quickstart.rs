@@ -87,14 +87,14 @@ fn macro_reference_grammars_build_and_parse() {
     let grammars = fenced_blocks(&docs, "rust,ignore");
     assert_eq!(
         grammars.len(),
-        3,
-        "expected the three macro reference grammars"
+        5,
+        "expected the five macro reference grammars"
     );
     fs::write(project_dir.join("src/lib.rs"), grammars.join("\n\n")).expect("write examples");
 
     fs::write(
         project_dir.join("tests/attributes.rs"),
-        r#"use adze_attribute_examples::{condition, operators, readings};
+        r#"use adze_attribute_examples::{condition, lines, operators, readings, statements};
 
 #[test]
 fn operators_group_operands_and_check_the_number() {
@@ -133,10 +133,32 @@ fn list_requires_a_number_and_preserves_order() {
 }
 
 #[test]
+fn scored_statement_grammar_parses() {
+    use statements::Statement::{Declare, Multiply};
+    // Only a consumer with the `glr` feature selects a reading by its score.
+    assert!(matches!(
+        statements::parse("a * b;").unwrap(),
+        Declare(..) | Multiply(..)
+    ));
+    assert!(statements::parse("a * b").is_err());
+}
+
+#[test]
 fn keyword_requires_a_word_boundary() {
     assert_eq!(condition::parse("if iffy").unwrap().name, "iffy");
     assert!(condition::parse("ififfy").is_err());
     assert!(condition::parse("if HELLO").is_err());
+}
+
+#[test]
+fn scanner_ends_each_line() {
+    let words = |source: &str| {
+        let lines = lines::parse(source).unwrap().lines;
+        lines.into_iter().map(|line| line.word).collect::<Vec<_>>()
+    };
+    assert_eq!(words("one\ntwo"), ["one", "two"]);
+    assert_eq!(words("one\n"), ["one"]);
+    assert!(lines::parse("one two").is_err());
 }
 "#,
     )
@@ -148,7 +170,9 @@ fn keyword_requires_a_word_boundary() {
         &[
             "operators_group_operands_and_check_the_number",
             "list_requires_a_number_and_preserves_order",
+            "scored_statement_grammar_parses",
             "keyword_requires_a_word_boundary",
+            "scanner_ends_each_line",
         ],
     );
 }

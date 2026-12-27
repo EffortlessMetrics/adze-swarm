@@ -33,6 +33,13 @@ The change also applies to the `parser` re-export. It affects the default,
 native GLR, serialization and TS compatibility profiles. Generated
 `grammar::parse` and `grammar::parse_document` callers need no changes.
 
+## 0.10.0 change for `glr_query` predicates
+
+All six runtime profiles gain the experimental
+`glr_query::QueryCursor::matches_with_source` (#897). Predicates such as
+`#eq?` compare source text, so pass the parsed text to it. `matches` has no
+text, and a pattern with a predicate now matches nothing there.
+
 ## Stability Levels
 
 | Level | Meaning |
@@ -146,7 +153,7 @@ The main user-facing crate. Re-exports `adze-macro` proc-macros at the top level
 > **Generated extraction in 0.10.0 (#1474, #1480)**
 > The existing non-exhaustive `errors::ParseErrorReason` gains
 > `RecursionLimit { depth: usize, limit: usize }`. The public
-> `extract_budget::TYPED_EXTRACTION_DEPTH_LIMIT` is 256. A generated root
+> `extract_budget::TYPED_EXTRACTION_DEPTH_LIMIT` is 1,024. A generated root
 > starts at zero. Each generated struct or enum inside it adds a level.
 > Transparent wrappers and list length add none. Generated `try_extract`
 > reports conversion, missing-node and depth errors even for grammars with
@@ -178,7 +185,9 @@ The main user-facing crate. Re-exports `adze-macro` proc-macros at the top level
 > The previous document path presented this as an input error covering
 > the entire source. See [engine ownership](../reference/parser-engine-ownership.md).
 > The driver keeps its existing `GlrError` variants. It exposes its
-> bound as `Driver::MAX_ACTIVE_STACKS`. The new
+> bounds as `Driver::MAX_ACTIVE_STACKS` and `Driver::MAX_SHARED_LINKS`.
+> Input over 1,024 tokens may retain 1,024 links per token instead.
+> `GlrStackLimit` carries the one that was reached. The new
 > `active_stack_limit_failure()` query returns the byte and bound for
 > the latest attempt. The next attempt clears this record.
 >
@@ -190,6 +199,13 @@ The main user-facing crate. Re-exports `adze-macro` proc-macros at the top level
 > no document or typed value is constructed. The underlying
 > `adze_glr_core::Driver::input_checkpoint()` returns the last committed
 > input boundary and resets on each parse.
+
+> **Shared streaming forests in 0.10.0 (#858)**
+> The streaming driver shares equal stacks. `ForestView::roots()` can now
+> return one root where it returned one root per parse. Ambiguity between
+> parses with the same span is on the forest node where they differ.
+> `AdzeDocument::ambiguities()` still reports whole-tree alternatives, up
+> to 1,024. See [ADZE-SPEC-0007](../specs/ADZE-SPEC-0007-glr-ambiguity-summary.md).
 
 > **Streaming field and alias identity in 0.10.0 (#1060)**
 > The already non-exhaustive `subtree::ChildEdge` retains the display
@@ -314,6 +330,7 @@ Proc-macro crate providing grammar definition attributes. All macros are pass-th
 | `#[adze::prec(n)]` | **Stable** | ✅ | ✅ |
 | `#[adze::prec_left(n)]` | **Stable** | ✅ | ✅ |
 | `#[adze::prec_right(n)]` | **Stable** | ✅ | ✅ |
+| `#[adze::prec_dynamic(n)]` | Unstable | ✅ | ✅ |
 | `#[adze::delimited(...)]` | **Stable** | ✅ | ✅ |
 | `#[adze::repeat(...)]` | **Stable** | ✅ | ✅ |
 | `#[adze::skip(value)]` | **Stable** | ✅ | ✅ |

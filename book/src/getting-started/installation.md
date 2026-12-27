@@ -41,7 +41,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-The path in `build_parsers` should point to the file with the grammar module.
+The path passed to `try_build_parsers` should point to the file with the grammar module.
 For a binary crate with its grammar in the entry point, use `src/main.rs`.
 
 Follow [Quick Start](quickstart.md) to add a grammar and run the parser tests.

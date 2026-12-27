@@ -1,0 +1,440 @@
+// Constructors whose fields are lists, optional parts or a single named rule.
+// Every row states the exact value. The document route must agree with it.
+use adze::document::ParseOutcome;
+use adze::errors::ParseErrorReason;
+
+macro_rules! check {
+    ($grammar:ident, $root:ty, $source:expr, $expected:expr) => {{
+        let source: &str = $source;
+        let expected = $expected;
+        let direct = $grammar::parse(source).unwrap_or_else(|e| panic!("{source:?}: {e:?}"));
+        assert_eq!(direct, expected, "{source:?}");
+        let document = $grammar::parse_document(source).unwrap();
+        assert_eq!(document.outcome(), ParseOutcome::Complete, "{source:?}");
+        assert_eq!(document.ast::<$root>().unwrap(), expected, "{source:?}");
+    }};
+}
+
+#[adze::grammar("shape_values")]
+mod values {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub enum Value {
+        Object(
+            #[adze::leaf(text = "{")] (),
+            #[adze::delimited(#[adze::leaf(text = ",")] ())] Vec<Pair>,
+            #[adze::leaf(text = "}")] (),
+        ),
+        Array(
+            #[adze::leaf(text = "[")] (),
+            #[adze::delimited(#[adze::leaf(text = ",")] ())] Vec<Value>,
+            #[adze::leaf(text = "]")] (),
+        ),
+        Number(#[adze::leaf(pattern = r"\d+", transform = |v| v.parse().unwrap())] u32),
+        #[adze::leaf(text = "null")]
+        Null,
+    }
+    #[derive(Debug, PartialEq)]
+    pub struct Pair {
+        #[adze::leaf(pattern = r"[a-z]+", transform = |v| v.to_string())]
+        pub key: String,
+        #[adze::leaf(text = ":")]
+        pub colon: (),
+        pub value: Value,
+    }
+    #[adze::extra]
+    #[allow(dead_code)]
+    struct Whitespace {
+        #[adze::leaf(pattern = r"\s")]
+        _ws: (),
+    }
+}
+
+#[test]
+fn lists_do_not_hide_the_delimiters_around_them() {
+    use values::Value::{self, Array, Null, Number, Object};
+    let array = |items| Array((), items, ());
+    let object = |pairs: Vec<(&str, Value)>| {
+        let pair = |(key, value): (&str, Value)| values::Pair {
+            key: key.into(),
+            colon: (),
+            value,
+        };
+        Object((), pairs.into_iter().map(pair).collect(), ())
+    };
+    for (source, expected) in [
+        ("[]", array(vec![])),
+        ("{}", object(vec![])),
+        ("[2]", array(vec![Number(2)])),
+        ("[1, null ,3]", array(vec![Number(1), Null, Number(3)])),
+        ("[[ ],{}]", array(vec![array(vec![]), object(vec![])])),
+        (
+            "{ a: [1], b: {c: null} }",
+            object(vec![
+                ("a", array(vec![Number(1)])),
+                ("b", object(vec![("c", Null)])),
+            ]),
+        ),
+    ] {
+        check!(values, Value, source, expected);
+    }
+    for source in ["[}", "{]", "[1,]", "[,]", "{a:}", "[1", "]"] {
+        assert!(values::parse(source).is_err(), "{source:?}");
+    }
+}
+
+#[adze::grammar("shape_statements")]
+mod statements {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub struct Program {
+        pub items: Vec<Item>,
+    }
+    #[derive(Debug, PartialEq)]
+    pub enum Item {
+        // Three slots: a tie on arity, distinguished by the first token.
+        Return(
+            #[adze::leaf(text = "return")] (),
+            Option<Number>,
+            #[adze::leaf(text = ";")] (),
+        ),
+        Print(
+            #[adze::leaf(text = "print")] (),
+            Vec<Number>,
+            #[adze::leaf(text = ";")] (),
+        ),
+        // The same first token as `Print`, distinguished by the last one.
+        Trace(
+            #[adze::leaf(text = "print")] (),
+            Vec<Number>,
+            #[adze::leaf(text = "!")] (),
+        ),
+        // The tokens of this arm and the next one are in different slots.
+        Label(Number, #[adze::leaf(text = ":")] (), Number),
+        Named {
+            #[adze::leaf(text = "let")]
+            keyword: (),
+            #[adze::leaf(text = "mut")]
+            mutable: Option<()>,
+            #[adze::leaf(text = ".")]
+            end: (),
+        },
+    }
+    #[derive(Debug, PartialEq)]
+    pub struct Number {
+        #[adze::leaf(pattern = r"\d+", transform = |v| v.parse().unwrap())]
+        pub value: u32,
+    }
+    #[adze::extra]
+    #[allow(dead_code)]
+    struct Whitespace {
+        #[adze::leaf(pattern = r"\s")]
+        _ws: (),
+    }
+}
+
+#[test]
+fn optional_and_repeated_parts_keep_their_constructor() {
+    use statements::Item::{Label, Named, Print, Return, Trace};
+    use statements::{Number, Program};
+    let n = |value| Number { value };
+    let named = |mutable| Named {
+        keyword: (),
+        mutable,
+        end: (),
+    };
+    for (source, items) in [
+        ("", vec![]),
+        ("return;", vec![Return((), None, ())]),
+        ("return 7;", vec![Return((), Some(n(7)), ())]),
+        ("print;", vec![Print((), vec![], ())]),
+        ("print 1 2;", vec![Print((), vec![n(1), n(2)], ())]),
+        ("print!", vec![Trace((), vec![], ())]),
+        ("print 1 !", vec![Trace((), vec![n(1)], ())]),
+        ("1 : 2", vec![Label(n(1), (), n(2))]),
+        ("let.", vec![named(None)]),
+        ("let mut .", vec![named(Some(()))]),
+        (
+            "return; print 3 ! let. return 4;",
+            vec![
+                Return((), None, ()),
+                Trace((), vec![n(3)], ()),
+                named(None),
+                Return((), Some(n(4)), ()),
+            ],
+        ),
+    ] {
+        check!(statements, Program, source, Program { items });
+    }
+}
+
+#[adze::grammar("shape_precedence")]
+mod precedence {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub enum Item {
+        #[adze::prec(1)]
+        Maybe(
+            #[adze::leaf(text = "a")] (),
+            #[adze::leaf(text = "+")] Option<()>,
+            #[adze::leaf(text = ";")] (),
+        ),
+        #[adze::prec_left(2)]
+        Many(
+            #[adze::leaf(text = "b")] (),
+            #[adze::leaf(text = "+")] Vec<()>,
+            #[adze::leaf(text = ";")] (),
+        ),
+        #[adze::prec_right(3)]
+        Last {
+            #[adze::leaf(text = "c")]
+            first: (),
+            #[adze::leaf(text = "+")]
+            last: Option<()>,
+        },
+    }
+}
+
+#[test]
+fn precedence_keeps_optional_and_repeated_tokens() {
+    use precedence::Item::{self, Last, Many, Maybe};
+    let last = |last| Last { first: (), last };
+    for (source, expected) in [
+        ("a;", Maybe((), None, ())),
+        ("a+;", Maybe((), Some(()), ())),
+        ("b;", Many((), vec![], ())),
+        ("b+;", Many((), vec![()], ())),
+        ("b+++;", Many((), vec![(); 3], ())),
+        ("c", last(None)),
+        ("c+", last(Some(()))),
+    ] {
+        check!(precedence, Item, source, expected);
+    }
+    for source in ["a++;", "a", "b+", "c++"] {
+        assert!(precedence::parse(source).is_err(), "{source:?}");
+    }
+}
+
+#[adze::grammar("shape_named_field")]
+mod named_field {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub enum Item {
+        Pair { inner: Pair },
+        Boxed { inner: Box<Word> },
+        Nested { inner: Inner },
+        Tuple(Other),
+    }
+    #[derive(Debug, PartialEq)]
+    pub struct Pair {
+        #[adze::leaf(text = "a")]
+        pub left: (),
+        #[adze::leaf(text = "b")]
+        pub right: (),
+    }
+    #[derive(Debug, PartialEq)]
+    pub struct Word {
+        #[adze::leaf(text = "w")]
+        pub word: (),
+    }
+    #[derive(Debug, PartialEq)]
+    pub enum Inner {
+        #[adze::leaf(text = "x")]
+        X,
+        Y(#[adze::leaf(text = "y")] (), #[adze::leaf(text = "z")] ()),
+    }
+    #[derive(Debug, PartialEq)]
+    pub struct Other {
+        #[adze::leaf(text = "o")]
+        pub other: (),
+        #[adze::leaf(text = "o")]
+        pub again: (),
+    }
+}
+
+#[test]
+fn one_named_field_keeps_its_constructor() {
+    use named_field::{Inner, Item, Other, Pair, Word};
+    let (left, right, word, other, again) = ((), (), (), (), ());
+    for (source, expected) in [
+        (
+            "ab",
+            Item::Pair {
+                inner: Pair { left, right },
+            },
+        ),
+        (
+            "w",
+            Item::Boxed {
+                inner: Box::new(Word { word }),
+            },
+        ),
+        ("x", Item::Nested { inner: Inner::X }),
+        (
+            "yz",
+            Item::Nested {
+                inner: Inner::Y((), ()),
+            },
+        ),
+        ("oo", Item::Tuple(Other { other, again })),
+    ] {
+        check!(named_field, Item, source, expected);
+    }
+    // The wrapper owns the field in the document tree.
+    let document = named_field::parse_document("ab").unwrap();
+    let mut node = document.tree().root();
+    while node.kind_name() != Some("Item_Pair") {
+        node = node.child(0).unwrap();
+    }
+    let inner = node.child(0).unwrap();
+    assert_eq!(inner.kind_name(), Some("Pair"));
+    assert_eq!(inner.field_name(), Some("inner"));
+    let errors = named_field::parse("a").unwrap_err();
+    assert!(
+        !errors
+            .iter()
+            .any(|e| matches!(e.reason, ParseErrorReason::ConversionFailed(_)))
+    );
+}
+
+#[adze::grammar("shape_spans")]
+mod spans {
+    use adze::Spanned;
+    #[adze::language]
+    #[derive(Debug)]
+    pub struct Program {
+        pub items: Vec<Spanned<Outer>>,
+    }
+    #[derive(Debug)]
+    pub struct Outer {
+        #[adze::leaf(text = "outer")]
+        pub outer: (),
+        pub inner: Spanned<Inner>,
+    }
+    #[derive(Debug)]
+    pub struct Inner {
+        #[adze::leaf(text = "é")]
+        pub inner: (),
+        #[adze::leaf(text = "?")]
+        pub mark: Option<()>,
+        #[adze::leaf(text = "!")]
+        pub bangs: Vec<()>,
+    }
+    #[adze::extra]
+    #[allow(dead_code)]
+    struct Whitespace {
+        #[adze::leaf(pattern = r"\s")]
+        _ws: (),
+    }
+    #[adze::extra]
+    #[allow(dead_code)]
+    struct Comment {
+        #[adze::leaf(pattern = r"//[^\n]*")]
+        _comment: (),
+    }
+}
+
+/// An absent part is recorded at the next token. Neither the value that ends
+/// in it nor an enclosing value covers the trivia in between.
+#[test]
+fn a_trailing_absence_does_not_extend_the_span() {
+    let source = "outer é \n// note\n outer é ?\n  outer é ! !  outer é";
+    let expected = [
+        ("outer é", "é"),
+        ("outer é ?", "é ?"),
+        ("outer é ! !", "é ! !"),
+        ("outer é", "é"),
+    ];
+    let document = spans::parse_document(source).unwrap();
+    for program in [
+        spans::parse(source).unwrap(),
+        document.ast::<spans::Program>().unwrap(),
+    ] {
+        let found: Vec<_> = program
+            .items
+            .iter()
+            .map(|item| {
+                let inner = item.value.inner.span;
+                (&source[item.span.0..item.span.1], &source[inner.0..inner.1])
+            })
+            .collect();
+        assert_eq!(found, expected);
+    }
+}
+
+// Both variants start with the same list, so the parser keeps a conflict and
+// the GLR profile runs the streaming parser. Its tree retains the hidden node
+// around a present optional part.
+#[adze::grammar("shape_named_optional")]
+mod named_optional {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub enum Item {
+        #[adze::prec(1)]
+        Set {
+            #[adze::leaf(text = "set")]
+            keyword: (),
+            values: Vec<Number>,
+            #[adze::leaf(text = "!")]
+            mark: (),
+            #[adze::leaf(text = "+")]
+            plus: Option<()>,
+            #[adze::leaf(text = ":")]
+            colon: (),
+            last: Option<Number>,
+        },
+        #[adze::prec(1)]
+        Unset {
+            #[adze::leaf(text = "set")]
+            keyword: (),
+            values: Vec<Number>,
+            #[adze::leaf(text = "?")]
+            mark: (),
+            #[adze::leaf(text = "+")]
+            plus: Option<()>,
+        },
+    }
+    #[derive(Debug, PartialEq)]
+    pub struct Number {
+        #[adze::leaf(pattern = r"\d+", transform = |v| v.parse().unwrap())]
+        pub value: u32,
+    }
+    #[adze::extra]
+    #[allow(dead_code)]
+    struct Whitespace {
+        #[adze::leaf(pattern = r"\s")]
+        _ws: (),
+    }
+}
+
+/// A short operator in a precedence variant carries no field name. Looking for
+/// it must not run past a later optional field that is present.
+#[test]
+fn a_present_optional_field_survives_an_unnamed_operator_before_it() {
+    use named_optional::{Item, Number};
+    let values = |values: &[u32]| values.iter().map(|&value| Number { value }).collect();
+    let set = |list: &[u32], plus, last: Option<u32>| Item::Set {
+        keyword: (),
+        values: values(list),
+        mark: (),
+        plus,
+        colon: (),
+        last: last.map(|value| Number { value }),
+    };
+    let unset = |list: &[u32], plus| Item::Unset {
+        keyword: (),
+        values: values(list),
+        mark: (),
+        plus,
+    };
+    for (source, expected) in [
+        ("set ! :", set(&[], None, None)),
+        ("set 1 2 ! + :", set(&[1, 2], Some(()), None)),
+        ("set 1 ! : 3", set(&[1], None, Some(3))),
+        ("set ! + : 3", set(&[], Some(()), Some(3))),
+        ("set 1 ?", unset(&[1], None)),
+        ("set ? +", unset(&[], Some(()))),
+    ] {
+        check!(named_optional, Item, source, expected);
+    }
+}

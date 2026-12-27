@@ -7,7 +7,8 @@ use std::process::Command;
 #[test]
 fn test_runner_manifest_omits_the_c_backend_and_shares_one_build_of_each_package() {
     let root = tempfile::tempdir().unwrap();
-    let manifest = super::parse_runner_cargo_toml("runner-manifest").unwrap();
+    let manifest =
+        super::parse_runner_cargo_toml("runner-manifest", Path::new("grammar.rs"), None).unwrap();
     std::fs::create_dir(root.path().join("src")).unwrap();
     std::fs::write(root.path().join("Cargo.toml"), manifest).unwrap();
     std::fs::write(root.path().join("src/main.rs"), "fn main() {}\n").unwrap();
@@ -17,6 +18,7 @@ fn test_runner_manifest_omits_the_c_backend_and_shares_one_build_of_each_package
     let output = Command::new(env!("CARGO"))
         .args(["tree", "--offline", "--edges", "normal,build"])
         .args(["--prefix", "none", "--format", "{p}|{f}"])
+        // CI sets CARGO_TERM_COLOR=always, which puts escapes around `(*)`.
         .args(["--color", "never"])
         .current_dir(root.path())
         .output()

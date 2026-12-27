@@ -49,7 +49,7 @@ walkdir = "2.5"
 notify = "8"
 tempfile.workspace = true
 sha2.workspace = true
-toml = { version = "0.8", default-features = false, features = ["parse"] }
+toml.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true
@@ -59,7 +59,6 @@ rustix.workspace = true
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Security",
-    "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
     "Win32_System_IO",

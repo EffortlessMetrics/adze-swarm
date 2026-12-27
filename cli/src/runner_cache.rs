@@ -231,9 +231,6 @@ fn user_cache_dir() -> Option<PathBuf> {
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
     };
-    if cfg!(windows) {
-        return absolute("LOCALAPPDATA");
-    }
     absolute("XDG_CACHE_HOME").or_else(|| {
         let home = absolute("HOME")?;
         Some(home.join(if cfg!(target_os = "macos") {
@@ -260,7 +257,7 @@ fn cache_config() -> Option<CacheConfig> {
 
 /// Cache contents are executable code. A self-consistent manifest is not
 /// authentication: require a private root owned by this user, reached through
-/// trusted ancestors. Platforms without a check refuse reuse.
+/// trusted ancestors. Unsupported ACL platforms refuse reuse until checked.
 #[cfg(unix)]
 fn prepare_private_root(root: &Path) -> bool {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
@@ -307,18 +304,7 @@ fn prepare_private_root(root: &Path) -> bool {
     true
 }
 
-#[cfg(windows)]
-fn prepare_private_root(root: &Path) -> bool {
-    match crate::runner_private_root_windows::prepare(root) {
-        Ok(()) => true,
-        Err(error) => {
-            log::debug!("runner cache root: {error}");
-            false
-        }
-    }
-}
-
-#[cfg(not(any(unix, windows)))]
+#[cfg(not(unix))]
 fn prepare_private_root(_root: &Path) -> bool {
     false
 }

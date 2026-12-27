@@ -203,7 +203,7 @@ pub mod glr_lexer;
 pub mod glr_parser;
 /// Query support for GLR parse forests.
 pub mod glr_query;
-#[cfg(all(feature = "glr", feature = "pure-rust", feature = "external_scanners"))]
+#[cfg(all(feature = "glr", feature = "pure-rust"))]
 pub mod glr_streaming_external_scanner;
 #[cfg(all(feature = "glr", feature = "pure-rust"))]
 pub mod glr_streaming_internal_lexer;
@@ -632,16 +632,52 @@ fn pure_node_leaf_span(node: &crate::pure_parser::ParsedNode) -> (usize, usize) 
 /// the trimmed leaf span. Containers keep their full range, matching the
 /// tree-sitter route: a node with no non-extra bytes of its own (a container
 /// holding only extras) keeps its full range instead of collapsing to empty.
+///
+/// An absent optional or empty list is recorded at the next token. A
+/// container ending in one stops at its last token instead, so the skipped
+/// whitespace before that next token is not part of the value.
 #[cfg(feature = "pure-rust")]
 fn pure_node_span(node: &crate::pure_parser::ParsedNode) -> (usize, usize) {
     if node.children.iter().any(|child| !child.is_extra) {
-        return (node.start_byte, node.end_byte);
+        let end = end_before_trailing_absence(node).unwrap_or(node.end_byte);
+        return (node.start_byte, end);
     }
     let (start, end) = pure_node_leaf_span(node);
     if end == start && node.end_byte > start {
         return (node.start_byte, node.end_byte);
     }
     (start, end.max(start))
+}
+
+/// Where the last token ends in a container whose final children are all
+/// empty. `None` means the container already ends with a token, or that it
+/// has no token at all and therefore no better position than its own.
+#[cfg(feature = "pure-rust")]
+fn end_before_trailing_absence(node: &crate::pure_parser::ParsedNode) -> Option<usize> {
+    let mut current = node;
+    let mut absent = false;
+    loop {
+        let mut last = None;
+        for child in current
+            .children
+            .iter()
+            .rev()
+            .filter(|child| !child.is_extra)
+        {
+            if child.end_byte > child.start_byte {
+                last = Some(child);
+                break;
+            }
+            absent = true;
+        }
+        match last {
+            Some(child) => current = child,
+            None if absent && !std::ptr::eq(current, node) => {
+                return Some(pure_node_leaf_span(current).1);
+            }
+            None => return None,
+        }
+    }
 }
 
 /// Helper struct for fallible leaf extraction logic.
@@ -997,6 +1033,7 @@ mod tests {
             field_id: None,
             display_alias: None,
             language: None,
+            reuse: None,
         };
 
         let mut errors = vec![];
@@ -1028,6 +1065,7 @@ mod tests {
             field_id: None,
             display_alias: None,
             language: None,
+            reuse: None,
         };
 
         let mut errors = vec![];
@@ -1066,6 +1104,7 @@ mod tests {
             field_id: None,
             display_alias: None,
             language: None,
+            reuse: None,
         };
 
         // 'static counter: WithTryLeaf::LeafFn is `dyn Fn...` ('static).
@@ -1464,7 +1503,7 @@ fn repeat_inputs(
         let c = cursor.as_mut()?;
         while more {
             let child = c.node();
-            let keep = c.field_name().is_some() || child.is_named();
+            let keep = !child.is_extra() && (c.field_name().is_some() || child.is_named());
             let at = last_idx;
             last_idx = child.end_byte();
             more = c.goto_next_sibling();
@@ -1910,11 +1949,13 @@ pub mod errors {
         /// or byte range. The zero-width checkpoint marks the invocation.
         #[cfg(feature = "pure-rust")]
         InvalidLexerResult(&'static str),
-        /// Streaming GLR refused to grow its active stack set. The span
-        /// is a zero-width byte checkpoint. The input may be valid.
+        /// Streaming GLR refused to retain more ambiguity. The span is a
+        /// zero-width byte checkpoint. The input may be valid.
         #[cfg(all(feature = "pure-rust", feature = "glr"))]
         GlrStackLimit {
-            /// Maximum number of active stacks allowed by the driver.
+            /// The driver bound that was reached, either
+            /// `Driver::MAX_ACTIVE_STACKS` or `Driver::MAX_SHARED_LINKS`.
+            /// The second one grows with input over 1,024 tokens.
             limit: usize,
         },
         /// The conflicted language has a lexer but no compatible streaming

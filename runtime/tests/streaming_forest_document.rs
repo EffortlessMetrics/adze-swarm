@@ -1602,7 +1602,15 @@ fn test_driver_keeps_alias_distinct_reductions_with_equal_child_symbols() {
             .map(|id| Action::Reduce(RuleId(id)))
             .collect();
         let forest = Driver::new(&table).parse_tokens([(1, 0, 2)]).unwrap();
-        assert_eq!(forest.view().roots().len(), 2);
+        // Equal stacks share a root. Both reductions stay on that node.
+        let [root] = forest.view().roots() else {
+            panic!("expected one shared root")
+        };
+        assert_eq!(forest.reduction_rule(*root), Some(RuleId(order[0])));
+        let [(_, later)] = forest.later_derivations(*root) else {
+            panic!("expected a second reduction")
+        };
+        assert_eq!(*later, RuleId(order[1]));
         let doc = materialize_streaming_forest_document(
             "42",
             &forest,
@@ -1695,4 +1703,214 @@ fn test_alias_rows_reject_misaligned_and_unknown_production_slots() {
         decode_parse_table(&LEGACY).alias_sequences,
         [vec![Some(SymbolId(5))]]
     );
+}
+
+/// Build a table whose rules keep their declared order in `RuleId`s.
+fn table_for(mut grammar: Grammar) -> ParseTable {
+    let first_follow = adze_glr_core::FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+    adze_glr_core::build_lr1_automaton(&grammar, &first_follow).unwrap()
+}
+
+fn parse_letters(table: &ParseTable, input: &str) -> Forest {
+    let tokens = input.char_indices().map(|(at, letter)| {
+        let symbol = symbol_by_name(table, &letter.to_string());
+        (u32::from(symbol.0), at as u32, at as u32 + 1)
+    });
+    adze_glr_core::Driver::new(table)
+        .parse_tokens(tokens)
+        .unwrap()
+}
+
+#[test]
+fn test_selected_tree_is_first_in_canonical_order_for_every_alias_layout() {
+    let grammar = GrammarBuilder::new("alias_layouts")
+        .token("a", "a")
+        .token("b", "b")
+        .rule("s", vec!["e"])
+        .rule("e", vec!["e", "e"])
+        .rule("e", vec!["a"])
+        .rule("e", vec!["a"])
+        .rule("e", vec!["b"])
+        .start("s")
+        .build();
+    let mut table = table_for(grammar);
+    let alias = symbol_by_name(&table, "b");
+    let slots: Vec<(usize, usize)> = table
+        .rules
+        .iter()
+        .enumerate()
+        .flat_map(|(rule, syntax)| (0..usize::from(syntax.rhs_len)).map(move |slot| (rule, slot)))
+        .collect();
+    assert!(slots.len() <= 8, "keep the layouts exhaustive: {slots:?}");
+    let forests = ["ab", "ba", "aba", "aab"].map(|input| parse_letters(&table, input));
+    let twins: Vec<usize> = (0..table.rules.len())
+        .filter(|&rule| {
+            let shape = |rule: usize| (table.rules[rule].lhs, table.rules[rule].rhs_len);
+            (0..table.rules.len()).any(|other| other != rule && shape(other) == shape(rule))
+        })
+        .collect();
+    assert!(!twins.is_empty());
+
+    for layout in 0u32..1 << slots.len() {
+        table.alias_sequences = table
+            .rules
+            .iter()
+            .map(|rule| vec![None; usize::from(rule.rhs_len)])
+            .collect();
+        for (bit, &(rule, slot)) in slots.iter().enumerate() {
+            if layout & (1 << bit) != 0 {
+                table.alias_sequences[rule][slot] = Some(alias);
+            }
+        }
+        for preferred in [None, twins.first().copied()] {
+            table.dynamic_prec_by_rule = (0..table.rules.len())
+                .map(|rule| i16::from(Some(rule) == preferred))
+                .collect();
+            for forest in &forests {
+                let parsed =
+                    materialize_streaming_forest(forest, &TEST_LANGUAGE, &table, &table.grammar)
+                        .unwrap();
+                let Some(summary) = parsed.ambiguities else {
+                    continue;
+                };
+                // Alternatives come in structural key order.
+                let score = |at: &adze::glr_parser::AlternativeSummary| at.dynamic_precedence;
+                let best = summary.alternatives.iter().map(score).max().unwrap();
+                let first = summary.alternatives.iter().position(|at| score(at) == best);
+                assert_eq!(
+                    summary.selected, first,
+                    "aliases {layout:#b}, {preferred:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn test_duplicate_derivations_do_not_hide_a_different_parse() {
+    let mut rhs = vec!["x"];
+    rhs.extend(["y"; 11]);
+    let grammar = GrammarBuilder::new("duplicates")
+        .token("a", "a")
+        .token("b", "b")
+        .rule("s", rhs)
+        .rule("x", vec!["a"])
+        .rule("x", vec!["a"])
+        .rule("y", vec!["b"])
+        .rule("y", vec!["b"])
+        .start("s")
+        .build();
+    let mut table = table_for(grammar);
+    let x = symbol_by_name(&table, "x");
+    let aliased = table.rules.iter().position(|rule| rule.lhs == x).unwrap();
+    table.alias_sequences = vec![vec![None; 12]; table.rules.len()];
+    table.alias_sequences[aliased][0] = Some(symbol_by_name(&table, "b"));
+
+    let forest = parse_letters(&table, "abbbbbbbbbbb");
+    let parsed =
+        materialize_streaming_forest(&forest, &TEST_LANGUAGE, &table, &table.grammar).unwrap();
+    let summary = parsed
+        .ambiguities
+        .expect("x has two visibly different parses");
+    assert_eq!(summary.alternatives.len(), 2);
+    assert_eq!(
+        summary.selection_reason,
+        SelectionReason::StableStructuralTieBreak
+    );
+}
+
+#[test]
+fn test_summary_size_is_bounded_when_losing_trees_are_larger() {
+    const CHAIN: usize = 100;
+    let names: Vec<String> = (0..CHAIN).map(|level| format!("c{level}")).collect();
+    let mut long = vec!["c0"; 118];
+    long.extend(["x"; 10]);
+    let mut builder = GrammarBuilder::new("large_losers")
+        .token("a", "a")
+        .token("b", "b")
+        .rule("s", vec!["a"; 128])
+        .rule("s", long)
+        .rule("x", vec!["a"])
+        .rule("x", vec!["a"])
+        .start("s");
+    for pair in names.windows(2) {
+        builder = builder.rule(&pair[0], vec![pair[1].as_str()]);
+    }
+    let mut table = table_for(builder.rule(&names[CHAIN - 1], vec!["a"]).build());
+    let x = symbol_by_name(&table, "x");
+    let aliased = table.rules.iter().position(|rule| rule.lhs == x).unwrap();
+    table.alias_sequences = vec![vec![None; 128]; table.rules.len()];
+    table.alias_sequences[aliased][0] = Some(symbol_by_name(&table, "b"));
+    // Prefer the small tree.
+    let s = symbol_by_name(&table, "s");
+    let flat = |rule: &adze_glr_core::ParseRule| rule.lhs == s && rule.rhs_len == 128;
+    let small = table.rules.iter().position(flat).unwrap();
+    table.dynamic_prec_by_rule = vec![0; table.rules.len()];
+    table.dynamic_prec_by_rule[small] = 1;
+
+    let forest = parse_letters(&table, &"a".repeat(128));
+    let parsed =
+        materialize_streaming_forest(&forest, &TEST_LANGUAGE, &table, &table.grammar).unwrap();
+    let summary = parsed.ambiguities.unwrap();
+    let nodes: usize = summary.alternatives.iter().map(|at| at.node_count).sum();
+    assert!(summary.alternatives.len() > 1);
+    assert!(nodes <= 1 << 20, "summary visited {nodes} nodes");
+}
+
+#[test]
+fn test_selection_among_many_derivations_of_one_node_is_not_quadratic() {
+    // 27 tokens split into six runs: C(26, 5) derivations of one node.
+    let grammar = GrammarBuilder::new("six_runs")
+        .token("a", "a")
+        .rule("s", vec!["l"; 6])
+        .rule("l", vec!["a"])
+        .rule("l", vec!["a", "l"])
+        .start("s")
+        .build();
+    let table = table_for(grammar);
+    let forest = parse_letters(&table, &"a".repeat(27));
+    let root = forest.view().roots()[0];
+    assert_eq!(forest.later_derivations(root).len() + 1, 65_780);
+
+    let started = std::time::Instant::now();
+    let parsed =
+        materialize_streaming_forest(&forest, &TEST_LANGUAGE, &table, &table.grammar).unwrap();
+    let elapsed = started.elapsed();
+    let widths: Vec<_> = parsed
+        .root
+        .children
+        .iter()
+        .map(|edge| {
+            let range = &edge.subtree.node.byte_range;
+            range.end - range.start
+        })
+        .collect();
+    // Shorter spans come first in canonical order.
+    assert_eq!(widths, [1, 1, 1, 1, 1, 22]);
+    // Comparing every pair took over 15 seconds in an optimized build.
+    assert!(elapsed.as_secs() < 30, "{elapsed:?}");
+}
+
+#[test]
+fn test_selection_does_not_walk_shared_subtrees_again() {
+    // A left-recursive list whose every element has two readings.
+    let grammar = GrammarBuilder::new("two_readings")
+        .token("a", "a")
+        .rule("s", vec!["s", "x"])
+        .rule("s", vec!["s", "y"])
+        .rule("s", vec!["x"])
+        .rule("x", vec!["a"])
+        .rule("y", vec!["a"])
+        .start("s")
+        .build();
+    let table = table_for(grammar);
+    let forest = parse_letters(&table, &"a".repeat(20_000));
+
+    let started = std::time::Instant::now();
+    let parsed =
+        materialize_streaming_forest(&forest, &TEST_LANGUAGE, &table, &table.grammar).unwrap();
+    let elapsed = started.elapsed();
+    assert_eq!(parsed.root.node.byte_range, 0..20_000);
+    // Walking both prefixes at each element took 38 seconds when optimized.
+    assert!(elapsed.as_secs() < 30, "{elapsed:?}");
 }

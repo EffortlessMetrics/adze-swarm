@@ -635,7 +635,9 @@ class WorkflowWiring(unittest.TestCase):
         self.assertIn("persist-credentials: false", setup)
         self.assertIn("cargo fetch --locked\n", setup)
         self.assertIn("cargo fetch --locked --manifest-path example/Cargo.toml", setup)
-        step, upload = tail.split("      - name: Upload package-wide evidence")
+        step, show_log, upload = tail.split("      - name: ")
+        self.assertTrue(show_log.startswith("Show the end of the failing command's log\n"))
+        self.assertTrue(upload.startswith("Upload package-wide evidence\n"))
         self.assertIn('CARGO_NET_OFFLINE: "true"', step)
         self.assertNotIn("continue-on-error", job)
         self.assertIn("steps.proof.outcome", upload)
@@ -715,6 +717,21 @@ class WorkflowWiring(unittest.TestCase):
                 expected = {"checkout": [], "build": [], "run": ["run"]}.get(failure, ["run", "check"])
                 observed = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
                 self.assertEqual(expected, observed)
+
+        # Rows run out of number order: the newest log belongs to the failure.
+        self.assertIn("failure() && steps.proof.outcome == 'failure'", show_log)
+        script = "set -eo pipefail\n" + textwrap.dedent(show_log.split("        run: |\n")[1])
+        for rows, shown in (((29, 5), "row 05"), ((), "")):
+            with self.subTest(rows=rows), tempfile.TemporaryDirectory() as tmp:
+                for age, row in enumerate(rows):
+                    log = Path(tmp) / "package-wide" / f"{row:02}" / "raw-output.log"
+                    log.parent.mkdir(parents=True)
+                    log.write_text(f"row {row:02}\n", encoding="utf-8")
+                    os.utime(log, (1000 + age, 1000 + age))
+                result = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
+                                        env={**os.environ, "RUNNER_TEMP": tmp})
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(shown, "\n".join(result.stdout.splitlines()[1:]))
 
     def test_manual_starter_timing_is_opt_in(self) -> None:
         path = ".github/workflows/local-release-receipt.yml"
@@ -1022,6 +1039,38 @@ class WorkflowWiring(unittest.TestCase):
         command = "run: python3 scripts/test_evaluate_required_result.py"
         self.assertIn(command, block)
         self.assertLess(block.index(command), block.index("- id: detect"))
+
+    def test_supported_proof_parts_cover_every_package_once(self) -> None:
+        block = self._job_block(".github/workflows/em-ci-routed-rust.yml", "supported-proof")
+        parts = re.search(r"^        part: \[(.*)\]$", block, re.M).group(1).split(", ")
+        self.assertEqual(["checks", "tests-tool", "tests-core"], parts)
+        self.assertIn("SUPPORTED_PROOF_PART: ${{ matrix.part }}\n        run: just ci-supported\n", block)
+        unknown = subprocess.run(
+            ["bash", "scripts/ci-supported.sh"], cwd=ROOT, capture_output=True, text=True,
+            env={**os.environ, "SUPPORTED_PROOF_PART": "tests-other"})
+        self.assertEqual((2, "Unknown SUPPORTED_PROOF_PART: tests-other\n"),
+                         (unknown.returncode, unknown.stderr))
+
+        script = (ROOT / "scripts/ci-supported.sh").read_text(encoding="utf-8")
+        packages = re.findall(r"^  -p (\S+)$", script, re.M)
+        self.assertIn("adze-tool", packages)
+        runner = "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER"
+        shard = ROOT / "scripts/lib/run-test-shard.sh"
+
+        def run(part: str, package: str) -> subprocess.CompletedProcess[str]:
+            # The stand-in test binary reports what a nested Cargo would see.
+            return subprocess.run(
+                [shard, "bash", "-c", f'echo "ran ${{ADZE_TEST_SHARD-unset}} ${{{runner}-unset}} $1"; exit 7', "_", "--quiet"],
+                env={**os.environ, "ADZE_TEST_SHARD": part, "CARGO_PKG_NAME": package, runner: str(shard)},
+                capture_output=True, text=True)
+
+        for package in [*packages, "a-package-added-later"]:
+            with self.subTest(package=package):
+                results = [run(part, package) for part in parts[1:]]
+                self.assertEqual([0, 7], sorted(result.returncode for result in results))
+                ran = next(result for result in results if result.returncode == 7)
+                self.assertEqual("ran unset unset --quiet\n", ran.stdout)
+        self.assertEqual(2, run("tests-other", "adze").returncode)
 
     def test_config_edit_affected_group_runs_exact_offline_journey(self) -> None:
         import json

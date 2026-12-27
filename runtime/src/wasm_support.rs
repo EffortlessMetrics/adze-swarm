@@ -210,6 +210,7 @@ mod tests {
             field_id: None,
             display_alias: None,
             language: None,
+            reuse: None,
         };
 
         let json = node_to_json(&node);

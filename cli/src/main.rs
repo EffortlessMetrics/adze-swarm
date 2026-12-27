@@ -25,8 +25,6 @@ mod runner_cache_store;
 mod runner_custody;
 mod runner_invocation;
 mod runner_output;
-#[cfg(windows)]
-mod runner_private_root_windows;
 #[cfg(target_os = "linux")]
 mod runner_process;
 mod runner_protocol;
@@ -1255,13 +1253,18 @@ fn run_static_parse_runner(
         #[cfg(any(target_os = "linux", windows))]
         bootstrap: std::env::current_exe().context(runner_invocation::ProcessFailure)?,
     };
+    let library = selected.library.then_some(grammar.as_path());
     let spec = runner_cache::RunnerSpec {
         grammar: &grammar,
         module: &selected.module,
         package: &selected.package,
-        cargo_toml: parse_runner_cargo_toml(&selected.package)?,
+        cargo_toml: parse_runner_cargo_toml(&selected.package, &grammar, library)?,
         build_rs: parse_runner_build_rs(&grammar),
-        main_rs: parse_runner_main_rs(&grammar, &selected.module),
+        main_rs: parse_runner_main_rs(
+            &grammar,
+            &selected.module,
+            library.map(|_| selected.package.as_str()),
+        ),
     };
 
     // Production lookup and build both refuse before cache storage access.
@@ -1274,7 +1277,13 @@ fn run_static_parse_runner(
     let lease = match runner_cache::build_cached(&spec, &process) {
         Ok(runner_cache::CachedBuild::Ready(lease)) => lease,
         Ok(runner_cache::CachedBuild::Unavailable) => {
-            return run_static_parse_runner_uncached(&process, &spec, &input, output_format);
+            return run_static_parse_runner_uncached(
+                &process,
+                &spec,
+                library,
+                &input,
+                output_format,
+            );
         }
         Err(error) => {
             if let Some(failed) = error.downcast_ref::<runner_cache::CargoFailed>() {
@@ -1344,6 +1353,7 @@ fn run_runner_executable(
 fn run_static_parse_runner_uncached(
     process: &runner_invocation::ProcessRunner,
     spec: &runner_cache::RunnerSpec<'_>,
+    library: Option<&Path>,
     input: &Path,
     output_format: &str,
 ) -> Result<runner_output::RunnerOutput> {
@@ -1355,14 +1365,21 @@ fn run_static_parse_runner_uncached(
     let build_dir = runner_build_dir::RunnerBuildDir::is_unclaimed_by_user()
         .then(runner_cache::cache_root)
         .flatten()
-        .and_then(|root| runner_build_dir::RunnerBuildDir::claim(&root, "adze-cli-parse-runner"));
-    let cargo_toml = match &build_dir {
-        Some(build_dir) => parse_runner_cargo_toml(build_dir.package())?,
-        None => spec.cargo_toml.clone(),
+        .and_then(|root| runner_build_dir::RunnerBuildDir::claim(&root, spec.package));
+    let (cargo_toml, main_rs) = match &build_dir {
+        Some(build_dir) => (
+            parse_runner_cargo_toml(build_dir.package(), spec.grammar, library)?,
+            parse_runner_main_rs(
+                spec.grammar,
+                spec.module,
+                library.map(|_| build_dir.package()),
+            ),
+        ),
+        None => (spec.cargo_toml.clone(), spec.main_rs.clone()),
     };
     fs::write(runner.path().join("Cargo.toml"), cargo_toml)?;
     fs::write(runner.path().join("build.rs"), &spec.build_rs)?;
-    fs::write(src_dir.join("main.rs"), &spec.main_rs)?;
+    fs::write(src_dir.join("main.rs"), main_rs)?;
 
     use std::io::Write as _;
     let _ = writeln!(
@@ -1463,6 +1480,17 @@ fn static_parse_runner_error(
     let root_cause = runner_root_cause(&stderr)
         .or_else(|| runner_root_cause(&stdout))
         .unwrap_or_else(|| "the runner produced no error output".to_string());
+    // The file compiles in the author's crate, so say what differs here.
+    let missing_name = ["error[E0432]", "error[E0433]", "error[E0463]"]
+        .iter()
+        .any(|code| root_cause.starts_with(code));
+    let root_cause = if missing_name {
+        format!(
+            "{root_cause}. `adze parse` compiles this file as its own crate that depends only on `adze`. If the file uses other modules of your crate, declare the grammar as a `pub mod` in src/lib.rs and pass that file"
+        )
+    } else {
+        root_cause
+    };
     anyhow::anyhow!(
         "static parse failed for {}: {} (runner exited with {})",
         grammar.display(),
@@ -1505,15 +1533,6 @@ fn runner_root_cause(output: &str) -> Option<String> {
             return Some(format!(
                 "{trimmed}. Cargo is offline. Check the cache or vendor directory for the temporary parser's dependencies"
             ));
-        }
-        // The first line only gives the linker's exit code.
-        if trimmed.starts_with("error: linking with ")
-            && let Some(cause) = lines
-                .clone()
-                .take_while(|line| !line.starts_with("error"))
-                .find_map(|line| line.find("fatal error LNK").map(|at| line[at..].trim()))
-        {
-            return Some(format!("{trimmed}: {cause}"));
         }
         // Only the immediately following line can be this diagnostic's
         // location. Looking further can borrow a later diagnostic's span.
@@ -1791,7 +1810,38 @@ fn absolute_path(path: &Path) -> Result<PathBuf> {
     }
 }
 
-fn parse_runner_cargo_toml(package: &str) -> Result<String> {
+/// Features of `adze-tool` that a runner for this grammar needs. Only a C
+/// scanner beside the grammar needs a C compiler.
+fn parse_runner_tool_feature(grammar: &Path) -> &'static str {
+    let directory = grammar.parent().unwrap_or(Path::new(""));
+    let has_scanner = [directory.to_path_buf(), directory.join("scanner")]
+        .iter()
+        .any(|directory| {
+            ["scanner.c", "scanner.cc", "scanner.cpp"]
+                .iter()
+                .any(|name| directory.join(name).is_file())
+        });
+    if has_scanner {
+        "build_parsers"
+    } else {
+        "pure_rust_parsers"
+    }
+}
+
+fn parse_runner_cargo_toml(
+    package: &str,
+    grammar: &Path,
+    library: Option<&Path>,
+) -> Result<String> {
+    // As the root of its own library, the grammar file and its modules can use
+    // `crate::` paths as they do in the author's crate.
+    let library = library.map_or_else(String::new, |grammar| {
+        format!(
+            "\n[lib]\nname = \"{}\"\npath = {}\n",
+            parse_runner_library(package),
+            scaffold_path_literal(grammar)
+        )
+    });
     let version = env!("CARGO_PKG_VERSION");
     let adze_dependency = if let Some((runtime_path, _)) = local_workspace_dependency_paths() {
         format!(
@@ -1807,8 +1857,10 @@ fn parse_runner_cargo_toml(package: &str) -> Result<String> {
         format!("version = \"{version}\"")
     };
 
-    // The runner always requires a Rust parser, so leave out the C backend and
-    // the `adze-gen` command. Resolver 1 gives the build script and the runner
+    let tool_feature = parse_runner_tool_feature(grammar);
+
+    // The runner always requires a Rust parser, so leave out the C backend,
+    // unless the grammar has a C scanner, and the `adze-gen` command. Resolver 1 gives the build script and the runner
     // one set of features, so Cargo compiles the packages they share once.
     Ok(format!(
         r#"[package]
@@ -1823,8 +1875,8 @@ adze = {adze_dependency}
 serde_json = {{ version = "1", features = ["raw_value"] }}
 
 [build-dependencies]
-adze-tool = {{ {tool_dependency}, default-features = false, features = ["pure_rust_parsers"] }}
-"#
+adze-tool = {{ {tool_dependency}, default-features = false, features = ["{tool_feature}"] }}
+{library}"#
     ))
 }
 
@@ -1842,8 +1894,20 @@ fn parse_runner_build_rs(grammar: &Path) -> String {
     )
 }
 
-fn parse_runner_main_rs(grammar: &Path, module: &str) -> String {
-    let grammar = rust_string_literal(&grammar.display().to_string());
+/// Crate name of the runner's library. It starts with the package's crate
+/// name, so the shared build directory removes both after the parse.
+fn parse_runner_library(package: &str) -> String {
+    format!("{}_input", package.replace('-', "_"))
+}
+
+fn parse_runner_main_rs(grammar: &Path, module: &str, library: Option<&str>) -> String {
+    let grammar_input = match library {
+        Some(package) => format!("use {} as grammar_input;", parse_runner_library(package)),
+        None => {
+            let grammar = rust_string_literal(&grammar.display().to_string());
+            format!("#[path = {grammar}]\nmod grammar_input;")
+        }
+    };
     let protocol_name = rust_string_literal(runner_protocol::PROTOCOL_NAME);
     let protocol_version = runner_protocol::PROTOCOL_VERSION;
     let request_token = rust_string_literal(&runner_protocol::request_token());
@@ -1855,8 +1919,7 @@ fn parse_runner_main_rs(grammar: &Path, module: &str) -> String {
     #[cfg(not(any(target_os = "linux", windows)))]
     let stdout_limit = usize::MAX;
     format!(
-        r#"#[path = {grammar}]
-mod grammar_input;
+        r#"{grammar_input}
 
 mod runner_payload {{
 {payload_source}
@@ -2117,11 +2180,19 @@ fn print_stats_summary(result: &BuildResult) {
         "Symbols:".bright_black(),
         result.build_stats.symbol_count
     );
+    let grouped = if result.build_stats.conflicts.is_empty() {
+        ""
+    } else {
+        " (each line below can cover several)"
+    };
     println!(
-        "    {} {}",
+        "    {} {}{grouped}",
         "Conflicts:".bright_black(),
         result.build_stats.conflict_cells
     );
+    for conflict in &result.build_stats.conflicts {
+        println!("      {conflict}");
+    }
 }
 
 fn print_version() {
@@ -2508,23 +2579,6 @@ error: another build"#;
         ] {
             assert_eq!(super::runner_root_cause(&data).as_deref(), Some(download));
         }
-    }
-
-    #[test]
-    fn runner_root_cause_names_the_file_the_linker_could_not_open() {
-        let failed = "error: linking with `link.exe` failed: exit code: 1104";
-        let reason = "fatal error LNK1104: cannot open file 'C:\\a.exe'";
-        assert_eq!(
-            super::runner_root_cause(&format!(
-                "{failed}\n  |\n  = note: \"link.exe\" \"/OUT:a.exe\"\n  = note: LINK : {reason}\n"
-            )),
-            Some(format!("{failed}: {reason}"))
-        );
-        // A later error has its own reason.
-        assert_eq!(
-            super::runner_root_cause(&format!("{failed}\nerror: other\n{reason}\n")).as_deref(),
-            Some(failed)
-        );
     }
 
     #[test]
