@@ -147,9 +147,11 @@ fn fixture(name: &str) -> Option<Fixture> {
             document: ambiguous_expr::grammar::parse_document,
         },
         "Python" => Fixture {
-            language: adze_python::grammar::language(),
-            tree: |input| adze_python::grammar::parse(input).map(|_| Tree::Leaf(input.to_string())),
-            document: adze_python::grammar::parse_document,
+            language: adze_python_subset::grammar::language(),
+            tree: |input| {
+                adze_python_subset::grammar::parse(input).map(|_| Tree::Leaf(input.to_string()))
+            },
+            document: adze_python_subset::grammar::parse_document,
         },
         _ => return None,
     })

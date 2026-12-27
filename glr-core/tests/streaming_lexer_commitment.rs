@@ -281,3 +281,24 @@ fn streaming_driver_applies_global_commitment_fixture() {
         "driver must terminate deterministically under global commitment"
     );
 }
+
+/// One stack reads a newline as a token. Another skips it as whitespace and
+/// offers a longer token after it.
+#[test]
+fn an_earlier_token_wins_over_a_longer_later_one() {
+    let table = divergent_mode_table();
+    let stack_tops = vec![StateId(1), StateId(2)];
+    let earlier = TokenCandidate {
+        token: token(2, 0, 1),
+        origin: CandidateOrigin::Internal,
+    };
+    let later = TokenCandidate {
+        token: token(1, 1, 3),
+        origin: CandidateOrigin::Internal,
+    };
+    for candidates in [[earlier, later], [later, earlier]] {
+        let selection =
+            select_global_lexical_candidate(&table, &candidates, &stack_tops).expect("selection");
+        assert_eq!((selection.token.kind, selection.token.start), (2, 0));
+    }
+}

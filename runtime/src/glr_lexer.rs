@@ -14,7 +14,6 @@ pub struct TokenWithPosition {
     pub symbol_id: SymbolId,
     pub text: String,
     pub byte_offset: usize,
-    #[allow(dead_code)]
     pub byte_length: usize,
 }
 
@@ -204,7 +203,6 @@ impl GLRLexer {
     }
 
     /// Reset lexer to beginning
-    #[allow(dead_code)]
     pub fn reset(&mut self) {
         self.position = 0;
         self.invalid_span = None;
@@ -237,7 +235,6 @@ impl GLRLexer {
 /// Feed each token to the callback. On an invalid scalar the error includes
 /// its half-open byte range. Earlier callbacks have already run. Only send
 /// EOF to a parser if this function succeeds.
-#[allow(dead_code)]
 pub fn tokenize_and_parse<F>(grammar: &Grammar, input: &str, parse_fn: F) -> Result<(), String>
 where
     F: FnMut(SymbolId, &str, usize),

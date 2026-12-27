@@ -3,12 +3,15 @@
 //! This module provides parsing and conversion of JavaScript-based grammar.js files
 //! to Adze's internal representation.
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use indexmap::{IndexMap, IndexSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub mod converter;
+pub mod evaluator;
+mod flatten;
+pub(crate) use flatten::FlatGrammar;
 /// Recognize common grammar helpers and expand them into rule expressions.
 pub mod helpers;
 pub mod imported_identity;
@@ -21,6 +24,7 @@ pub mod parser_v2_test;
 pub mod parser_v3;
 
 pub use converter::GrammarJsConverter;
+pub use evaluator::evaluate_grammar_js;
 pub use helpers::hidden_pattern_token_name;
 pub use imported_identity::infer_imported_compiler_identity;
 pub use parser::parse_grammar_js;
@@ -336,6 +340,173 @@ impl GrammarJs {
     fn is_external(&self, name: &str) -> bool {
         self.externals.iter().any(|ext| ext.name == name)
     }
+}
+
+/// A grammar that has been read from `grammar.js`.
+pub(crate) enum Imported {
+    /// Productions flattened as Tree-sitter does, with step precedence.
+    Flat(FlatGrammar),
+    /// Productions from the declaration converter, which adds helper rules.
+    Declarations(adze_ir::Grammar),
+}
+
+/// Read `grammar.js` source and lower it for the parser generator.
+///
+/// The evaluator follows the grammar's own constants and helper functions.
+/// Source it cannot evaluate goes to the older declaration readers, which
+/// also know a few helpers that a grammar may use without defining them.
+pub(crate) fn import_grammar_js(source: &str) -> Result<Imported> {
+    let unevaluated = match evaluate_grammar_js(source) {
+        Ok(document) => {
+            let (grammar, ranks) = from_evaluated(document)?;
+            return flatten::lower(&grammar, &ranks)
+                .map(Imported::Flat)
+                .context("Failed to convert grammar.js to IR");
+        }
+        Err(error) => error,
+    };
+    GrammarJsConverter::new(read_declarations(source, &unevaluated)?)
+        .convert()
+        .map(Imported::Declarations)
+        .context("Failed to convert grammar.js to IR")
+}
+
+/// Read the declarations of `grammar.js` without converting them.
+pub(crate) fn read_grammar_js(source: &str) -> Result<GrammarJs> {
+    match evaluate_grammar_js(source) {
+        Ok(document) => from_evaluated(document).map(|(grammar, _)| grammar),
+        Err(error) => read_declarations(source, &error),
+    }
+}
+
+/// Read source that the evaluator refused with the older readers.
+fn read_declarations(source: &str, unevaluated: &anyhow::Error) -> Result<GrammarJs> {
+    match GrammarJsParserV3::new(source.to_owned()).parse() {
+        Ok(grammar) => Ok(grammar),
+        // V2 may recognize another supported declaration. If neither does,
+        // retain the specific V3 error for block-local helpers.
+        Err(first) => parse_grammar_js_v2(source).with_context(|| {
+            format!(
+                "Failed to parse grammar.js (V3 reported {first:#}). Evaluation stopped at {unevaluated:#}"
+            )
+        }),
+    }
+}
+
+/// Translate the parts of an evaluated document that [`Rule`] cannot hold.
+fn from_evaluated(mut document: Value) -> Result<(GrammarJs, NamedPrecedences)> {
+    let ranks = NamedPrecedences::read(&document)?;
+    if let Some(rules) = document.get_mut("rules").and_then(Value::as_object_mut) {
+        for (name, rule) in rules {
+            simplify(rule, &ranks).with_context(|| format!("in rule '{name}'"))?;
+        }
+    }
+    if let Some(extras) = document.get_mut("extras").and_then(Value::as_array_mut) {
+        for extra in extras {
+            simplify(extra, &ranks).context("in extras")?;
+        }
+    }
+    if let Some(object) = document.as_object_mut() {
+        object.remove("precedences");
+        object.remove("reserved");
+    }
+    Ok((from_json(&document)?, ranks))
+}
+
+/// Named levels sit above every number that a parse table can hold, so that
+/// they fit the integer level of [`Rule::Prec`].
+pub(crate) const NAMED_LEVELS: i32 = 1 << 20;
+
+/// The `precedences` lists of a grammar, from tightest to loosest.
+#[derive(Debug, Default)]
+pub(crate) struct NamedPrecedences {
+    names: IndexSet<String>,
+    lists: Vec<Vec<NamedEntry>>,
+}
+
+#[derive(Debug)]
+pub(crate) enum NamedEntry {
+    /// Index of the name.
+    Level(u16),
+    /// Every production of a rule.
+    Rule(String),
+}
+
+impl NamedPrecedences {
+    fn read(document: &Value) -> Result<Self> {
+        let mut result = Self::default();
+        let lists = document.get("precedences").and_then(Value::as_array);
+        for list in lists.into_iter().flatten().filter_map(Value::as_array) {
+            let mut entries = Vec::with_capacity(list.len());
+            for entry in list {
+                let text = |key| entry.get(key).and_then(Value::as_str).map(str::to_owned);
+                entries.push(match (text("value"), text("name")) {
+                    (Some(name), None) => {
+                        let index = result.names.insert_full(name).0;
+                        NamedEntry::Level(u16::try_from(index).context("too many precedences")?)
+                    }
+                    (None, Some(rule)) => NamedEntry::Rule(rule),
+                    _ => bail!("`precedences` must list names and rules"),
+                });
+            }
+            result.lists.push(entries);
+        }
+        Ok(result)
+    }
+
+    pub(crate) fn lists(&self) -> &[Vec<NamedEntry>] {
+        &self.lists
+    }
+
+    fn level(&self, name: &str) -> Result<i32> {
+        let index = self
+            .names
+            .get_index_of(name)
+            .with_context(|| format!("Unknown precedence name: {name}"))?;
+        Ok(NAMED_LEVELS + i32::try_from(index)?)
+    }
+}
+
+fn simplify(rule: &mut Value, ranks: &NamedPrecedences) -> Result<()> {
+    // A reserved word set only limits which keywords become identifiers.
+    while rule.get("type").and_then(Value::as_str) == Some("RESERVED") {
+        let content = rule.get_mut("content").context("empty reserved rule")?;
+        *rule = content.take();
+    }
+    let kind = rule.get("type").and_then(Value::as_str).unwrap_or_default();
+    if kind == "PATTERN" {
+        let flags = rule.get("flags").and_then(Value::as_str).unwrap_or("");
+        let insensitive = match flags {
+            "" | "u" | "v" => false,
+            "i" | "iu" | "iv" => true,
+            _ => bail!("unsupported regular expression flags `{flags}`"),
+        };
+        if insensitive {
+            let value = rule.get("value").and_then(Value::as_str).unwrap_or("");
+            let value = format!("(?i){value}");
+            *rule = serde_json::json!({ "type": "PATTERN", "value": value });
+        }
+        return Ok(());
+    }
+    if kind.starts_with("PREC")
+        && let Some(level) = rule.get_mut("value")
+    {
+        if let Some(name) = level.as_str() {
+            *level = ranks.level(name)?.into();
+        } else if level.as_i64().is_none_or(|n| i16::try_from(n).is_err()) {
+            // Larger numbers stand for named levels from here on.
+            bail!("precedence {level} is out of range");
+        }
+    }
+    if let Some(content) = rule.get_mut("content") {
+        simplify(content, ranks)?;
+    }
+    if let Some(members) = rule.get_mut("members").and_then(Value::as_array_mut) {
+        for member in members {
+            simplify(member, ranks)?;
+        }
+    }
+    Ok(())
 }
 
 /// Convert a JSON value to a GrammarJs structure

@@ -14,7 +14,7 @@ owned_seams = [
 shared_seams = [
     "runtime/src/glr_incremental.rs",
     "runtime/tests/glr_edit_oracle.rs",
-    "grammars/python/tests/incremental_glr_test.rs",
+    "grammars/python-subset/tests/incremental_glr_test.rs",
 ]
 forbidden_seams = [
     "runtime/src/glr_parser.rs",

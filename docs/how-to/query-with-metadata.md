@@ -76,6 +76,7 @@ exercise root, range and root-only selection.
 | `DocumentQueryError::Query` | Check the reported node or field on its parent. A `+` or `*` needs a repeatable field or child. |
 | `DocumentQueryError::Schema` | Parse with the generated entry point. Bare ABI tables omit the canonical schema. |
 | `Err(QuerySchemaError)` during matching | Check which grammar produced the new document. After changing the grammar, recompile the query and address any renamed kinds or fields. |
+| `Err(QuerySchemaError::TooManyMatches { .. })` during matching | The pattern captures several children that combine in too many ways. Use fields or anchors, or capture fewer children. |
 | `Ok` with zero matches | Remove predicates first and inspect the captured text. Then check the selected root and byte range. |
 
 ## Existing tree adapters

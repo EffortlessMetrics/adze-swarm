@@ -69,7 +69,11 @@ impl DfaPattern {
             .configure(
                 dense::Config::new()
                     .start_kind(StartKind::Anchored)
-                    .match_kind(MatchKind::LeftmostFirst)
+                    .match_kind(if pattern.starts_with(super::LONGEST_MATCH_PREFIX) {
+                        MatchKind::All
+                    } else {
+                        MatchKind::LeftmostFirst
+                    })
                     .accelerate(false)
                     .minimize(false)
                     .dfa_size_limit(Some(DFA_SIZE_LIMIT))
@@ -166,6 +170,30 @@ impl DfaPattern {
             start,
             max_length: properties.maximum_len().unwrap_or(usize::MAX),
         })
+    }
+
+    pub(super) fn start(&self) -> u16 {
+        self.start
+    }
+
+    pub(super) fn is_dead(state: u16) -> bool {
+        state == DEAD
+    }
+
+    pub(super) fn next(&self, state: u16, byte: u8) -> u16 {
+        self.classes
+            .get(usize::from(byte))
+            .map(|class| usize::from(state) * self.class_count + usize::from(*class))
+            .and_then(|index| self.transitions.get(index).copied())
+            .unwrap_or(DEAD)
+    }
+
+    /// Whether the input read so far is a complete match.
+    pub(super) fn matches(&self, state: u16) -> bool {
+        self.matched_at_end
+            .get(usize::from(state))
+            .copied()
+            .unwrap_or(false)
     }
 
     pub(super) fn name(&self) -> &str {

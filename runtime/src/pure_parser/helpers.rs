@@ -210,6 +210,7 @@ mod tests {
                 is_missing: false,
                 display_alias: None,
                 field_id: None,
+                promoted_from: None,
                 reuse: None,
             };
             let node = super::subtree_to_node(subtree, Some(&language));
@@ -252,6 +253,7 @@ mod tests {
                 is_missing: false,
                 display_alias: None,
                 field_id: None,
+                promoted_from: None,
                 reuse: None,
             };
             let parsed = super::subtree_to_node(subtree, Some(&language));

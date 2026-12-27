@@ -8,11 +8,11 @@ claim_boundary = "The low-level incremental parsers keep unchanged work after an
 non_goals = ["No AdzeDocument reparse, external scanner reuse, stable node identity, speed guarantee or support promotion."]
 return_conditions = ["Repeat the random edit comparisons if generated lexers change how they read input, the parser driver or ParsedNode layout changes, or another engine reuses nodes."]
 owned_seams = [
-    "runtime/src/pure_parser/reuse.rs",
     "runtime/src/lex/lookahead.rs",
     "runtime/tests/incremental_equals_full_parse.rs",
 ]
 shared_seams = [
+    "runtime/src/pure_parser/reuse.rs",
     "runtime/src/pure_parser/mod.rs",
     "runtime/src/pure_parser/helpers.rs",
     "runtime/src/pure_parser/types.rs",

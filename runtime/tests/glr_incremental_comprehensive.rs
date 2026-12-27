@@ -960,7 +960,10 @@ mod tests {
             cached_subtree: Some(subtree.clone()),
         };
         assert!(n.cached_subtree.is_some());
-        assert_eq!(n.cached_subtree.as_ref().unwrap().node.symbol_id, SymbolId(1));
+        assert_eq!(
+            n.cached_subtree.as_ref().unwrap().node.symbol_id,
+            SymbolId(1)
+        );
 
         // Clone and Debug
         let n2 = leaf_node(5, 15).clone();

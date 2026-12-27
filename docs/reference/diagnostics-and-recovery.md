@@ -55,8 +55,11 @@ A token pattern is a regular expression matched at the current position.
 It finds the same text as the `regex` crate would for that pattern: the
 first alternative that matches wins, `+` and `*` are greedy and `+?` and
 `*?` are lazy. A compound pattern such as `[0-9a-f]+(-[0-9a-f]+)*` or
-`-?\d+` is compiled into the generated lexer. When two tokens match at the
-same position, the longer match wins.
+`-?\d+` is compiled into the generated lexer. A pattern imported from a
+`grammar.js` file follows Tree-sitter instead and takes its longest match, so
+an imported `/a|ab/` consumes all of `ab`. When two tokens match at the same
+position, the one with the higher explicit lexical precedence wins. Without
+such a difference, the longer match wins.
 
 There is one difference: `\d`, `\w` and `\s` match ASCII only, as they do in
 Tree-sitter. `\d` is `[0-9]`, `\w` is `[0-9A-Za-z_]`, and `\s` is a space, tab,

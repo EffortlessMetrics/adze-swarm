@@ -12,8 +12,8 @@
 //!
 //! Upstream predicates must be grouped with their target, as in
 //! `((pair) @entry (#eq? @entry "…"))`. The ungrouped form declares two
-//! patterns and leaves the first unfiltered. Adze attaches a following
-//! predicate to the preceding pattern without that outer group.
+//! patterns and leaves the first unfiltered. Adze accepts the group too, and
+//! attaches an ungrouped predicate to the preceding pattern.
 
 #![cfg(all(feature = "pure-rust", feature = "query", feature = "with-grammars"))]
 

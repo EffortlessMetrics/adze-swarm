@@ -34,12 +34,13 @@ pub(super) fn build_symbol_metadata(grammar: &Grammar) -> Vec<SymbolMetadata> {
             .get(symbol_id)
             .cloned()
             .unwrap_or_else(|| format!("rule_{}", symbol_id.0));
-        let visible = !name.starts_with('_');
+        let named = !name.starts_with('_');
         let is_supertype = grammar.supertypes.contains(symbol_id);
         symbol_metadata.push(SymbolMetadata {
             name,
-            is_visible: visible,
-            is_named: visible,
+            // Only the subtype shows in a tree.
+            is_visible: named && !is_supertype,
+            is_named: named,
             is_supertype,
             is_terminal: false,
             is_extra: false,
