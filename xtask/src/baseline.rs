@@ -24,6 +24,7 @@
 /// - Saves to `baselines/<version>.json`
 /// - Compares current results against saved baseline
 /// - Detects regressions above configurable threshold
+/// - Fails when a saved benchmark has no current result to compare
 ///
 /// Related: docs/specs/BASELINE_MANAGEMENT_SPEC.md
 use anyhow::{Context, Result, bail};
@@ -292,8 +293,22 @@ pub fn compare_baseline(_sh: &Shell, baseline_version: &str, threshold_percent: 
         baseline_version, threshold_percent
     );
 
-    // Load baseline
     let baseline_path = PathBuf::from("baselines").join(format!("{}.json", baseline_version));
+    compare_files(
+        &baseline_path,
+        Path::new("target/criterion"),
+        baseline_version,
+        threshold_percent,
+    )
+}
+
+fn compare_files(
+    baseline_path: &Path,
+    criterion_dir: &Path,
+    baseline_version: &str,
+    threshold_percent: f64,
+) -> Result<()> {
+    // Load baseline
     if !baseline_path.exists() {
         bail!(
             "Baseline not found: {}\nRun 'cargo xtask bench --save-baseline {}' first",
@@ -303,7 +318,7 @@ pub fn compare_baseline(_sh: &Shell, baseline_version: &str, threshold_percent: 
     }
 
     let baseline_json =
-        std::fs::read_to_string(&baseline_path).context("Failed to read baseline file")?;
+        std::fs::read_to_string(baseline_path).context("Failed to read baseline file")?;
     let baseline: Baseline =
         serde_json::from_str(&baseline_json).context("Failed to parse baseline JSON")?;
 
@@ -311,7 +326,6 @@ pub fn compare_baseline(_sh: &Shell, baseline_version: &str, threshold_percent: 
     println!("Platform: {}", baseline.platform);
 
     // Discover current benchmarks
-    let criterion_dir = PathBuf::from("target/criterion");
     if !criterion_dir.exists() {
         bail!(
             "Criterion output directory not found: {}\nRun benchmarks first: cargo bench",
@@ -321,7 +335,7 @@ pub fn compare_baseline(_sh: &Shell, baseline_version: &str, threshold_percent: 
 
     println!("\nDiscovering current benchmark results...");
     let current_benchmarks =
-        discover_benchmarks(&criterion_dir).context("Failed to discover current benchmarks")?;
+        discover_benchmarks(criterion_dir).context("Failed to discover current benchmarks")?;
 
     if current_benchmarks.is_empty() {
         bail!("No current benchmarks found. Run: cargo bench");
@@ -334,6 +348,22 @@ pub fn compare_baseline(_sh: &Shell, baseline_version: &str, threshold_percent: 
 
     // Print comparison report
     print_comparison_report(&comparisons, threshold_percent);
+
+    // A renamed or skipped benchmark has nothing to compare. Passing would
+    // report a slowdown there as success.
+    let mut missing: Vec<_> = baseline
+        .benchmarks
+        .keys()
+        .filter(|name| !current_benchmarks.contains_key(*name))
+        .map(String::as_str)
+        .collect();
+    missing.sort_unstable();
+    if !missing.is_empty() {
+        eprintln!("\n❌ Baseline benchmarks without a current result:\n");
+        for name in &missing {
+            eprintln!("  - {name}");
+        }
+    }
 
     // Check for regressions
     let regressions: Vec<_> = comparisons
@@ -356,6 +386,15 @@ pub fn compare_baseline(_sh: &Shell, baseline_version: &str, threshold_percent: 
         bail!(
             "{} benchmark(s) regressed beyond threshold",
             regressions.len()
+        );
+    }
+
+    if comparisons.is_empty() || !missing.is_empty() {
+        bail!(
+            "Compared {} of {} baseline benchmarks. Run the missing benchmarks, or save a new \
+             baseline if they were renamed or removed",
+            comparisons.len(),
+            baseline.benchmarks.len()
         );
     }
 
@@ -525,5 +564,68 @@ mod tests {
         assert_eq!(result.samples, 100);
 
         std::fs::remove_file(&temp_file).ok();
+    }
+
+    /// Compare saved and current means, in nanoseconds, through real files.
+    fn compare(baseline: &[(&str, f64)], current: &[(&str, f64)]) -> Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        let benchmarks = baseline
+            .iter()
+            .map(|&(name, mean_ns)| {
+                let result = BenchmarkResult {
+                    mean_ns,
+                    stddev_ns: 1.0,
+                    samples: 100,
+                };
+                (name.to_string(), result)
+            })
+            .collect();
+        let baseline_path = dir.path().join("saved.json");
+        let saved = Baseline {
+            version: "saved".to_string(),
+            date: String::new(),
+            platform: String::new(),
+            benchmarks,
+        };
+        std::fs::write(&baseline_path, serde_json::to_string(&saved).unwrap()).unwrap();
+
+        let criterion_dir = dir.path().join("criterion");
+        for &(name, mean) in current {
+            let base = criterion_dir.join(name).join("base");
+            std::fs::create_dir_all(&base).unwrap();
+            let estimate = serde_json::json!({
+                "point_estimate": mean,
+                "standard_error": 0.0,
+                "confidence_interval": {
+                    "confidence_level": 0.95, "lower_bound": mean, "upper_bound": mean
+                }
+            });
+            let estimates = serde_json::json!({ "mean": estimate, "std_dev": estimate });
+            std::fs::write(base.join("estimates.json"), estimates.to_string()).unwrap();
+        }
+        compare_files(&baseline_path, &criterion_dir, "saved", 5.0)
+    }
+
+    #[test]
+    fn test_compare_baseline_without_matching_names_fails() {
+        let error = compare(&[("old/small", 100.0)], &[("new/small", 900.0)]).unwrap_err();
+        assert!(error.to_string().contains("Compared 0 of 1"), "{error}");
+        let error = compare(&[], &[("new/small", 900.0)]).unwrap_err();
+        assert!(error.to_string().contains("Compared 0 of 0"), "{error}");
+    }
+
+    #[test]
+    fn test_compare_baseline_with_one_missing_name_fails() {
+        let saved = [("parse/small", 100.0), ("parse/large", 100.0)];
+        let error = compare(&saved, &[("parse/small", 100.0)]).unwrap_err();
+        assert!(error.to_string().contains("Compared 1 of 2"), "{error}");
+    }
+
+    #[test]
+    fn test_compare_baseline_checks_threshold_and_allows_new_benchmarks() {
+        let saved = [("parse/small", 100.0)];
+        compare(&saved, &[("parse/small", 104.0), ("parse/new", 1.0)]).unwrap();
+        let error = compare(&saved, &[("parse/small", 106.0)]).unwrap_err();
+        assert!(error.to_string().contains("1 benchmark(s) regressed"));
     }
 }
