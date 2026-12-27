@@ -185,7 +185,9 @@ fn the_import_guide_prints_what_it_says() -> anyhow::Result<()> {
         .prefix("adze-import-guide-")
         .tempdir()?;
     let path = project.path();
-    let tables = tables.replace("../adze-swarm", &repository.display().to_string());
+    // A backslash starts an escape in TOML, so Windows paths need slashes.
+    let checkout = repository.display().to_string().replace('\\', "/");
+    let tables = tables.replace("../adze-swarm", &checkout);
     std::fs::create_dir(path.join("src"))?;
     std::fs::write(
         path.join("Cargo.toml"),
