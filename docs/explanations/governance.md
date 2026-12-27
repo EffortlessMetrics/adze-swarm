@@ -50,8 +50,15 @@ cover the policy and the metadata together.
 
 [`glr_runtime_integration.feature`](../../tests/features/glr_runtime_integration.feature)
 describes parser behavior in Gherkin. It is the only `.feature` file in the
-repository, and **no test runner reads it**. Treat it as a description of
-intended behavior. Running such files against each backend would be new work.
+repository. The `feature_scenarios` test in `runtime/tests` runs every scenario
+against generated parsers. Scenarios tagged `@glr` need that feature, and
+`@no-glr` ones need it off. A step the test does not know fails it, so add the
+step there when you write a new one.
+
+```bash
+cargo test --locked -p adze --test feature_scenarios
+cargo test --locked -p adze --features glr --test feature_scenarios
+```
 
 Comparisons with Tree-sitter exist for specific areas. The
 [support tiers](../status/SUPPORT_TIERS.md) say which ones have a test. No
