@@ -262,9 +262,13 @@ jobs:
     if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.run_full_ci)
     name: Test Release Mode (${{ matrix.features }})
     runs-on: ubuntu-latest
+    # .cargo/config.toml links releases with LTO in a single codegen unit. For
+    # about 1,900 test binaries that takes hours. The optimization level stays.
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
     strategy:
       fail-fast: false
-      max-parallel: 2
       matrix:
         features:
           - ""  # default features
