@@ -1328,21 +1328,18 @@ fn repeat_child_select(node: &crate::pure_parser::ParsedNode) -> RepeatChild {
     RepeatChild::Element
 }
 
-/// Strict selection inside a delimited tail container (#1062): only fielded
-/// or named non-extra children are elements; delimiters, extras and empty
-/// sentinels are skipped; nested tails descend further.
+/// Strict selection inside a delimited tail container (#1062). Every element
+/// there carries its field, so an unfielded child is a delimiter even when it
+/// is a named node of the grammar. Nested tails descend further.
 #[cfg(feature = "pure-rust")]
 fn repeat_tail_child_select(node: &crate::pure_parser::ParsedNode) -> RepeatChild {
     if node.is_extra {
         return RepeatChild::Skip;
     }
-    if node.field_id.is_some() || node.is_named {
+    if node.field_id.is_some() {
         return RepeatChild::Element;
     }
-    if node.start_byte == node.end_byte {
-        return RepeatChild::Skip;
-    }
-    if node.children.iter().any(|child| !child.is_extra) {
+    if !node.is_named && node.children.iter().any(|child| !child.is_extra) {
         return RepeatChild::Descend;
     }
     RepeatChild::Skip
@@ -1460,11 +1457,15 @@ fn repeat_inputs(
 ) -> impl Iterator<Item = (Option<crate::tree_sitter::Node<'_>>, usize)> {
     let mut cursor = node.map(|n| n.walk());
     let mut more = cursor.as_mut().is_some_and(|c| c.goto_first_child());
+    let mut fielded = false;
     std::iter::from_fn(move || {
         let c = cursor.as_mut()?;
         while more {
             let child = c.node();
-            let keep = c.field_name().is_some() || child.is_named();
+            // The first element carries its field, and so does every later
+            // one. A named node without a field is then a delimiter.
+            fielded |= c.field_name().is_some();
+            let keep = c.field_name().is_some() || (!fielded && child.is_named());
             let at = last_idx;
             last_idx = child.end_byte();
             more = c.goto_next_sibling();

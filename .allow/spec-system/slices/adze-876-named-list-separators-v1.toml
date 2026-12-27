@@ -1,0 +1,43 @@
+schema_version = "2.0"
+id = "adze.slice.876.named-list-separators.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0004#fallible-typed-extraction"
+change_class = "behavior_change"
+claim_boundary = "Typed extraction of a delimited Vec reads only children that carry the element field. A delimiter declared as a grammar type is a named node and never becomes an element, in the pure-Rust and both Tree-sitter backends."
+non_goals = ["No changes to grammar lowering, document trees, field projection, trailing delimiters, public API or support tiers."]
+return_conditions = ["Rerun the named separator test and the generated Tree-sitter transform consumer when repeat lowering, field labels or Vec extraction changes."]
+owned_seams = [
+    "example/src/named_separators.rs",
+    "runtime/tests/named_list_separators.rs",
+]
+shared_seams = [
+    ".allow/spec-system/slices/adze-876-tree-sitter-transforms-v1.toml",
+    "runtime/src/lib.rs",
+    "example/src/lib.rs",
+    "tool/tests/fixtures/tree_sitter_transforms/lib.rs",
+    "docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md",
+    "CHANGELOG.md",
+]
+forbidden_seams = [
+    "macro/src",
+    "tablegen/src",
+    "glr-core/src",
+    "ir/src",
+    "tool/src",
+    "docs/status/SUPPORT_TIERS.md",
+    "policy",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0004#fallible-typed-extraction"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

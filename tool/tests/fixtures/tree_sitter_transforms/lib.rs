@@ -118,6 +118,24 @@ pub mod newtype {
     );
 }
 
+/// A separator with its own type is a named node, never an element.
+#[adze::grammar("foreign_separator")]
+pub mod separator {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub struct List {
+        #[adze::repeat(non_empty = true)]
+        #[adze::delimited(Comma)]
+        #[adze::leaf(pattern = "[a-z]+", transform = |s| s.to_owned())]
+        pub words: Vec<String>,
+    }
+    #[derive(Debug, PartialEq)]
+    pub struct Comma {
+        #[adze::leaf(text = ",")]
+        comma: (),
+    }
+}
+
 #[adze::grammar("foreign_container_leaf")]
 pub mod container_leaf {
     #[derive(Debug, PartialEq, Eq)]
@@ -260,6 +278,7 @@ mod tests {
 
     #[test]
     fn exact_value() {
+        assert_eq!(super::separator::parse("a,b,c").unwrap().words, ["a", "b", "c"]);
         for (source, count, unit) in [
             ("λ 255 mm", 255, Unit::Mm),
             ("λ0cm", 0, Unit::Cm),

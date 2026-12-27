@@ -7,8 +7,9 @@ change_class = "behavior_change"
 claim_boundary = "Check typed fallible extraction through the declared generated C grammar root. Retain emitted field and regex variant identities, stop on syntax errors or the selected conversion failure and report the original byte range."
 non_goals = ["No change to the pure Rust grammar, support classification, scanner behavior, public parse signatures or general Tree-sitter compatibility guarantees."]
 return_conditions = ["Recheck independent native trees, valid values, exact conversion and syntax spans, call counts and absent root evidence on both C profiles when the grammar producer or extractor changes."]
-owned_seams = ["tool/tests/generated_tree_sitter_transforms.rs","tool/tests/fixtures/tree_sitter_transforms/lib.rs","tool/tests/fixtures/tree_sitter_transforms/native.rs"]
+owned_seams = ["tool/tests/generated_tree_sitter_transforms.rs","tool/tests/fixtures/tree_sitter_transforms/native.rs"]
 shared_seams = [
+    "tool/tests/fixtures/tree_sitter_transforms/lib.rs",
     ".allow/spec-system/slices/adze-1467-vector-fields-v1.toml",
     ".allow/spec-system/slices/adze-1071-generated-streaming-modes-v1.toml",
     "runtime/src/__private/extraction.rs",
