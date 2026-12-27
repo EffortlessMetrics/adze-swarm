@@ -1,8 +1,11 @@
 // Tests with real-world-like grammars to validate the pure-Rust implementation
 
+mod support;
+
 use adze_glr_core::FirstFollowSets;
 use adze_ir::{FieldId, Grammar, ProductionId, Rule, Symbol, SymbolId, Token, TokenPattern};
 use adze_tablegen::{NodeTypesGenerator, StaticLanguageGenerator};
+use support::{has_name, language_code};
 
 /// Create a JSON-like grammar that resembles real Tree-sitter grammars
 fn create_json_grammar() -> Grammar {
@@ -368,12 +371,9 @@ fn test_json_language_generation() {
         .expect("Should build parse table");
 
     let generator = StaticLanguageGenerator::new(grammar, parse_table);
-    let output = generator.generate_language_code().to_string();
+    let output = language_code(&generator);
 
-    // The generated lexer cannot match this number pattern yet (#1656).
-    // Once it can, this grammar should produce the language.
-    assert!(
-        output.starts_with("compile_error !") && output.contains("'number'"),
-        "{output}"
-    );
+    for name in ["string", "number", "true", ":"] {
+        assert!(has_name(&output, name), "missing {name}: {output}");
+    }
 }
