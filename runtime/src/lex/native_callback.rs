@@ -20,6 +20,8 @@ pub(crate) enum InvalidToken {
     Symbol,
     ZeroWidth,
     Range,
+    /// The external scanner needs more state than a parser can keep.
+    ScannerState,
 }
 
 #[cfg(feature = "pure-rust")]
@@ -30,6 +32,7 @@ impl InvalidToken {
             Self::Symbol => "symbol",
             Self::ZeroWidth => "zero-width token",
             Self::Range => "token range",
+            Self::ScannerState => "external scanner state above 1024 bytes",
         }
     }
 }

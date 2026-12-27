@@ -1,3 +1,4 @@
+use super::c_scanner::{CScanner, ScannerBuild};
 #[cfg(debug_assertions)]
 use super::open_builder_debug_file;
 use super::vector_fields::{PreparedFields, VectorOrigins};
@@ -7,7 +8,7 @@ use adze_glr_core::{
     build_lr1_automaton_with_steps,
 };
 use adze_ir::{Grammar, Symbol, SymbolId};
-use adze_tablegen::{AbiLanguageBuilder, NodeTypesGenerator, TypedCstGenerator};
+use adze_tablegen::{AbiLanguageBuilder, NodeTypesGenerator, ScannerSource, TypedCstGenerator};
 use anyhow::{Context, Result};
 use proc_macro2::TokenStream;
 use std::fs;
@@ -23,6 +24,9 @@ pub(super) struct BuildPipeline {
     vectors: VectorOrigins,
     /// Precedence of each step, when the grammar declares it.
     steps: Option<StepPrecedences>,
+    c_scanner: Option<CScanner>,
+    /// Type alias marked `#[adze::external_scanner]`.
+    rust_scanner: Option<String>,
     // Only debug builds write traces.
     #[cfg_attr(not(debug_assertions), allow(dead_code))]
     trace_file: bool,
@@ -47,6 +51,7 @@ pub(super) struct GeneratedParser {
     directory: PathBuf,
     source: Vec<u8>,
     artifacts: Option<(BuildPipeline, BuildTable)>,
+    c_scanner: Option<CScanner>,
 }
 
 impl GeneratedParser {
@@ -71,6 +76,9 @@ impl GeneratedParser {
                 self.result.parser_path
             )
         })?;
+        if let Some(scanner) = &self.c_scanner {
+            scanner.compile(&self.directory)?;
+        }
         Ok(self.result)
     }
 }
@@ -89,6 +97,8 @@ impl BuildPipeline {
             options,
             vectors: VectorOrigins::default(),
             steps: None,
+            c_scanner: None,
+            rust_scanner: None,
             trace_file: true,
         };
         // Imported IR can exceed both the name domain and the native
@@ -114,7 +124,23 @@ impl BuildPipeline {
         let (grammar, vectors) = super::grammar_from_value(value)?;
         let mut pipeline = Self::new(grammar, options)?;
         pipeline.vectors = vectors;
+        pipeline.rust_scanner = value
+            .get(crate::expansion::RUST_SCANNER_KEY)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
         Ok(pipeline)
+    }
+
+    /// Use the grammar's C scanner if one of the directories has it.
+    pub(super) fn with_c_scanner(
+        mut self,
+        directories: &[PathBuf],
+        build: ScannerBuild,
+    ) -> Result<Self> {
+        if !self.grammar.externals.is_empty() && self.rust_scanner.is_none() {
+            self.c_scanner = CScanner::find(directories, &self.grammar_name, build)?;
+        }
+        Ok(self)
     }
 
     /// Skip the trace file that `ADZE_DEBUG_FILE` asks for.
@@ -196,6 +222,7 @@ impl BuildPipeline {
             result,
             directory,
             source,
+            c_scanner: self.c_scanner.take(),
             artifacts: self.options.emit_artifacts.then_some((self, table)),
         })
     }
@@ -502,7 +529,12 @@ impl BuildPipeline {
         parse_table: &ParseTable,
         first_follow: &FirstFollowSets,
     ) -> Result<TokenStream> {
-        let builder = AbiLanguageBuilder::new(&self.grammar, parse_table);
+        let scanner = match (&self.rust_scanner, &self.c_scanner) {
+            (Some(name), _) => ScannerSource::Rust(name.clone()),
+            (None, Some(_)) => ScannerSource::C,
+            (None, None) => ScannerSource::Registered,
+        };
+        let builder = AbiLanguageBuilder::new(&self.grammar, parse_table).with_scanner(scanner);
         // The intermediate form indexes its entries with u16. The generated
         // module does not, so a larger grammar is packed from the automaton.
         let limit = usize::from(u16::MAX);

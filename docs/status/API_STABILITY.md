@@ -153,7 +153,7 @@ The main user-facing crate. Re-exports `adze-macro` proc-macros at the top level
 > **Generated extraction in 0.10.0 (#1474, #1480)**
 > The existing non-exhaustive `errors::ParseErrorReason` gains
 > `RecursionLimit { depth: usize, limit: usize }`. The public
-> `extract_budget::TYPED_EXTRACTION_DEPTH_LIMIT` is 256. A generated root
+> `extract_budget::TYPED_EXTRACTION_DEPTH_LIMIT` is 1,024. A generated root
 > starts at zero. Each generated struct or enum inside it adds a level.
 > Transparent wrappers and list length add none. Generated `try_extract`
 > reports conversion, missing-node and depth errors even for grammars with

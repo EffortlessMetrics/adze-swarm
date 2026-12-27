@@ -93,16 +93,34 @@ pub fn lex_generated_internal_at(
     pos: usize,
     mode: LexMode,
 ) -> Result<Option<NextToken>, StreamingInternalLexError> {
-    checked_internal_at(
-        language,
-        input,
-        pos,
-        mode,
-        LexContext::SingleStep,
-        Adjacency::new(language),
-        |_, _| {},
-    )
-    .map_err(CandidateError::public_error)
+    let context = LexContext::SingleStep;
+    let trivia = Trivia::new(Adjacency::new(language), Extras::Skip);
+    checked_internal_at(language, input, pos, mode, context, trivia, |_, _| {})
+        .map_err(CandidateError::public_error)
+}
+
+/// What to do with an extra in front of the next token.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Extras {
+    /// Step over it.
+    Skip,
+    /// Return it, so that an external scanner can look at what follows it.
+    Return,
+}
+
+/// What came before the next token, and what to do with more of it.
+#[derive(Clone, Copy)]
+pub(crate) struct Trivia {
+    before: Adjacency,
+    extras: Extras,
+}
+
+impl Trivia {
+    /// `before` is the state at the position to lex. Callers compute it once
+    /// for each language.
+    pub(crate) fn new(before: Adjacency, extras: Extras) -> Self {
+        Self { before, extras }
+    }
 }
 
 fn checked_internal_at(
@@ -111,13 +129,17 @@ fn checked_internal_at(
     pos: usize,
     mode: LexMode,
     context: LexContext,
-    mut adjacency: Adjacency,
+    trivia: Trivia,
     mut skipped: impl FnMut(u16, std::ops::Range<usize>),
 ) -> Result<Option<NextToken>, CandidateError> {
     let lex_fn = language
         .lex_fn
         .ok_or(StreamingInternalLexError::MissingLexerFn)?;
     let source = input.as_bytes();
+    let Trivia {
+        before: mut adjacency,
+        extras,
+    } = trivia;
     let mut cursor = pos;
 
     // Positions use the driver's u32 vocabulary. Do not wrap an offset
@@ -147,7 +169,7 @@ fn checked_internal_at(
                     reason: other.detail(),
                 },
             })?;
-        if is_extra_symbol(language, symbol) {
+        if extras == Extras::Skip && is_extra_symbol(language, symbol) {
             skipped(symbol, start..end);
             adjacency.skip(source, start..end);
             cursor = end;
@@ -164,25 +186,23 @@ fn checked_internal_at(
 
 /// Successful exhaustion after recognized extras proves physical EOF.
 /// A no-match, including at a NUL byte, cannot produce this candidate.
-/// `skipped` receives each extra before the token. `adjacency` is the state
-/// at `pos`, which callers compute once for each language.
+/// `skipped` receives each extra, whether it is stepped over or returned.
 pub(crate) fn driver_candidate(
     language: &TSLanguage,
     input: &str,
     pos: usize,
     mode: LexMode,
-    adjacency: Adjacency,
-    skipped: impl FnMut(u16, std::ops::Range<usize>),
+    trivia: Trivia,
+    mut skipped: impl FnMut(u16, std::ops::Range<usize>),
 ) -> Result<NextToken, CandidateError> {
-    let token = checked_internal_at(
-        language,
-        input,
-        pos,
-        mode,
-        LexContext::GeneratedDriver,
-        adjacency,
-        skipped,
-    )?;
+    let context = LexContext::GeneratedDriver;
+    let token = checked_internal_at(language, input, pos, mode, context, trivia, &mut skipped)?;
+    if let Some(token) = &token
+        && let Ok(symbol) = u16::try_from(token.kind)
+        && is_extra_symbol(language, symbol)
+    {
+        skipped(symbol, token.start as usize..token.end as usize);
+    }
     let end = input.len() as u32; // checked_internal_at checked the full range
     Ok(token.unwrap_or(NextToken {
         kind: u32::from(language.eof_symbol),
@@ -206,13 +226,13 @@ pub fn make_generated_internal_streaming_lexer(
     // instead of the pre-extras position the driver reports.
     let failure_pos = std::rc::Rc::new(std::cell::Cell::new(None));
     let recorded = std::rc::Rc::clone(&failure_pos);
-    let adjacency = Adjacency::new(language);
+    let trivia = Trivia::new(Adjacency::new(language), Extras::Skip);
     let lexer = move |input: &str, pos: usize, mode: LexMode| match driver_candidate(
         language,
         input,
         pos,
         mode,
-        adjacency,
+        trivia,
         |_, _| {},
     ) {
         Ok(token) => {

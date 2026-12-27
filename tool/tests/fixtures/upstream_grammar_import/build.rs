@@ -54,8 +54,13 @@ fn main() {
 
     import(Path::new("wrapped.js"), &out);
     import(Path::new("trivia.js"), &out);
-    let trivia = adze_tool::grammar_js::evaluate_grammar_js(&read("trivia.js")).unwrap();
-    reference("trivia", &trivia.to_string(), &out);
+    // This also compiles and links the scanner beside the grammar.
+    import(Path::new("scanned.js"), &out);
+    for name in ["trivia", "scanned"] {
+        let source = read(&format!("{name}.js"));
+        let document = adze_tool::grammar_js::evaluate_grammar_js(&source).unwrap();
+        reference(name, &document.to_string(), &out);
+    }
 
     // The test passes the grammar.js files of the published crates.
     println!("cargo::rerun-if-env-changed=UPSTREAM_JSON");

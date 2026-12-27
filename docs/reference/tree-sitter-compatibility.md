@@ -202,8 +202,8 @@ every node kind, field, byte range and anonymous token agrees.
 | --- | --- | --- | --- |
 | JSON | yes | 293 of 294 valid files | The root starts at byte 0 when the file starts with a newline. |
 | Go | yes | 145 of 147 files | Empty raw strings have no content node. One tie in dynamic precedence selects another parse. |
-| JavaScript | yes | 41 of 120 files | `? :`, omitted semicolons, templates and regular expressions need the external scanner. |
-| Python | yes | none | Every line needs the external scanner. |
+| JavaScript | yes | 120 of 120 files | Nothing in this sample. |
+| Python | yes | 119 of 120 files | The literal `_` keeps quotes in its node kind, and two comments before a closing block are missing. |
 | Java | yes | 118 of 120 files | Two read `>>` at the end of nested generics as a shift ([#928](https://github.com/EffortlessMetrics/adze-swarm/issues/928)). |
 | C | yes | 42 of 47 valid files | Three choose a cast over a call in `(a)(b)`. Two end a preprocessor line before the empty line after it. |
 | CSS | yes | 64 of 107 files | Descendant selectors and the colon of a pseudo-class need the external scanner. |
@@ -234,9 +234,9 @@ comparison for JSON and for two grammars that combine the features below. Add
   and levels below the production. A conflict that remains is kept for the
   GLR driver even if `conflicts` does not list it. Tree-sitter reports it.
 - Enable the `glr` feature for a grammar with remaining conflicts.
-- External scanners are not called
-  ([#931](https://github.com/EffortlessMetrics/adze-swarm/issues/931)). A
-  token that the scanner shares with the grammar still comes from the lexer.
+- A C scanner beside the grammar file or in its `src` is compiled and called.
+  JavaScript and Python need theirs. External scanners remain
+  [Experimental](https://github.com/EffortlessMetrics/adze-swarm/issues/931).
 - `token.immediate` allows no whitespace and no line continuation in front.
   Tree-sitter ignores it for a pattern that matches exactly what the `word`
   token matches. Adze does not. `reserved` word sets are ignored.

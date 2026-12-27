@@ -132,7 +132,7 @@ for publication and install verification.
   or cannot start (#1594).
 - Build scripts generate parsers for large grammars in about half the time.
   The generated source is the same (#876).
-- Generated typed extraction now accepts up to 256 levels below the root.
+- Generated typed extraction now accepts up to 1,024 levels below the root.
   Deeper values return `ParseErrorReason::RecursionLimit` from `parse`,
   `try_extract` and document projections (#1474, #1480). Use the existing
   syntax document for deeper inputs. The legacy `Extract::extract` method

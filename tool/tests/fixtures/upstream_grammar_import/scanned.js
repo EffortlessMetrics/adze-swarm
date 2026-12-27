@@ -1,0 +1,21 @@
+// A grammar whose C scanner reads the text of a tag. Two rules compete for a
+// word, so the GLR driver runs the scanner between comments.
+module.exports = grammar({
+  name: 'scanned',
+  extras: $ => [/\s/, $.comment],
+  externals: $ => [$.text],
+  conflicts: $ => [[$.name, $.label]],
+  rules: {
+    source: $ => repeat(choice($.tag, $.call, $.mark, $.pair)),
+    tag: $ => seq('<', $.text, '>', optional($.suffix)),
+    suffix: _ => token.immediate(/[a-z]+/),
+    call: $ => seq($.name, '(', repeat($.tag), ')'),
+    mark: $ => seq($.label, ':'),
+    // Only the token after the second word tells a pair from a mark and a call.
+    pair: $ => seq($.name, ':', $.name),
+    name: $ => $._word,
+    label: $ => $._word,
+    _word: _ => /[a-z]+/,
+    comment: _ => token(seq('#', /[^\n]*/)),
+  },
+});
