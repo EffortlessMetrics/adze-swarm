@@ -67,7 +67,7 @@ pub mod ambiguous {
     pub struct Program {
         pub expression: Expression,
         #[adze::leaf(text = "|")]
-        _bar: (),
+        pub _bar: (),
         #[adze::repeat(non_empty = false)]
         #[adze::delimited(Comma)]
         #[adze::leaf(pattern = r"[a-z]+", transform = |s| s.to_owned())]

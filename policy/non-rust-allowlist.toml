@@ -336,16 +336,6 @@ reason = "Criterion baselines for performance regression detection."
 covered_by = ["cargo bench", "cargo xtask compare-baseline"]
 
 [[allow]]
-glob = "clippy-report/**"
-kind = "tooling_artifact"
-owner = "core/build"
-surface = "tooling"
-classification = "generated"
-reason = "Clippy quarantine reports surfaced in CI."
-covered_by = ["clippy-quarantine-report.yml"]
-generated_by = "cargo clippy"
-
-[[allow]]
 glob = "dashboard-template/**"
 kind = "dashboard_assets"
 owner = "core/perf"
@@ -714,15 +704,6 @@ surface = "ci"
 classification = "config"
 reason = "Codecov coverage upload configuration."
 covered_by = ["release/ci pipelines"]
-
-[[allow]]
-glob = ".clippy-quarantine"
-kind = "tooling_artifact"
-owner = "core/build"
-surface = "tooling"
-classification = "tooling"
-reason = "Clippy quarantine list consumed by clippy-quarantine-report.yml."
-covered_by = ["clippy-quarantine-report.yml"]
 
 # Conformance comparator and retained receipts (#977)
 [[allow]]
