@@ -25,7 +25,6 @@ owned_seams = [
     "tool/src/snapshots/adze_tool__tests__spanned_in_vec.snap",
 ]
 shared_seams = [
-    "runtime/src/document/vector_fields.rs",
     "macro/tests/pattern_leaf_native.rs",
     "common/src/lib.rs",
     "runtime/src/document/tree_builder.rs",
