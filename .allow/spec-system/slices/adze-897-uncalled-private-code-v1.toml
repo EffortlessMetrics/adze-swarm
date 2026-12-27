@@ -9,7 +9,6 @@ non_goals = ["No change to a public item, to dispatch or to parser output."]
 return_conditions = ["Rerun the legacy parser tests when GLRParser or IncrementalGLRParser changes."]
 owned_seams = ["runtime/src/glr_parser/parse_stack.rs"]
 shared_seams = [
-    "docs/status/api-snapshot/release-index.json",
     "runtime/src/glr_incremental.rs",
     "runtime/src/glr_lexer.rs",
     "runtime/src/glr_parser.rs",
