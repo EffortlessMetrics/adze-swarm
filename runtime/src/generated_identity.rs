@@ -123,9 +123,17 @@ impl NativeLanguageIdentityV1 {
         language: &'static TSLanguage,
     ) -> Result<adze_glr_core::ParseTable, NativeIdentityError> {
         self.validate_for(language)?;
+        Ok(self.decode_validated(language))
+    }
+
+    /// Decode after [`Self::validate_for`] accepted `language`.
+    pub(crate) fn decode_validated(
+        &self,
+        language: &'static TSLanguage,
+    ) -> adze_glr_core::ParseTable {
         let mut table =
             crate::decoder::decode_parse_table_with_start(language, SymbolId(self.analysis_start));
         table.grammar.document_start_symbol = Some(SymbolId(self.document_start));
-        Ok(table)
+        table
     }
 }

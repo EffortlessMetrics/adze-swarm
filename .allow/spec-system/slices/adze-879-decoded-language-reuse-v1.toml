@@ -1,0 +1,34 @@
+schema_version = "2.0"
+id = "adze.slice.879.decoded-language-reuse.v1"
+generation = 1
+source_issue = "issue:879"
+design_reference = "ADZE-SPEC-0003#selected-tree-storage"
+change_class = "behavior_change"
+claim_boundary = "Decode and validate each immutable generated language once per program and share the decoded table and document language metadata between parses. Engine selection, trees, diagnostics, metadata and refusals are unchanged."
+non_goals = ["No parser engine, native ABI, per-parse GLR table preparation, public API, performance threshold or support tier change."]
+return_conditions = ["Repeat the decoded language, identity and engine dispatch tests when table decoding, native identity, descriptor validation or generated entry points change."]
+owned_seams = [
+    ".allow/spec-system/slices/adze-879-decoded-language-reuse-v1.toml",
+    "runtime/src/__private/decoded_language.rs",
+    "runtime/tests/decoded_language_reuse.rs",
+]
+shared_seams = [
+    "runtime/src/__private.rs",
+    "runtime/src/document.rs",
+    "runtime/src/document/runtime_metadata.rs",
+    "runtime/src/document/tree_builder/tests/phases.rs",
+    "runtime/src/generated_identity.rs",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0003#selected-tree-storage"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

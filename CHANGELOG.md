@@ -122,6 +122,8 @@ for publication and install verification.
   Clippy on the seven core crates. The default command still checks the
   workspace with all features. Both modes return an error if Clippy fails
   or cannot start (#1594).
+- Build scripts generate parsers for large grammars in about half the time.
+  The generated source is the same (#876).
 - Generated typed extraction now accepts up to 256 levels below the root.
   Deeper values return `ParseErrorReason::RecursionLimit` from `parse`,
   `try_extract` and document projections (#1474, #1480). Use the existing
@@ -155,9 +157,17 @@ for publication and install verification.
   nest at most 128 levels, match any number of siblings, and no longer double
   in size for each nested field. `parse_sexpr` and the JSON tree serializers accept
   1,024 levels and return an error for deeper input.
+- Conflicted grammars parse much longer ambiguous input. The streaming GLR
+  driver kept a separate stack for every parse and refused at 1,024, so a sum
+  of nine operands without precedence failed. Equal stacks are now shared, and
+  that sum parses up to about 180 operands. A document lists at most 1,024
+  alternatives. Direct users of `Forest` can see fewer roots; see
+  [API stability](./docs/status/API_STABILITY.md) (#858).
 - `adze init` accounts for `--output` in its next steps and handles
   mixed-case and hyphenated project names. [`adze doctor`](./cli/README.md#inspecting-a-project)
   explains what to do when a new project has no lockfile (#1532, #1544).
+- `adze parse` works when the grammar is in `src/lib.rs` and other modules
+  refer to it with `crate::` paths. It used to stop with an unresolved import.
 - [`adze build --watch`](./cli/README.md#generating-parsers) picks up edits to
   sibling modules. After the first successful build, a grammar error leaves
   the previous parser in place and the watcher running. `adze doc` follows
