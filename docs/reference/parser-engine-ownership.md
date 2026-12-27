@@ -148,6 +148,23 @@ leaves out that derivation and marks the node. A complete parse that uses a
 marked node has infinitely many trees, and the driver refuses it with
 `parse aborted: reduction cycle`.
 
+### Tokens per stack
+
+Stacks at one position can expect different tokens. In `List<List<T>> x;`, a
+stack inside type arguments expects `>`, while an expression stack expects
+`>>`. Each stack reads the token of its own lex mode, so both readings
+continue. The longest token goes first, and the other stacks lex again at the
+same position. Stacks that read different tokens join again when they reach
+one position in one parser state. Within one state, the longest match still
+wins.
+
+What one stack reads does not depend on the others, with two exceptions. A
+zero-width scanner token goes before the others' tokens. A scanner that cannot
+save its state is shared by all stacks.
+
+A stack that has no token, or no action for it, ends. If no stack can use any token,
+recovery and the error start from all of them and the longest token.
+
 ### Streaming rule identity and selected roots
 
 Two rules can have the same left side and width while giving their

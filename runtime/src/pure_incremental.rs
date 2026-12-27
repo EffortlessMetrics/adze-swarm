@@ -5,7 +5,7 @@
 //!
 //! The parser finds the edit by comparing the previous source with the new
 //! one. It reuses nodes when the previous tree came from the same language
-//! and an unmodified [`ParseResult`](crate::pure_parser::ParseResult) of [`IncrementalParser`]
+//! and an unmodified [`ParseResult`] of [`IncrementalParser`]
 //! or of a [`Parser`] method that accepts a previous tree. A tree from
 //! another parse method, and any tree of a language with an external scanner,
 //! is parsed in full. [`last_parse_status`] reports which happened.
@@ -14,6 +14,7 @@
 //! and the changes can end up in the new tree. Pass `None` instead.
 //!
 //! [`IncrementalParser`]: crate::pure_incremental::IncrementalParser
+//! [`ParseResult`]: crate::pure_parser::ParseResult
 //! [`Parser`]: crate::pure_parser::Parser
 //! [`last_parse_status`]: crate::pure_incremental::IncrementalParser::last_parse_status
 #![cfg_attr(feature = "strict_docs", allow(missing_docs))]
