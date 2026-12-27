@@ -18,7 +18,6 @@ shared_seams = [
     "runtime/src/lib.rs",
     "runtime/tests/generated_engine_execution.rs",
     "glr-core/src/driver.rs",
-    "glr-core/src/parse_table.rs",
     "glr-core/tests/parser_driver_tests.rs",
     "tool/tests/native_start_identity.rs",
     "tool/tests/fixtures/native_start_identity/build.rs",

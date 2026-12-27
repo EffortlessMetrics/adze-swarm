@@ -289,83 +289,6 @@ impl ParseTable {
         &self.action_table[s][col]
     }
 
-    fn declared_extra(&self, symbol: SymbolId) -> bool {
-        self.extras.contains(&symbol) || self.grammar.extras.contains(&symbol)
-    }
-
-    /// Column for a terminal edge before and after a layout conversion.
-    /// A compact GOTO can reuse an ACTION column for a nonterminal. It
-    /// does not carry a terminal edge in that slot.
-    fn terminal_columns(&self, symbol: SymbolId) -> Option<(usize, usize)> {
-        let &mapped = self.symbol_to_index.get(&symbol)?;
-        if !self.is_terminal(symbol)
-            || symbol == self.eof_symbol
-            || self.index_to_symbol.get(mapped) != Some(&symbol)
-            || self.nonterminal_to_index.contains_key(&symbol)
-            || self.nonterminal_to_index.values().any(|&col| col == mapped)
-        {
-            return None;
-        }
-        let direct = usize::from(symbol.0);
-        Some(match self.goto_indexing {
-            GotoIndexing::NonterminalMap => (mapped, direct),
-            GotoIndexing::DirectSymbolId => (direct, mapped),
-        })
-    }
-
-    /// The builder adds automatic shifts where there was no shift in
-    /// the LR item sets. A recursive production can also shift to itself.
-    /// Only the semantic shift has a retained terminal transition. Zero
-    /// denotes padding in these rows, never a real incoming edge to start.
-    pub(crate) fn automatic_extra_shift(
-        &self,
-        from: StateId,
-        symbol: SymbolId,
-        to: StateId,
-    ) -> bool {
-        if to != from || !self.declared_extra(symbol) {
-            return false;
-        }
-        let edge = self
-            .terminal_columns(symbol)
-            .and_then(|(column, _)| self.goto_table.get(usize::from(from.0))?.get(column));
-        matches!(from.0, 0 | u16::MAX) || edge != Some(&from)
-    }
-
-    /// Preserve only the self-edges needed for extra disambiguation. A
-    /// sparse terminal ID with no such edge must not widen a direct table.
-    fn remapped_extra_loops(&self) -> Vec<(StateId, usize)> {
-        let mut edges = Vec::new();
-        for &symbol in self.grammar.extras.iter().chain(&self.extras) {
-            let Some((source, destination)) = self.terminal_columns(symbol) else {
-                continue;
-            };
-            for (index, row) in self.goto_table.iter().enumerate().skip(1) {
-                if let Some(&state) = row.get(source)
-                    && state.0 != u16::MAX
-                    && usize::from(state.0) == index
-                {
-                    edges.push((state, destination));
-                }
-            }
-        }
-        edges
-    }
-
-    fn restore_extra_loops(&mut self, edges: Vec<(StateId, usize)>) {
-        for (state, column) in edges {
-            // Each source state was read above and remapping includes
-            // every destination column in its computed width.
-            if let Some(target) = self
-                .goto_table
-                .get_mut(usize::from(state.0))
-                .and_then(|row| row.get_mut(column))
-            {
-                *target = state;
-            }
-        }
-    }
-
     /// Get goto state for a nonterminal.
     ///
     /// Returns the target state after reducing to `nt` in the given `state`,
@@ -395,13 +318,6 @@ impl ParseTable {
     /// ```
     #[inline]
     pub fn goto(&self, state: StateId, nt: SymbolId) -> Option<StateId> {
-        // A retained terminal shift is not a nonterminal transition.
-        if self.goto_indexing == GotoIndexing::DirectSymbolId
-            && self.declared_extra(nt)
-            && self.terminal_columns(nt).is_some()
-        {
-            return None;
-        }
         let s = state.0 as usize;
         let col = match self.goto_indexing {
             GotoIndexing::NonterminalMap => *self.nonterminal_to_index.get(&nt)?,
@@ -534,12 +450,11 @@ impl ParseTable {
         if matches!(self.goto_indexing, GotoIndexing::DirectSymbolId) {
             return self;
         }
-        let extra_loops = self.remapped_extra_loops();
+        // Establish the max symbol id we need to size rows
         let max_sym = self
             .nonterminal_to_index
             .keys()
             .map(|s| s.0 as usize)
-            .chain(extra_loops.iter().map(|&(_, col)| col))
             .max()
             .unwrap_or(0);
         let new_width = max_sym + 1;
@@ -560,7 +475,6 @@ impl ParseTable {
             }
             *row = new_row;
         }
-        self.restore_extra_loops(extra_loops);
         self.goto_indexing = GotoIndexing::DirectSymbolId;
         self
     }
@@ -571,12 +485,11 @@ impl ParseTable {
         if matches!(self.goto_indexing, GotoIndexing::NonterminalMap) {
             return self;
         }
-        let extra_loops = self.remapped_extra_loops();
+        // Compute width for the map layout
         let width = self
             .nonterminal_to_index
             .values()
             .copied()
-            .chain(extra_loops.iter().map(|&(_, col)| col))
             .max()
             .unwrap_or(0)
             + 1;
@@ -598,7 +511,6 @@ impl ParseTable {
             }
             *row = new_row;
         }
-        self.restore_extra_loops(extra_loops);
         self.goto_indexing = GotoIndexing::NonterminalMap;
         self
     }

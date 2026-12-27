@@ -5,7 +5,8 @@ use crate::lexical_commitment::{CandidateOrigin, TokenCandidate, select_global_l
 use crate::parse_forest::{ERROR_SYMBOL, ForestAlternative, ForestNode, ParseForest};
 use crate::{Action, ParseTable, RuleId, StateId, SymbolId};
 use smallvec::SmallVec;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
 #[cfg(feature = "perf_counters")]
 use crate::perf;
@@ -165,6 +166,8 @@ pub struct Driver<'t> {
     /// LR tables used by the driver
     #[allow(dead_code)]
     tables: &'t ParseTable,
+    /// Only needed when a declared extra shifts to the current state.
+    required_extra_loops: OnceLock<HashSet<(StateId, SymbolId)>>,
     /// Last committed input boundary. Also used for token-stream EOF
     /// failure positions when the forest carries no source text.
     last_token_end: usize,
@@ -392,6 +395,7 @@ impl<'t> Driver<'t> {
 
         Self {
             tables,
+            required_extra_loops: OnceLock::new(),
             last_token_end: 0,
             stack_limit_byte: None,
             #[cfg(feature = "glr_telemetry")]
@@ -420,9 +424,73 @@ impl<'t> Driver<'t> {
         self.last_token_end
     }
 
+    fn declared_extra(&self, symbol: SymbolId) -> bool {
+        self.tables.extras.contains(&symbol) || self.tables.grammar.extras.contains(&symbol)
+    }
+
+    /// The builders insert a self-shift for trivia only where no LR shift
+    /// exists. A real self-shift on t must advance some A → • t β in
+    /// this state's closure. Otherwise the minimum dot in its kernel
+    /// would strictly advance, so it could not be the same state.
+    ///
+    /// Find that closure using nonterminal transitions, which survive
+    /// both layouts and older serialized tables. GOTO(state, A) advances
+    /// the item that calls A. Its target must have a real continuation:
+    /// an unproductive suffix with empty FIRST need not expand A. A
+    /// state entered on a nonterminal cannot also be entered on a
+    /// terminal, so a self-shift there can only be automatic.
+    fn collect_required_extra_loops(&self) -> HashSet<(StateId, SymbolId)> {
+        let table = self.tables;
+        let mut required = HashSet::new();
+        let mut examined = HashSet::new();
+        for rule in table.grammar.all_rules() {
+            let Some(adze_ir::Symbol::Terminal(t) | adze_ir::Symbol::External(t)) =
+                rule.rhs.first()
+            else {
+                continue;
+            };
+            if !self.declared_extra(*t) || !examined.insert((rule.lhs, *t)) {
+                continue;
+            }
+            for index in 1..table.goto_table.len().min(usize::from(u16::MAX)) {
+                let state = StateId(index as u16);
+                let Some(next) = table.goto(state, rule.lhs).filter(|id| id.0 != 0) else {
+                    continue;
+                };
+                if !leaf_actions(table.actions(state, *t))
+                    .any(|a| matches!(a, Action::Shift(to) if *to == state))
+                {
+                    continue;
+                }
+                if let Some(row) = table.action_table.get(usize::from(next.0))
+                    && row
+                        .iter()
+                        .flat_map(|cell| leaf_actions(cell))
+                        .any(|a| match a {
+                            Action::Shift(to) => *to != next,
+                            _ => a.uses_lookahead(),
+                        })
+                {
+                    required.insert((state, *t));
+                }
+            }
+        }
+        required
+    }
+
+    fn automatic_extra_shift(&self, state: StateId, symbol: SymbolId, to: StateId) -> bool {
+        to == state
+            && self.declared_extra(symbol)
+            && (state.0 == 0
+                || !self
+                    .required_extra_loops
+                    .get_or_init(|| self.collect_required_extra_loops())
+                    .contains(&(state, symbol)))
+    }
+
     fn expects_lookahead(&self, state: StateId, symbol: SymbolId, action: &Action) -> bool {
         match action {
-            Action::Shift(to) => !self.tables.automatic_extra_shift(state, symbol, *to),
+            Action::Shift(to) => !self.automatic_extra_shift(state, symbol, *to),
             Action::Fork(actions) => actions
                 .iter()
                 .any(|branch| self.expects_lookahead(state, symbol, branch)),
@@ -1193,10 +1261,7 @@ impl<'t> Driver<'t> {
         let mut next = stack.clone();
         next.pos = span.1;
         // Preserve the scanner update and cursor even without an RHS child.
-        if self
-            .tables
-            .automatic_extra_shift(stack.top_state()?, symbol, target)
-        {
+        if self.automatic_extra_shift(stack.top_state()?, symbol, target) {
             return Ok(next);
         }
         let node = Self::push_terminal_with_meta_static(state, symbol, span, Default::default());

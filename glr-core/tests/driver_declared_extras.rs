@@ -38,7 +38,7 @@ fn tables() -> impl Iterator<Item = ParseTable> {
             *id = after;
         }
     }
-    [grammar, sparse]
+    let layouts = [grammar, sparse]
         .into_iter()
         .flat_map(|grammar| {
             let sets = FirstFollowSets::compute(&grammar).unwrap();
@@ -55,7 +55,38 @@ fn tables() -> impl Iterator<Item = ParseTable> {
             let layouts =
                 layouts.map(|table| ParseTable::from_bytes(&table.to_bytes().unwrap()).unwrap());
             layouts
-        })
+        });
+    #[cfg(feature = "serialization")]
+    let layouts = layouts.chain(previous_tables());
+    layouts
+}
+
+// Frozen v2 postcard from the canonical builder followed by
+// remap_goto_to_direct_symbol_id() at c4702178b637d821c3631e2cb45218bdaf65b17f.
+// It has no terminal columns carrying self-edges. Do not regenerate it
+// through the current remapper when testing a previous consumer.
+#[cfg(feature = "serialization")]
+fn previous_tables() -> [ParseTable; 2] {
+    const DIRECT_V2: &[u8] = &[
+        2, 244, 2, 10, 5, 0, 1, 0, 1, 0, 1, 0, 2, 0, 5, 0, 1, 0, 4, 0, 1, 0, 5, 0, 5, 1, 1, 1, 1,
+        0, 2, 0, 0, 0, 5, 1, 2, 1, 0, 3, 0, 0, 0, 5, 0, 1, 0, 4, 0, 1, 0, 5, 0, 5, 0, 1, 0, 5, 1,
+        1, 1, 0, 0, 5, 0, 1, 0, 6, 1, 0, 8, 0, 0, 5, 0, 1, 0, 7, 1, 0, 9, 0, 0, 5, 1, 1, 0, 1, 0,
+        8, 0, 0, 0, 5, 0, 1, 0, 9, 1, 1, 0, 0, 0, 10, 5, 0, 0, 0, 0, 3, 5, 0, 0, 0, 0, 6, 5, 0, 0,
+        0, 0, 0, 5, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 7, 5, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 5, 0, 0,
+        0, 0, 0, 5, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 4, 1, 116, 1, 0, 0, 1, 1, 0, 1, 1, 120, 1, 0,
+        0, 1, 0, 0, 2, 1, 121, 1, 0, 0, 1, 0, 0, 3, 1, 115, 1, 1, 0, 0, 0, 0, 4, 10, 5, 5, 1, 1, 2,
+        2, 3, 3, 4, 4, 5, 0, 5, 5, 1, 2, 3, 4, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 4, 3, 4, 1, 1,
+        4, 4, 1, 5, 4, 15, 114, 101, 99, 117, 114, 115, 105, 118, 101, 95, 101, 120, 116, 114, 97,
+        1, 4, 2, 4, 3, 0, 1, 1, 4, 0, 2, 0, 0, 0, 0, 4, 1, 0, 3, 0, 0, 0, 1, 3, 1, 1, 116, 0, 1,
+        116, 0, 2, 1, 120, 0, 1, 120, 0, 3, 1, 121, 0, 1, 121, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 2, 0,
+        0, 1, 1, 0, 4, 1, 1, 116, 2, 1, 120, 3, 1, 121, 4, 1, 115, 0, 0, 0, 1, 4, 0, 0, 0, 0, 0, 0,
+        4, 0, 10, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 2, 0, 2, 0, 2, 0, 1, 0, 2, 0, 0, 2, 0, 0, 2, 0, 0,
+        0, 0, 0,
+    ];
+    let old = ParseTable::from_bytes(DIRECT_V2).unwrap();
+    assert_eq!(old.to_bytes().unwrap(), DIRECT_V2);
+    let mapped = old.clone().remap_goto_to_nonterminal_map();
+    [old, mapped]
 }
 
 #[test]
@@ -224,6 +255,45 @@ fn expectations_distinguish_required_shifts_from_automatic_extras() {
                     "{source} {route} mirrored={mirror}"
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn an_unexpanded_rule_cannot_make_a_trivia_shift_required() {
+    // FIRST(dead) is empty. After the first t, GOTO(prefix) exists,
+    // but closure does not predict prefix → • t in this state.
+    let grammar = GrammarBuilder::new("unexpanded_prefix")
+        .token("t", "t")
+        .token("x", "x")
+        .extra("t")
+        .rule("s", vec!["t", "prefix", "dead"])
+        .rule("s", vec!["t", "x"])
+        .rule("prefix", vec!["t"])
+        .rule("dead", vec!["dead"])
+        .start("s")
+        .build();
+    let sets = FirstFollowSets::compute(&grammar).unwrap();
+    let canonical = build_lr1_automaton(&grammar, &sets).unwrap();
+    for table in [
+        canonical.clone(),
+        canonical.remap_goto_to_direct_symbol_id(),
+    ] {
+        for (route, result) in routes(&table, "tttx") {
+            let forest = result.unwrap_or_else(|e| panic!("{route}: {e}"));
+            let view = forest.view();
+            let [root] = view.roots() else {
+                panic!("one root")
+            };
+            let positions = view
+                .best_children(*root)
+                .iter()
+                .map(|&id| {
+                    let span = view.span(id);
+                    span.start..span.end
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(positions, [0..1, 3..4], "{route}");
         }
     }
 }
