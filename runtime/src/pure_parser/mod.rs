@@ -31,7 +31,7 @@ mod types;
 pub(crate) mod work_budget_tests;
 
 use crate::external_scanner::generated::{LanguageScanner, StateError};
-use crate::lex::native_callback::{InvalidToken, LexContext, lex_once};
+use crate::lex::native_callback::{Adjacency, InvalidToken, LexContext, lex_once};
 use helpers::{advance_point, append_sentinel, subtree_to_node_with};
 use progress::ProgressBudget;
 #[cfg(feature = "glr")]
@@ -557,6 +557,7 @@ impl Parser {
         self.lexer = Some(Lexer {
             input: append_sentinel(source),
             context,
+            adjacency: self.language().map(Adjacency::new).unwrap_or_default(),
             position: 0,
             external: scanned.map(|language| {
                 let scanner = LanguageScanner::new(language);
@@ -628,6 +629,9 @@ impl Parser {
             self.discard_stack_iteratively();
             let start = Point { row: 0, column: 0 };
             self.stack.push(StackEntry::base(0, 0, start));
+            if let Some(lexer) = &mut self.lexer {
+                lexer.adjacency.restart(0, false);
+            }
         }
         self.invalid_lexer_result = None;
         let mut trusted = true;
@@ -705,10 +709,18 @@ impl Parser {
                 }
             }
 
+            let separated = |lexer: &Lexer| lexer.adjacency.separated(position);
+            let separated = self.lexer.as_ref().is_some_and(separated);
             if let Some(found) = cursor
                 .as_deref_mut()
-                .and_then(|cursor| cursor.find(current_state, position))
+                .and_then(|cursor| cursor.find(current_state, separated, position))
             {
+                if let Some(extra) = found.pending.last()
+                    && let Some(lexer) = &mut self.lexer
+                {
+                    let range = extra.start_byte..extra.end_byte;
+                    lexer.adjacency.skip(source, range);
+                }
                 position = found.position;
                 point = found.point;
                 self.stack.push(StackEntry {
@@ -759,6 +771,9 @@ impl Parser {
 
                 // Create a subtree for the extra token
                 let token_end = position + token.length;
+                if let Some(lexer) = &mut self.lexer {
+                    lexer.adjacency.skip(source, position..token_end);
+                }
                 let end_point = advance_point(point, &source[position..token_end]);
                 self.commit_external_state(&token);
                 let extra = Subtree {
@@ -878,6 +893,7 @@ impl Parser {
                         promoted_from: None,
                         reuse: record.then(|| {
                             let mut reuse = NodeReuse::new(current_state, next_state);
+                            reuse.separated = separated;
                             reuse.ahead = NodeReuse::ahead_of(token_end, token.settled);
                             Box::new(reuse)
                         }),
@@ -1009,7 +1025,14 @@ impl Parser {
                         Repair::Insert(symbol) => (self.stack.len(), position, vec![symbol]),
                         Repair::Replace(symbol) => (self.stack.len(), end_byte, vec![symbol]),
                         Repair::Complete(symbols) => (self.stack.len(), position, symbols),
-                        Repair::Discard { keep, resume } => (keep, resume, Vec::new()),
+                        Repair::Discard {
+                            keep,
+                            resume,
+                            adjacency,
+                        } => {
+                            self.set_adjacency(adjacency);
+                            (keep, resume, Vec::new())
+                        }
                         Repair::DropSeparator => (self.stack.len() - 1, position, Vec::new()),
                         Repair::Stop => {
                             // Keep the fact that input was missing here.
@@ -1174,7 +1197,12 @@ impl Parser {
             // The parser's sentinel is outside the callback's source. A
             // real trailing NUL remains available to the generated lexer.
             let source = &lexer.input[..lexer.input.len() - 1];
-            let Some((symbol, end)) = lex_once(lex_fn, source, position, lex_mode) else {
+            let Some((symbol, end)) = lex_once(
+                lex_fn,
+                source,
+                position,
+                lexer.adjacency.mode(lex_mode, position),
+            ) else {
                 return Token::invalid(language.eof_symbol, &source[position..]);
             };
             if let Err(error) = lexer.context.check(language, source, position, symbol, end) {
@@ -1892,6 +1920,16 @@ impl Parser {
             Self::include_child_bounds(&mut parent);
         }
         if settled.is_some() {
+            // An empty child does not show what came before the text.
+            let first = if elide_unary {
+                parent.reuse.as_deref()
+            } else {
+                let mut children = parent.children.iter();
+                children
+                    .find(|child| child.end_byte > child.start_byte)
+                    .and_then(|child| child.reuse.as_deref())
+            };
+            let separated = first.is_some_and(|reuse| reuse.separated);
             if elide_unary {
                 // The promoted node replaces its wrapper.
                 nodes = parent.reuse.as_ref().map_or(0, |reuse| reuse.nodes);
@@ -1908,6 +1946,7 @@ impl Parser {
                     reuse.promoted_from = parent.promoted_from;
                     reuse.ahead = NodeReuse::ahead_of(parent.end_byte, decided);
                     reuse.gap = gap;
+                    reuse.separated = separated;
                     reuse.nodes = nodes;
                     reuse.kept = kept;
                     Some(Box::new(reuse))
@@ -2524,6 +2563,7 @@ mod tests {
             parser.lexer = Some(Lexer {
                 input: append_sentinel(source.as_bytes()),
                 context: LexContext::GeneratedDriver,
+                adjacency: Adjacency::new(language),
                 position: 0,
                 external: None,
             });

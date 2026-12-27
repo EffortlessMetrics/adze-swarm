@@ -1,6 +1,8 @@
 //! Evaluate the JavaScript that real `grammar.js` files contain.
-use adze_tool::grammar_js::evaluate_grammar_js;
-use adze_tool::pure_rust_builder::{BuildOptions, build_parser_from_grammar_js};
+use adze_tool::grammar_js::{evaluate_grammar_js, evaluate_grammar_js_file};
+use adze_tool::pure_rust_builder::{
+    BuildOptions, build_parser_from_grammar_js, build_parser_from_grammar_json,
+};
 use serde_json::{Value, json};
 
 fn rules(source: &str) -> Value {
@@ -78,6 +80,14 @@ fn helpers_constants_and_array_methods_run() {
             "choice(...Object.keys(both).map((op) => { return op.concat('='); }))"
         ),
         choice
+    );
+    // `flatMap` copies the items before the callback runs again.
+    assert_eq!(
+        rule(
+            "const seen = [];",
+            "choice(...['+', '-'].flatMap(op => { seen.push(op); return seen; }))"
+        ),
+        json!({"type": "CHOICE", "members": [string("+"), string("+"), string("-")]})
     );
     // A function declaration is visible above its own text.
     assert_eq!(
@@ -191,6 +201,10 @@ fn unsupported_source_names_its_line() {
     for (body, expected) in [
         ("$.absent", "absent"),
         ("grammar(1)", "grammar"),
+        (
+            "grammar({ name: 'u', rules: { b: $ => 'b' } })",
+            "by a rule of another grammar",
+        ),
         ("seq('a', undefined)", "undefined"),
     ] {
         let error = refusal(&format!(
@@ -411,4 +425,544 @@ fn rule_names_cannot_shadow_module_imports() {
     assert!(module.contains("pub struct SyntaxNodeSymbol"));
     assert!(!module.contains("pub struct SyntaxNode<"));
     assert!(!module.contains("pub struct Vec<"));
+}
+
+#[test]
+fn default_exports_computed_members_and_typeof_follow_javascript() {
+    let document = evaluate_grammar_js(
+        "export default grammar({ name: 't', rules: { start: $ => 'a' } });\nfunction late() {}",
+    );
+    assert_eq!(document.unwrap()["rules"]["start"], string("a"));
+    for (source, expected) in [
+        ("export const a = 1;", "line 1: only `export default`"),
+        ("if (true) { export default 1; }", "line 1: `export`"),
+        (
+            "module.exports = 1;\nexports.a = 2;",
+            "line 2: `exports` is no longer",
+        ),
+        (
+            "export default 1;\nmodule.exports = 2;",
+            "module.exports is assigned twice",
+        ),
+        (
+            "module.exports.a = 1;\nexport default 2;",
+            "line 2: module.exports is assigned twice",
+        ),
+    ] {
+        let error = refusal(source);
+        assert!(error.contains(expected), "{source}: {error}");
+    }
+
+    let side = |operator: &str| {
+        rule(
+            &format!("const op = '{operator}';"),
+            "prec[op === '**' ? 'right' : 'left'](2, 'a')",
+        )["type"]
+            .clone()
+    };
+    assert_eq!(side("**"), "PREC_RIGHT");
+    assert_eq!(side("+"), "PREC_LEFT");
+    assert_eq!(
+        rule("", "token['immediate']('a')")["type"],
+        "IMMEDIATE_TOKEN"
+    );
+    let error = refusal(
+        "module.exports = grammar({ name: 't', rules: { a: $ =>\n prec['up'](1, 'a') } });",
+    );
+    assert!(
+        error.contains("line 2") && error.contains("prec.up"),
+        "{error}"
+    );
+
+    for (value, expected) in [
+        ("'x'", "string"),
+        ("1", "number"),
+        ("!0", "boolean"),
+        ("undefined", "undefined"),
+        ("missing", "undefined"),
+        ("null", "object"),
+        ("[]", "object"),
+        ("/x/", "object"),
+        ("$.other", "object"),
+        ("$.absent", "object"),
+        ("seq", "function"),
+        ("(() => 1)", "function"),
+    ] {
+        assert_eq!(rule("", &format!("typeof {value}")), string(expected));
+    }
+}
+
+#[test]
+fn pushed_items_are_visible_through_every_name_of_an_array() {
+    let members = |declarations: &str| rule(declarations, "seq(...list)")["members"].clone();
+    let expected = json!([string("a"), string("b"), string("c")]);
+    for declarations in [
+        "const list = ['a']; list.push('b', 'c');",
+        "const list = ['a']; const same = list; same.push(...['b', 'c']);",
+        "const table = { list: ['a'] }; const { list } = table; table.list.push('b'); list.push('c');",
+        "const list = ['a']; ['b', 'c'].forEach(x => list.push(x));",
+        "const list = ['a']; ['b', 'c'].map((x, i, all) => { list.push(all[i]); });",
+        // A loop reaches the items that its own body appends.
+        "const list = []; const from = ['a']; for (const x of from) { list.push(x); if (x === 'a') { from.push('b', 'c'); } }",
+        // A callback method stops at the original length.
+        "const list = ['a', 'b']; list.forEach(x => { if (x === 'a') { list.push('c'); } });",
+    ] {
+        assert_eq!(members(declarations), expected, "{declarations}");
+    }
+    assert_eq!(
+        rule("const list = ['a'];", "prec(list.push('b', 'c'), 'x')")["value"],
+        3
+    );
+
+    let grammar = "\nmodule.exports = grammar({ name: 't', rules: { a: $ => 'a' } });";
+    for (declarations, expected) in [
+        // Values stay acyclic, and nesting stays bounded.
+        ("const a = [];\na.push(a);", "line 2: cannot push"),
+        (
+            "const a = []; const b = [a];\na.push(b);",
+            "line 2: cannot push",
+        ),
+        (
+            "const a = []; const b = { a };\na.push([b]);",
+            "line 2: cannot push",
+        ),
+        (
+            "const a = [1]; for (const x of a) { a.push(x); }",
+            "more than",
+        ),
+        (
+            "const a = [1]; for (const x of a) { a.push(...a); }",
+            "more than",
+        ),
+        (
+            "seq('a').members.push('b');",
+            "line 1: cannot push to the members of a rule",
+        ),
+    ] {
+        let error = refusal(&format!("{declarations}{grammar}"));
+        assert!(error.contains(expected), "{declarations}: {error}");
+    }
+}
+
+#[test]
+fn expressions_built_from_text_are_escaped_as_javascript_does() {
+    for (text, expected) in [
+        (r"'a/b'", r"a\/b"),
+        (r"'[/]/'", r"[/]\/"),
+        (r"'a\\/b'", r"a\/b"),
+        (r"'[\\]/]/'", r"[\]/]\/"),
+        (r"'x\ny\\\nz'", r"x\ny\nz"),
+        ("''", "(?:)"),
+    ] {
+        let pattern = rule("", &format!("new RegExp({text})"));
+        assert_eq!(pattern["value"], expected, "{text}");
+    }
+}
+
+/// Files of one test, written below a temporary directory.
+fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let directory = tempfile::tempdir().unwrap();
+    for (name, text) in files {
+        let path = directory.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    directory
+}
+
+fn evaluate_project(entry: &str, files: &[(&str, &str)]) -> anyhow::Result<Value> {
+    let directory = project(files);
+    evaluate_grammar_js_file(&directory.path().join(entry)).map(|grammar| grammar.document)
+}
+
+fn project_refusal(entry: &str, files: &[(&str, &str)]) -> String {
+    format!("{:#}", evaluate_project(entry, files).unwrap_err())
+}
+
+const DIALECTS: &str = "module.exports = function define(dialect) {
+    if (dialect !== 'big' && dialect !== 'small') {
+        throw new Error(`no ${dialect}`);
+    }
+    return grammar({ name: dialect, rules: { start: $ => dialect } });
+};";
+
+#[test]
+fn a_required_module_can_define_the_grammar() {
+    for (specifier, module) in [
+        ("../common/define.js", "common/define.js"),
+        ("../common/define", "common/define.js"),
+        ("../common/define", "common/define/index.js"),
+        ("./define", "big/define.js"),
+        (".", "big/index.js"),
+        ("shared/define", "node_modules/shared/define.js"),
+        ("@scope/shared", "node_modules/@scope/shared/index.js"),
+    ] {
+        let entry = format!("module.exports = require('{specifier}')('big');");
+        let document = evaluate_project(
+            "big/grammar.js",
+            &[("big/grammar.js", &entry), (module, DIALECTS)],
+        )
+        .unwrap_or_else(|error| panic!("{specifier}: {error:#}"));
+        assert_eq!(document["rules"]["start"], string("big"), "{specifier}");
+    }
+    let entry = "const define = require('./define');\nmodule.exports = define('huge');";
+    let error = project_refusal(
+        "grammar.js",
+        &[("grammar.js", entry), ("define.js", DIALECTS)],
+    );
+    assert!(error.contains("line 3 of "), "{error}");
+    assert!(
+        error.contains("define.js: grammar.js threw: no huge"),
+        "{error}"
+    );
+}
+
+#[test]
+fn modules_run_once_and_are_reported() {
+    let directory = project(&[
+        (
+            "grammar.js",
+            "const { list } = require('./list'); require('./left'); require('./right.js');
+            module.exports = grammar({ name: 't', rules: { start: $ => seq(...list) } });",
+        ),
+        ("left.js", "require('./list').list.push('left');"),
+        ("right.js", "require('./list.js').list.push('right');"),
+        (
+            "list.js",
+            "exports.list = ['first'];\nmodule.exports.other = 1;",
+        ),
+        ("unused.js", "while (true) {}"),
+    ]);
+    let grammar = evaluate_grammar_js_file(&directory.path().join("grammar.js")).unwrap();
+    assert_eq!(
+        grammar.document["rules"]["start"]["members"],
+        json!([string("first"), string("left"), string("right")])
+    );
+    let root = directory.path().canonicalize().unwrap();
+    let files: Vec<_> = grammar
+        .files
+        .iter()
+        .map(|path| path.strip_prefix(&root).unwrap().to_str().unwrap())
+        .collect();
+    assert_eq!(files, ["grammar.js", "list.js", "left.js", "right.js"]);
+}
+
+#[test]
+fn a_grammar_can_export_its_helpers() {
+    let base = "module.exports = grammar({ name: 'base', rules: { start: $ => 'a' } });
+        module.exports.LEVEL = { add: 3 };
+        module.exports.twice = x => seq(x, x);";
+    for (import, level, twice) in [
+        (
+            "const base = require('./base');",
+            "base.LEVEL",
+            "base.twice",
+        ),
+        (
+            "const { LEVEL, twice } = require('./base');",
+            "LEVEL",
+            "twice",
+        ),
+    ] {
+        let entry = format!(
+            "{import}\nmodule.exports = grammar(require('./base'), {{ name: 't', rules: {{ more: $ => prec({level}.add, {twice}('b')) }} }});"
+        );
+        let document =
+            evaluate_project("grammar.js", &[("grammar.js", &entry), ("base.js", base)]).unwrap();
+        assert_eq!(
+            document["rules"]["more"],
+            json!({"type": "PREC", "value": 3, "content": {
+                "type": "SEQ", "members": [string("b"), string("b")]
+            }})
+        );
+        assert_eq!(document["rules"]["start"], string("a"));
+    }
+}
+
+/// The expected document was written by Tree-sitter's `dsl.js` from the same
+/// two files.
+#[test]
+fn an_extension_evaluates_as_tree_sitter_does() {
+    let document = evaluate_project(
+        "dialect/grammar.js",
+        &[
+            (
+                "dialect/grammar.js",
+                include_str!("fixtures/grammar_extension/dialect.js"),
+            ),
+            (
+                "node_modules/base-grammar/grammar.js",
+                include_str!("fixtures/grammar_extension/base.js"),
+            ),
+        ],
+    )
+    .unwrap();
+    let mut expected: Value =
+        serde_json::from_str(include_str!("fixtures/grammar_extension/dialect.json")).unwrap();
+    expected.as_object_mut().unwrap().remove("$schema");
+    assert_eq!(document, expected);
+    let order = |document: &Value| {
+        let rules = document["rules"].as_object().unwrap();
+        rules.keys().cloned().collect::<Vec<_>>()
+    };
+    assert_eq!(order(&document), order(&expected));
+}
+
+#[test]
+fn a_package_beside_the_grammar_supplies_its_base() {
+    let entry = "const base = require('tree-sitter-base/grammar');
+        module.exports = grammar(base, { name: 't', rules: {} });";
+    let base = "module.exports = grammar({ name: 'base', rules: { start: $ => 'a' } });";
+    let other = "module.exports = grammar({ name: 'other', rules: { start: $ => 'b' } });";
+    let sibling = ("tree-sitter-base/grammar.js", base);
+    let files = [
+        ("tree-sitter-t/dialect/grammar.js", entry),
+        ("tree-sitter-t/package.json", "{}"),
+        sibling,
+    ];
+    let document = evaluate_project(files[0].0, &files).unwrap();
+    assert_eq!(document["inherits"], "base");
+    // An installed package wins over a sibling.
+    let installed = ("node_modules/tree-sitter-base/grammar.js", other);
+    let document = evaluate_project(files[0].0, &[files[0], files[1], sibling, installed]).unwrap();
+    assert_eq!(document["inherits"], "other");
+    // A sibling of an inner directory is not a sibling of the package.
+    let inner = ("tree-sitter-t/tree-sitter-base/grammar.js", base);
+    let error = project_refusal(files[0].0, &[files[0], files[1], inner]);
+    assert!(error.contains("cannot find module"), "{error}");
+}
+
+#[test]
+fn a_module_that_cannot_load_says_why() {
+    let error = project_refusal(
+        "a/grammar.js",
+        &[(
+            "a/grammar.js",
+            "\nconst x = require('tree-sitter-none/grammar');",
+        )],
+    );
+    for expected in [
+        "line 2: cannot find module `tree-sitter-none/grammar`",
+        "node_modules",
+    ] {
+        assert!(error.contains(expected), "{error}");
+    }
+    let error = project_refusal("grammar.js", &[("grammar.js", "require('./none');")]);
+    assert!(
+        error.contains("cannot find module `./none`") && error.contains("/index.js"),
+        "{error}"
+    );
+
+    let error = project_refusal(
+        "grammar.js",
+        &[
+            ("grammar.js", "require('./one');"),
+            ("one.js", "require('./two');"),
+            ("two.js", "\nrequire('./one');"),
+        ],
+    );
+    assert!(error.contains("line 2 of "), "{error}");
+    assert!(error.contains("requires itself"), "{error}");
+    assert!(error.contains("one.js -> "), "{error}");
+    let own = project_refusal("grammar.js", &[("grammar.js", "require('./grammar');")]);
+    assert!(own.contains("requires itself"), "{own}");
+
+    for (specifier, expected) in [
+        ("''", "module specifier"),
+        ("'/etc/passwd'", "module specifier"),
+        ("'C:\\\\x'", "module specifier"),
+        ("'.\\\\x'", "module specifier"),
+        ("'x\\0y'", "module specifier"),
+        ("'file:///x.js'", "module specifier"),
+        ("'x/../../../etc/passwd'", "module specifier"),
+        ("'x/./y'", "module specifier"),
+        ("'...'", "cannot find module"),
+        ("'./data.json'", "only `.js` files"),
+        ("'./folder.js'", "cannot find module"),
+        ("1", "needs a string"),
+        ("", "needs a string"),
+        ("'./bytes'", "UTF-8"),
+        ("'./broken'", "broken.js: line 2: "),
+    ] {
+        let directory = project(&[
+            ("grammar.js", &format!("require({specifier});")),
+            ("data.json", "{}"),
+            ("folder.js/inner.js", ""),
+            ("broken.js", "\nconst = 1;"),
+        ]);
+        std::fs::write(directory.path().join("bytes.js"), b"\xff\xfe").unwrap();
+        let error = evaluate_grammar_js_file(&directory.path().join("grammar.js")).unwrap_err();
+        let error = format!("{error:#}");
+        assert!(error.contains(expected), "{specifier}: {error}");
+        assert!(error.starts_with("line 1: "), "{specifier}: {error}");
+    }
+
+    // Source text alone has no place to look from.
+    assert!(refusal("require('./x');").contains("evaluate_grammar_js_file"));
+    assert!(evaluate_grammar_js_file(std::path::Path::new("no/such/grammar.js")).is_err());
+}
+
+#[test]
+fn an_extension_names_what_its_base_lacks() {
+    let base = "module.exports = grammar({ name: 'base', rules: { start: $ => 'a' } });";
+    let refuse = |base: &str, options: &str| {
+        let entry = format!("\nmodule.exports = grammar(require('./base'), {{ {options} }});");
+        project_refusal("grammar.js", &[("grammar.js", &entry), ("base.js", base)])
+    };
+    for (base, options, expected) in [
+        (base, "name: 't'", "`rules`"),
+        (base, "rules: {}", "`name`"),
+        (
+            base,
+            "name: 't', rules: { more: ($, previous) => choice(previous, 'b') }",
+            "undefined",
+        ),
+        (base, "name: 't', rules: { more: $ => $.absent }", "absent"),
+        (
+            base,
+            "name: 't', rules: {}, precedences: ($, previous) => previous.concat([[$.absent]])",
+            "absent",
+        ),
+        (
+            "exports.a = 1;",
+            "name: 't', rules: {}",
+            "extends an object",
+        ),
+        ("", "name: 't', rules: {}", "extends an object"),
+        (
+            "module.exports = () => 1;",
+            "name: 't', rules: {}",
+            "extends a function",
+        ),
+        (
+            "export default grammar({ name: 'base', rules: { a: $ => 'a' } });",
+            "name: 't', rules: {}",
+            "extends an object",
+        ),
+    ] {
+        let error = refuse(base, options);
+        assert!(error.contains(expected), "{options}: {error}");
+        assert!(error.contains("line 2"), "{options}: {error}");
+    }
+}
+
+/// Requires nest, and each one parses a file, inside the same stack bound.
+#[test]
+fn module_loading_is_bounded() {
+    let directory = project(&[("wide.js", "")]);
+    let write = |name: &str, text: &str| {
+        std::fs::write(directory.path().join(name), text).unwrap();
+        directory.path().join(name)
+    };
+    let nested = format!("const a = {}1{};", "(".repeat(90), ")".repeat(90));
+    let mut entries = Vec::new();
+    // A long chain of modules that each require the next while they load.
+    for index in 0..200 {
+        let next = index + 1;
+        write(&format!("m{index}.js"), &format!("require('./m{next}');"));
+    }
+    write("m200.js", &nested);
+    entries.push(directory.path().join("m0.js"));
+    // Many modules side by side.
+    for index in 0..200 {
+        write(&format!("w{index}.js"), "");
+    }
+    let wide: String = (0..200).map(|i| format!("require('./w{i}');\n")).collect();
+    entries.push(write("wide.js", &wide));
+    // One large file.
+    write("large.js", &" ".repeat((4 << 20) + 1));
+    entries.push(write("reads_large.js", "require('./large');"));
+    entries.push(directory.path().join("large.js"));
+    // One module, looked up again and again.
+    entries.push(write(
+        "again.js",
+        "const all = [1]; for (const x of all) { all.push(x); require('./w0'); }",
+    ));
+    // Every call depth, each ending in a file that nests as far as it can.
+    write("deep.js", &nested);
+    for depth in 0..70 {
+        entries.push(write(
+            &format!("d{depth}.js"),
+            &format!(
+                "function f(n) {{ return n < 1 ? require('./deep') : f(n - 1); }}\nf({depth});"
+            ),
+        ));
+    }
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || {
+            for (index, entry) in entries.iter().enumerate() {
+                let error = format!("{:#}", evaluate_grammar_js_file(entry).unwrap_err());
+                let bounded = ["more than", "larger than", "too long"];
+                let bounded = bounded.iter().any(|text| error.contains(text));
+                let finished = index >= 5 && error.contains("does not assign");
+                assert!(bounded || finished, "{}: {error}", entry.display());
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn a_grammar_document_with_a_malformed_member_is_refused() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("grammar.json");
+    let build = |document: &Value| {
+        std::fs::write(&path, document.to_string()).unwrap();
+        build_parser_from_grammar_json(
+            &path,
+            BuildOptions {
+                out_dir: directory.path().display().to_string(),
+                emit_artifacts: false,
+                compress_tables: true,
+            },
+        )
+    };
+    let mut valid = json!({"name": "t", "rules": {"start": string("a")}});
+    build(&valid).unwrap();
+    for (member, value) in [
+        ("extras", json!("\\s")),
+        ("externals", json!({})),
+        ("precedences", json!(["a"])),
+        ("conflicts", json!(["start"])),
+        ("inline", json!([1])),
+        ("supertypes", json!("start")),
+        ("rules", json!([])),
+    ] {
+        let kept = valid.clone();
+        valid[member] = value;
+        let error = format!("{:#}", build(&valid).unwrap_err());
+        assert!(error.contains(&format!("`{member}` must be")), "{error}");
+        valid = kept;
+    }
+}
+
+#[test]
+fn a_parser_can_be_built_from_a_grammar_with_modules() {
+    let directory = project(&[
+        (
+            "t/grammar.js",
+            "module.exports = grammar(require('../base'), { name: 't', rules: { word: $ => /[a-z]+/ } });",
+        ),
+        (
+            "base.js",
+            "module.exports = grammar({ name: 'base', rules: { start: $ => repeat1($.word), word: $ => /[0-9]+/ } });",
+        ),
+    ]);
+    let build = |entry: &str| {
+        build_parser_from_grammar_js(
+            &directory.path().join(entry),
+            BuildOptions {
+                out_dir: directory.path().display().to_string(),
+                emit_artifacts: false,
+                compress_tables: true,
+            },
+        )
+    };
+    let result = build("t/grammar.js").unwrap();
+    assert_eq!(result.grammar_name, "t");
+    std::fs::remove_file(directory.path().join("base.js")).unwrap();
+    let error = format!("{:#}", build("t/grammar.js").unwrap_err());
+    assert!(error.contains("cannot find module `../base`"), "{error}");
 }
