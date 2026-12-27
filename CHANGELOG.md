@@ -84,6 +84,14 @@ for publication and install verification.
   `spanned.hash(..)` still compile but now include the span. Use
   `.value.eq(..)`, `.value.ne(..)` and `.value.hash(..)`. See the
   [upgrade guide](./docs/how-to/upgrade-a-parser.md#spanned-comparisons) (#871)
+- **Queries return more matches.** Each way to fit a pattern on the children of
+  a node is now a separate match, as in Tree-sitter, and predicates test each
+  one. Before, a query kept one match per node and pattern. A pattern that
+  captures two children gives a match for each pair, so prefer an anchor or
+  fields on long rows. Queries also accept Tree-sitter's grouped form,
+  `((kind) @name (#eq? @name "text"))`. See
+  [query compatibility](./docs/reference/query-compatibility.md#how-many-matches-a-pattern-gives)
+  for the cases that still differ (#870, #878).
 - Build scripts now write [diagnostic logs](./tool/README.md#inspect-a-build)
   only when `ADZE_DEBUG_FILE` is `1` or `true`. Look for `adze-debug-*.log`
   in Cargo's `OUT_DIR`. Scripts that read `adze_debug.txt` in the project

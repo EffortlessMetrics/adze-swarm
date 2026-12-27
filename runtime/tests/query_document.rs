@@ -478,3 +478,56 @@ fn test_document_query_refuses_abi_only_language_without_schema() {
         if language == "abi only")
     );
 }
+
+/// The texts captured by each match of `pattern` on `source`.
+fn matched_texts(source: &str, pattern: &str) -> Vec<Vec<String>> {
+    let (document, _) = document_and_expr_query(source);
+    let query = compile_query_for_document(pattern, &document).unwrap();
+    let matches = query.matches_document(&document).unwrap();
+    matches
+        .iter()
+        .map(|found| {
+            let texts = captured_texts(&document, source, found);
+            texts.into_iter().map(str::to_owned).collect()
+        })
+        .collect()
+}
+
+#[test]
+fn every_child_that_fits_gives_a_match() {
+    assert_eq!(
+        matched_texts("1+2", "(Expr_Add (Expr) @side)"),
+        [["1"], ["2"]]
+    );
+    // A predicate tests each match, so it can select the later child.
+    assert_eq!(
+        matched_texts("1+2", "(Expr_Add (Expr) @side) (#eq? @side \"2\")"),
+        [["2"]]
+    );
+    // A child without a capture does not add matches.
+    assert_eq!(matched_texts("1+2", "(Expr_Add (Expr)) @sum"), [["1+2"]]);
+}
+
+#[test]
+fn a_group_holds_one_pattern_and_its_predicates() {
+    let grouped = "((Expr_Add (Expr) @side) @sum (#eq? @side \"2\"))";
+    assert_eq!(matched_texts("1+2", grouped), [["2", "1+2"]]);
+    // Two groups are two patterns.
+    let both = "((Expr_Add) @sum (#eq? @sum \"3\")) ( (Expr_Add) @sum ; note\n )";
+    assert_eq!(matched_texts("1+2", both), [["1+2"]]);
+
+    let (document, _) = document_and_expr_query("1+2");
+    for (pattern, at) in [
+        ("((Expr) @a (Expr) @b)", 11),
+        ("((Expr) @a", 10),
+        ("(((Expr) @a))", 2),
+        ("((#eq? @a \"1\"))", 1),
+    ] {
+        match compile_query_for_document(pattern, &document) {
+            Err(DocumentQueryError::Query(QueryError::SyntaxError { position, .. })) => {
+                assert_eq!(position, at, "{pattern}");
+            }
+            other => panic!("{pattern}: {other:?}"),
+        }
+    }
+}

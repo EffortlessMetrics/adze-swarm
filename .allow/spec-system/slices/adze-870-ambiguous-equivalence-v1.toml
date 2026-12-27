@@ -1,0 +1,44 @@
+schema_version = "2.0"
+id = "adze.slice.870.ambiguous-equivalence.v1"
+generation = 1
+source_issue = "issue:870"
+design_reference = "ADZE-SPEC-0013#checked-query-matching"
+change_class = "spec_or_policy_change"
+claim_boundary = "Return every match of a query pattern, drop the shorter forms of a match, and accept one pattern with its predicates in a group. Compare selected trees, reported alternatives, compatibility trees and query captures with independently generated upstream parsers and a naive list of all derivations on eight small ambiguous grammars."
+non_goals = ["No change to tie selection, no sibling groups, wildcards or alternation in queries, no support tier, cross-grammar parity or release change."]
+return_conditions = ["Review the recorded tie and anchor differences if the forest selection key, the query matcher or the upstream Tree-sitter version changes."]
+owned_seams = [
+    "runtime/src/query/matcher_v2.rs",
+    "runtime/tests/query_cursor_captures.rs",
+    "tool/tests/ambiguous_equivalence.rs",
+    "tool/tests/fixtures/ambiguous_equivalence/build.rs",
+    "tool/tests/fixtures/ambiguous_equivalence/src/grammars.rs",
+    "tool/tests/fixtures/ambiguous_equivalence/src/lib.rs",
+]
+shared_seams = [
+    "CHANGELOG.md",
+    "docs/reference/query-compatibility.md",
+    "docs/reference/tree-sitter-compatibility.md",
+    "docs/specs/ADZE-SPEC-0013-query-compatibility.md",
+    "runtime/src/query/parser.rs",
+    "runtime/tests/query_document.rs",
+    "runtime/tests/upstream_query_independent_matrix.rs",
+]
+forbidden_seams = ["glr-core/src", "tool/src", "tablegen", "grammars", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0006#selected-tree-adapter"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0013#checked-query-matching"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

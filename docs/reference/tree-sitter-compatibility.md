@@ -188,7 +188,49 @@ the outer sum directly. The ranges reflect the chosen grouping. For
 
 The sum grammar uses the Adze IR directly. Only the immediate-token grammar
 uses the JavaScript importer. These cases do not establish general support for
-importing aliases or a shared ambiguity policy.
+importing aliases.
+
+### Ambiguous Input
+
+Another downstream crate builds eight small grammars for both parsers. It also
+lists every derivation of each input straight from the rules.
+
+```bash
+cargo test --locked -p adze-tool --test ambiguous_equivalence
+```
+
+On every input:
+
+- both parsers accept, and each returns one of the listed derivations;
+- Adze reports as many alternatives as there are derivations, and none when
+  there is only one;
+- the projected and the direct compatibility trees equal the document's tree;
+- operators with declared levels give the same tree in both parsers;
+- where the trees are equal, both query engines return the same matches,
+  apart from the [listed anchor cases](query-compatibility.md#field-constraints-and-anchors).
+
+A tie is broken differently, on purpose. Adze compares the trees and takes the
+one with the smallest structure in source order, so the choice depends only on
+the grammar and the text. Tree-sitter compares scores and then symbols. When
+those are equal it keeps the subtree that reached the shared stack first.
+
+| Input without levels | Adze | Tree-sitter |
+| --- | --- | --- |
+| `n+n+n` | `n+(n+n)` | `(n+n)+n` |
+| `n+n*n` | `n+(n*n)` | `(n+n)*n` |
+| `n*n+n` | `n*(n+n)` | `(n*n)+n` |
+| `-n-n-n` | `-(n-(n-n))` | `-((n-n)-n)` |
+| `-n-n`, `n--n` | same tree | same tree |
+| `if if x else x` and longer forms | `else` joins the nearest `if` | same tree |
+| two rules for one token | the rule with the lower symbol | same rule |
+
+The [test](../../tool/tests/fixtures/ambiguous_equivalence/src/lib.rs) records
+each difference. Other grammars can differ elsewhere. With another
+rule order, for example, Tree-sitter can give the `else` to an outer `if`.
+Declare a level when the grouping matters.
+
+A document keeps at most 1,024 alternatives, so a longer input can have more
+derivations than it lists.
 
 ### Where Broader Coverage Is Needed
 

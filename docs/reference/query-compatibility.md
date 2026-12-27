@@ -32,7 +32,8 @@ shows how to turn captured node IDs into byte ranges.
 | Named node patterns | Supported subset | Unknown node kinds should fail during compilation. |
 | Captures | Supported subset | Captures are returned by capture index. |
 | Child sequences | Supported subset | Ordered child patterns are matched. |
-| Match enumeration | Divergent | For each parent and pattern, Adze selects at most one structural match before testing predicates. Upstream Tree-sitter can yield separate matches for multiple children that fit the same pattern. |
+| Match enumeration | Supported subset | Every way to fit the pattern gives a match, as in Tree-sitter. See [how many matches](#how-many-matches-a-pattern-gives). |
+| Grouped patterns | Supported subset | `((kind) @name (#eq? @name "x"))` holds one pattern and its predicates. A group of sibling patterns is rejected. |
 | Wildcard, `ERROR` and `MISSING` patterns | Not supported | Adze looks up `(_)`, `(ERROR)` and `(MISSING)` as ordinary node kinds. Checked compilation rejects each name absent from the schema. These spellings have no special matching behavior. |
 | Child quantifiers | Supported subset | `?`, `*`, and `+` have targeted backtracking canaries. |
 | Anonymous token patterns | Source-aware only | Literal text must match a terminal. Missing source or terminal metadata yields no match. |
@@ -58,11 +59,28 @@ unknown node kinds and multiple captures on the same node. To collect both
 operands under one name, put `@side` on each child, as in
 `(Expr_Add (Expr) @side (Expr) @side)`. Each match retains both occurrences.
 
-On `1+2`, the single-child pattern `(Expr_Add (Expr) @side)` captures
-`1`. A following `(#eq? @side "2")` filters out that match. It does
-not cause the matcher to try the other operand. Use
-`(Expr_Add right: (Expr) @side)` to select `2`. The two operands are
-separate fields, so checked compilation rejects `(Expr_Add (Expr)+ @side)`.
+On `1+2`, the single-child pattern `(Expr_Add (Expr) @side)` gives two
+matches, one for `1` and one for `2`. A following `(#eq? @side "2")` keeps
+the second. Use `(Expr_Add right: (Expr) @side)` to select the right operand
+whatever its text is. The two operands are separate fields, so checked
+compilation rejects `(Expr_Add (Expr)+ @side)`.
+
+### How many matches a pattern gives
+
+Each set of children that fits a pattern gives a separate match. Predicates
+then test each match on its own.
+
+- `(row (p) @x)` gives one match for each `p` child.
+- `(row (p) @x (p) @y)` gives one match for each pair in source order, so
+  1,000 children give 499,500 matches. `matches_document` returns them all in
+  one list. On long rows, write an anchor (`(p) @x . (p) @y`), use fields, or
+  capture one child and compare in your own code.
+- Children without a capture do not add matches.
+- An optional or repeated child can be left out. A match whose captures all
+  appear in another match of the same node is dropped, so the longest one
+  remains.
+- When a repeated child has captures below it that fit in several ways, each
+  repetition keeps the first way.
 
 ### Child sequences and quantifiers
 
@@ -84,8 +102,10 @@ schema admits it. Applying a quantifier to the pattern root or writing two
 suffixes such as `+*` raises a syntax error at the offending byte. Quantified
 children can backtrack to leave input for later siblings. Checked
 compilation requires a repeated child or field for `+` and `*`.
-The matcher tries the earliest nonempty run that satisfies the remaining
-pattern. For `*`, it tries an empty run at the original position only after
+The matcher uses the earliest nonempty run that satisfies the remaining
+pattern. It does not go on to later runs, and neither does Tree-sitter. The
+run gives back its last children when the next pattern can take them, and
+each such choice is a match. For `*`, it tries an empty run at the original position only after
 the nonempty choices fail. Extras do not interrupt a run. An intervening
 non-extra child that does not match ends the run, even if it is punctuation.
 For example, on a two-entry JSON-like object, `(Object entries: (Entry @e)*)`
@@ -121,9 +141,13 @@ source-aware matcher instead.
 Text-sensitive features require source text:
 
 ```scheme
-(identifier) @name
-(#eq? @name "main")
+((identifier) @name
+  (#eq? @name "main"))
 ```
+
+Adze also accepts the predicate after the pattern without the outer group.
+Tree-sitter reads that form as two patterns and leaves the first unfiltered,
+so use the group in queries that both run.
 
 Covered source-aware predicates:
 
@@ -225,6 +249,16 @@ alias counts as a named sibling. If an alias has no metadata row, both
 matchers use the grammar symbol's named and extra flags. When neither
 row is available, anchors keep strict adjacency.
 
+Adze applies an anchor in three places where Tree-sitter 0.25 gives another
+answer. The [ambiguity comparison](tree-sitter-compatibility.md#ambiguous-input)
+runs one input for each.
+
+| Pattern | Adze | Tree-sitter |
+| --- | --- | --- |
+| `(row . (q)? (p) @y)` without a leading `q` | `p` must be the first named child | the anchor goes away with `q`, so any `p` matches |
+| `(row (p) . (q) @y)`, first `p` uncaptured | tries every `p` | tries only the first `p` |
+| `(row (p)+ . (q) @y)` | tries a later run when the first one fails | tries only the first run |
+
 A parenthesized kind pattern uses the grammar symbol and its own named
 flag. A quoted token matches the source text of a grammar terminal. A
 display alias cannot turn an anonymous token into a named grammar kind
@@ -306,7 +340,6 @@ cargo test -p adze --features query --example query_highlighting -- --nocapture
 These features are not product claims yet:
 
 - full Tree-sitter query parity;
-- one match per satisfying child for unquantified child and field patterns;
 - wildcard, `ERROR` and `MISSING` node patterns;
 - directive-driven highlighting and injection semantics;
 - alternation parity across imported grammar fixtures;

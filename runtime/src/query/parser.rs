@@ -78,6 +78,10 @@ impl<'a> QueryParser<'a> {
             if !self.consume_char('(') {
                 return Err(self.syntax_error("Expected '(' to start pattern"));
             }
+            // `((kind) @name (#eq? @name "text"))` keeps a pattern and its
+            // predicates in one group, as Tree-sitter requires.
+            self.skip_whitespace();
+            let grouped = !self.peek_ahead("(#") && self.consume_char('(');
 
             // Parse the pattern - the opening paren was already consumed
             let mut root = self.parse_pattern_node_no_paren(true)?;
@@ -146,6 +150,12 @@ impl<'a> QueryParser<'a> {
                     break;
                 }
                 self.skip_whitespace();
+            }
+
+            if grouped && !self.consume_char(')') {
+                return Err(self.syntax_error(
+                    "Expected ')' to close group. A group holds one pattern and its predicates",
+                ));
             }
 
             patterns.push(Pattern {
