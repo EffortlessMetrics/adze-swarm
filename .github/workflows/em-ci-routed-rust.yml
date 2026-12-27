@@ -929,11 +929,11 @@ jobs:
             --test generated_lr_diagnostic_parity -- --nocapture
           run_required_glr_test 'native LR diagnostic views (pure-rust,glr)' \
             cargo test --locked -p adze --no-default-features --features pure-rust,glr \
-            --lib __private::tests::test_lr_diagnostic_views_preserve_trailing_delimiter_and_genuine_eof_facts \
+            --lib __private::tests::test_lr_diagnostic_views_report_end_of_input_where_the_parser_did \
             -- --exact --nocapture
-          run_required_glr_test 'legacy EOF display-name classification (pure-rust,glr)' \
+          run_required_glr_test 'token named end of input (pure-rust,glr)' \
             cargo test --locked -p adze --no-default-features --features pure-rust,glr \
-            --lib __private::tests::test_lr_diagnostic_views_preserve_legacy_eof_display_name_classification \
+            --lib __private::tests::test_lr_diagnostic_views_keep_a_token_named_end_of_input_apart_from_the_end \
             -- --exact --nocapture
           # #1251/#1252: these real streaming EOF regressions need GLR.
           run_required_glr_test 'generated streaming physical EOF (pure-rust,glr)' \
