@@ -207,13 +207,17 @@ jobs:
         # fixed path, and some tests run Cargo builds that replace that file
         # with a copy built for other features.
         run: |
-          cargo test --workspace --locked --no-fail-fast --doc
-          cargo test --workspace --locked --no-fail-fast --lib --bins --tests --examples -- --test-threads=$RUST_TEST_THREADS
+          status=0
+          cargo test --workspace --locked --no-fail-fast --doc || status=$?
+          cargo test --workspace --locked --no-fail-fast --lib --bins --tests --examples -- --test-threads=$RUST_TEST_THREADS || status=$?
+          exit $status
       
       - name: Test (workspace, all features)
         run: |
-          cargo test --workspace --all-features --locked --no-fail-fast --doc
-          cargo test --workspace --all-features --locked --no-fail-fast --lib --bins --tests --examples -- --test-threads=$RUST_TEST_THREADS
+          status=0
+          cargo test --workspace --all-features --locked --no-fail-fast --doc || status=$?
+          cargo test --workspace --all-features --locked --no-fail-fast --lib --bins --tests --examples -- --test-threads=$RUST_TEST_THREADS || status=$?
+          exit $status
 
   # Test with debug assertions enabled to catch invariant violations
   test-debug-assertions:
@@ -266,8 +270,10 @@ jobs:
       - name: Run tests in release mode
         # Doctests run first; see matrix-smoke.
         run: |
-          cargo test --workspace --release ${{ matrix.features }} --doc
-          cargo test --workspace --release ${{ matrix.features }} --lib --bins --tests --examples -- --test-threads=$RUST_TEST_THREADS
+          status=0
+          cargo test --workspace --release ${{ matrix.features }} --doc || status=$?
+          cargo test --workspace --release ${{ matrix.features }} --lib --bins --tests --examples -- --test-threads=$RUST_TEST_THREADS || status=$?
+          exit $status
       
       - name: Run invariant tests with strict-invariants
         if: contains(matrix.features, 'strict-invariants')
@@ -362,14 +368,19 @@ jobs:
         env:
           # rayon's crossbeam-epoch needs tree borrows and integer-to-pointer
           # casts. Some tests read files, which isolation blocks.
-          MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-permissive-provenance -Zmiri-disable-isolation"
+          # Fixtures leak on purpose; the AddressSanitizer job checks for leaks.
+          MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-permissive-provenance -Zmiri-disable-isolation -Zmiri-ignore-leaks"
         run: cargo +nightly miri test -p ${{ matrix.crate }} --lib
       
       - name: Run Miri on external scanner tests
-        if: matrix.crate == 'adze'
+        if: ${{ !cancelled() && matrix.crate == 'adze' }}
         env:
-          MIRIFLAGS: "-Zmiri-strict-provenance"
-        run: cargo +nightly miri test -p adze --lib --features external_scanners external_scanner_
+          MIRIFLAGS: "-Zmiri-strict-provenance -Zmiri-ignore-leaks"
+        run: |
+          cargo +nightly miri test -p adze --features external_scanners --lib \
+            --test external_scanner_blackbox --test external_scanner_api_comprehensive \
+            --test test_integration --test test_table_invariants \
+            --no-fail-fast external_scanner_
 
   ts-compat:
     if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.run_full_ci)
@@ -531,7 +542,7 @@ jobs:
           fi
 
   feature-matrix:
-    if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.run_full_ci || inputs.run_ci_supported_examples)
+    if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.run_full_ci)
     name: Feature Matrix (${{ matrix.crate }} / ${{ matrix.name }})
     runs-on: ubuntu-latest
     strategy:
@@ -643,13 +654,21 @@ jobs:
           cargo hack test -p adze --each-feature \
             --exclude-features default,tree-sitter-standard \
             --lib --tests
+
+      - name: Test the parser feature combination
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_full_ci }}
+        run: |
+          cargo test -p adze --no-default-features \
+            --features pure-rust,glr,external_scanners --lib --tests -- --test-threads=$RUST_TEST_THREADS
       
       - name: Test incremental_glr feature
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_full_ci }}
         # Doctests run first; see matrix-smoke.
         run: |
-          cargo test --workspace --features incremental_glr --doc
-          cargo test --workspace --features incremental_glr --lib --bins --tests --examples -- --test-threads=$RUST_TEST_THREADS
+          status=0
+          cargo test --workspace --features incremental_glr --doc || status=$?
+          cargo test --workspace --features incremental_glr --lib --bins --tests --examples -- --test-threads=$RUST_TEST_THREADS || status=$?
+          exit $status
       
       - name: Test experimental examples (opt-in)
         if: ${{ (github.event_name == 'workflow_dispatch' && inputs.run_ci_supported_examples) || (github.event_name != 'workflow_dispatch' && contains(github.event.head_commit.message || '', '[test-examples]')) }}
