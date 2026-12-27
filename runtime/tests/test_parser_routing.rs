@@ -150,52 +150,6 @@ mod parser_routing_tests {
     }
 }
 
-/// Integration test: Parse simple expression
-///
-/// This test will verify end-to-end parsing once Step 3 is implemented.
-#[cfg(test)]
-mod integration_tests {
-    /// Test: Parse a simple number (no conflicts)
-    #[test]
-    #[ignore = "Step 3 not yet complete - grammar generation needs HAS_CONFLICTS metadata"]
-    fn test_parse_simple_number() {
-        // Once Step 3 is implemented, this test should:
-        // 1. Define a simple grammar (just numbers)
-        // 2. Call grammar::parse("42")
-        // 3. Verify it returns the correct typed AST
-        //
-        // Example:
-        // ```rust
-        // #[adze::grammar("simple")]
-        // mod grammar {
-        //     #[adze::language]
-        //     pub enum Expr {
-        //         Number(#[leaf(pattern = r"\d+")] i32),
-        //     }
-        // }
-        //
-        // let result = grammar::parse("42").unwrap();
-        // assert!(matches!(result, Expr::Number(42)));
-        // ```
-    }
-
-    /// Test: Parse with associativity (requires GLR)
-    #[test]
-    #[cfg(feature = "glr")]
-    #[ignore = "Steps 3-4 not yet complete - requires GLR routing + metadata"]
-    fn test_parse_with_associativity() {
-        // Once Steps 3-4 are implemented, this test should:
-        // 1. Use a grammar with left-associative operators
-        // 2. Parse "1 * 2 * 3"
-        // 3. Verify it produces ((1 * 2) * 3), not (1 * (2 * 3))
-        //
-        // This maps to BDD scenario:
-        // "Given a grammar with left-associative multiplication
-        //  When I parse '1 * 2 * 3'
-        //  Then the result should be ((1 * 2) * 3)"
-    }
-}
-
 /// Architecture documentation tests
 ///
 /// These tests document the expected architecture and serve as
