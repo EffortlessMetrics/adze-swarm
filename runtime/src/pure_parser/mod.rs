@@ -23,14 +23,17 @@
 pub(crate) mod dense;
 mod helpers;
 mod progress;
+mod reuse;
 pub(crate) mod timeout;
 mod types;
 #[cfg(test)]
 pub(crate) mod work_budget_tests;
 
 use crate::lex::native_callback::{InvalidToken, LexContext, lex_once};
-use helpers::{advance_point, append_sentinel, subtree_to_node};
+use helpers::{advance_point, append_sentinel, subtree_to_node_with};
 use progress::ProgressBudget;
+pub(crate) use reuse::NodeReuse;
+use reuse::{Cursor, Goal};
 use timeout::ParseTimeout;
 pub(crate) use types::Subtree;
 use types::{Lexer, StackEntry};
@@ -281,6 +284,72 @@ pub struct Parser {
     invalid_lexer_result: Option<InvalidToken>,
 }
 
+/// What one pass over the parse loop produced.
+struct Run {
+    root: Option<Subtree>,
+    /// Skipped nodes before and after the root's own children.
+    before_root: Vec<Subtree>,
+    after_root: Vec<Subtree>,
+    errors: Vec<ParseError>,
+    /// The entry that met the goal of a partial parse.
+    piece: Option<StackEntry>,
+    /// False after a reduction the table could not complete.
+    trusted: bool,
+    /// Where in the text the run stopped.
+    reached: usize,
+}
+
+impl Run {
+    fn into_result(
+        self,
+        language: &'static TSLanguage,
+        kept: &mut [Option<ParsedNode>],
+    ) -> ParseResult {
+        let language = Some(language as *const _);
+        let (before, after) = (self.before_root, self.after_root);
+        let root = self.root.map(|root| {
+            let mut root = subtree_to_node_with(root, language, kept);
+            if before.is_empty() && after.is_empty() {
+                return root;
+            }
+            // Prefix attachments precede semantic children; the selected
+            // entry's deferred suffix follows them. Keep encounter order
+            // even at zero-width occurrences.
+            let mut convert = |node| subtree_to_node_with(node, language, kept);
+            let mut children: Vec<_> = before.into_iter().map(&mut convert).collect();
+            children.append(&mut root.children);
+            children.extend(after.into_iter().map(convert));
+            root.children = children;
+            root.include_child_bounds();
+            // The root is no longer the node that its production built.
+            let nodes = root
+                .children
+                .iter()
+                .filter_map(|child| child.reuse.as_deref());
+            let nodes = nodes.fold(1u32, |sum, reuse| sum.saturating_add(reuse.nodes));
+            if let Some(reuse) = root.reuse.as_deref_mut() {
+                reuse.rebuild_always(nodes);
+            }
+            root
+        });
+        ParseResult {
+            root,
+            errors: self.errors,
+        }
+    }
+}
+
+/// How to run the parse loop.
+#[derive(Default)]
+struct Plan<'run, 'tree> {
+    /// Stop where the rest of an earlier parse would repeat, or fail.
+    goal: Option<&'run Goal>,
+    /// Earlier nodes the parser may take.
+    cursor: Option<&'run mut Cursor<'tree>>,
+    /// Record what a later parse needs to keep these nodes.
+    record: bool,
+}
+
 impl Parser {
     /// Creates a new parser with no language assigned.
     ///
@@ -383,44 +452,42 @@ impl Parser {
     /// This is the primary entry point for parsing. A language must be set via
     /// [`set_language`](Self::set_language) before calling this method.
     pub fn parse_string(&mut self, source: &str) -> ParseResult {
-        self.parse_string_with_tree(source, None)
+        self.parse_bytes_plain(source.as_bytes(), LexContext::GeneratedDriver)
     }
 
-    /// Parses a UTF-8 string. The previous tree is accepted for compatibility.
-    /// No nodes are reused yet, so this always performs a full parse.
+    /// Parses a UTF-8 string, reusing unchanged nodes from a previous tree.
+    ///
+    /// The result equals [`parse_string`](Self::parse_string) on the same
+    /// source. See [`pure_incremental`](crate::pure_incremental) for when a
+    /// tree can be reused.
     pub fn parse_string_with_tree(
         &mut self,
         source: &str,
         old_tree: Option<&crate::pure_incremental::Tree>,
     ) -> ParseResult {
-        self.parse_bytes_observing(
-            source.as_bytes(),
-            old_tree,
-            LexContext::GeneratedDriver,
-            |_| {},
-            |_, _, _, _, _, _| {},
-        )
+        let old = old_tree.map(|tree| (tree.root.clone(), tree.source()));
+        self.parse_reusing(source.as_bytes(), LexContext::GeneratedDriver, old)
+            .0
     }
 
     /// Parses raw bytes of source code and returns a [`ParseResult`].
     pub fn parse_bytes(&mut self, source: &[u8]) -> ParseResult {
-        self.parse_bytes_with_tree(source, None)
+        self.parse_bytes_plain(source, LexContext::RawBytes)
     }
 
-    /// Parses raw bytes. As with [`parse_string_with_tree`](Self::parse_string_with_tree),
-    /// the previous tree does not avoid any work yet.
+    /// Parses raw bytes, reusing unchanged nodes from a previous tree.
     pub fn parse_bytes_with_tree(
         &mut self,
         source: &[u8],
         old_tree: Option<&crate::pure_incremental::Tree>,
     ) -> ParseResult {
-        self.parse_bytes_observing(
-            source,
-            old_tree,
-            LexContext::RawBytes,
-            |_| {},
-            |_, _, _, _, _, _| {},
-        )
+        let old = old_tree.map(|tree| (tree.root.clone(), tree.source()));
+        self.parse_reusing(source, LexContext::RawBytes, old).0
+    }
+
+    /// Parse everything and record nothing for a later parse.
+    fn parse_bytes_plain(&mut self, source: &[u8], context: LexContext) -> ParseResult {
+        self.parse_bytes_observing(source, context, |_| {}, |_, _, _, _, _, _| {})
     }
 
     /// Observe reductions in this invocation's native table, before hidden
@@ -437,12 +504,11 @@ impl Parser {
     pub(crate) fn parse_bytes_observing(
         &mut self,
         source: &[u8],
-        old_tree: Option<&crate::pure_incremental::Tree>,
         context: LexContext,
         // Every recoverable error owns a token. Report its end in
         // error order without changing the public raw ParseError.
-        mut recovered: impl FnMut(usize),
-        mut observe: impl FnMut(
+        recovered: impl FnMut(usize),
+        observe: impl FnMut(
             adze_ir::RuleId,
             adze_ir::ProductionId,
             TSSymbol,
@@ -451,40 +517,32 @@ impl Parser {
             bool,
         ),
     ) -> ParseResult {
+        let Some(language) = self.language else {
+            return ParseResult {
+                root: None,
+                errors: vec![ParseError {
+                    work_limit: None,
+                    position: 0,
+                    point: Point { row: 0, column: 0 },
+                    expected: vec![],
+                    found: 0,
+                }],
+            };
+        };
+        let timeout = ParseTimeout::start(self.timeout_micros);
+        self.start(source, context);
+        let plan = Plan::default();
+        self.run_observing(language, source, plan, &timeout, recovered, observe)
+            .into_result(language, &mut [])
+    }
+
+    /// Load the input and return to the initial state.
+    fn start(&mut self, source: &[u8], context: LexContext) {
         #[cfg(all(feature = "runtime-e2e", feature = "pure-rust"))]
         crate::__private::engine_observation::record(
             crate::__private::engine_observation::Event::LrInput,
         );
-        let language = match self.language {
-            Some(lang) => lang,
-            None => {
-                return ParseResult {
-                    root: None,
-                    errors: vec![ParseError {
-                        work_limit: None,
-                        position: 0,
-                        point: Point { row: 0, column: 0 },
-                        expected: vec![],
-                        found: 0,
-                    }],
-                };
-            }
-        };
-
-        // Initialize parser state
         self.reset();
-
-        // The initial state is always state 0 in a properly generated parser
-        let initial_state = 0;
-
-        self.stack.push(StackEntry {
-            state: initial_state,
-            subtree: None,
-            position: 0,
-            point: Point { row: 0, column: 0 },
-            pending: Vec::new(),
-        });
-
         // Initialize lexer with sentinel byte to prevent OOB reads. `source`
         // is arbitrary bytes, so a real trailing 0x00 must not be mistaken
         // for the sentinel (see `append_sentinel`).
@@ -494,15 +552,74 @@ impl Parser {
             position: 0,
             external_scanner: None,
         });
+    }
 
-        // The parser always starts from the first byte. Accept the previous
-        // tree for API compatibility without spending work on it.
-        let _ = old_tree;
+    fn cancelled(&self) -> bool {
+        self.cancellation_flag
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+    }
 
+    /// Run the parse loop, recording what a later parse needs.
+    fn run(
+        &mut self,
+        language: &'static TSLanguage,
+        source: &[u8],
+        goal: Option<&Goal>,
+        cursor: Option<&mut Cursor<'_>>,
+        timeout: &ParseTimeout,
+    ) -> Run {
+        let plan = Plan {
+            goal,
+            cursor,
+            record: true,
+        };
+        self.run_observing(
+            language,
+            source,
+            plan,
+            timeout,
+            |_| {},
+            |_, _, _, _, _, _| {},
+        )
+    }
+
+    /// The parse loop. A partial parse supplies its own stack base and goal.
+    fn run_observing(
+        &mut self,
+        language: &'static TSLanguage,
+        source: &[u8],
+        plan: Plan<'_, '_>,
+        timeout: &ParseTimeout,
+        mut recovered: impl FnMut(usize),
+        mut observe: impl FnMut(
+            adze_ir::RuleId,
+            adze_ir::ProductionId,
+            TSSymbol,
+            std::ops::Range<usize>,
+            &[Subtree],
+            bool,
+        ),
+    ) -> Run {
+        let Plan {
+            goal,
+            mut cursor,
+            record,
+        } = plan;
+        // The initial state is always state 0 in a properly generated parser
+        if goal.is_none() {
+            self.discard_stack_iteratively();
+            let start = Point { row: 0, column: 0 };
+            self.stack.push(StackEntry::base(0, 0, start));
+        }
+        self.invalid_lexer_result = None;
+        let mut trusted = true;
+        let mut piece = None;
+        let (mut position, mut point) = self
+            .stack
+            .last()
+            .map_or((0, Point::default()), |base| (base.position, base.point));
         let mut errors = Vec::new();
-        let mut position = 0;
-        let mut point = Point { row: 0, column: 0 };
-        let timeout = ParseTimeout::start(self.timeout_micros);
         // Prefix non-RHS attachments retain their actual encounter order.
         let mut prefix_nodes: Vec<Subtree> = Vec::new();
 
@@ -540,11 +657,7 @@ impl Parser {
             }
 
             // Check cancellation
-            if self
-                .cancellation_flag
-                .as_ref()
-                .is_some_and(|flag| flag.load(Ordering::Relaxed))
-            {
+            if self.cancelled() {
                 errors.push(ParseError {
                     work_limit: None,
                     position,
@@ -560,6 +673,37 @@ impl Parser {
                 Some(entry) => entry.state,
                 None => break,
             };
+
+            if let Some(goal) = goal {
+                if self.stack.len() == 2 && current_state == goal.state && position == goal.position
+                {
+                    // Both parses now stand in the same state before the same
+                    // text, so everything that follows is already known.
+                    piece = self.stack.pop();
+                    break;
+                }
+                if position > goal.position {
+                    break;
+                }
+            }
+
+            if let Some(found) = cursor
+                .as_deref_mut()
+                .and_then(|cursor| cursor.find(current_state, position))
+            {
+                position = found.position;
+                point = found.point;
+                self.stack.push(StackEntry {
+                    state: found.state,
+                    subtree: Some(found.node),
+                    position,
+                    point,
+                    pending: found.pending,
+                    settled: found.settled,
+                    dirty: false,
+                });
+                continue;
+            }
 
             // Lex next token
             let token = self.lex_token(language, current_state, position, &mut point);
@@ -603,13 +747,22 @@ impl Parser {
                     is_missing: false,
                     display_alias: None,
                     field_id: None,
+                    reuse: record.then(|| {
+                        let mut reuse = NodeReuse::new(current_state, current_state);
+                        reuse.ahead = NodeReuse::ahead_of(token_end, token.settled);
+                        Box::new(reuse)
+                    }),
                 };
 
                 // Extras are not grammar RHS children. Keep them beside the
                 // semantic entry until a retained nonterminal can own them.
                 if let Some(top) = self.stack.last_mut() {
+                    top.settled = top.settled.max(token.settled);
                     if top.subtree.is_some() {
                         top.pending.push(extra);
+                    } else if goal.is_some() {
+                        // This belongs to a node outside the piece.
+                        break;
                     } else {
                         prefix_nodes.push(extra);
                     }
@@ -694,6 +847,11 @@ impl Parser {
                         is_missing: false,
                         display_alias: None,
                         field_id: None,
+                        reuse: record.then(|| {
+                            let mut reuse = NodeReuse::new(current_state, next_state);
+                            reuse.ahead = NodeReuse::ahead_of(token_end, token.settled);
+                            Box::new(reuse)
+                        }),
                     };
 
                     // Push onto stack
@@ -703,6 +861,8 @@ impl Parser {
                         position: token_end,
                         point: end_point,
                         pending: Vec::new(),
+                        settled: token.settled,
+                        dirty: false,
                     });
 
                     // Advance position (using safe calculation)
@@ -720,7 +880,15 @@ impl Parser {
                 }
 
                 Action::Reduce(rule_id) => {
-                    if !self.reduce(language, rule_id, source, &mut observe) {
+                    let settled = record.then_some(token.settled);
+                    let floor = usize::from(goal.is_some());
+                    if !self.reduce(language, rule_id, source, floor, settled, &mut observe) {
+                        if goal.is_some() {
+                            break;
+                        }
+                        // The table is broken. Neither take nor offer nodes.
+                        cursor = None;
+                        trusted = false;
                         // Reduction failed - record error and try to recover
                         errors.push(ParseError {
                             work_limit: None,
@@ -743,28 +911,28 @@ impl Parser {
                 Action::Accept => {
                     ////eprintln!("DEBUG: Got ACCEPT action!");
                     // Parse successful
-                    if let Some(entry) = self.stack.pop()
-                        && let Some(subtree) = entry.subtree
+                    if goal.is_none()
+                        && let Some(entry) = self.stack.pop()
+                        && let Some(root) = entry.subtree
                     {
-                        let mut root = subtree;
-                        // Prefix attachments precede semantic children; the
-                        // selected entry's deferred suffix follows them. Keep
-                        // encounter order even at zero-width occurrences.
-                        let mut children = std::mem::take(&mut prefix_nodes);
-                        children.append(&mut root.children);
-                        children.extend(entry.pending);
-                        root.children = children;
-                        Self::include_child_bounds(&mut root);
                         self.discard_stack_iteratively();
-                        return ParseResult {
-                            root: Some(subtree_to_node(root, Some(language as *const _))),
+                        return Run {
+                            root: Some(root),
+                            before_root: prefix_nodes,
+                            after_root: entry.pending,
                             errors,
+                            piece: None,
+                            trusted,
+                            reached: position,
                         };
                     }
                     break;
                 }
 
                 Action::Error => {
+                    if goal.is_some() {
+                        break;
+                    }
                     // Record error and try to recover
                     let expected_symbols = self.get_expected_symbols(language, current_state);
                     // eprintln!(
@@ -798,9 +966,11 @@ impl Parser {
                         is_missing: token.length == 0,
                         display_alias: None,
                         field_id: None,
+                        reuse: None,
                     };
 
                     if let Some(top) = self.stack.last_mut() {
+                        top.dirty = true;
                         if top.subtree.is_some() {
                             top.pending.push(error_node);
                         } else {
@@ -824,7 +994,15 @@ impl Parser {
         }
 
         self.discard_stack_iteratively();
-        ParseResult { root: None, errors }
+        Run {
+            root: None,
+            before_root: Vec::new(),
+            after_root: Vec::new(),
+            errors,
+            piece,
+            trusted,
+            reached: position,
+        }
     }
 
     /// Lex a token at the current position
@@ -849,6 +1027,7 @@ impl Parser {
                     length: 0,
                     is_extra: false,
                     is_invalid: false,
+                    settled: usize::MAX,
                 };
             }
         };
@@ -866,6 +1045,7 @@ impl Parser {
                 length: 0,
                 is_extra: false,
                 is_invalid: false,
+                settled: lexer.input.len(),
             }; // EOF
         }
 
@@ -948,6 +1128,7 @@ impl Parser {
                         length: ext_lexer.token_end,
                         is_extra: self.is_extra_symbol(language, symbol),
                         is_invalid: false,
+                        settled: usize::MAX,
                     };
                 }
             }
@@ -967,13 +1148,16 @@ impl Parser {
                     length: 0,
                     is_extra: false,
                     is_invalid: true,
+                    settled: usize::MAX,
                 };
             }
+            let settled = crate::lex::lookahead::settled(end, source.len());
             return Token {
                 symbol,
                 length: end - position,
                 is_extra: self.is_extra_symbol(language, symbol),
                 is_invalid: false,
+                settled,
             };
         }
         // Fallback: simple character-by-character lexing
@@ -991,6 +1175,7 @@ impl Parser {
                 length: 0,
                 is_extra: false,
                 is_invalid: false,
+                settled: lexer.input.len(),
             };
         }
 
@@ -1010,6 +1195,7 @@ impl Parser {
                 length: len,
                 is_extra: true,
                 is_invalid: false,
+                settled: position + len + 1,
             };
         }
 
@@ -1019,6 +1205,7 @@ impl Parser {
             length: 1,
             is_extra: false,
             is_invalid: false,
+            settled: position + 1,
         }
     }
 
@@ -1383,6 +1570,10 @@ impl Parser {
         language: &TSLanguage,
         production_id: u16,
         source: &[u8],
+        // Entries at the bottom that belong to an unfinished outer parse.
+        floor: usize,
+        // Where the lookahead was settled, when nodes are recorded.
+        settled: Option<usize>,
         observe: &mut impl FnMut(
             adze_ir::RuleId,
             adze_ir::ProductionId,
@@ -1477,6 +1668,9 @@ impl Parser {
             // Validate the destination before consuming entries, so a bad
             // reduction cannot discard semantic nodes or pending attachments.
             let base = self.stack.len() - child_count;
+            if base < floor {
+                return false;
+            }
             let prev_state = base
                 .checked_sub(1)
                 .and_then(|index| self.stack.get(index))
@@ -1490,9 +1684,17 @@ impl Parser {
                 .last()
                 .map_or(Point { row: 0, column: 0 }, |entry| entry.point);
             let entries = self.stack.split_off(base);
+            let mut decided = settled.unwrap_or(0);
+            let mut dirty = false;
+            let mut nodes = 1u32;
             let mut children = Vec::with_capacity(child_count);
             let mut attachments = Vec::with_capacity(child_count);
             for entry in entries {
+                decided = decided.max(entry.settled);
+                dirty |= entry.dirty;
+                if let Some(node) = &entry.subtree {
+                    nodes += node.reuse.as_ref().map_or(1, |reuse| reuse.nodes);
+                }
                 if let Some(subtree) = entry.subtree {
                     children.push(subtree);
                     attachments.push(entry.pending);
@@ -1569,6 +1771,7 @@ impl Parser {
                         is_missing: false,
                         display_alias: None,
                         field_id: None,
+                        reuse: None,
                     }
                 }
             } else {
@@ -1585,6 +1788,7 @@ impl Parser {
                     is_missing: false,
                     display_alias: None,
                     field_id: None,
+                    reuse: None,
                 }
             };
 
@@ -1599,19 +1803,49 @@ impl Parser {
             if attachments.last().is_some_and(|after| !after.is_empty()) {
                 pending = attachments.pop().unwrap_or_default();
             }
+            // Attachments still listed here become children. Each is a leaf.
+            let attached: usize = attachments.iter().map(Vec::len).sum();
+            nodes += attached as u32;
             // A hidden unary rule promoted a retained container: the outer
             // attachment list trails that container, so it keeps propagating
             // instead of extending the promoted node. Only a node built by
             // this production owns its own ordered child slots.
             if !elide_unary && !parent.children.is_empty() {
-                let semantic = std::mem::take(&mut parent.children);
-                for (slot, child) in semantic.into_iter().enumerate() {
-                    parent.children.push(child);
-                    if let Some(after) = attachments.get_mut(slot) {
-                        parent.children.append(after);
+                if attached > 0 {
+                    let semantic = std::mem::take(&mut parent.children);
+                    parent.children.reserve_exact(semantic.len() + attached);
+                    for (slot, child) in semantic.into_iter().enumerate() {
+                        parent.children.push(child);
+                        if let Some(after) = attachments.get_mut(slot) {
+                            parent.children.append(after);
+                        }
                     }
                 }
                 Self::include_child_bounds(&mut parent);
+            }
+            if settled.is_some() {
+                if elide_unary {
+                    // The promoted node replaces its wrapper.
+                    nodes = parent.reuse.as_ref().map_or(0, |reuse| reuse.nodes);
+                }
+                // A promoted node may stand for one from an earlier tree.
+                let kept = parent.reuse.as_ref().map_or(0, |reuse| reuse.kept);
+                let gap = consumed_position.checked_sub(parent.end_byte);
+                let gap = gap.and_then(|gap| u32::try_from(gap).ok());
+                parent.reuse = match gap {
+                    Some(gap) if !dirty => {
+                        let mut reuse = NodeReuse::new(prev_state, goto_state);
+                        reuse.field_id = parent.field_id;
+                        reuse.display_alias = parent.display_alias;
+                        reuse.ahead = NodeReuse::ahead_of(parent.end_byte, decided);
+                        reuse.gap = gap;
+                        reuse.nodes = nodes;
+                        reuse.kept = kept;
+                        Some(Box::new(reuse))
+                    }
+                    _ if kept != 0 => Some(Box::new(NodeReuse::unusable(kept))),
+                    _ => None,
+                };
             }
             self.stack.push(StackEntry {
                 state: goto_state,
@@ -1619,6 +1853,8 @@ impl Parser {
                 position: consumed_position,
                 point: consumed_point,
                 pending,
+                settled: decided,
+                dirty,
             });
             true
         }
@@ -1713,18 +1949,16 @@ impl Parser {
             .collect()
     }
 
-    /// Re-parses the source after an edit, falling back to a full reparse.
+    /// Parses the source again after an edit, reusing unchanged nodes.
     ///
-    /// This is a temporary implementation that ignores `_old_tree` and `_edit`
-    /// and performs a complete fresh parse. True incremental parsing will be
-    /// enabled in a future release.
+    /// The edit is found by comparing the two texts, so `_edit` is not needed.
     pub fn reparse(
         &mut self,
         source: &str,
-        _old_tree: &crate::pure_incremental::Tree,
+        old_tree: &crate::pure_incremental::Tree,
         _edit: &crate::pure_incremental::Edit,
     ) -> ParseResult {
-        self.parse_string(source)
+        self.parse_string_with_tree(source, Some(old_tree))
     }
 }
 
@@ -1735,6 +1969,9 @@ struct Token {
     length: usize,
     is_extra: bool,
     is_invalid: bool,
+    /// One past the last byte that decided this token. The input's end counts
+    /// as a byte. `usize::MAX` when the lexer did not say.
+    settled: usize,
 }
 
 impl Token {
@@ -1748,6 +1985,7 @@ impl Token {
             length,
             is_extra: false,
             is_invalid: true,
+            settled: usize::MAX,
         }
     }
 }
@@ -1909,6 +2147,41 @@ impl ParsedNode {
                 _ => "unknown",
             }
         }
+    }
+
+    /// Look through hidden nodes that hold exactly one value.
+    ///
+    /// LR reduction never builds such a node: it returns the child itself.
+    /// The streaming GLR tree keeps it, so a positional constructor slot
+    /// uses this to see the same value for either parser.
+    pub(crate) fn through_hidden_unary(&self) -> &Self {
+        let mut node = self;
+        while node.is_hidden() && !node.is_error && !node.is_missing {
+            let mut values = node.children.iter().filter(|child| !child.is_extra);
+            match (values.next(), values.next()) {
+                (Some(value), None) => node = value,
+                _ => break,
+            }
+        }
+        node
+    }
+
+    fn is_hidden(&self) -> bool {
+        let Some(language) = self.language else {
+            return false;
+        };
+        // SAFETY: `language` outlives this node, as in `kind`. Metadata has
+        // one entry for each symbol and `symbol` is bounds-checked first.
+        let metadata = unsafe {
+            let language = &*language;
+            if language.symbol_metadata.is_null() || u32::from(self.symbol) >= language.symbol_count
+            {
+                return false;
+            }
+            *language.symbol_metadata.add(usize::from(self.symbol))
+        };
+        // The same visibility bits as the parser's `is_hidden_symbol`.
+        metadata & 0x04 != 0 || metadata & 0x01 == 0
     }
 
     /// Returns the field name for this node within its parent, when the
@@ -2998,6 +3271,7 @@ mod tests {
                 is_missing: false,
                 display_alias: None,
                 field_id: None,
+                reuse: None,
             },
             Subtree {
                 symbol: 1,
@@ -3011,6 +3285,7 @@ mod tests {
                 is_missing: false,
                 display_alias: None,
                 field_id: None,
+                reuse: None,
             },
         ];
 
@@ -3072,6 +3347,7 @@ mod tests {
             is_missing: false,
             display_alias: None,
             field_id: None,
+            reuse: None,
         }];
 
         Parser::new().assign_field_ids_for_production(&language, 0, &mut children);

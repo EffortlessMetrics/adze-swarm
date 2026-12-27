@@ -6,6 +6,9 @@ use std::collections::BTreeSet;
 mod alternatives {
     include!("alternatives.rs");
 }
+mod constructor_shapes {
+    include!("constructor_shapes.rs");
+}
 include!("mixed.rs");
 include!("mixed_terminals.rs");
 macro_rules! generated {

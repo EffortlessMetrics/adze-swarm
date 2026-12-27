@@ -35,6 +35,8 @@ pub mod tree;
 #[cfg(feature = "glr")]
 mod builder;
 #[cfg(feature = "glr")]
+mod deadline;
+#[cfg(feature = "glr")]
 mod engine;
 /// Forest-to-tree conversion for GLR parsing (Phase 3.2)
 #[cfg(feature = "pure-rust")]
@@ -81,13 +83,23 @@ pub use adze_bdd_governance_core::{
 pub use tree::EditError;
 
 /// Return the active runtime2 parser feature profile.
+///
+/// Both parser modes run a pure-Rust GLR engine, so the `glr` feature decides.
+/// `pure-rust` only adds the mode that takes a parse table directly.
 pub const fn parser_feature_profile_for_current_runtime2() -> ParserFeatureProfile {
-    parser_feature_profile_for_runtime2(cfg!(feature = "pure-rust"))
+    parser_feature_profile_for_runtime2(cfg!(feature = "glr"))
 }
 
 /// Resolve the backend for the active runtime2 feature profile.
-pub const fn current_backend_for_runtime2(has_conflicts: bool) -> ParserBackend {
-    resolve_runtime2_backend(cfg!(feature = "pure-rust"), has_conflicts)
+///
+/// Returns `None` without the `glr` feature. This crate then has no engine, and
+/// every parse returns an error.
+pub const fn current_backend_for_runtime2(has_conflicts: bool) -> Option<ParserBackend> {
+    if cfg!(feature = "glr") {
+        Some(resolve_runtime2_backend(true, has_conflicts))
+    } else {
+        None
+    }
 }
 
 /// Build a governance matrix for a runtime2-compatible profile.
@@ -148,7 +160,7 @@ pub fn runtime2_governance_snapshot(
 ///
 /// This mirrors the runtime crate helper shape (`current_backend_for`) while
 /// preserving the runtime2 context for consumers that need an explicit entry point.
-pub const fn current_backend_for(has_conflicts: bool) -> ParserBackend {
+pub const fn current_backend_for(has_conflicts: bool) -> Option<ParserBackend> {
     current_backend_for_runtime2(has_conflicts)
 }
 

@@ -1599,6 +1599,12 @@ impl<'a> QueryMatcher<'a> {
                     if frame.run_matched && pattern_idx >= search.capture_free_from {
                         frame.occurrences.clear();
                     }
+                    // Many terms can each start with a long run and settle
+                    // on a short one. Do not keep all of that storage.
+                    let kept = frame.occurrences.len();
+                    if kept <= frame.occurrences.capacity() / 4 {
+                        frame.occurrences.shrink_to(kept * 2);
+                    }
                     if !frame.occurrences.is_empty() {
                         return Some(Continuation {
                             takes_next: frame.run_matched,
