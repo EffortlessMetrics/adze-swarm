@@ -189,9 +189,9 @@ fn split_trailing(grammar: &mut Grammar, entry: SymbolId, declared: &Declaration
         bail!("expected one list rule");
     };
     ensure!(list.rhs.len() == 3, "expected an optional delimiter");
-    let mut ended = list.clone();
     list.rhs.pop();
-    ended.rhs[2] = Symbol::Terminal(separator);
+    let mut ended = list.clone();
+    ended.rhs.push(Symbol::Terminal(separator));
     ended.production_id = production_id;
     rules.push(ended);
     // The converter made this helper for the list alone.
@@ -228,14 +228,14 @@ impl Declaration {
                 let separator @ Symbol::Terminal(_) = resolve(delimiter)? else {
                     return None;
                 };
-                let [_, Symbol::NonTerminal(helper)] = first.rhs.as_slice() else {
+                let [_, rest @ Symbol::NonTerminal(helper)] = first.rhs.as_slice() else {
                     return None;
                 };
                 let ends = match (self.trailing, rules.as_slice()) {
                     (false, [_]) => true,
                     (true, [_, last]) => {
                         last.fields == first.fields
-                            && last.rhs == [item.clone(), first.rhs[1].clone(), separator.clone()]
+                            && last.rhs == [item.clone(), rest.clone(), separator.clone()]
                     }
                     _ => false,
                 };

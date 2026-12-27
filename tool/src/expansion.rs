@@ -284,12 +284,15 @@ fn nullable_rules(rules: &Map<String, Value>) -> HashSet<&str> {
 }
 
 fn is_nullable(rule: &Value, nullable: &HashSet<&str>) -> bool {
-    let mut members = rule["members"].as_array().into_iter().flatten();
-    match rule["type"].as_str() {
+    let text = |key| rule.get(key).and_then(Value::as_str);
+    let mut members = rule
+        .get("members")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten();
+    match text("type") {
         Some("BLANK" | "REPEAT") => true,
-        Some("SYMBOL") => rule["name"]
-            .as_str()
-            .is_some_and(|name| nullable.contains(name)),
+        Some("SYMBOL") => text("name").is_some_and(|name| nullable.contains(name)),
         Some("SEQ") => members.all(|member| is_nullable(member, nullable)),
         Some("CHOICE") => members.any(|member| is_nullable(member, nullable)),
         // Tokens always have text. The other rules wrap one rule.
@@ -611,8 +614,8 @@ fn gen_field(
                 "item": field_json.get("name"),
                 "delimiter": delimiter_json.as_ref().and_then(|(rule, _)| rule.get("name")),
             });
-            if trailing {
-                origin["trailing"] = json!(true);
+            if let (true, Some(origin)) = (trailing, origin.as_object_mut()) {
+                origin.insert("trailing".into(), json!(true));
             }
             origin
         });
