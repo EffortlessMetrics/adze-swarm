@@ -502,7 +502,13 @@ module.exports = grammar({
     }
 });
 "#;
-    let error = build_from_grammar_js(js).expect_err("invalid unary call was accepted");
+    // JavaScript ignores an argument that a function does not declare. The
+    // declaration reader does not run the helper, so it reports the call.
+    let one = js.replace("commaSep($.item, $.item)", "commaSep($.item)");
+    assert_same_artifact("extra argument", &emitted(&one).1, &emitted(js).1);
+    let error = adze_tool::grammar_js::GrammarJsParserV3::new(js.to_owned())
+        .parse()
+        .expect_err("invalid unary call was accepted");
     let message = format!("{error:#}");
     assert!(
         message.contains("program") && message.contains("commaSep expects one argument"),
@@ -515,7 +521,7 @@ fn file_builder_preserves_static_arguments_even_if_the_helper_stops_using_them()
     let source = "const OTHER={}; const PREC={rank:2}; module.exports=grammar({name:'demo',rules:{root:$=>{const mark = level => prec(1, 'x'); return mark(2);}}});";
     let explicit = "module.exports=grammar({name:'demo',rules:{root:$=>prec(1, 'x')}});";
     let (expected, code) = emitted(explicit);
-    for arg in ["2", "true", "false", "PREC.rank"] {
+    for arg in ["2", "true", "false", "PREC.rank", "PREC.other", "2147483648", "2 + 1"] {
         let text = source.replace("mark(2)", &format!("mark({arg})"));
         let (actual, written) = emitted(&text);
         assert_same_artifact("discarded scalar parser", &code, &written);
@@ -525,7 +531,7 @@ fn file_builder_preserves_static_arguments_even_if_the_helper_stops_using_them()
             &actual.node_types_json,
         );
     }
-    for invalid in ["PREC.other", "PREC.rank()", "2147483648", "2 + 1"] {
+    for invalid in ["PREC.rank()"] {
         let text = source.replace("mark(2)", &format!("mark({invalid})"));
         let err = build_from_grammar_js(&text).expect_err("invalid argument");
         let message = format!("{err:#}");

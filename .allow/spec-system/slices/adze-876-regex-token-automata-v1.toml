@@ -8,13 +8,13 @@ claim_boundary = "Compile a regex token that has no specialized matcher to an an
 non_goals = ["No change to candidate selection, lexical priority, word-boundary policy, existing specialized matchers, the lexer ABI, scanner callbacks, runtime code or support tiers."]
 return_conditions = ["Rerun the regex agreement cases and the downstream consumer when changing the automaton limits, the emitted matcher, the regex-automata version or lexer admission."]
 owned_seams = [
-    "tablegen/src/lexer_gen/dfa.rs",
     "tablegen/tests/lexer_generation_comprehensive.rs",
     "tablegen/tests/lexer_mode_comprehensive.rs",
     "tablegen/README.md",
     "docs/reference/grammar-examples.md",
 ]
 shared_seams = [
+    "tablegen/src/lexer_gen/dfa.rs",
     "tablegen/src/lexer_gen.rs",
     ".allow/spec-system/slices/adze-876-generated-import-checks-v1.toml",
     ".allow/spec-system/slices/adze-876-imported-token-identity-v1.toml",

@@ -248,6 +248,24 @@ mod candidate_fault {
 
     include!("declared_extras.rs");
 
+    /// Children other than declared extras. A generated lexer keeps a named
+    /// extra in the tree, and the root spans it, as in Tree-sitter. The fixed
+    /// token bridge for languages without a lexer drops it.
+    fn required_children<'doc>(
+        doc: &'doc adze::document::AdzeDocument,
+        lexed: bool,
+    ) -> Vec<adze::document::AdzeNode<'doc>> {
+        let root = doc.tree().root();
+        let children: Vec<_> = (0..root.child_count())
+            .map(|index| root.child(index).unwrap())
+            .collect();
+        assert!(lexed || children.iter().all(|child| !child.is_extra()));
+        children
+            .into_iter()
+            .filter(|child| !child.is_extra())
+            .collect()
+    }
+
     #[derive(Debug)]
     struct RootSpan(std::ops::Range<usize>);
     impl adze::Extract<RootSpan> for RootSpan {
@@ -291,9 +309,15 @@ mod candidate_fault {
                         language.lex_fn.is_none()
                     );
                     let root = doc.tree().root();
+                    let lexed = language.lex_fn.is_some();
+                    let [item] = required_children(&doc, lexed)[..] else {
+                        panic!("{source:?}: {doc:?}")
+                    };
+                    assert_eq!(item.byte_range(), span);
+                    // The document extracts from the only required child.
+                    assert_eq!(doc.ast::<RootSpan>().unwrap().0, span);
+                    let span = if lexed { 0..source.len() } else { span };
                     assert_eq!(root.byte_range(), span);
-                    assert_eq!(root.child(0).unwrap().byte_range(), span);
-                    assert!(root.child(1).is_none());
                     assert!(doc.ambiguities().is_empty());
                     assert_eq!(
                         parse_with_identity::<RootSpan>(source, language, Some(&id))
@@ -301,7 +325,6 @@ mod candidate_fault {
                             .0,
                         span
                     );
-                    assert_eq!(doc.ast::<RootSpan>().unwrap().0, span);
                 }
             }
             id.language = fixed;
@@ -348,11 +371,13 @@ mod candidate_fault {
                     adze::document::ParseOutcome::Complete,
                     "{source}: {doc:?}"
                 );
-                let root = doc.tree().root();
-                assert_eq!(root.byte_range(), start..source.len());
-                assert_eq!(root.child(0).unwrap().byte_range(), start..start + 1);
+                let lexed = language.lex_fn.is_some();
+                let children = required_children(&doc, lexed);
+                let root_start = if lexed { 0 } else { start };
+                assert_eq!(doc.tree().root().byte_range(), root_start..source.len());
+                assert_eq!(children[0].byte_range(), start..start + 1);
                 assert_eq!(
-                    root.child(2).unwrap().byte_range(),
+                    children[2].byte_range(),
                     source.len() - 2..source.len()
                 );
             }

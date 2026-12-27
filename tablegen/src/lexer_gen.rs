@@ -515,7 +515,7 @@ fn collect_candidates(
             symbol_index: idx as u16,
             text_len: match &token.pattern {
                 TokenPattern::String(text) => Some(text.len()),
-                TokenPattern::Regex(text) => named_literal_len(text),
+                TokenPattern::Regex(text) => fixed_text_len(text),
             },
             is_word,
             pattern,
@@ -559,14 +559,16 @@ fn validated_extras(
     Ok(extras)
 }
 
-/// A declared keyword such as `true: $ => 'true'` is a named node, which this
-/// generator expresses as a regex. It still obeys the word boundary.
-fn named_literal_len(pattern: &str) -> Option<usize> {
+/// Longest text of an imported token that is built from literals only, such as
+/// `true: $ => 'true'` or `token(choice('if', 'for'))`. It obeys the word
+/// boundary. The importer captures authored patterns, which do not.
+fn fixed_text_len(pattern: &str) -> Option<usize> {
     let text = pattern.strip_prefix(LONGEST_MATCH_PREFIX)?;
-    match regex_syntax::Parser::new().parse(text).ok()?.into_kind() {
-        regex_syntax::hir::HirKind::Literal(literal) => Some(literal.0.len()),
-        _ => None,
-    }
+    let hir = regex_syntax::Parser::new().parse(text).ok()?;
+    let properties = hir.properties();
+    (properties.explicit_captures_len() == 0)
+        .then(|| properties.maximum_len())
+        .flatten()
 }
 
 fn checked_candidate(
@@ -648,6 +650,17 @@ pub fn unsupported_pattern_reason(pattern: &TokenPattern, is_word_token: bool) -
         return None;
     }
     Some(pattern_error("token", pattern).to_string())
+}
+
+/// Return the error for a pattern that the emitter cannot represent.
+/// `owner` names the token or rule in the message.
+pub fn unsupported_pattern(
+    owner: &str,
+    pattern: &TokenPattern,
+) -> Option<adze_ir::LexicalPatternError> {
+    pattern_to_candidate(pattern, false)
+        .is_none()
+        .then(|| pattern_error(owner, pattern))
 }
 
 fn pattern_error(owner: &str, pattern: &TokenPattern) -> adze_ir::LexicalPatternError {

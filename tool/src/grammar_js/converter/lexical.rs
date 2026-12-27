@@ -101,7 +101,9 @@ fn expression(rule: &JsRule, out: &mut String) -> Option<()> {
     match rule {
         JsRule::String { value } => out.push_str(&regex::escape(value)),
         JsRule::Pattern { value } => {
-            out.push_str("(?:");
+            // The capture tells the lexer generator that this part is an
+            // authored pattern, which sets its own word boundaries.
+            out.push('(');
             out.push_str(value);
             out.push(')');
         }

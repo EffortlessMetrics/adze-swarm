@@ -453,6 +453,9 @@ impl<'a> Parser<'a> {
     }
 
     fn arrow_body(&mut self) -> Result<Body> {
+        if self.token().after_newline {
+            bail!("line {}: a line break cannot come before `=>`", self.line());
+        }
         self.expect("=>")?;
         self.descend(|this| {
             if this.is("{") {

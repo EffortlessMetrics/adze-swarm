@@ -76,7 +76,7 @@ fn can_win(
                 if left_matched && (right_matched || right_ends) {
                     return true;
                 }
-            } else if left_ends && (right_matched || (right_ends && wins_tie)) {
+            } else if left_ends && if right_ends { wins_tie } else { right_matched } {
                 return true;
             }
             let next = (
