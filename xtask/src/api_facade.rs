@@ -144,6 +144,12 @@ pub fn manifest_path(root: &Path) -> PathBuf {
 /// Parse a manifest and reject entries that cannot be reviewed.
 pub fn parse_manifest(text: &str) -> Result<Manifest> {
     let manifest: Manifest = toml::from_str(text).context("parsing API facade manifest")?;
+    validate_manifest(manifest)
+}
+
+/// Reuse the facade's class transitions, ownership and path invariants for
+/// the other release packages.
+pub(crate) fn validate_manifest(manifest: Manifest) -> Result<Manifest> {
     if manifest.schema_version != SCHEMA_VERSION {
         bail!(
             "API facade manifest schema {} is not supported; expected {SCHEMA_VERSION}",

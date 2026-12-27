@@ -1,0 +1,33 @@
+schema_version = "2.0"
+id = "adze.slice.1066.runner-objects.v1"
+generation = 1
+source_issue = "issue:1066"
+design_reference = "ADZE-SPEC-0008#versioned-projections"
+change_class = "behavior_change"
+claim_boundary = "Require a named object in the static runner header and unique decoded names in each inspected projection object. Exercise the shared raw-byte checks in both native Product jobs."
+non_goals = ["No new wire version, public schema, syntax policy, parser, cache, process custody, support tier or required-check change."]
+return_conditions = ["Rerun both native protocol suites, output suites and the generated recovery test when changing the response shape or interpretation. Recheck modify, delete and rename selection for the shared fixture."]
+owned_seams = [
+    "cli/src/runner_protocol.rs",
+    "cli/src/runner_output.rs",
+    "cli/tests/support/runner_payload_contract.rs",
+]
+shared_seams = [
+    "cli/README.md",
+    "scripts/test_evaluate_required_result.py",
+    ".github/workflows/product-proof.yml",
+]
+forbidden_seams = ["runtime/src", "tool/src", "cli/src/runner_cache.rs", "cli/src/runner_process.rs", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0008#versioned-projections"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

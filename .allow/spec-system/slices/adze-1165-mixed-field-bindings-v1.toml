@@ -1,0 +1,50 @@
+schema_version = "2.0"
+id = "adze.slice.1165.mixed-field-bindings.v1"
+generation = 1
+source_issue = "issue:1165"
+design_reference = "ADZE-SPEC-0010#shared-language-schema"
+change_class = "spec_or_policy_change"
+claim_boundary = "Follow one generated field through required, optional and repeated occurrences and through alternatives. Verify schema, projection, selected token conversions and checked query facts in the annotated Rust consumer."
+non_goals = ["No new syntax, alias annotation, language ABI, recovery policy or support tier. No change to the Tree-sitter provider."]
+return_conditions = ["Rerun the native dense consumer in LR, GLR and query profiles plus the extraction backend tests on changes to field projection, lexical wrappers or variant dispatch."]
+owned_seams = ["tool/tests/fixtures/native_dense_actions/mixed.rs", "tool/tests/fixtures/native_dense_actions/mixed_terminals.rs"]
+shared_seams = [
+    "docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md",
+    "macro/src/expansion.rs",
+    "tool/src/pure_rust_builder/build_pipeline.rs",
+    "macro/src/snapshots/adze_macro__tests__enum_prec_left.snap",
+    "macro/src/snapshots/adze_macro__tests__enum_prec_left__pure_rust.snap",
+    "macro/src/snapshots/adze_macro__tests__enum_prec_no_assoc.snap",
+    "macro/src/snapshots/adze_macro__tests__enum_prec_no_assoc__pure_rust.snap",
+    "macro/src/snapshots/adze_macro__tests__enum_prec_right.snap",
+    "macro/src/snapshots/adze_macro__tests__enum_prec_right__pure_rust.snap",
+    "macro/src/snapshots/adze_macro__tests__enum_recursive.snap",
+    "macro/src/snapshots/adze_macro__tests__enum_recursive__pure_rust.snap",
+    "macro/src/snapshots/adze_macro__tests__enum_transformed_fields.snap",
+    "macro/src/snapshots/adze_macro__tests__enum_transformed_fields__pure_rust.snap",
+    "macro/src/snapshots/adze_macro__tests__enum_variant_level_leaf_text.snap",
+    "macro/src/snapshots/adze_macro__tests__enum_variant_level_leaf_text__pure_rust.snap",
+    "macro/src/snapshots/adze_macro__tests__enum_with_named_field.snap",
+    "macro/src/snapshots/adze_macro__tests__enum_with_named_field__pure_rust.snap",
+    "macro/src/snapshots/adze_macro__tests__grammar_unboxed_field.snap",
+    "macro/src/snapshots/adze_macro__tests__grammar_unboxed_field__pure_rust.snap",
+    "macro/src/snapshots/adze_macro__tests__struct_extra.snap",
+    "macro/src/snapshots/adze_macro__tests__struct_extra__pure_rust.snap",
+    "tool/tests/fixtures/native_dense_actions/build.rs",
+    "tool/tests/fixtures/native_dense_actions/lib.rs",
+    "tool/tests/native_dense_actions.rs",
+]
+forbidden_seams = ["ir/src", "runtime/src", "tablegen/src", "tool/src/expansion.rs", "tool/src/grammar_js", ".github/workflows"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#shared-language-schema"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

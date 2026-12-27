@@ -115,6 +115,32 @@ Stable supported shapes include:
 
 The current proof includes exact-value and repeated-parse determinism canaries.
 
+For an integer, float or boolean leaf without a conversion closure, typed
+extraction uses the primitive's Rust `FromStr` implementation. For example,
+matching `256` as a `u8` returns `ConversionFailed` over the digits. Syntax
+can still be complete. Generated `parse()`, `document.ast()` and
+`document.ast_from_node()` on the matching syntax node report the same
+conversion failure. Use `try_transform` to add a domain rule such as
+requiring a finite float.
+
+For direct trait calls use `Extract::try_extract` to observe these errors.
+The infallible primitive `Extract::extract` adapter retains its historical
+default on a failed conversion for compatibility.
+
+For an ordinary `String` leaf or a `transform` closure, checked extraction
+validates the bytes of a present token before reading the string or calling
+the closure. A missing `WithLeaf` transform, an invalid source range or
+invalid UTF-8 returns `ConversionFailed` at the token. In direct trait calls
+an absent node still supplies empty text. Use `Option<T>` to represent an
+optional child. A `transform` closure remains responsible for its own
+behavior. Use `try_transform` when conversion itself can fail.
+
+For raw pure-Rust nodes, trailing extras must cover a continuous suffix of
+the token, in order and without overlaps. A broken suffix reports the full
+node range before either kind of converter runs. Prefer `try_extract` when
+supplying a node or source directly. Generated types and `WithTryLeaf`
+can panic on a failed check through their infallible `extract` adapters.
+
 ### `Spanned<T>` and parse errors
 
 `Spanned<T>` attaches source spans to extracted values. Generated parser errors

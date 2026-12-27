@@ -45,12 +45,52 @@ impl<'a> TypedCstGenerator<'a> {
         // wrapper retention follows the same facts (no locally re-derived
         // cardinality or target walk).
         let schema = crate::field_schema::field_semantics_for_grammar(self.grammar);
-        let specs = self.wrapper_specs(&schema);
-        let accessors = self.field_accessors(&specs, &schema);
+        let subtypes = self.concrete_subtypes(&schema);
+        let specs = self.wrapper_specs(&schema, &subtypes);
+        let accessors = self.field_accessors(&specs, &schema, &subtypes);
         let root_fn = self.root_constructor(&specs);
+
+        // A getter constructs a handle directly from a projected target.
+        // Check the producer's concrete requirements transitively on the
+        // initial cast, including descendants whose getters never call cast.
+        let concrete_guard = (!subtypes.is_empty() && !accessors.is_empty()).then(|| {
+            let nominal = subtypes.keys().map(|symbol|symbol.0);
+            let owners = schema.iter().map(|(id, fields)| {
+                let id = id.0;
+                let names = fields.keys();
+                quote! { #id => &[#(#names),*], }
+            });
+            quote! {
+                fn check_concrete_targets(root: NodeId, kind: u16, view: ::adze::document::FieldProjectionView<'_>) -> Result<(),FieldProjectionError> {
+                    let mut checked = ::std::collections::BTreeSet::new();
+                    let mut pending = vec![(root,kind,view)];
+                    while let Some((node, kind, view)) = pending.pop() {
+                        if !checked.insert(node) { continue; }
+                        let fields: &[&str] = match kind {
+                            #(#owners)*
+                            _ => continue,
+                        };
+                        for name in fields {
+                            for target in view.nodes(name) {
+                                let kind = target.grammar_id()
+                                    .ok_or(FieldProjectionError::Incomplete { node })?.0;
+                                if matches!(kind, #(#nominal)|*) {
+                                    return Err(FieldProjectionError::Incomplete { node });
+                                }
+                                pending.push((target.node_id(), kind, target.view()));
+                            }
+                        }
+                    }
+                    Ok(())
+                }
+            }
+        });
 
         let wrappers = specs.iter().map(|(symbol_id, spec)| {
             let symbol_id = symbol_id.0;
+            let check_targets = concrete_guard.as_ref().map(|_| quote! {
+                check_concrete_targets(id, #symbol_id, projection)?;
+            });
             let ident = &spec.ident;
             let required_fields: BTreeSet<_> = accessors.get(&spec.ident.to_string())
                 .into_iter().flatten().map(|accessor| accessor.field_name.as_str()).collect();
@@ -61,7 +101,10 @@ impl<'a> TypedCstGenerator<'a> {
                 projection: ::adze::document::FieldProjectionView<'doc>,
             });
             let checked_projection = if retains_projection {
-                quote! { let projection = document.field_projection_view(id, &[#(#required_fields),*])?; }
+                quote! {
+                    let projection = document.field_projection_view(id, &[#(#required_fields),*])?;
+                    #check_targets
+                }
             } else {
                 quote! { let _ = document.field_projection_view(id, &[])?; }
             };
@@ -145,6 +188,7 @@ impl<'a> TypedCstGenerator<'a> {
                 use ::adze::document::{AdzeDocument, NodeId, SyntaxNode, FieldProjectionError};
 
                 #root_fn
+                #concrete_guard
 
                 #(#wrappers)*
 
@@ -157,8 +201,14 @@ impl<'a> TypedCstGenerator<'a> {
     }
 
     fn root_constructor(&self, specs: &BTreeMap<SymbolId, WrapperSpec>) -> TokenStream {
-        let source_file_id = self.grammar.find_symbol_by_name("source_file");
-        let Some(spec) = source_file_id.and_then(|id| specs.get(&id)) else {
+        // A scanner ID may carry an unrelated rule label in handwritten IR.
+        // Only a rule with this name can own the root constructor.
+        let Some(spec) = self
+            .grammar
+            .all_rules()
+            .filter_map(|rule| specs.get(&rule.lhs))
+            .find(|spec| spec.kind_name == "source_file")
+        else {
             return quote! {};
         };
 
@@ -170,16 +220,97 @@ impl<'a> TypedCstGenerator<'a> {
         }
     }
 
+    /// Keep the nominal field types in the schema. A transitive subtype
+    /// fact alone cannot establish which syntax node to expose. A complete
+    /// set of one-child visible alternatives can, subject to the runtime's
+    /// proof of each selected edge.
+    fn concrete_subtypes(
+        &self,
+        schema: &BTreeMap<SymbolId, BTreeMap<String, crate::field_schema::FieldSemantics>>,
+    ) -> BTreeMap<SymbolId, Vec<SymbolId>> {
+        let referenced: BTreeSet<_> = schema
+            .values()
+            .flat_map(|fields| fields.values())
+            .flat_map(|field| &field.targets)
+            .filter_map(|target| match target {
+                Symbol::NonTerminal(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        let mut result = BTreeMap::new();
+        for (id, children) in crate::field_schema::subtype_semantics_for_grammar(self.grammar) {
+            if !referenced.contains(&id)
+                || self
+                    .grammar
+                    .rule_names
+                    .get(&id)
+                    .is_none_or(|name| !name.starts_with('_'))
+            {
+                continue;
+            }
+            let Some(rules) = self.grammar.rules.get(&id) else {
+                continue;
+            };
+            let mut direct = BTreeSet::new();
+            if rules.len() == children.len()
+                && rules.iter().all(|rule| {
+                    let [child] = rule.rhs.as_slice() else {
+                        return false;
+                    };
+                    // A hidden terminal can have a wrapper because another
+                    // field targets it directly. That does not make it visible.
+                    let (child_id, name) = match child {
+                        Symbol::NonTerminal(id) => {
+                            (*id, self.grammar.rule_names.get(id).map(String::as_str))
+                        }
+                        Symbol::Terminal(id) => {
+                            (*id, self.grammar.tokens.get(id).map(|t| t.name.as_str()))
+                        }
+                        Symbol::External(id) => (
+                            *id,
+                            self.grammar
+                                .externals
+                                .iter()
+                                .find(|external| external.symbol_id == *id)
+                                .map(|external| external.kind_name(self.grammar)),
+                        ),
+                        _ => return false,
+                    };
+                    rule.fields.is_empty()
+                        && children.contains(child)
+                        && name.is_some_and(|n| !n.starts_with('_'))
+                        && !self.grammar.supertypes.contains(&child_id)
+                        && direct.insert(child_id)
+                })
+            {
+                result.insert(id, direct.into_iter().collect());
+            }
+        }
+        result
+    }
+
     fn wrapper_specs(
         &self,
         schema: &BTreeMap<SymbolId, BTreeMap<String, crate::field_schema::FieldSemantics>>,
+        subtypes: &BTreeMap<SymbolId, Vec<SymbolId>>,
     ) -> BTreeMap<SymbolId, WrapperSpec> {
         let mut specs = BTreeMap::new();
         let mut used_idents = BTreeSet::new();
         let field_target_terminals = schema_field_terminals(schema);
 
-        for (symbol_id, name) in &self.grammar.rule_names {
-            if name.starts_with('_') {
+        let scanner_kinds: BTreeMap<_, _> = self
+            .grammar
+            .externals
+            .iter()
+            .map(|external| (external.symbol_id, external.kind_name(self.grammar)))
+            .collect();
+        for (symbol_id, label) in &self.grammar.rule_names {
+            let scanner = scanner_kinds.get(symbol_id).copied();
+            let name = scanner.unwrap_or(label);
+            if name.starts_with('_')
+                || (scanner.is_none()
+                    && self.grammar.rules.get(symbol_id).is_some_and(Vec::is_empty))
+            {
                 continue;
             }
 
@@ -188,7 +319,7 @@ impl<'a> TypedCstGenerator<'a> {
                 WrapperSpec {
                     declared_external: false,
                     ident: unique_type_ident(name, "SyntaxNode", *symbol_id, &mut used_idents),
-                    kind_name: name.clone(),
+                    kind_name: name.to_owned(),
                 },
             );
         }
@@ -232,25 +363,37 @@ impl<'a> TypedCstGenerator<'a> {
                 _ => None,
             })
             .collect();
+        let subtype_ids: BTreeSet<_> = subtypes.values().flatten().copied().collect();
         let mut externals: Vec<_> = self
             .grammar
             .externals
             .iter()
-            .filter(|external| external_targets.contains(&external.symbol_id))
+            .filter(|external| {
+                external_targets.contains(&external.symbol_id)
+                    || subtype_ids.contains(&external.symbol_id)
+            })
             .collect();
-        externals.sort_by_key(|external| external.symbol_id);
+        // Preserve existing identities before assigning wrappers to
+        // uppercase scanner-only declarations reached via a supertype.
+        externals.sort_by_key(|external| {
+            (
+                !external_targets.contains(&external.symbol_id),
+                external.symbol_id,
+            )
+        });
         for external in externals {
+            let name = external.kind_name(self.grammar);
             specs
                 .entry(external.symbol_id)
                 .or_insert_with(|| WrapperSpec {
                     declared_external: true,
                     ident: unique_type_ident(
-                        &format!("{}_token", external.name),
+                        &format!("{name}_token"),
                         "Token",
                         external.symbol_id,
                         &mut used_idents,
                     ),
-                    kind_name: external.name.clone(),
+                    kind_name: name.to_owned(),
                 });
         }
 
@@ -261,11 +404,13 @@ impl<'a> TypedCstGenerator<'a> {
         &self,
         specs: &BTreeMap<SymbolId, WrapperSpec>,
         schema: &BTreeMap<SymbolId, BTreeMap<String, crate::field_schema::FieldSemantics>>,
+        subtypes: &BTreeMap<SymbolId, Vec<SymbolId>>,
     ) -> BTreeMap<String, Vec<FieldAccessor>> {
         let mut by_wrapper: BTreeMap<String, Vec<FieldAccessor>> = BTreeMap::new();
         let mut used_method_names: BTreeSet<(String, String)> = BTreeSet::new();
 
         let mut additions = Vec::new();
+        let mut concrete = Vec::new();
         for (owner, fields) in schema {
             let Some(owner_spec) = specs.get(owner) else {
                 continue;
@@ -323,12 +468,54 @@ impl<'a> TypedCstGenerator<'a> {
                         additions.push((owner_name.clone(), accessor(method_ident(name, "field"))));
                     }
                 }
+
+                // A hidden supertype has no wrapper of its own. Provide a
+                // typed view of each concrete alternative while keeping
+                // the nominal supertype in the field schema. Projection
+                // validates the selected path before any handle is built.
+                let mut emitted: BTreeSet<_> = targets.iter().map(|(id, _)| *id).collect();
+                for target in &semantics.targets {
+                    let Symbol::NonTerminal(id) = target else {
+                        continue;
+                    };
+                    if specs.contains_key(id) {
+                        continue;
+                    }
+                    let Some(children) = subtypes.get(id) else {
+                        continue;
+                    };
+                    for id in children {
+                        let Some(spec) = specs.get(id) else { continue };
+                        if !emitted.insert(*id) {
+                            continue;
+                        }
+                        // Keep all-caps scanner declarations readable in
+                        // these new accessors (INDENT becomes part_indent).
+                        let name = if spec.declared_external
+                            && !spec.kind_name.bytes().any(|c| c.is_ascii_lowercase())
+                        {
+                            format!("{field_name}_{}", spec.kind_name.to_ascii_lowercase())
+                        } else {
+                            format!("{field_name}_{}", spec.kind_name)
+                        };
+                        concrete.push((
+                            owner_name.clone(),
+                            FieldAccessor {
+                                method_ident: method_ident(&name, "field"),
+                                field_name: field_name.clone(),
+                                target_ident: spec.ident.clone(),
+                                target_id: *id,
+                                multiple: semantics.multiple,
+                            },
+                        ));
+                    }
+                }
             }
         }
 
         // Allocate additions last so a new kind-qualified name cannot rename an
         // existing accessor on this owner, including after sanitization.
-        for (owner, mut accessor) in additions {
+        for (owner, mut accessor) in additions.into_iter().chain(concrete) {
             let base = accessor.method_ident.to_string();
             if reserved_for_new_accessor(&base) {
                 used_method_names.insert((owner.clone(), base.clone()));
@@ -816,6 +1003,65 @@ mod tests {
             !generated.contains("pub fn value("),
             "no bare first-type accessor may remain for a multi-target field"
         );
+    }
+
+    #[test]
+    fn subtype_additions_cannot_rename_existing_field_accessors() {
+        let mut grammar = choice_field_grammar();
+        let pick = SymbolId(3);
+        grammar.rule_names.insert(pick, "_pick".into());
+        grammar.supertypes.push(pick);
+        grammar.fields.insert(FieldId(1), "value_num".into());
+        let owner = &mut grammar.rules.get_mut(&SymbolId(4)).unwrap()[0];
+        owner.rhs.push(Symbol::Terminal(SymbolId(2)));
+        owner.fields.extend([(FieldId(0), 0), (FieldId(1), 1)]);
+        let number = &mut grammar.rules.get_mut(&pick).unwrap()[0];
+        number.fields.clear();
+        number.rhs = vec![Symbol::Terminal(SymbolId(1))];
+        let mut word = number.clone();
+        word.rhs = vec![Symbol::Terminal(SymbolId(2))];
+        word.production_id = ProductionId(2);
+        grammar.add_rule(word);
+
+        let generated = TypedCstGenerator::new(&grammar).generate().to_string();
+        assert!(generated.contains("pub fn value_num (& self) -> Option < WordToken"));
+        assert!(generated.contains("pub fn value_num_1 (& self) -> Option < NumToken"));
+        assert!(generated.contains("pub fn value_word (& self) -> Option < WordToken"));
+
+        // The same subtype set under a compound rule cannot establish
+        // which child the syntax handle should identify.
+        grammar.rules.get_mut(&pick).unwrap()[0]
+            .rhs
+            .push(Symbol::Terminal(SymbolId(2)));
+        let generated = TypedCstGenerator::new(&grammar).generate().to_string();
+        assert!(generated.contains("pub fn value_num (& self) -> Option < WordToken"));
+        assert!(!generated.contains("pub fn value_num_1"));
+        assert!(!generated.contains("pub fn value_word"));
+    }
+
+    #[test]
+    fn a_wrapper_kept_for_another_field_does_not_make_a_terminal_visible() {
+        let mut grammar = choice_field_grammar();
+        let pick = SymbolId(3);
+        grammar.rule_names.insert(pick, "_pick".into());
+        grammar.supertypes.push(pick);
+        grammar.tokens.get_mut(&SymbolId(2)).unwrap().name = "_private".into();
+        grammar.fields.insert(FieldId(1), "tail".into());
+        let source = &mut grammar.rules.get_mut(&SymbolId(4)).unwrap()[0];
+        source.rhs.push(Symbol::Terminal(SymbolId(2)));
+        source.fields.extend([(FieldId(0), 0), (FieldId(1), 1)]);
+        let number = &mut grammar.rules.get_mut(&pick).unwrap()[0];
+        number.fields.clear();
+        number.rhs = vec![Symbol::Terminal(SymbolId(1))];
+        let mut hidden = number.clone();
+        hidden.rhs = vec![Symbol::Terminal(SymbolId(2))];
+        hidden.production_id = ProductionId(2);
+        grammar.add_rule(hidden);
+
+        let generated = TypedCstGenerator::new(&grammar).generate().to_string();
+        assert!(generated.contains("pub fn tail"));
+        assert!(!generated.contains("pub fn value_num"));
+        assert!(!generated.contains("pub fn value_private"));
     }
 
     #[test]

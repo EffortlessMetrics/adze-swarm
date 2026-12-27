@@ -17,7 +17,7 @@ cannot silently select a different engine.
 | --- | --- | --- | --- |
 | Conflict-free / precedence-resolved | any | `DeterministicLr` | `pure_parser::Parser::parse_string` |
 | Genuinely conflicted | generated `lex_fn`, streaming-routable | `StreamingGlr` | `adze_glr_core::Driver::parse_streaming` via `glr_streaming_runtime` |
-| Genuinely conflicted | no generated `lex_fn` | `LegacyGlrWithoutLexFn` | `glr_parser::GLRParser` + `glr_lexer` (legacy, see below) |
+| Genuinely conflicted | no generated `lex_fn` | `LegacyGlrWithoutLexFn` | `glr_lexer` feeds fixed tokens to `adze_glr_core::Driver::parse_tokens` (synthetic languages only) |
 | Genuinely conflicted | lexer not streaming-routable (`glr` on) | `UnsupportedConflictedTable` | none: explicit capability/init error |
 | Any | `glr` feature off | `DeterministicLr` | `pure_parser` (the profile's sole selected engine; upfront capability decision, never a retry — profile-semantics compatibility is owned by #1072) |
 
@@ -28,6 +28,14 @@ For generated pure-Rust calls with valid language identity
 - The selected engine's result, recovery document, or error is
   returned as-is. No public path silently retries another engine after
   a selected-engine failure (#897).
+- Only terminals resolved from grammar extras carry the native extra
+  bit. A name containing `whitespace` or a pattern matching a space
+  does not declare trivia. Regenerate existing parsers to pick up the
+  corrected metadata. On synthetic input a declared terminal without a
+  parser action stays in the lexical record. After the last semantic
+  child, declared extras must cover every remaining byte. An unaccounted
+  gap still fails. A fixed lexer can identify an entire unexpected token
+  where a generated mode can identify only the first unlexable scalar.
 - A generated lexer assigns a specific meaning to each mode number.
   When the language supplies one mode per parser state, streaming
   preparation preserves the internal mode and external scanner mask
@@ -95,6 +103,12 @@ mode matches a longer token. Ordinary no-match still allows other modes
 to proceed. Once recognized extras consume the rest of the input, the
 adapter supplies EOF at the physical end.
 
+For a supplied token stream, `Driver::parse_tokens` also allows an
+implicit EOF at the end of the last token. Both forms require an
+`Accept` action at EOF with one complete start symbol on the stack.
+Reducing a start rule alone cannot finish a parse. A missing final
+action produces an EOF diagnostic at that byte offset.
+
 Run `just ci-supported` to exercise generated LR-only and GLR-enabled
 parsing in separate Cargo invocations, plus streaming depth and native
 failure tests. To rerun those checks alone, use
@@ -115,8 +129,9 @@ The selected child edge retains the field and display identity. Direct
 typed extraction sees the grammar symbol and its field. A document also
 exposes the display alias through `node.identity().alias_symbol_id()`.
 This holds for both forest-to-document conversion and conversion through
-the selected tree. Legacy GLR without a generated lexer retains the
-accepted reduction's alias column until document conversion.
+the selected tree. Both input routes use the same forest conversion.
+The synthetic route preserves the reduction's alias column even when
+public symbol IDs differ from dense execution columns.
 
 The streaming adapter prefers a complete root, then a clean tree, lower
 recovery cost and higher dynamic precedence. When the supplied table
@@ -188,8 +203,15 @@ Native lex modes have a 16-bit scanner mask. More than 16 external tokens
 are refused before the tool constructs the automaton.
 Use distinct terminals for skipped input and required syntax. The native
 builder refuses to emit a parser when an extra also shifts to a new state.
-Each required external shift must enable its scanner slot in the masks and
-lex modes. The downstream test uses a stateless LR scanner with both a
+In each state the scanner mask and lex mode must enable exactly the
+external tokens usable as lookahead. This also applies to executable
+tables supplied without a grammar snapshot. Extra bits can change which
+token a scanner returns. For example, parsing `a!` can require the external
+`!` as lookahead to reduce the prefix `a` before shifting `!`. The
+automaton builder also checks the 16-slot limit. The two low-level mode
+helpers return an empty vector for a wider mask.
+
+The downstream test uses a stateless LR scanner with both a
 required token and a skipped token, alongside a controlled lexer for a
 separate external terminal.
 Scanner state across calls and divergent GLR branches remains Experimental
@@ -208,6 +230,43 @@ mapping. External masks alone cannot identify a mode. The same language
 can number two modes in either order. Both orderings must parse with their
 own mapping and refuse a missing mapping before calling the lexer.
 
+The synthetic route reads the token patterns present in the decoded
+grammar. A token without pattern metadata uses its name as the literal.
+Removing a generated lexer cannot reconstruct a differently spelled
+literal or a lexical mode from the token name.
+
+For both GLR inputs an empty production is located at the pending token
+or explicit EOF, including after skipped trivia. An automatic extra shift
+advances the cursor without adding a child. With either core LR builder,
+an ordinary shift contributes a child even when recursion returns to the
+same state. When a token also starts a production, the driver follows
+active grammar prefixes from the start, using the shift actions and
+nonterminal transitions. It checks whether a rule was predicted before
+the shift, even when a later precedence decision removes a reduction.
+The driver computes these distinctions at most once. Both layout
+conversions and previously serialized version-2 tables retain the
+necessary information, including tables without terminal GOTO entries.
+A hand-built table that omits this grammar or transition information
+treats a same-state shift on a declared extra as trivia.
+The native builder still requires separate terminals for syntax and
+skipped input. When recovery
+inserts a token at EOF, the trailing-separator diagnostic applies only
+to a separately shifted comma or semicolon after a prefix that accepts
+EOF without repair. It must be the final nonempty terminal after
+excluding extras. A shifted newline after a semicolon can still require
+another token at EOF. A required separator or a semicolon inside a longer
+terminal stays part of the input. Several insertions at the same EOF
+describe one failure there. For fixed tokens, only the furthest complete
+roots participate in selection and ambiguity summaries.
+
+At EOF each accepting branch must contain one tree of the declared start
+symbol. An incomplete branch may have reduced only the last token, leaving
+an older token underneath. The driver discards that branch and keeps any
+complete siblings, in either action order. When every accepting branch is
+incomplete, the driver returns a parse error. An accept before EOF still
+fails immediately. These rules apply to streaming input and fixed tokens
+with either an explicit or an implicit EOF.
+
 The Python streaming example illustrates why retained syntax matters.
 For `def foo(\n` the parser reports `Failed` at byte 9. Finishing an inline
 function needs at least four more tokens, for example `):x\n`, beyond the
@@ -225,7 +284,37 @@ count from three to zero. Only the complete input yields a typed function.
 | Automaton and writer | The reduction uses the dense rule index. Native generation compares the rule array, the automaton's grammar snapshot when supplied, and both derived maps before encoding actions. |
 | Generated identity and LR | The checked entry requires a complete map. LR reads the syntax row first. Only a legacy language without a rule array uses the production-indexed left side and width. |
 | Decoder and streaming | The decoder rebuilds grammar rules in order, reads field and alias rows by slot, and keeps reductions indexed by syntax rule. The streaming projection follows the driver's rule on each reduction. The rule width alone cannot reconstruct arbitrary RHS symbols. |
-| Synthetic language adapters | A lex-function-free GLR caller without a declared or table start still has a legacy slot-zero start heuristic. It does not choose a generated reduction. #897 owns the remaining adapter. |
+| Synthetic language adapters | The fixed-token route reads the aligned table's start. The legacy slot-zero heuristic remains confined to direct `GLRParser` clients. |
+
+## Source positions in generated documents
+
+When a native parse produces a document, its diagnostics and selected tree
+share a temporary index of line starts. LF advances the zero-based row.
+Columns count bytes, including CR and tab. The index clamps offsets at EOF.
+The document retains the resulting points and the immutable source. Reading a
+node or diagnostic does not build a new index.
+
+`bash scripts/check-generated-views.sh` counts index builds and indexed bytes
+for generated LR and streaming GLR documents. It checks every node and
+diagnostic against an independent byte count on complete and failed parses
+and on a recovered streaming parse. These counts cover line indexing only.
+Lexing, copying the source into the snapshot and rendering excerpts do
+separate work.
+
+To inspect construction costs locally, run
+
+```sh
+cargo test --locked -p adze --no-default-features \
+  --features pure-rust,glr,runtime-e2e,serialization --lib \
+  flat_document_phases_preserve_one_index_and_shared_clone_storage -- --nocapture
+```
+
+The test reports nine-sample medians for a wide tree and a chain. Each
+has 4,097 nodes and 12,288 source bytes. Timings separate line indexing,
+flat records, traversal with parent checks, 256 snapshot clones, dropping
+those clones and dropping the last owner. They exclude parsing, fixture
+setup and source snapshot creation. This instrumented test gates counts,
+structure and shared storage. Its timings are advisory.
 
 ## Entry-point inventory
 
@@ -240,7 +329,8 @@ count from three to zero. Only the complete input yields a typed function.
 | `pure_parser::Parser::parse_string` | canonical deterministic LR engine | The `DeterministicLr` engine; also the tree-sitter-shaped `Parser`/`Language` compat surface in `tree_sitter` module aliases. |
 | `adze_glr_core::Driver` (`parse_streaming`) | canonical GLR engine | The one streaming GLR engine for conflicted tables. |
 | `glr_streaming_runtime` | canonical adapter | Lex-mode preparation, forest materialization, native error projection for the streaming driver. |
-| `glr_parser::GLRParser` + `glr_lexer` | legacy adapter | Only the `LegacyGlrWithoutLexFn` route (synthetic languages without a generated lexer). Not a generated production route; retirement owner #897 once lex-fn-less callers are gone or explicitly gated. |
+| `glr_lexer` | compatibility adapter | Tokenizes synthetic input for the core driver and provides a direct token callback. |
+| `glr_parser::GLRParser` | legacy public parser | Direct clients and `glr_incremental` retain this parser. Generated entry points no longer instantiate it. |
 | `parser_v4` (`parser` alias) | adapter / document-tree substrate | Supplies `ParseNode` conversion and document materialization. Its conflict path already refuses ordered first-success fallback; it does not own generated dispatch. The "main GLR parser" wording for it is retired. |
 | `parser_v2`, `parser_v3`, `glr` (legacy), `incremental`, `incremental_v2`, `incremental_v3`, `parallel_parser` | deleted (see #897) | Modules and the former `legacy-parsers` feature were removed by the #897 retirement. These are historical entries, not available engines. |
 | `pure_incremental`, `glr_incremental` | experimental adapters | Incremental/reparse helpers; not selected by the generated dispatch. |
@@ -250,6 +340,40 @@ count from three to zero. Only the complete input yields a typed function.
 | Tree-sitter C (`__private::parse`, non-`pure-rust`) | compatibility surface | Selected by profile, not by table dispatch; unchanged. |
 | Test-only harnesses (`runtime-e2e` helpers such as `lex_with_language_fn`, `glr-test-support`) | test-only | Characterization seams; production routes must not call them. |
 
+## Synthetic grammars without a lexer
+
+`LegacyGlrWithoutLexFn` names the compatibility lexer. It has no generated
+lexical modes or scanner state. The caller lexes the entire input before
+submitting fixed tokens and one final EOF to the same GLR driver that
+handles generated streams. The first unrecognized scalar stops the lexer
+at its UTF-8 byte range. The driver never sees a truncated token stream.
+A zero-width boundary assertion cannot consume a character or hide a
+real token. A complete root must reach the last byte or be followed by
+an uninterrupted run of lexed, declared extras to EOF. Skipped trailing
+whitespace alone cannot satisfy this requirement. A nullable tail at EOF
+still takes precedence over a shorter root.
+
+The driver reports the actual offending token. For a grammar accepting
+one `x`, parsing `xx` rejects bytes `1..2`. At EOF the driver can insert
+a missing terminal. For the empty input in this grammar the document
+changes from `Failed` to `Recovered` with a missing `x` at `0..0`.
+Both typed paths still return an error without running conversions.
+This route buffers the input and token offsets. It has no effect on
+generated lexer selection.
+
+The core driver checks accept actions on both input routes. Acceptance
+requires EOF and a single stack node matching the analysis start. A
+contradictory table, remaining prefix or early accept is a runtime error.
+The driver can insert a terminal before a real token and then shift that
+token. In that case the diagnostic spans the entire shifted token. In
+`xqq` with a missing `a`, the diagnostic spans `qq` at `1..3` and links
+to the recovered construct. Its missing child stays at `1..1`.
+
+Direct callers of `GLRLexer::tokenize_all` must check `invalid_span()`
+before accepting the returned prefix. `tokenize_and_parse` returns an
+error with that byte range after delivering any preceding tokens. Discard
+the partial parse on error.
+
 ## Remaining retirement debt (#897)
 
 The implementations listed as deleted above, including `parallel_parser` and
@@ -257,18 +381,9 @@ the experimental `unified_parser` adapter, and the `legacy-parsers` feature
 have been removed. They are no longer remaining retirement work. The following
 boundaries remain:
 
-- `LegacyGlrWithoutLexFn` (`glr_parser`/`glr_lexer`) remains for
-  lex-fn-less synthetic languages. It is explicitly dispatched, never
-  a silent fallback, but it is a second GLR implementation: #897 owns
-  deleting or feature-gating it when its callers are migrated.
-  Both projections run the same compatibility adapter. Only a clean
-  token stream can reach EOF. The first invalid scalar stops the parse
-  at its UTF-8 byte range, even after a valid prefix. A zero-width
-  boundary assertion cannot consume a character or mask a real token.
-  Callers of `GLRLexer::tokenize_all` must check `invalid_span()` before
-  accepting the returned prefix. `tokenize_and_parse` returns an error
-  with that byte range after delivering any preceding tokens. Discard
-  the partial parse on error.
+- `glr_parser::GLRParser` remains public for existing direct clients and
+  the incremental adapter. Removing that API requires a separate migration.
+  The generated routes share the driver's forest and selection policy.
 - `parser_v4` remains as the document/`ParseNode` substrate. Deleting
   it is not dispatch work; #897 owns any further consolidation.
 - `runtime2` remains an experimental, dev-only proving ground. Its non-claim
@@ -375,8 +490,11 @@ cargo test --locked -p adze --no-default-features --features pure-rust,glr,incre
 cargo test --locked -p adze-golden-tests --lib --features python-grammar python_
 ```
 
-Only the [three saved Python projections](../../golden-tests/README.md#inspect-python-fixture-coverage)
-are strict goldens. Legacy parse skips do not count as successful parses.
+The [Python fixture guide](../../golden-tests/README.md#inspect-python-fixture-coverage)
+lists the strict goldens and their comparison commands. Legacy parse skips
+do not count as successful parses. Within delimiters, whitespace is a grammar
+extra. For example, at the end of `def foo(\n` the parser expects a closing
+parenthesis or a parameter name.
 
 ## Proof
 

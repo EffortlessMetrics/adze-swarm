@@ -15,6 +15,7 @@ pub fn build_lr1_automaton_v2(
 ) -> Result<ParseTable, GLRError> {
     let table = crate::build_lr1_automaton(grammar, first_follow)?;
     if table.symbol_to_index.contains_key(&SymbolId(0)) {
+        table.grammar.drop_iterative();
         return Err(GLRError::StateMachine(
             "v2 tables reserve symbol 0 for EOF".into(),
         ));

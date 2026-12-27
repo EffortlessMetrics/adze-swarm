@@ -40,6 +40,7 @@ mod profile;
 mod promotion_packet;
 mod publish_install;
 mod queue_admission;
+mod release_api;
 mod release_graph;
 mod ripr;
 // Use the exact CLI backends. xtask is private and never enters the release graph.
@@ -470,6 +471,15 @@ enum Commands {
         /// Receipt JSON file(s) to attach (repeatable).
         #[arg(long = "receipt")]
         receipts: Vec<std::path::PathBuf>,
+    },
+    /// Generate or compare the release-graph API inventory, including hidden public items.
+    ApiInventory {
+        /// Compare without rewriting the baseline.
+        #[arg(long)]
+        check: bool,
+        /// Path for a separate review copy or its baseline.
+        #[arg(long)]
+        output: Option<std::path::PathBuf>,
     },
     /// Generate or check a machine-readable `adze` public-API snapshot (#1072).
     ///
@@ -1119,6 +1129,9 @@ fn run_cli() -> Result<()> {
                 check,
                 receipts,
             })?;
+        }
+        Commands::ApiInventory { check, output } => {
+            release_api::run(&policy::workspace_root()?, output, check)?;
         }
         Commands::ApiSnapshot {
             profile,

@@ -127,6 +127,58 @@ or ambiguous match gives `Incomplete`. An owner without a usable program gives
 helper and slot explicitly. An arbitrary search through descendants could
 select a sibling with the same field name.
 
+## Fields declared through hidden supertypes
+
+For a field such as `part: _value` with `_value → number | name`, the
+node-types field and `checked_field_semantics` retain the declared target
+`_value`. Use `language.subtypes` to enumerate its kinds. Regenerate the
+Rust bindings to obtain `part_number()` and `part_name()`. On input
+`123!` only the first accessor returns a node. Its ID is the same one
+captured by both `(source_file part: (number @v))` and
+`(source_file part: (_value @v))`. On a repeated field the accessors
+return vectors filtered by kind. Use `field_projection_view` for all
+occurrences in source order. Existing accessor names are assigned first.
+A colliding new name receives a numeric suffix. A scanner declaration
+such as `INDENT` contributes a `part_indent()` accessor, even when it has
+no independent grammar rule. Accessing the numeric sibling does not
+invoke a scanner. This shape check provides no scanner callback support.
+
+The [generated consumer](../../tool/tests/fixtures/native_dense_actions/visibility.rs)
+checks two ways the engines represent the same value. LR can omit the
+hidden node. Streaming GLR can retain both the declared wrapper and its
+supertype. The raw tree preserves those differences. Selecting a concrete
+child requires one unfielded, visible child per supertype alternative
+and the exact set of recorded subtypes. The field projection follows only
+recorded slots. If a unary alternative is missing or disagrees with the
+declared subtypes, a checked cast can fail even when the parser
+consumed the entire input. Use `try_cast` to distinguish this condition
+from a different root kind. This contract uses the alternative identities
+in projection revision four or later. It provides no general traversal
+through arbitrary nested supertypes or compound productions. For a
+compound declaration such as `_value → number name`, the original
+field refers to that whole node. Fields on its siblings remain usable
+whether or not the selected alternative contains `_value`. The query
+examples above use named alternatives.
+
+With an additional hidden rule such as `_value → _inner` and
+`_inner → number name`, the LR tree can keep only the `_inner` node.
+There is no `_value` handle to return and the two children do not
+denote a single concrete subtype. Strict projection returns `Incomplete`
+for that selection. Streaming GLR retains the nominal edge in this
+fixture. Both engines accept the alternative that omits the field.
+The consumer exercises named and literal pairs. Only the declared
+production identities include both, since child metadata excludes
+anonymous literals.
+
+An unrelated hidden helper can have the same leaves as the original
+alternative. If the selected edge and all document facts agree, a
+document can retain its nominal projection. A generated cast that
+promises concrete accessors also checks that the projection delivered
+concrete nodes, including fields reached through other handles. When
+direct and elided alternatives overlap in LR, complete field labels
+can distinguish them. Ambiguous unlabelled choices remain incomplete.
+Regenerate the descriptor and bindings together.
+
 ## Reading generated list and enum fields
 
 A `Vec<Payload>` annotated with `#[adze::field("item")]` generates a
@@ -166,6 +218,10 @@ Rust conversions. In that case the field targets the selected declaration's
 wrapper. Its child is the matched token. Both `parse` and `document.ast()`
 use the wrapper identity, so an overflow in a selected `u8` conversion
 remains an error even if a sibling's string conversion would succeed.
+The same rule applies when a literal such as `_/[0-9]+/` has the same
+displayed kind as a regex token. Distinct token IDs alone cannot tell
+the generated single-field extractor which conversion to call.
+
 A named list variant extracts the list from its generated container
 and projects the individual elements in source order. Before stripping any
 optional wrapper, the extractor checks the selected owner, field and
@@ -197,6 +253,62 @@ tables and facts-only descriptors keep the physical container. Programs
 without a vector transition use their existing revision. Use
 `try_cast` or `field_projection_view` to distinguish a valid empty list
 from an unavailable or incomplete projection.
+
+## Importing a field declaration
+
+In a plain `grammar.js` rule, `prec.left(1, field("item", $.word))`
+binds `item` to the physical child at position zero. A surrounding
+sequence can place that child at a later position. A repeat can contribute
+more than one occurrence. Two direct labels on one child, such as
+`field("outer", field("inner", $.word))`, are unsupported. A precedence
+annotation, choice, repetition, optional wrapper or single-child sequence
+between the two labels does not introduce a separate owner. Give the
+inner binding its own named rule if the tree needs both owners.
+
+For multi-child sequences the importer retains distinct explicit
+wrappers only when their terminal is used exclusively at the same
+position in otherwise identical alternatives. It counts uses across
+the grammar, including nested and named rules. Another use, field
+binding or precedence keeps the shared terminal inline. For example, two ranked
+alternatives for `x:a` and a third for `x:b` all shift the colon before
+the parser decides between them. The completed rules carry the field
+and precedence. The shared `x` has no extra wrapper node in that case.
+This also applies to static precedence on a single child. For example,
+if two `v` arms bind the same literal at ranks 2 and 3 and an `other`
+arm binds it at rank 1, the completed rule at rank 3 selects `v`.
+An early wrapper reduction would lose that decision. The rightmost
+terminal of a longer ranked sequence can participate in the same decision.
+
+For unranked generated single-field variants, the Rust producer compares
+the field label and displayed token kind within the enum. If both match,
+it normally emits each variant's lexical wrapper as a one-child syntax
+sequence. A designated word stays lexical in the emitted grammar. The pure
+Rust converter retains its wrapper at the choice. For C generation, arms
+that reduce the same terminal directly share a conflict declaration,
+including any competing direct tuple or referenced leaf. Distinct
+matchers can have the same displayed name without a conflict.
+This preserves the wrapper as the discriminant for typed extraction even
+when other fields elsewhere use the same literal at different ranks.
+The selected wrapper covers the token's bytes and contains the token.
+Retaining two alternatives does not resolve a genuinely ambiguous input.
+A plain repetition of a fielded item contributes the named field without
+also granting unfielded children for the same positions.
+
+For generated lists without a delimiter, revision 5 records the element
+name on the first item. The recursive alternative appends the next item
+without another physical label. The builder checks the declared container,
+element name and item symbol against the original `REPEAT1` and its
+prepared rules. A plain imported repetition keeps its own field bindings.
+It cannot claim the generated vector projection by matching a rule name.
+
+Field names iterate in lexical order. Look up a field by its ID instead
+of using the iteration position. Distinct syntax rules can share one
+production record when their ordered field IDs and child positions agree.
+For exhaustion, the Rust converter returns a downcastable
+`adze_tool::grammar_js::converter::FieldSpaceExhausted` for field names
+or `adze_ir::GrammarError` for symbols, rule IDs and metadata slots.
+The importer reserves symbol zero for EOF. Downstream tables and scanners
+also have their own limits.
 
 ## Upgrading generated parsers
 

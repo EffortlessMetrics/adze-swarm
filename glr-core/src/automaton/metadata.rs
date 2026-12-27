@@ -4,8 +4,17 @@ use std::collections::BTreeMap;
 
 pub(super) fn build_symbol_metadata(grammar: &Grammar) -> Vec<SymbolMetadata> {
     let mut symbol_metadata = Vec::new();
+    // The same ID may carry token annotations for a scanner slot or a
+    // rule. Publish one record per owner, in source order within each
+    // partition. Empty buckets and misplaced keys are not declarations.
+    let owners: indexmap::IndexSet<_> = grammar.all_rules().map(|rule| rule.lhs).collect();
+    let scanners: std::collections::BTreeSet<_> =
+        grammar.externals.iter().map(|e| e.symbol_id).collect();
 
     for (symbol_id, token) in &grammar.tokens {
+        if owners.contains(symbol_id) || scanners.contains(symbol_id) {
+            continue;
+        }
         let visible = !token.name.starts_with('_');
         symbol_metadata.push(SymbolMetadata {
             name: token.name.clone(),
@@ -19,7 +28,7 @@ pub(super) fn build_symbol_metadata(grammar: &Grammar) -> Vec<SymbolMetadata> {
         });
     }
 
-    for symbol_id in grammar.rules.keys() {
+    for symbol_id in &owners {
         let name = grammar
             .rule_names
             .get(symbol_id)
@@ -40,9 +49,10 @@ pub(super) fn build_symbol_metadata(grammar: &Grammar) -> Vec<SymbolMetadata> {
     }
 
     for external in &grammar.externals {
-        let visible = !external.name.starts_with('_');
+        let name = external.kind_name(grammar);
+        let visible = !name.starts_with('_');
         symbol_metadata.push(SymbolMetadata {
-            name: external.name.clone(),
+            name: name.to_owned(),
             is_visible: visible,
             is_named: visible,
             is_supertype: false,
@@ -66,10 +76,12 @@ pub(super) fn build_external_scanner_states(
 
     for state_idx in 0..state_count {
         for (external_idx, external) in grammar.externals.iter().enumerate() {
+            // The parser must obtain the lookahead before it can decide
+            // to reduce. A shift in a later state cannot enable this scan.
             if let Some(&symbol_idx) = symbol_to_index.get(&external.symbol_id)
                 && action_table[state_idx][symbol_idx]
                     .iter()
-                    .any(|a| matches!(a, Action::Shift(_)))
+                    .any(Action::uses_lookahead)
             {
                 external_scanner_states[state_idx][external_idx] = true;
             }
@@ -296,7 +308,7 @@ mod tests {
     }
 
     #[test]
-    fn build_external_scanner_states_shift_flag_set() {
+    fn build_external_scanner_states_include_shift_and_reduction_lookahead() {
         let mut grammar = Grammar::new("g".to_string());
         grammar.externals.push(ExternalToken {
             name: "ext".to_string(),
@@ -305,20 +317,23 @@ mod tests {
         let mut symbol_to_index = BTreeMap::new();
         symbol_to_index.insert(SymbolId(5), 0);
 
-        // state 0 has Shift at column 0; state 1 has Reduce only.
+        // The same pending token can first enable a reduction, then shift.
         let action_table: Vec<Vec<Vec<Action>>> = vec![
             vec![vec![Action::Shift(StateId(7))]],
             vec![vec![Action::Reduce(RuleId(0))]],
+            vec![vec![Action::Fork(vec![
+                Action::Recover,
+                Action::Reduce(RuleId(0)),
+            ])]],
+            vec![vec![Action::Accept, Action::Reduce(RuleId(1))]],
         ];
 
-        let result = build_external_scanner_states(&grammar, 2, &symbol_to_index, &action_table);
-        assert_eq!(result.len(), 2);
-        assert_eq!(result[0], vec![true]);
-        assert_eq!(result[1], vec![false]);
+        let result = build_external_scanner_states(&grammar, 4, &symbol_to_index, &action_table);
+        assert_eq!(result, vec![vec![true]; 4]);
     }
 
     #[test]
-    fn build_external_scanner_states_no_shift_means_false() {
+    fn build_external_scanner_states_disable_non_lookahead_actions() {
         let mut grammar = Grammar::new("g".to_string());
         grammar.externals.push(ExternalToken {
             name: "ext".to_string(),
@@ -327,11 +342,13 @@ mod tests {
         let mut symbol_to_index = BTreeMap::new();
         symbol_to_index.insert(SymbolId(5), 0);
 
-        let action_table: Vec<Vec<Vec<Action>>> =
-            vec![vec![vec![Action::Accept, Action::Reduce(RuleId(1))]]];
-
-        let result = build_external_scanner_states(&grammar, 1, &symbol_to_index, &action_table);
-        assert_eq!(result, vec![vec![false]]);
+        let action_table: Vec<Vec<Vec<Action>>> = vec![
+            vec![vec![]],
+            vec![vec![Action::Error, Action::Recover]],
+            vec![vec![Action::Fork(vec![Action::Error, Action::Recover])]],
+        ];
+        let result = build_external_scanner_states(&grammar, 3, &symbol_to_index, &action_table);
+        assert_eq!(result, vec![vec![false]; 3]);
     }
 
     #[test]

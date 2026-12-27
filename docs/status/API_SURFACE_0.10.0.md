@@ -4,6 +4,12 @@ The [six runtime profile snapshots](api-snapshot/README.md#compare-the-six-profi
 now use the v2 extractor. For direct users of generated field metadata,
 see [upgrading projection structs](../how-to/upgrade-a-parser.md#generated-projection-structs).
 
+For the current package selection, [check the release inventory](api-snapshot/README.md#check-release-packages).
+The [compiler index](api-snapshot/release-index.json) covers the release
+graph's eleven libraries in 18 selections, including hidden public API.
+It also records the binary-only CLI. The counts below used different rules.
+Do not subtract them from the current counts to infer additions or removals.
+
 Sections 1–3 preserve the historical inventory from
 [#1466](https://github.com/EffortlessMetrics/adze-swarm/pull/1466).
 It used an earlier extractor and included files saved at different revisions.
@@ -43,21 +49,20 @@ auto-trait impls). Inherent and trait-item signatures are covered by the `adze`
 profile snapshots (`assoc_const`/associated-item lines), not by the
 release-wide table.
 
-### 1.3 Known scope limit: `#[doc(hidden)]`
+### 1.3 Historical scope limit for `#[doc(hidden)]`
 
 Rustdoc omits `#[doc(hidden)]` items unless `--document-hidden-items` is
 passed, and neither `xtask api-snapshot` nor the `cargo public-api` run passes
-it. Therefore:
+it in this historical comparison.
 
-* reachable-but-hidden macro glue is **absent** from every snapshot baseline;
-* the denominator below is the *documented* reachable surface, not every
-  reachable path.
+* These snapshots omit hidden macro glue.
+* The historical denominator counts documented reachable paths.
 
 Measured `doc(hidden)` attributes in release-crate sources: `adze-glr-core` 21,
 `adze-ir` 2, `adze` 1, all others 0 (24 total). `API_STABILITY.md` documents
 several of those `adze-glr-core` hidden re-exports as accessible Internal
-surface; they are not in the snapshot, so hidden-line churn is currently
-invisible to review. See finding F2.
+surface. Changes to these paths were invisible in that inventory.
+See finding F2 for the separate comparison.
 
 ## 2. `adze` profile snapshots
 
@@ -242,7 +247,7 @@ The first working snapshot had 515 items. See the
 [current profile comparison](api-snapshot/README.md#compare-the-six-profiles)
 for the later source and extractor.
 
-### F2 — the denominator omits `#[doc(hidden)]` macro glue (open, tooling)
+### F2 — hidden macro dependencies have a separate inventory
 
 `cargo rustdoc --output-format json` needs `--document-hidden-items` to emit
 hidden items. The original inventory found 24 `doc(hidden)` attributes
@@ -250,9 +255,13 @@ across release crates, including 21 in `adze-glr-core`. It excluded those
 items. #1072's acceptance asks for "types named in public
 signatures ... including doc-hidden macro dependencies".
 
-The [v2 extractor](../../xtask/src/api_snapshot.rs) rejects input that
-includes hidden items. Reviewing hidden macro dependencies needs a separate
-scope and checks for their intended visibility.
+The documented profiles still reject hidden input. The separate
+[release extractor](../../xtask/src/release_api.rs) includes hidden items
+and explicit local trait implementations. Its [policy](../../policy/release-api.toml)
+distinguishes the macro hook on the open `Extract` trait and the generated
+vector helper from their visible parent APIs. Review signature changes
+alongside the downstream checks in section 4. A classification does not
+authorize removal of a dependency named by generated code.
 
 ### F3 — Caller name shadowing in generated code
 
@@ -322,11 +331,56 @@ The earlier inventory kept these groups visible for the reasons below.
   `adze-tool`, `adze-tablegen`, generated `OUT_DIR` files and grammar crates'
   `build.rs`. They need a declared owner and a replacement path before any
   hiding.
-* **`adze-glr-core` `#[doc(hidden)]` internals** — reachable, documented as
-  Internal, and absent from snapshots (F2). Making them private is a separate
-  decision that must not silently shrink the denominator further.
+* **`adze-glr-core` `#[doc(hidden)]` internals** remain reachable. The
+  release index includes these Internal paths (F2). Making them private
+  requires a separate review of caller impact.
 * **`adze-cli`** — publishing a binary remains correct; only its inventory
   method changes (F4).
+
+### Optimization helper visibility
+
+For 0.10.0, #871 hides [`adze::optimizations`](../../runtime/src/optimizations.rs)
+from generated documentation and preserves the existing Rust paths.
+The module remains an accidental exposure in the
+[release policy](../../policy/release-api.toml). The earlier inventory in
+this section records the starting point for this change.
+
+The [compiler inventory](api-snapshot/README.md#hidden-runtime-helpers)
+retains 34 rows in each of the seven runtime selections, including explicit
+implementations. The module's signatures refer to the pure parser's
+`Parser` and `ParsedNode`. No other recorded signature or re-export in
+the release packages names a path in this module. An audit of generated
+code and the repository's pre-existing Rust consumers found no imports.
+Consumers outside this repository may still use these paths.
+
+The [isolated application](../../xtask/tests/api_consumer/app.rs) calls
+`PerfStats::record_parse` and verifies the resulting counter alongside
+the generated parser and both `Extract` implementations. See the
+[migration note](../how-to/upgrade-a-parser.md#runtime-optimization-helpers).
+Recheck consumers and all affected signatures before any removal.
+
+### Nested grammar input and cleanup
+
+Manual IR authors can now call
+[`Grammar::drop_iterative(self)`](../../ir/src/lib.rs) after analysis,
+including when normalization refuses an input and leaves the original
+grammar intact. This is an additive method in the existing intended
+`adze_ir` surface owned by #1059. The compiler uses it for private
+snapshots. The public rule, symbol and origin layouts stay the same.
+Callers can still move the contents of a sequence or a boxed symbol.
+
+For ordinary inputs the usual Rust destructor is sufficient. For very deep
+input built in a loop, release the grammar explicitly. A caller that keeps
+a separate raw `Symbol`, formats it with derived `Debug` or serializes it
+still needs to account for recursion in those operations. This change
+covers grammar admission and cleanup, separate from generated AST extraction.
+
+The native builder expects [all rules to be normalized](../explanations/symbol-normalization.md#deeply-nested-grammar-input).
+Call `Grammar::try_normalize` before passing composite rules to
+`build_parser`. A raw composite at the
+LR table boundary keeps the underlying `ComplexSymbolsNotNormalized` error.
+[Compiler controls](../../tool/tests/nested_symbol_admission.rs) cover both
+table encodings, both native layout settings and a retry after refusal.
 
 ## 7. Reproduction
 

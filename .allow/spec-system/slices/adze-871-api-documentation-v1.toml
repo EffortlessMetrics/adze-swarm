@@ -10,13 +10,13 @@ return_conditions = ["Recheck the separate documentation outputs, downstream tra
 owned_seams = [
     "glr-core/tests/trace_macro.rs",
     "glr-core/src/lexical_commitment.rs",
-    "tablegen/src/compress.rs",
     "tool/src/cli.rs",
     "tool/src/error.rs",
     "tool/src/scanner_build.rs",
     "tool/src/visualization.rs",
 ]
 shared_seams = [
+    "tablegen/src/compress.rs",
     "CONTRIBUTING.md",
     "cli/Cargo.toml",
     "cli/README.md",

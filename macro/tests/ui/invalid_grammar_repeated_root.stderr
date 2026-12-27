@@ -1,0 +1,5 @@
+error: duplicate `#[adze::language]` on `Decision`. Keep the first attribute and remove this one
+ --> tests/ui/invalid_grammar_repeated_root.rs:7:5
+  |
+7 |     #[adze::language]
+  |     ^^^^^^^^^^^^^^^^^

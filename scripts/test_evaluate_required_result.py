@@ -505,6 +505,7 @@ class WorkflowWiring(unittest.TestCase):
             "cli/tests/runner_windows_output_contract.rs",
             "cli/tests/runner_windows_protocol_contract.rs",
             "cli/tests/fixtures/windows_runner_fixture.rs",
+            "cli/tests/support/runner_payload_contract.rs",
             "cli/tests/support/windows_fixture.rs",
             "cli/tests/support/windows_output.rs",
         )

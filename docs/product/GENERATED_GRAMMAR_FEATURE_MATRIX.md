@@ -30,6 +30,7 @@ stability claims; rows below link to that file instead of restating tiers.
 
 | Construct | Fixture | Expected typed shape | Engine | Status |
 | --- | --- | --- | --- | --- |
+| Explicit acyclic inline rules | [Generated consumer](../../tool/tests/fixtures/native_start_identity/inline_rules.rs) and [refusal controls](../../tool/tests/declared_inline.rs) | `()123!` has four physical children with spans `0..1`, `1..2`, `2..5` and `5..6` from the CLI and JSON. For `(abc)!` and `(123)!` the Rust builder preserves both aliases and selects the correct `part` and `tail` IDs, including with a hidden supertype on the field. A bad inline list leaves the generated parser intact. | Dense and compressed deterministic LR. The hidden supertype case also runs both streaming GLR layouts. | Proved by `cargo test --locked -p adze-tool --test declared_inline --test native_start_identity -- --nocapture`. Thirty-two generator and importer tests and one harness, with 21 default, 37 GLR and 41 selected-tree consumer tests. Zero ignored. [Declaration limits](#explicit-inline-declarations). |
 | Regex leaf + transform closure (`\d+` -> `i32`) | `example/src/typed_ast_contract.rs` | `parse("42") == Expr::Number(42)` | pure-rust | Proved (`test_regex_leaf_transform_valid_number_exact_value`) |
 | ASCII bracket classes + word-token narrowing (`[A-Z]+`, `[A-Z_]+` with `#[adze::word]`, `[0-9a-f]+`, `[a-cX-Z]`, control classes) | `example/src/character_classes.rs` (`marker`, `record`, `controls`) + downstream `tool/tests/lexer_admission.rs` | `<ADZE>` yields name `ADZE` at `(1,5)`; `A_:09af` yields key `A_` and value `09af` at `(3,7)` through `parse()` and diagnostic-free `parse_document().ast()`; lowercase/digit/underscore/non-ASCII/NUL and widened-identifier inputs (`<a>`, `<_>`, `A2:0/X`, `A:FF/a`, `a:0/X`) rejected | pure-rust | Proved (`character_classes::*` 3 tests via `cargo test --manifest-path example/Cargo.toml --lib -- character_classes`; downstream `downstream_build_rejects_an_unemittable_declaration_then_recovers` asserts the `(3,7)` value span and `parse()`/document agreement via `cargo test -p adze-tool --test lexer_admission`) |
 | Unsupported compound or zero-width lexical pattern | `tool/tests/lexer_admission.rs` | Generation refuses `[0-9a-f]+(-[0-9a-f]+)*` and `\s*` before writing parser files. See [author diagnostics](../reference/diagnostics-and-recovery.md#lexer-errors-during-generation). | shared generation before LR/GLR dispatch | Rejection proved (6 tests via `cargo test -p adze-tool --test lexer_admission`: compound refusal without overwriting, extra/conflicted admission, typed refusal at both native ABI entry points, whitespace-extra refusal, downstream build refusal-then-recovery, grammar.js refusal). General regex syntax remains outside the subset. |
@@ -40,13 +41,63 @@ stability claims; rows below link to that file instead of restating tiers.
 | Named-field struct variants + two precedence levels | `example/src/fielded_precedence_typed_cst_contract.rs` | `1 + 2 * 3` parses as `Add { left: 1, right: Mul { left: 2, right: 3 } }` | pure-rust | Proved (`test_named_fields_precedence_levels_exact_shape`) |
 | `parse()` / `parse_document().ast()` agreement | `example/src/fielded_precedence_typed_cst_contract.rs` | Document-extracted AST equals the typed `parse()` value for `1 + 2 * 3` | pure-rust | Proved (`test_parse_and_document_when_clean_input_ast_agrees`) |
 | Fallible leaf transforms (`try_transform`, #864) | `example/src/typed_ast_contract.rs`, `example/src/fallible_transforms.rs` | Valid values keep exact typed shape; overflowing digits return `ConversionFailed` over the token byte range from `parse()`, `parse_document().ast()`, and node-targeted extraction | pure-rust | Proved (`test_fallible_transform_overflow_structured_error`; sibling harness `runtime/tests/fallible_transforms.rs`) |
+| Generated C parser with fallible leaves | [Downstream consumer](../../tool/tests/fixtures/tree_sitter_transforms/lib.rs) | `λ 255 mm` yields a measure with count 255 and unit Mm. `λ 256 mm` fails conversion at bytes 3..6. Lexical newtypes, named and tuple fields, referenced types, enum variants and nested arithmetic preserve their typed values. | `tree-sitter-standard` and `tree-sitter-c2rust` separately | Checked by `cargo test --locked -p adze-tool --test generated_tree_sitter_transforms -- --nocapture` (1 harness, 17 tests on each backend, no ignored or filtered cases). See [C parser details](#generated-c-parser-extraction). |
 | `Option<T>` and optional fields | `example/src/optionals.rs` | Present/absent combinations of `Option<i32>`, `Spanned<Option<Number>>`, and `Option<()>` return exact values; nested span is the value range or zero-width when absent; optional-leaf overflow is `ConversionFailed` over the token range | pure-rust | Proved (`test_optional_fields_exact_values_and_overflow`) |
 | Delimited non-empty repetition (`Spanned<Vec<Spanned<String>>>`, comma) | `example/src/csv_list.rs` | `alpha, beta` yields exact `[("alpha",(0,5)),("beta",(7,11))]`, container `(0,11)`; empty/leading/trailing delimiters rejected | pure-rust | Proved (`test_delimited_nonempty_repetition_exact_values`) |
 | Undelimited `Vec<T>` repetition | `example/src/repetitions.rs` (`grammar2`) | `""` yields `[]` at `(0,0)`; `"1 2"` yields `[(1,(0,1)),(2,(2,3))]`, container `(0,3)`; `parse()` agrees with `parse_document().ast()`; `"abc"` and `"1, 2"` rejected with bounded diagnostics | pure-rust | Proved (`test_undelimited_repetition_exact_values`; siblings `repetitions_undelimited_exact_1062`, `repetitions_undelimited_matches_document_ast_1062`, `test_repetitions_undelimited_rejects_invalid_input_1174`) |
 | Keyword-versus-identifier (word tokens) | `example/src/words.rs` | `if hello`, `if iffy`, `if hello_world`, `if ___` yield the exact word value; `ifhello`, `if HELLO`, empty/numeric/keyword-only inputs rejected | pure-rust | Proved (`test_keyword_boundary_word_token_exact_values`) |
 | Word-leaf byte spans (`#[adze::word]` on `Spanned<String>`) | [`words::binding`](../../example/src/words.rs) | `let letter = 7` yields `letter` at `4..10`. After `# café\r\n`, `let _key = 42` yields `_key` at `13..17`. Typed and document extraction agree. `let λ=0` reports the invalid identifier at `4..6`. | pure-rust | Proved (`test_word_leaf_byte_spans`) |
 | Leaf `RepeatOne` (`OneOrMore`) field projection | `tablegen/tests/fixtures/typed_cst_occurrences/lib.rs` (`ir_repeat_one`) + `runtime/src/document.rs` | Document projection (not only parse success): `[a]` yields 1 target `a` at `(1,2)`; `[abc]` yields 3 targets at `(1,2),(2,3),(3,4)` in NodeId order with opaque item nodes; `[]` is not `Complete` and projection reports an explicit error, never a silent empty view | shared projection (engine-independent unit oracle) + pure-rust generated fixture | Proved (`document::tests::test_repeat_one_leaf_projection_one_and_several_in_order` via `cargo test -p adze --features pure-rust --lib test_repeat_one_leaf_projection_one_and_several_in_order`; `test_generated_occurrence_physical_baseline_1187` with 6/6 child controls via `cargo test -p adze-tablegen --test typed_cst_schema_consumer test_generated_occurrence_physical_baseline_1187`). Landed in #1449. Composite `RepeatOne` items and nested carriers stay future rev-4 work under #1187. |
+| Field on an explicit IR `Sequence(a, b)` followed by an aliased token | `tool/tests/fixtures/native_dense_actions/sequence.rs` and its sibling `build.rs` | For `abc`, required `pair` contains `a` and `b` in order. `pair_a()` and `pair_b()` each return one typed token. `chosen` is required and singular. Its `Option<TailToken>` accessor returns `Some` for child three at bytes `2..3` with display alias `c`. The checked query captures both `pair` children and rejects `chosen: (a)`. | Generated Rust, dense and compressed tables | Proved for this public IR shape by `cargo test --locked -p adze-tool --test native_dense_actions -- --nocapture`. One outer test requires both origin and typed-accessor cases under each LR and GLR feature profile, plus one exact query case. No new annotation or grammar.js alias syntax is implied. |
+| One field with required, optional and repeated values | [Annotated mixed fields](../../tool/tests/fixtures/native_dense_actions/mixed.rs) | In `(12ok:4,abc,_,4)` the `value` field contains six nodes in source order. The `part` field selects a number or a word and is absent for `_`. The query selects the named entries. Direct and document extraction convert each selected spelling once. [Literal and regex identities](../../tool/tests/fixtures/native_dense_actions/mixed_terminals.rs) follow the selected terminal even when a separate rule interns a literal. Regenerate native parsers when adopting the updated macro. The literal `/[0-9]+/` and digits have distinct native terminal identities despite their shared display name. A shared token needs a distinct field or wrapper to choose a converter. | Generated Rust, dense and compressed tables | Proved by `cargo test --locked -p adze-tool --test native_dense_actions -- --nocapture`. One outer test requires ten named cases in both LR and GLR profiles, plus the mixed-field and IR sequence queries selected by exact name. |
 | Nullable list and missing tail entries | [`repetitions::grammar3`](../../example/src/repetitions.rs) | Empty input yields `[]` at `0..0` with metadata 123. In `1,, 2,`, absent slots at `2..2` and `6..6` preserve their order between and after the numbers. A leading blank is rejected. Overflow after a gap reports `ConversionFailed` at `4..14` through typed parse and document extraction. | pure-rust | Proved (`test_nullable_list_empty_and_missing_entries`). |
+| Hidden wrapper and hidden supertype on a field | [Generated native consumer](../../tool/tests/fixtures/native_dense_actions/visibility.rs) | `123!` selects `part_number()` and `abc!` selects `part_name()` at bytes 0..3. The same named IDs reach checked query captures. `ab!3` preserves both field positions. A field on the inner wrapper, an optional field and a nonempty list keep the selected values. A scanner-only alternative preserves the number accessor. The `special` tag distinguishes a direct alternative even beside a transparent wrapper. The omitted field on `!` preserves `tail()` when another arm uses an optional, repetition, choice or sequence. The compressed GLR fixtures also check the whole nominal field when present. Both profiles reject stale unary alternatives or subtype facts on a nested cast. A direct compound declaration keeps its whole field. With a hidden helper for a named, literal or optional pair, `!` still yields `tail()` and LR explicitly refuses the elided compound on `1a!`. | Native deterministic LR and streaming GLR | Proved by `cargo test --locked -p adze-tool --test native_dense_actions -- --nocapture`. One harness, 40 LR and 42 GLR cases, then three query cases and one query case with GLR enabled. Zero ignored. See the [projection contract](../reference/generated-field-schema-transport.md#fields-declared-through-hidden-supertypes). |
+
+## Generated C parser extraction
+
+Run `cargo fetch --locked` first on a cold machine. The [test
+driver](../../tool/tests/generated_tree_sitter_transforms.rs) builds an
+isolated Cargo consumer offline. Its build script calls `adze_tool::build_parsers`.
+Each run disables the runtime's default features and selects one Tree-sitter
+implementation. The tests check the generated language directly and then
+call the generated `parse()`. Syntax errors prevent conversion. A failed
+conversion reports the selected leaf once and stops before later transforms.
+
+The reference fixture shares a field named `part` between two alternatives.
+`42` yields the single number, `42mm` keeps both fields and `42kg` fails at
+bytes 2..4. Whitespace between the number and unit shifts the diagnostic
+without taking a field slot. The measure fixture also names its count field
+`Whitespace` to check that an extra with that kind cannot supply the count.
+
+Regenerate the C parser when updating the macro. The native tree keeps
+`source_file` as the parent of the declared type. Inline tuple regex arms
+now expose the selected token as a named child such as `Readout_Count` or
+`Readout_Unit`. Previously both could appear as the same childless
+`Readout`. Code that counts raw Tree-sitter children should account for
+this change. The generated typed entry uses the selected identity.
+
+The Adze C builder records a private, per-grammar Cargo marker when
+compilation succeeds. Only marked grammars use the wrapper check. A
+visible declared type must be the only non-extra child of that wrapper.
+Rebuild the generator and the macro together. Separately linked languages
+keep their native outer node, even a `source_file` with one matching
+child. The downstream test links both kinds in one crate. A native
+provider keeps numeric tuple fields, unlabelled extras selected by kind,
+named enum wrappers and an unambiguous single regex arm. The generated
+newtype probes cover both field and container conversions, including an
+output type with no `Extract` implementation. A childless native token with no
+distinguishing identity and multiple candidate regex arms now reports
+`UnexpectedToken`. Give the token a distinct named kind to select its arm.
+A Rust type named `Root` can also read Tree-sitter JSON's `document` node. Run
+`cargo test --locked -p adze-macro --test extraction_depth_backends`
+to check the JSON conversion and depth limits on both C backends.
+
+Use a visible root for lexical conversions. An inlined hidden root can
+keep visible child fields, but a gap in the visible child spans prevents
+extraction because the tree has omitted bytes. The diagnostic identifies
+the gap and recommends a visible root. These checks cover the listed
+fixtures. They do not establish document API parity, arbitrary hidden
+grammar shapes or a complete C build of every bundled example.
 
 ## Empty roots in the GLR token driver
 
@@ -68,22 +119,114 @@ decodes their names and columns, verifies the valid-symbol masks
 the GLR driver. The selected `document` forest root spans `0..5` with two children,
 `HEREDOC_BODY` at `0..3` and `TEMPLATE_STRING` at `3..5`, and no recovery.
 
+Another native parser uses a stateless scanner for the required `!` in
+`a!`. Only the second scanner slot is valid while reducing `a` to
+`prefix`. The LR tree retains `prefix` at `0..1` and the external token
+at `1..2`. The same parser rejects `a`, `!a`, `a!!` and `a?` and then
+accepts `a!` again. Both ABI writers reject missing or spurious scanner
+bits on a direct reduction or the same reduction inside a fork. They
+also reject a compressed stream that moves the reduction to the unused
+slot, including when the table omits the grammar snapshot.
+
 Run `cargo test --locked -p adze-tablegen --test external_scanner_integration --test helpers_util_tests --test lex_mode_lookahead_1186 -- --nocapture`
-(3 + 12 + 1 passed, 0 ignored). The wrapper compiles and executes all 6
-downstream controls with `pure-rust` and `glr`. This test supplies token
-boundaries. Scanner callbacks and branch-local state remain Experimental
+(3 + 12 + 2 passed, 0 ignored). The wrapper compiles and executes all 7
+downstream controls with `pure-rust` and `glr`. The sparse-ID case supplies
+token boundaries. Scanner callbacks and branch-local state remain Experimental
 under [#931](https://github.com/EffortlessMetrics/adze-swarm/issues/931).
+
+## Selected annotation diagnostics
+
+The compiler checks the following five errors through the real grammar
+attribute. The [UI cases](../../macro/tests/ui.rs) compare both the diagnostic
+and the marked source text. The fixtures import `adze_macro` directly
+because these errors must stop expansion before the runtime is needed.
+
+| Input | Required result |
+| --- | --- |
+| Grammar on a struct | Require a module at the struct declaration. |
+| Grammar module without a root | Require a type marked `#[adze::language]`. |
+| Two root attributes on one enum | Point to the second attribute and tell the author to remove it. |
+| A struct and an enum marked as roots | Name both declarations and point to the second annotation. |
+| `transform` and `try_transform` on the same field | Identify the conflicting transforms on that leaf. |
+
+The [build test](../../tool/tests/undeclared_type_location.rs) repeats the
+same-type error for a struct and an enum. It checks the file, line and
+column, verifies that a rejected edit leaves the parser unchanged, then
+repairs the grammar and requires a new parser. The [corrected
+grammar](../../macro/tests/ui/valid_grammar_simple.rs) compiles with the
+runtime and native generator. Both typed parse and document extraction
+return `Decision::Go` for `go` and `Decision::Stop` for `stop`. The
+typed parser rejects `go!`.
+
+```bash
+cargo test --locked -p adze-macro --test ui --test pattern_leaf_native -- --nocapture
+cargo test --locked -p adze-tool --test undeclared_type_location -- a_second_language_annotation_on_one_type_stops_generation_at_that_attribute --exact
+```
+
+The first command runs one UI suite and one downstream consumer with
+21 native tests. The second selects the single edit and repair test.
+Both targets also run in Supported Proof. The separate IR check for
+an unresolved declared start remains in `normalization_start_admission`
+and `compiler_identity_v1` under #1426. These cases cover the listed
+mistakes only.
+
+## Explicit inline declarations
+
+To remove a syntax wrapper, name it in `inline: $ => [$.prefix, $.bridge]`
+in [grammar.js](../../tool/tests/fixtures/native_start_identity/inline.js),
+in the JSON `inline` array of rule names, or in `GrammarBuilder::inline`.
+Use the static list form for JavaScript. A missing rule or malformed list
+stops generation. Removing the declaration preserves the wrapper.
+
+For file generation, put the object directly in
+`module.exports = grammar({ ... })`. The separate legacy corpus reader
+(`adze_tool::parse_grammar_js`) also reads a single static object in a
+named `const` when `grammar(desc)` names that binding. It checks the outer
+list even if the grammar is incomplete. Keep the object literal in place
+when a computed reference or multiple candidate objects make it ambiguous.
+
+```sh
+adze-gen generate --grammar grammar.js --output src
+```
+
+The generator substitutes each declared syntax rule before computing
+parse tables and node types. An unlabelled sequence can contribute
+multiple children. An outer field requires one child with no inner field.
+An outer alias likewise needs one child with no inner alias. The generator
+moves later fields and aliases to their new positions. If a diagnostic
+names an incompatible role, keep that rule as a wrapper or move the
+annotation to the intended child.
+
+The field in the [combined fixture](../../tool/tests/fixtures/native_start_identity/inline_rules.rs)
+passes through two inlined rules, `group` and `atom`. It still names the
+declared supertype `_value`. On `(abc)!`, a query for `part` with either
+`_value` or `word` captures the same node as `part_word()` at bytes 1..4.
+A query for `number` returns no matches. On `(123)!`, the number accessor
+and query select those bytes instead. In both inputs `tail()` selects the
+aliased `!` at 5..6. Leave `_value` out of the inline list.
+
+The generator refuses recursive inline declarations, explicit and implicit
+start rules, extra tokens, scanner or precedence roles, declared supertypes,
+conflicts and changes to retained optional, repeat or vector origins.
+For raw IR, normalize composite
+symbols first. A substitution can use at most 65,536 intermediate and
+final alternatives in total. The separate work limit of 1,048,576 counts
+slot visits, copied symbols and copied alias bytes. Keep a shared rule
+named when distributing it across choices exceeds either limit.
+The native limit of 255 children applies to each expanded production.
+The builder checks that width before computing FIRST and FOLLOW sets.
 
 ## Gap and blocked rows (not supported claims)
 
+The remaining gaps concern cases beyond the exact rows above. The
+explicit inline row covers the listed substitutions and refusals only.
+
 | Construct | Status | Evidence / blocker |
 | --- | --- | --- |
-| Fields/aliases cardinality in node schema | Blocked by #863 | Semantic schema work in #863 is open; `node_types`-style cardinality is not yet derived from the grammar contract. Leaf `RepeatOne` projection is covered separately by the Proved row above; nested carriers, multi-alternative owners, and full schema cardinality stay blocked. |
+| General field and alias cardinality in the node schema | Open under #863 | The rows above cover a leaf `RepeatOne` and one explicit IR sequence with a following alias. Check each additional owner, alternative and nested carrier against its own generated schema and projected children before relying on it. |
 | Numeric transform overflow | Proved via fallible transforms row | Digit strings beyond `i32` range return a structured `ConversionFailed` diagnostic when the leaf uses `try_transform`; unwrapping `transform` closures remain the caller's responsibility. |
-| Fallible transforms on the tree-sitter backend | Gap | The macro generates the same fallible extraction mode for the non-pure-rust backend, but no exact-value proof runs there yet; only the pure-rust row above is proved. |
-| Invalid annotation diagnostics | Gap (partial: unresolved declared-start refusal landed in #1426) | Unresolved declared starts are refused with bounded diagnostics (4 `normalization_start_admission` + 7 `compiler_identity_v1` tests via `cargo test -p adze-ir -p adze-glr-core --test compiler_identity_v1 --test normalization_start_admission`); the trybuild-style proof for broader invalid annotation combinations is still not wired as a blocking harness. |
 | External scanner callbacks | Excluded from the 0.10 core contract (#931) | See [external tokens in generated tables](#external-tokens-in-generated-tables) for the boundary between emitted tables and scanner execution. |
-| Hidden and inline rules, supertypes | Gap | The nullable controls above cover empty roots only. |
+| Other hidden rule shapes | Open under #863 and #1061 | A hidden compound can lack a verified path to the selected child. The checked cast refuses the elided case described in the hidden supertype row. See the [projection limits](../reference/generated-field-schema-transport.md#fields-declared-through-hidden-supertypes). |
 
 ## Follow-up rule
 

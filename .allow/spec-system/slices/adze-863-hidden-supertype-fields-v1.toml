@@ -1,0 +1,39 @@
+schema_version = "2.0"
+id = "adze.slice.863.hidden-supertype-fields.v1"
+generation = 1
+source_issue = "issue:863"
+design_reference = "ADZE-SPEC-0010#shared-language-schema"
+change_class = "behavior_change"
+claim_boundary = "For hidden supertypes with one visible child per unfielded alternative, use the existing projection alternatives and canonical subtype facts to identify the concrete field values. Check generated Rust handles, repeated values, field queries and logical target identity across native LR and streaming GLR."
+non_goals = ["No raw tree rewrite, arbitrary descendant search, descriptor layout or revision change, inline substitution, support-tier promotion or public release."]
+return_conditions = ["Recheck physical and logical node identity, stale alternatives and generated method names when field projection, subtype facts, aliases, query matching or hidden reductions change."]
+owned_seams = [
+    "tool/tests/fixtures/native_dense_actions/visibility.rs",
+]
+shared_seams = [
+    "runtime/src/document/field_projection.rs",
+    "tablegen/src/typed_cst.rs",
+    "tool/tests/fixtures/native_dense_actions/build.rs",
+    "tool/tests/fixtures/native_dense_actions/lib.rs",
+    "tool/tests/native_dense_actions.rs",
+    "docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md",
+    "docs/reference/generated-field-schema-transport.md",
+]
+forbidden_seams = ["glr-core", "runtime/src/pure_parser", "runtime/src/query", "ir", "macro", "tool/src", ".github/workflows", "policy", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#shared-language-schema"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0013#checked-query-matching"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

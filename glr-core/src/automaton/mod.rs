@@ -24,16 +24,26 @@ use std::collections::BTreeMap;
 ///
 /// Compute `first_follow` from the same grammar. The builder augments the
 /// start rule internally and retains unresolved actions for GLR parsing.
+/// Native lex modes use a 16-bit mask. A grammar declaring more than 16
+/// external tokens returns [`GLRError::StateMachine`] before table construction.
 pub fn build_lr1_automaton(
     grammar: &Grammar,
     first_follow: &FirstFollowSets,
 ) -> Result<ParseTable, GLRError> {
+    if grammar.externals.len() > u16::BITS as usize {
+        return Err(GLRError::StateMachine(format!(
+            "grammar '{}' declares {} external scanner slots. The native lex mode mask supports at most {}",
+            grammar.name,
+            grammar.externals.len(),
+            u16::BITS
+        )));
+    }
     let partitions = SymbolPartitions::collect(grammar)?;
     let nonterminal_symbols = &partitions.nonterminal_symbols;
     let eof_symbol = partitions.eof_symbol;
 
     let augmented = augment_grammar(grammar, partitions.max_symbol)?;
-    let augmented_grammar = augmented.grammar;
+    let augmented_grammar = &augmented.grammar;
     let original_start = augmented.original_start;
     let augmented_start = augmented.augmented_start;
 
@@ -63,7 +73,7 @@ pub fn build_lr1_automaton(
     }
 
     // Build canonical collection of LR(1) item sets with augmented grammar
-    let indexed_rules = RuleIndex::new(&augmented_grammar)?;
+    let indexed_rules = RuleIndex::new(augmented_grammar)?;
     let collection = ItemSetCollection::try_build(
         &indexed_rules,
         first_follow,
@@ -275,12 +285,8 @@ pub fn build_lr1_automaton(
     let rule_count = augmented_grammar.all_rules().count() as u32;
     // token_count includes EOF (symbol 0 in table) plus all regular tokens.
     let token_count = (internal_tokens.len() + 1) as u32;
-    let prec_tables = build_prec_tables(
-        &augmented_grammar,
-        &symbol_to_index,
-        token_count,
-        rule_count,
-    );
+    let prec_tables =
+        build_prec_tables(augmented_grammar, &symbol_to_index, token_count, rule_count);
 
     // Calculate the first non-terminal index
     // Terminals are: EOF + internal tokens + external tokens.
@@ -412,7 +418,7 @@ pub fn build_lr1_automaton(
 
     let symbol_metadata = build_symbol_metadata(grammar);
     let external_scanner_states = build_external_scanner_states(
-        &augmented_grammar,
+        augmented_grammar,
         state_count,
         &symbol_to_index,
         &action_table,

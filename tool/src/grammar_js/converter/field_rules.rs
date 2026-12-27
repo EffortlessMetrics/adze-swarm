@@ -1,5 +1,5 @@
 use super::{GrammarJsConverter, JsRule};
-use adze_ir::{FieldId, Grammar, SymbolId};
+use adze_ir::{FieldId, Grammar, Symbol, SymbolId};
 use anyhow::Result;
 
 impl GrammarJsConverter {
@@ -10,7 +10,7 @@ impl GrammarJsConverter {
         name: &str,
         content: &JsRule,
     ) -> Result<()> {
-        let field_id = self.get_or_create_field(name);
+        let field_id = self.field_for_child(name, content)?;
         // collect_symbols reserves every rule up front. convert_rules visits
         // each declaration once and rule_to_symbol handles forward token
         // references. Re-entering the referenced body here allocates fresh
@@ -25,7 +25,7 @@ impl GrammarJsConverter {
             self.convert_field_choice(grammar, lhs, field_id, members)?;
         } else {
             let symbol = self.rule_to_symbol(grammar, content)?;
-            self.add_rule_with_fields(grammar, lhs, vec![symbol], None, None, vec![(field_id, 0)]);
+            self.add_rule_with_fields(grammar, lhs, vec![symbol], None, None, vec![(field_id, 0)])?;
         }
         Ok(())
     }
@@ -37,11 +37,27 @@ impl GrammarJsConverter {
         field_id: FieldId,
         members: &[JsRule],
     ) -> Result<()> {
-        for member in members {
+        let retained =
+            self.choice_wrapper_slots(members, super::choice_rules::ChoiceSite::Field)?;
+        for (index, member) in members.iter().enumerate() {
             if matches!(member, JsRule::Blank) {
-                self.add_rule(grammar, lhs, vec![], None, None);
+                self.add_rule(grammar, lhs, vec![], None, None)?;
             } else {
-                let symbol = self.rule_to_symbol(grammar, member)?;
+                let symbol = if let Some(slots) = retained.get(&index) {
+                    if matches!(Self::without_precedence(member), JsRule::Seq { .. }) {
+                        let helper = self.aux_symbol(grammar, "seq")?;
+                        let (rhs, fields) = self.choice_member_rhs(grammar, member, Some(slots))?;
+                        self.add_rule_with_fields(grammar, helper, rhs, None, None, fields)?;
+                        Symbol::NonTerminal(helper)
+                    } else {
+                        let id = slots.get(&0).ok_or_else(|| {
+                            anyhow::anyhow!("missing choice wrapper at field position zero")
+                        })?;
+                        Symbol::NonTerminal(*id)
+                    }
+                } else {
+                    self.rule_to_symbol(grammar, member)?
+                };
                 self.add_rule_with_fields(
                     grammar,
                     lhs,
@@ -49,7 +65,7 @@ impl GrammarJsConverter {
                     None,
                     None,
                     vec![(field_id, 0)],
-                );
+                )?;
             }
         }
         Ok(())

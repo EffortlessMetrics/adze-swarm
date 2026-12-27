@@ -188,7 +188,7 @@ fn generate_all_grammars<'a>(
 #[cfg(feature = "build_parsers")]
 mod build_parsers;
 #[cfg(feature = "build_parsers")]
-pub use build_parsers::build_parsers;
+pub use build_parsers::{build_parsers, try_build_parsers};
 
 use std::path::Path;
 #[cfg(test)]

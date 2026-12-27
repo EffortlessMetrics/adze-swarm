@@ -1,0 +1,41 @@
+schema_version = "2.0"
+id = "adze.slice.1061.annotated-consumers.v1"
+generation = 1
+source_issue = "issue:1061"
+design_reference = "ADZE-SPEC-0010#shared-language-schema"
+change_class = "spec_or_policy_change"
+claim_boundary = "Check annotated grammar field names, cardinality and target kinds against independent source expectations in generated node-types, compatibility metadata and document consumers. Require the named field and flat document storage cases in selected-tree proof."
+non_goals = ["No grammar, matcher, ABI, support-tier, release or general alias-import change."]
+return_conditions = ["Recheck both table layouts, document fields, selected typed accessors and checked queries when generation, field binding or projection changes.", "Recheck exact test selection including the query-only storage case when changing selected-tree features or storage coverage."]
+owned_seams = [
+    "example/tests/fixtures/annotated_fields.rs",
+    "tool/tests/annotated_field_schema.rs",
+    "runtime/tests/gate_b_node_types_consumers.rs",
+    "runtime/tests/gate_b_node_types_consumers/generated.rs",
+]
+shared_seams = [
+    "scripts/check-selected-trees.sh",
+    "scripts/required-test-suites.json",
+    "scripts/run-required-test.py",
+    "scripts/test_generated_views.py",
+    "docs/status/KNOWN_RED.md",
+    ".allow/spec-system/slices/adze-878-selected-tree-adapter-v1.toml",
+]
+forbidden_seams = ["runtime/src", "tool/src", "tablegen/src", "example/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#shared-language-schema"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0003#selected-tree-storage"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

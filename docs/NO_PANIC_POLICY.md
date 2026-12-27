@@ -42,15 +42,35 @@ can still prevent the group from merging after the PR checks pass.
 
 ### Receipts — `policy/no-panic-allowlist.toml`
 
-Exceptions are recorded per call shape. Identity is
-`(path, family, kind, container, callee, receiver_fingerprint)`. Line numbers can change. Every identity field must match, including the
-presence or absence of a receiver fingerprint.
+A receipt identifies one occurrence in one source file. Its identity includes
+the path, panic family, kind of call, enclosing container, callee and both
+optional fingerprints. Line and column changes leave the identity intact.
 
-The fingerprint uses the receiver's Rust tokens. Formatting between tokens
-can change, while spaces inside string literals remain significant. For
-expressions longer than 80 characters or containing control characters,
-the checker writes `sha256:` followed by the digest of the complete token
-text. Re-propose and review any old truncated fingerprint before reuse.
+- `receiver_fingerprint` records the receiver of a method or indexed expression.
+- `call_fingerprint` records the complete tokens of a macro, qualified call,
+  index, slice or method with arguments or explicit generic parameters.
+  A plain `x.unwrap()` needs only its receiver and method name.
+
+Both use the Rust token printer. Formatting between tokens can change, while
+spaces inside string literals remain significant. For expressions longer
+than 80 characters or containing control characters, the checker writes
+`sha256:` followed by the digest of the complete token text. An absent
+fingerprint matches only another absent fingerprint.
+
+A changed call leaves its previous receipt stale. When the full selector
+matches multiple occurrences in one file, the checker reports each occurrence
+as unreceipted and includes `selector_occurrences` in the JSON findings.
+The proposal command skips those calls. The replay command also checks the
+whole file before it can associate a receipt with a reported location.
+Make the calls distinguishable or remove the panic before proposing an
+exception. The separate per-file and per-family ceiling still counts all
+unreceipted production findings.
+
+An executed panic header can identify the exact column of two nested
+indexes. In that case the replay lists both candidates without assigning
+a receipt. The scanner also requires each source path to round-trip through
+its UTF-8 spelling with slash separators. For example, a literal backslash
+in a Unix filename fails scan integrity because it can alias another file.
 
 The checker rejects duplicate or blank receipt IDs, unknown classifications,
 and missing review details. Replace the generated owner and explanation
@@ -249,10 +269,17 @@ Tabs, combining marks and wide characters can make those numbers differ.
 The classifier matches at the reported position and uses the same package
 and conditional compilation boundaries as the scanner. For example, a
 receipt for an adjacent `unwrap` cannot cover a failed assertion.
+Several indexes in one expression can start at the same column. When the
+log cannot identify which operation failed, the report lists the candidates
+and leaves the receipt unset. The static scan still checks each operation.
+Invalid UTF-8 in a panic header makes that report malformed. The classifier
+accepts Windows separators on Unix only when the path with literal
+backslashes can be ruled out.
 
 | State | Meaning |
 | --- | --- |
 | `receipted` | A reviewed exception in the allowlist covers this call. |
+| `ambiguous_location` | Multiple findings share a position. No individual receipt or debt can be inferred. |
 | `ceiling_debt` | An unreceipted production finding counted by the ceiling. |
 | `advisory` | A finding in test-only or development-only code. |
 | `unscanned_family` | No finding at that position, as can happen with `assert!` or overflow. |

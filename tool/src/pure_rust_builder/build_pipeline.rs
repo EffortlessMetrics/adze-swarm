@@ -20,13 +20,22 @@ pub(super) struct BuildPipeline {
     vectors: VectorOrigins,
 }
 
+// The table owns its own copy of all retained source expressions.
+struct BuildTable(ParseTable);
+
+impl Drop for BuildTable {
+    fn drop(&mut self) {
+        std::mem::take(&mut self.0.grammar).drop_iterative();
+    }
+}
+
 /// A module that has passed the full compiler, including ABI checks and
 /// formatting. Only explicit artifact requests retain a parse table.
 pub(super) struct GeneratedParser {
     result: BuildResult,
     directory: PathBuf,
     source: Vec<u8>,
-    artifacts: Option<(BuildPipeline, ParseTable)>,
+    artifacts: Option<(BuildPipeline, BuildTable)>,
 }
 
 impl GeneratedParser {
@@ -37,7 +46,7 @@ impl GeneratedParser {
         if let Some((pipeline, table)) = self.artifacts {
             pipeline.write_debug_artifacts(
                 &self.directory,
-                &table,
+                &table.0,
                 &self.result.node_types_json,
             )?;
         }
@@ -51,27 +60,34 @@ impl GeneratedParser {
     }
 }
 
+impl Drop for BuildPipeline {
+    fn drop(&mut self) {
+        std::mem::take(&mut self.grammar).drop_iterative();
+    }
+}
+
 impl BuildPipeline {
-    pub(super) fn new(mut grammar: Grammar, options: BuildOptions) -> Result<Self> {
+    pub(super) fn new(grammar: Grammar, options: BuildOptions) -> Result<Self> {
+        let mut pipeline = Self {
+            grammar_name: grammar.name.clone(),
+            grammar,
+            options,
+            vectors: VectorOrigins::default(),
+        };
         // Imported IR can exceed both the name domain and the native
         // scanner width. Preserve the builder's typed registry failure
         // first. Check the current names even if a caller cached a registry
         // before editing the grammar, but never renumber imported IDs.
-        let registry = grammar.try_build_registry()?;
-        grammar.symbol_registry.get_or_insert(registry);
-        adze_tablegen::lexer_gen::prepare_native_lexer(&mut grammar)?;
-        let grammar_name = grammar.name.clone();
-        Ok(Self {
-            grammar,
-            options,
-            grammar_name,
-            vectors: VectorOrigins::default(),
-        })
+        let registry = pipeline.grammar.try_build_registry()?;
+        pipeline.grammar.symbol_registry.get_or_insert(registry);
+        adze_tablegen::lexer_gen::prepare_native_lexer(&mut pipeline.grammar)?;
+        Ok(pipeline)
     }
 
     pub(super) fn from_json(value: &serde_json::Value, options: BuildOptions) -> Result<Self> {
-        let mut pipeline = Self::new(super::grammar_from_value(value)?, options)?;
-        pipeline.vectors = VectorOrigins::from_json(&pipeline.grammar, value)?;
+        let (grammar, vectors) = super::grammar_from_value(value)?;
+        let mut pipeline = Self::new(grammar, options)?;
+        pipeline.vectors = vectors;
         Ok(pipeline)
     }
 
@@ -89,7 +105,11 @@ impl BuildPipeline {
             self.write_grammar_debug(&mut debug_file);
         }
 
-        let parse_table = self.build_parse_table(&first_follow)?;
+        let table = BuildTable(self.build_parse_table(&first_follow)?);
+        let parse_table = &table.0;
+        if self.options.emit_artifacts {
+            self.check_artifact_depth()?;
+        }
         // An unmapped terminal is a real generation error in every profile.
         let unmapped: Vec<_> = self
             .grammar
@@ -100,9 +120,9 @@ impl BuildPipeline {
         #[cfg(debug_assertions)]
         {
             if debug_file.is_some() {
-                self.write_parse_table_debug(&parse_table, &unmapped, &mut debug_file);
+                self.write_parse_table_debug(parse_table, &unmapped, &mut debug_file);
             }
-            self.write_state_zero_debug(&parse_table);
+            self.write_state_zero_debug(parse_table);
         }
         if !unmapped.is_empty() {
             eprintln!(
@@ -113,13 +133,10 @@ impl BuildPipeline {
 
         let fields = self.vectors.prepare(&self.grammar, &first_follow)?;
         let node_types_json = Self::generate_node_types_json(&fields.source)?;
-        let language_code = self.generate_language_code(&parse_table, &first_follow, fields)?;
+        let language_code = self.generate_language_code(parse_table, &first_follow, fields)?;
         let directory =
             Path::new(&self.options.out_dir).join(format!("grammar_{}", self.grammar_name));
-        let parser_path = directory.join(format!(
-            "parser_{}.rs",
-            self.grammar_name.to_lowercase().replace('-', "_")
-        ));
+        let parser_path = directory.join(super::parser_file_name(&self.grammar_name));
         let mut source = Vec::new();
         self.write_parser_header(&mut source)?;
         self.write_formatted_language_code(&mut source, &language_code)?;
@@ -128,20 +145,22 @@ impl BuildPipeline {
             parser_path: parser_path.to_string_lossy().to_string(),
             parser_code: language_code.to_string(),
             node_types_json,
-            build_stats: compute_build_stats(&parse_table),
+            build_stats: compute_build_stats(parse_table),
         };
         Ok(GeneratedParser {
             result,
             directory,
             source,
-            artifacts: self.options.emit_artifacts.then_some((self, parse_table)),
+            artifacts: self.options.emit_artifacts.then_some((self, table)),
         })
     }
 
     fn prepare_grammar(&mut self) -> Result<FirstFollowSets> {
         // Desugar pattern wrappers into unit productions before computing sets
         // so the LR items expose terminal lookaheads.
+        super::declared_inline::validate_source(&self.grammar)?;
         desugar_pattern_wrappers(&mut self.grammar)?;
+        super::declared_inline::lower(&mut self.grammar, &self.vectors)?;
         // A wrapper can add a rule to an existing bucket, changing the
         // dense RuleId order. Rebuild before the automaton snapshots it.
         self.grammar.refresh_production_ids()?;
@@ -186,6 +205,15 @@ impl BuildPipeline {
                     self.grammar.rules.len(),
                     self.grammar.externals.len()
                 );
+                if matches!(
+                    &e,
+                    adze_glr_core::GLRError::ComplexSymbolsNotNormalized { .. }
+                ) {
+                    return Err(e).with_context(|| format!(
+                        "Failed to build LR(1) automaton for '{}'. Normalize composite rules with Grammar::try_normalize and put epsilon in its own alternative",
+                        self.grammar_name
+                    ));
+                }
                 Err(anyhow::anyhow!("Failed to build LR(1) automaton: {}", e))
             }
         }
@@ -262,7 +290,22 @@ impl BuildPipeline {
         let mut schema_fields: Vec<_> = self.grammar.fields.values().collect();
         schema_fields.sort();
         let schema_revision = adze_tablegen::field_schema::FIELD_SCHEMA_REVISION;
+        // A literal can acquire the exact display name and metadata of
+        // a hidden pattern when another declaration interns that literal.
+        // Keep the discriminator in the same column space as ParsedNode.
+        // This private list is read only by ambiguous native bindings.
+        let mut pattern_columns = parse_table
+            .symbol_to_index
+            .iter()
+            .filter_map(|(symbol, &column)| {
+                let token = self.grammar.tokens.get(symbol)?;
+                matches!(&token.pattern, adze_ir::TokenPattern::Regex(_)).then_some(column)
+            })
+            .collect::<Vec<_>>();
+        pattern_columns.sort_unstable();
         let descriptor_code = quote::quote! {
+            const __ADZE_PATTERN_COLUMNS: &[::core::primitive::usize] = &[#(#pattern_columns),*];
+
             /// Native language paired with its canonical generated field schema.
             pub static LANGUAGE_DESCRIPTOR: ::adze::generated_schema::GeneratedLanguageDescriptor =
                 ::adze::generated_schema::GeneratedLanguageDescriptor {
@@ -428,6 +471,43 @@ impl BuildPipeline {
             .map_err(|e| anyhow::anyhow!("Failed to generate NODE_TYPES: {}", e))
     }
 
+    // Rules are flat after LR admission. A retained origin, however, can
+    // still contain an entire source tree. The default serde_json reader
+    // refuses its 128th nested object or array. Check that boundary before
+    // invoking the recursive writer or opening any output files.
+    fn check_artifact_depth(&self) -> Result<()> {
+        let mut pending = Vec::new();
+        let optional = self.grammar.optional_origins.values().map(|o| &o.present);
+        let repeated = self.grammar.repeat_field_origins.iter().map(|o| o.item());
+        for root in optional.chain(repeated) {
+            // Grammar, origin collection, origin record.
+            pending.push((root, 3usize));
+            while let Some((symbol, depth)) = pending.pop() {
+                let depth = match symbol {
+                    Symbol::Sequence(_) | Symbol::Choice(_) => depth + 2,
+                    Symbol::Epsilon => depth,
+                    _ => depth + 1,
+                };
+                if depth >= 128 {
+                    return Err(crate::ToolError::Other(format!(
+                        "Grammar '{}' exceeds the default JSON reader limit of 127 nested objects and arrays in grammar.ir.json. Simplify the retained field expression or set emit_artifacts to false",
+                        self.grammar_name
+                    )).into());
+                }
+                match symbol {
+                    Symbol::Optional(child) | Symbol::Repeat(child) | Symbol::RepeatOne(child) => {
+                        pending.push((child, depth));
+                    }
+                    Symbol::Sequence(items) | Symbol::Choice(items) => {
+                        pending.extend(items.iter().map(|item| (item, depth)));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn write_debug_artifacts(
         &self,
         grammar_dir: &Path,
@@ -437,8 +517,8 @@ impl BuildPipeline {
         // C artifacts and authored scanner files may already live here.
         // Refresh the Rust-owned files without deleting their neighbours.
         let grammar_ir_path = grammar_dir.join("grammar.ir.json");
-        let mut grammar_ir_file = fs::File::create(&grammar_ir_path)?;
-        grammar_ir_file.write_all(serde_json::to_string_pretty(&self.grammar)?.as_bytes())?;
+        let grammar_ir = serde_json::to_string_pretty(&self.grammar)?;
+        fs::write(&grammar_ir_path, grammar_ir)?;
 
         let node_types_path = grammar_dir.join("NODE_TYPES.json");
         let mut node_types_file = fs::File::create(&node_types_path)?;
@@ -486,12 +566,7 @@ impl BuildPipeline {
     }
 
     fn write_parser_header(&self, parser_file: &mut impl Write) -> Result<()> {
-        writeln!(
-            parser_file,
-            "// Auto-generated parser for {}",
-            self.grammar_name
-        )?;
-        writeln!(parser_file, "// Generated by adze pure-Rust builder")?;
+        write!(parser_file, "{}", super::parser_header(&self.grammar_name))?;
         writeln!(parser_file)?;
         writeln!(
             parser_file,
@@ -582,7 +657,21 @@ impl BuildPipeline {
                 rules.len()
             );
             for rule in rules {
-                debug_file_writeln!(debug_file, "    {:?} -> {:?}", rule.lhs, rule.rhs);
+                // Derived Debug recurses through raw composite symbols.
+                // Validation below must get the chance to diagnose them.
+                if rule.rhs.iter().all(|s| {
+                    matches!(
+                        s,
+                        Symbol::Terminal(_)
+                            | Symbol::NonTerminal(_)
+                            | Symbol::External(_)
+                            | Symbol::Epsilon
+                    )
+                }) {
+                    debug_file_writeln!(debug_file, "    {:?} -> {:?}", rule.lhs, rule.rhs);
+                } else {
+                    debug_file_writeln!(debug_file, "    {:?} -> <unnormalized rule>", rule.lhs);
+                }
             }
 
             if let Some(name) = self.grammar.rule_names.get(symbol_id) {

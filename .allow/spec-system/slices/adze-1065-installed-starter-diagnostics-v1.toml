@@ -1,0 +1,35 @@
+schema_version = "2.0"
+id = "adze.slice.1065.installed-starter-diagnostics.v1"
+generation = 1
+source_issue = "issue:1065"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "Require both diagnostics and their complete source excerpts from the installed starter rejection. Use the same check for live commands, retained evidence and the exported summary."
+non_goals = ["No parser, generated starter, public diagnostic format, predicate inventory, support tier or release authorization change."]
+return_conditions = ["Recheck both native hosts when the starter, Cargo command, diagnostic rendering or receipt changes."]
+owned_seams = ["xtask/src/local_release_predicates_tests.rs"]
+shared_seams = [
+    "xtask/src/local_registry_starter.rs",
+    "xtask/src/local_registry_starter_tests.rs",
+    "xtask/src/local_release_install.rs",
+    "xtask/src/local_release_receipt.rs",
+    "docs/release/candidate-receipt-plan-0.10.0.md",
+]
+forbidden_seams = ["cli/src", "runtime/src", "docs/status/SUPPORT_TIERS.md", "policy/release-graph.toml", ".github/workflows"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0005#invalid-input-diagnostics"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

@@ -1,0 +1,41 @@
+schema_version = "2.0"
+id = "adze.slice.876.root-annotation-diagnostics.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0010#declared-start-identity"
+change_class = "behavior_change"
+claim_boundary = "Reject a second language attribute on a single struct or enum at the repeated annotation in both compiler paths. Require five selected compiler diagnostics, preservation after a failed edit and typed results from a corrected generated grammar."
+non_goals = ["No public API, grammar tier, precedence or engine change. No general invalid Rust, hidden rule or supertype guarantee."]
+return_conditions = ["Repeat the five compiler cases, build and repair checks, and positive generated consumer if language discovery, declaration spans or macro diagnostics change."]
+owned_seams = [
+    "macro/tests/ui.rs",
+    "macro/tests/ui",
+]
+shared_seams = [
+    ".allow/spec-system/slices/adze-1128-undeclared-type-location-v1.toml",
+    ".allow/spec-system/slices/adze-1467-vector-fields-v1.toml",
+    "macro/src/expansion.rs",
+    "macro/tests/pattern_leaf_native.rs",
+    "tool/src/expansion.rs",
+    "tool/tests/undeclared_type_location.rs",
+    "docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md",
+    "docs/tutorials/getting-started.md",
+]
+forbidden_seams = ["runtime/src", "glr-core", "tablegen", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#declared-start-identity"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

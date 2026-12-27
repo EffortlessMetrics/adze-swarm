@@ -269,6 +269,14 @@ problems. The CLI does not extract typed values. A decimal token such as
 use `grammar::parse(source)` or `document.ast::<Root>()` with your root type
 to check conversions.
 
+If the command reports `static runner protocol rejected` or
+`static runner output rejected`, it could not read a trustworthy result.
+Check stderr for the grammar path and the specific error before editing
+the input. The private header requires a JSON object with named fields.
+The CLI also rejects repeated member names in the projection objects it
+reads, including two spellings of the same name using JSON escapes. It
+never chooses between conflicting outcomes or prints a partial tree.
+
 These modes are intended for single-file grammar smoke checks and tooling
 receipts. They are not a stable CLI/WASM schema contract.
 

@@ -228,16 +228,18 @@ pub(crate) fn parse_precedence_output_matches(stdout: &str) -> bool {
         .eq(["Add(Number(1), (), Mul(Number(2), (), Number(3)))"])
 }
 
-/// Borrow the exact three parser lines. Cargo progress and process messages
-/// can appear on either side, and the prefix can exceed the excerpt limit.
-pub(crate) fn invalid_input_diagnostic(stderr: &str) -> Option<[&str; 3]> {
-    let mut lines = stderr.lines();
-    let header = lines.find(|line| {
-        *line == r#"unexpected token "@", expected one of: number at 1:5 (bytes 4..5)"#
-    })?;
-    let input = lines.next()?;
-    let marker = lines.next()?;
-    (input == "1 + @" && marker == "    ^").then_some([header, input, marker])
+/// The invalid example runs with Cargo progress disabled. Match the whole
+/// stream, including the final newline, before normalizing LF for the summary.
+fn invalid_input_diagnostics_match(stderr: &str) -> bool {
+    let expected = [
+        r#"unexpected token "@", expected one of: number at 1:5 (bytes 4..5)"#,
+        "1 + @",
+        "    ^",
+        "unexpected end of input, expected one of: number at 1:6 (bytes 5..5)",
+        "1 + @",
+        "     ^",
+    ];
+    stderr.ends_with('\n') && stderr.lines().eq(expected)
 }
 
 pub fn validate_starter_proof(commands: &[CapturedCommand]) -> Result<()> {
@@ -285,9 +287,9 @@ pub fn validate_starter_proof(commands: &[CapturedCommand]) -> Result<()> {
             excerpt(&parse_bad.stderr, 1600)
         );
     }
-    if invalid_input_diagnostic(&parse_bad.stderr).is_none() {
+    if !invalid_input_diagnostics_match(&parse_bad.stderr) {
         bail!(
-            "starter invalid parse stderr missing structured diagnostics: {}",
+            "starter invalid parse must emit both starter diagnostics and nothing else: {}",
             excerpt(&parse_bad.stderr, 240)
         );
     }
@@ -297,11 +299,14 @@ pub fn validate_starter_proof(commands: &[CapturedCommand]) -> Result<()> {
 
 fn receipt_command_from_capture(command: &CapturedCommand) -> ReceiptCommand {
     // Only the summary normalizes CRLF to LF. The journal keeps the raw bytes.
-    let diagnostic = match (command.name.as_str(), command.exit_code) {
-        ("starter-parse-invalid", 1) if command.stdout.is_empty() => {
-            invalid_input_diagnostic(&command.stderr)
-        }
-        _ => None,
+    let stderr_excerpt = if command.name == "starter-parse-invalid"
+        && command.exit_code == 1
+        && command.stdout.is_empty()
+        && invalid_input_diagnostics_match(&command.stderr)
+    {
+        Some(command.stderr.trim_end().replace("\r\n", "\n"))
+    } else {
+        excerpt_option(&command.stderr)
     };
     ReceiptCommand {
         name: command.name.clone(),
@@ -309,9 +314,7 @@ fn receipt_command_from_capture(command: &CapturedCommand) -> ReceiptCommand {
         exit_code: command.exit_code,
         success: command.success(),
         stdout_excerpt: excerpt_option(&command.stdout),
-        stderr_excerpt: diagnostic
-            .map(|lines| lines.join("\n"))
-            .or_else(|| excerpt_option(&command.stderr)),
+        stderr_excerpt,
     }
 }
 
@@ -433,20 +436,26 @@ mod tests {
 
     #[test]
     fn invalid_input_stderr_requires_structured_diagnostics() {
-        let diagnostic =
-            "unexpected token \"@\", expected one of: number at 1:5 (bytes 4..5)\n1 + @\n    ^\n";
-        assert_eq!(
-            invalid_input_diagnostic(diagnostic).unwrap().join("\n"),
-            diagnostic.trim_end()
+        let diagnostic = concat!(
+            "unexpected token \"@\", expected one of: number at 1:5 (bytes 4..5)\n1 + @\n    ^\n",
+            "unexpected end of input, expected one of: number at 1:6 (bytes 5..5)\n1 + @\n     ^\n",
         );
-        assert!(invalid_input_diagnostic("panic: boom").is_none());
+        assert!(invalid_input_diagnostics_match(diagnostic));
+        assert!(!invalid_input_diagnostics_match("panic: boom"));
         let malformed = diagnostic.replace("    ^", "   ^");
-        assert!(invalid_input_diagnostic(&format!("{malformed}{diagnostic}")).is_none());
+        assert!(!invalid_input_diagnostics_match(&format!(
+            "{malformed}{diagnostic}"
+        )));
     }
 
     #[test]
     fn diagnostic_summary_does_not_mask_failed_commands() {
-        let stderr = "other failure\nunexpected token \"@\", expected one of: number at 1:5 (bytes 4..5)\n1 + @\n    ^";
+        // A valid CRLF rejection would normalize in the summary. Preserve the
+        // unnormalized excerpt if the label, status, stdout or stderr is wrong.
+        let stderr = concat!(
+            "unexpected token \"@\", expected one of: number at 1:5 (bytes 4..5)\r\n1 + @\r\n    ^\r\n",
+            "unexpected end of input, expected one of: number at 1:6 (bytes 5..5)\r\n1 + @\r\n     ^\r\n",
+        );
         let mut command = CapturedCommand {
             name: "starter-parse-invalid".into(),
             argv: vec![],
@@ -459,7 +468,7 @@ mod tests {
                 receipt_command_from_capture(command)
                     .stderr_excerpt
                     .as_deref(),
-                Some(command.stderr.as_str())
+                Some(command.stderr.trim_end())
             );
         };
         check(&command);

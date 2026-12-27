@@ -47,8 +47,7 @@ impl<'a> AbiLanguageBuilder<'a> {
 
         use crate::external_scanner_v2::ExternalScannerGenerator;
 
-        let scanner_gen =
-            ExternalScannerGenerator::new(self.grammar.clone(), self.parse_table.clone());
+        let scanner_gen = ExternalScannerGenerator::for_table(self.grammar, self.parse_table);
         let scanner_interface = scanner_gen.generate_scanner_interface();
 
         // Grammars with external scanners provide their own FFI functions; we

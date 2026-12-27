@@ -151,6 +151,45 @@ and UTF-8 byte columns. The JSON cases also run the installed
 | Arithmetic and a reduce/reduce ambiguity | Native typed precedence and the selected GLR alternative agree with the adapter. | These are Adze comparisons. The compatibility view exposes one winner. |
 | Generated node types | `Object.entries` is optional and repeated. `Entry` targets and unfielded children use the generated schema. | Metadata is advisory. Aliases can affect selected nodes without creating new node-type rows. |
 
+### Comparing independent generated parsers
+
+From the workspace root, use a C11 compiler and fetch the locked dependencies
+for the host before the first run. The downstream Cargo commands run offline.
+
+```sh
+cargo fetch --locked --target host-tuple
+cargo test --locked -p adze-tool --test native_start_identity -- --nocapture
+```
+
+The downstream crate first runs its ordinary and GLR tests.
+The `selected-trees` configuration also builds two upstream C parsers from
+independent grammar definitions. Each receives the same input bytes as Adze.
+For each Adze result, the test checks the document, its projected tree and a
+fresh direct compatibility parse. No parser consumes the other parser's tree.
+
+| Inputs | Agreement | Observed differences |
+| --- | --- | --- |
+| `x`, `y`, `x+y`, `y+x` | Both Adze declaration orders and upstream agree on the named S-expression, field labels, ranges and visible aliases `sum` and `source_file`. | Adze keeps the grammar names `letter_x` and `letter_y`. The upstream generator uses the visible names for these single-use aliases. Both distinguish the original IDs from the visible IDs. The anonymous operator is called `plus` in Adze and `+` upstream. |
+| `x+y+x`, `y+x+y` | Both parsers accept each ambiguous sum. Adze reports one ambiguity. | Adze groups the right pair in either declaration order. Upstream groups the left pair. |
+| Imported `!x` and `!xxx` | Both yield `(entry)`. | Adze exposes the immediate run of `x` as one anonymous child. Upstream hides it. |
+| `!xxxλ`, `! x`, `!` | Both signal errors. The first two faults span bytes `4..6` and `1..2`. | Upstream nests an unexpected character in the first two error nodes. At end of input Adze marks a missing child at `1..1` and upstream marks the whole input as an error. |
+
+The two query engines select the same letters using different patterns.
+For `x+y+x`, Tree-sitter captures the displayed child with
+`(sum char_x: (sum) @part)`. Adze checks parenthesized kinds against the
+grammar. It rejects `sum` as a target of `char_x`, and the terminal
+`letter_x` is anonymous. Use `(sum @part "x")` and read `char_x` from the
+captured owner. Both routes select bytes `0..1` and `4..5`. The test also
+checks `char_y`, reversed inputs and a missing letter.
+
+Both query engines can capture the named `left` and `right` operands of
+the outer sum directly. The ranges reflect the chosen grouping. For
+`x+y+x` the left operand spans `0..1` in Adze and `0..3` upstream.
+
+The sum grammar uses the Adze IR directly. Only the immediate-token grammar
+uses the JavaScript importer. These cases do not establish general support for
+importing aliases or a shared ambiguity policy.
+
 ### Where Broader Coverage Is Needed
 
 These surfaces have targeted tests, but still need broader

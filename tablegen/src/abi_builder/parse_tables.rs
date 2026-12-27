@@ -46,7 +46,7 @@ impl<'a> AbiLanguageBuilder<'a> {
         terminals.sort_unstable();
         nonterminals.sort_unstable();
         let rule_count = self.grammar.all_rules().count();
-        let bound_automaton = table.grammar.all_rules().next().is_some();
+        let bound_automaton = self.binds_action_grid();
 
         let mut table_data = Vec::new();
         let mut map_data = Vec::new();

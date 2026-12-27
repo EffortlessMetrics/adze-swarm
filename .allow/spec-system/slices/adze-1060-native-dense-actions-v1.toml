@@ -9,15 +9,15 @@ non_goals = ["No upstream C table reinterpretation, change of engine selection, 
 return_conditions = ["Re-run the compiled downstream parser for sparse symbols, reordered shared productions, normalized positional fields and aliases (#981), declared extras and conflicts when changing the table layout, rule ordering or either reader."]
 owned_seams = [
     "docs/explanations/goto-indexing.md",
-    "tablegen/src/lexical_abi.rs",
-    "tablegen/src/abi_builder/metadata.rs",
     "runtime/src/pure_parser/dense.rs",
     "tablegen/src/abi_builder/dense.rs",
+]
+shared_seams = [
     "tool/tests/fixtures/native_dense_actions/build.rs",
     "tool/tests/fixtures/native_dense_actions/lib.rs",
     "tool/tests/native_dense_actions.rs",
-]
-shared_seams = [
+    "tablegen/src/lexical_abi.rs",
+    "tablegen/src/abi_builder/metadata.rs",
     ".allow/spec-system/slices/adze-896-native-dispatch-v1.toml",
     ".allow/spec-system/slices/adze-1071-generated-streaming-modes-v1.toml",
     "runtime/tests/generated_engine_execution.rs",

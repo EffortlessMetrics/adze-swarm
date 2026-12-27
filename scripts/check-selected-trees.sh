@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Both targets can select no tests in the default workspace build.
+# These targets can select no tests in the default workspace build.
 set -euo pipefail
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
 export RUST_TEST_THREADS="${RUST_TEST_THREADS:-2}"
@@ -21,3 +21,5 @@ selected_tree_target() {
 
 selected_tree_target document-projections projection_equivalence
 selected_tree_target generated-compat ts_compat_upstream_differential
+selected_tree_target field-consumers gate_b_node_types_consumers
+selected_tree_target document-storage document_storage_receipts

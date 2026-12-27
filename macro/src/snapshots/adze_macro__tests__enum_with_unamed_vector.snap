@@ -45,6 +45,8 @@ mod grammar {
                         expected: ::std::vec::Vec::new(),
                     });
                 };
+                let __adze_generated_c = ::core::option_env!("ADZE_C_WRAPPER_V1_74657374")
+                    == ::core::option::Option::Some("1");
                 {
                     let (mut __adze_cursor, mut __adze_at) =
                         ::adze::__private::extraction::fields(node);
@@ -52,12 +54,13 @@ mod grammar {
                     let last_idx = &mut __adze_at;
                     ::core::result::Result::Ok(Number {
                         value: {
-                            ::adze::__private::extract_field_try::<adze::WithLeaf<u32>, _>(
+                            ::adze::__private::extract_field_c_try::<adze::WithLeaf<u32>, _>(
                                 cursor,
                                 source,
                                 last_idx,
                                 "value",
                                 ::core::option::Option::Some(&|v| v.parse().unwrap()),
+                                __adze_generated_c,
                             )?
                         },
                     })
@@ -108,22 +111,29 @@ mod grammar {
                         expected: ::std::vec::Vec::new(),
                     });
                 };
+                let __adze_generated_c = ::core::option_env!("ADZE_C_WRAPPER_V1_74657374")
+                    == ::core::option::Option::Some("1");
                 let (node, __adze_kind, child_count) =
                     ::adze::__private::extraction::variant_node(node, stringify!(Expr));
-                if __adze_kind == "Expr_Numbers" {
+                if __adze_kind == "Expr_Numbers" && (!__adze_generated_c || node.is_named()) {
                     return {
                         let (mut __adze_cursor, mut __adze_at) =
                             ::adze::__private::extraction::fields(node);
                         let cursor = &mut __adze_cursor;
                         let last_idx = &mut __adze_at;
                         ::core::result::Result::Ok(Expr::Numbers({
-                            ::adze::__private::extraction::field::<Vec<Number>, _>(
+                            ::adze::__private::extraction::field_with_policy::<Vec<Number>, _>(
                                 &__adze_stack,
                                 cursor,
                                 source,
                                 last_idx,
-                                "0",
+                                if __adze_generated_c {
+                                    "Expr_Numbers_0"
+                                } else {
+                                    "0"
+                                },
                                 ::core::option::Option::None,
+                                __adze_generated_c,
                             )
                             .await?
                         }))
@@ -155,6 +165,10 @@ mod grammar {
     pub fn parse(
         input: &str,
     ) -> ::core::result::Result<Expr, ::std::vec::Vec<::adze::errors::ParseError>> {
-        ::adze::__private::parse::<Expr>(input, language)
+        if ::core::option_env!("ADZE_C_WRAPPER_V1_74657374") == ::core::option::Option::Some("1") {
+            ::adze::__private::parse_generated::<Expr>(input, language, ::core::stringify!(Expr))
+        } else {
+            ::adze::__private::parse::<Expr>(input, language)
+        }
     }
 }
