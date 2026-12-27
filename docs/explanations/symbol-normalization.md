@@ -113,10 +113,10 @@ converts the largest symbol ID to `usize` before adding two. This keeps
 ### Deeply nested grammar input
 
 When you construct composite rules manually, pass them through
-`Grammar::try_normalize` before `adze_tool::build_parser`. A reachable
-raw composite at LR table construction yields a
-`GLRError::ComplexSymbolsNotNormalized` cause. Keep epsilon in its own
-alternative.
+`Grammar::try_normalize` before `adze_tool::build_parser`. The LR table
+builder indexes every alternative, including unused rules. A raw composite
+there yields a `GLRError::ComplexSymbolsNotNormalized` cause. Keep epsilon
+in its own alternative.
 
 Analysis walks nested symbols iteratively. The helper calculation counts
 the two copies of an item under `RepeatOne` before allocating IDs. If the
@@ -124,19 +124,19 @@ demand is too large you can edit the original grammar and retry.
 
 For unusually deep input, explicitly release the original grammar even
 when analysis fails. Ordinary Rust destruction still follows the nesting
-of caller-owned boxes and vectors. The following pattern lets that cleanup
-finish before propagating the result.
+of caller-owned boxes and vectors. Save the result of borrowed analysis,
+call [`grammar.drop_iterative()`](../../ir/src/lib.rs), then propagate
+the saved result. This also applies to the snapshot in `table.grammar`
+if a hand-built grammar retains deeply nested field origins.
 
-```rust
-use adze_glr_core::{FirstFollowSets, GLRError};
-use adze_ir::Grammar;
-
-fn analyze_once(grammar: Grammar) -> Result<FirstFollowSets, GLRError> {
-    let result = FirstFollowSets::compute(&grammar);
-    grammar.drop_iterative();
-    result
-}
-```
+An optional debug artifact has an additional limit. The default JSON
+reader accepts at most 127 nested objects and arrays. A retained repeat
+item can exceed that limit even after the corresponding rule has been
+flattened. With `BuildOptions::emit_artifacts` enabled, generation reports
+the limit before writing `grammar.ir.json`, node types or parser source.
+Simplify the field expression if you need that file. To generate just the
+parser, set `emit_artifacts` to `false` (the default without
+`ADZE_EMIT_ARTIFACTS`).
 
 This is a compiler input path. It does not change the stack requirements
 of formatting, generic serialization or extraction from a parsed tree.

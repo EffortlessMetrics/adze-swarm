@@ -375,8 +375,9 @@ a separate raw `Symbol`, formats it with derived `Debug` or serializes it
 still needs to account for recursion in those operations. This change
 covers grammar admission and cleanup, separate from generated AST extraction.
 
-The native builder expects normalized rules. Call `Grammar::try_normalize`
-before passing composite rules to `build_parser`. A raw composite at the
+The native builder expects [all rules to be normalized](../explanations/symbol-normalization.md#deeply-nested-grammar-input).
+Call `Grammar::try_normalize` before passing composite rules to
+`build_parser`. A raw composite at the
 LR table boundary keeps the underlying `ComplexSymbolsNotNormalized` error.
 [Compiler controls](../../tool/tests/nested_symbol_admission.rs) cover both
 table encodings, both native layout settings and a retry after refusal.

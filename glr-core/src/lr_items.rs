@@ -69,9 +69,14 @@ impl<'g> RuleIndex<'g> {
         let mut ordered = Vec::with_capacity(count);
         let mut by_lhs: FxHashMap<_, Vec<_>> = FxHashMap::default();
         for (id, rule) in grammar.all_rules_with_ids() {
-            // Only a singleton epsilon is an empty alternative. Skipping a
-            // transition in a longer rule would leave a partial LR state.
-            if rule.rhs.len() > 1 && rule.rhs.contains(&Symbol::Epsilon) {
+            // Kernel construction orders symbol keys. Refuse composites
+            // before comparing two arbitrarily deep source trees. This
+            // check includes unreachable alternatives in the indexed table.
+            if rule.rhs.iter().any(|symbol| match symbol {
+                Symbol::Terminal(_) | Symbol::NonTerminal(_) | Symbol::External(_) => false,
+                Symbol::Epsilon => rule.rhs.len() != 1,
+                _ => true,
+            }) {
                 return Err(GLRError::ComplexSymbolsNotNormalized {
                     operation: "LR(1) construction".into(),
                 });

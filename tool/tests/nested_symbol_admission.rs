@@ -214,3 +214,177 @@ fn late_alias_error_discards_deep_helpers_and_restores_the_original_rule() {
         g.drop_iterative();
     });
 }
+
+fn normalized_origin(depth: usize, wrap: fn(Box<Symbol>) -> Symbol, scanner: bool) -> Grammar {
+    use adze_ir::{ExternalToken, FieldId};
+    let (mut g, owner, _) = nested(depth, sequence);
+    let rule = &mut g.rules.get_mut(&owner).unwrap()[0];
+    let child = rule.rhs.pop().unwrap();
+    rule.rhs.push(wrap(Box::new(child)));
+    rule.fields.push((FieldId(1), 0));
+    g.fields.insert(FieldId(1), "part".into());
+    if scanner {
+        g.externals.push(ExternalToken {
+            name: "external".into(),
+            symbol_id: SymbolId(9),
+        });
+    }
+    g.try_normalize().unwrap();
+    g
+}
+
+#[test]
+fn duplicate_and_unused_composites_are_refused_before_ordering_kernel_keys() {
+    use adze_glr_core::{build_lr1_automaton, lib_v2::build_lr1_automaton_v2};
+    test_stack(|| {
+        for duplicate in [true, false] {
+            let (mut g, owner, token) = nested(32_768, sequence);
+            let mut second = g.rules[&owner][0].clone();
+            second.production_id = adze_ir::ProductionId(1);
+            if !duplicate {
+                second.lhs = SymbolId(19);
+                let item = &mut g.rules.get_mut(&owner).unwrap()[0].rhs[0];
+                // Move the second deep tree into the unused bucket too.
+                let deep = std::mem::replace(item, Symbol::Terminal(token));
+                second.rhs.push(deep);
+            }
+            g.add_rule(second);
+            g.refresh_production_ids().unwrap();
+            let ff = FirstFollowSets::compute(&g).unwrap();
+            for build in [build_lr1_automaton, build_lr1_automaton_v2] {
+                assert!(matches!(
+                    build(&g, &ff),
+                    Err(GLRError::ComplexSymbolsNotNormalized { .. })
+                ));
+            }
+            g.drop_iterative();
+        }
+    });
+}
+
+#[test]
+fn optional_validation_borrows_the_present_branch_at_every_depth() {
+    use adze_ir::field_origin::{self, OptionalOriginError};
+    test_stack(|| {
+        let directory = tempfile::tempdir().unwrap();
+        for depth in [1, 32_768] {
+            let mut g = normalized_origin(depth, Symbol::Optional, false);
+            let (&helper, origin) = g.optional_origins.iter().next().unwrap();
+            for compress_tables in [false, true] {
+                let error = build_parser(
+                    g.clone(),
+                    BuildOptions {
+                        out_dir: directory.path().display().to_string(),
+                        emit_artifacts: false,
+                        compress_tables,
+                    },
+                )
+                .unwrap_err();
+                assert_eq!(
+                    error.downcast_ref::<OptionalOriginError>(),
+                    Some(&OptionalOriginError { helper })
+                );
+            }
+            // A hand-built raw helper can itself contain the retained tree.
+            g.rules.get_mut(&helper).unwrap()[origin.present_alternative].rhs =
+                vec![origin.present.clone()];
+            field_origin::validate(&g).unwrap();
+            g.drop_iterative();
+        }
+    });
+}
+
+#[test]
+fn repeated_items_preserve_shallow_generation_with_and_without_a_scanner() {
+    test_stack(|| {
+        let directory = tempfile::tempdir().unwrap();
+        for wrap in [Symbol::Repeat, Symbol::RepeatOne] {
+            for scanner in [false, true] {
+                for compress_tables in [false, true] {
+                    let generate = |depth| {
+                        let g = normalized_origin(depth, wrap, scanner);
+                        assert_eq!(g.repeat_field_origins.len(), 1);
+                        build_parser(
+                            g,
+                            BuildOptions {
+                                out_dir: directory.path().display().to_string(),
+                                emit_artifacts: false,
+                                compress_tables,
+                            },
+                        )
+                        .unwrap()
+                    };
+                    let shallow = generate(1);
+                    let deep = generate(32_768);
+                    assert_eq!(deep.node_types_json, shallow.node_types_json);
+                    assert_eq!(deep.parser_code, shallow.parser_code);
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn debug_ir_checks_the_json_reader_limit_before_writing_artifacts() {
+    test_stack(|| {
+        let directory = tempfile::tempdir().unwrap();
+        let generate = |depth| {
+            build_parser(
+                normalized_origin(depth, Symbol::RepeatOne, false),
+                BuildOptions {
+                    out_dir: directory.path().display().to_string(),
+                    emit_artifacts: true,
+                    compress_tables: true,
+                },
+            )
+        };
+        // Grammar, origin list and record, two containers per Sequence
+        // plus one terminal object. 61 levels take 126, 62 take 128.
+        let result = generate(61).unwrap();
+        let parser = std::path::PathBuf::from(&result.parser_path);
+        let dir = parser.parent().unwrap();
+        let ir = dir.join("grammar.ir.json");
+        let nodes = dir.join("NODE_TYPES.json");
+        let saved = std::fs::read(&ir).unwrap();
+        let source = std::fs::read(&parser).unwrap();
+        let types = std::fs::read(&nodes).unwrap();
+        let decoded: Grammar = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(decoded.repeat_field_origins.len(), 1);
+        let rejected = normalized_origin(62, Symbol::RepeatOne, false);
+        let json = serde_json::to_vec(&rejected).unwrap();
+        let error = serde_json::from_slice::<Grammar>(&json).unwrap_err();
+        assert!(error.to_string().contains("recursion limit"), "{error}");
+        for depth in [62, 32_768] {
+            let error = generate(depth).unwrap_err();
+            assert!(matches!(error.downcast_ref::<adze_tool::ToolError>(),
+                Some(adze_tool::ToolError::Other(msg)) if msg.contains("grammar.ir.json") && msg.contains("emit_artifacts")));
+            assert_eq!(std::fs::read(&ir).unwrap(), saved);
+            assert_eq!(std::fs::read(&parser).unwrap(), source);
+            assert_eq!(std::fs::read(&nodes).unwrap(), types);
+        }
+    });
+}
+
+#[test]
+fn owned_scanner_and_v2_refusal_release_the_table_copy() {
+    use adze_glr_core::{build_lr1_automaton, lib_v2::build_lr1_automaton_v2};
+    use adze_tablegen::external_scanner_v2::ExternalScannerGenerator;
+    test_stack(|| {
+        let mut g = normalized_origin(32_768, Symbol::Repeat, true);
+        let token = g.tokens.values().next().unwrap().clone();
+        g.tokens.insert(
+            SymbolId(0),
+            adze_ir::Token {
+                name: "public_zero".into(),
+                ..token
+            },
+        );
+        let ff = FirstFollowSets::compute(&g).unwrap();
+        assert!(matches!(build_lr1_automaton_v2(&g, &ff),
+            Err(GLRError::StateMachine(msg)) if msg.contains("symbol 0")));
+        let table = build_lr1_automaton(&g, &ff).unwrap();
+        let generator = ExternalScannerGenerator::new(g, table);
+        assert_eq!(generator.generate_symbol_map().len(), 1);
+        assert!(!generator.compute_state_validity().is_empty());
+    });
+}

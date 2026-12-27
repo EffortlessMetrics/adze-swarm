@@ -20,13 +20,22 @@ pub(super) struct BuildPipeline {
     vectors: VectorOrigins,
 }
 
+// The table owns its own copy of all retained source expressions.
+struct BuildTable(ParseTable);
+
+impl Drop for BuildTable {
+    fn drop(&mut self) {
+        std::mem::take(&mut self.0.grammar).drop_iterative();
+    }
+}
+
 /// A module that has passed the full compiler, including ABI checks and
 /// formatting. Only explicit artifact requests retain a parse table.
 pub(super) struct GeneratedParser {
     result: BuildResult,
     directory: PathBuf,
     source: Vec<u8>,
-    artifacts: Option<(BuildPipeline, ParseTable)>,
+    artifacts: Option<(BuildPipeline, BuildTable)>,
 }
 
 impl GeneratedParser {
@@ -37,7 +46,7 @@ impl GeneratedParser {
         if let Some((pipeline, table)) = self.artifacts {
             pipeline.write_debug_artifacts(
                 &self.directory,
-                &table,
+                &table.0,
                 &self.result.node_types_json,
             )?;
         }
@@ -96,7 +105,11 @@ impl BuildPipeline {
             self.write_grammar_debug(&mut debug_file);
         }
 
-        let parse_table = self.build_parse_table(&first_follow)?;
+        let table = BuildTable(self.build_parse_table(&first_follow)?);
+        let parse_table = &table.0;
+        if self.options.emit_artifacts {
+            self.check_artifact_depth()?;
+        }
         // An unmapped terminal is a real generation error in every profile.
         let unmapped: Vec<_> = self
             .grammar
@@ -107,9 +120,9 @@ impl BuildPipeline {
         #[cfg(debug_assertions)]
         {
             if debug_file.is_some() {
-                self.write_parse_table_debug(&parse_table, &unmapped, &mut debug_file);
+                self.write_parse_table_debug(parse_table, &unmapped, &mut debug_file);
             }
-            self.write_state_zero_debug(&parse_table);
+            self.write_state_zero_debug(parse_table);
         }
         if !unmapped.is_empty() {
             eprintln!(
@@ -120,7 +133,7 @@ impl BuildPipeline {
 
         let fields = self.vectors.prepare(&self.grammar, &first_follow)?;
         let node_types_json = Self::generate_node_types_json(&fields.source)?;
-        let language_code = self.generate_language_code(&parse_table, &first_follow, fields)?;
+        let language_code = self.generate_language_code(parse_table, &first_follow, fields)?;
         let directory =
             Path::new(&self.options.out_dir).join(format!("grammar_{}", self.grammar_name));
         let parser_path = directory.join(super::parser_file_name(&self.grammar_name));
@@ -132,13 +145,13 @@ impl BuildPipeline {
             parser_path: parser_path.to_string_lossy().to_string(),
             parser_code: language_code.to_string(),
             node_types_json,
-            build_stats: compute_build_stats(&parse_table),
+            build_stats: compute_build_stats(parse_table),
         };
         Ok(GeneratedParser {
             result,
             directory,
             source,
-            artifacts: self.options.emit_artifacts.then_some((self, parse_table)),
+            artifacts: self.options.emit_artifacts.then_some((self, table)),
         })
     }
 
@@ -456,6 +469,43 @@ impl BuildPipeline {
             .map_err(|e| anyhow::anyhow!("Failed to generate NODE_TYPES: {}", e))
     }
 
+    // Rules are flat after LR admission. A retained origin, however, can
+    // still contain an entire source tree. The default serde_json reader
+    // refuses its 128th nested object or array. Check that boundary before
+    // invoking the recursive writer or opening any output files.
+    fn check_artifact_depth(&self) -> Result<()> {
+        let mut pending = Vec::new();
+        let optional = self.grammar.optional_origins.values().map(|o| &o.present);
+        let repeated = self.grammar.repeat_field_origins.iter().map(|o| o.item());
+        for root in optional.chain(repeated) {
+            // Grammar, origin collection, origin record.
+            pending.push((root, 3usize));
+            while let Some((symbol, depth)) = pending.pop() {
+                let depth = match symbol {
+                    Symbol::Sequence(_) | Symbol::Choice(_) => depth + 2,
+                    Symbol::Epsilon => depth,
+                    _ => depth + 1,
+                };
+                if depth >= 128 {
+                    return Err(crate::ToolError::Other(format!(
+                        "Grammar '{}' exceeds the default JSON reader limit of 127 nested objects and arrays in grammar.ir.json. Simplify the retained field expression or set emit_artifacts to false",
+                        self.grammar_name
+                    )).into());
+                }
+                match symbol {
+                    Symbol::Optional(child) | Symbol::Repeat(child) | Symbol::RepeatOne(child) => {
+                        pending.push((child, depth));
+                    }
+                    Symbol::Sequence(items) | Symbol::Choice(items) => {
+                        pending.extend(items.iter().map(|item| (item, depth)));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn write_debug_artifacts(
         &self,
         grammar_dir: &Path,
@@ -465,8 +515,8 @@ impl BuildPipeline {
         // C artifacts and authored scanner files may already live here.
         // Refresh the Rust-owned files without deleting their neighbours.
         let grammar_ir_path = grammar_dir.join("grammar.ir.json");
-        let mut grammar_ir_file = fs::File::create(&grammar_ir_path)?;
-        grammar_ir_file.write_all(serde_json::to_string_pretty(&self.grammar)?.as_bytes())?;
+        let grammar_ir = serde_json::to_string_pretty(&self.grammar)?;
+        fs::write(&grammar_ir_path, grammar_ir)?;
 
         let node_types_path = grammar_dir.join("NODE_TYPES.json");
         let mut node_types_file = fs::File::create(&node_types_path)?;

@@ -51,6 +51,21 @@ pub(super) fn walk(root: &Symbol) -> impl Iterator<Item = &Symbol> {
     entries(root, children).map(|(s, _)| s)
 }
 
+// A preorder traversal with each node's arity fixes every child boundary.
+// Check a retained tree without cloning or recursively comparing its value.
+pub(super) fn same_tree(left: &Symbol, right: &Symbol) -> bool {
+    fn key(node: &Symbol) -> (std::mem::Discriminant<Symbol>, usize) {
+        let value = match node {
+            Symbol::Terminal(id) | Symbol::NonTerminal(id) | Symbol::External(id) => {
+                usize::from(id.0)
+            }
+            _ => children(node).len(),
+        };
+        (std::mem::discriminant(node), value)
+    }
+    walk(left).map(key).eq(walk(right).map(key))
+}
+
 // Sequences flatten. All other composites occupy one child position.
 pub(super) fn sequence_width(root: &Symbol) -> usize {
     entries(root, |symbol| match symbol {
