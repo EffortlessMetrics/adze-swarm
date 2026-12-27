@@ -54,13 +54,12 @@ pub mod grammar {
         ForIn(ForInStatement),
         ForAwait(ForAwaitStatement),
         While(WhileStatement),
-        DoWhile(DoWhileStatement),
         Switch(SwitchStatement),
         Try(TryStatement),
         Labeled(LabeledStatement),
         Block(BlockStatement),
-        Import(ImportDeclaration),
-        Export(ExportDeclaration),
+        /// A default or named export of a function or class.
+        ExportDeclaration(ExportDeclaration),
         Empty(EmptyStatement),
     }
 
@@ -78,11 +77,22 @@ pub mod grammar {
         Throw(ThrowStatement),
         Break(BreakStatement),
         Continue(ContinueStatement),
+        DoWhile(DoWhileStatement),
+        Import(ImportDeclaration),
+        Export(ExportStatement),
     }
 
     /// One expression, or several separated by the comma operator.
     pub struct ExpressionStatement {
         pub expression: StatementExpression,
+        #[adze::repeat]
+        pub rest: Vec<SequenceItem>,
+    }
+
+    /// Like `ExpressionStatement`, where an object, function or class may come
+    /// first.
+    pub struct Sequence {
+        pub first: AssignmentValue,
         #[adze::repeat]
         pub rest: Vec<SequenceItem>,
     }
@@ -135,13 +145,13 @@ pub mod grammar {
     pub struct ReturnStatement {
         #[adze::leaf(text = "return")]
         _return: (),
-        pub value: Option<AssignmentValue>,
+        pub value: Option<Sequence>,
     }
 
     pub struct ThrowStatement {
         #[adze::leaf(text = "throw")]
         _throw: (),
-        pub value: AssignmentValue,
+        pub value: Sequence,
     }
 
     pub struct BreakStatement {
@@ -165,7 +175,7 @@ pub mod grammar {
             _if: (),
             #[adze::leaf(text = "(")]
             _open: (),
-            condition: AssignmentValue,
+            condition: Sequence,
             #[adze::leaf(text = ")")]
             _close: (),
             consequent: Box<Statement>,
@@ -176,7 +186,7 @@ pub mod grammar {
             _if: (),
             #[adze::leaf(text = "(")]
             _open: (),
-            condition: AssignmentValue,
+            condition: Sequence,
             #[adze::leaf(text = ")")]
             _close: (),
             consequent: Box<Statement>,
@@ -194,7 +204,7 @@ pub mod grammar {
         pub init: Option<ForInit>,
         #[adze::leaf(text = ";")]
         _first: (),
-        pub test: Option<AssignmentValue>,
+        pub test: Option<Sequence>,
         #[adze::leaf(text = ";")]
         _second: (),
         pub update: Option<ExpressionStatement>,
@@ -216,7 +226,7 @@ pub mod grammar {
         _open: (),
         pub left: ForBinding,
         pub operator: ForInOperator,
-        pub right: AssignmentValue,
+        pub right: Sequence,
         #[adze::leaf(text = ")")]
         _close: (),
         pub body: Box<Statement>,
@@ -240,6 +250,8 @@ pub mod grammar {
     pub enum ForBinding {
         Declaration(ForDeclaration),
         Target(AssignmentTarget),
+        /// `for ({ id } of rows)` assigns to existing names.
+        Object(Box<ObjectExpression>),
     }
 
     pub struct ForDeclaration {
@@ -262,7 +274,7 @@ pub mod grammar {
         _while: (),
         #[adze::leaf(text = "(")]
         _open: (),
-        pub condition: AssignmentValue,
+        pub condition: Sequence,
         #[adze::leaf(text = ")")]
         _close: (),
         pub body: Box<Statement>,
@@ -276,11 +288,9 @@ pub mod grammar {
         _while: (),
         #[adze::leaf(text = "(")]
         _open: (),
-        pub condition: AssignmentValue,
+        pub condition: Sequence,
         #[adze::leaf(text = ")")]
         _close: (),
-        #[adze::leaf(text = ";")]
-        _semicolon: (),
     }
 
     pub struct SwitchStatement {
@@ -288,7 +298,7 @@ pub mod grammar {
         _switch: (),
         #[adze::leaf(text = "(")]
         _open: (),
-        pub value: AssignmentValue,
+        pub value: Sequence,
         #[adze::leaf(text = ")")]
         _close: (),
         #[adze::leaf(text = "{")]
@@ -303,8 +313,7 @@ pub mod grammar {
         pub label: SwitchLabel,
         #[adze::leaf(text = ":")]
         _colon: (),
-        #[adze::repeat]
-        pub statements: Vec<Statement>,
+        pub body: Option<StatementList>,
     }
 
     pub enum SwitchLabel {
@@ -315,7 +324,7 @@ pub mod grammar {
     pub struct CaseLabel {
         #[adze::leaf(text = "case")]
         _case: (),
-        pub test: AssignmentValue,
+        pub test: Sequence,
     }
 
     pub struct DefaultKeyword {
@@ -384,8 +393,6 @@ pub mod grammar {
         _import: (),
         pub clause: Option<ImportClause>,
         pub source: StringLiteral,
-        #[adze::leaf(text = ";")]
-        _semicolon: (),
     }
 
     pub struct ImportClause {
@@ -459,25 +466,42 @@ pub mod grammar {
         pub name: Identifier,
     }
 
+    /// An export that ends without a semicolon.
     pub struct ExportDeclaration {
+        #[adze::leaf(text = "export")]
+        _export: (),
+        pub item: ExportedDeclaration,
+    }
+
+    pub enum ExportedDeclaration {
+        Function(FunctionDeclaration),
+        Class(ClassDeclaration),
+        Default(ExportDefaultDeclaration),
+    }
+
+    pub struct ExportDefaultDeclaration {
+        #[adze::leaf(text = "default")]
+        _default: (),
+        pub value: DefaultDeclaration,
+    }
+
+    pub enum DefaultDeclaration {
+        Function(Box<FunctionExpression>),
+        Class(Box<ClassExpression>),
+    }
+
+    /// An export that ends with a semicolon.
+    pub struct ExportStatement {
         #[adze::leaf(text = "export")]
         _export: (),
         pub item: ExportItem,
     }
 
     pub enum ExportItem {
-        Variable(ExportVariable),
-        Function(FunctionDeclaration),
-        Class(ClassDeclaration),
+        Variable(VariableDeclaration),
         Named(ExportNamed),
         All(ExportAll),
-        Default(ExportDefault),
-    }
-
-    pub struct ExportVariable {
-        pub declaration: VariableDeclaration,
-        #[adze::leaf(text = ";")]
-        _semicolon: (),
+        Default(ExportDefaultValue),
     }
 
     pub struct ExportNamed {
@@ -487,8 +511,6 @@ pub mod grammar {
         #[adze::leaf(text = "}")]
         _close: (),
         pub source: Option<ExportSource>,
-        #[adze::leaf(text = ";")]
-        _semicolon: (),
     }
 
     pub struct ExportSource {
@@ -502,33 +524,17 @@ pub mod grammar {
         _star: (),
         pub alias: Option<ModuleAlias>,
         pub source: ExportSource,
-        #[adze::leaf(text = ";")]
-        _semicolon: (),
     }
 
-    pub struct ExportDefault {
+    pub struct ExportDefaultValue {
         #[adze::leaf(text = "default")]
         _default: (),
-        pub value: ExportDefaultValue,
+        pub value: DefaultValue,
     }
 
-    pub enum ExportDefaultValue {
-        Function(Box<FunctionExpression>),
-        Class(Box<ClassExpression>),
-        Object(ExportDefaultObject),
-        Expression(ExportDefaultExpression),
-    }
-
-    pub struct ExportDefaultObject {
-        pub object: ObjectExpression,
-        #[adze::leaf(text = ";")]
-        _semicolon: (),
-    }
-
-    pub struct ExportDefaultExpression {
-        pub expression: StatementExpression,
-        #[adze::leaf(text = ";")]
-        _semicolon: (),
+    pub enum DefaultValue {
+        Object(Box<ObjectExpression>),
+        Expression(StatementExpression),
     }
 
     // ---- Binding patterns ----
@@ -1544,7 +1550,7 @@ pub mod grammar {
     pub struct BracketProperty {
         #[adze::leaf(text = "[")]
         _open: (),
-        pub property: AssignmentValue,
+        pub property: Sequence,
         #[adze::leaf(text = "]")]
         _close: (),
     }
@@ -1754,7 +1760,7 @@ pub mod grammar {
     pub struct TemplateSubstitution {
         #[adze::leaf(text = "${")]
         _open: (),
-        pub expression: AssignmentValue,
+        pub expression: Sequence,
         pub text: TemplateResume,
     }
 
@@ -1786,7 +1792,8 @@ pub mod grammar {
 
     /// A `$` that does not start a substitution.
     pub struct TemplateDollar {
-        #[adze::leaf(text = "$")]
+        // A pattern, because `text` would be refused as part of the word `$5`.
+        #[adze::leaf(pattern = r"\$")]
         _dollar: (),
         pub text: Option<TemplateText>,
     }
@@ -1958,6 +1965,7 @@ pub mod grammar {
     // Keywords match the same bytes as this pattern. The lexer breaks the tie
     // in favor of the token declared first, so this stays after every keyword.
     pub struct Identifier {
+        #[adze::word]
         #[adze::leaf(pattern = r"[a-zA-Z_$][a-zA-Z0-9_$]*")]
         pub name: String,
     }
