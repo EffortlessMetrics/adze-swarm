@@ -131,8 +131,12 @@ for publication and install verification.
 - **Friendly ABI aliases** for TS-prefixed runtime types and node-types field cardinality derived from grammar structure (#871, #1055, #1032)
 - **Upstream `grammar.js` files**: `build_parser_from_grammar_js` and
   `adze-gen generate` evaluate the JavaScript in the file, including
-  constants, helper functions and array methods. The JSON, Go, JavaScript and
-  Python grammars published by the Tree-sitter project now generate parsers.
+  constants, helper functions and array methods. A grammar can require other
+  `.js` files and extend a base grammar. The JSON, Go, JavaScript, Python, Java,
+  C, CSS, HTML and TOML grammars published for Tree-sitter now generate parsers.
+  `build_parser_from_grammar_json` accepts the `grammar.json` that
+  `tree-sitter generate` writes. Tokens that match the same text follow
+  Tree-sitter's order, and `token.immediate` allows no whitespace in front.
   Named precedences, `conflicts`, `prec.dynamic`, `inline` and supertypes
   follow Tree-sitter. A C scanner in `src/scanner.c` is built and called, which
   JavaScript and Python need. See
@@ -239,6 +243,10 @@ for publication and install verification.
   and the new `UnreachableRule` for unreachable rules (#897).
 - **Deprecated:** `adze::field_tree::ParsedNode::from_reduction`, which marks
   every node as named (#897).
+- **Deprecated:** `adze_tablegen::parser`, which is also hidden from the
+  documentation. Its `Parser` was never finished and can't parse real grammars.
+  Call the generated `parse` or `parse_document`. The module will be removed in
+  a later pre-1.0 release (#897).
 - Building a parse table takes about a third of the time and half the memory.
   Imported grammars may have more than 65,535 LR(1) states before equivalent
   ones are merged. At most 32,768 may remain for a packed table. Grammars with
