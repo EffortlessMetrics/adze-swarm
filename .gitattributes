@@ -19,6 +19,9 @@ golden-tests/javascript/fixtures/canary_expression.js text eol=lf
 golden-tests/go/fixtures/canary_declaration.go text eol=lf
 golden-tests/python/fixtures/*.py text eol=lf
 
+# These trees and template literals are compared with their line endings.
+grammars/javascript/tests/fixtures/* text eol=lf
+
 # Keep byte-for-byte syntax projections comparable on every platform.
 golden-tests/*/expected/*.sexp text eol=lf
 golden-tests/*/expected/*.sha256 text eol=lf

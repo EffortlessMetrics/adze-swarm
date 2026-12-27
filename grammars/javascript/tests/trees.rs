@@ -118,6 +118,14 @@ fn test_operator_grouping_match_the_expected_tree() {
 #[test]
 fn test_calls_and_optional_chains_match_the_expected_tree() {
     assert_trees(&[
+        (
+            "a[b, c] = `${d, e}`;",
+            "(= ([] a (, b c)) (template «» (, d e) «»))",
+        ),
+        (
+            "a.of.in.class(b.new);",
+            "(call (. (. (. a of) in) class) (. b new))",
+        ),
         ("a?.b?.[c]?.(d);", "(?.call (?.[] (?. a b) c) d)"),
         (
             "f(...args, 1)(2)`t${x}u`;",
@@ -137,6 +145,24 @@ fn test_calls_and_optional_chains_match_the_expected_tree() {
 #[test]
 fn test_statement_bodies_match_the_expected_tree() {
     assert_trees(&[
+        (
+            "function f() { return log(), value; }",
+            "(function f (params) (block (return (, (call log) value))))",
+        ),
+        (
+            "while (a = next(), a) {}",
+            "(while (, (= a (call next)) a) (block))",
+        ),
+        ("for (x in a, b) {}", "(for-in x (, a b) (block))"),
+        ("for (x of (a, b)) {}", "(for-of x (, a b) (block))"),
+        (
+            "for ({ id } of rows) consume(id);",
+            "(for-of (object (prop id id)) rows (call consume id))",
+        ),
+        (
+            "switch (x) { case a, b: f(); default: g() }",
+            "(switch x (case (, a b) (call f)) (case default (call g)))",
+        ),
         ("if (a) b; else if (c) d; else e;", "(if a b (if c d e))"),
         ("if (a) if (b) c; else d;", "(if a (if b c d))"),
         (
@@ -171,6 +197,13 @@ fn test_statement_bodies_match_the_expected_tree() {
 #[test]
 fn test_omitted_last_semicolons_match_the_expected_tree() {
     assert_trees(&[
+        ("do { a() } while (b)", "(do (block (call a)) b)"),
+        ("export default a", "(export-default a)"),
+        (r#"import "m""#, r#"(import "m")"#),
+        (
+            "() => { do a(); while (b) };",
+            "(=> (params) (block (do (call a) b)))",
+        ),
         ("a = 1", "(= a 1)"),
         ("a; b; c", "a\nb\nc"),
         (
@@ -235,6 +268,11 @@ fn test_classes_and_objects_match_the_expected_tree() {
 #[test]
 fn test_modules_match_the_expected_tree() {
     assert_trees(&[
+        ("export default class A {}", "(export-default (class A _))"),
+        (
+            r#"export { a } from "m"; export default { b };"#,
+            "(export (name a a) \"m\")\n(export-default (object (prop b b)))",
+        ),
         (
             r#"import a, { b as c, d } from "m";"#,
             r#"(import (default a) (name b c) (name d d) "m")"#,
@@ -280,6 +318,9 @@ fn test_malformed_programs_are_rejected() {
         "-a = 1;",
         "a++ = 1;",
         "break a b;",
+        "for (const x ofitems) {}",
+        "for (x of a, b) {}",
+        "f() of;",
         "}",
     ] {
         assert!(parse(source).is_err(), "accepted {source:?}");
@@ -299,6 +340,11 @@ fn test_documented_unsupported_forms_are_rejected() {
         "a = class {} || b;",
         "import { \"a\" as b } from \"m\";",
         "a = <b>c</b>;",
+        "a = 0XFF;",
+        "a = 1_000.5;",
+        "a = b?.5:0;",
+        "a = b && {} || c;",
+        "{ if (a) b }",
     ] {
         assert!(parse(source).is_err(), "accepted {source:?}");
     }
