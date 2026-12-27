@@ -36,10 +36,19 @@ for publication and install verification.
 - If you still call `compressor.compress(&table)` in `adze-tablegen`, see the
   [compression example](./tablegen/MIGRATING.md) to supply token columns
   and the nullable start flag.
+- **Breaking change for direct callers of `pure_parser`.**
+  `set_cancellation_flag` takes `Option<Arc<AtomicBool>>` rather than a raw
+  pointer. Pass `Some(Arc::clone(&flag))` and keep `flag` to cancel.
 - **Breaking change for direct readers of parsed query patterns.** An entry in
   `query::ast::PatternNode::fields` no longer lists the fields nested inside
   it, so `root.fields["left"].fields["name"]` is absent. Follow
   `PatternChild::Field` in `children`, which holds the complete pattern.
+- **Breaking change for callers of the JSON tree helpers.** In
+  `adze::serialization`, `tree_to_json`, `node_to_json` and
+  `TreeSerializer::serialize_node` return `Result<_, serde_json::Error>`. Add
+  `?` or handle the error, which reports a tree nested deeper than 1,024
+  levels. Dropping such a value could overflow the stack. For deep trees, use
+  `ParseDocument::to_json_string` or `SExpressionSerializer` (#1745).
 
 ### Added
 - The [JavaScript example grammar](./grammars/javascript/README.md) parses
