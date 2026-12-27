@@ -135,14 +135,14 @@ struct Shape {
     /// Known once a state with this shape has been visited.
     transitions: Option<Vec<Transition>>,
     /// States with this shape, by the lookaheads of their kernel.
-    states: FxHashMap<Bits, StateId>,
+    states: FxHashMap<Bits, u32>,
 }
 
 struct State {
     shape: usize,
     lookaheads: Bits,
     /// One target per transition of the shape.
-    targets: Vec<StateId>,
+    targets: Vec<u32>,
 }
 
 /// The canonical LR(1) states of a grammar.
@@ -156,12 +156,14 @@ pub(crate) struct CanonicalCollection<'g> {
 }
 
 impl<'g> CanonicalCollection<'g> {
-    /// Build every state reachable from the alternatives of `start`.
+    /// Build every state reachable from the alternatives of `start`, or fail
+    /// if there are more than `limit`.
     pub(crate) fn build(
         rules: &'g RuleIndex<'g>,
         ff: &FirstFollowSets,
         start: Option<SymbolId>,
         eof: SymbolId,
+        limit: usize,
     ) -> Result<Self, GLRError> {
         let lookaheads = Lookaheads::new(rules, ff, eof);
         let mut builder = Builder {
@@ -201,7 +203,7 @@ impl<'g> CanonicalCollection<'g> {
                 let target = if let Some(&existing) = known {
                     existing
                 } else {
-                    let id = next_state_id(states.len())?;
+                    let id = next_state_id(states.len(), limit)?;
                     states.push(builder.state(transition.shape, &kernel));
                     if let Some(shape) = builder.shapes.get_mut(transition.shape) {
                         shape.states.insert(kernel.as_slice().into(), id);
@@ -234,45 +236,60 @@ impl<'g> CanonicalCollection<'g> {
         self.states.len()
     }
 
-    /// Transitions as (source, symbol, target), in discovery order.
-    pub(crate) fn transitions(&self) -> impl Iterator<Item = (StateId, SymbolId, StateId)> + '_ {
-        self.numbered().flat_map(|(source, shape, state)| {
-            shape
-                .transitions
-                .iter()
-                .flatten()
-                .zip(&state.targets)
-                .map(move |(transition, target)| (source, transition.symbol, *target))
-        })
+    pub(crate) fn shape_count(&self) -> usize {
+        self.shapes.len()
     }
 
-    /// Completed rules with each of their lookaheads. A state's reductions
-    /// are together, in item order.
-    pub(crate) fn reductions(&self) -> impl Iterator<Item = (StateId, RuleId, SymbolId)> + '_ {
-        self.numbered().flat_map(move |(id, shape, state)| {
-            shape
-                .items
-                .iter()
-                .filter(|((rule, position), _)| {
-                    self.rules.get(*rule).is_some_and(|source| {
-                        LRItem::new(*rule, *position, SymbolId(0)).reduces(source)
-                    })
-                })
-                .flat_map(move |&((rule, _), slot)| {
-                    self.slot(state, slot)
-                        .map(move |lookahead| (id, rule, lookahead))
-                })
-        })
+    /// The shape of a state. States with one shape have the same dotted rules
+    /// and leave through the same symbols.
+    pub(crate) fn shape_of(&self, state: usize) -> Option<usize> {
+        self.states.get(state).map(|state| state.shape)
     }
 
-    /// Every (rule, dot) of a state once, in item order, each with the slot of
+    /// Where a state leads, in the order of [`Self::symbols`].
+    pub(crate) fn targets(&self, state: usize) -> &[u32] {
+        self.states
+            .get(state)
+            .map_or(&[], |state| state.targets.as_slice())
+    }
+
+    /// The symbols that lead out of a shape.
+    pub(crate) fn symbols(&self, shape: usize) -> impl Iterator<Item = SymbolId> + '_ {
+        let transitions = self.shapes.get(shape).and_then(|s| s.transitions.as_ref());
+        transitions.into_iter().flatten().map(|to| to.symbol)
+    }
+
+    /// Every (rule, dot) of a shape once, in item order, each with the slot of
     /// its lookaheads.
-    pub(crate) fn cores(&self, id: StateId) -> Option<&[(Core, usize)]> {
-        let state = self.states.get(usize::from(id.0))?;
-        Some(&self.shapes.get(state.shape)?.items)
+    pub(crate) fn cores(&self, shape: usize) -> &[(Core, usize)] {
+        self.shapes.get(shape).map_or(&[], |shape| &shape.items)
     }
 
-    /// List every item of every state.
+    /// Completed rules of a shape, each with the slot of its lookaheads.
+    pub(crate) fn completed(&self, shape: usize) -> impl Iterator<Item = (RuleId, usize)> + '_ {
+        self.cores(shape)
+            .iter()
+            .filter(|((rule, position), _)| {
+                self.rules.get(*rule).is_some_and(|source| {
+                    LRItem::new(*rule, *position, SymbolId(0)).reduces(source)
+                })
+            })
+            .map(|((rule, _), slot)| (*rule, *slot))
+    }
+
+    /// The lookaheads in one slot of a state, as bits for [`Self::members`].
+    pub(crate) fn lookaheads(&self, state: usize, slot: usize) -> &[u64] {
+        self.states
+            .get(state)
+            .map_or(&[], |state| self.slot(state, slot))
+    }
+
+    pub(crate) fn members<'a>(&'a self, set: &'a [u64]) -> impl Iterator<Item = SymbolId> + 'a {
+        self.lookaheads.members(set)
+    }
+
+    /// List every item of every state. The collection must have been built
+    /// with a limit that [`StateId`] can hold.
     pub(crate) fn expand(self) -> ItemSetCollection {
         ItemSetCollection {
             sets: self
@@ -280,8 +297,12 @@ impl<'g> CanonicalCollection<'g> {
                 .map(|(id, shape, state)| self.item_set(id, state, shape.items.iter().copied()))
                 .collect(),
             goto_table: self
-                .transitions()
-                .map(|(source, symbol, target)| ((source, symbol), target))
+                .numbered()
+                .flat_map(|(source, _, state)| {
+                    self.symbols(state.shape)
+                        .zip(&state.targets)
+                        .map(move |(symbol, target)| ((source, symbol), StateId(*target as u16)))
+                })
                 .collect(),
             symbol_is_terminal: self.symbol_is_terminal,
         }
@@ -289,15 +310,14 @@ impl<'g> CanonicalCollection<'g> {
 
     fn numbered(&self) -> impl Iterator<Item = (StateId, &Shape, &State)> {
         self.states.iter().enumerate().filter_map(|(id, state)| {
-            // Construction checked that every state number fits.
             Some((StateId(id as u16), self.shapes.get(state.shape)?, state))
         })
     }
 
-    fn slot<'a>(&'a self, state: &'a State, slot: usize) -> impl Iterator<Item = SymbolId> + 'a {
+    fn slot<'a>(&self, state: &'a State, slot: usize) -> &'a [u64] {
         let start = slot * self.lookaheads.words;
         let set = state.lookaheads.get(start..start + self.lookaheads.words);
-        self.lookaheads.members(set.unwrap_or_default())
+        set.unwrap_or_default()
     }
 
     fn item_set(
@@ -308,7 +328,7 @@ impl<'g> CanonicalCollection<'g> {
     ) -> ItemSet {
         let items = items
             .flat_map(|((rule, position), slot)| {
-                self.slot(state, slot)
+                self.members(self.slot(state, slot))
                     .map(move |lookahead| LRItem::new(rule, position, lookahead))
             })
             .collect();

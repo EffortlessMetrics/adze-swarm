@@ -4,28 +4,30 @@ pub(crate) mod lex_modes;
 mod merge;
 mod metadata;
 mod precedence;
+mod rows;
 mod steps;
 mod symbols;
 
-use self::actions::{add_action_with_conflict, normalize_action_table};
+use self::actions::normalize_action_table;
 use self::augmentation::augment_grammar;
 pub use self::merge::LexicalInterference;
 use self::merge::Merger;
 use self::metadata::{build_external_scanner_states, build_symbol_metadata};
 use self::precedence::{
-    PrecDecision, ShiftItems, build_prec_tables, decide_reduce_reduce, decide_with_precedence,
+    PrecDecision, PrecTables, ShiftItems, build_prec_tables, decide_reduce_reduce,
+    decide_with_precedence,
 };
+use self::rows::{Conflict, RowBuilder, Step};
 use self::steps::StepResolver;
 pub use self::steps::{Level, ProductionPrecedence, RankedEntry, StepPrecedences};
 use self::symbols::{
     SymbolPartitions, build_nonterminal_to_index, build_reverse_symbol_index, build_symbol_index,
 };
 use crate::canonical::CanonicalCollection;
-use crate::debug_trace;
-use crate::lr_items::RuleIndex;
+use crate::lr_items::{MAX_STATES, RuleIndex};
 use crate::*;
 use adze_ir::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// Build an LR(1) parse table from a grammar and its FIRST and FOLLOW sets.
 ///
@@ -57,6 +59,10 @@ pub fn build_lr1_automaton_with_steps(
 ) -> Result<ParseTable, GLRError> {
     build_table(grammar, first_follow, Some((steps, interference)))
 }
+
+/// Bounds the memory of a construction whose states are merged afterwards.
+/// The largest published grammars have about 110,000 states.
+const MAX_UNMERGED_STATES: usize = 1 << 20;
 
 fn build_table(
     grammar: &Grammar,
@@ -117,6 +123,11 @@ fn build_table(
         first_follow,
         Some(augmented_start),
         eof_symbol,
+        if imported.is_some() {
+            MAX_UNMERGED_STATES
+        } else {
+            MAX_STATES
+        },
     )?;
 
     let symbol_index = build_symbol_index(grammar, &partitions)?;
@@ -124,182 +135,7 @@ fn build_table(
     let internal_tokens = symbol_index.internal_tokens;
     let ext_tokens = symbol_index.ext_tokens;
 
-    // Calculate the final symbol count after adding all symbols including EOF
-    let indexed_symbol_count = symbol_to_index.len();
-
-    // Create parse table with proper dimensions
-    let state_count = collection.len();
-    let symbol_count = indexed_symbol_count; // Keep for compatibility
-
-    let mut action_table = vec![vec![Vec::new(); indexed_symbol_count]; state_count];
-    let mut goto_table = vec![vec![StateId(0); indexed_symbol_count]; state_count];
-
-    // Track conflicts as we build the table
-    let mut conflicts_by_state: BTreeMap<(usize, usize), Vec<Action>> = BTreeMap::new();
-
-    debug_trace!(
-        "DEBUG: Collection goto table has {} entries",
-        collection.transitions().count()
-    );
-    debug_trace!(
-        "DEBUG: Augmented grammar has {} tokens",
-        augmented_grammar.tokens.len()
-    );
-
-    // Debug: Print what tokens are in the augmented grammar
-    debug_trace!("=== Symbol Classification Debug ===");
-    debug_trace!(
-        "Tokens in augmented_grammar: {:?}",
-        augmented_grammar
-            .tokens
-            .keys()
-            .map(|k| k.0)
-            .collect::<Vec<_>>()
-    );
-    debug_trace!(
-        "Externals in augmented_grammar: {:?}",
-        augmented_grammar
-            .externals
-            .iter()
-            .map(|e| e.symbol_id.0)
-            .collect::<Vec<_>>()
-    );
-    debug_trace!("Original grammar tokens: {}", grammar.tokens.len());
-
-    // Debug state 0 specifically
-    for (from, _symbol, _to_state) in collection.transitions() {
-        // Transitions are grouped by source, and the initial state is first.
-        if from.0 != 0 {
-            break;
-        }
-        debug_trace!("  Symbol {} -> State {}", _symbol.0, _to_state.0);
-    }
-
-    // First, add shift actions from goto table for terminals
-    // This must be done BEFORE reduce actions to enable shift/reduce conflict detection
-    let mut _terminal_count = 0;
-    let mut _non_terminal_count = 0;
-
-    for (from_state, symbol, to_state) in collection.transitions() {
-        // Check if this symbol is a terminal using the tracking from collection
-        let is_terminal = collection
-            .symbol_is_terminal
-            .get(&symbol)
-            .copied()
-            .unwrap_or(symbol == eof_symbol); // EOF is a terminal
-
-        if from_state.0 == 0 {
-            debug_trace!(
-                "State 0 goto entry: symbol {} -> state {}, is_terminal={} (in tokens={}, in externals={}, is EOF={})",
-                symbol.0,
-                to_state.0,
-                is_terminal,
-                augmented_grammar.tokens.contains_key(&symbol),
-                augmented_grammar
-                    .externals
-                    .iter()
-                    .any(|e| e.symbol_id == symbol),
-                symbol.0 == 0
-            );
-        }
-
-        if is_terminal {
-            _terminal_count += 1;
-            if let Some(&symbol_idx) = symbol_to_index.get(&symbol) {
-                let state_idx = from_state.0 as usize;
-                if state_idx < action_table.len() && symbol_idx < action_table[state_idx].len() {
-                    // Add as a shift action
-                    let new_action = Action::Shift(to_state);
-                    if state_idx == 0 {
-                        debug_trace!(
-                            "DEBUG: Adding shift action to state 0: symbol {} (idx={}) -> state {}",
-                            symbol.0,
-                            symbol_idx,
-                            to_state.0
-                        );
-                    }
-                    add_action_with_conflict(
-                        &mut action_table,
-                        &mut conflicts_by_state,
-                        state_idx,
-                        symbol_idx,
-                        new_action,
-                    );
-                } else if state_idx == 0 {
-                    debug_trace!(
-                        "DEBUG: SKIPPING shift for state 0: bounds check failed - state_idx={}, symbol_idx={}, action_table.len={}, inner_len={}",
-                        state_idx,
-                        symbol_idx,
-                        action_table.len(),
-                        if state_idx < action_table.len() {
-                            action_table[state_idx].len()
-                        } else {
-                            0
-                        }
-                    );
-                }
-            } else if from_state.0 == 0 {
-                debug_trace!(
-                    "DEBUG: Terminal {} not in symbol_to_index for state 0",
-                    symbol.0
-                );
-            }
-        } else {
-            _non_terminal_count += 1;
-        }
-    }
-
-    // Handle "extras" (like comments, whitespace, and external tokens marked as extras).
-    // In every state, for every "extra" token, if there isn't already a specific
-    // action, add a self-looping SHIFT action. This allows extras to appear
-    // anywhere in the grammar without changing the parser's state. Such a loop
-    // advances no item, so its state says nothing about the shift's precedence.
-    let mut extra_loops = BTreeSet::new();
-    for state_idx in 0..state_count {
-        for extra_symbol_id in &augmented_grammar.extras {
-            if let Some(&symbol_idx) = symbol_to_index.get(extra_symbol_id) {
-                // Check if an action already exists for this extra token in this state.
-                // Only add self-loop if no action exists yet (empty cell means no action)
-                if action_table[state_idx][symbol_idx].is_empty() {
-                    // Add a self-looping shift that stays in the same state
-                    action_table[state_idx][symbol_idx]
-                        .push(Action::Shift(StateId(state_idx as u16)));
-                    extra_loops.insert((state_idx, symbol_idx));
-                }
-            }
-        }
-    }
-
-    // Now fill action table with reduce actions
-    for (state, rule, lookahead) in collection.reductions() {
-        let state_idx = usize::from(state.0);
-        let source = indexed_rules
-            .get(rule)
-            .ok_or_else(|| GLRError::StateMachine(format!("Unknown LR(1) rule {}", rule.0)))?;
-        // The augmented start rule accepts at the end of input. It never
-        // becomes a regular reduce action.
-        let action = if source.lhs != augmented_start {
-            Action::Reduce(rule)
-        } else if lookahead == eof_symbol {
-            Action::Accept
-        } else {
-            continue;
-        };
-        // An LR(1) reduction is specific to its item's lookahead, including
-        // empty alternatives. Global FOLLOW would fork on tokens reachable
-        // only after a different prefix.
-        if let Some(&lookahead_idx) = symbol_to_index.get(&lookahead) {
-            add_action_with_conflict(
-                &mut action_table,
-                &mut conflicts_by_state,
-                state_idx,
-                lookahead_idx,
-                action,
-            );
-        }
-    }
-
-    // Shift actions were already added before reduce actions
+    let symbol_count = symbol_to_index.len();
 
     // Build precedence tables once
     let rule_count = augmented_grammar.all_rules().count() as u32;
@@ -317,119 +153,45 @@ fn build_table(
     });
     let column_symbols = build_reverse_symbol_index(&symbol_to_index);
 
-    // Resolve conflicts using precedence
-    for ((state_idx, symbol_idx), _actions) in conflicts_by_state {
-        // Guard rail: validate indices
-        debug_assert!(state_idx < action_table.len(), "state_idx out of bounds");
-        debug_assert!(
-            symbol_idx < action_table[0].len(),
-            "symbol_idx out of bounds"
-        );
-
-        // Only resolve on terminal columns (never on gotos).
+    let rows = RowBuilder {
+        collection: &collection,
+        rules: &indexed_rules,
+        symbol_to_index: &symbol_to_index,
+        extras: &augmented_grammar.extras,
+        augmented_start,
+        eof: eof_symbol,
+    }
+    .build(|conflict, cell| {
         // Terminals occupy indices [0, first_nonterminal_idx).
-        if symbol_idx >= first_nonterminal_idx {
-            continue; // Skip non-terminal columns
+        if conflict.column >= first_nonterminal_idx {
+            return;
         }
-
-        let cell = &mut action_table[state_idx][symbol_idx];
-
-        // Guard rail: skip empty cells
-        if cell.is_empty() {
-            continue;
-        }
-
-        // If ACCEPT is present, keep it alone (canonical LR(1) accept)
-        if cell.iter().any(|a| matches!(a, Action::Accept)) {
-            *cell = vec![Action::Accept];
-            continue;
-        }
-
-        if let Some(resolver) = &resolver {
-            if let (Some(items), Some(symbol)) = (
-                collection.cores(StateId(state_idx as u16)),
-                column_symbols.get(symbol_idx),
-            ) {
-                resolver.resolve(items, *symbol, cell);
+        // Accepting is the only choice where it is possible.
+        if cell.contains(&Step::Accept) {
+            *cell = vec![Step::Accept];
+        } else if let Some(resolver) = &resolver {
+            if let Some(symbol) = column_symbols.get(conflict.column) {
+                resolver.resolve(conflict.items, *symbol, cell);
             }
-            continue;
+        } else {
+            resolve_by_rule_level(conflict, cell, &prec_tables, &indexed_rules);
         }
+    })?;
 
-        // Extract first shift and the set of reduces in the cell
-        let first_shift = cell.iter().find_map(|a| {
-            if let Action::Shift(s) = a {
-                Some(*s)
-            } else {
-                None
-            }
-        });
-        // Preserve the existing reduce/reduce decision. A tie leaves the
-        // whole set unresolved. A lower or unranked alternative may be
-        // the only one that accepts the following input.
-        let reductions = cell.iter().filter_map(|action| match action {
-            Action::Reduce(id) => Some(id.0),
-            _ => None,
-        });
-        if let Some(winner) = decide_reduce_reduce(reductions, &prec_tables) {
-            cell.retain(|action| !matches!(action, Action::Reduce(id) if id.0 != winner));
-        }
-
-        // Only resolve a shift if all remaining reductions agree. A tie
-        // in level need not imply a tie in associativity.
-        if let Some(s) = first_shift {
-            let shift = collection
-                .cores(StateId(state_idx as u16))
-                .zip(collection.cores(s))
-                .filter(|_| !extra_loops.contains(&(state_idx, symbol_idx)))
-                .map(|(source, shifted)| ShiftItems {
-                    source,
-                    shifted,
-                    rules: &indexed_rules,
-                });
-            let mut decisions = cell.iter().filter_map(|a| match a {
-                Action::Reduce(r) => Some(decide_with_precedence(r.0, &prec_tables, shift)),
-                _ => None,
-            });
-            let Some(first) = decisions.next() else {
-                continue;
-            };
-            if decisions.any(|d| d != first) {
-                continue;
-            }
-            match first {
-                PrecDecision::PreferShift => *cell = vec![Action::Shift(s)],
-                PrecDecision::PreferReduce => cell.retain(|a| matches!(a, Action::Reduce(_))),
-                PrecDecision::Error | PrecDecision::NoInfo => {}
-            }
-        }
-    }
-
-    // Fill the goto table from the collection's transitions
-    for (from_state, symbol, to_state) in collection.transitions() {
-        let from_idx = from_state.0 as usize;
-        if let Some(&symbol_idx) = symbol_to_index.get(&symbol) {
-            goto_table[from_idx][symbol_idx] = to_state;
-        }
-    }
-
-    let state_count = if let Some((_, interference)) = imported {
-        let externals = ext_tokens.iter().copied().collect();
-        let extras = grammar.extras.iter().copied().collect();
-        let merged = Merger {
-            actions: &action_table,
-            gotos: &goto_table,
-            collection: &collection,
-            symbols: &column_symbols,
-            externals: &externals,
-            extras: &extras,
-            interference,
-        }
-        .run();
-        (action_table, goto_table) = merged.apply(&action_table, &goto_table);
-        action_table.len()
-    } else {
-        state_count
+    let externals = ext_tokens.iter().copied().collect();
+    let merger = Merger {
+        rows: &rows,
+        collection: &collection,
+        symbols: &column_symbols,
+        externals: &externals,
+        extras: &augmented_grammar.extras,
     };
+    let (mut action_table, goto_table) = match imported {
+        Some((_, interference)) => merger.merge(interference)?,
+        None => merger.keep_all(),
+    }
+    .tables(&merger);
+    let state_count = action_table.len();
 
     // Augmentation supplies the accept action when S' -> S • meets EOF, so no
     // further EOF reductions are needed here.
@@ -488,4 +250,49 @@ fn build_table(
     table.detect_goto_indexing();
 
     Ok(table)
+}
+
+/// Resolve one cell by the level that each rule declares.
+fn resolve_by_rule_level(
+    conflict: &Conflict<'_>,
+    cell: &mut Vec<Step>,
+    prec_tables: &PrecTables,
+    rules: &RuleIndex<'_>,
+) {
+    // Preserve the existing reduce/reduce decision. A tie leaves the
+    // whole set unresolved. A lower or unranked alternative may be
+    // the only one that accepts the following input.
+    let reductions = cell.iter().filter_map(|step| match step {
+        Step::Reduce(id) => Some(id.0),
+        _ => None,
+    });
+    if let Some(winner) = decide_reduce_reduce(reductions, prec_tables) {
+        cell.retain(|step| !matches!(step, Step::Reduce(id) if id.0 != winner));
+    }
+
+    // Only resolve a shift if all remaining reductions agree. A tie
+    // in level need not imply a tie in associativity.
+    if !cell.iter().any(Step::shifts) {
+        return;
+    }
+    let shift = conflict.shifted.map(|shifted| ShiftItems {
+        source: conflict.items,
+        shifted,
+        rules,
+    });
+    let mut decisions = cell.iter().filter_map(|step| match step {
+        Step::Reduce(id) => Some(decide_with_precedence(id.0, prec_tables, shift)),
+        _ => None,
+    });
+    let Some(first) = decisions.next() else {
+        return;
+    };
+    if decisions.any(|other| other != first) {
+        return;
+    }
+    match first {
+        PrecDecision::PreferShift => cell.retain(Step::shifts),
+        PrecDecision::PreferReduce => cell.retain(|step| !step.shifts()),
+        PrecDecision::Error | PrecDecision::NoInfo => {}
+    }
 }

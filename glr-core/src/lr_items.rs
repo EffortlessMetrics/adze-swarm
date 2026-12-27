@@ -260,7 +260,9 @@ impl ItemSetCollection {
             return Self::empty();
         }
         RuleIndex::new(grammar)
-            .and_then(|rules| Ok(CanonicalCollection::build(&rules, ff, start, eof)?.expand()))
+            .and_then(|rules| {
+                Ok(CanonicalCollection::build(&rules, ff, start, eof, MAX_STATES)?.expand())
+            })
             .unwrap_or_else(|_err| {
                 debug_trace!("LR(1) construction failed: {_err}");
                 Self::empty()
@@ -276,10 +278,16 @@ impl ItemSetCollection {
     }
 }
 
-pub(crate) fn next_state_id(count: usize) -> Result<StateId, GLRError> {
-    // ParseTable::goto reserves u16::MAX for a missing transition.
-    match u16::try_from(count) {
-        Ok(id) if id != u16::MAX => Ok(StateId(id)),
+/// How many states [`StateId`] can number. [`ParseTable::goto`] reserves
+/// `u16::MAX` for a missing transition.
+///
+/// [`ParseTable::goto`]: crate::ParseTable::goto
+pub(crate) const MAX_STATES: usize = u16::MAX as usize;
+
+/// Number the next state after `count` others, up to `limit` in total.
+pub(crate) fn next_state_id(count: usize, limit: usize) -> Result<u32, GLRError> {
+    match u32::try_from(count) {
+        Ok(id) if count < limit => Ok(id),
         _ => Err(GLRError::StateMachine(
             "State ID overflow in LR(1) collection".into(),
         )),
@@ -293,13 +301,16 @@ mod tests {
     #[test]
     fn test_state_id_capacity_is_checked_before_narrowing() {
         let last = usize::from(u16::MAX - 1);
-        assert_eq!(next_state_id(last).unwrap(), StateId(u16::MAX - 1));
+        assert_eq!(
+            next_state_id(last, MAX_STATES).unwrap(),
+            u32::from(u16::MAX - 1)
+        );
         assert!(matches!(
-            next_state_id(last + 2),
+            next_state_id(last + 2, MAX_STATES),
             Err(GLRError::StateMachine(_))
         ));
         assert!(matches!(
-            next_state_id(last + 1),
+            next_state_id(last + 1, MAX_STATES),
             Err(GLRError::StateMachine(_))
         ));
     }
