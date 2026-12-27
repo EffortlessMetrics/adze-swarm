@@ -33,9 +33,41 @@ impl<'a> TransformWalker<'a> {
     pub fn walk<T: TransformVisitor>(&self, root: Node, visitor: &mut T) -> T::Output {
         self.transform_node(root, visitor)
     }
+    /// Transforms every node from the leaves up. Tree depth does not
+    /// consume call-stack space.
     #[cfg(feature = "pure-rust")]
     pub fn walk<T: TransformVisitor>(&self, root: &Node, visitor: &mut T) -> T::Output {
-        self.transform_node(root, visitor)
+        let mut open = Vec::new();
+        let mut node = root;
+        loop {
+            // Descend to the next node whose output needs no children.
+            let mut output = if node.is_error() {
+                visitor.transform_error(node)
+            } else if let Some((first, rest)) = node.children().split_first() {
+                open.push((node, rest.iter(), Vec::with_capacity(node.child_count())));
+                node = first;
+                continue;
+            } else {
+                let text = self
+                    .source
+                    .get(node.start_byte()..node.end_byte())
+                    .unwrap_or_default();
+                visitor.transform_leaf(node, std::str::from_utf8(text).unwrap_or(""))
+            };
+            // Hand it to the parent, completing every parent it finishes.
+            loop {
+                let Some((parent, mut siblings, mut outputs)) = open.pop() else {
+                    return output;
+                };
+                outputs.push(output);
+                if let Some(next) = siblings.next() {
+                    open.push((parent, siblings, outputs));
+                    node = next;
+                    break;
+                }
+                output = visitor.transform_node(parent, outputs);
+            }
+        }
     }
 
     #[cfg(not(feature = "pure-rust"))]
@@ -57,21 +89,5 @@ impl<'a> TransformWalker<'a> {
             }
         }
         visitor.transform_node(&node, children)
-    }
-
-    #[cfg(feature = "pure-rust")]
-    fn transform_node<T: TransformVisitor>(&self, node: &Node, visitor: &mut T) -> T::Output {
-        if node.is_error() {
-            return visitor.transform_error(node);
-        }
-        if node.child_count() == 0 {
-            let text = &self.source[node.start_byte()..node.end_byte()];
-            return visitor.transform_leaf(node, std::str::from_utf8(text).unwrap_or(""));
-        }
-        let mut children = Vec::new();
-        for child in node.children() {
-            children.push(self.transform_node(child, visitor));
-        }
-        visitor.transform_node(node, children)
     }
 }

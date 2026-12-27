@@ -32,7 +32,7 @@ pub struct Tree {
 #[derive(Debug, Clone)]
 pub struct ReusableNode {
     #[allow(dead_code)]
-    node: ParsedNode,
+    symbol: u16,
     #[allow(dead_code)]
     byte_range: Range<usize>,
     #[allow(dead_code)]
@@ -67,57 +67,28 @@ impl Tree {
         &self.root
     }
 
-    /// Visit the affected nodes of this snapshot. This experimental method
-    /// leaves node positions unchanged. Use the new parse for current ranges.
+    /// Accept an edit to this snapshot. This experimental method leaves
+    /// node positions unchanged. Use the new parse for current ranges.
     pub fn edit(&mut self, edit: &Edit) {
-        // Traverse a copy of the original root.
-        self.edit_node(&mut self.root.clone(), edit);
+        let _ = edit;
     }
 
-    /// Visit nodes that might be affected by the edit.
-    fn edit_node(&self, node: &mut ParsedNode, edit: &Edit) {
-        // If node is entirely before the edit, no changes needed
-        if node.end_byte() <= edit.start_byte {
-            return;
-        }
-
-        // Calculate the shifts a node after the edit would need.
-        if node.start_byte() >= edit.old_end_byte {
-            let _byte_delta = (edit.new_end_byte as isize) - (edit.old_end_byte as isize);
-            let _row_delta = edit.new_end_point.row as i32 - edit.old_end_point.row as i32;
-
-            // Update positions (would need mutable access to ParsedNode fields)
-            // node.start_byte += byte_delta;
-            // node.end_byte += byte_delta;
-            // node.start_point.row += row_delta;
-            // node.end_point.row += row_delta;
-        }
-
-        // Recursively edit children
-        for child in node.children() {
-            self.edit_node(&mut child.clone(), edit);
-        }
-    }
-
-    /// Collect reuse candidates from this snapshot.
+    /// Collect reuse candidates from this snapshot in preorder.
     pub fn get_reusable_nodes(&self) -> Vec<ReusableNode> {
+        // A long list or operator chain nests one level per element. Record
+        // facts about each node instead of copying its subtree, and keep
+        // the traversal off the call stack.
         let mut nodes = Vec::new();
-        self.collect_reusable_nodes(&self.root, &mut nodes);
-        nodes
-    }
-
-    fn collect_reusable_nodes(&self, node: &ParsedNode, nodes: &mut Vec<ReusableNode>) {
-        // Add this node as reusable
-        nodes.push(ReusableNode {
-            node: node.clone(),
-            byte_range: node.start_byte()..node.end_byte(),
-            is_error: node.is_error(),
-        });
-
-        // Collect from children
-        for child in node.children() {
-            self.collect_reusable_nodes(child, nodes);
+        let mut pending = vec![&self.root];
+        while let Some(node) = pending.pop() {
+            nodes.push(ReusableNode {
+                symbol: node.symbol(),
+                byte_range: node.start_byte()..node.end_byte(),
+                is_error: node.is_error(),
+            });
+            pending.extend(node.children().iter().rev());
         }
+        nodes
     }
 }
 

@@ -39,6 +39,10 @@ old_source -> grammar::parse_document(old_source) -> old AdzeDocument
 edit list + new_source -> reparse request -> new AdzeDocument
 ```
 
+The reparse request isn't a function yet. Until it exists, parse the new source
+and record the fallback yourself. See the
+[working example](../explanations/incremental-parsing-theory.md#document-snapshots).
+
 The important behavior is not that this reuses nodes. The important behavior is
 that the resulting parse product is still an `AdzeDocument`, with metadata that
 describes whether incremental reuse was requested and whether the implementation
@@ -50,9 +54,12 @@ When Adze cannot reuse prior structure, the result should say so:
 
 ```text
 metadata.incremental_requested == true
-metadata.full_reparse_fallback == true
-metadata.fallback_reason == "full-reparse-only" or equivalent structured reason
+metadata.incremental_used == false
+metadata.fallback_reason.as_ref().map(|r| r.as_str()) == Some("full_reparse_only")
+metadata.full_reparse_fallback() == true
 ```
+
+The reason can be a different one, such as `missing_old_document`.
 
 This makes editor and tooling integrations honest. A user can wire the lifecycle
 without being promised stable reuse or speedups that are not yet proven.

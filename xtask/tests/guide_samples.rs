@@ -1,0 +1,224 @@
+//! Build the grammars and scanner shown in the task guides, then run the
+//! tests the guides tell the reader to add.
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+const EMPTY_RULES: &str = include_str!("../../docs/explanations/empty-rules.md");
+const CPP_TEMPLATES: &str = include_str!("../../docs/how-to/cookbook-cpp-templates.md");
+const ARENA: &str = include_str!("../../docs/guides/ARENA_ALLOCATOR_GUIDE.md");
+const LIFECYCLE: &str = include_str!("../../docs/explanations/incremental-parsing-theory.md");
+const EXTERNAL_SCANNERS: &str = include_str!("../../docs/how-to/external-scanners.md");
+
+/// Assertions for the results that `empty-rules.md` states in prose.
+const EMPTY_RULE_TESTS: &str = r#"
+#[cfg(test)]
+mod empty_rule_tests {
+    use super::{module_file, name_list};
+
+    #[test]
+    fn empty_module_is_accepted() {
+        assert!(module_file::parse("").unwrap().names.is_empty());
+        assert_eq!(module_file::parse("a b").unwrap().names.len(), 2);
+    }
+
+    #[test]
+    fn empty_brackets_are_accepted() {
+        assert!(name_list::parse("[]").unwrap().names.is_empty());
+        assert!(name_list::parse("[ ]").unwrap().names.is_empty());
+        assert_eq!(name_list::parse("[a, b]").unwrap().names.len(), 2);
+        assert!(name_list::parse("[a,]").is_err());
+    }
+}
+"#;
+
+const EXPECTED_TESTS: &[&str] = &[
+    "arena_sample_0",
+    "arena_sample_1",
+    "arena_sample_2",
+    "arena_sample_3",
+    "cpp_template_tests::an_open_list_is_an_error",
+    "cpp_template_tests::shift_stays_one_operator",
+    "cpp_template_tests::three_lists_can_close_together",
+    "cpp_template_tests::two_closing_brackets_end_two_lists",
+    "empty_rule_tests::empty_brackets_are_accepted",
+    "empty_rule_tests::empty_module_is_accepted",
+    "lifecycle_sample",
+    "nested_comment_tests::comment_is_refused_where_the_parser_cannot_use_it",
+    "nested_comment_tests::nested_comment_is_one_token",
+    "nested_comment_tests::unfinished_or_missing_comment_is_refused",
+    "registered_comment_tests::registered_scanner_supplies_the_comment",
+];
+
+fn toml_path(path: &Path) -> String {
+    path.to_str()
+        .expect("repository path must be UTF-8")
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+}
+
+/// Rust blocks that begin with one of `starts`, in the order of `starts`. Each start must
+/// select exactly one block, so a changed or removed sample fails the test.
+fn rust_blocks(guide: &str, starts: &[&str]) -> Vec<String> {
+    let guide = guide.replace("\r\n", "\n");
+    let blocks: Vec<&str> = guide
+        .split("```rust\n")
+        .skip(1)
+        .filter_map(|block| block.split_once("\n```"))
+        .map(|(code, _)| code)
+        .collect();
+    starts
+        .iter()
+        .map(|start| {
+            let mut matches = blocks.iter().filter(|code| code.starts_with(start));
+            let block = matches
+                .next()
+                .unwrap_or_else(|| panic!("no guide sample starts with {start:?}"));
+            assert!(
+                matches.next().is_none(),
+                "several guide samples start with {start:?}"
+            );
+            (*block).to_owned()
+        })
+        .collect()
+}
+
+#[test]
+#[should_panic(expected = "several guide samples start with")]
+fn a_duplicate_sample_cannot_replace_a_missing_one() {
+    rust_blocks(
+        "```rust\nlet one = 1;\n```\n```rust\nlet one = 1;\n```\n",
+        &["let one", "let two"],
+    );
+}
+
+#[test]
+#[should_panic(expected = "no guide sample starts with")]
+fn a_missing_sample_is_reported() {
+    rust_blocks("```rust\nlet one = 1;\n```\n", &["let one", "let two"]);
+}
+
+#[test]
+fn guide_samples_build_and_pass() {
+    let mut library = Vec::new();
+    library.extend(rust_blocks(
+        EMPTY_RULES,
+        &[
+            "#[adze::grammar(\"module_file\")]",
+            "#[adze::grammar(\"name_list\")]",
+        ],
+    ));
+    library.push(EMPTY_RULE_TESTS.to_owned());
+    library.extend(rust_blocks(
+        CPP_TEMPLATES,
+        &[
+            "#[adze::grammar(\"cpp_templates\")]",
+            "#[cfg(test)]\nmod cpp_template_tests",
+        ],
+    ));
+    library.extend(rust_blocks(
+        EXTERNAL_SCANNERS,
+        &[
+            "use adze::external_scanner::",
+            "#[cfg(test)]\nmod nested_comment_tests",
+            "pub fn register_nested_comments()",
+            "#[cfg(test)]\nmod registered_comment_tests",
+        ],
+    ));
+
+    // These samples are statements, so each one becomes the body of a test.
+    let arena = rust_blocks(
+        ARENA,
+        &[
+            "use adze::arena_allocator::{TreeArena, TreeNode};\n\nlet mut arena = TreeArena::new();\nlet one",
+            "use adze::arena_allocator::{TreeArena, TreeNode};\n\nlet mut arena = TreeArena::new();\nlet leaf",
+            "use adze::arena_allocator::{TreeArena, TreeNode};\n\nlet mut arena = TreeArena::with_capacity(4);",
+            "use adze::arena_allocator::NodeHandle;",
+        ],
+    );
+    for (index, sample) in arena.iter().enumerate() {
+        library.push(format!(
+            "#[cfg(test)]\n#[test]\nfn arena_sample_{index}() {{\n{sample}\n}}"
+        ));
+    }
+    let lifecycle = rust_blocks(
+        LIFECYCLE,
+        &["use adze::document::IncrementalFallbackReason;"],
+    )
+    .remove(0);
+    library.push(format!(
+        "#[cfg(test)]\n#[test]\nfn lifecycle_sample() -> Result<(), Vec<adze::errors::ParseError>> {{\n\
+         use crate::module_file as grammar;\nlet (old_source, new_source) = (\"a b\", \"a c\");\n\
+         {lifecycle}\nassert_eq!(changed.len(), 1);\nOk(())\n}}"
+    ));
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("repository root");
+    let temp = tempfile::tempdir().expect("temporary downstream project");
+    let project = temp.path();
+    fs::create_dir_all(project.join("src")).expect("source directory");
+    fs::write(
+        project.join("Cargo.toml"),
+        format!(
+            r#"[package]
+name = "guide-samples"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+adze = {{ path = "{}", features = ["external_scanners"] }}
+adze-glr-core = {{ path = "{}" }}
+adze-ir = {{ path = "{}" }}
+
+[build-dependencies]
+adze-tool = {{ path = "{}" }}
+
+[features]
+default = ["pure-rust"]
+pure-rust = ["adze/pure-rust"]
+"#,
+            toml_path(&root.join("runtime")),
+            toml_path(&root.join("glr-core")),
+            toml_path(&root.join("ir")),
+            toml_path(&root.join("tool")),
+        ),
+    )
+    .expect("write manifest");
+    fs::write(
+        project.join("build.rs"),
+        r#"fn main() -> Result<(), Box<dyn std::error::Error>> {
+    println!("cargo::rustc-check-cfg=cfg(adze_unsafe_attrs)");
+    adze_tool::try_build_parsers(std::path::Path::new("src/lib.rs"))?;
+    Ok(())
+}
+"#,
+    )
+    .expect("write build script");
+    fs::write(project.join("src/lib.rs"), library.join("\n\n")).expect("write guide samples");
+    fs::copy(root.join("Cargo.lock"), project.join("Cargo.lock")).expect("copy lockfile");
+
+    let output = Command::new("cargo")
+        .args(["test", "--lib", "--", "--test-threads=1"])
+        .current_dir(project)
+        .env("CARGO_TARGET_DIR", project.join("target"))
+        .env("CARGO_BUILD_BUILD_DIR", project.join("target"))
+        .output()
+        .expect("run guide samples");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "guide samples failed\nstdout:\n{stdout}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let mut passed: Vec<&str> = stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("test ")?.strip_suffix(" ... ok"))
+        .collect();
+    passed.sort_unstable();
+    assert_eq!(passed, EXPECTED_TESTS, "every guide test must run");
+}
