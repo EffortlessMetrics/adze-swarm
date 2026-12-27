@@ -75,13 +75,13 @@ fn statement(value: &Statement) -> String {
                 statement(&s.body),
             ],
         ),
-        Statement::ForIn(s) => node(
-            match s.operator {
-                ForInOperator::In(_) => "for-in",
-                ForInOperator::Of(_) => "for-of",
-            },
-            [binding(&s.left), values(&s.right), statement(&s.body)],
-        ),
+        Statement::ForIn(s) => {
+            let (name, source) = match &s.source {
+                ForInSource::In(source) => ("for-in", values(&source.object)),
+                ForInSource::Of(source) => ("for-of", assigned(&source.iterable)),
+            };
+            node(name, [binding(&s.left), source, statement(&s.body)])
+        }
         Statement::ForAwait(s) => node(
             "for-await",
             [binding(&s.left), assigned(&s.right), statement(&s.body)],
