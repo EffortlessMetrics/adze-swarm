@@ -274,6 +274,22 @@ fn main() {
 mod tests {
     use super::*;
 
+    /// Parse `input` and write brackets around each operator's operands
+    fn grouping(input: &str) -> String {
+        fn write(node: adze_runtime::Node<'_>, input: &str) -> String {
+            let children: Vec<String> = (0..node.child_count())
+                .filter_map(|index| node.child(index))
+                .map(|child| write(child, input))
+                .collect();
+            match children.len() {
+                0 => input[node.byte_range()].to_string(),
+                1 => children.concat(),
+                _ => format!("({})", children.concat()),
+            }
+        }
+        write(parse(input).expect("Should parse").root_node(), input)
+    }
+
     /// Test Scenario 1: Simple number parsing
     ///
     /// **Given**: Input "42"
@@ -295,6 +311,7 @@ mod tests {
     /// **Then**: Should produce Sub(1, 2)
     #[test]
     fn test_basic_subtraction() {
+        assert_eq!(grouping("1-2"), "(1-2)");
         let tree = parse("1-2").expect("Should parse subtraction");
 
         assert_eq!(tree.root_kind(), 4); // expr symbol
@@ -313,6 +330,7 @@ mod tests {
     /// **Rationale**: Multiplication (precedence 2) binds tighter than subtraction (precedence 1)
     #[test]
     fn test_precedence() {
+        assert_eq!(grouping("1-2*3"), "(1-(2*3))");
         let tree = parse("1-2*3").expect("Should parse with correct precedence");
 
         assert_eq!(tree.root_kind(), 4); // expr symbol
@@ -330,6 +348,7 @@ mod tests {
     /// **Then**: Should produce "((1 - 2) - 3)", NOT "(1 - (2 - 3))"
     #[test]
     fn test_left_associativity_sub() {
+        assert_eq!(grouping("1-2-3"), "((1-2)-3)");
         let tree = parse("1-2-3").expect("Should parse with left associativity");
 
         assert_eq!(tree.root_kind(), 4); // expr symbol
@@ -342,6 +361,7 @@ mod tests {
     /// **Then**: Should produce "((1 * 2) * 3)", NOT "(1 * (2 * 3))"
     #[test]
     fn test_left_associativity_mul() {
+        assert_eq!(grouping("1*2*3"), "((1*2)*3)");
         let tree = parse("1*2*3").expect("Should parse with left associativity");
 
         assert_eq!(tree.root_kind(), 4); // expr symbol
@@ -354,6 +374,7 @@ mod tests {
     /// **Then**: Should produce "(1 * 2) - 3"
     #[test]
     fn test_mixed_precedence() {
+        assert_eq!(grouping("1*2-3"), "((1*2)-3)");
         let tree = parse("1*2-3").expect("Should parse mixed precedence");
 
         assert_eq!(tree.root_kind(), 4); // expr symbol
@@ -366,6 +387,7 @@ mod tests {
     /// **Then**: Should produce "((1 - (2 * 3)) - 4)"
     #[test]
     fn test_complex_expression() {
+        assert_eq!(grouping("1-2*3-4"), "((1-(2*3))-4)");
         let tree = parse("1-2*3-4").expect("Should parse complex expression");
 
         assert_eq!(tree.root_kind(), 4); // expr symbol
@@ -382,7 +404,7 @@ mod tests {
             "1--2", // Double operator
             "1-2-", // Trailing operator
             "-2",   // Leading operator (not supported)
-            "1 2",  // Missing operator (will fail tokenization due to gap)
+            "1 2",  // Missing operator
             "1-*2", // Operator sequence
         ];
 
@@ -422,11 +444,18 @@ mod tests {
     fn test_performance_simple() {
         use std::time::Instant;
 
+        // A real program builds its table once, so the table is not timed.
+        let (table, metadata, patterns) = create_arithmetic_grammar();
+        let mut parser = Parser::new();
+        parser.set_glr_table(table).unwrap();
+        parser.set_symbol_metadata(metadata).unwrap();
+        parser.set_token_patterns(patterns).unwrap();
+
         let iterations = 1000;
         let start = Instant::now();
 
         for _ in 0..iterations {
-            let _ = parse("1-2*3").expect("Should parse");
+            let _ = parser.parse("1-2*3", None).expect("Should parse");
         }
 
         let duration = start.elapsed();

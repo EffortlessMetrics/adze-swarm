@@ -16,6 +16,7 @@ fn create_test_node() -> Node {
         field_id: None,
         display_alias: None,
         language: None,
+        reuse: None,
     }
 }
 

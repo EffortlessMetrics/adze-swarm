@@ -53,7 +53,7 @@ impl Fixture {
         let original = self.tokens(source);
         // Verify the position reported by Criterion independently of the
         // index supplied by the caller. Sums have a '+' between numbers.
-        let stride = if operation == "widen_fallback" { 2 } else { 1 };
+        let stride = if operation == "widen" { 2 } else { 1 };
         let size = original.len().div_ceil(stride);
         let expected = match parameter.to_string().as_str() {
             "start" => 0,
@@ -80,18 +80,18 @@ impl Fixture {
                 assert_eq!(replacement.len(), old_range.len());
                 true
             }
-            "widen_fallback" => {
+            "widen" => {
                 assert!(replacement.len() > old_range.len());
                 false
             }
-            "delete_fallback" => {
+            "delete" => {
                 assert!(replacement.is_empty());
                 false
             }
             _ => panic!("unknown edit operation {operation}"),
         };
         let edited = BenchmarkId::new(operation, parameter);
-        let new_tokens = if operation == "delete_fallback" {
+        let new_tokens = if operation == "delete" {
             assert_eq!(tokens.len() + 1, original.len());
             vec![]
         } else {
@@ -136,8 +136,11 @@ impl Fixture {
             status.invalidated_ranges,
             std::slice::from_ref(&edit.old_range)
         );
-        assert_eq!(status.full_reparse_fallback, !same_layout);
-        assert_eq!(status.reused_node_count > 0, same_layout);
+        // Another layout keeps the tokens before the edit, so an edit to the
+        // first token keeps none.
+        let reused = same_layout || at > 0;
+        assert_eq!(status.full_reparse_fallback, !reused);
+        assert_eq!(status.reused_node_count > 0, reused);
         assert_eq!(Arc::ptr_eq(&before, &after), same_layout);
 
         if let Some(id) = initial {

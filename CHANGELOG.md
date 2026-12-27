@@ -94,6 +94,13 @@ for publication and install verification.
 - **Friendly ABI aliases** for TS-prefixed runtime types and node-types field cardinality derived from grammar structure (#871, #1055, #1032)
 
 ### Changed
+- **Experimental:** `pure_incremental::IncrementalParser` and the
+  `parse_*_with_tree` methods now keep unchanged nodes from the previous
+  tree, and `IncrementalGLRParser` resumes from before the first changed
+  token. Both used to parse the whole input again after an ordinary edit.
+  `full_reparse_fallback` is now true only when nothing was kept. Regenerate
+  the parser to also keep nodes before the edit. See
+  [incremental parsing](./docs/how-to/incremental-parsing.md#performance).
 - `adze::Spanned<T>` now has its own `PartialEq`, `Eq` and `Hash`, so
   method calls that used to reach the value through `Deref` change.
   `spanned.eq(&value)` and `spanned.ne(&value)` no longer compile.
@@ -126,6 +133,9 @@ for publication and install verification.
 - **CLI project handling**: `adze init` refuses a non-empty destination and validates the project name; `adze test` uses the requested project path (#997, #1023, #1024, #1073, #1092)
 
 ### Fixed
+- An enum variant holding one literal, such as `Comma(#[adze::leaf(text = ",")] ())`,
+  can share that literal with a list separator or a struct field. Such input
+  used to fail with "Could not determine enum variant from tree structure".
 - Precedence attributes now apply to rules whose operator is not their last
   token, such as `a[i]`, `f(x)` and `a ? b : c`. Regenerated parsers can
   group these differently. Check grammars that worked around the old
@@ -133,6 +143,12 @@ for publication and install verification.
 - A list separated by a grammar type, such as `#[adze::delimited(Comma)]`, no
   longer returns each separator as an extra element. `a,b` used to give three
   elements, or run the element's converter on the comma.
+- A declared level also applies when the operator is inside its own struct or
+  enum. `Binary(Expr, Operator, Expr)` with `prec_left` used to group
+  `a - b - c` from the right (#876).
+- Generated builds warn when no level decides which operator takes a shared
+  operand, and when a level is on a rule that is only one token. See
+  [Choose a grouping](./docs/how-to/handle-precedence.md#choose-a-grouping) (#876).
 - Long lines no longer exhaust memory, time or the call stack. Reparsing with
   a previous tree stopped copying the subtree of every node, tree walkers for
   the pure-Rust runtime no longer recurse, and documents with many errors relate them to nodes in one
@@ -165,6 +181,23 @@ for publication and install verification.
 - **Delimited repetitions**: multi-element separator lists (for example `alpha, beta, gamma`) generate tables and extract exact items instead of being rejected at the first delimiter (#1095)
 - **Nested grammar semantics**: nested grammar.js constructs keep their admitted semantics in conversion, and unsupported constructs such as `ALIAS` are rejected explicitly instead of being silently dropped (#1076)
 - **ABI safety**: generated ABI construction rejects right-hand sides longer than the child-count limit instead of silently truncating them (#1077)
+- `glr_query` predicates compare source text. They used to compare symbol
+  IDs, so `#eq?` held for any two nodes of the same kind. Call
+  `QueryCursor::matches_with_source`. `matches` has no source and now finds
+  nothing for a pattern with a predicate. The parser also accepts `#not-eq?`,
+  `#not-match?` and `#any-of?`, and refuses an invalid regex. Regexes must
+  match the whole text, as in document queries (#897).
+- The `glr_query` parser accepts non-ASCII text. Error positions are byte offsets.
+- A `glr_query` match no longer includes captures from branches the matcher tried
+  and gave up on (#897).
+- `GLRNode::parent`, `GLRNode::field_name` and `GLRTreeCursor::field_name`
+  return the parent and field instead of always `None` (#897).
+- `ConflictAnalyzer::analyze_table` counts the conflicts in the table instead
+  of always reporting zero (#897).
+- `adze_tablegen::LanguageBuilder::generate_language_code` emits a
+  `language()` that returns the language instead of a null pointer. A grammar or table
+  it cannot use becomes a `compile_error!` with the reason (#897).
+- `adze-gen info --node-types` prints the generated node types (#897).
 - **Bool leaf variants**: variant-level `#[adze::leaf(text = "true")]` variants extract by token kind instead of panicking during enum-variant determination (#1107)
 - **Parse-error diagnostics**: GLR CSV parse errors report expected tokens and distinct multi-error diagnostics, and a trailing list delimiter is reported at the delimiter itself (#1097)
 - **CLI build/init**: `adze build` works outside a Cargo build script (no undocumented `OUT_DIR` requirement), `adze-gen init` is retired and points users to `adze init`, and `adze parse` failures surface the runner's root cause instead of an opaque exit code (#1079, #1080, #1099)

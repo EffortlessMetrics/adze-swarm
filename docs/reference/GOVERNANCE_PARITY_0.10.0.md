@@ -49,6 +49,33 @@ following before moving each structural check.
 
 The advisory comparison has no authority to retire an existing check.
 
+## #919 enforcement record
+
+On 2026-12-27 the rehearsed structural rules, except overlapping seams,
+became blocking in the `Source of Truth` job. The evidence for each criterion above:
+
+| Criterion | Evidence |
+| --- | --- |
+| Clean comparisons at identified revisions | Ten consecutive completed `Source of Truth` jobs on main, from [3e16c24a](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52085667776) to [05ac6093](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52110112001), reported `observed` with 0 graph findings. The slice count grew from 109 to 117 across them. One more run in that range was cancelled and is not counted. The next five completed runs were clean too. From [c4661dca](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52120095772) on, runs reported two `seam_overlap` findings and nothing else. |
+| Rules fail and clear | The same ten jobs reported `rehearsed` for all 13 cases. |
+| Missing tool and partial reports | The rehearsal records an absent tool. The enforcement step fails on a missing, partial or foreign comparison and has a test for each. |
+| Judgments stay advisory | The step blocks only on codes that have a rehearsal case. It prints every other finding. |
+| Low noise | Not met for `seam_overlap`, so it stays advisory. The findings above came from two changes that each passed review. A pull request check has to report overlaps first. |
+| Uncovered native rules keep an owner | See below. |
+
+`check-doc-artifacts` is not retired. It stays blocking and owns what the
+pinned tool does not read: the 39 historical goal records, links beyond the
+first per kind, original lifecycle terms, milestones and
+`source_of_truth_for`. `check-spec-system` and `spec_system_ledger.py` own
+the equality of the native registry, its import and the derived view. The
+overlap on IDs and paths is deliberate, since each check reads a different
+file. Moving that contract needs a pinned tool that reads the native
+registry.
+
+The profile stays `advisory` and the wrapper keeps `--mode audit`. Setting
+the profile to blocking would promote every eligible pinned rule at once,
+including codes without a rehearsal case.
+
 ## #920 cutover record
 
 Sections 2, 7, 8 and 9 below describe the December 14 source, where the
@@ -123,9 +150,10 @@ corrected collector for process and replay evidence.
 
 These limits apply before any promotion. The pinned tool enforces only
 through the profile mode. An explicit `--mode audit`, which the wrapper
-passes, forces a report-only run, so promotion needs a profile and wrapper
-change. That mode covers every blocking-eligible finding together, so the
-pinned rules cannot be promoted one at a time. With an unreadable profile
+passes, forces a report-only run, so promotion through the tool needs a profile and
+wrapper change. That mode covers every blocking-eligible finding together, so
+the tool cannot promote the pinned rules one at a time. The
+[enforcement step](#919-enforcement-record) reads the report instead. With an unreadable profile
 the tool reports the default mode and still exits nonzero. The pinned
 cases edit the derived view directly. In the real flow the registry
 freshness control rejects such an edit first, which is one reason to keep

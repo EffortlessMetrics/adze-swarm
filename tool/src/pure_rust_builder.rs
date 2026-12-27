@@ -70,6 +70,7 @@ macro_rules! debug_file_writeln {
 
 mod build_pipeline;
 mod declared_inline;
+mod grouping;
 mod vector_fields;
 
 pub(crate) fn parser_file_name(grammar: &str) -> String {
@@ -263,21 +264,26 @@ pub fn build_parser_from_grammar_js(
     grammar_js_path: &Path,
     options: BuildOptions,
 ) -> Result<BuildResult> {
+    let grammar = load_grammar_js(grammar_js_path)?;
+    build_parser(grammar, options)
+        .with_context(|| format!("building grammar from {}", grammar_js_path.display()))
+}
+
+/// Generate the node types for a grammar.js file without writing a parser.
+pub(crate) fn node_types_from_grammar_js(grammar_js_path: &Path) -> Result<String> {
+    let grammar = load_grammar_js(grammar_js_path)?;
+    build_pipeline::BuildPipeline::new(grammar, BuildOptions::default())
+        .and_then(|pipeline| pipeline.without_trace_file().generate())
+        .map(build_pipeline::GeneratedParser::into_node_types_json)
+        .with_context(|| format!("building grammar from {}", grammar_js_path.display()))
+}
+
+fn load_grammar_js(grammar_js_path: &Path) -> Result<Grammar> {
     // Read and parse grammar.js
     let grammar_js_content = fs::read_to_string(grammar_js_path)
         .with_context(|| format!("Failed to read grammar.js file at {:?}", grammar_js_path))?;
 
-    // Try v3 parser first, fall back to v2 if needed
-    let grammar_js = {
-        let mut parser_v3 = crate::grammar_js::GrammarJsParserV3::new(grammar_js_content.clone());
-        match parser_v3.parse() {
-            Ok(g) => g,
-            // V2 may recognize another supported declaration. If neither
-            // does, retain the specific V3 error for block-local helpers.
-            Err(first) => parse_grammar_js_v2(&grammar_js_content)
-                .with_context(|| format!("Failed to parse grammar.js (V3 reported {first:#})"))?,
-        }
-    };
+    let grammar_js = read_grammar_js(&grammar_js_content)?;
 
     // Parse grammar.js successfully
 
@@ -298,9 +304,19 @@ pub fn build_parser_from_grammar_js(
     // Keep this aligned with `build_parser_from_json` until that optimizer
     // behavior is fixed.
 
-    // Build the parser
-    build_parser(grammar, options)
-        .with_context(|| format!("building grammar from {}", grammar_js_path.display()))
+    Ok(grammar)
+}
+
+/// Parse grammar.js with the v3 parser, and fall back to v2 if needed.
+pub(crate) fn read_grammar_js(content: &str) -> Result<crate::grammar_js::GrammarJs> {
+    let mut parser_v3 = crate::grammar_js::GrammarJsParserV3::new(content.to_string());
+    match parser_v3.parse() {
+        Ok(grammar) => Ok(grammar),
+        // V2 may recognize another supported declaration. If neither
+        // does, retain the specific V3 error for block-local helpers.
+        Err(first) => parse_grammar_js_v2(content)
+            .with_context(|| format!("Failed to parse grammar.js (V3 reported {first:#})")),
+    }
 }
 
 /// Build a parser for all grammars in a crate.
@@ -310,7 +326,7 @@ pub fn build_parser_from_grammar_js(
 pub fn build_parser_for_crate(root_file: &Path, options: BuildOptions) -> Result<Vec<BuildResult>> {
     let file = crate::load_grammar_file(root_file, |_, _| {})
         .with_context(|| format!("loading Rust grammar from {}", root_file.display()))?;
-    build_crate_grammars(root_file, file.output(), Some(root_file), options)
+    build_crate_grammars(root_file, file.output(), Some(root_file), options, |_| {})
 }
 
 /// Build parsers from an already expanded Rust source file.
@@ -337,7 +353,7 @@ pub fn build_parser_from_expanded_file(
         );
         return Err(crate::ToolError::from(error).into());
     }
-    build_crate_grammars(root_file, file, None, options)
+    build_crate_grammars(root_file, file, None, options, |_| {})
 }
 
 struct MissingModule<'a>(Option<&'a syn::ItemMod>);
@@ -357,10 +373,17 @@ pub(crate) fn build_parser_for_crate_with_inputs(
     root_file: &Path,
     options: BuildOptions,
     on_inputs: impl FnOnce(&crate::GrammarInputs) -> Result<()>,
+    on_warning: impl FnMut(&str),
 ) -> Result<Vec<BuildResult>> {
     let traced = crate::load_grammar_file_with_inputs(root_file);
     on_inputs(&traced.inputs)?;
-    build_crate_grammars(root_file, &traced.file?, Some(root_file), options)
+    build_crate_grammars(
+        root_file,
+        &traced.file?,
+        Some(root_file),
+        options,
+        on_warning,
+    )
 }
 
 fn build_crate_grammars(
@@ -368,6 +391,7 @@ fn build_crate_grammars(
     file: &syn::File,
     source_root: Option<&Path>,
     options: BuildOptions,
+    mut on_warning: impl FnMut(&str),
 ) -> Result<Vec<BuildResult>> {
     // Validate every module first. An unsupported declaration in the last
     // module must not replace the working parser for the first one.
@@ -378,6 +402,10 @@ fn build_crate_grammars(
         })?
         .into_iter()
         .map(|(module, value)| {
+            if let Some(warning) = grouping::level_without_operands(module) {
+                let name = value.get("name").and_then(Value::as_str).unwrap_or("?");
+                on_warning(&format!("grammar '{name}': {warning}"));
+            }
             build_pipeline::BuildPipeline::from_json(&value, options.clone())
                 .map_err(|error| with_leaf_location(error, module, source_root, &value))
         })
@@ -390,6 +418,12 @@ fn build_crate_grammars(
         .map(build_pipeline::BuildPipeline::generate)
         .collect::<Result<Vec<_>>>()
         .with_context(|| format!("generating grammars in {}", root_file.display()))?;
+    for warning in generated
+        .iter()
+        .filter_map(|parser| parser.warning.as_deref())
+    {
+        on_warning(warning);
+    }
     generated
         .into_iter()
         .map(build_pipeline::GeneratedParser::write)

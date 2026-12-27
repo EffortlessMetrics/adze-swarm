@@ -78,6 +78,7 @@ pub struct Language {
     /// With GLR support, each cell can contain multiple conflicting actions.
     #[cfg(feature = "glr")]
     pub parse_table: Option<&'static adze_glr_core::ParseTable>,
+    /// Parse table, which is owned when the `glr` feature is off.
     #[cfg(not(feature = "glr"))]
     pub parse_table: ParseTable,
 
