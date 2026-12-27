@@ -369,6 +369,57 @@ pub mod same_length {
     }
 }
 
+// Variants of different lengths without a token of their own stay inline.
+#[adze::grammar("foreign_shapes")]
+pub mod shapes {
+    #[derive(Debug, PartialEq, Eq)]
+    #[adze::language]
+    pub enum Item {
+        Two(Name, Pair),
+        Three {
+            pair: Pair,
+            #[adze::skip(7)]
+            hidden: u8,
+            #[adze::leaf(text = "?")]
+            maybe: Option<()>,
+            name: Name,
+            last: Name,
+        },
+        // The same labels as above, and one token.
+        Four {
+            pair: Pair,
+            #[adze::leaf(text = "!")]
+            mark: (),
+            name: Name,
+        },
+        Five {
+            pair: Pair,
+            name: Name,
+            last: Name,
+            other: Pair,
+            end: Pair,
+        },
+    }
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Name {
+        #[adze::leaf(text = "f")]
+        pub name: (),
+    }
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Pair {
+        #[adze::leaf(text = "{")]
+        pub open: (),
+        #[adze::leaf(text = "}")]
+        pub close: (),
+    }
+    #[adze::extra]
+    #[allow(dead_code)]
+    struct Space {
+        #[adze::leaf(pattern = " +")]
+        _space: (),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{CALLS, Unit, grammar};
@@ -599,6 +650,50 @@ mod tests {
             assert_eq!(same_length::parse(source).unwrap(), expected, "{source}");
         }
         assert!(same_length::parse("f").is_err());
+    }
+
+    #[test]
+    fn a_variant_without_a_token_is_found_by_its_parts() {
+        use super::shapes::{self, Item, Name, Pair};
+        let name = || Name { name: () };
+        let pair = || Pair {
+            open: (),
+            close: (),
+        };
+        let three = |maybe| Item::Three {
+            pair: pair(),
+            hidden: 7,
+            maybe,
+            name: name(),
+            last: name(),
+        };
+        for (source, expected) in [
+            ("f{}", Item::Two(name(), pair())),
+            ("f { }", Item::Two(name(), pair())),
+            ("{}ff", three(None)),
+            ("{} ? f f", three(Some(()))),
+            (
+                "{}!f",
+                Item::Four {
+                    pair: pair(),
+                    mark: (),
+                    name: name(),
+                },
+            ),
+            (
+                "{}ff{} {}",
+                Item::Five {
+                    pair: pair(),
+                    name: name(),
+                    last: name(),
+                    other: pair(),
+                    end: pair(),
+                },
+            ),
+        ] {
+            assert_eq!(shapes::parse(source).unwrap(), expected, "{source}");
+        }
+        assert!(shapes::parse("{}f").is_err());
     }
 
     #[test]

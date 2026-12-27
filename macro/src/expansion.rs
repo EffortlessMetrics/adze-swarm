@@ -533,6 +533,32 @@ fn tree_sitter_variant_field(variant: &Variant, path: &str) -> Option<(String, S
     None
 }
 
+/// The labels of an inline variant with several parts, and whether each part
+/// is always present. The Tree-sitter backends use them to recognise a variant
+/// that no token of its own identifies.
+fn tree_sitter_variant_shape(variant: &Variant, path: &str) -> Result<Option<Vec<(String, bool)>>> {
+    if cfg!(feature = "pure-rust")
+        || variant_has_explicit_wrapper(&variant.attrs)
+        || parsed_field_count(&variant.fields) < 2
+    {
+        return Ok(None);
+    }
+    let wrappers = HashSet::from(["Spanned", "Box"]);
+    let mut shape = Vec::new();
+    for (index, field) in variant.fields.iter().enumerate() {
+        if is_skipped_field(field) {
+            continue;
+        }
+        let label = declared_field_name(&field.attrs)?
+            .or_else(|| field.ident.as_ref().map(ToString::to_string))
+            .unwrap_or_else(|| format!("{path}_{index}"));
+        let variable =
+            vector_field(field) || try_extract_inner_type(&field.ty, "Option", &wrappers).1;
+        shape.push((label, !variable));
+    }
+    Ok(Some(shape))
+}
+
 /// Only an inline alternative can be selected from the parent enum's
 /// children. Named wrappers have already been dispatched by node kind.
 /// Retain the legacy backend's existing fallback and spelling.
@@ -1230,6 +1256,7 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                     let mut vector_variants = Vec::new();
                     let mut selected_fields = Vec::new();
                     let mut c_field_variants = Vec::new();
+                    let mut c_shape_variants = Vec::new();
                     let provider = c_provider_ident();
                     let variant_detection_logic = e.variants.iter().map(|v| {
                         let extract_expr = gen_struct_or_variant(
@@ -1266,6 +1293,15 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                             // constructor wrapper instead of inline fields.
                             return Ok(quote! {
                                 if !#provider && #kind == #expected_symbol {
+                                    return #extract_expr;
+                                }
+                            });
+                        }
+
+                        if let Some(shape) = tree_sitter_variant_shape(v, &expected_symbol)? {
+                            let parts = shape.iter().map(|(label, required)| quote!((#label, #required)));
+                            c_shape_variants.push(quote! {
+                                if ::adze::__private::extraction::has_shape(node, #enum_name_str, &[#(#parts),*]) {
                                     return #extract_expr;
                                 }
                             });
@@ -1459,6 +1495,8 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                             }
                         });
                     }
+                    // A token of a variant is conclusive, so shapes come last.
+                    c_field_variants.append(&mut c_shape_variants);
                     let generated_fields = (!c_field_variants.is_empty()).then(|| quote! {
                         if #provider {
                             #(#c_field_variants)*
