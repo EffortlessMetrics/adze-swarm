@@ -20,7 +20,7 @@ use std::rc::Rc;
 mod lexer;
 mod syntax;
 
-use syntax::{Binding, Body, Expr, ExprKind, Function, Item, Pattern, Property, Statement};
+use syntax::{Binding, Body, Expr, ExprKind, Function, Item, Kind, Pattern, Property, Statement};
 
 /// Evaluated expressions in one grammar.
 const MAX_STEPS: usize = 1_000_000;
@@ -30,6 +30,10 @@ const MAX_DEPTH: usize = 192;
 const MAX_VALUE_DEPTH: usize = 64;
 /// Rule nodes in the finished grammar, counting every expanded copy.
 const MAX_RULE_NODES: usize = 1 << 20;
+/// Text in the finished grammar, counted like the nodes.
+const MAX_RULE_BYTES: usize = 1 << 24;
+/// Elements or bytes that a new array or string may have for each step.
+const STEP_SIZE: usize = 64;
 /// Elements of one array and bytes of one string.
 const MAX_LENGTH: usize = 1 << 20;
 
@@ -70,6 +74,7 @@ struct Node {
     attributes: Vec<(&'static str, Json)>,
     children: Children,
     size: usize,
+    bytes: usize,
     depth: usize,
 }
 
@@ -93,6 +98,14 @@ impl Node {
         let size = nested
             .iter()
             .fold(1usize, |sum, child| sum.saturating_add(child.size));
+        let text = attributes.iter().filter_map(|(_, value)| value.as_str());
+        let own = text.map(str::len).fold(0, usize::saturating_add);
+        let bytes = nested
+            .iter()
+            .fold(own, |sum, child| sum.saturating_add(child.bytes));
+        if bytes > MAX_RULE_BYTES {
+            bail!("a rule expands to more than {MAX_RULE_BYTES} bytes of text");
+        }
         let depth = 1 + nested.iter().map(|child| child.depth).max().unwrap_or(0);
         if size > MAX_RULE_NODES {
             bail!("a rule expands to more than {MAX_RULE_NODES} nodes");
@@ -105,6 +118,7 @@ impl Node {
             attributes,
             children,
             size,
+            bytes,
             depth,
         })))
     }
@@ -271,11 +285,13 @@ impl Value {
 struct Scope {
     parent: Option<usize>,
     names: HashMap<Rc<str>, Variable>,
+    /// A block inside a function, which `var` declarations look past.
+    block: bool,
 }
 
 struct Variable {
     value: Value,
-    constant: bool,
+    kind: Kind,
 }
 
 /// What a statement did to the enclosing function.
@@ -360,9 +376,10 @@ impl Machine {
         result
     }
 
-    fn scope(&mut self, parent: usize) -> usize {
+    fn scope(&mut self, parent: usize, block: bool) -> usize {
         self.scopes.push(Scope {
             parent: Some(parent),
+            block,
             names: HashMap::new(),
         });
         self.scopes.len() - 1
@@ -370,19 +387,37 @@ impl Machine {
 
     fn declare(
         &mut self,
-        scope: usize,
+        mut scope: usize,
         name: &Rc<str>,
         value: Value,
-        constant: bool,
+        kind: Kind,
     ) -> Result<()> {
-        let names = &mut self.scopes.get_mut(scope).context("missing scope")?.names;
-        if names
-            .insert(name.clone(), Variable { value, constant })
-            .is_some()
+        let mut current = self.scopes.get_mut(scope).context("missing scope")?;
+        while kind == Kind::Var
+            && current.block
+            && let Some(parent) = current.parent
+        {
+            scope = parent;
+            current = self.scopes.get_mut(scope).context("missing scope")?;
+        }
+        let variable = Variable { value, kind };
+        if let Some(earlier) = current.names.insert(name.clone(), variable)
+            && (kind, earlier.kind) != (Kind::Var, Kind::Var)
         {
             bail!("`{name}` is declared twice");
         }
         Ok(())
+    }
+
+    /// The value of a name that the current function declares.
+    fn variable(&self, mut scope: usize, name: &str) -> Option<Value> {
+        while let Some(current) = self.scopes.get(scope) {
+            if let Some(variable) = current.names.get(name) {
+                return Some(variable.value.clone());
+            }
+            scope = current.parent.filter(|_| current.block)?;
+        }
+        None
     }
 
     fn lookup(&self, mut scope: usize, name: &str) -> Option<Value> {
@@ -407,7 +442,7 @@ impl Machine {
     fn assign(&mut self, mut scope: usize, name: &str, value: Value) -> Result<()> {
         while let Some(current) = self.scopes.get_mut(scope) {
             if let Some(variable) = current.names.get_mut(name) {
-                if variable.constant {
+                if variable.kind == Kind::Const {
                     bail!("cannot assign to constant `{name}`");
                 }
                 variable.value = value;
@@ -425,7 +460,12 @@ impl Machine {
         // Function declarations are usable before the line that writes them.
         for statement in statements {
             if let Statement::Function(name, function) = statement {
-                self.declare(scope, name, Value::Closure(function.clone(), scope), false)?;
+                self.declare(
+                    scope,
+                    name,
+                    Value::Closure(function.clone(), scope),
+                    Kind::Let,
+                )?;
             }
         }
         for statement in statements {
@@ -439,13 +479,17 @@ impl Machine {
     fn statement(&mut self, statement: &Statement, scope: usize) -> Result<Flow> {
         match statement {
             Statement::Function(..) => {}
-            Statement::Declare { constant, bindings } => {
+            Statement::Declare { kind, bindings } => {
                 for binding in bindings {
-                    let value = match &binding.default {
-                        Some(value) => self.eval(value, scope)?,
-                        None => Value::Undefined,
+                    let value = match (&binding.default, &binding.pattern) {
+                        (Some(value), _) => self.eval(value, scope)?,
+                        // Repeating `var x;` keeps the value.
+                        (None, Pattern::Name(name)) if *kind == Kind::Var => {
+                            self.variable(scope, name).unwrap_or(Value::Undefined)
+                        }
+                        (None, _) => Value::Undefined,
                     };
-                    self.bind(&binding.pattern, value, scope, *constant)?;
+                    self.bind(&binding.pattern, value, scope, *kind)?;
                 }
             }
             Statement::Expression(expression) => {
@@ -466,7 +510,7 @@ impl Machine {
                 }
             }
             Statement::ForOf {
-                constant,
+                kind,
                 pattern,
                 iterable,
                 body,
@@ -475,8 +519,8 @@ impl Machine {
                 let values = self.eval(iterable, scope)?;
                 for value in elements(&values).with_context(|| format!("line {line}"))? {
                     self.step(line)?;
-                    let inner = self.scope(scope);
-                    self.bind(pattern, value, inner, *constant)?;
+                    let inner = self.scope(scope, true);
+                    self.bind(pattern, value, inner, *kind)?;
                     let flow = self.descend(|this| this.statement(body, inner))?;
                     if let Flow::Return(_) = flow {
                         return Ok(flow);
@@ -490,7 +534,7 @@ impl Machine {
                 bail!("line {line}: grammar.js threw: {message:.256}");
             }
             Statement::Block(statements) => {
-                let inner = self.scope(scope);
+                let inner = self.scope(scope, true);
                 return self.run(statements, inner);
             }
         }
@@ -502,34 +546,28 @@ impl Machine {
         binding: &Binding,
         value: Value,
         scope: usize,
-        constant: bool,
+        kind: Kind,
     ) -> Result<()> {
         let value = match (&value, &binding.default) {
             (Value::Undefined, Some(default)) => self.eval(default, scope)?,
             _ => value,
         };
-        self.bind(&binding.pattern, value, scope, constant)
+        self.bind(&binding.pattern, value, scope, kind)
     }
 
-    fn bind(
-        &mut self,
-        pattern: &Pattern,
-        value: Value,
-        scope: usize,
-        constant: bool,
-    ) -> Result<()> {
+    fn bind(&mut self, pattern: &Pattern, value: Value, scope: usize, kind: Kind) -> Result<()> {
         match pattern {
-            Pattern::Name(name) => self.declare(scope, name, value, constant),
+            Pattern::Name(name) => self.declare(scope, name, value, kind),
             Pattern::Array(bindings, rest) => {
                 let mut values = elements(&value)?.into_iter();
                 for binding in bindings {
                     let item = values.next().unwrap_or(Value::Undefined);
                     if let Some(binding) = binding {
-                        self.bind_default(binding, item, scope, constant)?;
+                        self.bind_default(binding, item, scope, kind)?;
                     }
                 }
                 if let Some(rest) = rest {
-                    self.bind(rest, Value::list(values.collect())?, scope, constant)?;
+                    self.bind(rest, Value::list(values.collect())?, scope, kind)?;
                 }
                 Ok(())
             }
@@ -539,7 +577,7 @@ impl Machine {
                 };
                 for (name, binding) in bindings {
                     let item = record.members.get(name).cloned();
-                    self.bind_default(binding, item.unwrap_or(Value::Undefined), scope, constant)?;
+                    self.bind_default(binding, item.unwrap_or(Value::Undefined), scope, kind)?;
                 }
                 Ok(())
             }
@@ -548,15 +586,24 @@ impl Machine {
 
     fn eval(&mut self, expression: &Expr, scope: usize) -> Result<Value> {
         self.step(expression.line)?;
-        self.descend(|this| this.eval_kind(expression, scope))
-            .map_err(|error| {
-                // The innermost failure already names the most useful line.
-                if format!("{error:#}").starts_with("line ") {
-                    error
-                } else {
-                    anyhow::anyhow!("line {}: {error:#}", expression.line)
-                }
-            })
+        self.descend(|this| {
+            let value = this.eval_kind(expression, scope)?;
+            let length = match &value {
+                Value::Str(text) => text.len(),
+                Value::List(list) => list.items.len(),
+                _ => 0,
+            };
+            this.steps = this.steps.saturating_add(length / STEP_SIZE);
+            Ok(value)
+        })
+        .map_err(|error| {
+            // The innermost failure already names the most useful line.
+            if format!("{error:#}").starts_with("line ") {
+                error
+            } else {
+                anyhow::anyhow!("line {}: {error:#}", expression.line)
+            }
+        })
     }
 
     fn eval_kind(&mut self, expression: &Expr, scope: usize) -> Result<Value> {
@@ -625,14 +672,24 @@ impl Machine {
                 self.eval(branch, scope)?
             }
             ExprKind::Assign(operator, target, value) => {
+                // The target comes first, together with its current value.
+                let object = match &target.kind {
+                    ExprKind::Member(object, _) => self.eval(object, scope)?,
+                    _ => Value::Undefined,
+                };
+                let arithmetic = operator.strip_suffix('=').filter(|op| !op.is_empty());
+                let current = match (&target.kind, arithmetic) {
+                    (_, None) => None,
+                    (ExprKind::Member(_, name), _) => Some(self.member(&object, name)?),
+                    _ => Some(self.eval(target, scope)?),
+                };
                 let mut value = self.eval(value, scope)?;
-                if let Some(arithmetic) = operator.strip_suffix('=').filter(|op| !op.is_empty()) {
-                    let current = self.eval(target, scope)?;
+                if let (Some(arithmetic), Some(current)) = (arithmetic, current) {
                     value = binary(arithmetic, &current, &value)?;
                 }
                 match &target.kind {
                     ExprKind::Ident(name) => self.assign(scope, name, value.clone())?,
-                    ExprKind::Member(object, name) => match self.eval(object, scope)? {
+                    ExprKind::Member(_, name) => match object {
                         Value::Module if &**name == "exports" => {
                             if self.exported.replace(value.clone()).is_some() {
                                 bail!("module.exports is assigned twice");
@@ -770,14 +827,14 @@ impl Machine {
         match function {
             Value::Builtin(name) => self.builtin(name, arguments),
             Value::Closure(function, parent) => {
-                let scope = self.scope(*parent);
+                let scope = self.scope(*parent, false);
                 let mut arguments = arguments.into_iter();
                 for parameter in &function.parameters {
                     let value = arguments.next().unwrap_or(Value::Undefined);
-                    self.bind_default(parameter, value, scope, false)?;
+                    self.bind_default(parameter, value, scope, Kind::Var)?;
                 }
                 if let Some(rest) = &function.rest {
-                    self.bind(rest, Value::list(arguments.collect())?, scope, false)?;
+                    self.bind(rest, Value::list(arguments.collect())?, scope, Kind::Var)?;
                 }
                 match &function.body {
                     Body::Expression(value) => self.eval(value, scope),
@@ -791,7 +848,12 @@ impl Machine {
         }
     }
 
-    fn array_method(&mut self, list: &List, name: &str, arguments: Vec<Value>) -> Result<Value> {
+    fn array_method(
+        &mut self,
+        list: &Rc<List>,
+        name: &str,
+        arguments: Vec<Value>,
+    ) -> Result<Value> {
         let items = &list.items;
         let first = arguments.first();
         match name {
@@ -840,8 +902,9 @@ impl Machine {
                 let mut results = Vec::new();
                 for (index, item) in items.iter().enumerate() {
                     self.step(0)?;
-                    let result =
-                        self.call(callback, vec![item.clone(), Value::Number(index as f64)])?;
+                    let index = Value::Number(index as f64);
+                    let whole = Value::List(list.clone());
+                    let result = self.call(callback, vec![item.clone(), index, whole])?;
                     match name {
                         "map" | "flatMap" => results.push(result),
                         "filter" if result.truthy() => results.push(item.clone()),
@@ -872,7 +935,8 @@ impl Machine {
                 for (index, item) in items {
                     self.step(0)?;
                     let index = Value::Number(index as f64);
-                    total = self.call(callback, vec![total, item.clone(), index])?;
+                    let whole = Value::List(list.clone());
+                    total = self.call(callback, vec![total, item.clone(), index, whole])?;
                 }
                 Ok(total)
             }
@@ -880,7 +944,16 @@ impl Machine {
         }
     }
 
-    fn builtin(&mut self, name: &'static str, arguments: Vec<Value>) -> Result<Value> {
+    fn builtin(&mut self, name: &'static str, mut arguments: Vec<Value>) -> Result<Value> {
+        // Upstream lets `names.map(optional)` pass the index and the array.
+        if matches!(arguments.as_slice(), [_, Value::Number(_), Value::List(_)])
+            && matches!(
+                name,
+                "optional" | "repeat" | "repeat1" | "token" | "token.immediate"
+            )
+        {
+            arguments.truncate(1);
+        }
         let argument = |index: usize| arguments.get(index).unwrap_or(&Value::Undefined);
         let at_most = |limit: usize| -> Result<()> {
             if arguments.len() > limit {
@@ -1109,16 +1182,13 @@ impl Machine {
         }
 
         let mut bodies = Map::new();
-        let mut size = 0usize;
+        let mut budget = Budget::default();
         for (rule_name, body) in &rules.members {
             let body = self
                 .table_function(body)
                 .and_then(|value| rule(&value))
                 .with_context(|| format!("Failed to evaluate rule '{rule_name}'"))?;
-            size = size.saturating_add(body.size);
-            if size > MAX_RULE_NODES {
-                bail!("the grammar expands to more than {MAX_RULE_NODES} nodes");
-            }
+            budget.charge(&body)?;
             bodies.insert(rule_name.to_string(), body.to_json());
         }
         document.insert("rules".into(), Json::Object(bodies));
@@ -1130,11 +1200,11 @@ impl Machine {
                 flags: "".into(),
             }])?,
         };
-        document.insert("extras".into(), rows(&extras));
+        document.insert("extras".into(), budget.rows(&extras)?);
 
         let mut conflicts = Vec::new();
         for group in self.role(options, "conflicts")?.unwrap_or_default() {
-            let names = elements(&group).and_then(|group| names(group, "conflicts"))?;
+            let names = elements(&group).and_then(|group| budget.names(group, "conflicts"))?;
             conflicts.push(json!(names));
         }
         document.insert("conflicts".into(), Json::Array(conflicts));
@@ -1150,13 +1220,13 @@ impl Machine {
             {
                 bail!("`precedences` lists may contain only names and `$.name` symbols");
             }
-            precedences.push(rows(&group));
+            precedences.push(budget.rows(&group)?);
         }
         document.insert("precedences".into(), Json::Array(precedences));
-        document.insert("externals".into(), rows(&externals));
+        document.insert("externals".into(), budget.rows(&externals)?);
 
         for role in ["inline", "supertypes"] {
-            let names = names(self.role(options, role)?.unwrap_or_default(), role)?;
+            let names = budget.names(self.role(options, role)?.unwrap_or_default(), role)?;
             document.insert(role.into(), json!(names));
         }
 
@@ -1170,7 +1240,7 @@ impl Machine {
                         .and_then(|value| elements(&value))
                         .and_then(rule_rows)
                         .with_context(|| format!("invalid `reserved.{set}`"))?;
-                    reserved.insert(set.to_string(), rows(&words));
+                    reserved.insert(set.to_string(), budget.rows(&words)?);
                 }
             }
             Some(other) => bail!("`reserved` must be an object, not {}", other.describe()),
@@ -1180,26 +1250,48 @@ impl Machine {
     }
 }
 
-fn rows(nodes: &[Rc<Node>]) -> Json {
-    Json::Array(nodes.iter().map(|node| node.to_json()).collect())
+/// The part of the finished document that is already spoken for.
+#[derive(Default)]
+struct Budget {
+    nodes: usize,
+    bytes: usize,
+}
+
+impl Budget {
+    fn charge(&mut self, node: &Node) -> Result<()> {
+        self.nodes = self.nodes.saturating_add(node.size);
+        self.bytes = self.bytes.saturating_add(node.bytes);
+        if self.nodes > MAX_RULE_NODES {
+            bail!("the grammar expands to more than {MAX_RULE_NODES} nodes");
+        }
+        if self.bytes > MAX_RULE_BYTES {
+            bail!("the grammar expands to more than {MAX_RULE_BYTES} bytes of text");
+        }
+        Ok(())
+    }
+
+    fn rows(&mut self, nodes: &[Rc<Node>]) -> Result<Json> {
+        let row = |node: &Rc<Node>| {
+            self.charge(node)?;
+            Ok(node.to_json())
+        };
+        Ok(Json::Array(nodes.iter().map(row).collect::<Result<_>>()?))
+    }
+
+    fn names(&mut self, values: Vec<Value>, role: &str) -> Result<Vec<String>> {
+        let name = |(index, value): (usize, &Value)| {
+            let node = rule(value).with_context(|| format!("invalid {role}[{index}]"))?;
+            self.charge(&node)?;
+            let name = node.symbol_name();
+            name.map(str::to_owned)
+                .with_context(|| format!("{role}[{index}] must name a rule ($.rule)"))
+        };
+        values.iter().enumerate().map(name).collect()
+    }
 }
 
 fn rule_rows(values: Vec<Value>) -> Result<Vec<Rc<Node>>> {
     values.iter().map(rule).collect()
-}
-
-fn names(values: Vec<Value>, role: &str) -> Result<Vec<String>> {
-    values
-        .iter()
-        .enumerate()
-        .map(|(index, value)| {
-            rule(value)
-                .with_context(|| format!("invalid {role}[{index}]"))?
-                .symbol_name()
-                .map(str::to_owned)
-                .with_context(|| format!("{role}[{index}] must name a rule ($.rule)"))
-        })
-        .collect()
 }
 
 /// The conversion upstream applies to every rule argument.

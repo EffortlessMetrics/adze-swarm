@@ -460,8 +460,10 @@ fn test_streaming_ambiguous_growth_is_bounded_by_explicit_stack_limit() {
             .err()
             .expect("cap must refuse the growing ambiguity");
         let elapsed = started.elapsed();
+        // Reaching the limit retains a million links. That is about half a
+        // second when optimized, but several in a debug build on a busy host.
         assert!(
-            elapsed < TIME_BOUND,
+            elapsed < 6 * TIME_BOUND,
             "{operands}-operand refusal took {elapsed:?}"
         );
         assert_eq!(

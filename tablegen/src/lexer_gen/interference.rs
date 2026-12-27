@@ -1,16 +1,24 @@
 //! Decide whether offering one more token can change what the lexer returns.
 
 use super::dfa::DfaPattern;
-use super::{LEXICAL_PRECEDENCE_STEP, LONGEST_MATCH_PREFIX};
+use super::{
+    CandidatePattern, LEXICAL_PRECEDENCE_STEP, LONGEST_MATCH_PREFIX, pattern_to_candidate,
+};
 use adze_ir::{Grammar, SymbolId, TokenPattern};
 use std::collections::{BTreeSet, HashSet};
+
+/// Pairs of automaton states to visit for one pair of tokens, and for all of
+/// them. Beyond that, the tokens are assumed to interfere.
+const MAX_PAIR_STATES: usize = 1 << 14;
+const MAX_TOTAL_STATES: usize = 1 << 21;
 
 /// List every pair `(added, present)` where the lexer might return `added`
 /// for input on which it would otherwise return `present`.
 ///
 /// The answer follows the generated lexer: precedence first, then the longer
 /// match, then the priority of equal matches. A pattern without an automaton
-/// is assumed to interfere with every token.
+/// is assumed to interfere with every token, and so are two patterns that
+/// would take too long to compare.
 pub fn lexical_interference(grammar: &Grammar) -> BTreeSet<(SymbolId, SymbolId)> {
     let tokens: Vec<_> = grammar
         .tokens
@@ -19,6 +27,15 @@ pub fn lexical_interference(grammar: &Grammar) -> BTreeSet<(SymbolId, SymbolId)>
             let pattern = match &token.pattern {
                 TokenPattern::String(text) => {
                     format!("{LONGEST_MATCH_PREFIX}{}", regex_syntax::escape(text))
+                }
+                // The matcher for these spellings also starts at `_`.
+                TokenPattern::Regex(_)
+                    if matches!(
+                        pattern_to_candidate(&token.pattern, false),
+                        Some(CandidatePattern::UnicodeIdentifier)
+                    ) =>
+                {
+                    r"[_\p{XID_Start}][_\p{XID_Continue}]*".to_owned()
                 }
                 TokenPattern::Regex(pattern) => pattern.clone(),
             };
@@ -31,11 +48,14 @@ pub fn lexical_interference(grammar: &Grammar) -> BTreeSet<(SymbolId, SymbolId)>
         })
         .collect();
     let mut pairs = BTreeSet::new();
+    let mut budget = MAX_TOTAL_STATES;
     for (added, added_dfa, added_rank) in &tokens {
         for (present, present_dfa, present_rank) in &tokens {
             let wins = match (added_dfa, present_dfa) {
                 _ if added == present => false,
-                (Some(left), Some(right)) => can_win(left, *added_rank, right, *present_rank),
+                (Some(left), Some(right)) => {
+                    can_win(left, *added_rank, right, *present_rank, &mut budget)
+                }
                 _ => true,
             };
             if wins {
@@ -47,7 +67,13 @@ pub fn lexical_interference(grammar: &Grammar) -> BTreeSet<(SymbolId, SymbolId)>
 }
 
 /// Whether some input matches both patterns and prefers `added`.
-fn can_win(added: &DfaPattern, added_rank: i16, present: &DfaPattern, present_rank: i16) -> bool {
+fn can_win(
+    added: &DfaPattern,
+    added_rank: i16,
+    present: &DfaPattern,
+    present_rank: i16,
+    budget: &mut usize,
+) -> bool {
     // Rounded as in the generated lexer, so a small tie-breaking priority
     // never reaches the next level.
     let band = |rank: i16| {
@@ -65,6 +91,10 @@ fn can_win(added: &DfaPattern, added_rank: i16, present: &DfaPattern, present_ra
     let mut seen = HashSet::from([start]);
     let mut pending = vec![start];
     while let Some((left, right, left_matched, right_matched)) = pending.pop() {
+        if *budget == 0 || seen.len() > MAX_PAIR_STATES {
+            return true;
+        }
+        *budget -= 1;
         for byte in 0..=u8::MAX {
             let next_left = added.next(left, byte);
             let next_right = present.next(right, byte);
@@ -147,6 +177,29 @@ mod tests {
         assert!(wins(("a", above), ("a+", 0)));
         assert!(!wins(("a+", -above), ("a", 0)));
         assert!(!wins(("b", above), ("a+", 0)));
+    }
+
+    #[test]
+    fn test_the_identifier_matcher_also_starts_at_an_underscore() {
+        let mut grammar = Grammar::new("identifiers".into());
+        for (id, pattern) in [(1, r"\p{XID_Start}\p{XID_Continue}*"), (2, "_")] {
+            grammar.tokens.insert(
+                SymbolId(id),
+                Token {
+                    name: format!("t{id}"),
+                    pattern: TokenPattern::Regex(pattern.into()),
+                    fragile: false,
+                },
+            );
+        }
+        assert!(lexical_interference(&grammar).contains(&(SymbolId(1), SymbolId(2))));
+    }
+
+    #[test]
+    fn test_patterns_that_take_too_long_to_compare_interfere() {
+        // The cycles have coprime lengths, so the product has 200,000 states.
+        assert!(wins(("(?:a{401})+b", 0), ("(?:a{503})+c", 0)));
+        assert!(!wins(("(?:a{4})+b", 0), ("(?:a{5})+c", 0)));
     }
 
     #[test]

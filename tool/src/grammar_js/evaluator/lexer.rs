@@ -381,6 +381,7 @@ fn decode(digits: &str, line: usize) -> Result<char> {
 }
 
 /// A slash after a complete operand divides. Anywhere else it opens a regex.
+/// `of` is an ordinary name here, because no loop can iterate over a regex.
 /// A regex statement directly after a control header or a block is the one
 /// form this misreads. It then fails to parse instead of changing meaning.
 fn regex_allowed(previous: Option<&Token>) -> bool {
@@ -388,7 +389,7 @@ fn regex_allowed(previous: Option<&Token>) -> bool {
         None => true,
         Some(TokenKind::Ident(name)) => matches!(
             &**name,
-            "return" | "typeof" | "case" | "in" | "of" | "throw" | "new" | "void" | "else"
+            "return" | "typeof" | "case" | "in" | "throw" | "new" | "void" | "else"
         ),
         Some(TokenKind::Punct(punct)) => !matches!(*punct, ")" | "]" | "}" | "++" | "--"),
         Some(_) => false,

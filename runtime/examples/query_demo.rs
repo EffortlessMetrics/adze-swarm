@@ -1,505 +1,218 @@
-// Demonstration of GLR query support
-#![allow(unused_imports, dead_code)]
+//! Query one selected GLR tree for each of three small JSON fixtures.
+//! Run with `cargo run -p adze --features query --example query_demo`.
+//!
+//! This example uses the legacy GLR subtree API on a small, unaliased
+//! grammar. For document-backed matching, see the parser cookbook.
 
-use adze_ir::{Grammar, ProductionId, Rule, Symbol, SymbolId, Token, TokenPattern};
+use std::{error::Error, ops::Range};
 
-// ---- shims so included ../src files compile when built as an example ----
-#[allow(dead_code, unused_imports)]
-mod subtree {
-    pub use adze::subtree::*;
+use adze::{
+    glr_lexer::GLRLexer,
+    glr_parser::GLRParser,
+    glr_query::{QueryCursor, QueryParser, Subtree},
+    subtree::Subtree as ParsedTree,
+};
+use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
+use adze_ir::{Grammar, builder::GrammarBuilder};
+
+const OBJECT: &str = r#"{"name": "John", "age": 30}"#;
+const ARRAY: &str = r#"[1, 2, 3, "hello", true]"#;
+const NESTED: &str = r#"{"users": [{"id": 1}, {"id": 2}]}"#;
+
+// The fixtures only need unescaped strings, unsigned integers, true,
+// nonempty objects and nonempty arrays.
+fn grammar() -> Result<Grammar, Box<dyn Error>> {
+    Ok(GrammarBuilder::new("query_demo")
+        .token("lbrace", "{")
+        .token("rbrace", "}")
+        .token("lbracket", "[")
+        .token("rbracket", "]")
+        .token("colon", ":")
+        .token("comma", ",")
+        .token("string", r#"/"[^"\\\r\n]*"/"#)
+        .token("number", "/[0-9]+/")
+        .token("true", "true")
+        .rule("source_file", vec!["value"])
+        .rule("value", vec!["string"])
+        .rule("value", vec!["number"])
+        .rule("value", vec!["true"])
+        .rule("value", vec!["object"])
+        .rule("value", vec!["array"])
+        .rule("object", vec!["lbrace", "pairs", "rbrace"])
+        .rule("pairs", vec!["pair"])
+        .rule("pairs", vec!["pairs", "comma", "pair"])
+        .rule("pair", vec!["string", "colon", "value"])
+        .rule("array", vec!["lbracket", "elements", "rbracket"])
+        .rule("elements", vec!["value"])
+        .rule("elements", vec!["elements", "comma", "value"])
+        .start("source_file")
+        .try_build()?)
 }
 
-#[allow(dead_code, unused_imports)]
-mod error_recovery {
-    pub use adze::error_recovery::*;
-}
-// -------------------------------------------------------------------------
-
-// Import internal modules (in real usage, these would be exported)
-#[path = "../src/glr_lexer.rs"]
-mod glr_lexer;
-#[path = "../src/glr_parser.rs"]
-mod glr_parser;
-#[path = "../src/glr_query.rs"]
-mod glr_query;
-#[path = "../src/glr_tree_bridge.rs"]
-mod glr_tree_bridge;
-
-use glr_query::{QueryCursor, QueryParser, Subtree};
-
-fn create_json_grammar() -> Grammar {
-    let mut grammar = Grammar::new("json".to_string());
-
-    // Terminals
-    let lbrace_id = SymbolId(0);
-    grammar.tokens.insert(
-        lbrace_id,
-        Token {
-            name: "lbrace".to_string(),
-            pattern: TokenPattern::String("{".to_string()),
-            fragile: false,
-        },
-    );
-
-    let rbrace_id = SymbolId(1);
-    grammar.tokens.insert(
-        rbrace_id,
-        Token {
-            name: "rbrace".to_string(),
-            pattern: TokenPattern::String("}".to_string()),
-            fragile: false,
-        },
-    );
-
-    let lbracket_id = SymbolId(2);
-    grammar.tokens.insert(
-        lbracket_id,
-        Token {
-            name: "lbracket".to_string(),
-            pattern: TokenPattern::String("[".to_string()),
-            fragile: false,
-        },
-    );
-
-    let rbracket_id = SymbolId(3);
-    grammar.tokens.insert(
-        rbracket_id,
-        Token {
-            name: "rbracket".to_string(),
-            pattern: TokenPattern::String("]".to_string()),
-            fragile: false,
-        },
-    );
-
-    let colon_id = SymbolId(4);
-    grammar.tokens.insert(
-        colon_id,
-        Token {
-            name: "colon".to_string(),
-            pattern: TokenPattern::String(":".to_string()),
-            fragile: false,
-        },
-    );
-
-    let comma_id = SymbolId(5);
-    grammar.tokens.insert(
-        comma_id,
-        Token {
-            name: "comma".to_string(),
-            pattern: TokenPattern::String(",".to_string()),
-            fragile: false,
-        },
-    );
-
-    let string_id = SymbolId(6);
-    grammar.tokens.insert(
-        string_id,
-        Token {
-            name: "string".to_string(),
-            pattern: TokenPattern::Regex(r#""[^"]*""#.to_string()),
-            fragile: false,
-        },
-    );
-
-    let number_id = SymbolId(7);
-    grammar.tokens.insert(
-        number_id,
-        Token {
-            name: "number".to_string(),
-            pattern: TokenPattern::Regex(r"-?\d+(\.\d+)?".to_string()),
-            fragile: false,
-        },
-    );
-
-    let true_id = SymbolId(8);
-    grammar.tokens.insert(
-        true_id,
-        Token {
-            name: "true".to_string(),
-            pattern: TokenPattern::String("true".to_string()),
-            fragile: false,
-        },
-    );
-
-    let false_id = SymbolId(9);
-    grammar.tokens.insert(
-        false_id,
-        Token {
-            name: "false".to_string(),
-            pattern: TokenPattern::String("false".to_string()),
-            fragile: false,
-        },
-    );
-
-    let null_id = SymbolId(10);
-    grammar.tokens.insert(
-        null_id,
-        Token {
-            name: "null".to_string(),
-            pattern: TokenPattern::String("null".to_string()),
-            fragile: false,
-        },
-    );
-
-    // Non-terminals
-    let value_id = SymbolId(20);
-    let object_id = SymbolId(21);
-    let array_id = SymbolId(22);
-    let pair_id = SymbolId(23);
-
-    grammar.rule_names.insert(value_id, "value".to_string());
-    grammar.rule_names.insert(object_id, "object".to_string());
-    grammar.rule_names.insert(array_id, "array".to_string());
-    grammar.rule_names.insert(pair_id, "pair".to_string());
-
-    // value → object
-    grammar.rules.insert(
-        SymbolId(30),
-        vec![Rule {
-            lhs: value_id,
-            rhs: vec![Symbol::NonTerminal(object_id)],
-            precedence: None,
-            associativity: None,
-            production_id: ProductionId(0),
-            fields: vec![],
-        }],
-    );
-
-    // value → array
-    grammar.rules.insert(
-        SymbolId(31),
-        vec![Rule {
-            lhs: value_id,
-            rhs: vec![Symbol::NonTerminal(array_id)],
-            precedence: None,
-            associativity: None,
-            production_id: ProductionId(1),
-            fields: vec![],
-        }],
-    );
-
-    // value → string
-    grammar.rules.insert(
-        SymbolId(32),
-        vec![Rule {
-            lhs: value_id,
-            rhs: vec![Symbol::Terminal(string_id)],
-            precedence: None,
-            associativity: None,
-            production_id: ProductionId(2),
-            fields: vec![],
-        }],
-    );
-
-    // value → number
-    grammar.rules.insert(
-        SymbolId(33),
-        vec![Rule {
-            lhs: value_id,
-            rhs: vec![Symbol::Terminal(number_id)],
-            precedence: None,
-            associativity: None,
-            production_id: ProductionId(3),
-            fields: vec![],
-        }],
-    );
-
-    // value → true
-    grammar.rules.insert(
-        SymbolId(34),
-        vec![Rule {
-            lhs: value_id,
-            rhs: vec![Symbol::Terminal(true_id)],
-            precedence: None,
-            associativity: None,
-            production_id: ProductionId(4),
-            fields: vec![],
-        }],
-    );
-
-    // value → false
-    grammar.rules.insert(
-        SymbolId(35),
-        vec![Rule {
-            lhs: value_id,
-            rhs: vec![Symbol::Terminal(false_id)],
-            precedence: None,
-            associativity: None,
-            production_id: ProductionId(5),
-            fields: vec![],
-        }],
-    );
-
-    // value → null
-    grammar.rules.insert(
-        SymbolId(36),
-        vec![Rule {
-            lhs: value_id,
-            rhs: vec![Symbol::Terminal(null_id)],
-            precedence: None,
-            associativity: None,
-            production_id: ProductionId(6),
-            fields: vec![],
-        }],
-    );
-
-    // object → { }
-    grammar.rules.insert(
-        object_id,
-        vec![Rule {
-            lhs: object_id,
-            rhs: vec![Symbol::Terminal(lbrace_id), Symbol::Terminal(rbrace_id)],
-            precedence: None,
-            associativity: None,
-            production_id: ProductionId(7),
-            fields: vec![],
-        }],
-    );
-
-    // array → [ ]
-    grammar.rules.insert(
-        array_id,
-        vec![Rule {
-            lhs: array_id,
-            rhs: vec![Symbol::Terminal(lbracket_id), Symbol::Terminal(rbracket_id)],
-            precedence: None,
-            associativity: None,
-            production_id: ProductionId(8),
-            fields: vec![],
-        }],
-    );
-
-    // pair → string : value
-    grammar.rules.insert(
-        pair_id,
-        vec![Rule {
-            lhs: pair_id,
-            rhs: vec![
-                Symbol::Terminal(string_id),
-                Symbol::Terminal(colon_id),
-                Symbol::NonTerminal(value_id),
-            ],
-            precedence: None,
-            associativity: None,
-            production_id: ProductionId(9),
-            fields: vec![],
-        }],
-    );
-
-    // The parser will determine the starting symbol
-    grammar
-}
-
-fn create_test_tree(_grammar: &Grammar) -> Subtree {
-    // Create a simple test tree representing: {"name": "John", "age": 30}
-    let object_id = SymbolId(21);
-    let pair_id = SymbolId(23);
-    let string_id = SymbolId(6);
-    let number_id = SymbolId(7);
-    let colon_id = SymbolId(4);
-
+// Preserve the selected parser node's symbol, byte range and child order
+// in the smaller tree shape used by glr_query.
+fn query_tree(node: &ParsedTree) -> Subtree {
     Subtree {
-        symbol: object_id,
-        children: vec![
-            // First pair: "name": "John"
-            Subtree {
-                symbol: pair_id,
-                children: vec![
-                    Subtree {
-                        symbol: string_id,
-                        children: vec![],
-                        start_byte: 1,
-                        end_byte: 7,
-                    },
-                    Subtree {
-                        symbol: colon_id,
-                        children: vec![],
-                        start_byte: 7,
-                        end_byte: 8,
-                    },
-                    Subtree {
-                        symbol: string_id,
-                        children: vec![],
-                        start_byte: 9,
-                        end_byte: 15,
-                    },
-                ],
-                start_byte: 1,
-                end_byte: 15,
-            },
-            // Second pair: "age": 30
-            Subtree {
-                symbol: pair_id,
-                children: vec![
-                    Subtree {
-                        symbol: string_id,
-                        children: vec![],
-                        start_byte: 17,
-                        end_byte: 22,
-                    },
-                    Subtree {
-                        symbol: colon_id,
-                        children: vec![],
-                        start_byte: 22,
-                        end_byte: 23,
-                    },
-                    Subtree {
-                        symbol: number_id,
-                        children: vec![],
-                        start_byte: 24,
-                        end_byte: 26,
-                    },
-                ],
-                start_byte: 17,
-                end_byte: 26,
-            },
-        ],
-        start_byte: 0,
-        end_byte: 27,
+        symbol: node.node.symbol_id,
+        start_byte: node.node.byte_range.start,
+        end_byte: node.node.byte_range.end,
+        children: node
+            .children
+            .iter()
+            .map(|edge| query_tree(&edge.subtree))
+            .collect(),
     }
 }
 
-fn main() {
-    println!("=== GLR Query Demonstration ===\n");
-
-    let grammar = create_json_grammar();
-
-    // Test JSON inputs
-    let test_inputs = vec![
-        (r#"{"name": "John", "age": 30}"#, "Simple object"),
-        (r#"[1, 2, 3, "hello", true]"#, "Simple array"),
-        (r#"{"users": [{"id": 1}, {"id": 2}]}"#, "Nested structure"),
-    ];
-
-    for (input, description) in test_inputs {
-        println!("Test: {}", description);
-        println!("Input: {}", input);
-
-        // Create a simple test tree for demonstration
-        // In a real implementation, this would use the GLR parser
-        let tree = create_test_tree(&grammar);
-
-        println!("Parsed successfully!");
-
-        // Run various queries
-        run_queries(&grammar, &tree);
-        println!();
+fn parse(grammar: &Grammar, input: &str) -> Result<Subtree, Box<dyn Error>> {
+    let table = build_lr1_automaton(grammar, &FirstFollowSets::compute(grammar)?)?;
+    let mut parser = GLRParser::new(table, grammar.clone());
+    let mut lexer = GLRLexer::new(grammar, input.to_owned())?;
+    for token in lexer.tokenize_all() {
+        parser.process_token(token.symbol_id, &token.text, token.byte_offset);
     }
+    if let Some((start, end)) = lexer.invalid_span() {
+        return Err(format!("Unexpected input at bytes {start}..{end}").into());
+    }
+    parser.process_eof(input.len());
+    let root = parser.finish()?;
+    if root.node.symbol_id != parser.start_symbol_id()
+        || root.node.is_error
+        || root.node.byte_range != (0..input.len())
+    {
+        return Err("Expected a complete tree".into());
+    }
+    Ok(query_tree(&root))
 }
 
-fn run_queries(grammar: &Grammar, tree: &Subtree) {
-    println!("\nRunning queries:");
-
-    // Query 1: Find all strings
-    println!("\n1. Find all strings:");
-    let query = QueryParser::new(grammar, "(string)").parse().unwrap();
-    let cursor = QueryCursor::new();
-    let matches: Vec<_> = cursor.matches(&query, tree).collect();
-    println!("   Found {} string(s)", matches.len());
-
-    // Query 2: Find all numbers
-    println!("\n2. Find all numbers:");
-    let query = QueryParser::new(grammar, "(number)").parse().unwrap();
-    let cursor = QueryCursor::new();
-    let matches: Vec<_> = cursor.matches(&query, tree).collect();
-    println!("   Found {} number(s)", matches.len());
-
-    // Query 3: Find key-value pairs
-    println!("\n3. Find key-value pairs:");
-    let query = QueryParser::new(grammar, "(pair (string) @key (colon) (value) @value)")
-        .parse()
-        .unwrap();
-    let cursor = QueryCursor::new();
-    let matches: Vec<_> = cursor.matches(&query, tree).collect();
-    println!("   Found {} pair(s)", matches.len());
-    for (i, match_) in matches.iter().enumerate() {
-        println!("   Pair {}: {} captures", i + 1, match_.captures.len());
-    }
-
-    // Query 4: Find arrays containing values
-    println!("\n4. Find arrays:");
-    let query = QueryParser::new(grammar, "(array)").parse().unwrap();
-    let cursor = QueryCursor::new();
-    let matches: Vec<_> = cursor.matches(&query, tree).collect();
-    println!("   Found {} array(s)", matches.len());
-
-    // Query 5: Find any value (using wildcard)
-    println!("\n5. Find any value (wildcard):");
-    let query = QueryParser::new(grammar, "(_) @value").parse().unwrap();
-    let cursor = QueryCursor::new();
-    let matches: Vec<_> = cursor.matches(&query, tree).collect();
-    println!("   Found {} value(s)", matches.len());
-
-    // Query 6: Multiple patterns
-    println!("\n6. Multiple patterns (strings OR numbers):");
-    let query = QueryParser::new(grammar, "(string) @str (number) @num")
-        .parse()
-        .unwrap();
-    let cursor = QueryCursor::new();
-    let matches: Vec<_> = cursor.matches(&query, tree).collect();
-
-    let string_matches = matches.iter().filter(|m| m.pattern_index == 0).count();
-    let number_matches = matches.iter().filter(|m| m.pattern_index == 1).count();
-    println!(
-        "   Found {} string(s) and {} number(s)",
-        string_matches, number_matches
-    );
+#[derive(Debug, PartialEq, Eq)]
+struct Summary {
+    strings: usize,
+    numbers: usize,
+    arrays: usize,
+    pairs: Vec<(Range<usize>, Range<usize>)>,
 }
 
-// Additional demo: Custom query language features
-fn demo_advanced_queries() {
-    println!("\n=== Advanced Query Features ===\n");
-
-    let grammar = create_json_grammar();
-
-    // Example queries demonstrating various features
-    let example_queries = vec![
-        // Basic patterns
-        ("(string)", "Match all strings"),
-        ("(number)", "Match all numbers"),
-        ("(object)", "Match all objects"),
-        // Captures
-        ("(string) @str", "Capture strings"),
-        (
-            "(pair (string) @key (colon) (value) @val)",
-            "Capture key-value pairs",
-        ),
-        // Wildcards
-        ("(_)", "Match any node"),
-        ("(pair (_) (colon) (_))", "Match pairs with any key/value"),
-        // Nested patterns
-        ("(object (pair))", "Objects containing pairs"),
-        ("(array (number))", "Arrays containing numbers"),
-        // Multiple patterns
-        ("(string) (number)", "Match strings OR numbers"),
-        // With predicates (parsed but not fully evaluated in demo)
-        (
-            "(pair (string) @k1) (pair (string) @k2) (#eq? @k1 @k2)",
-            "Pairs with equal keys",
-        ),
-    ];
-
-    for (query_str, description) in example_queries {
-        println!("Query: {}", query_str);
-        println!("Description: {}", description);
-
-        match QueryParser::new(&grammar, query_str).parse() {
-            Ok(query) => {
-                println!("✓ Valid query");
-                println!("  - {} pattern(s)", query.patterns.len());
-                println!("  - {} capture(s)", query.capture_names.len());
-                if !query.capture_names.is_empty() {
-                    print!("  - Captures: ");
-                    for (name, id) in &query.capture_names {
-                        print!("@{} (id={}) ", name, id);
-                    }
-                    println!();
-                }
-            }
-            Err(e) => {
-                println!("✗ Parse error: {}", e);
-            }
+fn query(grammar: &Grammar, input: &str) -> Result<Summary, Box<dyn Error>> {
+    let tree = parse(grammar, input)?;
+    let cursor = QueryCursor::new();
+    let leaves = QueryParser::new(grammar, "(string) (number)").parse()?;
+    let mut counts = [0, 0];
+    for found in cursor.matches(&leaves, &tree) {
+        counts[found.pattern_index] += 1;
+    }
+    let arrays = QueryParser::new(grammar, "(array)").parse()?;
+    let pattern =
+        QueryParser::new(grammar, "(pair (string) @key (colon) (value) @value)").parse()?;
+    let mut pairs = Vec::new();
+    for found in cursor.matches(&pattern, &tree) {
+        let [key, value] = found.captures.as_slice() else {
+            return Err("Expected two captures per pair".into());
+        };
+        if key.index != pattern.capture_names["key"]
+            || value.index != pattern.capture_names["value"]
+        {
+            return Err("Unexpected capture order".into());
         }
-        println!();
+        pairs.push((
+            key.subtree.start_byte..key.subtree.end_byte,
+            value.subtree.start_byte..value.subtree.end_byte,
+        ));
+    }
+    Ok(Summary {
+        strings: counts[0],
+        numbers: counts[1],
+        arrays: cursor.matches(&arrays, &tree).count(),
+        pairs,
+    })
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let grammar = grammar()?;
+    for input in [OBJECT, ARRAY, NESTED] {
+        let result = query(&grammar, input)?;
+        println!("{input}");
+        println!(
+            "  strings = {}, numbers = {}, arrays = {}",
+            result.strings, result.numbers, result.arrays
+        );
+        for (key, value) in result.pairs {
+            println!("  {} = {}", &input[key], &input[value]);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queries_each_parsed_input() -> Result<(), Box<dyn Error>> {
+        let grammar = grammar()?;
+        assert_eq!(
+            query(&grammar, OBJECT)?,
+            Summary {
+                strings: 3,
+                numbers: 1,
+                arrays: 0,
+                pairs: vec![(1..7, 9..15), (17..22, 24..26)],
+            }
+        );
+        assert_eq!(
+            query(&grammar, ARRAY)?,
+            Summary {
+                strings: 1,
+                numbers: 3,
+                arrays: 1,
+                pairs: vec![],
+            }
+        );
+        assert_eq!(
+            query(&grammar, NESTED)?,
+            Summary {
+                strings: 3,
+                numbers: 2,
+                arrays: 1,
+                pairs: vec![(1..8, 10..32), (12..16, 18..19), (23..27, 29..30)],
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn preserves_utf8_byte_offsets() -> Result<(), Box<dyn Error>> {
+        let input = r#"{"λ": "é"}"#;
+        let result = query(&grammar()?, input)?;
+        assert_eq!(result.pairs, [(1..5, 7..11)]);
+        Ok(())
+    }
+
+    #[test]
+    fn distinguishes_wildcards_from_unknown_names() -> Result<(), Box<dyn Error>> {
+        let grammar = grammar()?;
+        let tree = parse(&grammar, OBJECT)?;
+        let wildcard = QueryParser::new(&grammar, "(pair (string) (colon) (_) @item)").parse()?;
+        let cursor = QueryCursor::new();
+        let values: Vec<_> = cursor
+            .matches(&wildcard, &tree)
+            .flat_map(|found| found.captures)
+            .map(|capture| &OBJECT[capture.subtree.start_byte..capture.subtree.end_byte])
+            .collect();
+        assert_eq!(values, [r#""John""#, "30"]);
+        assert!(matches!(
+            QueryParser::new(&grammar, "(missing)").parse(),
+            Err(adze::glr_query::QueryError::UnknownNodeType(name)) if name == "missing"
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_incomplete_and_trailing_input() -> Result<(), Box<dyn Error>> {
+        let grammar = grammar()?;
+        assert!(query(&grammar, r#"{"key": "#).is_err());
+        let error = query(&grammar, r#"{"id": 1}@"#).unwrap_err();
+        assert_eq!(error.to_string(), "Unexpected input at bytes 9..10");
+        Ok(())
     }
 }

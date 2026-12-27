@@ -196,6 +196,13 @@ fn string_parts_are_immediate() {
     );
 }
 
+#[test]
+fn aliases_keep_their_kind_and_whether_it_is_named() {
+    same!(
+        features, FEATURES, "@on", "@off", "@return", "@else", "true"
+    );
+}
+
 #[cfg(feature = "go")]
 #[test]
 fn go_source() {

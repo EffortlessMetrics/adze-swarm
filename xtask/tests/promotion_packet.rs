@@ -230,3 +230,6 @@ fn empty_and_partial_packets_still_make_explicit_non_claims() {
         );
     }
 }
+
+#[path = "promotion_packet/journey.rs"]
+mod journey;

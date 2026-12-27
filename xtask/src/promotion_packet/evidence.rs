@@ -138,7 +138,7 @@ pub(super) fn is_location(url: &str) -> bool {
 
 /// Local evidence may be staged alongside the packet after the candidate
 /// was frozen. Pin the Git blob, so checkout line endings have no effect.
-pub(super) fn bind_artifact(root: &Path, receipt: &mut Receipt) -> Result<()> {
+pub(super) fn bind_artifact(root: &Path, receipt: &mut Receipt) -> Result<Option<Vec<u8>>> {
     let path = receipt.artifact.trim();
     if let Some(digest) = &receipt.artifact_sha256 {
         ensure!(
@@ -147,8 +147,22 @@ pub(super) fn bind_artifact(root: &Path, receipt: &mut Receipt) -> Result<()> {
         );
     }
     if is_location(path) {
-        return Ok(());
+        return Ok(None);
     }
+    let bytes = tracked_bytes(root, path)?;
+    let digest = sha256_hex(&bytes);
+    if let Some(expected) = &receipt.artifact_sha256 {
+        ensure!(
+            expected.eq_ignore_ascii_case(&digest),
+            "artifact SHA-256 mismatch"
+        );
+    }
+    receipt.artifact_sha256 = Some(digest);
+    Ok(Some(bytes))
+}
+
+/// Read the same staged bytes for the receipt and its companion reports.
+pub(super) fn tracked_bytes(root: &Path, path: &str) -> Result<Vec<u8>> {
     let file = root.join(path).symlink_metadata()?;
     ensure!(
         file.is_file() && file.len() > 0,
@@ -159,13 +173,5 @@ pub(super) fn bind_artifact(root: &Path, receipt: &mut Receipt) -> Result<()> {
         .context("artifact has unstaged changes")?;
     let bytes = git_show_bytes(root, "", path).context("artifact must be tracked by Git")?;
     ensure!(!bytes.is_empty(), "empty artifact");
-    let digest = sha256_hex(&bytes);
-    if let Some(expected) = &receipt.artifact_sha256 {
-        ensure!(
-            expected.eq_ignore_ascii_case(&digest),
-            "artifact SHA-256 mismatch"
-        );
-    }
-    receipt.artifact_sha256 = Some(digest);
-    Ok(())
+    Ok(bytes)
 }

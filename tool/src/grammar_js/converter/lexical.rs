@@ -85,6 +85,30 @@ pub(crate) fn imported_token(rule: &JsRule) -> Option<(TokenPattern, LexicalMeta
     Some((pattern, metadata))
 }
 
+/// Append `pattern` with `\d`, `\s` and `\w` limited to ASCII. Tree-sitter
+/// makes the same replacement, and `\p{...}` is there for more.
+fn push_ascii_classes(pattern: &str, out: &mut String) {
+    let mut chars = pattern.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('d') => out.push_str("[0-9]"),
+            Some('D') => out.push_str("[^0-9]"),
+            Some('s') => out.push_str(r"[\t-\r ]"),
+            Some('S') => out.push_str(r"[^\t-\r ]"),
+            Some('w') => out.push_str("[0-9A-Za-z_]"),
+            Some('W') => out.push_str("[^0-9A-Za-z_]"),
+            escaped => {
+                out.push(ch);
+                out.extend(escaped);
+            }
+        }
+    }
+}
+
 /// Append a regex for `rule`. A reference, field or alias has no meaning
 /// inside a token, and precedence between its parts is not representable.
 fn expression(rule: &JsRule, out: &mut String) -> Option<()> {
@@ -101,7 +125,7 @@ fn expression(rule: &JsRule, out: &mut String) -> Option<()> {
             // The capture tells the lexer generator that this part is an
             // authored pattern, which sets its own word boundaries.
             out.push('(');
-            out.push_str(value);
+            push_ascii_classes(value, out);
             out.push(')');
         }
         JsRule::Blank => {}
@@ -135,4 +159,36 @@ fn expression(rule: &JsRule, out: &mut String) -> Option<()> {
         | JsRule::PrecDynamic { .. } => return None,
     }
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shorthand_classes_are_ascii_as_in_tree_sitter() {
+        let import = |pattern: &str| {
+            let value = pattern.to_owned();
+            match imported_token(&JsRule::Pattern { value }) {
+                Some((TokenPattern::Regex(text), _)) => regex::Regex::new(&format!("^{text}$")),
+                other => panic!("{pattern}: {other:?}"),
+            }
+            .unwrap()
+        };
+        for (pattern, inside, outside) in [
+            (r"\d+", "1", "\u{661}"),
+            (r"[\d]", "1", "\u{661}"),
+            (r"\w", "_", "é"),
+            (r"\s", "\u{b}", "\u{a0}"),
+            (r"\D", "\u{661}", "1"),
+            (r"\W", "é", "a"),
+            (r"[^\S]", " ", "\u{a0}"),
+            (r"\p{Nd}+", "\u{661}", "a"),
+            (r"\\d", r"\d", "1"),
+        ] {
+            let import = import(pattern);
+            assert!(import.is_match(inside), "{pattern}");
+            assert!(!import.is_match(outside), "{pattern}");
+        }
+    }
 }

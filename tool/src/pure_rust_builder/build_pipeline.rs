@@ -474,6 +474,7 @@ impl BuildPipeline {
         let builder = AbiLanguageBuilder::new(&self.grammar, parse_table);
         // The intermediate form indexes its entries with u16. The generated
         // module does not, so a larger grammar is packed from the automaton.
+        let limit = usize::from(u16::MAX);
         let entries: usize = parse_table
             .action_table
             .iter()
@@ -487,7 +488,6 @@ impl BuildPipeline {
             .flat_map(|row| row.chunk_by(|a, b| a == b))
             .map(|run| run.len().min(2))
             .sum();
-        let limit = usize::from(u16::MAX);
         if self.options.compress_tables && (entries > limit || goto_words > limit) {
             Ok(builder.with_packed_states().try_generate_for_module()?)
         } else if self.options.compress_tables {

@@ -81,7 +81,15 @@ module.exports = grammar({
       $.selector,
       $.record,
       $.parenthesized,
+      $.flag,
     ),
+    // A string alias is anonymous, also where a node kind has the same name.
+    flag: $ => seq('@', choice(
+      alias('on', 'switch'),
+      alias('off', $.switch),
+      alias('return', 'true'),
+      alias('else', $.true),
+    )),
     parenthesized: $ => seq('(', $.expression, ')'),
     unary_expression: $ => prec(PREC.unary, seq(
       field('operator', choice('-', '!')),
