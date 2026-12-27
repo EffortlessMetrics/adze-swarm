@@ -15,9 +15,12 @@ Check this table before you design a grammar around a scanner.
 
 | Path | External scanners |
 | --- | --- |
-| Generated `grammar::parse()` and `grammar::parse_document()` | **Not connected.** `#[adze::external]` declares the token and its place in the parse table. The generated language contains no scanner callbacks, and the generated functions never read the scanner registry. |
+| Generated functions with `pure-rust` | **Not connected.** `#[adze::external]` declares the token and its place in the parse table. The generated language contains no scanner callbacks. |
+| Generated `parse()` with a Tree-sitter backend | Links a native scanner from your crate. See [Tree-sitter builds](#use-a-native-scanner-in-a-tree-sitter-build). |
 | `adze::parser_v4::Parser`, built from an IR grammar and a parse table | Uses the scanner registered under the parser's language name. |
 | `ExternalScannerRuntime`, for testing one scanner | Runs the scanner you pass to it. |
+
+Generated functions never read the scanner registry on any backend.
 
 `parser_v4` can't use a token of length zero. It drops the token and skips
 one byte of input. A scanner that emits `INDENT` or `DEDENT` without
@@ -53,7 +56,7 @@ impl ExternalScanner for NestedComments {
         let mut length = 0;
         let mut depth = 0;
         loop {
-            // Peek before advancing, so a failed match consumes nothing.
+            // Peek first, so text that doesn't start a comment isn't consumed.
             let step = match (lexer.lookahead(), lexer.lookahead_n(1)) {
                 (Some(b'('), Some(b'*')) => {
                     depth += 1;
@@ -94,7 +97,11 @@ Four rules apply to every scanner.
   token if it doesn't match. `length` is the number of bytes in the token and
   must be greater than zero.
 - **Return `None` when the text doesn't match.** Use `lookahead_n` to look
-  further ahead without consuming input.
+  further ahead without consuming input. A scan can also fail after it has
+  advanced: this sample reaches the end of an unfinished comment first.
+  `parser_v4` then continues from where the scan began.
+  `ExternalScannerRuntime` doesn't move the lexer back, so discard that lexer
+  or restore its position yourself.
 - **Save everything you remember.** `ExternalScannerRuntime` calls
   `deserialize` before each scan and `serialize` after an accepted token. `parser_v4` calls neither. It keeps one scanner for the life of the
   parser, so state from a failed scan or an earlier input stays in it. A
@@ -231,11 +238,26 @@ pub struct Indent;
 ```
 
 The [external word example](../../example/src/external_word_example.rs)
-declares three such tokens. Because generated parsers have no scanner
-callbacks yet, no input can produce them. The example tests how the parser
-reports bad input around them.
+declares three such tokens and has no scanner, so no input can produce them.
+It tests how the `pure-rust` parser reports bad input around them.
 
-## Use a C scanner
+## Use a native scanner in a Tree-sitter build
+
+The `tree-sitter-standard` and `tree-sitter-c2rust` features compile a
+generated C parser. The build tool adds the first scanner it finds at one of
+these paths in your crate:
+
+- `src/scanner.c`, `src/scanner.cc` or `src/scanner.cpp`
+- the same file names in `src/scanner/`
+
+Write it as an ordinary Tree-sitter scanner. Its five functions start with
+`tree_sitter_<grammar name>_external_scanner_`, and tokens use the slot
+numbers from the grammar's declaration order. No registration is needed.
+
+One crate has one such file. A second grammar in the same crate would get the
+same scanner source, so give each grammar with a scanner its own crate.
+
+## Register a C scanner
 
 `adze::scanner_registry::register_c_scanner` accepts the five callbacks of a
 Tree-sitter scanner in a `TSExternalScannerData`, and the symbol ID of each
@@ -250,7 +272,7 @@ show complete callbacks and the lexer they receive.
 
 | Observation | What to check |
 | --- | --- |
-| The scanner never runs | The generated `parse()` doesn't call scanners. With `parser_v4::Parser`, compare the registered name to the parser's language name. |
+| The scanner never runs | Generated `pure-rust` functions don't call scanners. In a Tree-sitter build, check the file's path and function names. With `parser_v4::Parser`, compare the registered name to the parser's language name. |
 | The scanner runs and the parser ignores the token | A Rust scanner must return the symbol ID from the grammar, not the slot in `valid_symbols`. Check that `length` is greater than zero. |
 | The standalone test passes and the registered parse fails | The scanner may return the slot. `ExternalScannerRuntime` accepts it and `parser_v4` doesn't. |
 | A token is recognized once and then missed | With `parser_v4`, look for state left from an earlier scan. With `ExternalScannerRuntime`, check that `deserialize` restores every field that `serialize` wrote. |
