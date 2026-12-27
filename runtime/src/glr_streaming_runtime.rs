@@ -9,7 +9,7 @@ use crate::glr_parser::{
     compare_subtrees, subtree_selection_key,
 };
 use crate::glr_streaming_internal_lexer::{
-    CandidateError, StreamingInternalLexError, driver_candidate,
+    CandidateError, Extras, StreamingInternalLexError, driver_candidate,
 };
 use crate::glr_streaming_lex_contract::{
     fixed_mode_bridge_uses_only_state_zero_lex_mode,
@@ -258,6 +258,16 @@ fn parse_streaming_inner(
     let mut driver = Driver::new(&parse_table);
     let mut lex_failure_pos = None;
     let mut invalid_candidate = None;
+    let external_scanner = language
+        .external_scanner
+        .scan
+        .map(|_| make_generated_external_streaming_scanner(language));
+    // A scanner may recognize a token right after a comment, so the driver
+    // has to see each extra. Only its branch scanner takes them as tokens.
+    let extras = match &external_scanner {
+        Some(scanner) if scanner.snapshot().is_ok() => Extras::Return,
+        _ => Extras::Skip,
+    };
     let internal_lexer = |source: &str, pos, mode| {
         // An ordinary no-match in one mode can be superseded by another
         // candidate. Invalid ABI output cannot establish trustworthy
@@ -265,7 +275,7 @@ fn parse_streaming_inner(
         if invalid_candidate.is_some() {
             return None;
         }
-        match driver_candidate(language, source, pos, mode) {
+        match driver_candidate(language, source, pos, mode, extras) {
             Ok(token) => {
                 lex_failure_pos = None;
                 Some(token)
@@ -285,7 +295,8 @@ fn parse_streaming_inner(
     crate::__private::engine_observation::record(
         crate::__private::engine_observation::Event::StreamingInput,
     );
-    let result = parse_with_optional_external_scanner(&mut driver, input, language, internal_lexer);
+    let result =
+        parse_with_optional_external_scanner(&mut driver, input, external_scanner, internal_lexer);
     if let Some((checkpoint, error)) = invalid_candidate {
         failure.checkpoint = checkpoint;
         return Err(GlrError::Lex(error.to_string()));
@@ -512,14 +523,13 @@ fn scan_candidate_isolated(
 fn parse_with_optional_external_scanner<L>(
     driver: &mut Driver<'_>,
     input: &str,
-    language: &'static TSLanguage,
+    external_scanner: Option<GeneratedExternalStreamingScanner<'_>>,
     internal_lexer: L,
 ) -> Result<adze_glr_core::Forest, GlrError>
 where
     L: FnMut(&str, usize, LexMode) -> Option<adze_glr_core::ts_lexer::NextToken>,
 {
-    if language.external_scanner.scan.is_some() {
-        let mut external_scanner = make_generated_external_streaming_scanner(language);
+    if let Some(mut external_scanner) = external_scanner {
         // Clean-state capture (#931): snapshot once at creation so a failed
         // parse can reset before surfacing the error. `None`
         // (unserializable state) skips the reset; the per-candidate

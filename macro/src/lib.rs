@@ -175,14 +175,43 @@ pub fn repeat(
 /// Declare a token supplied by an external scanner.
 ///
 /// A declaration such as `#[adze::external] pub struct Indent;` only names the
-/// token. The application must also provide scanner logic that recognizes it.
+/// token. Name the scanner that recognizes it with
+/// [`external_scanner`](macro@external_scanner).
 /// For a literal or pattern, use [`leaf`](macro@leaf).
+///
+/// A rule with a field of this type requires the token. A token that no rule
+/// uses, or one that is also marked [`extra`](macro@extra), can appear
+/// between any other tokens.
 #[proc_macro_attribute]
 pub fn external(
     _attr: proc_macro::TokenStream,
     item: proc_macro::TokenStream,
 ) -> proc_macro::TokenStream {
     item
+}
+
+/// Name the Rust scanner for a grammar's [`external`](macro@external) tokens.
+///
+/// Experimental. Put a type alias in the grammar module. The type needs
+/// `Default` and `adze::external_scanner::ExternalScanner`. Its `scan` gets one
+/// `valid_symbols` entry per external token, in declaration order, and
+/// `ScanResult::symbol` is an index into that slice.
+///
+/// ```rust,ignore
+/// #[adze::external_scanner]
+/// type Scanner = crate::scanner::IndentScanner;
+/// ```
+///
+/// Only the pure-Rust backend uses this scanner. A Tree-sitter backend needs
+/// a C scanner in `src/scanner.c`.
+#[proc_macro_attribute]
+pub fn external_scanner(
+    _attr: proc_macro::TokenStream,
+    item: proc_macro::TokenStream,
+) -> proc_macro::TokenStream {
+    // A Tree-sitter build never reads the alias.
+    let item = proc_macro2::TokenStream::from(item);
+    quote::quote! { #[allow(dead_code)] #item }.into()
 }
 
 /// Mark the word token used to distinguish keywords from identifiers.

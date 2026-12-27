@@ -11,7 +11,7 @@
 use proc_macro2::TokenStream;
 use quote::quote;
 
-use super::{AbiLanguageBuilder, LanguageCounts};
+use super::{AbiLanguageBuilder, LanguageCounts, ScannerSource};
 
 /// The three `TokenStream` fragments needed for the alias-table portion of
 /// the generated language module: the static-array definitions, and the two
@@ -27,9 +27,7 @@ impl<'a> AbiLanguageBuilder<'a> {
     /// struct literal placed into `TSLanguage`.
     ///
     /// When the grammar has no external tokens both fragments are empty/null.
-    /// Otherwise the hooks reach a C scanner, or the Rust scanner registered
-    /// under the grammar's name when a parse starts. Without either one, no
-    /// external token is ever recognized.
+    /// Otherwise the hooks reach the scanner that [`ScannerSource`] selects.
     pub(super) fn build_external_scanner_pieces(&self) -> (TokenStream, TokenStream) {
         if self.grammar.externals.is_empty() {
             return (
@@ -56,10 +54,9 @@ impl<'a> AbiLanguageBuilder<'a> {
         // A callback reports slots from one, so its map has a reserved entry.
         let mut result_symbols = vec![0];
         result_symbols.extend(scanner_gen.generate_symbol_map());
-        let (hooks, functions) = if self.c_scanner {
-            self.c_scanner_hooks()
-        } else {
-            self.registered_scanner_hooks()
+        let (hooks, functions) = match self.scanner {
+            ScannerSource::C => self.c_scanner_hooks(),
+            ScannerSource::Registered | ScannerSource::Rust(_) => self.rust_scanner_hooks(),
         };
 
         let scanner_struct = quote! {
@@ -80,21 +77,28 @@ impl<'a> AbiLanguageBuilder<'a> {
         )
     }
 
-    /// Hooks for the scanner registered under the grammar's name at run time.
-    fn registered_scanner_hooks(&self) -> (TokenStream, TokenStream) {
-        let name = &self.grammar.name;
+    /// Hooks for a Rust scanner that the grammar names, or else for the one
+    /// registered under the grammar's name at run time.
+    fn rust_scanner_hooks(&self) -> (TokenStream, TokenStream) {
         let slots = self.grammar.externals.len();
+        let create = if let ScannerSource::Rust(scanner) = &self.scanner {
+            let scanner = quote::format_ident!("{scanner}");
+            quote! { create::<#scanner>(#slots) }
+        } else {
+            let name = &self.grammar.name;
+            quote! { create_registered(#name, #slots) }
+        };
         (
             quote! {
                 create: Some(__adze_scanner_create),
-                destroy: Some(adze::__private::scanner_hooks::destroy_registered),
-                scan: Some(adze::__private::scanner_hooks::scan_registered),
-                serialize: Some(adze::__private::scanner_hooks::serialize_registered),
-                deserialize: Some(adze::__private::scanner_hooks::deserialize_registered),
+                destroy: Some(adze::__private::scanner_hooks::destroy_rust),
+                scan: Some(adze::__private::scanner_hooks::scan_rust),
+                serialize: Some(adze::__private::scanner_hooks::serialize_rust),
+                deserialize: Some(adze::__private::scanner_hooks::deserialize_rust),
             },
             quote! {
                 unsafe extern "C" fn __adze_scanner_create() -> *mut ::core::ffi::c_void {
-                    adze::__private::scanner_hooks::create_registered(#name, #slots)
+                    adze::__private::scanner_hooks::#create
                 }
             },
         )

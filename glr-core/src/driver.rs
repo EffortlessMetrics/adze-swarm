@@ -888,6 +888,25 @@ impl<'t> Driver<'t> {
                 inserts_at_pos = 0;
             }
 
+            // Beside a branch scanner, the lexer returns extras one by one
+            // so that every stack can scan again after each of them.
+            if branch_capable && token_end > pos && self.declared_extra(token_sym) {
+                let tops = state.head_states()?;
+                let passes = |&top: &StateId| {
+                    leaf_actions(self.tables.actions(top, token_sym)).any(|action| {
+                        matches!(*action, Action::Shift(to)
+                            if self.automatic_extra_shift(top, token_sym, to))
+                    })
+                };
+                if branch_posts.values().all(|(token, _)| *token != lookahead)
+                    && tops.iter().all(passes)
+                {
+                    pos = token_end;
+                    zero_width_shifts = 0;
+                    continue;
+                }
+            }
+
             // Keep the heads with their pre-scan snapshots. Recovery re-lexes
             // here if no stack shifts the token, and must not commit its
             // speculative scanner advance.

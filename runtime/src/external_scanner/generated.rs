@@ -3,7 +3,7 @@
 //! Both native engines run a scanner through [`LanguageScanner`]. A scanner
 //! callback receives a `lex::TsLexer` whose `data` points at a [`ScanCursor`].
 //! Generated modules install the callbacks from [`hooks`], which translate
-//! that lexer for a Tree-sitter C scanner or a registered Rust scanner.
+//! that lexer for a Tree-sitter C scanner or a Rust scanner.
 
 use crate::lex::TsLexer;
 use crate::pure_parser::TSLanguage;
@@ -237,9 +237,9 @@ impl Drop for LanguageScanner<'_> {
 /// Callbacks that generated modules place in `TSLanguage::external_scanner`.
 pub mod hooks {
     use super::ScanCursor;
-    use crate::external_scanner::Lexer;
+    use crate::external_scanner::{ExternalScanner, Lexer};
     use crate::lex::TsLexer;
-    use crate::scanner_registry::{self, DynExternalScanner};
+    use crate::scanner_registry::{self, DynExternalScanner, RustScannerWrapper};
     use core::ffi::{c_char, c_void};
 
     /// `TSLexer` from Tree-sitter's `parser.h`.
@@ -379,7 +379,7 @@ pub mod hooks {
         true
     }
 
-    struct Registered {
+    struct RustScanner {
         scanner: Box<dyn DynExternalScanner>,
         slots: usize,
     }
@@ -392,16 +392,29 @@ pub mod hooks {
             .unwrap_or_else(|error| error.into_inner())
             .create_scanner(language);
         scanner.map_or(core::ptr::null_mut(), |scanner| {
-            Box::into_raw(Box::new(Registered { scanner, slots })).cast()
+            into_payload(scanner, slots)
         })
     }
 
+    /// Create the scanner that a grammar names with `#[adze::external_scanner]`.
+    pub fn create<S>(slots: usize) -> *mut c_void
+    where
+        S: ExternalScanner + Default + 'static,
+    {
+        let scanner = S::default();
+        into_payload(Box::new(RustScannerWrapper { scanner }), slots)
+    }
+
+    fn into_payload(scanner: Box<dyn DynExternalScanner>, slots: usize) -> *mut c_void {
+        Box::into_raw(Box::new(RustScanner { scanner, slots })).cast()
+    }
+
     /// # Safety
-    /// `payload` must come from [`create_registered`] and must not be used again.
-    pub unsafe extern "C" fn destroy_registered(payload: *mut c_void) {
+    /// `payload` must come from [`create`] or [`create_registered`] and must not be used again.
+    pub unsafe extern "C" fn destroy_rust(payload: *mut c_void) {
         if !payload.is_null() {
-            // SAFETY: `create_registered` allocated the payload with `Box`.
-            drop(unsafe { Box::from_raw(payload.cast::<Registered>()) });
+            // SAFETY: the create functions allocate the payload with `Box`.
+            drop(unsafe { Box::from_raw(payload.cast::<RustScanner>()) });
         }
     }
 
@@ -439,13 +452,13 @@ pub mod hooks {
         }
     }
 
-    /// Run a registered Rust scanner. Its result names a scanner slot, and
+    /// Run a Rust scanner. Its result names a scanner slot, and
     /// its length covers everything from the scan position, padding included.
     ///
     /// # Safety
-    /// `payload` must come from [`create_registered`]. `lexer` and `valid`
+    /// `payload` must come from [`create`] or [`create_registered`]. `lexer` and `valid`
     /// must be the arguments of a native scan callback.
-    pub unsafe extern "C" fn scan_registered(
+    pub unsafe extern "C" fn scan_rust(
         payload: *mut c_void,
         lexer: *mut c_void,
         valid: *const bool,
@@ -454,7 +467,7 @@ pub mod hooks {
         // SAFETY: the caller guarantees the origin of both pointers. The mask
         // has a reserved entry followed by one entry per slot.
         let (registered, cursor, valid) = unsafe {
-            let Some(registered) = payload.cast::<Registered>().as_mut() else {
+            let Some(registered) = payload.cast::<RustScanner>().as_mut() else {
                 return false;
             };
             let Some(cursor) = ScanCursor::from_lexer(native) else {
@@ -480,11 +493,11 @@ pub mod hooks {
     }
 
     /// # Safety
-    /// `payload` must come from [`create_registered`] and `buffer` must hold
+    /// `payload` must come from [`create`] or [`create_registered`] and `buffer` must hold
     /// 1024 bytes. A longer state reports its length without being written.
-    pub unsafe extern "C" fn serialize_registered(payload: *mut c_void, buffer: *mut u8) -> u32 {
+    pub unsafe extern "C" fn serialize_rust(payload: *mut c_void, buffer: *mut u8) -> u32 {
         // SAFETY: the caller guarantees the payload's origin.
-        let Some(registered) = (unsafe { payload.cast::<Registered>().as_ref() }) else {
+        let Some(registered) = (unsafe { payload.cast::<RustScanner>().as_ref() }) else {
             return 0;
         };
         let mut state = Vec::new();
@@ -497,16 +510,16 @@ pub mod hooks {
     }
 
     /// # Safety
-    /// `payload` must come from [`create_registered`] and `buffer` must hold
+    /// `payload` must come from [`create`] or [`create_registered`] and `buffer` must hold
     /// `length` bytes unless `length` is zero.
-    pub unsafe extern "C" fn deserialize_registered(
+    pub unsafe extern "C" fn deserialize_rust(
         payload: *mut c_void,
         buffer: *const u8,
         length: u32,
     ) {
         // SAFETY: the caller guarantees both pointers.
         unsafe {
-            let Some(registered) = payload.cast::<Registered>().as_mut() else {
+            let Some(registered) = payload.cast::<RustScanner>().as_mut() else {
                 return;
             };
             let state = if length == 0 {
