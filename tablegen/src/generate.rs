@@ -329,14 +329,34 @@ impl LanguageBuilder {
         vec![0xFFFE; table_size] // Fill with error actions for now
     }
 
-    /// Generate Rust code for the Language
+    /// Generate Rust code that defines `language()`, which returns the language.
+    ///
+    /// Include the output in a module that imports
+    /// `adze::pure_parser::TSLanguage`. The output of
+    /// [`AbiLanguageBuilder::try_generate_for_module`](crate::AbiLanguageBuilder::try_generate_for_module)
+    /// sits in a private module, so its names and imports stay apart from yours.
+    /// A grammar and table that it refuses produce a `compile_error!` with the
+    /// reason. Call it directly to handle the error.
     pub fn generate_language_code(&self) -> TokenStream {
-        quote! {
-            // Placeholder for Language code generation
-            pub fn language() -> *const TSLanguage {
-                std::ptr::null()
-            }
-        }
+        crate::AbiLanguageBuilder::new(&self.grammar, &self.parse_table)
+            .try_generate_for_module()
+            .map(|module| {
+                quote! {
+                    #[allow(dead_code)]
+                    mod adze_generated_language {
+                        #module
+                    }
+
+                    /// Return a pointer to the static Adze language.
+                    pub fn language() -> *const TSLanguage {
+                        &adze_generated_language::LANGUAGE
+                    }
+                }
+            })
+            .unwrap_or_else(|error| {
+                let message = format!("cannot generate `{}`: {error}", self.grammar.name);
+                quote! { compile_error!(#message); }
+            })
     }
 }
 
@@ -802,12 +822,35 @@ mod tests {
         let parse_table = create_test_parse_table();
         let builder = LanguageBuilder::new(grammar, parse_table);
 
-        let code = builder.generate_language_code();
-        let code_str = code.to_string();
+        // This table does not match the grammar. The reason must reach the
+        // user's build instead of a null language.
+        let code = builder.generate_language_code().to_string();
+        assert!(code.starts_with("compile_error !"), "{code}");
+        assert!(code.contains("cannot generate `test`"), "{code}");
+    }
 
-        // Check for key elements
-        assert!(code_str.contains("language"));
-        assert!(code_str.contains("TSLanguage"));
+    #[test]
+    fn generated_language_code_is_the_admitted_module() {
+        let mut grammar = adze_ir::builder::GrammarBuilder::new("numbers")
+            .token("number", "0")
+            .rule("value", vec!["number"])
+            .start("value")
+            .build();
+        let sets = adze_glr_core::FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+        let table = adze_glr_core::build_lr1_automaton(&grammar, &sets)
+            .unwrap()
+            .normalize_eof_to_zero()
+            .with_detected_goto_indexing();
+
+        let expected = crate::AbiLanguageBuilder::new(&grammar, &table)
+            .try_generate_for_module()
+            .unwrap()
+            .to_string();
+        let code = LanguageBuilder::new(grammar, table)
+            .generate_language_code()
+            .to_string();
+        assert!(code.contains(&expected), "{code}");
+        assert!(code.contains("pub fn language () -> * const TSLanguage"));
     }
 
     #[test]

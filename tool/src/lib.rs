@@ -1195,6 +1195,7 @@ mod traced_failure_tests {
                 watched = true;
                 Ok(())
             },
+            |_| {},
         )
         .unwrap_err();
         assert!(watched);

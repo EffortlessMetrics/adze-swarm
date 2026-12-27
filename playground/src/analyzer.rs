@@ -1,21 +1,33 @@
 // Grammar analyzer for the adze playground
 
-use crate::{Ambiguity, AnalysisResult, Conflict, GrammarStats, Suggestion, SuggestionLevel};
+use crate::{AnalysisResult, Conflict, ConflictKind, GrammarStats, Suggestion, SuggestionLevel};
+use adze_glr_core::conflict_inspection::{ConflictType, count_conflicts};
+use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
 use adze_ir::{Grammar, Symbol, SymbolId};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::collections::HashSet;
 
 /// Analyze a grammar and return insights
 pub fn analyze_grammar(grammar: &Grammar) -> Result<AnalysisResult> {
     let stats = compute_stats(grammar);
-    let conflicts = detect_conflicts(grammar)?;
-    let ambiguities = detect_ambiguities(grammar);
-    let suggestions = generate_suggestions(grammar, &stats, &conflicts);
+    let (conflicts, failure) = match detect_conflicts(grammar) {
+        Ok(conflicts) => (conflicts, None),
+        Err(error) => (vec![], Some(error)),
+    };
+    let mut suggestions = generate_suggestions(grammar, &stats, &conflicts);
+    if let Some(error) = failure {
+        // An empty list would otherwise read as "no conflicts".
+        suggestions.push(Suggestion {
+            level: SuggestionLevel::Error,
+            message: format!("Conflicts were not checked: {error:#}"),
+            rule: None,
+        });
+    }
 
     Ok(AnalysisResult {
         grammar_stats: stats,
         conflicts,
-        ambiguities,
+        ambiguities: vec![],
         suggestions,
     })
 }
@@ -155,42 +167,29 @@ fn collect_terminals(symbol: &Symbol, terminals: &mut HashSet<String>) {
     }
 }
 
-fn detect_conflicts(_grammar: &Grammar) -> Result<Vec<Conflict>> {
-    // This would integrate with the GLR parser builder to detect actual conflicts
-    // For now, return a placeholder
-    Ok(vec![])
-}
+/// Build the parse table and list every cell with more than one action.
+fn detect_conflicts(grammar: &Grammar) -> Result<Vec<Conflict>> {
+    let mut grammar = grammar.clone();
+    let sets = FirstFollowSets::compute_normalized(&mut grammar)
+        .context("could not compute FIRST and FOLLOW sets")?;
+    let table = build_lr1_automaton(&grammar, &sets).context("could not build the parse table")?;
 
-fn detect_ambiguities(_grammar: &Grammar) -> Vec<Ambiguity> {
-    let ambiguities = Vec::new();
-
-    // Detect common ambiguity patterns
-    for (_symbol_id, rules) in &_grammar.rules {
-        // Check for ambiguous operator precedence
-        for _rule in rules {
-            // For now, skip ambiguity detection
-            // In the future, this would analyze rule patterns
-        }
+    let mut conflicts = Vec::new();
+    for detail in count_conflicts(&table).conflict_details {
+        let kind = match detail.conflict_type {
+            ConflictType::ShiftReduce => ConflictKind::ShiftReduce,
+            // `Mixed` is what is left over, such as accepting versus reducing.
+            // Accepting completes the start rule, so it is a choice of reductions.
+            ConflictType::ReduceReduce | ConflictType::Mixed => ConflictKind::ReduceReduce,
+        };
+        conflicts.push(Conflict {
+            kind,
+            state: usize::from(detail.state.0),
+            symbol: detail.symbol_name.clone(),
+            description: detail.to_string(),
+        });
     }
-
-    ambiguities
-}
-
-#[allow(dead_code)]
-fn is_potentially_ambiguous(_symbol: &Symbol) -> bool {
-    // For now, just return false
-    // In the future, this would analyze expression patterns
-    false
-}
-
-#[allow(dead_code)]
-fn generate_ambiguous_example(rule_name: &str) -> String {
-    // Generate example based on common patterns
-    match rule_name {
-        "expression" | "expr" => "1 + 2 * 3".to_string(),
-        "statement" | "stmt" => "if (a) if (b) c else d".to_string(),
-        _ => "a b c".to_string(),
-    }
+    Ok(conflicts)
 }
 
 fn generate_suggestions(
@@ -251,4 +250,59 @@ fn generate_suggestions(
     }
 
     suggestions
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use adze_ir::builder::GrammarBuilder;
+
+    fn sums() -> GrammarBuilder {
+        GrammarBuilder::new("sums")
+            .token("number", "0")
+            .token("plus", "+")
+            .rule("sum", vec!["number"])
+            .start("sum")
+    }
+
+    #[test]
+    fn ambiguous_grammar_reports_its_conflict() {
+        let grammar = sums().rule("sum", vec!["sum", "plus", "sum"]).build();
+        let analysis = analyze_grammar(&grammar).unwrap();
+        assert_eq!(analysis.conflicts.len(), 1, "{:?}", analysis.conflicts);
+        let conflict = &analysis.conflicts[0];
+        assert!(matches!(conflict.kind, ConflictKind::ShiftReduce));
+        assert_eq!(conflict.symbol, "plus");
+        assert!(
+            analysis
+                .suggestions
+                .iter()
+                .any(|suggestion| suggestion.message.contains("1 conflicts detected"))
+        );
+    }
+
+    #[test]
+    fn unambiguous_grammar_reports_no_conflict() {
+        let grammar = sums().rule("sum", vec!["sum", "plus", "number"]).build();
+        let analysis = analyze_grammar(&grammar).unwrap();
+        assert!(analysis.conflicts.is_empty(), "{:?}", analysis.conflicts);
+        assert!(
+            !analysis
+                .suggestions
+                .iter()
+                .any(|suggestion| suggestion.message.contains("not checked"))
+        );
+    }
+
+    #[test]
+    fn grammar_without_a_table_says_conflicts_were_not_checked() {
+        let analysis = analyze_grammar(&Grammar::default()).unwrap();
+        assert!(analysis.conflicts.is_empty());
+        assert!(
+            analysis
+                .suggestions
+                .iter()
+                .any(|suggestion| suggestion.message.contains("Conflicts were not checked"))
+        );
+    }
 }

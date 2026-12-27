@@ -1,44 +1,22 @@
-//! Simple example showing the Tree-sitter-compatible API
+//! Parse two inputs with the Tree-sitter-shaped API.
+//!
+//! The language accepts exactly `ab`. The second input shows how a repaired
+//! tree differs from a clean one.
 
-use adze_runtime::{Parser, test_helpers::stub_language};
+use adze_runtime::{ParseError, Parser, test_helpers::linear_token_language};
 
-fn main() {
-    // Create a parser
+fn main() -> Result<(), ParseError> {
+    // A real language would come from a generated crate.
     let mut parser = Parser::new();
+    parser.set_language(linear_token_language("ab", &["a", "b"]))?;
 
-    // In a real scenario, you'd load a language from a generated crate
-    // For now, we build a stub language
-    let language = stub_language();
-
-    // Set the language
-    parser
-        .set_language(language)
-        .expect("Failed to set language");
-
-    // Parse some input (will return a stub tree for now)
-    let input = "def hello():\n    print('Hello, world!')";
-    match parser.parse_utf8(input, None) {
-        Ok(tree) => {
-            println!("Parse successful!");
-            println!("Root node: {:?}", tree.root_node());
-
-            // In a real implementation, you could walk the tree
-            let root = tree.root_node();
-            println!("Node kind: {}", root.kind());
-            println!("Byte range: {:?}", root.byte_range());
-            println!("Child count: {}", root.child_count());
-        }
-        Err(e) => {
-            eprintln!("Parse failed: {}", e);
+    for input in ["ab", "a"] {
+        let tree = parser.parse_utf8(input, None)?;
+        let root = tree.root_node();
+        println!("{input:?}: {root:?}, repaired: {}", root.has_error());
+        for child in (0..root.child_count()).filter_map(|index| root.child(index)) {
+            println!("  {child:?}, missing: {}", child.is_missing());
         }
     }
-
-    // Example of incremental parsing (when implemented)
-    println!("\nIncremental parsing example:");
-    let edited_input = "def hello():\n    print('Hello, Rust!')";
-    match parser.parse_utf8(edited_input, None) {
-        // Would pass old_tree in real usage
-        Ok(_tree) => println!("Incremental parse successful!"),
-        Err(e) => eprintln!("Incremental parse failed: {}", e),
-    }
+    Ok(())
 }

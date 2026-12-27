@@ -1259,6 +1259,12 @@ impl<'a> QueryMatcher<'a> {
                 // The longest run failed. Give back its last occurrence.
                 if let Some((end, _)) = frame.occurrences.pop() {
                     search.record_failed_occurrence(frame.at.pattern_idx, end - 1);
+                    // Many terms can each start with a long run and settle
+                    // on a short one. Do not keep all of that storage.
+                    let kept = frame.occurrences.len();
+                    if kept <= frame.occurrences.capacity() / 4 {
+                        frame.occurrences.shrink_to(kept * 2);
+                    }
                 }
                 while frame.occurrences.is_empty() {
                     // Later starts inside the same contiguous run have a subset
