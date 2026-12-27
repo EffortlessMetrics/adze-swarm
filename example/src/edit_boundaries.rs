@@ -69,10 +69,7 @@ pub mod empty_or_tight {
         Parts(Gap, Body),
         /// `ab` needs an exclamation mark.
         #[adze::no_inline]
-        Tight(
-            #[adze::leaf(text = "ab")] (),
-            #[adze::leaf(text = "!")] (),
-        ),
+        Tight(#[adze::leaf(text = "ab")] (), #[adze::leaf(text = "!")] ()),
     }
 
     /// An optional underscore.
