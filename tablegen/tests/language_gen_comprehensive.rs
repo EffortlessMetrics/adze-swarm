@@ -1187,11 +1187,12 @@ fn language_builder_field_count() {
 }
 
 #[test]
-fn language_builder_code_gen_mentions_tslanguage() {
-    let (g, pt) = builder_grammar_and_table();
+fn language_builder_code_gen_defines_the_language() {
+    let (g, pt) = simple_grammar_and_table();
     let builder = LanguageBuilder::new(g, pt);
     let code = builder.generate_language_code().to_string();
     assert!(code.contains("TSLanguage"));
+    assert!(code.contains("fn tree_sitter_simple"));
 }
 
 // ===========================================================================
