@@ -127,6 +127,9 @@ impl<'a> TypedCstGenerator<'a> {
                         .get(&target_ident.to_string())
                         .is_some_and(|fields| !fields.is_empty())
                         .then(|| quote! { projection: target.view(), });
+                    // The name comes from the grammar, not from a constructor.
+                    let lint = (method_ident == "new")
+                        .then(|| quote! { #[allow(clippy::new_ret_no_self)] });
                     let targets = quote! {
                         self.projection.nodes(#field_name)
                             .filter(|target| target.grammar_id().map(|id| id.0) == Some(#target_id))
@@ -136,12 +139,14 @@ impl<'a> TypedCstGenerator<'a> {
                     };
                     if accessor.multiple {
                         quote! {
+                            #lint
                             pub fn #method_ident(&self) -> Vec<#target_ident<'doc>> {
                                 #targets.collect()
                             }
                         }
                     } else {
                         quote! {
+                            #lint
                             pub fn #method_ident(&self) -> Option<#target_ident<'doc>> {
                                 #targets.next()
                             }

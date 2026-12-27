@@ -310,7 +310,12 @@ pub(crate) fn try_generate_lexer_with_table(
         // `*mut TsLexer` for the duration of the call.
         // Candidate matchers run in an immediately-called closure so their
         // `return None` exits only the matcher, not `lexer_fn`.
-        #[allow(clippy::redundant_closure_call)]
+        #[allow(
+            clippy::redundant_closure_call,
+            clippy::bool_comparison,
+            clippy::nonminimal_bool,
+            clippy::overly_complex_bool_expr
+        )]
         unsafe extern "C" fn lexer_fn(
             state_ptr: *mut ::std::ffi::c_void,
             lex_mode: adze::pure_parser::TSLexState,
@@ -848,6 +853,12 @@ fn shared_matchers(modes: &BTreeMap<u16, ModeCandidates>) -> BTreeMap<u16, Token
             let match_expr = generate_match_expr(pattern, None);
             let matcher = quote! {
                 // SAFETY: `lexer` is the live lexer that `lexer_fn` was called with.
+                // Patterns fill in constants, so a comparison can be redundant.
+                #[allow(
+                    clippy::bool_comparison,
+                    clippy::nonminimal_bool,
+                    clippy::overly_complex_bool_expr
+                )]
                 unsafe fn #name(lexer: *mut adze::lex::TsLexer) -> Option<usize> {
                     unsafe { #match_expr }
                 }
