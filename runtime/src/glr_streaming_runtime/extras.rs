@@ -14,7 +14,12 @@ use std::sync::Arc;
 
 /// Extras by start byte. Branches may lex the same bytes more than once.
 #[derive(Default)]
-pub(super) struct SkippedExtras(BTreeMap<usize, (usize, u16)>);
+pub(super) struct SkippedExtras {
+    /// End and, for a visible extra, symbol. The hidden ones are kept because
+    /// they show where the next extra of the same reading starts.
+    spans: BTreeMap<usize, (usize, Option<u16>)>,
+    any_visible: bool,
+}
 
 impl SkippedExtras {
     pub(super) fn record(&mut self, language: &TSLanguage, symbol: u16, span: Range<usize>) {
@@ -24,43 +29,44 @@ impl SkippedExtras {
         // SAFETY: `symbol < symbol_count`, and the metadata array has
         // `symbol_count` entries.
         let visible = unsafe { *language.symbol_metadata.add(usize::from(symbol)) & 0x01 != 0 };
-        if visible {
-            self.0.insert(span.start, (span.end, symbol));
-        }
+        self.any_visible |= visible;
+        self.spans
+            .insert(span.start, (span.end, visible.then_some(symbol)));
     }
 
+    /// The visible extras of the reading that skipped this gap. It has them end
+    /// to end from the start of the gap. An extra that starts inside one of
+    /// them belongs to another reading, which stopped there.
     fn within(&self, gap: Range<usize>) -> impl Iterator<Item = ChildEdge> + '_ {
-        let end = gap.end;
-        // An inverted range would panic. It has no room for an extra.
-        let gap = gap.start..gap.end.max(gap.start);
-        // Another reading can stop inside an extra of this one and find a
-        // different extra there. The reading of this tree has them end to end.
-        let mut free = gap.start;
-        self.0
-            .range(gap)
-            .filter(move |&(&start, &(stop, _))| {
-                let fits = start >= free && stop <= end;
-                if fits {
-                    free = stop;
+        let mut at = if self.any_visible { gap.start } else { gap.end };
+        std::iter::from_fn(move || {
+            while at < gap.end {
+                // Error recovery leaves bytes that are not an extra.
+                let (&start, &(stop, symbol)) = self.spans.range(at..gap.end).next()?;
+                if stop > gap.end {
+                    at = start + 1;
+                    continue;
                 }
-                fits
-            })
-            .map(|(&start, &(stop, symbol))| {
-                ChildEdge::new_without_field(Arc::new(Subtree::new(
-                    SubtreeNode {
-                        symbol_id: SymbolId(symbol),
-                        is_error: false,
-                        byte_range: start..stop,
-                    },
-                    Vec::new(),
-                )))
-            })
+                at = stop.max(start + 1);
+                if let Some(symbol) = symbol {
+                    return Some(ChildEdge::new_without_field(Arc::new(Subtree::new(
+                        SubtreeNode {
+                            symbol_id: SymbolId(symbol),
+                            is_error: false,
+                            byte_range: start..stop,
+                        },
+                        Vec::new(),
+                    ))));
+                }
+            }
+            None
+        })
     }
 
     /// Restore the extras between the children of one node. A child without
     /// text was reduced after the parser had passed the extra, so it follows.
     pub(super) fn between(&self, children: Vec<ChildEdge>) -> Vec<ChildEdge> {
-        if self.0.is_empty() || children.len() < 2 {
+        if !self.any_visible || children.len() < 2 {
             return children;
         }
         let mut result = Vec::with_capacity(children.len());
@@ -114,6 +120,13 @@ impl SkippedExtras {
 mod tests {
     use super::*;
 
+    fn skipped<const N: usize>(spans: [(usize, usize, Option<u16>); N]) -> SkippedExtras {
+        SkippedExtras {
+            spans: spans.map(|(start, end, id)| (start, (end, id))).into(),
+            any_visible: true,
+        }
+    }
+
     #[test]
     fn an_extra_goes_before_the_empty_children_that_follow_it() {
         let child = |range: Range<usize>| {
@@ -126,7 +139,7 @@ mod tests {
                 Vec::new(),
             )))
         };
-        let extras = SkippedExtras([(1, (2, 7)), (3, (4, 7))].into());
+        let extras = skipped([(1, 2, Some(7)), (3, 4, Some(7))]);
         let spans = |children: Vec<ChildEdge>| {
             let children = extras.between(children);
             let node = |edge: &ChildEdge| edge.subtree.node.clone();
@@ -162,18 +175,28 @@ mod tests {
         );
     }
 
-    // `a<b<//*c*/`: one reading takes `<` and a line comment, another takes
-    // `</` and finds a block comment one byte later.
     #[test]
     fn an_extra_inside_another_one_belongs_to_a_different_reading() {
-        let extras = SkippedExtras([(4, (10, 7)), (5, (10, 8)), (10, (12, 8))].into());
-        let found = |gap: Range<usize>| {
+        let found = |extras: &SkippedExtras, gap: Range<usize>| {
             let nodes = extras.within(gap).map(|edge| edge.subtree.node.clone());
             nodes
                 .map(|node| (node.symbol_id.0, node.byte_range))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(found(4..12), [(7, 4..10), (8, 10..12)]);
-        assert_eq!(found(5..12), [(8, 5..10), (8, 10..12)]);
+        // `a<b<//*c*/`: one reading takes `<` and a line comment, another takes
+        // `</` and finds a block comment one byte later.
+        let extras = skipped([(4, 10, Some(7)), (5, 10, Some(8)), (10, 12, Some(8))]);
+        assert_eq!(found(&extras, 4..12), [(7, 4..10), (8, 10..12)]);
+        assert_eq!(found(&extras, 5..12), [(8, 5..10), (8, 10..12)]);
+        // `x</*//*/ //right`: one reading takes `<`, a hidden block comment and
+        // a line comment. Another takes `</*` and a longer line comment.
+        let extras = skipped([
+            (2, 8, None),
+            (4, 16, Some(7)),
+            (8, 9, None),
+            (9, 16, Some(7)),
+        ]);
+        assert_eq!(found(&extras, 2..17), [(7, 9..16)]);
+        assert_eq!(found(&extras, 4..17), [(7, 4..16)]);
     }
 }
