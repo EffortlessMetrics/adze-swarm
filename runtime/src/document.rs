@@ -1920,12 +1920,12 @@ impl ParseDiagnostic {
         }
         #[cfg(all(feature = "pure-rust", feature = "glr"))]
         if self.found.is_none() && self.expected.is_empty() && self.start_byte == self.end_byte {
-            let refusal = crate::errors::ParseError::glr_stack_limit(
-                self.start_byte,
-                adze_glr_core::Driver::MAX_ACTIVE_STACKS,
-            );
-            if self.message == refusal.to_string() {
-                return Some(refusal);
+            use adze_glr_core::Driver;
+            for limit in [Driver::MAX_ACTIVE_STACKS, Driver::MAX_SHARED_LINKS] {
+                let refusal = crate::errors::ParseError::glr_stack_limit(self.start_byte, limit);
+                if self.message == refusal.to_string() {
+                    return Some(refusal);
+                }
             }
         }
         self.native_error()
