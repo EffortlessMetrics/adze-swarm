@@ -877,13 +877,13 @@ fn run_cli() -> Result<()> {
             profile::profile(&sh, profile_type.into(), grammar.into(), size.into(), json)?;
         }
         Commands::SaveBaseline { version } => {
-            baseline::save_baseline(&sh, &version)?;
+            baseline::save_baseline(&proof::workspace_root()?, &version)?;
         }
         Commands::CompareBaseline {
             baseline_version,
             threshold,
         } => {
-            baseline::compare_baseline(&sh, &baseline_version, threshold)?;
+            baseline::compare_baseline(&proof::workspace_root()?, &baseline_version, threshold)?;
         }
         Commands::PerfReceipt {
             profile,
