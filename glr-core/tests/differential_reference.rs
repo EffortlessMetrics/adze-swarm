@@ -579,7 +579,15 @@ fn operator_grouping_matches_precedence_climbing() {
                 .filter(|_| climber.at == input.len())
                 .into_iter()
                 .collect();
-            let found = parse(&table, &input).map_or_else(|_| Vec::new(), |f| clean_trees(&f));
+            let found = match parse(&table, &input) {
+                Ok(forest) => clean_trees(&forest),
+                // These short expressions never need more than the limits. An
+                // aborted parse is not evidence that the input is invalid.
+                Err(error) if error.contains("parse aborted") => {
+                    panic!("seed {seed}, input {input:?}, operators {operators:?}: {error}")
+                }
+                Err(_) => Vec::new(),
+            };
             assert_eq!(
                 found, expected,
                 "seed {seed}, input {input:?}, operators {operators:?}"

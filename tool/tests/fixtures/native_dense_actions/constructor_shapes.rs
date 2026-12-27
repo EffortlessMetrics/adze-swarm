@@ -280,6 +280,15 @@ fn one_named_field_keeps_its_constructor() {
     ] {
         check!(named_field, Item, source, expected);
     }
+    // The wrapper owns the field in the document tree.
+    let document = named_field::parse_document("ab").unwrap();
+    let mut node = document.tree().root();
+    while node.kind_name() != Some("Item_Pair") {
+        node = node.child(0).unwrap();
+    }
+    let inner = node.child(0).unwrap();
+    assert_eq!(inner.kind_name(), Some("Pair"));
+    assert_eq!(inner.field_name(), Some("inner"));
     let errors = named_field::parse("a").unwrap_err();
     assert!(
         !errors

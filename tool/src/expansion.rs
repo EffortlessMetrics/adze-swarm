@@ -664,11 +664,7 @@ impl Precedence {
 ///    reduce/reduce variant identity)
 /// 5. A field plus skipped metadata still needs a named node for extraction.
 /// 6. Default: → inline (enables GLR conflict preservation)
-fn should_inline_variant(
-    attrs: &[Attribute],
-    fields: &Fields,
-    token_types: &HashSet<String>,
-) -> bool {
+fn should_inline_variant(attrs: &[Attribute], fields: &Fields, delegated: Option<&Field>) -> bool {
     // Explicit no_inline and precedence share extraction's wrapper policy.
     if variant_has_explicit_wrapper(attrs) {
         return false;
@@ -683,7 +679,7 @@ fn should_inline_variant(
     // symbol identity. Inlining `Choice::FromA(FromA)` and
     // `Choice::FromB(FromB)` would collapse both alternatives to the same
     // terminal before table generation can preserve the reduce/reduce cell.
-    if single_non_leaf_field(attrs, fields, token_types).is_some() {
+    if delegated.is_some() {
         return false;
     }
 
@@ -768,15 +764,6 @@ fn field_shape(ty: &Type) -> FieldShape {
     } else {
         FieldShape::Single
     }
-}
-
-fn single_field_non_leaf_target_name(
-    attrs: &[Attribute],
-    fields: &Fields,
-    token_types: &HashSet<String>,
-) -> Option<String> {
-    let field = single_non_leaf_field(attrs, fields, token_types)?;
-    type_name(&field.ty)
 }
 
 /// The declared type a field refers to, inside any `Spanned` or `Box`.
@@ -1417,19 +1404,22 @@ fn expand_module(
                     let variant_path = format!("{}_{}", e.ident, v.ident);
 
                     // Determine if this variant should be inlined (ADR-0003)
-                    let inline = should_inline_variant(&v.attrs, &v.fields, &lexical.token_types);
-                    if !inline
-                        && single_non_leaf_field(&v.attrs, &v.fields, &lexical.token_types)
-                            .is_some()
-                    {
-                        wrapper_conflict_set.push(
-                            single_field_non_leaf_target_name(
-                                &v.attrs,
-                                &v.fields,
-                                &lexical.token_types,
-                            )
-                            .unwrap_or_else(|| variant_path.clone()),
+                    let delegated =
+                        single_non_leaf_field(&v.attrs, &v.fields, &lexical.token_types).filter(
+                            |field| {
+                                // The wrapper of a named field must not replace a
+                                // declared type that has the same rule name.
+                                field.ident.is_none()
+                                    || !lexical
+                                        .declared_types
+                                        .as_ref()
+                                        .is_some_and(|declared| declared.contains(&variant_path))
+                            },
                         );
+                    let inline = should_inline_variant(&v.attrs, &v.fields, delegated);
+                    if !inline && let Some(field) = delegated {
+                        wrapper_conflict_set
+                            .push(type_name(&field.ty).unwrap_or_else(|| variant_path.clone()));
                     }
 
                     let first_new_wrapper = lexical.wrappers.len();
@@ -1714,6 +1704,54 @@ mod tests {
             &module,
             "`Elsewhere` is not declared as a struct or enum in this grammar module",
         );
+    }
+
+    #[test]
+    fn test_named_field_wrapper_never_replaces_a_declared_type() {
+        let item: syn::Item = parse_quote! {
+            #[adze::language]
+            pub enum Item {
+                Pair { inner: Item_Pair },
+                X(#[adze::leaf(text = "x")] ()),
+            }
+        };
+        let pair: syn::Item = parse_quote! {
+            pub struct Item_Pair {
+                #[adze::leaf(text = "a")]
+                left: (),
+                #[adze::leaf(text = "b")]
+                right: (),
+            }
+        };
+        for (first, second) in [(&item, &pair), (&pair, &item)] {
+            let module: syn::ItemMod = parse_quote! {
+                #[adze::grammar("collision")]
+                mod grammar { #first #second }
+            };
+            let grammar = generate_grammar(&module).unwrap();
+            let rule = &grammar["rules"]["Item_Pair"];
+            assert_eq!(rule["members"].as_array().map(Vec::len), Some(2), "{rule}");
+        }
+        // Without the declared type the variant gets its own rule.
+        let module: syn::ItemMod = parse_quote! {
+            #[adze::grammar("wrapper")]
+            mod grammar {
+                #[adze::language]
+                pub enum Item {
+                    Pair { inner: Pair },
+                    X(#[adze::leaf(text = "x")] ()),
+                }
+                pub struct Pair {
+                    #[adze::leaf(text = "a")]
+                    left: (),
+                    #[adze::leaf(text = "b")]
+                    right: (),
+                }
+            }
+        };
+        let grammar = generate_grammar(&module).unwrap();
+        let wrapper = grammar["rules"]["Item_Pair"].to_string();
+        assert!(wrapper.contains(r#""name":"Pair""#), "{wrapper}");
     }
 
     #[test]

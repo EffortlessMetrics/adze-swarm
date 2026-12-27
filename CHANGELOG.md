@@ -62,6 +62,12 @@ for publication and install verification.
   `try_extract` and document projections (#1474, #1480). Use the existing
   syntax document for deeper inputs. The legacy `Extract::extract` method
   still panics when conversion fails.
+- A variant with one named field that refers to another rule, such as
+  `Pair { inner: Pair }`, now has its own node in the document tree and
+  `NODE_TYPES.json`. In an enum `Item` it is `Item_Pair`, and the
+  `inner` field belongs to it. Typed conversion of such a variant used to
+  fail. Regenerate parsers together with the updated macro, and update queries
+  that expected the field directly on the enum (#864).
 - **Diagnostics**: true EOF named as end of input, GLR cannot-lex errors point at the offending byte, and expected tokens use friendly names (#1007–#1021)
 - **IR normalization**: total `RuleId`-to-`ProductionId` map, full-symbol-domain helper allocation, and field origins preserved when sequences flatten (#978–#981, #1044–#1054)
 - **CLI project handling**: `adze init` refuses a non-empty destination and validates the project name; `adze test` uses the requested project path (#997, #1023, #1024, #1073, #1092)

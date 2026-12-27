@@ -245,6 +245,11 @@ pub mod optional_tokens {
             #[adze::leaf(text = ";")]
             end: (),
         },
+        #[adze::prec(1)]
+        Last(
+            #[adze::leaf(text = "c")] (),
+            #[adze::leaf(text = "+")] Option<()>,
+        ),
     }
 }
 
@@ -440,6 +445,8 @@ mod tests {
             ("b+;", marks(1, None)),
             ("b+++-;", marks(3, Some(()))),
             ("b-;", marks(0, Some(()))),
+            ("c", Item::Last((), None)),
+            ("c+", Item::Last((), Some(()))),
         ] {
             assert_eq!(
                 optional_tokens::parse(source).unwrap(),
