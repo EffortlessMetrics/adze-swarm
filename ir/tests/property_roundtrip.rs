@@ -14,8 +14,10 @@ use proptest::prelude::*;
 // Strategies for generating arbitrary IR types
 // ---------------------------------------------------------------------------
 
+const INPUT_BASE: u16 = 200;
+
 fn arb_symbol_id() -> impl Strategy<Value = SymbolId> {
-    (0u16..200).prop_map(SymbolId)
+    (0u16..INPUT_BASE).prop_map(SymbolId)
 }
 
 fn arb_field_id() -> impl Strategy<Value = FieldId> {
@@ -61,16 +63,16 @@ fn arb_token() -> impl Strategy<Value = Token> {
         })
 }
 
-fn arb_simple_symbol() -> impl Strategy<Value = Symbol> {
+fn arb_simple_symbol(input_base: u16) -> impl Strategy<Value = Symbol> {
     prop_oneof![
-        arb_symbol_id().prop_map(Symbol::Terminal),
+        arb_symbol_id().prop_map(move |id| Symbol::Terminal(SymbolId(input_base + id.0))),
         arb_symbol_id().prop_map(Symbol::NonTerminal),
         Just(Symbol::Epsilon),
     ]
 }
 
-fn arb_symbol() -> impl Strategy<Value = Symbol> {
-    arb_simple_symbol().prop_recursive(3, 8, 4, |inner| {
+fn arb_symbol(input_base: u16) -> impl Strategy<Value = Symbol> {
+    arb_simple_symbol(input_base).prop_recursive(3, 8, 4, |inner| {
         prop_oneof![
             inner.clone().prop_map(|s| Symbol::Optional(Box::new(s))),
             inner.clone().prop_map(|s| Symbol::Repeat(Box::new(s))),
@@ -119,7 +121,7 @@ fn arb_conflict_declaration() -> impl Strategy<Value = ConflictDeclaration> {
 
 fn arb_rule(lhs: SymbolId) -> impl Strategy<Value = Rule> {
     (
-        prop::collection::vec(arb_symbol(), 1..5),
+        prop::collection::vec(arb_symbol(INPUT_BASE), 1..5),
         prop::option::of(arb_precedence_kind()),
         prop::option::of(arb_associativity()),
         arb_production_id(),
@@ -138,7 +140,7 @@ fn arb_rule(lhs: SymbolId) -> impl Strategy<Value = Rule> {
 
 fn arb_rule_with_fields(lhs: SymbolId) -> impl Strategy<Value = Rule> {
     (
-        prop::collection::vec(arb_symbol(), 1..5),
+        prop::collection::vec(arb_symbol(0), 1..5),
         prop::option::of(arb_precedence_kind()),
         prop::option::of(arb_associativity()),
         arb_production_id(),
@@ -156,8 +158,8 @@ fn arb_rule_with_fields(lhs: SymbolId) -> impl Strategy<Value = Rule> {
         )
 }
 
-/// Generate a grammar with `n` symbols, each with up to `max_rules_per` rules
-/// and tokens registered so symbols are "defined".
+/// Preserve the full symbol range for serialization-only tests. Grammars
+/// that also undergo normalization need disjoint token and rule IDs (#1059).
 fn arb_grammar(max_symbols: usize, max_rules_per: usize) -> impl Strategy<Value = Grammar> {
     (1..=max_symbols).prop_flat_map(move |n| {
         let rule_strats: Vec<_> = (0..n)
@@ -171,7 +173,7 @@ fn arb_grammar(max_symbols: usize, max_rules_per: usize) -> impl Strategy<Value 
             for (i, rules) in all_rules.into_iter().enumerate() {
                 let sid = SymbolId(i as u16);
                 g.tokens.insert(
-                    sid,
+                    SymbolId(INPUT_BASE + sid.0),
                     Token {
                         name: format!("TOK_{i}"),
                         pattern: TokenPattern::String(format!("t{i}")),
@@ -403,7 +405,7 @@ proptest! {
 
     // 17. Symbol → JSON → Symbol roundtrip
     #[test]
-    fn symbol_json_roundtrip(sym in arb_symbol()) {
+    fn symbol_json_roundtrip(sym in arb_symbol(0)) {
         let json = serde_json::to_string(&sym).expect("serialize");
         let rt: Symbol = serde_json::from_str(&json).expect("deserialize");
         prop_assert_eq!(sym, rt);
