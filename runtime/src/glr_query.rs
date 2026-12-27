@@ -1035,7 +1035,10 @@ pub(crate) fn compile_full_string_regex(pattern: &str) -> Result<regex::Regex, r
     // `\A(?:a)|(b)\z`, whose alternatives escape the anchors), turning a
     // user error into a silently wrong matcher.
     regex::Regex::new(pattern)?;
+    // A verbose pattern can end in a comment that swallows the closing group.
+    // The newline ends the comment, and verbose mode ignores it otherwise.
     regex::Regex::new(&format!(r"\A(?:{pattern})\z"))
+        .or_else(|_| regex::Regex::new(&format!("\\A(?:{pattern}\n)\\z")))
 }
 
 /// Query parsing and execution errors

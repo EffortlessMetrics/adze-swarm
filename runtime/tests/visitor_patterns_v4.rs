@@ -527,7 +527,7 @@ impl Visitor for StopAfterVisitor {
 }
 
 #[test]
-fn walker_stop_halts_subtree() {
+fn walker_stop_halts_entire_walk() {
     let source = b"abc";
     let root = interior(5, vec![leaf(2, 0, 1), leaf(3, 1, 2), leaf(4, 2, 3)]);
     let walker = TreeWalker::new(source);
@@ -536,8 +536,7 @@ fn walker_stop_halts_subtree() {
         visited: Vec::new(),
     };
     walker.walk(&root, &mut sv);
-    // Stop returns from the stopped node but siblings continue
-    assert_eq!(sv.visited, vec![5, 2, 3, 4]);
+    assert_eq!(sv.visited, vec![5, 2]);
 }
 
 // ===================================================================

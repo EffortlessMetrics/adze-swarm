@@ -140,6 +140,14 @@ cube of the operand count, instead of one stack for each. Two bounds remain:
 `GlrStackLimit { limit }` carries whichever bound was reached. Declaring
 precedence and associativity removes the ambiguity and the cost.
 
+A rule can begin with an empty symbol and then its own symbol. Any number of
+empty symbols can then precede the next token, so a graph vertex can lie below
+itself. Each reduction still pops a fixed number of symbols, and the forest
+stays acyclic. If a node could contain itself over the same span, the driver
+leaves out that derivation and marks the node. A complete parse that uses a
+marked node has infinitely many trees, and the driver refuses it with
+`parse aborted: reduction cycle`.
+
 ### Streaming rule identity and selected roots
 
 Two rules can have the same left side and width while giving their

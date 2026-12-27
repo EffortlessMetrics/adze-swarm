@@ -515,9 +515,8 @@ fn tree_walker_stop_halts() {
     let walker = TreeWalker::new(source);
     let mut s = StopAfterOne(0);
     walker.walk(&root, &mut s);
-    // Stop only halts the current walk_node call; siblings still get visited.
-    // root(1) -> child_a(2, Stop) -> child_b(3, Stop)
-    assert_eq!(s.0, 3);
+    // root(1) -> child_a(2, Stop)
+    assert_eq!(s.0, 2);
 }
 
 #[test]

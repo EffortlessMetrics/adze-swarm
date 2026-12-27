@@ -403,14 +403,16 @@ fn t27_json_roundtrips_through_serde() {
 }
 
 #[test]
-fn t28_named_entries_have_lowercase_type() {
+fn t28_named_entries_are_the_rules_and_pattern_tokens() {
     let v = build_json_value(two_rule_grammar("28"));
-    for entry in v.as_array().unwrap() {
-        if entry["named"].as_bool() == Some(true) {
-            let t = entry["type"].as_str().unwrap();
-            assert_eq!(t, t.to_lowercase(), "named type should be lowercase: {t}");
-        }
-    }
+    let named: Vec<_> = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["named"] == true)
+        .map(|entry| entry["type"].as_str().unwrap())
+        .collect();
+    assert_eq!(named, ["NUMBER", "expr", "source_file"]);
 }
 
 #[test]
@@ -1038,18 +1040,16 @@ fn t82_right_associativity_produces_valid_json() {
 }
 
 #[test]
-fn t83_extras_do_not_appear_as_named_true() {
+fn t83_visible_extra_is_a_named_kind() {
     let v = build_json_value(extras_grammar("83"));
-    // WS is an extra token; if it appears in the output it should be unnamed
-    for entry in v.as_array().unwrap() {
-        if entry["type"].as_str() == Some("WS") {
-            assert_eq!(
-                entry["named"].as_bool(),
-                Some(false),
-                "extra token WS should not be named:true"
-            );
-        }
-    }
+    // A visible extra keeps its name, like a Tree-sitter `comment`.
+    let extras: Vec<_> = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["type"] == "WS")
+        .collect();
+    assert_eq!(extras, [&serde_json::json!({"type": "WS", "named": true})]);
 }
 
 #[test]

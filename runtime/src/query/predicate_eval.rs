@@ -612,6 +612,9 @@ mod tests {
         // into `\A(?:a)|(b)\z`, whose alternatives escape the anchors. The
         // raw pattern must be validated before wrapping.
         assert!(compile_full_string_regex("a)|(b").is_err());
+        let commented = compile_full_string_regex("(?x)foo | fo # exact (word").unwrap();
+        assert!(commented.is_match("foo") && commented.is_match("fo"));
+        assert!(!commented.is_match("foo\n") && !commented.is_match("food"));
         // Balanced patterns still compile and stay fully anchored.
         let anchored = compile_full_string_regex("a|ab").expect("balanced alternation");
         assert!(anchored.is_match("ab"));

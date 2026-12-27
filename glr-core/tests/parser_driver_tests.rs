@@ -1331,32 +1331,18 @@ fn glr_error_display_other() {
     assert!(err.to_string().contains("misc"));
 }
 
-// At either lookahead, reducing the empty rule at state 0 leads directly
-// back to 0. A second branch reaches a deliberate underflow in state 1, so
-// a regression in cycle detection fails this test without hanging the runner.
+// At either lookahead, reducing the empty rule at state 0 leads directly back
+// to 0, and nothing can ever shift or accept. The driver must notice that the
+// reductions repeat and report the token.
 fn cyclic_reduction_table() -> ParseTable {
-    let branch = vec![Action::Reduce(RuleId(0)), Action::Reduce(RuleId(1))];
-    let trap = vec![Action::Reduce(RuleId(2))];
+    let cycle = vec![Action::Reduce(RuleId(0))];
     make_table(
-        vec![
-            vec![branch.clone(), branch, vec![], vec![]],
-            vec![trap.clone(), trap, vec![], vec![]],
-        ],
+        vec![vec![cycle.clone(), cycle, vec![], vec![]], vec![vec![]; 4]],
         vec![vec![INV, INV, StateId(0), StateId(1)], vec![INV; 4]],
-        vec![
-            ParseRule {
-                lhs: SymbolId(2),
-                rhs_len: 0,
-            },
-            ParseRule {
-                lhs: SymbolId(3),
-                rhs_len: 0,
-            },
-            ParseRule {
-                lhs: SymbolId(3),
-                rhs_len: 2,
-            },
-        ],
+        vec![ParseRule {
+            lhs: SymbolId(2),
+            rhs_len: 0,
+        }],
         SymbolId(3),
         SymbolId(0),
         2,
@@ -1369,8 +1355,9 @@ fn reduction_cycle_before_token_is_refused() {
     let mut driver = Driver::new(&table);
     let result = driver.parse_tokens([(1, 0, 1)]);
     assert!(
-        matches!(result, Err(GlrError::Parse(reason)) if reason.contains("reduction cycle in state 0 on lookahead 1"))
+        matches!(result, Err(GlrError::UnexpectedToken(failure)) if failure.byte_start == 0 && !failure.found_is_eof)
     );
+    assert_eq!(driver.active_stack_limit_failure(), None);
 }
 
 #[test]
@@ -1388,31 +1375,82 @@ fn reduction_cycle_in_streaming_lexer_is_refused() {
         },
         None::<fn(&str, usize, &[bool], _) -> _>,
     );
-    assert!(
-        matches!(result, Err(GlrError::Parse(reason)) if reason.contains("reduction cycle in state 0 on lookahead 1"))
-    );
+    assert!(matches!(result, Err(GlrError::UnexpectedToken(_))));
 }
 
 #[test]
 fn reduction_cycle_at_eof_is_refused() {
     let result = parse_with(&cyclic_reduction_table(), &[]);
-    assert!(
-        matches!(result, Err(GlrError::Parse(reason)) if reason.contains("reduction cycle in state 0 on lookahead 0"))
-    );
+    assert!(matches!(result, Err(GlrError::UnexpectedToken(failure)) if failure.found_is_eof));
 }
 
 #[test]
 fn reduction_unary_cycle_is_refused_without_stack_growth() {
     let mut table = cyclic_reduction_table();
-    // Shift to state 0, then let the first branch replace its top with
-    // the same state forever. Keep the sibling underflow as a fail-safe.
+    // Shift to state 0, then replace its top with the same state forever.
     table.action_table[0][1] = vec![Action::Shift(StateId(0))];
     table.rules[0].rhs_len = 1;
-    table.rules[2].rhs_len = 3;
-    let result = parse_with(&table, &[(1, 0, 1)]);
-    assert!(
-        matches!(result, Err(GlrError::Parse(reason)) if reason.contains("reduction cycle in state 0 on lookahead 0"))
-    );
+    let mut driver = Driver::new(&table);
+    let result = driver.parse_tokens([(1, 0, 1)]);
+    assert!(matches!(result, Err(GlrError::UnexpectedToken(failure)) if failure.found_is_eof));
+    assert_eq!(driver.active_stack_limit_failure(), None);
+}
+
+/// Parse one-letter tokens with a grammar over `a` and `b`.
+fn parse_grammar(rules: &[(&str, &[&str])], input: &str) -> Result<Forest, GlrError> {
+    use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
+    use adze_ir::builder::GrammarBuilder;
+
+    let mut builder = GrammarBuilder::new("cycles")
+        .token("a", "a")
+        .token("b", "b")
+        .start("S");
+    for (lhs, rhs) in rules {
+        builder = builder.rule(lhs, rhs.to_vec());
+    }
+    let mut grammar = builder.build();
+    let ff = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+    let table = build_lr1_automaton(&grammar, &ff).unwrap();
+    let tokens: Vec<_> = input
+        .char_indices()
+        .map(|(at, letter)| {
+            let symbol = grammar.find_symbol_by_name(&letter.to_string()).unwrap();
+            (u32::from(symbol.0), at as u32, at as u32 + 1)
+        })
+        .collect();
+    Driver::new(&table).parse_tokens(tokens)
+}
+
+#[test]
+fn hidden_left_recursion_parses() {
+    // An empty S can precede S any number of times, one for each later b.
+    let rules: [(&str, &[&str]); 3] = [("S", &["S", "S", "b"]), ("S", &["b", "S"]), ("S", &[])];
+    let count = |input: &str| trees(&parse_grammar(&rules, input).unwrap()).len();
+    assert_eq!(count(""), 1);
+    // `b` is `b S` or `S S b`.
+    assert_eq!(count("b"), 2);
+    let forest = parse_grammar(&rules, &"b".repeat(40)).unwrap();
+    assert_eq!(forest.view().span(forest.view().roots()[0]).end, 40);
+    assert!(parse_grammar(&rules, "ba").is_err());
+}
+
+#[test]
+fn infinite_ambiguity_is_refused_only_in_a_complete_parse() {
+    // S derives itself through an empty sibling.
+    let infinite: [(&str, &[&str]); 3] = [("S", &["S", "S"]), ("S", &["a"]), ("S", &[])];
+    let error = parse_grammar(&infinite, "a").err().unwrap().to_string();
+    assert!(error.contains("infinitely many parses"), "{error}");
+
+    // Only the b alternative uses the ambiguous empty symbol.
+    let unused: [(&str, &[&str]); 4] = [
+        ("S", &["E", "b"]),
+        ("S", &["a"]),
+        ("E", &["E", "E"]),
+        ("E", &[]),
+    ];
+    assert_eq!(trees(&parse_grammar(&unused, "a").unwrap()).len(), 1);
+    let error = parse_grammar(&unused, "b").err().unwrap().to_string();
+    assert!(error.contains("reduction cycle"), "{error}");
 }
 
 #[test]
