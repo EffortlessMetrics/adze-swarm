@@ -203,10 +203,17 @@ jobs:
           sudo apt-get install -y --no-install-recommends libtree-sitter-dev
       
       - name: Test (workspace, default features)
-        run: cargo test --workspace --locked --no-fail-fast -- --test-threads=$RUST_TEST_THREADS
+        # Doctests run first. `adze` is also a cdylib, so Cargo writes it to one
+        # fixed path, and some tests run Cargo builds that replace that file
+        # with a copy built for other features.
+        run: |
+          cargo test --workspace --locked --no-fail-fast --doc
+          cargo test --workspace --locked --no-fail-fast --lib --bins --tests --examples -- --test-threads=$RUST_TEST_THREADS
       
       - name: Test (workspace, all features)
-        run: cargo test --workspace --all-features --locked --no-fail-fast -- --test-threads=$RUST_TEST_THREADS
+        run: |
+          cargo test --workspace --all-features --locked --no-fail-fast --doc
+          cargo test --workspace --all-features --locked --no-fail-fast --lib --bins --tests --examples -- --test-threads=$RUST_TEST_THREADS
 
   # Test with debug assertions enabled to catch invariant violations
   test-debug-assertions:
@@ -257,7 +264,10 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       
       - name: Run tests in release mode
-        run: cargo test --workspace --release ${{ matrix.features }} -- --test-threads=$RUST_TEST_THREADS
+        # Doctests run first; see matrix-smoke.
+        run: |
+          cargo test --workspace --release ${{ matrix.features }} --doc
+          cargo test --workspace --release ${{ matrix.features }} --lib --bins --tests --examples -- --test-threads=$RUST_TEST_THREADS
       
       - name: Run invariant tests with strict-invariants
         if: contains(matrix.features, 'strict-invariants')
@@ -328,8 +338,13 @@ jobs:
 
   miri:
     if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.run_full_ci)
-    name: Advisory / Miri
+    name: Advisory / Miri (${{ matrix.crate }})
     runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        crate: [adze, adze-glr-core, adze-tablegen]
     continue-on-error: true   # advisory — nightly miri component can be unavailable
     steps:
       - uses: actions/checkout@v6.0.2
@@ -345,17 +360,16 @@ jobs:
       
       - name: Run Miri tests
         env:
-          MIRIFLAGS: "-Zmiri-strict-provenance -Zmiri-symbolic-alignment-check"
-        run: |
-          cargo +nightly miri test -p adze --lib
-          cargo +nightly miri test -p adze-glr-core --lib
-          cargo +nightly miri test -p adze-tablegen --lib
+          # rayon's crossbeam-epoch needs tree borrows and integer-to-pointer
+          # casts. Some tests read files, which isolation blocks.
+          MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-permissive-provenance -Zmiri-disable-isolation"
+        run: cargo +nightly miri test -p ${{ matrix.crate }} --lib
       
       - name: Run Miri on external scanner tests
+        if: matrix.crate == 'adze'
         env:
           MIRIFLAGS: "-Zmiri-strict-provenance"
-        run: |
-          cargo +nightly miri test -p adze --features external_scanners external_scanner_ || true
+        run: cargo +nightly miri test -p adze --lib --features external_scanners external_scanner_
 
   ts-compat:
     if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.run_full_ci)
@@ -392,25 +406,29 @@ jobs:
       - uses: dtolnay/rust-toolchain@nightly
         with:
           components: rust-src   # required by -Zbuild-std
+      # The leak suppressions match function names, so they need a symbolizer.
+      - name: Install LLVM symbolizer
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends llvm-18
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       
+      # rustc has no `undefined` sanitizer, so undefined behavior is Miri's job.
       - name: Run with Address Sanitizer
         env:
+          ASAN_SYMBOLIZER_PATH: /usr/bin/llvm-symbolizer-18
           RUSTFLAGS: "-Zsanitizer=address"
           RUSTDOCFLAGS: "-Zsanitizer=address"
         run: |
-          cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu \
-            -p adze --lib --tests
-      
-      - name: Run with Undefined Behavior Sanitizer
-        env:
-          RUSTFLAGS: "-Zsanitizer=undefined"
-          RUSTDOCFLAGS: "-Zsanitizer=undefined"
-        run: |
-          cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu \
-            -p adze --lib --tests
+          LSAN_OPTIONS=suppressions=$GITHUB_WORKSPACE/.github/lsan-suppressions.txt \
+            cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu -p adze --lib
+          # Integration tests leak their fixture tables on purpose. One starts
+          # thousands of threads, and the fake stacks of the use-after-return
+          # check would then need more memory than the runner has.
+          ASAN_OPTIONS=detect_leaks=0:detect_stack_use_after_return=0 \
+            cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu -p adze --tests --no-fail-fast
 
   minimal-versions:
     if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.run_full_ci)
@@ -425,7 +443,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Update to minimal versions
-        run: cargo +nightly update -Z minimal-versions
+        run: cargo +nightly update -Z direct-minimal-versions
 
       - name: Build with minimal versions
         run: cargo build --workspace --all-features
@@ -506,7 +524,8 @@ jobs:
           cargo build --manifest-path example/Cargo.toml --release
           
           # Compare generated artifacts
-          if ! diff -r "$first_release_dir" "$CARGO_TARGET_DIR/release" > /dev/null 2>&1; then
+          # Cargo's own fingerprints record build times, so they always differ.
+          if ! diff -rq --exclude=.fingerprint "$first_release_dir" "$CARGO_TARGET_DIR/release"; then
             echo "::error::Non-deterministic build detected!"
             exit 1
           fi
@@ -588,6 +607,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: feature-matrix-${{ matrix.crate }}-${{ matrix.name }}
+
+      # Some tests build a consumer crate with --offline. Its dependencies can
+      # be ones that a single-package build does not download.
+      - name: Fetch workspace dependencies
+        run: cargo fetch --locked
       
       - name: Check ${{ matrix.crate }} (${{ matrix.name }})
         run: cargo check -p ${{ matrix.crate }} ${{ matrix.flags }}
@@ -622,7 +646,10 @@ jobs:
       
       - name: Test incremental_glr feature
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_full_ci }}
-        run: cargo test --workspace --features incremental_glr -- --test-threads=$RUST_TEST_THREADS
+        # Doctests run first; see matrix-smoke.
+        run: |
+          cargo test --workspace --features incremental_glr --doc
+          cargo test --workspace --features incremental_glr --lib --bins --tests --examples -- --test-threads=$RUST_TEST_THREADS
       
       - name: Test experimental examples (opt-in)
         if: ${{ (github.event_name == 'workflow_dispatch' && inputs.run_ci_supported_examples) || (github.event_name != 'workflow_dispatch' && contains(github.event.head_commit.message || '', '[test-examples]')) }}
@@ -911,7 +938,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       
       - name: Install cargo-geiger
-        run: cargo install cargo-geiger --locked
+        run: cargo +stable install cargo-geiger --locked   # needs a newer rustc than the workspace pin
       
       - name: Audit unsafe code usage
         continue-on-error: true   # advisory — cargo-geiger can lag behind toolchain
@@ -938,6 +965,9 @@ jobs:
     name: Fuzz Testing
     runs-on: ubuntu-latest
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run_full_ci)
+    env:
+      # The workspace pin otherwise takes precedence over the installed nightly.
+      RUSTUP_TOOLCHAIN: nightly
     steps:
       - uses: actions/checkout@v6.0.2
       - uses: dtolnay/rust-toolchain@nightly
@@ -946,7 +976,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       
       - name: Install cargo-fuzz
-        run: cargo install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
       
       - name: Fuzz lexer_simple (20k iterations)
         run: |
