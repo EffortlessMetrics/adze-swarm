@@ -1022,6 +1022,7 @@ pub mod grammar {
         Update(Box<UpdateExpression>),
         /// `new Date` without an argument list.
         BareNew(Box<BareNewExpression>),
+        Jsx(Box<JsxElement>),
     }
 
     pub enum BinaryExpression {
@@ -1913,6 +1914,195 @@ pub mod grammar {
     pub struct RegexClassEnd {
         #[adze::leaf(pattern = r"\][^/\\\[\n]*")]
         pub text: String,
+    }
+
+    // ---- JSX ----
+    //
+    // The text between tags follows the same rule as template text: the `>` or
+    // `}` in front of it is part of its token, so that no space or `//` is
+    // skipped. A nested element therefore has its own type. Its last `>` starts
+    // the text of the parent, and the last `>` of an outer element does not.
+
+    pub enum JsxElement {
+        Empty(JsxEmptyElement),
+        Paired(JsxPairedElement),
+    }
+
+    /// `<br />`.
+    pub struct JsxEmptyElement {
+        pub tag: JsxTag,
+        #[adze::leaf(text = "/")]
+        _slash: (),
+        #[adze::leaf(text = ">")]
+        _end: (),
+    }
+
+    pub struct JsxPairedElement {
+        pub start: JsxStart,
+        #[adze::repeat]
+        pub children: Vec<JsxChild>,
+        pub close: JsxClose,
+        #[adze::leaf(text = ">")]
+        _end: (),
+    }
+
+    /// An element or `{expression}` inside another element, with the text
+    /// that follows it.
+    pub enum JsxChild {
+        Empty(JsxEmptyChild),
+        Paired(JsxPairedChild),
+        Expression(JsxExpressionChild),
+    }
+
+    pub struct JsxEmptyChild {
+        pub tag: JsxTag,
+        #[adze::leaf(text = "/")]
+        _slash: (),
+        pub text: JsxText,
+    }
+
+    pub struct JsxPairedChild {
+        pub start: JsxStart,
+        #[adze::repeat]
+        pub children: Vec<JsxChild>,
+        pub close: JsxClose,
+        pub text: JsxText,
+    }
+
+    /// `{value}`, `{...values}`, or `{}` around nothing or a comment.
+    pub struct JsxExpressionChild {
+        #[adze::leaf(text = "{")]
+        _open: (),
+        pub value: Option<Element>,
+        pub text: JsxResume,
+    }
+
+    pub struct JsxStart {
+        pub tag: JsxStartTag,
+        pub text: JsxText,
+    }
+
+    pub enum JsxStartTag {
+        Element(JsxTag),
+        Fragment(JsxFragment),
+    }
+
+    /// The `<` of a fragment `<>`.
+    pub struct JsxFragment {
+        #[adze::leaf(text = "<")]
+        _open: (),
+    }
+
+    pub struct JsxTag {
+        #[adze::leaf(text = "<")]
+        _open: (),
+        pub name: JsxName,
+        #[adze::repeat]
+        pub attributes: Vec<JsxAttribute>,
+    }
+
+    /// `</name`, or `</` for a fragment. The parser does not compare the name
+    /// with the opening tag.
+    // One token, so that the parser knows at the `<` that no child follows.
+    pub struct JsxClose {
+        #[adze::leaf(text = "</")]
+        _open: (),
+        pub name: Option<JsxName>,
+    }
+
+    /// The `>` of a tag and the text after it.
+    pub struct JsxText {
+        #[adze::leaf(pattern = r">[^<>{}]*")]
+        pub text: String,
+    }
+
+    /// The `}` of an expression and the text after it.
+    pub struct JsxResume {
+        #[adze::leaf(pattern = r"\}[^<>{}]*")]
+        pub text: String,
+    }
+
+    pub enum JsxName {
+        Simple(JsxIdentifier),
+        Namespaced(JsxNamespacedName),
+        Member(JsxMemberName),
+    }
+
+    /// A name with hyphens, such as `data-id`. Words that are reserved
+    /// elsewhere, such as `class` and `for`, are ordinary names here.
+    pub struct JsxIdentifier {
+        #[adze::leaf(pattern = r"[\p{XID_Start}_$][\p{XID_Continue}_$\u200c\u200d-]*")]
+        pub name: String,
+    }
+
+    /// `xlink:href`.
+    pub struct JsxNamespacedName {
+        pub namespace: JsxIdentifier,
+        #[adze::leaf(text = ":")]
+        _colon: (),
+        pub name: JsxIdentifier,
+    }
+
+    /// `Menu.Item`.
+    pub struct JsxMemberName {
+        pub object: JsxIdentifier,
+        #[adze::repeat(non_empty = true)]
+        pub properties: Vec<JsxMemberProperty>,
+    }
+
+    pub struct JsxMemberProperty {
+        #[adze::leaf(text = ".")]
+        _dot: (),
+        pub name: JsxIdentifier,
+    }
+
+    pub enum JsxAttribute {
+        Named(JsxNamedAttribute),
+        Spread(JsxSpreadAttribute),
+    }
+
+    pub struct JsxNamedAttribute {
+        pub name: JsxAttributeName,
+        pub value: Option<JsxInitializer>,
+    }
+
+    pub enum JsxAttributeName {
+        Simple(JsxIdentifier),
+        Namespaced(JsxNamespacedName),
+    }
+
+    pub struct JsxInitializer {
+        #[adze::leaf(text = "=")]
+        _equals: (),
+        pub value: JsxAttributeValue,
+    }
+
+    pub enum JsxAttributeValue {
+        String(JsxString),
+        Expression(JsxExpression),
+        Element(Box<JsxElement>),
+    }
+
+    /// Unlike a JavaScript string, this can span lines and has no escapes.
+    pub struct JsxString {
+        #[adze::leaf(pattern = r#""[^"]*"|'[^']*'"#)]
+        pub value: String,
+    }
+
+    pub struct JsxExpression {
+        #[adze::leaf(text = "{")]
+        _open: (),
+        pub value: AssignmentValue,
+        #[adze::leaf(text = "}")]
+        _close: (),
+    }
+
+    pub struct JsxSpreadAttribute {
+        #[adze::leaf(text = "{")]
+        _open: (),
+        pub spread: SpreadElement,
+        #[adze::leaf(text = "}")]
+        _close: (),
     }
 
     // ---- Literals and names ----

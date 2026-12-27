@@ -1,5 +1,5 @@
 //! Checks the typed tree, not only acceptance. The expected trees were printed
-//! by an independent JavaScript parser (acorn 8.19.2) in the format of
+//! by an independent JavaScript parser (acorn 8.19.2 with acorn-jsx 5.3.2) in the format of
 //! `support::render`.
 
 mod support;
@@ -31,6 +31,10 @@ fn test_realistic_source_files_match_the_expected_trees() {
         (
             include_str!("fixtures/component.js"),
             include_str!("fixtures/component.tree").trim_end(),
+        ),
+        (
+            include_str!("fixtures/orders.jsx"),
+            include_str!("fixtures/orders.tree").trim_end(),
         ),
     ]);
 }
@@ -351,6 +355,107 @@ fn test_private_checks_new_target_and_module_strings_match_the_expected_tree() {
 }
 
 #[test]
+fn test_jsx_elements_match_the_expected_tree() {
+    assert_trees(&[
+        ("const a = <br />;", "(const (= a (jsx br)))"),
+        (
+            r#"const el = <a className="x" data-id='1' disabled>text</a>;"#,
+            r#"(const (= el (jsx a (attr className "x") (attr data-id '1') (attr disabled) «text»)))"#,
+        ),
+        (
+            r#"return_(<><b>1</b> {" "} two</>);"#,
+            r#"(call return_ (jsx _ (jsx b «1») « » (expr " ") « two»))"#,
+        ),
+        (
+            "x = <Menu.Item.Label {...props} onClick={() => go(id)} />;",
+            "(= x (jsx (. (. Menu Item) Label) (... props) (attr onClick (expr (=> (params) (call go id))))))",
+        ),
+        (
+            r##"x = <svg:rect xlink:href="#a" />;"##,
+            r##"(= x (jsx svg:rect (attr xlink:href "#a")))"##,
+        ),
+        (
+            "x = <ul>{items.map(item => <li key={item.id}>{item.name}</li>)}</ul>;",
+            "(= x (jsx ul (expr (call (. items map) (=> (params item) (jsx li (attr key (expr (. item id))) (expr (. item name))))))))",
+        ),
+        (
+            "x = a < b ? <A /> : <B></B>;",
+            "(= x (? (< a b) (jsx A) (jsx B)))",
+        ),
+        (
+            "const f = () => <div>{`a ${b}`}</div>;",
+            "(const (= f (=> (params) (jsx div (expr (template «a » b «»))))))",
+        ),
+        ("f(<a />, <b></b>);", "(call f (jsx a) (jsx b))"),
+        (
+            "x = <A b={{ c: 1 }} d={function () { return <e />; }} />;",
+            "(= x (jsx A (attr b (expr (object (prop c 1)))) (attr d (expr (function _ (params) (block (return (jsx e))))))))",
+        ),
+        (
+            "x = <this.type a:b />;",
+            "(= x (jsx (. this type) (attr a:b)))",
+        ),
+    ]);
+}
+
+/// Text keeps its spaces, and `//` or `/*` inside it does not start a comment.
+#[test]
+fn test_jsx_text_and_expressions_match_the_expected_tree() {
+    assert_trees(&[
+        (
+            "x = <p>https://example.com // not a comment</p>;",
+            "(= x (jsx p «https://example.com // not a comment»))",
+        ),
+        (
+            "x = <p>{scheme}//{host}/* text */{path}</p>;",
+            "(= x (jsx p (expr scheme) «//» (expr host) «/* text */» (expr path)))",
+        ),
+        ("x = <p>{/* note */}{}</p>;", "(= x (jsx p (expr) (expr)))"),
+        (
+            "x = ok && <A /> || <B b=<C /> />;",
+            "(= x (|| (&& ok (jsx A)) (jsx B (attr b (jsx C)))))",
+        ),
+        (
+            r#"x = <label for="a" class='it"s' title="a \ b
+c">&nbsp;“é”</label>;"#,
+            r#"(= x (jsx label (attr for "a") (attr class 'it"s') (attr title "a \ b
+c") «&nbsp;“é”»))"#,
+        ),
+        (r#"x = <a>'"`$ \n</a>;"#, r#"(= x (jsx a «'"`$ \n»))"#),
+        (
+            r#"x = <a><b> </b> <c/> // c
+</a>;"#,
+            r#"(= x (jsx a (jsx b « ») « » (jsx c) « // c
+»))"#,
+        ),
+        (
+            "x = <é-ß.名>{a}</é-ß.名>;",
+            "(= x (jsx (. é-ß 名) (expr a)))",
+        ),
+        ("x = <a>{...list}</a>;", "(= x (jsx a (expr (... list))))"),
+    ]);
+}
+
+#[test]
+fn test_malformed_jsx_is_rejected() {
+    for source in [
+        "x = <a>;",
+        "x = <a></b;",
+        "x = <a>}</a>;",
+        "x = <a>></a>;",
+        "x = <a b=c />;",
+        "x = <a {b} />;",
+        "x = <a b={} />;",
+        "x = <a b=\"c />;",
+        "x = <a>{b</a>;",
+        "x = <-a />;",
+        "x = <a></a><b></b>;",
+    ] {
+        assert!(parse(source).is_err(), "accepted {source:?}");
+    }
+}
+
+#[test]
 fn test_malformed_programs_are_rejected() {
     for source in [
         "a b;",
@@ -397,7 +502,6 @@ fn test_documented_unsupported_forms_are_rejected() {
         "async = 1;",
         "x = {} + 1;",
         "a = class {} || b;",
-        "a = <b>c</b>;",
         "a = b?.5:0;",
         "a = b && {} || c;",
         "{ if (a) b }",
