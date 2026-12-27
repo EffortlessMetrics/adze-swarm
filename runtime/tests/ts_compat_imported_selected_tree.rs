@@ -311,6 +311,8 @@ fn a_token_alias_hides_the_nonterminal_from_queries() {
         .build();
     let (&letter, token) = grammar.tokens.iter_mut().next().unwrap();
     token.pattern = TokenPattern::String("a".into());
+    // A quoted token is named after its text, as in imported grammars.
+    token.name = "a".into();
     let ff = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
     let mut table = build_lr1_automaton(&grammar, &ff).unwrap();
     table.alias_sequences = vec![vec![Some(letter)], vec![Some(letter)]];

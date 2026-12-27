@@ -120,8 +120,8 @@ pub enum PatternChild {
 pub(crate) enum Branch<'a> {
     /// A node, with the field that its branch names.
     Node(Option<&'a str>, &'a PatternNode),
-    /// A quoted token.
-    Token,
+    /// A quoted token, with the field that its branch names.
+    Token(Option<&'a str>),
 }
 
 /// Quantifiers for pattern nodes
@@ -323,7 +323,7 @@ impl PatternNode {
             pending.extend(patterns.iter().rev().filter_map(|pattern| match pattern {
                 PatternChild::Node(node) => Some(Branch::Node(field, node)),
                 PatternChild::Field { name, node } => Some(Branch::Node(Some(name), node)),
-                PatternChild::Token(_) => Some(Branch::Token),
+                PatternChild::Token(_) => Some(Branch::Token(field)),
                 PatternChild::Anchor => None,
             }));
         }
@@ -349,18 +349,25 @@ impl PatternNode {
 
     /// Copy this pattern without the `fields` entries its `children` repeat.
     fn without_nested_mirrors(&self) -> PatternNode {
-        let children: Vec<_> = self
-            .children
-            .iter()
-            .map(|child| match child {
-                PatternChild::Node(node) => PatternChild::Node(node.without_nested_mirrors()),
-                PatternChild::Field { name, node } => PatternChild::Field {
-                    name: name.clone(),
-                    node: Box::new(node.without_nested_mirrors()),
-                },
-                PatternChild::Token(_) | PatternChild::Anchor => child.clone(),
-            })
-            .collect();
+        let strip = |children: &[PatternChild]| -> Vec<_> {
+            children
+                .iter()
+                .map(|child| match child {
+                    PatternChild::Node(node) => PatternChild::Node(node.without_nested_mirrors()),
+                    PatternChild::Field { name, node } => PatternChild::Field {
+                        name: name.clone(),
+                        node: Box::new(node.without_nested_mirrors()),
+                    },
+                    PatternChild::Token(_) | PatternChild::Anchor => child.clone(),
+                })
+                .collect()
+        };
+        let children = strip(&self.children);
+        // The branches of a list can hold fields of their own.
+        let test = match &self.test {
+            NodeTest::OneOf(branches) => NodeTest::OneOf(strip(branches)),
+            test => test.clone(),
+        };
         // Entries inserted directly into `fields` have no other copy.
         let fields = self
             .fields
@@ -373,7 +380,7 @@ impl PatternNode {
             .map(|(field, node)| (field.clone(), node.without_nested_mirrors()))
             .collect();
         PatternNode {
-            test: self.test.clone(),
+            test,
             symbol: self.symbol,
             children,
             fields,

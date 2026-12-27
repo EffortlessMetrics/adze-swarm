@@ -84,13 +84,17 @@ its own place in the document.
 ```
 
 `(_)` matches any named node. `_` also matches anonymous tokens, but not skipped
-white space. Neither matches an error node.
+white space. Neither matches an error node. Without source text and metadata,
+`query::matcher::QueryMatcher` can't tell the two apart, so there `(_)` matches
+nothing.
 
 Each branch of `[ ... ]` is a node, a quoted token, a wildcard, another list or
 a `field: pattern`. A branch can have its own captures. A capture or quantifier
 after the closing bracket applies to whichever branch matches. Sequences,
 anchors and quantifiers inside a branch are rejected. Checked compilation
-accepts a list when at least one branch can occur in its place.
+accepts a list when at least one branch can occur in its place. The children of
+each accepted branch are checked as usual, so one impossible pattern inside a
+branch rejects the query, as in Tree-sitter.
 
 The highlight files that the JSON, Java properties, Python, Go and JavaScript
 grammars publish load and select the same nodes as in Tree-sitter.
@@ -103,6 +107,7 @@ A few rare patterns give other matches than Tree-sitter 0.25:
 | `[[(p) (q)] "a"] @x`, a list in a list | captures every branch | captures only some branches |
 | `[(p) @x (p) @y]+`, two branches for one node in a repetition | takes the first branch | lists every combination |
 | `[(p) (q)] (p)+ @x`, a repetition after a list without captures | the first run after the first node that fits the list | also the first run after each other branch |
+| `(target name: (_) @n)` where `target` is an alias for a hidden rule | captures the field | can refuse the query as impossible |
 | `(assignment left: (target) @t)` where the field holds a hidden list | every target | only the first |
 
 ### Renamed nodes
@@ -110,7 +115,8 @@ A few rare patterns give other matches than Tree-sitter 0.25:
 A grammar can show a node under another name with `alias`. A pattern sees that
 name, as in Tree-sitter: `(type_identifier)` finds an `identifier` that the
 grammar shows as `type_identifier`, and `(identifier)` does not. A token shown
-under a named alias no longer matches its quoted text.
+under an alias no longer matches its own quoted text. Checked compilation does
+not check which children a renamed node can have, only that the field names exist.
 
 ### How many matches a pattern gives
 

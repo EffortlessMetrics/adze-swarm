@@ -153,44 +153,32 @@ impl<V: Copy> Siblings<'_, V> {
     }
 }
 
-/// The fields that a pattern names on its children.
-fn named_fields(pattern: &PatternNode) -> impl Iterator<Item = (&str, &PatternNode)> {
-    pattern
-        .fields
-        .iter()
-        .map(|(name, node)| (Some(name.as_str()), node))
-        .chain(pattern.children.iter().filter_map(|child| match child {
-            PatternChild::Field { name, node } => Some((Some(name.as_str()), node.as_ref())),
-            PatternChild::Node(node) => Some((None, node)),
-            PatternChild::Token(_) | PatternChild::Anchor => None,
-        }))
-        .flat_map(|(field, node)| {
-            let inside = node
-                .branches()
-                .into_iter()
-                .filter_map(|branch| match branch {
-                    Branch::Node(Some(name), node) => Some((name, node)),
-                    _ => None,
-                });
-            field.map(|name| (name, node)).into_iter().chain(inside)
-        })
-}
+/// One way to fill a place among the children: the field that the pattern names
+/// there, and the kind that it accepts. `None` stands for no field or any kind.
+type FieldChoice<'a> = (Option<&'a str>, Option<SymbolId>);
 
-/// Each field that a pattern names, with the kinds that it accepts there.
-/// `None` stands for any kind.
-#[cfg(feature = "query")]
-fn requested_fields(pattern: &PatternNode) -> Vec<(&str, Option<Vec<SymbolId>>)> {
-    let kinds = |node: &PatternNode| {
-        node.branches()
-            .into_iter()
-            .map(|branch| match branch {
-                Branch::Node(_, node) if matches!(node.test, NodeTest::Kind) => Some(node.symbol),
-                _ => None,
-            })
-            .collect()
-    };
-    named_fields(pattern)
-        .map(|(name, node)| (name, kinds(node)))
+/// The places where a pattern names a field, each with its alternatives.
+fn requested_fields(pattern: &PatternNode) -> Vec<Vec<FieldChoice<'_>>> {
+    let fields = pattern.fields.iter();
+    let fields = fields.map(|(name, node)| (Some(name.as_str()), node));
+    let children = pattern.children.iter().filter_map(|child| match child {
+        PatternChild::Field { name, node } => Some((Some(name.as_str()), node.as_ref())),
+        PatternChild::Node(node) => Some((None, node)),
+        PatternChild::Token(_) | PatternChild::Anchor => None,
+    });
+    fields
+        .chain(children)
+        .map(|(outer, node)| {
+            let choices = node.branches().into_iter().map(|branch| match branch {
+                Branch::Node(field, node) => {
+                    let kind = matches!(node.test, NodeTest::Kind).then_some(node.symbol);
+                    (field.or(outer), kind)
+                }
+                Branch::Token(field) => (field.or(outer), None),
+            });
+            choices.collect::<Vec<_>>()
+        })
+        .filter(|choices| choices.iter().any(|(field, _)| field.is_some()))
         .collect()
 }
 
@@ -318,10 +306,13 @@ impl<'s> ViewNode<'s> for ParsedView<'s> {
 
     fn is_token(self, text: &str) -> bool {
         self.visible().is_some_and(|metadata| {
-            !metadata.is_named
-                && self.source.is_some()
-                && (metadata.name == text && self.node.alias_symbol_id.is_some()
-                    || metadata.is_terminal && self.text() == Some(text))
+            if metadata.is_named || self.source.is_none() {
+                false
+            } else if self.node.alias_symbol_id == Some(metadata.symbol_id) {
+                metadata.name == text
+            } else {
+                metadata.is_terminal && self.text() == Some(text)
+            }
         })
     }
 
@@ -440,13 +431,15 @@ impl<'s> ViewNode<'s> for FlatView<'s> {
     }
 
     fn is_token(self, text: &str) -> bool {
-        let aliased = self
-            .record()
-            .is_some_and(|record| record.alias_symbol_id().is_some());
+        let alias = self.record().and_then(|record| record.alias_symbol_id());
         self.visible().is_some_and(|kind| {
-            !kind.is_named()
-                && (kind.name() == text && aliased
-                    || kind.is_terminal() && self.text() == Some(text))
+            if kind.is_named() {
+                false
+            } else if alias == Some(kind.symbol_id()) {
+                kind.name() == text
+            } else {
+                kind.is_terminal() && self.text() == Some(text)
+            }
         })
     }
 
@@ -1452,7 +1445,8 @@ impl<'a> QueryMatcher<'a> {
                         .shown_named()
                         .is_none_or(|named| named == pattern.is_named)
             }
-            NodeTest::AnyNamed => node.fits_wildcard() && node.shown_named() != Some(false),
+            // Without metadata nothing tells names from tokens, so nothing matches.
+            NodeTest::AnyNamed => node.fits_wildcard() && node.shown_named() == Some(true),
             NodeTest::Any => node.fits_wildcard(),
             NodeTest::Token(text) => node.is_token(text),
             // Its branches are matched instead.
@@ -1522,7 +1516,7 @@ impl<'a> QueryMatcher<'a> {
         if pattern.fields.is_empty() && pattern.children.is_empty() {
             return vec![MatchState::empty()];
         }
-        let fields = if named_fields(pattern).next().is_some() {
+        let fields = if !requested_fields(pattern).is_empty() {
             let Ok(fields) = node.field_sequence(pattern) else {
                 return Vec::new();
             };
@@ -2677,6 +2671,23 @@ mod tests {
         assert_eq!(matches.len(), 1);
         assert_eq!(matches[0].captures[0].node.start_byte, 0);
         assert_eq!(matches[0].captures[0].node.end_byte, 5);
+    }
+
+    #[test]
+    fn test_source_free_named_wildcard_returns_no_match() {
+        let root = make_root(vec![make_node(1, 0, 1)], 1);
+        let query = |test| query_with_root(PatternNode::matching(test));
+        let named = query(NodeTest::AnyNamed);
+        let any = query(NodeTest::Any);
+
+        assert!(QueryMatcher::source_free(&named).matches(&root).is_empty());
+        assert_eq!(QueryMatcher::source_free(&any).matches(&root).len(), 2);
+
+        // Positive control: metadata tells the named root from its token.
+        let mut metadata = test_symbol_metadata();
+        metadata[1].is_named = false;
+        let matcher = QueryMatcher::new(&named, "+", &metadata);
+        assert_eq!(matcher.matches(&root).len(), 1);
     }
 
     #[test]

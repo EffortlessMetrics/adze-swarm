@@ -2,6 +2,7 @@
 #![cfg(test)]
 
 use adze::document::{AdzeDocument, AdzeNode};
+use adze::query::compile_query_for_document;
 use adze::ts_compat::{Language, Tree};
 use std::sync::Arc;
 use tree_sitter_language::LanguageFn;
@@ -160,7 +161,7 @@ macro_rules! same {
 
 /// Captured ranges with the capture's name, in match order.
 fn captures(document: &AdzeDocument, pattern: &str) -> Vec<Vec<(u32, std::ops::Range<usize>)>> {
-    let query = adze::query::compile_query_for_document(pattern, document).unwrap();
+    let query = compile_query_for_document(pattern, document).unwrap();
     let matches = query.matches_document(document).unwrap();
     let range = |id| document.tree().node(id).unwrap().byte_range();
     let mut found: Vec<Vec<_>> = matches
@@ -284,6 +285,20 @@ fn wildcards_alternatives_and_tokens_match_as_in_tree_sitter() {
         "((number) @n (#match? @n \"^[12]\"))",
     ];
     same_captures(&document, tree_sitter_json::LANGUAGE, source, &patterns);
+    // Tree-sitter refuses these too.
+    for pattern in [
+        "(pair typo: [\":\"])",
+        "(array [(string) typo: \",\"])",
+        "(array key: [\",\"])",
+        "[(array (pair) @p) (array (number) @n)]",
+    ] {
+        assert!(
+            compile_query_for_document(pattern, &document).is_err(),
+            "{pattern}"
+        );
+        let reference = tree_sitter::Query::new(&tree_sitter_json::LANGUAGE.into(), pattern);
+        assert!(reference.is_err(), "{pattern}");
+    }
 }
 
 /// A query sees the name that an alias gives to a node.
@@ -298,11 +313,38 @@ fn queries_see_aliases() {
         "[(target) (number)] @t",
     ];
     same_captures(&document, FEATURES, source, &patterns);
+    // The first target shows the children of a selector. Tree-sitter's engine
+    // refuses these patterns although its tree has the same children.
+    for (pattern, range) in [
+        ("(target name: (field_name) @n)", 2..3),
+        ("(target operand: (_) @o)", 0..1),
+        ("(target (identifier) @o)", 0..1),
+    ] {
+        assert_eq!(captures(&document, pattern), [[(0, range)]], "{pattern}");
+    }
+    for typo in ["(target typo: (_) @n)", "(_ typo: (_) @n)"] {
+        assert!(
+            compile_query_for_document(typo, &document).is_err(),
+            "{typo}"
+        );
+    }
     // Both targets have the field. Tree-sitter's engine stops at the first,
     // because no later child of the assignment itself has it.
     let left = "(assignment left: (target) @t)";
     assert_eq!(captures(&document, left), [[(0, 0..3)], [(0, 5..6)]]);
     assert_eq!(reference_captures(FEATURES, source, left), [[(0, 0..3)]]);
+    // An anonymous token that an alias renames.
+    let source = "f(@on, @off)\n";
+    let document = features::parse_document(source).unwrap();
+    same_captures(
+        &document,
+        FEATURES,
+        source,
+        &["\"switch\" @s", "(switch) @s"],
+    );
+    // Tree-sitter knows no token of the old name and refuses this query.
+    let hidden = captures(&document, "\"on\" @s");
+    assert!(hidden.is_empty(), "{hidden:?}");
 }
 
 #[test]

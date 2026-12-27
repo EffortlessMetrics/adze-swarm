@@ -47,7 +47,8 @@ pub fn compile_query_validated(
         renamed.extend(sequence.aliases.iter().flatten());
     }
     let is_alias = |id| renamed.contains(&kind_name(grammar, id));
-    validate(&query, is_alias, |owner| {
+    let is_field = |name: &str| grammar.fields.values().any(|field| field == name);
+    validate(&query, is_alias, is_field, |owner| {
         children
             .get(&owner)
             .map(|facts| (None, facts))
@@ -112,6 +113,14 @@ pub fn compile_query_for_document(
     validate(
         &query,
         |id| language.is_alias_kind(id),
+        |name| {
+            // The field table can be empty although rules declare fields.
+            language.field_id_for_name(name).is_some()
+                || language.symbols().iter().any(|kind| {
+                    let mut fields = language.query_owner_fields(kind.symbol_id());
+                    fields.any(|(field, _)| field == name)
+                })
+        },
         |owner| {
             language
                 .child_semantics(owner)
@@ -172,6 +181,7 @@ fn admitted(
 fn validate<'a, I, T>(
     query: &Query,
     is_alias: impl Fn(SymbolId) -> bool,
+    is_field: impl Fn(&str) -> bool,
     carriers: impl Fn(SymbolId) -> I,
 ) -> Result<(), QueryError>
 where
@@ -186,11 +196,14 @@ where
                     .into_iter()
                     .filter_map(|branch| match branch {
                         Branch::Node(_, node) => Some(node),
-                        Branch::Token => None,
+                        Branch::Token(_) => None,
                     }),
             );
             continue;
         }
+        // The facts belong to a kind, so a wildcard has none. A node that is
+        // shown under an alias has the children of the rule behind it.
+        let has_facts = matches!(node.test, NodeTest::Kind) && !is_alias(node.symbol);
         for pattern in &node.children {
             let (field, place) = match pattern {
                 PatternChild::Field { name, node } => (Some(name.as_str()), node.as_ref()),
@@ -202,31 +215,42 @@ where
             let mut refused = None;
             let mut fits = false;
             for branch in branches {
-                let Branch::Node(inner, child) = branch else {
-                    fits = true;
-                    continue;
+                let (inner, child) = match branch {
+                    Branch::Node(inner, child) => (inner, Some(child)),
+                    Branch::Token(inner) => (inner, None),
                 };
-                // The facts belong to a kind, so a wildcard has none.
-                if matches!(node.test, NodeTest::Kind) {
-                    let place = Place {
-                        owner: node.symbol,
-                        field: inner.or(field),
-                        // Several branches can take turns in a repetition.
-                        quantifier: if only {
-                            place.quantifier
-                        } else {
-                            Quantifier::One
-                        },
-                    };
-                    let listed = matches!(child.test, NodeTest::Kind) && !is_alias(child.symbol);
-                    let checked = check_place(&place, child, listed, carriers(node.symbol), query);
-                    if let Err(error) = checked {
-                        refused.get_or_insert(error);
-                        continue;
-                    }
+                let place = Place {
+                    owner: node.symbol,
+                    field: inner.or(field),
+                    // Several branches can take turns in a repetition.
+                    quantifier: if only {
+                        place.quantifier
+                    } else {
+                        Quantifier::One
+                    },
+                };
+                // A name that no rule uses is a mistake, whatever stands beside it.
+                if let Some(name) = place.field.filter(|name| !is_field(name)) {
+                    return Err(QueryError::InvalidField(name.to_owned()));
+                }
+                let checked = if has_facts {
+                    // The facts list named children by their own kinds. They
+                    // say nothing about a wildcard, a quoted token or a kind
+                    // that only an alias shows.
+                    let listed = child
+                        .filter(|child| matches!(child.test, NodeTest::Kind))
+                        .map(|child| child.symbol)
+                        .filter(|symbol| !is_alias(*symbol));
+                    check_place(&place, listed, carriers(node.symbol), query)
+                } else {
+                    Ok(())
+                };
+                if let Err(error) = checked {
+                    refused.get_or_insert(error);
+                    continue;
                 }
                 fits = true;
-                pending.push(child);
+                pending.extend(child);
             }
             // As in Tree-sitter, one branch that can occur here is enough.
             if let Some(error) = refused.filter(|_| !fits) {
@@ -246,8 +270,7 @@ struct Place<'a> {
 
 fn check_place<'a, T>(
     place: &Place<'_>,
-    child: &PatternNode,
-    listed: bool,
+    listed: Option<SymbolId>,
     carriers: impl Iterator<Item = Carrier<'a, T>>,
     query: &Query,
 ) -> Result<(), QueryError>
@@ -272,7 +295,7 @@ where
             continue;
         }
         granted = true;
-        if admitted(child.symbol, facts.targets, query) {
+        if listed.is_some_and(|child| admitted(child, facts.targets, query)) {
             found = true;
             multiple |= facts.multiple;
             required &= facts.required;
@@ -283,15 +306,13 @@ where
     {
         return Err(QueryError::InvalidField(name.to_owned()));
     }
-    // The facts list named children by their own kinds. They say nothing about
-    // a wildcard, a quoted token or a kind that only an alias shows.
-    if !listed {
+    let Some(child) = listed else {
         return Ok(());
-    }
+    };
     if !found {
         return Err(QueryError::InvalidChild {
             owner: kind(place.owner),
-            child: kind(child.symbol),
+            child: kind(child),
         });
     }
     let quantifier = match place.quantifier {
@@ -302,7 +323,7 @@ where
     };
     Err(QueryError::InvalidQuantifier {
         owner: kind(place.owner),
-        child: kind(child.symbol),
+        child: kind(child),
         quantifier,
     })
 }
