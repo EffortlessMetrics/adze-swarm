@@ -29,8 +29,10 @@ const MAX_INLINE_DEPTH: usize = 32;
 const MAX_STEPS: usize = u8::MAX as usize;
 /// Expressions expanded for the whole grammar, counting every inlined copy.
 const MAX_EXPANSIONS: usize = 1 << 20;
-/// Whitespace yields to every token that matches at the same position.
-const SEPARATOR_PRECEDENCE: i16 = -100;
+/// Whitespace yields to every token that matches at the same position, unless
+/// the grammar gives that token a lower precedence than zero. Such a token
+/// wins only by being longer than the whitespace, or line continuation.
+const SEPARATOR_PRIORITY: i16 = -LEXICAL_PRECEDENCE_STEP - LEXICAL_PRECEDENCE_STEP / 4;
 
 /// One child of a production.
 #[derive(Debug, Clone, PartialEq)]
@@ -289,14 +291,20 @@ impl Lowering<'_> {
         let (pattern, mut metadata) = imported_token(body)
             .with_context(|| format!("{label} cannot be expressed as one automaton"))?;
         let (pattern, nullable) = consuming(pattern);
-        let pattern = self.absorb_blank_lines(pattern);
+        let pattern = if metadata.immediate {
+            pattern
+        } else {
+            self.absorb_blank_lines(pattern)
+        };
         ensure!(
             name.is_none() || !nullable,
             "{label} can match nothing. Make the rule optional where it is used"
         );
         let literal = matches!(pattern, TokenPattern::String(_));
-        // A literal wins a tie with a regular expression of the same length.
-        metadata.lexical_priority += i16::from(literal);
+        // Tree-sitter settles a tie between two matches of the same length in
+        // this order: an immediate literal, a literal, an immediate pattern
+        // and then every other pattern.
+        metadata.lexical_priority += 2 * i16::from(literal) + i16::from(metadata.immediate);
         let (display, pattern) = match (name, pattern) {
             // The node kinds of a regex are named and those of a literal are
             // anonymous. Keep a declared literal such as `true` named.
@@ -364,11 +372,12 @@ impl Lowering<'_> {
             matches.next().is_some_and(|c| blanks.contains(&c))
                 && matches.all(|c| blanks.contains(&c))
         });
-        let skips_whitespace = self
-            .source
-            .extras
-            .iter()
-            .any(|extra| matches!(extra, JsRule::Pattern { value } if value == r"\s"));
+        // An extra may skip more than whitespace, such as C's `\s|\\\r?\n`.
+        let skips_whitespace = self.source.extras.iter().any(|extra| {
+            matches!(extra, JsRule::Pattern { value }
+                if regex::Regex::new(&format!("^(?:{value})$"))
+                    .is_ok_and(|extra| extra.is_match("\n") && extra.is_match(" ")))
+        });
         if !one_blank || !skips_whitespace || expression == r"([\t-\r ])" {
             return pattern;
         }
@@ -814,7 +823,6 @@ impl Lowering<'_> {
                     .with_context(|| format!("extra '{name}' must be a token"))?,
                 body if is_token(body) => {
                     let id = self.token(body, None).context("invalid extra")?;
-                    let separator = SEPARATOR_PRECEDENCE * LEXICAL_PRECEDENCE_STEP;
                     // A pattern that is also a token of some rule keeps the
                     // level it has there.
                     if !self.grammar.all_rules().any(|rule| {
@@ -826,7 +834,7 @@ impl Lowering<'_> {
                             id,
                             LexicalMetadata {
                                 immediate: false,
-                                lexical_priority: separator,
+                                lexical_priority: SEPARATOR_PRIORITY,
                             },
                         );
                     }
