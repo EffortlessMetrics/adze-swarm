@@ -915,11 +915,8 @@ mod tests {
                 let (_, body) = code
                     .split_once(&format!("pub fn {method} (& self)"))
                     .unwrap_or_else(|| panic!("{method}: {code}"));
-                let (_, body) = body.split_once("nodes (").unwrap();
-                assert!(
-                    body.starts_with(&format!("\"{field}\"")),
-                    "{method}: {body}"
-                );
+                // The first string in the body names the field it reads.
+                assert_eq!(body.split('"').nth(1), Some(field), "{method}: {body}");
             }
         }
     }
