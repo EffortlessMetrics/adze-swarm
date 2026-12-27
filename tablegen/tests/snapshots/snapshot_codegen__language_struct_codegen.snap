@@ -61,7 +61,15 @@ expression: formatted
         }
 
     }
+     # [inline] fn lexical_band (priority : i16) -> i32 {
+         (i32 :: from (priority) + 128i32) . div_euclid (256i32)
+    }
      # [inline] fn better_match (new_sym : u16 , new_len : usize , new_pri : i16 , old_sym : u16 , old_len : usize , old_pri : i16 ,) -> bool {
+         let (new_band , old_band) = (lexical_band (new_pri) , lexical_band (old_pri)) ;
+         if new_band != old_band {
+             return new_band > old_band ;
+
+        }
          if new_len != old_len {
              return new_len > old_len ;
 
