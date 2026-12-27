@@ -12,7 +12,6 @@ owned_seams = [
     "runtime/tests/tree_bridge_comprehensive.rs",
 ]
 shared_seams = [
-    ".allow/spec-system/slices/adze-1072-documented-runtime-api-v1.toml",
     ".allow/spec-system/slices/adze-879-node-metadata-v1.toml",
     "runtime/src/parser_v4.rs",
     "docs/specs/ADZE-SPEC-0017-unsafe-invariant-contract.md",

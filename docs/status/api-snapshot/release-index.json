@@ -5541,7 +5541,7 @@
         "default": {
           "args": [],
           "effective_features": [],
-          "item_count": 13
+          "item_count": 14
         },
         "pure-rust": {
           "args": [
@@ -5551,7 +5551,7 @@
           "effective_features": [
             "pure-rust"
           ],
-          "item_count": 13
+          "item_count": 14
         }
       },
       "items": {
@@ -5564,6 +5564,7 @@
           "intended -> intended #1072 (adze_macro) | proc_macro adze_macro::language {\"proc_macro\":{\"kind\":\"attr\",\"helpers\":[]}}",
           "intended -> intended #1072 (adze_macro) | proc_macro adze_macro::leaf {\"proc_macro\":{\"kind\":\"attr\",\"helpers\":[]}}",
           "intended -> intended #1072 (adze_macro) | proc_macro adze_macro::prec {\"proc_macro\":{\"kind\":\"attr\",\"helpers\":[]}}",
+          "intended -> intended #1072 (adze_macro) | proc_macro adze_macro::prec_dynamic {\"proc_macro\":{\"kind\":\"attr\",\"helpers\":[]}}",
           "intended -> intended #1072 (adze_macro) | proc_macro adze_macro::prec_left {\"proc_macro\":{\"kind\":\"attr\",\"helpers\":[]}}",
           "intended -> intended #1072 (adze_macro) | proc_macro adze_macro::prec_right {\"proc_macro\":{\"kind\":\"attr\",\"helpers\":[]}}",
           "intended -> intended #1072 (adze_macro) | proc_macro adze_macro::repeat {\"proc_macro\":{\"kind\":\"attr\",\"helpers\":[]}}",

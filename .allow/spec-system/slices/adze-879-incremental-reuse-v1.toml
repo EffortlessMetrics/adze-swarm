@@ -1,0 +1,45 @@
+schema_version = "2.0"
+id = "adze.slice.879.incremental-reuse.v1"
+generation = 1
+source_issue = "issue:879"
+design_reference = "ADZE-SPEC-0009#current-attempt-edit-status"
+change_class = "behavior_change"
+claim_boundary = "The low-level incremental parsers keep unchanged work after an edit, return the same result as a full parse of the new source and report fallback only when nothing was kept."
+non_goals = ["No AdzeDocument reparse, external scanner reuse, stable node identity, speed guarantee or support promotion."]
+return_conditions = ["Repeat the random edit comparisons if generated lexers change how they read input, the parser driver or ParsedNode layout changes, or another engine reuses nodes."]
+owned_seams = [
+    "runtime/src/pure_parser/reuse.rs",
+    "runtime/src/lex/lookahead.rs",
+    "runtime/tests/incremental_equals_full_parse.rs",
+]
+shared_seams = [
+    "runtime/src/pure_parser/mod.rs",
+    "runtime/src/pure_parser/helpers.rs",
+    "runtime/src/pure_parser/types.rs",
+    "runtime/src/pure_incremental.rs",
+    "runtime/src/glr_incremental.rs",
+    "runtime/src/glr_parser.rs",
+    "runtime/tests/glr_edit_oracle.rs",
+    "tablegen/src/lexer_gen.rs",
+    "tablegen/src/lexer_gen/byte_pattern.rs",
+    "tablegen/src/lexer_gen/simple.rs",
+]
+forbidden_seams = [
+    "runtime/src/document.rs",
+    "glr-core/src/driver.rs",
+    "docs/status/SUPPORT_TIERS.md",
+    "policy/release-graph.toml",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0009#current-attempt-edit-status"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

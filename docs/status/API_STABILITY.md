@@ -321,6 +321,7 @@ Proc-macro crate providing grammar definition attributes. All macros are pass-th
 | `#[adze::prec(n)]` | **Stable** | ✅ | ✅ |
 | `#[adze::prec_left(n)]` | **Stable** | ✅ | ✅ |
 | `#[adze::prec_right(n)]` | **Stable** | ✅ | ✅ |
+| `#[adze::prec_dynamic(n)]` | Unstable | ✅ | ✅ |
 | `#[adze::delimited(...)]` | **Stable** | ✅ | ✅ |
 | `#[adze::repeat(...)]` | **Stable** | ✅ | ✅ |
 | `#[adze::skip(value)]` | **Stable** | ✅ | ✅ |
