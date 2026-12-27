@@ -697,6 +697,17 @@ pub fn parse_document_with_descriptor_v2_and_identity(
     Ok(document)
 }
 
+/// Let a document parse its next version. Generated `parse_document` passes
+/// itself.
+#[cfg(feature = "pure-rust")]
+pub fn with_document_parser(
+    mut document: crate::document::AdzeDocument,
+    parser: fn(&str) -> Result<crate::document::AdzeDocument, Vec<crate::errors::ParseError>>,
+) -> crate::document::AdzeDocument {
+    document.bind_parser(parser);
+    document
+}
+
 #[cfg(feature = "pure-rust")]
 struct DocumentStart {
     id: adze_ir::SymbolId,

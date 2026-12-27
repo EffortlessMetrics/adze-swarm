@@ -14,6 +14,7 @@ mod diagnostics;
 #[cfg(feature = "serialization")]
 mod json_projection;
 mod node_diagnostics;
+mod reparse;
 mod runtime_metadata;
 mod source_nodes;
 mod source_position;
@@ -30,6 +31,8 @@ use json_projection::{
     ambiguity_to_json, diagnostic_to_json, document_to_json_string, node_to_document_json,
 };
 use node_diagnostics::NodeDiagnostics;
+pub(crate) use reparse::DocumentParser;
+pub use reparse::{ParseOptions, SourceEdit};
 pub(crate) use runtime_metadata::{DocumentFieldSchema, DocumentRuntime};
 pub use runtime_metadata::{IncrementalFallbackReason, ParseMetadata};
 pub(crate) use source_nodes::{SourceNode, SourceNodes};
@@ -99,6 +102,7 @@ pub struct AdzeDocument {
     snapshot: Arc<DocumentSnapshot>,
     metadata: ParseMetadata,
     pure_language: Option<&'static crate::pure_parser::TSLanguage>,
+    parser: Option<DocumentParser>,
 }
 
 /// A failed streaming invocation has exactly one native diagnostic. Its
@@ -251,6 +255,7 @@ impl AdzeDocument {
             }),
             metadata: ParseMetadata::new(error_count),
             pure_language: runtime.pure_language,
+            parser: None,
         };
         if matches!(runtime.field_schema, DocumentFieldSchema::CompleteIr) {
             document.bind_complete_ir_projection(runtime.grammar, runtime.parse_table);

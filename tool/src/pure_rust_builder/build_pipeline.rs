@@ -446,6 +446,7 @@ impl BuildPipeline {
                 input: &str,
             ) -> ::core::result::Result<::adze::document::AdzeDocument, ::std::vec::Vec<::adze::errors::ParseError>> {
                 ::adze::__private::parse_document_with_descriptor_v2_and_identity(input, &LANGUAGE_DESCRIPTOR_V2, ::core::option::Option::Some(&START_IDENTITY), GRAMMAR_NAME)
+                    .map(|document| ::adze::__private::with_document_parser(document, parse_document))
             }
         };
         let typed_cst_code = TypedCstGenerator::new(&fields.source).generate();
