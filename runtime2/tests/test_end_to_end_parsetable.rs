@@ -12,10 +12,7 @@
 #![cfg(all(feature = "pure-rust", feature = "serialization"))]
 
 use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
-use adze_ir::{
-    Associativity, FieldId, Grammar, PrecedenceKind, ProductionId, Rule, Symbol, SymbolId, Token,
-    TokenPattern,
-};
+use adze_ir::{Grammar, ProductionId, Rule, Symbol, SymbolId, Token, TokenPattern};
 use adze_parsetable_metadata::{GovernanceMetadata, MAGIC_NUMBER, METADATA_SCHEMA_VERSION};
 use adze_runtime::{
     BddPhase, GLR_CONFLICT_PRESERVATION_GRID, Parser,
@@ -23,7 +20,6 @@ use adze_runtime::{
     tokenizer::{Matcher, TokenPattern as RuntimeTokenPattern},
 };
 use adze_tablegen::ParsetableWriter;
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -374,7 +370,7 @@ fn test_table_reusability() {
     for input in inputs {
         let tree = parser
             .parse(*input, None)
-            .expect(&format!("Parse should succeed for {:?}", input));
+            .unwrap_or_else(|_| panic!("Parse should succeed for {:?}", input));
         let root = tree.root_node();
         assert_eq!(
             root.kind(),

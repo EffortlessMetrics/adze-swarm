@@ -53,7 +53,7 @@ mod glr_api_tests {
         let mut parser = Parser::new();
 
         // Set language first (LR mode)
-        let language = Language {
+        let _language = Language {
             version: 0,
             symbol_count: 2,
             field_count: 0,
