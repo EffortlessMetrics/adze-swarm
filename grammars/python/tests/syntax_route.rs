@@ -55,6 +55,9 @@ fn syntax_and_generated_views_parse_the_same_input_once() {
     }
 }
 
+#[path = "support/delimited.rs"]
+mod delimited;
+
 fn assert_failed_once(source: &str, expected: std::ops::Range<usize>) {
     let error = selected(|| parse(source)).expect_err(source);
     let native = error
