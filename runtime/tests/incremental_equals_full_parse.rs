@@ -125,6 +125,8 @@ fn check_edits(name: &str, language: &'static TSLanguage, seed: &str, fragments:
             let status = parser.last_parse_status();
             assert_eq!(status.full_reparse_fallback, status.reused_node_count == 0);
             let nodes = status.reused_node_count;
+            // Without a tree there is nothing that the nodes were kept in.
+            assert!(owned.root.is_some() || nodes == 0, "{nodes}: {context}");
             reused += usize::from(status.reused_node_count > 0);
             clean += usize::from(expected.errors.is_empty());
             // Half the rounds keep a clean tree. The others type on top of
