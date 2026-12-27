@@ -1,11 +1,11 @@
-//! High-level language builder producing validated Language structures.
+//! High-level language builder.
 //!
-//! [`LanguageBuilder`] builds a runtime `TSLanguage` value directly; the
-//! admitted code-generation pipeline uses [`crate::AbiLanguageBuilder`]. Both
-//! refuse grammar/table skew instead of emitting a raw `SymbolId` where a
-//! parse-table column is required.
+//! [`LanguageBuilder::generate_language_code`] and adze's build both use
+//! [`crate::AbiLanguageBuilder`]. The deprecated
+//! [`LanguageBuilder::generate_language`] describes a language's names, counts
+//! and aliases but cannot parse. Both refuse grammar/table skew instead of
+//! emitting a raw `SymbolId` where a parse-table column is required.
 
-use crate::compress::CompressedParseTable;
 use crate::validation::TSLanguage;
 use adze_glr_core::ParseTable;
 use adze_ir::{Grammar, SymbolId};
@@ -13,7 +13,7 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use std::os::raw::c_char;
 
-/// Language builder that produces validated Language structs
+/// Builds the code, or a description, of a language from its grammar and table
 pub struct LanguageBuilder {
     grammar: Grammar,
     parse_table: ParseTable,
@@ -35,7 +35,14 @@ impl LanguageBuilder {
         self.start_can_be_empty = value;
     }
 
-    /// Generate a static Language struct with full validation
+    /// Describe the language: its names, counts, symbol metadata and aliases.
+    ///
+    /// The result cannot parse. Its lexer would have to be compiled code, so
+    /// `lex_fn` is `None`, and the pointers to the parse tables, actions, lex
+    /// modes, field maps and symbol maps are null.
+    /// [`LanguageValidator`](crate::LanguageValidator) therefore reports the
+    /// missing parse table. `production_id_count` counts only the productions
+    /// that have a row in `alias_map`. Each call leaks the memory it returns.
     ///
     /// # Errors
     ///
@@ -49,24 +56,11 @@ impl LanguageBuilder {
     /// - [`crate::TableGenError::TableGeneration`] when a token, external or
     ///   rule name cannot be represented as a NUL-terminated C string.
     #[must_use = "generation result must be checked"]
+    #[deprecated(
+        since = "0.10.0",
+        note = "the result has no parse tables or lexer; use `generate_language_code` to get a parser"
+    )]
     pub fn generate_language(&self) -> crate::Result<TSLanguage> {
-        // Create compressed tables
-        let compressed = CompressedParseTable::from_parse_table(&self.parse_table);
-
-        // Build the Language struct
-        let language = self.build_language_struct(&compressed)?;
-
-        // Note: Validation would be done separately by the caller
-        // to avoid lifetime issues
-
-        Ok(language)
-    }
-
-    /// Build the Language struct with all required fields
-    fn build_language_struct(
-        &self,
-        compressed: &CompressedParseTable,
-    ) -> crate::Result<TSLanguage> {
         // Count various elements
         let symbol_count = self.parse_table.symbol_count as u32;
         let state_count = self.parse_table.state_count as u32;
@@ -93,10 +87,6 @@ impl LanguageBuilder {
         // Build symbol metadata
         let symbol_metadata = self.build_symbol_metadata();
 
-        // Build minimal parse tables for validation
-        // For now, create dummy tables - in real implementation these would be
-        // generated from the compressed parse table data
-        let small_parse_table = self.build_small_parse_table(compressed);
         let (alias_map_ptr, alias_sequences_ptr) = if aliases.map.is_empty() {
             (std::ptr::null(), std::ptr::null())
         } else {
@@ -118,7 +108,7 @@ impl LanguageBuilder {
             field_count,
             max_alias_sequence_length: aliases.stride,
             parse_table: std::ptr::null(),
-            small_parse_table: Box::leak(Box::new(small_parse_table)).as_ptr(),
+            small_parse_table: std::ptr::null(),
             small_parse_table_map: std::ptr::null(),
             parse_actions: std::ptr::null(),
             symbol_names: Box::leak(Box::new(symbol_names)).as_ptr(),
@@ -321,14 +311,6 @@ impl LanguageBuilder {
         }
     }
 
-    /// Build a minimal small parse table for testing
-    fn build_small_parse_table(&self, _compressed: &CompressedParseTable) -> Vec<u16> {
-        // Create a minimal parse table with the right dimensions
-        // In real implementation, this would be generated from compressed data
-        let table_size = self.parse_table.state_count * self.parse_table.symbol_count;
-        vec![0xFFFE; table_size] // Fill with error actions for now
-    }
-
     /// Generate Rust code that defines `language()`, which returns the language.
     ///
     /// Include the output in a module that imports
@@ -353,14 +335,12 @@ impl LanguageBuilder {
                     }
                 }
             })
-            .unwrap_or_else(|error| {
-                let message = format!("cannot generate `{}`: {error}", self.grammar.name);
-                quote! { compile_error!(#message); }
-            })
+            .unwrap_or_else(|error| crate::language_gen::refusal(&self.grammar, &error))
     }
 }
 
 #[cfg(test)]
+#[allow(deprecated)] // `generate_language`
 mod tests {
     use super::*;
     use adze_glr_core::Action;

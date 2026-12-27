@@ -15,6 +15,8 @@
 //! - Large symbol tables
 //! - Symbol table in generated code
 
+mod support;
+
 use adze_glr_core::{GotoIndexing, LexMode, ParseTable};
 use adze_ir::{
     ExternalToken, Grammar, ProductionId, Rule, StateId, Symbol, SymbolId, Token, TokenPattern,
@@ -96,7 +98,7 @@ fn make_abi_table(
         index_to_symbol,
         nonterminal_to_index: BTreeMap::new(),
         symbol_metadata: vec![],
-        token_count: symbol_count.saturating_sub(1),
+        token_count: 1 + grammar.tokens.len(),
         external_token_count: grammar.externals.len(),
         eof_symbol: eof,
         start_symbol: SymbolId(0),
@@ -163,7 +165,10 @@ fn construction_empty_grammar_produces_eof_only() {
     let pt = make_lang_gen_table(&grammar, 1);
     let output = lang_gen_output(&grammar, &pt);
     // LanguageGenerator uses quoted strings: "end"
-    assert!(output.contains("\"end\""), "EOF sentinel must be present");
+    assert!(
+        support::has_name(&output, "end"),
+        "EOF sentinel must be present"
+    );
 }
 
 #[test]
@@ -176,8 +181,11 @@ fn construction_single_token_grammar() {
     );
     let pt = make_lang_gen_table(&grammar, 2);
     let output = lang_gen_output(&grammar, &pt);
-    assert!(output.contains("number"), "token name must appear");
-    assert!(output.contains("\"end\""), "EOF must appear");
+    assert!(
+        support::has_name(&output, "number"),
+        "token name must appear"
+    );
+    assert!(support::has_name(&output, "end"), "EOF must appear");
 }
 
 #[test]
@@ -242,7 +250,7 @@ fn terminal_string_token_in_lang_gen() {
     let pt = make_lang_gen_table(&grammar, 2);
     let output = lang_gen_output(&grammar, &pt);
     assert!(
-        output.contains("semicolon"),
+        support::has_name(&output, "semicolon"),
         "string token name must appear"
     );
 }
@@ -258,7 +266,7 @@ fn terminal_regex_token_in_lang_gen() {
     let pt = make_lang_gen_table(&grammar, 2);
     let output = lang_gen_output(&grammar, &pt);
     assert!(
-        output.contains("identifier"),
+        support::has_name(&output, "identifier"),
         "regex token name must appear"
     );
 }
@@ -278,7 +286,11 @@ fn terminal_multiple_tokens_all_present() {
     let pt = make_lang_gen_table(&grammar, 4);
     let output = lang_gen_output(&grammar, &pt);
     for name in &["lparen", "rparen", "number"] {
-        assert!(output.contains(name), "token '{}' must appear", name);
+        assert!(
+            support::has_name(&output, name),
+            "token '{}' must appear",
+            name
+        );
     }
 }
 
@@ -361,8 +373,14 @@ fn nonterminal_multiple_rules_all_present_lang_gen() {
     s2i.insert(SymbolId(11), 2);
     let pt = make_abi_table(&grammar, s2i, SymbolId(0));
     let output = lang_gen_output(&grammar, &pt);
-    assert!(output.contains("statement"), "statement must appear");
-    assert!(output.contains("declaration"), "declaration must appear");
+    assert!(
+        support::has_name(&output, "statement"),
+        "statement must appear"
+    );
+    assert!(
+        support::has_name(&output, "declaration"),
+        "declaration must appear"
+    );
 }
 
 #[test]
@@ -395,13 +413,9 @@ fn ordering_eof_at_index_zero_lang_gen() {
     );
     let pt = make_lang_gen_table(&grammar, 2);
     let output = lang_gen_output(&grammar, &pt);
-    let idx = output
-        .find("SYMBOL_NAMES")
-        .expect("SYMBOL_NAMES must exist");
-    let snippet = &output[idx..idx + 300.min(output.len() - idx)];
     assert!(
-        snippet.contains("\"end\""),
-        "first symbol must be 'end' (EOF)"
+        output.contains("static SYMBOL_NAME_0 : & [u8] = & [101u8 , 110u8 , 100u8 , 0u8]"),
+        "first symbol must be 'end' (EOF): {output}"
     );
 }
 
@@ -874,11 +888,11 @@ fn codegen_lang_gen_symbol_names_array() {
     let pt = make_lang_gen_table(&grammar, 3);
     let output = lang_gen_output(&grammar, &pt);
     assert!(
-        output.contains("SYMBOL_NAMES"),
-        "LanguageGenerator must produce SYMBOL_NAMES"
+        output.contains("SYMBOL_NAME_PTRS"),
+        "LanguageGenerator must produce SYMBOL_NAME_PTRS"
     );
-    assert!(output.contains("foo"));
-    assert!(output.contains("bar"));
+    assert!(support::has_name(&output, "foo"));
+    assert!(support::has_name(&output, "bar"));
 }
 
 #[test]

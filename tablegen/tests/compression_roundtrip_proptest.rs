@@ -1372,7 +1372,7 @@ fn static_lang_gen_code_contains_symbol_names() {
             .build()
     });
     let code_str = ntg.generate_language_code().to_string();
-    assert!(code_str.contains("SYMBOL_NAMES"));
+    assert!(code_str.contains("SYMBOL_NAME_PTRS"));
 }
 
 #[test]

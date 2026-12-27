@@ -50,3 +50,33 @@ for a passing test for `TableCompressor::compress`.
 ```sh
 cargo test --locked -p adze-tablegen --doc --features strict_docs compress::TableCompressor::compress
 ```
+
+## Regenerate code from `StaticLanguageGenerator`
+
+`StaticLanguageGenerator::generate_language_code` and
+`LanguageGenerator::generate` used to emit a module of their own that did not
+compile and held one placeholder parse action. They now emit the module that
+`AbiLanguageBuilder` produces for adze's own build. If you inspected or
+post-processed the old text, these are the differences:
+
+- `language()` returns `*const adze::pure_parser::TSLanguage`. Pass it to
+  `adze::pure_parser::Parser::set_language` after dereferencing it.
+- The names are now NUL-terminated byte arrays, listed in `SYMBOL_NAME_PTRS`
+  and `FIELD_NAME_PTRS`.
+- The table must be built from the same grammar. When the generator finds
+  that they disagree, as with `ParseTable::default()`, the output is a
+  `compile_error!` with the reason. To handle the error in Rust, call
+  `AbiLanguageBuilder::try_generate_for_module`.
+
+## Stop reading parse tables from `LanguageBuilder::generate_language`
+
+`LanguageBuilder::generate_language` is deprecated. It used to return a
+`small_parse_table` in which every entry was an error, so
+`LanguageValidator` accepted a language that could not parse. The pointer is
+now null, and the validator reports
+`NullPointer("parse_table or small_parse_table")`. Names, counts, symbol
+metadata and aliases are unchanged.
+
+- To get a parser, use `LanguageBuilder::generate_language_code`.
+- To handle a refused grammar or table in Rust, use
+  `AbiLanguageBuilder::try_generate_for_module`.

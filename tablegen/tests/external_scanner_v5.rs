@@ -5,6 +5,8 @@
 //! externals, external + regular token interaction, full pipeline with
 //! `build_lr1_automaton`, and ABI/codegen fidelity.
 
+#![allow(deprecated)] // `LanguageBuilder::generate_language`
+
 mod test_helpers;
 
 use adze_glr_core::{FirstFollowSets, build_lr1_automaton};

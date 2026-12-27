@@ -9,6 +9,8 @@
 //! that output is valid Rust, and that structural properties (array sizes,
 //! constants, symbol ordering) are stable across runs.
 
+mod support;
+
 use adze_glr_core::ParseTable;
 use adze_ir::builder::GrammarBuilder;
 use adze_ir::{FieldId, Grammar};
@@ -25,7 +27,7 @@ fn minimal_grammar() -> (Grammar, ParseTable) {
         .rule("expr", vec!["number"])
         .start("expr")
         .build();
-    (grammar, ParseTable::default())
+    support::with_table(grammar)
 }
 
 fn arithmetic_grammar() -> (Grammar, ParseTable) {
@@ -38,7 +40,7 @@ fn arithmetic_grammar() -> (Grammar, ParseTable) {
         .rule("expr", vec!["expr", "star", "expr"])
         .start("expr")
         .build();
-    (grammar, ParseTable::default())
+    support::with_table(grammar)
 }
 
 fn grammar_with_fields() -> (Grammar, ParseTable) {
@@ -51,7 +53,7 @@ fn grammar_with_fields() -> (Grammar, ParseTable) {
     grammar.fields.insert(FieldId(0), "left".to_string());
     grammar.fields.insert(FieldId(1), "operator".to_string());
     grammar.fields.insert(FieldId(2), "right".to_string());
-    (grammar, ParseTable::default())
+    support::with_table(grammar)
 }
 
 fn grammar_with_externals() -> (Grammar, ParseTable) {
@@ -63,7 +65,7 @@ fn grammar_with_externals() -> (Grammar, ParseTable) {
         .rule("block", vec!["id", "colon", "indent", "id", "dedent"])
         .start("block")
         .build();
-    (grammar, ParseTable::default())
+    support::with_table(grammar)
 }
 
 fn large_grammar() -> (Grammar, ParseTable) {
@@ -81,7 +83,7 @@ fn large_grammar() -> (Grammar, ParseTable) {
         .rule("top", vec!["rule_1"])
         .start("top");
     let grammar = builder.build();
-    (grammar, ParseTable::default())
+    support::with_table(grammar)
 }
 
 fn grammar_with_extras() -> (Grammar, ParseTable) {
@@ -92,7 +94,7 @@ fn grammar_with_extras() -> (Grammar, ParseTable) {
         .rule("start", vec!["id"])
         .start("start")
         .build();
-    (grammar, ParseTable::default())
+    support::with_table(grammar)
 }
 
 /// Generate code string via `LanguageGenerator`.
@@ -104,9 +106,7 @@ fn gen_lang(grammar: &Grammar, table: &ParseTable) -> String {
 
 /// Generate code string via `StaticLanguageGenerator`.
 fn gen_static(grammar: Grammar, table: ParseTable) -> String {
-    StaticLanguageGenerator::new(grammar, table)
-        .generate_language_code()
-        .to_string()
+    support::language_code(&StaticLanguageGenerator::new(grammar, table))
 }
 
 /// Generate node types JSON via `StaticLanguageGenerator`.
@@ -253,8 +253,8 @@ fn abi_version_constant_present() {
     let (g, t) = minimal_grammar();
     let code = gen_lang(&g, &t);
     assert!(
-        code.contains("15"),
-        "ABI version 15 must appear in generated code"
+        code.contains("version : TREE_SITTER_LANGUAGE_VERSION"),
+        "the language must declare the shared ABI version"
     );
 }
 
@@ -297,16 +297,16 @@ fn symbol_names_order_stable_across_runs() {
     let (g, t) = arithmetic_grammar();
     let a = gen_lang(&g, &t);
     let b = gen_lang(&g, &t);
-    // Extract SYMBOL_NAMES portions
+    // Extract SYMBOL_NAME_PTRS portions
     let extract = |s: &str| -> Option<String> {
-        let start = s.find("SYMBOL_NAMES")?;
+        let start = s.find("SYMBOL_NAME_PTRS")?;
         let end = s[start..].find(';').map(|i| start + i)?;
         Some(s[start..end].to_string())
     };
     assert_eq!(
         extract(&a),
         extract(&b),
-        "SYMBOL_NAMES order must be stable"
+        "SYMBOL_NAME_PTRS order must be stable"
     );
 }
 
@@ -316,11 +316,15 @@ fn field_names_order_stable_across_runs() {
     let a = gen_lang(&g, &t);
     let b = gen_lang(&g, &t);
     let extract = |s: &str| -> Option<String> {
-        let start = s.find("FIELD_NAMES")?;
+        let start = s.find("FIELD_NAME_PTRS")?;
         let end = s[start..].find(';').map(|i| start + i)?;
         Some(s[start..end].to_string())
     };
-    assert_eq!(extract(&a), extract(&b), "FIELD_NAMES order must be stable");
+    assert_eq!(
+        extract(&a),
+        extract(&b),
+        "FIELD_NAME_PTRS order must be stable"
+    );
 }
 
 #[test]

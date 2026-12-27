@@ -4,6 +4,8 @@
 //! grammar variants (precedence, extras, inlines, supertypes, externals),
 //! determinism, scaling, real parse tables, and edge cases.
 
+mod support;
+
 use adze_glr_core::{FirstFollowSets, ParseTable, build_lr1_automaton};
 use adze_ir::builder::GrammarBuilder;
 use adze_ir::{Associativity, FieldId, Grammar};
@@ -22,7 +24,7 @@ fn simple_grammar() -> Grammar {
 }
 
 fn simple_pair() -> (Grammar, ParseTable) {
-    (simple_grammar(), ParseTable::default())
+    support::with_table(simple_grammar())
 }
 
 fn multi_token_grammar() -> Grammar {
@@ -149,7 +151,7 @@ fn field_grammar() -> (Grammar, ParseTable) {
     g.fields.insert(FieldId(0), "left".to_string());
     g.fields.insert(FieldId(1), "operator".to_string());
     g.fields.insert(FieldId(2), "right".to_string());
-    (g, ParseTable::default())
+    support::with_table(g)
 }
 
 /// Build a real (non-default) parse table from a grammar.
@@ -160,9 +162,7 @@ fn real_table(grammar: &Grammar) -> ParseTable {
 }
 
 fn gen_code(grammar: Grammar, table: ParseTable) -> String {
-    StaticLanguageGenerator::new(grammar, table)
-        .generate_language_code()
-        .to_string()
+    support::language_code(&StaticLanguageGenerator::new(grammar, table))
 }
 
 fn gen_node_types(grammar: Grammar, table: ParseTable) -> String {
@@ -195,7 +195,7 @@ fn simple_grammar_node_types_succeeds() {
 
 #[test]
 fn generated_code_contains_tslanguage() {
-    let code = gen_code(simple_grammar(), ParseTable::default());
+    let code = support::language_code(&support::generator(simple_grammar()));
     assert!(
         code.contains("TSLanguage"),
         "must reference TSLanguage struct"
@@ -204,13 +204,13 @@ fn generated_code_contains_tslanguage() {
 
 #[test]
 fn multi_token_code_contains_tslanguage() {
-    let code = gen_code(multi_token_grammar(), ParseTable::default());
+    let code = support::language_code(&support::generator(multi_token_grammar()));
     assert!(code.contains("TSLanguage"));
 }
 
 #[test]
 fn prec_grammar_code_contains_tslanguage() {
-    let code = gen_code(prec_grammar(), ParseTable::default());
+    let code = support::language_code(&support::generator(prec_grammar()));
     assert!(code.contains("TSLanguage"));
 }
 
@@ -220,7 +220,7 @@ fn prec_grammar_code_contains_tslanguage() {
 
 #[test]
 fn code_contains_grammar_name_simple() {
-    let code = gen_code(simple_grammar(), ParseTable::default());
+    let code = support::language_code(&support::generator(simple_grammar()));
     assert!(
         code.contains("simple"),
         "code must embed grammar name 'simple'"
@@ -234,7 +234,7 @@ fn code_contains_custom_grammar_name() {
         .rule("start", vec!["x"])
         .start("start")
         .build();
-    let code = gen_code(g, ParseTable::default());
+    let code = support::language_code(&support::generator(g));
     assert!(code.contains("my_custom_parser"));
 }
 
@@ -245,7 +245,7 @@ fn code_contains_name_with_underscores() {
         .rule("start", vec!["x"])
         .start("start")
         .build();
-    let code = gen_code(g, ParseTable::default());
+    let code = support::language_code(&support::generator(g));
     assert!(code.contains("a_b_c_d"));
 }
 
@@ -255,7 +255,7 @@ fn code_contains_name_with_underscores() {
 
 #[test]
 fn code_contains_tree_sitter_function_prefix() {
-    let code = gen_code(simple_grammar(), ParseTable::default());
+    let code = support::language_code(&support::generator(simple_grammar()));
     assert!(
         code.contains("tree_sitter_"),
         "must contain tree_sitter_ FFI function"
@@ -264,7 +264,7 @@ fn code_contains_tree_sitter_function_prefix() {
 
 #[test]
 fn code_contains_tree_sitter_function_with_grammar_name() {
-    let code = gen_code(simple_grammar(), ParseTable::default());
+    let code = support::language_code(&support::generator(simple_grammar()));
     assert!(code.contains("tree_sitter_simple"));
 }
 
@@ -275,7 +275,7 @@ fn custom_name_generates_matching_tree_sitter_function() {
         .rule("start", vec!["x"])
         .start("start")
         .build();
-    let code = gen_code(g, ParseTable::default());
+    let code = support::language_code(&support::generator(g));
     assert!(code.contains("tree_sitter_foobar"));
 }
 
@@ -285,25 +285,25 @@ fn custom_name_generates_matching_tree_sitter_function() {
 
 #[test]
 fn minimal_code_is_nonempty() {
-    let code = gen_code(simple_grammar(), ParseTable::default());
+    let code = support::language_code(&support::generator(simple_grammar()));
     assert!(!code.is_empty());
 }
 
 #[test]
 fn stmt_code_is_nonempty() {
-    let code = gen_code(stmt_grammar(), ParseTable::default());
+    let code = support::language_code(&support::generator(stmt_grammar()));
     assert!(!code.is_empty());
 }
 
 #[test]
 fn external_code_is_nonempty() {
-    let code = gen_code(external_grammar(), ParseTable::default());
+    let code = support::language_code(&support::generator(external_grammar()));
     assert!(!code.is_empty());
 }
 
 #[test]
 fn extras_code_is_nonempty() {
-    let code = gen_code(extras_grammar(), ParseTable::default());
+    let code = support::language_code(&support::generator(extras_grammar()));
     assert!(!code.is_empty());
 }
 
@@ -320,7 +320,7 @@ fn empty_grammar_code_is_nonempty() {
 
 #[test]
 fn code_contains_parse_table_static() {
-    let code = gen_code(simple_grammar(), ParseTable::default());
+    let code = support::language_code(&support::generator(simple_grammar()));
     assert!(
         code.contains("PARSE_TABLE") || code.contains("parse_table"),
         "must contain parse table reference"
@@ -329,31 +329,31 @@ fn code_contains_parse_table_static() {
 
 #[test]
 fn code_contains_symbol_names_static() {
-    let code = gen_code(multi_token_grammar(), ParseTable::default());
-    assert!(code.contains("SYMBOL_NAMES"));
+    let code = support::language_code(&support::generator(multi_token_grammar()));
+    assert!(code.contains("SYMBOL_NAME_PTRS"));
 }
 
 #[test]
 fn code_contains_symbol_metadata_static() {
-    let code = gen_code(simple_grammar(), ParseTable::default());
+    let code = support::language_code(&support::generator(simple_grammar()));
     assert!(code.contains("SYMBOL_METADATA"));
 }
 
 #[test]
 fn code_contains_lex_modes_static() {
-    let code = gen_code(simple_grammar(), ParseTable::default());
+    let code = support::language_code(&support::generator(simple_grammar()));
     assert!(code.contains("LEX_MODES"));
 }
 
 #[test]
 fn code_contains_language_version_constant() {
-    let code = gen_code(simple_grammar(), ParseTable::default());
+    let code = support::language_code(&support::generator(simple_grammar()));
     assert!(code.contains("LANGUAGE_VERSION") || code.contains("TREE_SITTER_LANGUAGE_VERSION"));
 }
 
 #[test]
 fn code_contains_static_or_const_declarations() {
-    let code = gen_code(multi_token_grammar(), ParseTable::default());
+    let code = support::language_code(&support::generator(multi_token_grammar()));
     assert!(code.contains("static") || code.contains("const"));
 }
 
@@ -363,20 +363,20 @@ fn code_contains_static_or_const_declarations() {
 
 #[test]
 fn multi_token_grammar_generates_code() {
-    let code = gen_code(multi_token_grammar(), ParseTable::default());
+    let code = support::language_code(&support::generator(multi_token_grammar()));
     assert!(!code.is_empty());
 }
 
 #[test]
 fn multi_token_code_has_symbol_names() {
-    let code = gen_code(multi_token_grammar(), ParseTable::default());
-    assert!(code.contains("SYMBOL_NAMES"));
+    let code = support::language_code(&support::generator(multi_token_grammar()));
+    assert!(code.contains("SYMBOL_NAME_PTRS"));
 }
 
 #[test]
 fn multi_token_code_larger_than_single_token() {
-    let small = gen_code(simple_grammar(), ParseTable::default());
-    let big = gen_code(multi_token_grammar(), ParseTable::default());
+    let small = support::language_code(&support::generator(simple_grammar()));
+    let big = support::language_code(&support::generator(multi_token_grammar()));
     assert!(
         big.len() > small.len(),
         "multi-token code ({}) should be larger than single-token code ({})",
@@ -398,7 +398,7 @@ fn multi_token_node_types_valid_json() {
 
 #[test]
 fn precedence_grammar_generates() {
-    let code = gen_code(prec_grammar(), ParseTable::default());
+    let code = support::language_code(&support::generator(prec_grammar()));
     assert!(!code.is_empty());
 }
 
@@ -416,7 +416,7 @@ fn right_assoc_precedence_generates() {
         )
         .start("expr")
         .build();
-    let code = gen_code(g, ParseTable::default());
+    let code = support::language_code(&support::generator(g));
     assert!(!code.is_empty());
 }
 
@@ -436,13 +436,13 @@ fn mixed_assoc_precedence_generates() {
         )
         .start("expr")
         .build();
-    let code = gen_code(g, ParseTable::default());
+    let code = support::language_code(&support::generator(g));
     assert!(!code.is_empty());
 }
 
 #[test]
 fn precedence_grammar_code_contains_tslanguage() {
-    let code = gen_code(prec_grammar(), ParseTable::default());
+    let code = support::language_code(&support::generator(prec_grammar()));
     assert!(code.contains("TSLanguage"));
 }
 
@@ -459,13 +459,13 @@ fn precedence_grammar_node_types_valid() {
 
 #[test]
 fn inline_grammar_generates() {
-    let code = gen_code(inline_grammar(), ParseTable::default());
+    let code = support::language_code(&support::generator(inline_grammar()));
     assert!(!code.is_empty());
 }
 
 #[test]
 fn inline_grammar_code_contains_tslanguage() {
-    let code = gen_code(inline_grammar(), ParseTable::default());
+    let code = support::language_code(&support::generator(inline_grammar()));
     assert!(code.contains("TSLanguage"));
 }
 
@@ -482,7 +482,7 @@ fn inline_grammar_node_types_valid() {
 
 #[test]
 fn supertype_grammar_generates() {
-    let code = gen_code(supertype_grammar(), ParseTable::default());
+    let code = support::language_code(&support::generator(supertype_grammar()));
     assert!(!code.is_empty());
 }
 
@@ -508,13 +508,13 @@ fn supertype_node_types_valid_json() {
 
 #[test]
 fn extras_grammar_generates() {
-    let code = gen_code(extras_grammar(), ParseTable::default());
+    let code = support::language_code(&support::generator(extras_grammar()));
     assert!(!code.is_empty());
 }
 
 #[test]
 fn extras_grammar_code_contains_tslanguage() {
-    let code = gen_code(extras_grammar(), ParseTable::default());
+    let code = support::language_code(&support::generator(extras_grammar()));
     assert!(code.contains("TSLanguage"));
 }
 
@@ -537,7 +537,7 @@ fn different_names_produce_different_code() {
             .rule("start", vec!["x"])
             .start("start")
             .build();
-        gen_code(g, ParseTable::default())
+        support::language_code(&support::generator(g))
     };
     let a = make("alpha_lang");
     let b = make("beta_lang");
@@ -552,7 +552,7 @@ fn different_names_have_different_tree_sitter_functions() {
             .rule("start", vec!["x"])
             .start("start")
             .build();
-        gen_code(g, ParseTable::default())
+        support::language_code(&support::generator(g))
     };
     let a = make("lang_alpha");
     let b = make("lang_beta");
@@ -570,7 +570,7 @@ fn name_change_only_changes_name_related_output() {
             .rule("start", vec!["x"])
             .start("start")
             .build();
-        gen_code(g, ParseTable::default())
+        support::language_code(&support::generator(g))
     };
     let a = make("one");
     let b = make("two");
@@ -590,7 +590,7 @@ fn single_rule_grammar_generates() {
         .rule("start", vec!["tok"])
         .start("start")
         .build();
-    let code = gen_code(g, ParseTable::default());
+    let code = support::language_code(&support::generator(g));
     assert!(!code.is_empty());
 }
 
@@ -601,7 +601,7 @@ fn single_rule_code_contains_tree_sitter_function() {
         .rule("start", vec!["tok"])
         .start("start")
         .build();
-    let code = gen_code(g, ParseTable::default());
+    let code = support::language_code(&support::generator(g));
     assert!(code.contains("tree_sitter_single"));
 }
 
@@ -623,13 +623,13 @@ fn single_rule_node_types_valid() {
 
 #[test]
 fn five_rule_grammar_generates() {
-    let code = gen_code(five_rule_grammar(), ParseTable::default());
+    let code = support::language_code(&support::generator(five_rule_grammar()));
     assert!(!code.is_empty());
 }
 
 #[test]
 fn five_rule_grammar_code_contains_tslanguage() {
-    let code = gen_code(five_rule_grammar(), ParseTable::default());
+    let code = support::language_code(&support::generator(five_rule_grammar()));
     assert!(code.contains("TSLanguage"));
 }
 
@@ -645,8 +645,8 @@ fn five_rule_grammar_node_types_has_entries() {
 
 #[test]
 fn multi_rule_code_larger_than_single_rule() {
-    let single = gen_code(simple_grammar(), ParseTable::default());
-    let multi = gen_code(five_rule_grammar(), ParseTable::default());
+    let single = support::language_code(&support::generator(simple_grammar()));
+    let multi = support::language_code(&support::generator(five_rule_grammar()));
     assert!(
         multi.len() > single.len(),
         "multi-rule code ({}) should exceed single-rule code ({})",
@@ -657,7 +657,7 @@ fn multi_rule_code_larger_than_single_rule() {
 
 #[test]
 fn stmt_grammar_generates() {
-    let code = gen_code(stmt_grammar(), ParseTable::default());
+    let code = support::language_code(&support::generator(stmt_grammar()));
     assert!(!code.is_empty());
 }
 
@@ -674,25 +674,25 @@ fn stmt_grammar_node_types_valid() {
 
 #[test]
 fn deterministic_simple_grammar() {
-    let make = || gen_code(simple_grammar(), ParseTable::default());
+    let make = || support::language_code(&support::generator(simple_grammar()));
     assert_eq!(make(), make());
 }
 
 #[test]
 fn deterministic_multi_token_grammar() {
-    let make = || gen_code(multi_token_grammar(), ParseTable::default());
+    let make = || support::language_code(&support::generator(multi_token_grammar()));
     assert_eq!(make(), make());
 }
 
 #[test]
 fn deterministic_prec_grammar() {
-    let make = || gen_code(prec_grammar(), ParseTable::default());
+    let make = || support::language_code(&support::generator(prec_grammar()));
     assert_eq!(make(), make());
 }
 
 #[test]
 fn deterministic_stmt_grammar() {
-    let make = || gen_code(stmt_grammar(), ParseTable::default());
+    let make = || support::language_code(&support::generator(stmt_grammar()));
     assert_eq!(make(), make());
 }
 
@@ -704,13 +704,13 @@ fn deterministic_node_types() {
 
 #[test]
 fn deterministic_extras_grammar() {
-    let make = || gen_code(extras_grammar(), ParseTable::default());
+    let make = || support::language_code(&support::generator(extras_grammar()));
     assert_eq!(make(), make());
 }
 
 #[test]
 fn deterministic_external_grammar() {
-    let make = || gen_code(external_grammar(), ParseTable::default());
+    let make = || support::language_code(&support::generator(external_grammar()));
     assert_eq!(make(), make());
 }
 
@@ -913,13 +913,13 @@ fn node_types_includes_external_tokens() {
 
 #[test]
 fn external_grammar_generates() {
-    let code = gen_code(external_grammar(), ParseTable::default());
+    let code = support::language_code(&support::generator(external_grammar()));
     assert!(!code.is_empty());
 }
 
 #[test]
 fn external_grammar_code_contains_tslanguage() {
-    let code = gen_code(external_grammar(), ParseTable::default());
+    let code = support::language_code(&support::generator(external_grammar()));
     assert!(code.contains("TSLanguage"));
 }
 
@@ -973,7 +973,7 @@ fn long_chain_grammar_generates() {
         .rule("top", vec!["d"])
         .start("top")
         .build();
-    let code = gen_code(g, ParseTable::default());
+    let code = support::language_code(&support::generator(g));
     assert!(!code.is_empty());
 }
 
@@ -988,7 +988,7 @@ fn multiple_alternatives_generates() {
         .rule("start", vec!["c"])
         .start("start")
         .build();
-    let code = gen_code(g, ParseTable::default());
+    let code = support::language_code(&support::generator(g));
     assert!(!code.is_empty());
 }
 
@@ -1008,7 +1008,7 @@ fn large_grammar_generates() {
         .rule("top", vec!["rule_1"])
         .start("top");
     let g = builder.build();
-    let code = gen_code(g, ParseTable::default());
+    let code = support::language_code(&support::generator(g));
     assert!(!code.is_empty());
 }
 
@@ -1055,7 +1055,7 @@ fn fragile_token_grammar_generates() {
         .rule("start", vec!["num"])
         .start("start")
         .build();
-    let code = gen_code(g, ParseTable::default());
+    let code = support::language_code(&support::generator(g));
     assert!(!code.is_empty());
 }
 
@@ -1073,7 +1073,7 @@ fn hidden_externals_excluded_from_node_types() {
 
 #[test]
 fn code_contains_language_function() {
-    let code = gen_code(simple_grammar(), ParseTable::default());
+    let code = support::language_code(&support::generator(simple_grammar()));
     assert!(
         code.contains("language"),
         "must declare a language function"
@@ -1082,7 +1082,7 @@ fn code_contains_language_function() {
 
 #[test]
 fn code_contains_extern_c() {
-    let code = gen_code(simple_grammar(), ParseTable::default());
+    let code = support::language_code(&support::generator(simple_grammar()));
     assert!(
         code.contains("extern \"C\"") || code.contains("extern\"C\""),
         "must have extern C FFI function"
