@@ -359,6 +359,28 @@ the generated parser and both `Extract` implementations. See the
 [migration note](../how-to/upgrade-a-parser.md#runtime-optimization-helpers).
 Recheck consumers and all affected signatures before any removal.
 
+### Nested grammar input and cleanup
+
+Manual IR authors can now call
+[`Grammar::drop_iterative(self)`](../../ir/src/lib.rs) after analysis,
+including when normalization refuses an input and leaves the original
+grammar intact. This is an additive method in the existing intended
+`adze_ir` surface owned by #1059. The compiler uses it for private
+snapshots. The public rule, symbol and origin layouts stay the same.
+Callers can still move the contents of a sequence or a boxed symbol.
+
+For ordinary inputs the usual Rust destructor is sufficient. For very deep
+input built in a loop, release the grammar explicitly. A caller that keeps
+a separate raw `Symbol`, formats it with derived `Debug` or serializes it
+still needs to account for recursion in those operations. This change
+covers grammar admission and cleanup, separate from generated AST extraction.
+
+The native builder expects normalized rules. Call `Grammar::try_normalize`
+before passing composite rules to `build_parser`. A raw composite at the
+LR table boundary keeps the underlying `ComplexSymbolsNotNormalized` error.
+[Compiler controls](../../tool/tests/nested_symbol_admission.rs) cover both
+table encodings, both native layout settings and a retry after refusal.
+
 ## 7. Reproduction
 
 Use the [pinned extractor and six profile commands](api-snapshot/README.md#compare-the-six-profiles)

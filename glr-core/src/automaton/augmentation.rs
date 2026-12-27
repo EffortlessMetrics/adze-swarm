@@ -7,12 +7,19 @@ pub(super) struct AugmentedGrammar {
     pub(super) augmented_start: SymbolId,
 }
 
+// A caller can pass unnormalized IR. Keep the typed refusal even when
+// releasing the private augmented copy needs more than the thread stack.
+impl Drop for AugmentedGrammar {
+    fn drop(&mut self) {
+        std::mem::take(&mut self.grammar).drop_iterative();
+    }
+}
+
 pub(super) fn augment_grammar(
     grammar: &Grammar,
     max_symbol: u16,
 ) -> Result<AugmentedGrammar, GLRError> {
     let original_start = crate::grammar_start::require_analysis_start(grammar)?;
-    let mut augmented_grammar = grammar.clone();
 
     let augmented_start_id = max_symbol.checked_add(2).ok_or_else(|| {
         GLRError::StateMachine(
@@ -30,6 +37,7 @@ pub(super) fn augment_grammar(
         .checked_add(1)
         .ok_or_else(|| GLRError::StateMachine("Production ID overflow".into()))?;
 
+    let mut augmented_grammar = grammar.clone();
     let augmented_rule = Rule {
         lhs: augmented_start,
         rhs: vec![Symbol::NonTerminal(original_start)],

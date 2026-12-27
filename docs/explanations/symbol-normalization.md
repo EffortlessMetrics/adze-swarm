@@ -110,6 +110,38 @@ converts the largest symbol ID to `usize` before adding two. This keeps
 `SymbolId(u16::MAX)` representable in the sets
 ([#982](https://github.com/EffortlessMetrics/adze-swarm/issues/982)).
 
+### Deeply nested grammar input
+
+When you construct composite rules manually, pass them through
+`Grammar::try_normalize` before `adze_tool::build_parser`. A reachable
+raw composite at LR table construction yields a
+`GLRError::ComplexSymbolsNotNormalized` cause. Keep epsilon in its own
+alternative.
+
+Analysis walks nested symbols iteratively. The helper calculation counts
+the two copies of an item under `RepeatOne` before allocating IDs. If the
+demand is too large you can edit the original grammar and retry.
+
+For unusually deep input, explicitly release the original grammar even
+when analysis fails. Ordinary Rust destruction still follows the nesting
+of caller-owned boxes and vectors. The following pattern lets that cleanup
+finish before propagating the result.
+
+```rust
+use adze_glr_core::{FirstFollowSets, GLRError};
+use adze_ir::Grammar;
+
+fn analyze_once(grammar: Grammar) -> Result<FirstFollowSets, GLRError> {
+    let result = FirstFollowSets::compute(&grammar);
+    grammar.drop_iterative();
+    result
+}
+```
+
+This is a compiler input path. It does not change the stack requirements
+of formatting, generic serialization or extraction from a parsed tree.
+See the [bounded-stack controls](../../tool/tests/nested_symbol_admission.rs).
+
 ### Idempotency
 
 Normalization is idempotent: once no complex symbols remain, a second
@@ -127,6 +159,9 @@ cargo test -p adze-glr-core first_follow
 
 # This page's accuracy contract
 cargo test -p adze-ir --test normalization_doc_contract
+
+# Admission, rollback and native parser preservation
+cargo test --locked -p adze-tool --test nested_symbol_admission
 ```
 
 ## Error Handling

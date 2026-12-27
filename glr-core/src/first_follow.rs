@@ -409,9 +409,15 @@ impl FirstFollowSets {
     pub fn compute(grammar: &Grammar) -> Result<Self, GLRError> {
         let inputs = validate_input_symbols(grammar, SymbolUse::FirstFollow)?;
         let mut normalized_grammar = grammar.clone();
-        normalized_grammar.try_normalize()?;
-
-        FirstFollowBuilder::new(&normalized_grammar, inputs.external_symbols).compute()
+        // A refusal leaves the full source tree in the private snapshot.
+        let result = normalized_grammar
+            .try_normalize()
+            .map_err(GLRError::from)
+            .and_then(|_| {
+                FirstFollowBuilder::new(&normalized_grammar, inputs.external_symbols).compute()
+            });
+        normalized_grammar.drop_iterative();
+        result
     }
 
     /// Get FIRST set of a sequence of symbols

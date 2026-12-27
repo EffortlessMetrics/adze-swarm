@@ -51,22 +51,28 @@ impl GeneratedParser {
     }
 }
 
+impl Drop for BuildPipeline {
+    fn drop(&mut self) {
+        std::mem::take(&mut self.grammar).drop_iterative();
+    }
+}
+
 impl BuildPipeline {
-    pub(super) fn new(mut grammar: Grammar, options: BuildOptions) -> Result<Self> {
+    pub(super) fn new(grammar: Grammar, options: BuildOptions) -> Result<Self> {
+        let mut pipeline = Self {
+            grammar_name: grammar.name.clone(),
+            grammar,
+            options,
+            vectors: VectorOrigins::default(),
+        };
         // Imported IR can exceed both the name domain and the native
         // scanner width. Preserve the builder's typed registry failure
         // first. Check the current names even if a caller cached a registry
         // before editing the grammar, but never renumber imported IDs.
-        let registry = grammar.try_build_registry()?;
-        grammar.symbol_registry.get_or_insert(registry);
-        adze_tablegen::lexer_gen::prepare_native_lexer(&mut grammar)?;
-        let grammar_name = grammar.name.clone();
-        Ok(Self {
-            grammar,
-            options,
-            grammar_name,
-            vectors: VectorOrigins::default(),
-        })
+        let registry = pipeline.grammar.try_build_registry()?;
+        pipeline.grammar.symbol_registry.get_or_insert(registry);
+        adze_tablegen::lexer_gen::prepare_native_lexer(&mut pipeline.grammar)?;
+        Ok(pipeline)
     }
 
     pub(super) fn from_json(value: &serde_json::Value, options: BuildOptions) -> Result<Self> {
@@ -184,6 +190,15 @@ impl BuildPipeline {
                     self.grammar.rules.len(),
                     self.grammar.externals.len()
                 );
+                if matches!(
+                    &e,
+                    adze_glr_core::GLRError::ComplexSymbolsNotNormalized { .. }
+                ) {
+                    return Err(e).with_context(|| format!(
+                        "Failed to build LR(1) automaton for '{}'. Normalize composite rules with Grammar::try_normalize and put epsilon in its own alternative",
+                        self.grammar_name
+                    ));
+                }
                 Err(anyhow::anyhow!("Failed to build LR(1) automaton: {}", e))
             }
         }
@@ -590,7 +605,21 @@ impl BuildPipeline {
                 rules.len()
             );
             for rule in rules {
-                debug_file_writeln!(debug_file, "    {:?} -> {:?}", rule.lhs, rule.rhs);
+                // Derived Debug recurses through raw composite symbols.
+                // Validation below must get the chance to diagnose them.
+                if rule.rhs.iter().all(|s| {
+                    matches!(
+                        s,
+                        Symbol::Terminal(_)
+                            | Symbol::NonTerminal(_)
+                            | Symbol::External(_)
+                            | Symbol::Epsilon
+                    )
+                }) {
+                    debug_file_writeln!(debug_file, "    {:?} -> {:?}", rule.lhs, rule.rhs);
+                } else {
+                    debug_file_writeln!(debug_file, "    {:?} -> <unnormalized rule>", rule.lhs);
+                }
             }
 
             if let Some(name) = self.grammar.rule_names.get(symbol_id) {
