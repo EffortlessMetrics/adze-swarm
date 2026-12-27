@@ -13,7 +13,7 @@ reference implementations and integration fixtures:
 | Language | Location | Features Demonstrated |
 |----------|----------|-----------------------|
 | **Python** | [`grammars/python`](../../grammars/python) | Indentation scanner and assignment statements |
-| **JavaScript** | [`grammars/javascript`](../../grammars/javascript) | [Declarators and right-associative assignments](../../grammars/javascript/README.md#tested-syntax) |
+| **JavaScript** | [`grammars/javascript`](../../grammars/javascript) | [Everyday JavaScript with explicit semicolons](../../grammars/javascript/README.md#tested-syntax) |
 | **Go** | [`grammars/go`](../../grammars/go) | Standard grammar structure |
 | **Python (Simple)** | [`grammars/python-simple`](../../grammars/python-simple) | Simplified subset for testing |
 | **Vector wrapper** | [`grammars/test-vec-wrapper`](../../grammars/test-vec-wrapper) | [Grammar construction check](../../grammars/test-vec-wrapper/SMOKE_STATUS.md) |

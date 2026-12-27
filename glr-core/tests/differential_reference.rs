@@ -17,6 +17,7 @@ use adze_ir::{
 };
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
+use std::iter;
 
 const START: SymbolId = SymbolId(10);
 const TERMINALS: u16 = 3;
@@ -79,28 +80,31 @@ fn parse(table: &ParseTable, input: &[u16]) -> Result<Forest, String> {
         .map_err(|error| error.to_string())
 }
 
-/// `(rule child child ...)`, with terminals as bare symbol IDs.
-fn render(forest: &Forest, view: &dyn ForestView, id: u32) -> String {
-    let Some(rule) = forest.reduction_rule(id) else {
-        return view.kind(id).to_string();
-    };
-    let mut text = format!("({}", rule.0);
-    for child in view.best_children(id) {
-        text.push(' ');
-        text.push_str(&render(forest, view, *child));
-    }
-    text.push(')');
-    text
-}
-
-fn is_repaired(view: &dyn ForestView, id: u32) -> bool {
+/// Every tree below a node as `(rule child child ...)`, with terminals as
+/// bare symbol IDs. A derivation that needed error recovery gives none.
+fn trees(forest: &Forest, view: &dyn ForestView, id: u32) -> Vec<String> {
     let meta = view.error_meta(id);
-    meta.missing
-        || meta.is_error
-        || view
-            .best_children(id)
-            .iter()
-            .any(|child| is_repaired(view, *child))
+    if meta.missing || meta.is_error {
+        return Vec::new();
+    }
+    let Some(rule) = forest.reduction_rule(id) else {
+        return vec![view.kind(id).to_string()];
+    };
+    let later = forest.later_derivations(id);
+    iter::once((view.best_children(id), rule))
+        .chain(later.iter().map(|(children, rule)| (&children[..], *rule)))
+        .flat_map(|(children, rule)| {
+            let start = vec![format!("({}", rule.0)];
+            let texts = children.iter().fold(start, |prefixes, child| {
+                let below = trees(forest, view, *child);
+                prefixes
+                    .iter()
+                    .flat_map(|prefix| below.iter().map(move |tree| format!("{prefix} {tree}")))
+                    .collect()
+            });
+            texts.into_iter().map(|text| text + ")")
+        })
+        .collect()
 }
 
 /// Trees that consume the input as written, without error recovery.
@@ -108,8 +112,7 @@ fn clean_trees(forest: &Forest) -> Vec<String> {
     let view = forest.view();
     view.roots()
         .iter()
-        .filter(|root| !is_repaired(view, **root))
-        .map(|root| render(forest, view, *root))
+        .flat_map(|root| trees(forest, view, *root))
         .collect()
 }
 

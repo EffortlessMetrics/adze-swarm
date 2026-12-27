@@ -11,9 +11,9 @@ owned_seams = [
     "tablegen/src/lexer_gen/dfa.rs",
     "tablegen/tests/lexer_generation_comprehensive.rs",
     "tablegen/tests/lexer_mode_comprehensive.rs",
-    "tablegen/README.md",
 ]
 shared_seams = [
+    "tablegen/README.md",
     "tablegen/src/lexer_gen.rs",
     ".allow/spec-system/slices/adze-876-generated-import-checks-v1.toml",
     ".allow/spec-system/slices/adze-876-imported-token-identity-v1.toml",

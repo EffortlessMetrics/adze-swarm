@@ -51,10 +51,10 @@ and recursion](grammar_patterns.md#operator-precedence) for that grammar.
 
 A leaf matches one token. `text = ":"` matches the literal colon.
 `pattern = r"[0-9]+"` accepts one or more ASCII digits. Raw Rust strings
-keep regex escapes readable. The generated lexer accepts a subset of regular
-expressions. If it rejects a pattern, read the token name and original
-pattern in the build output, then [simplify the token or split it into
-fields](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/reference/diagnostics-and-recovery.md#lexer-errors-during-generation).
+keep regex escapes readable. A pattern must consume at least one byte, and
+it can't use an anchor or a word boundary such as `$` or `\b`. If the
+generator rejects a pattern, read the token name and original pattern in
+the build output, then [change the token or split it into fields](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/reference/diagnostics-and-recovery.md#lexer-errors-during-generation).
 
 ### Transformations
 

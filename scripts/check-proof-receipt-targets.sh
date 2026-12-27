@@ -18,7 +18,7 @@ elif git diff --quiet --no-renames "$base" "$head" -- \
   xtask/tests/{executed_proof,proof_receipts}.rs \
   xtask/tests/support/{package_wide_ledger_rows,package_wide_receipts}.rs \
   scripts/{ci-supported.sh,check-proof-receipt-targets.sh,run-required-test.py} \
-  scripts/lib/required-test-output.sh; then
+  scripts/lib/{required-test-output,run-test-shard}.sh; then
   echo 'Proof receipt inputs unchanged; skipping focused suites.'
   exit 0
 else

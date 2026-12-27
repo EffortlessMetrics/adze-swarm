@@ -709,8 +709,15 @@ fn test_character_classes_honor_width_negation_escapes_and_utf8() {
         ("[^x]", "éx", "é"),
         (r"[\d]", "1a", "1"),
         ("[λ]", "λλ", "λ"),
-        (r"\s+", " \u{b}\u{c}\u{2003}z", " \u{b}\u{c}\u{2003}"),
-        (r"\d+", "2٣4x", "2٣4"),
+        // The shorthand classes are ASCII, as in generated lexers.
+        (r"\s+", " \u{b}\u{c}\u{2003}z", " \u{b}\u{c}"),
+        (r"\d+", "2٣4x", "2"),
+        (
+            r"[\s\p{Zs}]+",
+            " \u{b}\u{c}\u{2003}z",
+            " \u{b}\u{c}\u{2003}",
+        ),
+        (r"\p{Nd}+", "2٣4x", "2٣4"),
     ] {
         let lexer = SimdLexer::new(&[(SymbolId(9), TokenPattern::Regex(pattern.into()))]);
         let token = lexer.scan(input.as_bytes(), 0).unwrap();

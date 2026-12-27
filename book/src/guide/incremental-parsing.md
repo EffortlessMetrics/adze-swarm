@@ -31,10 +31,9 @@ which covers the entire UTF-8 character. Equal source strings give
 an empty list.
 
 A fresh call to `parse_document` parses the new input. It makes no
-request for reuse. The runtime helper
-`with_full_reparse_fallback_metadata` records an actual fallback when
-a caller requested incremental work. Setting metadata does not itself
-perform a parse.
+request for reuse. `old.reparse(new_source, &edits, options)` does make
+one. Today it also parses the whole input, and its metadata records that
+fallback.
 
 ## Recommended user path
 
