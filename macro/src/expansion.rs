@@ -1370,6 +1370,21 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                         } else {
                             None
                         };
+                        // A literal shared with a named field or a separator
+                        // is one token, and either use can give it its name.
+                        // Accept both spellings of this variant's own text.
+                        if cfg!(feature = "pure-rust")
+                            && named.is_none()
+                            && let Some(literal @ NativeTerminal::Literal(_)) =
+                                NativeTerminal::from_leaf(leaf_attr_source, true)
+                        {
+                            let matches = literal.matches(&kind, true);
+                            return Some(quote! {
+                                if #matches {
+                                    return #extract_expr;
+                                }
+                            });
+                        }
                         match leaf_token_kind(leaf_attr_source, named.is_some()) {
                             Some(expected_kind) => {
                                 if !cfg!(feature = "pure-rust") {
