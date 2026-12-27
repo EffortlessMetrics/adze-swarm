@@ -67,6 +67,10 @@ for publication and install verification.
 - **CLI project handling**: `adze init` refuses a non-empty destination and validates the project name; `adze test` uses the requested project path (#997, #1023, #1024, #1073, #1092)
 
 ### Fixed
+- Precedence attributes now apply to rules whose operator is not their last
+  token, such as `a[i]`, `f(x)` and `a ? b : c`. Regenerated parsers can
+  group these differently. Check grammars that worked around the old
+  grouping (#876).
 - `adze init` accounts for `--output` in its next steps and handles
   mixed-case and hyphenated project names. [`adze doctor`](./cli/README.md#inspecting-a-project)
   explains what to do when a new project has no lockfile (#1532, #1544).
