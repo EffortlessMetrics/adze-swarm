@@ -33,9 +33,11 @@ impl fmt::Display for GrammarConflict {
                 write!(out, ", or {} can go on", list(&self.continuing))?;
             }
         }
-        let shown = &self.tokens[..self.tokens.len().min(SHOWN)];
-        write!(out, ", at {}", shown.join(" "))?;
-        match self.tokens.len() - shown.len() {
+        write!(out, ", at")?;
+        for token in self.tokens.iter().take(SHOWN) {
+            write!(out, " {token}")?;
+        }
+        match self.tokens.len().saturating_sub(SHOWN) {
             0 => Ok(()),
             more => write!(out, " and {more} more"),
         }
@@ -103,20 +105,20 @@ pub(super) fn describe<'a>(
         let names: BTreeSet<_> = rules.map(|rule| rule_text(grammar, rule)).collect();
         names.into_iter().collect()
     };
-    let mut positions = BTreeMap::new();
-    let mut found: Vec<GrammarConflict> = Vec::new();
+    // Keep the order in which the table first shows each choice.
+    let mut found: BTreeMap<_, (usize, GrammarConflict)> = BTreeMap::new();
     for clash in clashes {
         let key = (names(&clash.ending), names(&clash.continuing));
-        let position = *positions.entry(key.clone()).or_insert_with(|| {
-            found.push(GrammarConflict {
-                ending: key.0,
-                continuing: key.1,
+        let position = found.len();
+        let (_, conflict) = found.entry(key).or_insert_with_key(|(ending, continuing)| {
+            let conflict = GrammarConflict {
+                ending: ending.clone(),
+                continuing: continuing.clone(),
                 tokens: Vec::new(),
                 cells: 0,
-            });
-            found.len() - 1
+            };
+            (position, conflict)
         });
-        let conflict = &mut found[position];
         conflict.cells += 1;
         let token = if clash.token == SymbolId(0) {
             "end of input".to_owned()
@@ -127,7 +129,9 @@ pub(super) fn describe<'a>(
             conflict.tokens.push(token);
         }
     }
-    found
+    let mut found: Vec<_> = found.into_values().collect();
+    found.sort_by_key(|(position, _)| *position);
+    found.into_iter().map(|(_, conflict)| conflict).collect()
 }
 
 /// Describe conflicts that a parser without GLR settles by guessing.
@@ -265,7 +269,10 @@ fn symbol_text(grammar: &Grammar, symbol: &Symbol, depth: usize) -> String {
     if let Some(item) = list_item(grammar, id) {
         return format!("{}+", symbol_text(grammar, item, depth));
     }
-    let rules = grammar.rules.get(&id).map_or(&[][..], Vec::as_slice);
+    let rules = grammar
+        .rules
+        .get(&id)
+        .map_or_else(Default::default, Vec::as_slice);
     let mut parts = Vec::new();
     for rule in rules {
         if !rule.rhs.iter().all(|symbol| *symbol == Symbol::Epsilon) {
@@ -330,7 +337,7 @@ impl<'a> Kernels<'a> {
             let mut opened = BTreeSet::new();
             let mut items: Vec<_> = kernel.iter().copied().collect();
             while let Some((id, dot)) = items.pop() {
-                let Some(next) = rules[&id].rhs.get(dot) else {
+                let Some(next) = rules.get(&id).and_then(|rule| rule.rhs.get(dot)) else {
                     continue;
                 };
                 advanced.entry(next).or_default().insert((id, dot + 1));
@@ -363,7 +370,8 @@ impl<'a> Kernels<'a> {
         first_follow: &FirstFollowSets,
     ) -> BTreeSet<RuleId> {
         let takes = |&(id, dot): &(RuleId, usize)| {
-            for symbol in &self.rules[&id].rhs[dot..] {
+            let rest = self.rules.get(&id).into_iter();
+            for symbol in rest.flat_map(|rule| rule.rhs.iter().skip(dot)) {
                 match symbol {
                     Symbol::Terminal(next) | Symbol::External(next) => return *next == token,
                     Symbol::NonTerminal(next) => {
