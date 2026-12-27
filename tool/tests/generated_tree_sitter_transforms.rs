@@ -62,7 +62,7 @@ cc = "1"
             ]},
             "Words": {"type":"SEQ","members":[
                 {"type":"STRING","value":"w"},
-                {"type":"FIELD","name":"first","content":{"type":"SYMBOL","name":"Word"}},
+                {"type":"FIELD","name":"word_vec_element","content":{"type":"SYMBOL","name":"Word"}},
                 {"type":"SYMBOL","name":"Word"}
             ]},
             "Word": {"type":"PATTERN","value":"[0-9]+"},

@@ -26,9 +26,10 @@ pub mod grammar {
     }
 
     /// The parser drops this wrapper and leaves its field on the separator.
+    /// The field looks like the one that lists give to their elements.
     #[derive(Debug, PartialEq)]
     pub struct _Hidden {
-        pub inner: Separator,
+        pub inner_vec_element: Separator,
     }
 
     #[derive(Debug, PartialEq)]

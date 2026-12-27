@@ -711,11 +711,12 @@ mod tests {
             assert_eq!(pair.left, left);
             assert_eq!(pair.right.as_deref(), right);
         }
-        // Its list labels only the first of two words. Both are elements.
+        // Its list labels only the first of two words, with a name like the ones
+        // Adze generates. Both are elements.
         let source = "w12 34";
         let tree = parser.parse(source, None).unwrap();
         let words = tree.root_node().child(0).unwrap();
-        assert_eq!(words.to_sexp(), "(Words first: (Word) (Word))");
+        assert_eq!(words.to_sexp(), "(Words word_vec_element: (Word) (Word))");
         let values: Vec<String> =
             <Vec<String> as adze::Extract<_>>::try_extract(Some(words), source.as_bytes(), 0, None)
                 .unwrap();
