@@ -10,6 +10,7 @@ return_conditions = ["Replay the Go tree tests, the JavaScript tree tests and th
 owned_seams = [
     "grammars/go",
     "glr-core/tests/lr1_state_merging.rs",
+    "tablegen/tests/oversized_state_merging.rs",
     "golden-tests/go",
 ]
 shared_seams = [
