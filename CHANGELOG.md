@@ -68,8 +68,8 @@ for publication and install verification.
   `Program.statements` is now `Program.body`.
 - Parser tables with more than 65,535 action or goto entries are reduced by
   merging compatible states before the build reports them as too large.
-- On Linux and macOS, `adze parse` keeps its compiled dependencies between
-  runs. It still rebuilds the parser from the current grammar each time. See
+- `adze parse` keeps its compiled dependencies between runs. It still rebuilds
+  the parser from the current grammar each time. See
   [static runner builds](./cli/README.md#static-runner-builds-and-cache-admission)
   for the location, the size limit and how to turn it off (#1067).
 - The `pure_rust_parsers` feature of `adze-tool` provides `build_parsers` and

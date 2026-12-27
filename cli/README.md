@@ -398,14 +398,20 @@ always parses fresh. Progress messages go to stderr; document output owns
 stdout.
 
 The first parse also compiles Adze and its dependencies, which takes most of
-the time. On Linux and macOS the CLI keeps those compiled dependencies for
-later parses, and Cargo checks that each one is current before using it.
+the time. The CLI keeps those compiled dependencies for later parses, and
+Cargo checks that each one is current before using it.
 
 - **Location:** `$XDG_CACHE_HOME/adze`, or `~/.cache/adze` on Linux and
-  `~/Library/Caches/adze` on macOS. Set `ADZE_RUNNER_CACHE_DIR` to move it.
+  `~/Library/Caches/adze` on macOS, and `%LOCALAPPDATA%\adze` on Windows.
+  Set `ADZE_RUNNER_CACHE_DIR` to move it.
   The directory must be private to you, and other users must not be able to
   write to its parents. On Linux it must also allow programs to run.
-  Otherwise the CLI compiles everything on each parse.
+  On Windows it must be on a local drive with access lists, such as NTFS,
+  and only you, SYSTEM and Administrators may have access to it. Its path must
+  be shorter than about 70 characters, because the Microsoft linker cannot
+  open paths over 259.
+  Otherwise the CLI compiles everything on each parse. Run with
+  `RUST_LOG=adze=debug` to see the reason.
 - **Size:** about 400 MB for one toolchain. The CLI empties the directory
   before a parse if it holds more than 2 GiB and no other parse is using it.
   You can delete it whenever no parse is running.
@@ -414,9 +420,6 @@ later parses, and Cargo checks that each one is current before using it.
   `CARGO_BUILD_TARGET_DIR` or `build.target-dir` in a Cargo configuration
   file, the CLI builds there instead. A configuration file that uses `include`
   also turns the kept dependencies off.
-
-Windows compiles the dependencies on each parse, because the CLI cannot yet
-check that a Windows directory is private. `CARGO_TARGET_DIR` works there too.
 
 If the temporary parser fails to build, check the reported grammar file
 with `adze check src/grammar.rs`. For example, an undefined operand in

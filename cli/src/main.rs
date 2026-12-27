@@ -25,6 +25,8 @@ mod runner_cache_store;
 mod runner_custody;
 mod runner_invocation;
 mod runner_output;
+#[cfg(windows)]
+mod runner_private_root_windows;
 #[cfg(target_os = "linux")]
 mod runner_process;
 mod runner_protocol;
@@ -1365,7 +1367,7 @@ fn run_static_parse_runner_uncached(
     let build_dir = runner_build_dir::RunnerBuildDir::is_unclaimed_by_user()
         .then(runner_cache::cache_root)
         .flatten()
-        .and_then(|root| runner_build_dir::RunnerBuildDir::claim(&root, spec.package));
+        .and_then(|root| runner_build_dir::RunnerBuildDir::claim(&root, "adze-cli-parse-runner"));
     let (cargo_toml, main_rs) = match &build_dir {
         Some(build_dir) => (
             parse_runner_cargo_toml(build_dir.package(), spec.grammar, library)?,
@@ -1533,6 +1535,15 @@ fn runner_root_cause(output: &str) -> Option<String> {
             return Some(format!(
                 "{trimmed}. Cargo is offline. Check the cache or vendor directory for the temporary parser's dependencies"
             ));
+        }
+        // The first line only gives the linker's exit code.
+        if trimmed.starts_with("error: linking with ")
+            && let Some(cause) = lines
+                .clone()
+                .take_while(|line| !line.starts_with("error"))
+                .find_map(|line| line.find("fatal error LNK").map(|at| line[at..].trim()))
+        {
+            return Some(format!("{trimmed}: {cause}"));
         }
         // Only the immediately following line can be this diagnostic's
         // location. Looking further can borrow a later diagnostic's span.
@@ -2579,6 +2590,23 @@ error: another build"#;
         ] {
             assert_eq!(super::runner_root_cause(&data).as_deref(), Some(download));
         }
+    }
+
+    #[test]
+    fn runner_root_cause_names_the_file_the_linker_could_not_open() {
+        let failed = "error: linking with `link.exe` failed: exit code: 1104";
+        let reason = "fatal error LNK1104: cannot open file 'C:\\a.exe'";
+        assert_eq!(
+            super::runner_root_cause(&format!(
+                "{failed}\n  |\n  = note: \"link.exe\" \"/OUT:a.exe\"\n  = note: LINK : {reason}\n"
+            )),
+            Some(format!("{failed}: {reason}"))
+        );
+        // A later error has its own reason.
+        assert_eq!(
+            super::runner_root_cause(&format!("{failed}\nerror: other\n{reason}\n")).as_deref(),
+            Some(failed)
+        );
     }
 
     #[test]
