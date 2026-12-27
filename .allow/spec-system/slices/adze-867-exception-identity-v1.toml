@@ -1,0 +1,31 @@
+schema_version = "2.0"
+id = "adze.slice.867.exception-identity.v1"
+generation = 1
+source_issue = "issue:867"
+design_reference = "ADZE-SPEC-0005#invalid-input-diagnostics"
+change_class = "spec_or_policy_change"
+claim_boundary = "Require a unique exception selector over the audited file and normalized call in static admission, generated proposals and executed-site replay. Keep the three existing compatibility exceptions bound to the current macro invocations."
+non_goals = ["No debt-ceiling adjustment, new exception, renewed expiry, call-site rewrite, additional family, enforcement lane or parser safety guarantee."]
+return_conditions = ["Recheck changed and repeated calls, source location drift, current legacy macros, ledger freshness, replay and the blocking ceiling when scanner scope or identity changes."]
+owned_seams = [
+    "policy/no-panic-allowlist.toml",
+]
+shared_seams = [
+    "xtask/src/policy/no_panic.rs",
+    "xtask/tests/no_panic_scanner.rs",
+    "docs/NO_PANIC_POLICY.md",
+]
+forbidden_seams = ["policy/no-panic-production-ceiling.toml", "runtime", "tool", "ir", "glr-core", "tablegen", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0005#invalid-input-diagnostics"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

@@ -867,6 +867,174 @@ fn test_ceiling_mode_enforces_receipt_freshness() {
     assert!(text.contains("expired receipt(s)"), "{text}");
 }
 
+fn proposed_receipt(dir: &Path) {
+    let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .arg("no-panic-propose")
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", combined(&output));
+    let text = std::fs::read_to_string(dir.join("target/policy/no-panic-proposed.toml")).unwrap();
+    let mut proposed: toml::Value = text.parse().unwrap();
+    let entries = proposed["allow"].as_array_mut().unwrap();
+    assert_eq!(entries.len(), 1);
+    entries[0]["owner"] = "test".into();
+    entries[0]["explanation"] = "only the reviewed fixture call".into();
+    write_allowlist(dir, &toml::to_string(&proposed).unwrap());
+}
+
+fn check_call_receipt(label: &str, original: &str, changed: &str) {
+    let dir = fixture_root(label);
+    let path = "runtime/src/lib.rs";
+    let source = |call: &str| format!("fn f(x: Option<usize>, a: &[usize]) {{ {call} }}");
+    write_ceiling(&dir, &ceiling_ledger("2099-01-01", 0, 0, "", ""));
+    write_file(&dir, path, &source(original));
+    proposed_receipt(&dir);
+    write_file(&dir, path, &format!("\n\n{}", source(original)));
+    let clean = run(&dir, "blocking-ceiling");
+    assert!(clean.status.success(), "{}", combined(&clean));
+    assert_eq!(report_json(&dir)["matched"], 1);
+
+    for (calls, matched) in [
+        (changed.to_owned(), 0),
+        (format!("{original} {changed}"), 1),
+    ] {
+        write_file(&dir, path, &source(&calls));
+        for mode in ["blocking-ceiling", "blocking-strict"] {
+            let output = run(&dir, mode);
+            assert!(!output.status.success(), "{mode} accepted {calls}");
+            let report = report_json(&dir);
+            assert_eq!(report["matched"], matched, "{calls}");
+            assert_eq!(report["unallowlisted"].as_array().unwrap().len(), 1);
+            assert_eq!(
+                report["stale_entries"].as_array().unwrap().is_empty(),
+                matched == 1
+            );
+        }
+    }
+}
+
+#[test]
+fn receipt_distinguishes_panic_arguments() {
+    check_call_receipt("panic-args", r#"panic!("a b");"#, r#"panic!("a  b");"#);
+}
+
+#[test]
+fn receipt_distinguishes_macro_expressions() {
+    check_call_receipt(
+        "expr-args",
+        r#"let _ = panic!("x");"#,
+        r#"let _ = panic!("y");"#,
+    );
+}
+
+#[test]
+fn receipt_distinguishes_expect_arguments() {
+    check_call_receipt("expect-args", r#"x.expect("old");"#, r#"x.expect("new");"#);
+}
+
+#[test]
+fn receipt_distinguishes_qualified_arguments() {
+    check_call_receipt(
+        "qualified-args",
+        "Option::unwrap(x);",
+        "Option::unwrap(None::<u8>);",
+    );
+}
+
+#[test]
+fn receipt_distinguishes_index_arguments() {
+    check_call_receipt("index-args", "let _ = a[0];", "let _ = a[1];");
+}
+
+#[test]
+fn receipt_cannot_cover_two_indistinguishable_occurrences() {
+    let dir = fixture_root("ambiguous-receipt");
+    let path = "runtime/src/lib.rs";
+    // A reduction elsewhere in this file and family must not mask the
+    // re-use of a legacy exception for another occurrence.
+    write_ceiling(
+        &dir,
+        &ceiling_ledger(
+            "2099-01-01",
+            2,
+            1,
+            "unwrap = 2",
+            &ceiling_row(path, "unwrap = 2"),
+        ),
+    );
+    write_file(&dir, path, "fn f(x: Option<u8>) { x.unwrap(); }");
+    proposed_receipt(&dir);
+    assert!(run(&dir, "blocking-ceiling").status.success());
+    write_file(
+        &dir,
+        path,
+        "fn f(x: Option<u8>) { x.unwrap(); x.unwrap(); }",
+    );
+    for mode in ["blocking-ceiling", "blocking-strict"] {
+        let result = run(&dir, mode);
+        assert!(
+            !result.status.success(),
+            "{mode} accepted a non-unique selector"
+        );
+        let report = report_json(&dir);
+        assert_eq!(report["matched"], 0);
+        assert_eq!(report["unallowlisted"].as_array().unwrap().len(), 2);
+        assert_eq!(report["stale_entries"].as_array().unwrap().len(), 1);
+        for finding in report["unallowlisted"].as_array().unwrap() {
+            assert_eq!(finding["selector_occurrences"], 2);
+        }
+    }
+
+    let source = std::fs::read_to_string(dir.join(path)).unwrap();
+    for (index, _) in source.match_indices("unwrap") {
+        let output = classify(
+            &dir,
+            &format!("thread 'main' panicked at {path}:1:{}:\n", index + 1),
+        );
+        assert_eq!(output.status.code(), Some(1), "{}", combined(&output));
+        let report = sites_json(&dir);
+        assert_eq!(report["sites"][0]["ledger"], "ceiling_debt");
+        assert!(report["sites"][0].get("receipt").is_none());
+        assert_eq!(report["sites"][0]["findings"][0]["selector_occurrences"], 2);
+    }
+    write_allowlist(&dir, EMPTY_ALLOWLIST);
+    let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .arg("no-panic-propose")
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", combined(&output));
+    assert!(combined(&output).contains("skipped 2 calls with non-unique selectors"));
+    let proposed: toml::Value =
+        std::fs::read_to_string(dir.join("target/policy/no-panic-proposed.toml"))
+            .unwrap()
+            .parse()
+            .unwrap();
+    assert!(proposed.get("allow").is_none());
+}
+
+#[test]
+fn receipt_normalizes_spacing_but_binds_long_macro_arguments_and_slice_bounds() {
+    let dir = fixture_root("normalized-call");
+    let path = "runtime/src/lib.rs";
+    write_ceiling(&dir, &ceiling_ledger("2099-01-01", 0, 0, "", ""));
+    write_file(&dir, path, r#"fn f() { std::panic!("a b"); }"#);
+    proposed_receipt(&dir);
+    write_file(&dir, path, "fn f() {\n    std :: panic ! ( \"a b\" );\n}");
+    let output = run(&dir, "blocking-strict");
+    assert!(output.status.success(), "{}", combined(&output));
+    write_file(&dir, path, r#"fn f() { panic!("a b"); }"#);
+    assert!(!run(&dir, "blocking-ceiling").status.success());
+    let prefix = "π".repeat(1024);
+    check_call_receipt(
+        "long-panic",
+        &format!("panic!(\"{prefix}a\");"),
+        &format!("panic!(\"{prefix}b\");"),
+    );
+    check_call_receipt("index-slice", "let _ = &a[..2];", "let _ = &a[..3];");
+}
+
 #[test]
 fn test_one_receipt_cannot_cover_a_distinct_long_or_literal_receiver() {
     let dir = fixture_root("receiver-fingerprints");

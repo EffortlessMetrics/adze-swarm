@@ -2,10 +2,9 @@
 //!
 //! Walks every `*.rs` file under the workspace root, parses it with `syn`,
 //! and records every panic-family call shape together with its enclosing
-//! container (function / impl / module path). Identity is the full key
-//! `(path, family, kind, container, callee, receiver_fingerprint)` — we
-//! deliberately do not key on line/column, but every other field must match:
-//! a receipt for one call shape never authorizes a different call.
+//! container (function / impl / module path). A receipt requires exactly
+//! one match on path, family, kind, container, callee and the receiver and
+//! call fingerprints. Line and column are for locating a finding only.
 //!
 //! ## Supported syntactic shapes (honest coverage)
 //!
@@ -160,13 +159,15 @@ impl Family {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Selector {
     pub kind: String,
     pub container: String,
     pub callee: String,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub receiver_fingerprint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub call_fingerprint: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -180,6 +181,9 @@ pub struct Finding {
     pub path: String,
     pub family: Family,
     pub selector: Selector,
+    /// If set, the selector is ambiguous in this file and cannot be receipted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selector_occurrences: Option<usize>,
     pub last_seen: LastSeen,
     /// `production` | `test_only` | `out_of_scope` (see module docs).
     pub scope: String,
@@ -1372,13 +1376,11 @@ pub fn run_propose(baseline: bool) -> Result<()> {
     let allowlist = load_allowlist(&root)?;
     let mut entries = Vec::new();
     let mut id_counter = next_id_seed(&allowlist);
-    // Dedup on the same full key the matcher enforces, so two distinct
-    // calls never collapse into one proposed receipt.
-    let mut seen_keys: BTreeSet<ProposeKey> = BTreeSet::new();
+    let mut ambiguous = 0;
 
     for finding in &findings {
-        let key = propose_key(finding);
-        if !seen_keys.insert(key) {
+        if finding.selector_occurrences.is_some() {
+            ambiguous += 1;
             continue;
         }
         if !baseline && allowlist.match_finding(finding).is_some() {
@@ -1398,26 +1400,11 @@ pub fn run_propose(baseline: bool) -> Result<()> {
         .with_context(|| format!("writing proposal to {}", proposed.display()))?;
 
     println!(
-        "wrote {} proposed entries to {}",
+        "wrote {} proposed entries to {} (skipped {ambiguous} calls with non-unique selectors)",
         entries.len(),
         proposed.display()
     );
     Ok(())
-}
-
-/// Full identity key enforced by [`Allowlist::match_finding`]: a receipt
-/// covers exactly one call shape, never a second distinct call.
-type ProposeKey = (String, String, String, String, String, String);
-
-fn propose_key(f: &Finding) -> ProposeKey {
-    (
-        f.path.clone(),
-        f.family.as_str().to_string(),
-        f.selector.kind.clone(),
-        f.selector.container.clone(),
-        f.selector.callee.clone(),
-        f.selector.receiver_fingerprint.clone().unwrap_or_default(),
-    )
 }
 
 const PROPOSED_OWNER: &str = "TODO";
@@ -1433,6 +1420,13 @@ fn propose_entry(id: String, f: &Finding) -> String {
             toml_string_literal(&receiver)
         )
     };
+    let call_field = f
+        .selector
+        .call_fingerprint
+        .as_deref()
+        .map_or_else(String::new, |value| {
+            format!("call_fingerprint = {}\n", toml_string_literal(value))
+        });
     let expires = default_expiry();
     format!(
         r#"[[allow]]
@@ -1448,7 +1442,7 @@ expires = "{expires}"
 kind = "{kind}"
 container = {container}
 callee = "{callee}"
-{receiver_field}
+{receiver_field}{call_field}
 [allow.last_seen]
 line = {line}
 column = {column}
@@ -1537,17 +1531,14 @@ struct Allowlist {
 }
 
 impl Allowlist {
-    /// Match on the full key (path, family, kind, container, callee,
-    /// receiver_fingerprint). A receipt for one call shape must never
-    /// silently authorize a second distinct call.
+    /// A receipt must identify one occurrence in this file. If two calls
+    /// are indistinguishable, both stay visible and the receipt is stale.
     fn match_finding(&self, f: &Finding) -> Option<&AllowEntry> {
+        if f.selector_occurrences.is_some() {
+            return None;
+        }
         self.entries.iter().find(|entry| {
-            entry.path == f.path
-                && entry.family == f.family
-                && entry.selector.kind == f.selector.kind
-                && entry.selector.container == f.selector.container
-                && entry.selector.callee == f.selector.callee
-                && entry.selector.receiver_fingerprint == f.selector.receiver_fingerprint
+            entry.path == f.path && entry.family == f.family && entry.selector == f.selector
         })
     }
 }
@@ -2043,6 +2034,20 @@ fn scan_source_with_scopes(
         result_stack: Vec::new(),
     };
     syn::visit::Visit::visit_file(&mut visitor, &file);
+    // Count on the complete file, before filtering scope or looking up one
+    // executed span. Static checks, proposals and log replay must agree.
+    let mut positions = BTreeMap::<_, Vec<usize>>::new();
+    for (index, finding) in out.iter().enumerate() {
+        positions
+            .entry((finding.family, finding.selector.clone()))
+            .or_default()
+            .push(index);
+    }
+    for indices in positions.into_values().filter(|group| group.len() > 1) {
+        for &index in &indices {
+            out[index].selector_occurrences = Some(indices.len());
+        }
+    }
     Ok(out)
 }
 
@@ -2164,6 +2169,7 @@ impl<'a> Visitor<'a> {
         callee: &str,
         span: proc_macro2::Span,
         fp: Option<String>,
+        call_fingerprint: Option<String>,
     ) {
         let (line, column) = self.line_col(span);
         self.out.push(Finding {
@@ -2174,7 +2180,9 @@ impl<'a> Visitor<'a> {
                 container: self.current_container(),
                 callee: callee.to_string(),
                 receiver_fingerprint: fp,
+                call_fingerprint,
             },
+            selector_occurrences: None,
             last_seen: LastSeen { line, column },
             scope: self.scope.as_str().to_owned(),
         });
@@ -2314,7 +2322,9 @@ impl<'ast, 'a> syn::visit::Visit<'ast> for Visitor<'a> {
         };
         if let Some(family) = family {
             let fp = receiver_fingerprint(&node.receiver);
-            self.emit(family, "method_call", &method, node.method.span(), fp);
+            let call = (!node.args.is_empty() || node.turbofish.is_some())
+                .then(|| token_fingerprint(node));
+            self.emit(family, "method_call", &method, node.method.span(), fp, call);
         }
         syn::visit::visit_expr_method_call(self, node);
     }
@@ -2322,7 +2332,14 @@ impl<'ast, 'a> syn::visit::Visit<'ast> for Visitor<'a> {
     fn visit_expr_macro(&mut self, node: &'ast syn::ExprMacro) {
         if let Some(family) = macro_family(&node.mac.path) {
             let callee = path_last_segment(&node.mac.path);
-            self.emit(family, "macro_call", &callee, node.mac.path.span(), None);
+            self.emit(
+                family,
+                "macro_call",
+                &callee,
+                node.mac.path.span(),
+                None,
+                Some(token_fingerprint(&node.mac)),
+            );
         }
         syn::visit::visit_expr_macro(self, node);
     }
@@ -2330,7 +2347,14 @@ impl<'ast, 'a> syn::visit::Visit<'ast> for Visitor<'a> {
     fn visit_stmt_macro(&mut self, node: &'ast syn::StmtMacro) {
         if let Some(family) = macro_family(&node.mac.path) {
             let callee = path_last_segment(&node.mac.path);
-            self.emit(family, "macro_call", &callee, node.mac.path.span(), None);
+            self.emit(
+                family,
+                "macro_call",
+                &callee,
+                node.mac.path.span(),
+                None,
+                Some(token_fingerprint(&node.mac)),
+            );
         }
         syn::visit::visit_stmt_macro(self, node);
     }
@@ -2365,7 +2389,14 @@ impl<'ast, 'a> syn::visit::Visit<'ast> for Visitor<'a> {
             syn::Expr::Range(_) => (Family::StringSlice, "slice_expr"),
             _ => (Family::Indexing, "index_expr"),
         };
-        self.emit(family, kind, "[]", node.span(), fp);
+        self.emit(
+            family,
+            kind,
+            "[]",
+            node.span(),
+            fp,
+            Some(token_fingerprint(node)),
+        );
         syn::visit::visit_expr_index(self, node);
     }
 
@@ -2381,7 +2412,14 @@ impl<'ast, 'a> syn::visit::Visit<'ast> for Visitor<'a> {
                 _ => None,
             };
             if let Some(family) = family {
-                self.emit(family, "qualified_call", &last, path_expr.path.span(), None);
+                self.emit(
+                    family,
+                    "qualified_call",
+                    &last,
+                    path_expr.path.span(),
+                    None,
+                    Some(token_fingerprint(node)),
+                );
             }
         }
         syn::visit::visit_expr_call(self, node);
@@ -2488,6 +2526,10 @@ fn receiver_fingerprint(expr: &syn::Expr) -> Option<String> {
 }
 
 fn expr_fingerprint(expr: &syn::Expr) -> String {
+    token_fingerprint(expr)
+}
+
+fn token_fingerprint(expr: &impl quote::ToTokens) -> String {
     use sha2::{Digest, Sha256};
 
     // The token printer already normalizes spacing between tokens. Splitting
@@ -2613,6 +2655,7 @@ mod tests {
                 container: "fn_a".into(),
                 callee: "unwrap".into(),
                 receiver_fingerprint: Some("rx".into()),
+                call_fingerprint: None,
             },
             last_seen: None,
         };
@@ -2627,7 +2670,9 @@ mod tests {
                 container: "fn_a".into(),
                 callee: "unwrap".into(),
                 receiver_fingerprint: Some("rx".into()),
+                call_fingerprint: None,
             },
+            selector_occurrences: None,
             last_seen: LastSeen { line: 1, column: 1 },
             scope: "production".into(),
         };
@@ -2653,7 +2698,7 @@ mod tests {
     }
 
     #[test]
-    fn test_propose_key_distinguishes_distinct_calls() {
+    fn test_selector_distinguishes_args_and_ignores_locations() {
         let mut first = Finding {
             path: "foo.rs".into(),
             family: Family::Unwrap,
@@ -2662,18 +2707,23 @@ mod tests {
                 container: "f".into(),
                 callee: "unwrap".into(),
                 receiver_fingerprint: Some("a".into()),
+                call_fingerprint: None,
             },
+            selector_occurrences: None,
             last_seen: LastSeen { line: 1, column: 1 },
             scope: "production".into(),
         };
         let mut second = first.clone();
         second.selector.receiver_fingerprint = Some("b".into());
-        assert_ne!(propose_key(&first), propose_key(&second));
-        // Identical shapes dedup (line drift is not identity).
+        assert_ne!(first.selector, second.selector);
+        second.selector = first.selector.clone();
+        second.selector.call_fingerprint = Some("b".into());
+        assert_ne!(first.selector, second.selector);
+        // Source locations are diagnostic context only.
         first.last_seen.line = 999;
-        let mut twin = second.clone();
+        let mut twin = first.clone();
         twin.last_seen.line = 888;
-        assert_eq!(propose_key(&second), propose_key(&twin));
+        assert_eq!(first.selector, twin.selector);
     }
 
     #[test]

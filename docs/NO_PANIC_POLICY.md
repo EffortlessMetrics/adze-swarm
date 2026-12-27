@@ -42,15 +42,29 @@ can still prevent the group from merging after the PR checks pass.
 
 ### Receipts — `policy/no-panic-allowlist.toml`
 
-Exceptions are recorded per call shape. Identity is
-`(path, family, kind, container, callee, receiver_fingerprint)`. Line numbers can change. Every identity field must match, including the
-presence or absence of a receiver fingerprint.
+A receipt identifies one occurrence in one source file. Its identity includes
+the path, panic family, kind of call, enclosing container, callee and both
+optional fingerprints. Line and column changes leave the identity intact.
 
-The fingerprint uses the receiver's Rust tokens. Formatting between tokens
-can change, while spaces inside string literals remain significant. For
-expressions longer than 80 characters or containing control characters,
-the checker writes `sha256:` followed by the digest of the complete token
-text. Re-propose and review any old truncated fingerprint before reuse.
+- `receiver_fingerprint` records the receiver of a method or indexed expression.
+- `call_fingerprint` records the complete tokens of a macro, qualified call,
+  index, slice or method with arguments or explicit generic parameters.
+  A plain `x.unwrap()` needs only its receiver and method name.
+
+Both use the Rust token printer. Formatting between tokens can change, while
+spaces inside string literals remain significant. For expressions longer
+than 80 characters or containing control characters, the checker writes
+`sha256:` followed by the digest of the complete token text. An absent
+fingerprint matches only another absent fingerprint.
+
+A changed call leaves its previous receipt stale. When the full selector
+matches multiple occurrences in one file, the checker reports each occurrence
+as unreceipted and includes `selector_occurrences` in the JSON findings.
+The proposal command skips those calls. The replay command also checks the
+whole file before it can associate a receipt with a reported location.
+Make the calls distinguishable or remove the panic before proposing an
+exception. The separate per-file and per-family ceiling still counts all
+unreceipted production findings.
 
 The checker rejects duplicate or blank receipt IDs, unknown classifications,
 and missing review details. Replace the generated owner and explanation
