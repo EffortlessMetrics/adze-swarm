@@ -7,7 +7,7 @@
 //! Tree-sitter would see. Helper rules for options or nested sequences would
 //! instead add decisions, and so conflicts, that the author never declared.
 
-use super::converter::imported_token;
+use super::converter::{FieldSpaceExhausted, imported_token};
 use super::{GrammarJs, NAMED_LEVELS, NamedEntry, NamedPrecedences, Rule as JsRule};
 use adze_glr_core::{Level, ProductionPrecedence, RankedEntry, StepPrecedences};
 use adze_ir::{
@@ -20,6 +20,9 @@ use anyhow::{Context, Result, bail, ensure};
 use indexmap::{IndexMap, IndexSet};
 use regex_syntax::hir::{Hir, HirKind};
 use std::collections::{HashMap, HashSet};
+
+#[cfg(test)]
+mod limit_tests;
 
 /// Alternatives of one rule after expanding its choices.
 const MAX_PRODUCTIONS: usize = 4096;
@@ -91,7 +94,8 @@ struct Lowering<'a> {
     pending: Vec<(SymbolId, JsRule)>,
     aliases: IndexMap<Alias, Symbol>,
     inline: IndexSet<String>,
-    next_symbol: u16,
+    next_symbol: usize,
+    rule_count: usize,
     expansions: usize,
 }
 
@@ -127,23 +131,7 @@ pub(crate) fn lower(source: &GrammarJs, ranks: &NamedPrecedences) -> Result<Flat
         .next()
         .context("a grammar needs at least one rule")?
         .clone();
-    let mut lowering = Lowering {
-        source,
-        grammar: Grammar::new(source.name.clone()),
-        steps: StepPrecedences::default(),
-        rules: HashMap::new(),
-        externals: HashMap::new(),
-        lexical: HashMap::new(),
-        tokens: HashMap::new(),
-        nullable: IndexSet::new(),
-        fields: IndexMap::new(),
-        repeats: HashMap::new(),
-        pending: Vec::new(),
-        aliases: IndexMap::new(),
-        inline: source.inline.iter().cloned().collect(),
-        next_symbol: 1,
-        expansions: 0,
-    };
+    let mut lowering = Lowering::new(source);
     lowering.run(&start)?;
     lowering.steps.orderings = ranks
         .lists()
@@ -205,6 +193,29 @@ fn without_unused_rules(source: &GrammarJs) -> GrammarJs {
     result.supertypes.retain(kept);
     result.conflicts.retain(|group| group.iter().all(kept));
     result
+}
+
+impl<'a> Lowering<'a> {
+    fn new(source: &'a GrammarJs) -> Self {
+        Self {
+            source,
+            grammar: Grammar::new(source.name.clone()),
+            steps: StepPrecedences::default(),
+            rules: HashMap::new(),
+            externals: HashMap::new(),
+            lexical: HashMap::new(),
+            tokens: HashMap::new(),
+            nullable: IndexSet::new(),
+            fields: IndexMap::new(),
+            repeats: HashMap::new(),
+            pending: Vec::new(),
+            aliases: IndexMap::new(),
+            inline: source.inline.iter().cloned().collect(),
+            next_symbol: 1,
+            rule_count: 0,
+            expansions: 0,
+        }
+    }
 }
 
 impl Lowering<'_> {
@@ -313,12 +324,18 @@ impl Lowering<'_> {
     }
 
     fn symbol(&mut self) -> Result<SymbolId> {
-        let id = SymbolId(self.next_symbol);
-        self.next_symbol = self
-            .next_symbol
-            .checked_add(1)
-            .ok_or(adze_ir::GrammarError::SymbolSpaceExhausted)?;
-        Ok(id)
+        let id = u16::try_from(self.next_symbol)
+            .map_err(|_| adze_ir::GrammarError::SymbolSpaceExhausted)
+            .with_context(|| {
+                format!(
+                    "grammar '{}' needs {} symbols, maximum {} (SymbolId 0 is reserved for EOF)",
+                    self.source.name,
+                    self.next_symbol,
+                    u16::MAX
+                )
+            })?;
+        self.next_symbol += 1;
+        Ok(SymbolId(id))
     }
 
     fn token(&mut self, body: &JsRule, name: Option<&str>) -> Result<SymbolId> {
@@ -512,10 +529,20 @@ impl Lowering<'_> {
                 Level::Number(level) => PrecedenceKind::Static(level),
                 Level::Unranked | Level::Named(_) => PrecedenceKind::Static(0),
             };
-            let count = self.grammar.rules.values().map(Vec::len).sum::<usize>();
-            let production_id = u16::try_from(count)
+            // Every rule has its own metadata record here, so both ID ranges
+            // run out at the same rule.
+            let production_id = u16::try_from(self.rule_count)
                 .map(ProductionId)
-                .map_err(|_| adze_ir::GrammarError::ProductionSpaceExhausted)?;
+                .map_err(|_| adze_ir::GrammarError::RuleSpaceExhausted)
+                .with_context(|| {
+                    format!(
+                        "grammar '{}' needs {} productions, maximum {}",
+                        self.source.name,
+                        self.rule_count + 1,
+                        usize::from(u16::MAX) + 1
+                    )
+                })?;
+            self.rule_count += 1;
             self.steps.productions.insert(production_id, declared);
             if steps.iter().any(|step| step.alias.is_some()) {
                 let aliases: Vec<_> = steps
@@ -785,10 +812,14 @@ impl Lowering<'_> {
         if let Some(&id) = self.fields.get(name) {
             return Ok(id);
         }
-        let id = u16::try_from(self.fields.len())
-            .map(FieldId)
-            .ok()
-            .context("too many field names")?;
+        let id =
+            u16::try_from(self.fields.len())
+                .map(FieldId)
+                .map_err(|_| FieldSpaceExhausted {
+                    grammar: self.source.name.clone(),
+                    requested: self.fields.len() + 1,
+                    maximum: usize::from(u16::MAX) + 1,
+                })?;
         self.fields.insert(name.to_owned(), id);
         Ok(id)
     }

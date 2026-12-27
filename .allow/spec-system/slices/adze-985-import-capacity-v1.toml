@@ -4,11 +4,12 @@ generation = 1
 source_issue = "issue:985"
 design_reference = "ADZE-SPEC-0010#shared-language-schema"
 change_class = "behavior_change"
-claim_boundary = "Make grammar.js conversion return checked errors for symbol, field, syntax and production exhaustion. Reserve EOF, retain declaration IDs in a name-sorted map, bind wrapped fields at their physical positions and share only identical field metadata in the alias-free importer."
+claim_boundary = "Make both grammar.js importers return checked errors for symbol, field, syntax and production exhaustion. Reserve EOF, retain declaration IDs in a name-sorted map, bind wrapped fields at their physical positions and share only identical field metadata in the alias-free importer."
 non_goals = ["No changes to the public GrammarBuilder, native counts, scanner policy, parser selection, release graph or support tiers. No new vector schema revision or arbitrary nested field support."]
 return_conditions = ["Recheck exact limits, metadata positions, duplicate rules and normalized identities if alias support is admitted or the importer changes its symbol domains."]
 owned_seams = [
     "tool/src/grammar_js/converter/capacity_tests.rs",
+    "tool/src/grammar_js/flatten/limit_tests.rs",
     "tool/tests/grammar_js_capacity.rs",
 ]
 shared_seams = [
@@ -27,6 +28,7 @@ shared_seams = [
     "tool/src/pure_rust_builder/build_pipeline.rs",
     "tool/src/pure_rust_builder/vector_fields.rs",
     "tool/src/grammar_js/converter.rs",
+    "tool/src/grammar_js/flatten.rs",
     "tool/src/grammar_js/converter/choice_rules.rs",
     "tool/src/grammar_js/converter/field_rules.rs",
     "tool/src/grammar_js/converter/rule_body.rs",

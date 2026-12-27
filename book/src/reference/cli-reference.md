@@ -546,7 +546,7 @@ adze --verbose parse grammar.rs input.txt
 ```
 
 Each static parse creates a temporary runner and invokes Cargo. The first
-one also compiles Adze and its dependencies. On Linux and macOS the CLI
+one also compiles Adze and its dependencies. The CLI
 [keeps those](https://github.com/EffortlessMetrics/adze-swarm/blob/main/cli/README.md#static-runner-builds-and-cache-admission)
 for later parses. It always generates and compiles the parser from the
 current grammar. Reusing the finished runner is still open under

@@ -9,7 +9,7 @@
 use adze::glr_query;
 use adze::pure_incremental::{Edit, IncrementalParser, Tree};
 use adze::pure_parser::{ParsedNode, Parser, Point};
-use adze::query::ast::{PatternChild, PatternNode};
+use adze::query::ast::{NodeTest, PatternChild, PatternNode};
 use adze::query::{QueryError, compile_query};
 use adze::visitor::{
     StatsVisitor, TransformVisitor, TransformWalker, TreeWalker, Visitor, VisitorAction,
@@ -369,11 +369,19 @@ fn query_node(
 /// Pattern nodes owned through `children` and through `fields`.
 fn owned_pattern_nodes(node: &PatternNode) -> (usize, usize) {
     let (mut sequenced, mut mirrored) = (1, 0);
-    let children = node.children.iter().filter_map(|child| match child {
-        PatternChild::Node(node) => Some(node),
-        PatternChild::Field { node, .. } => Some(node.as_ref()),
-        PatternChild::Token(_) | PatternChild::Anchor => None,
-    });
+    let branches: &[PatternChild] = match &node.test {
+        NodeTest::OneOf(branches) => branches,
+        _ => &[],
+    };
+    let children = node
+        .children
+        .iter()
+        .chain(branches)
+        .filter_map(|child| match child {
+            PatternChild::Node(node) => Some(node),
+            PatternChild::Field { node, .. } => Some(node.as_ref()),
+            PatternChild::Token(_) | PatternChild::Anchor => None,
+        });
     for child in children {
         let (nodes, copies) = owned_pattern_nodes(child);
         sequenced += nodes;
@@ -397,6 +405,10 @@ fn test_nested_field_patterns_do_not_double_per_level() {
         };
         // Each field keeps one copy of its own subtree: 10 + 9 + ... + 1.
         assert_eq!(owned_pattern_nodes(&nested(10).patterns[0].root), (11, 55));
+        // A list between the fields adds one node per level.
+        let text = format!("{}(a){}", "(a f: [".repeat(10), "])".repeat(10));
+        let listed = compile_query(&text, &grammar).unwrap();
+        assert_eq!(owned_pattern_nodes(&listed.patterns[0].root), (21, 110));
 
         // `children` is the complete pattern. A field's own fields are there
         // and not in its mirror, which is still a usable pattern.

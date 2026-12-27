@@ -1,5 +1,8 @@
 # Current Failure Map
 
+> Archived. This list describes the pull requests that were open on
+> 2026-04-26. None of it is current.
+
 - Date: 2026-04-26
 - Live board snapshot: 106 open PRs
 - First actionable failure: `#420` (`fix(pure-rust): avoid SymbolId alias construction in external scanner test`)

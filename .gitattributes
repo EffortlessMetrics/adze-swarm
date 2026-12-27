@@ -7,6 +7,7 @@ docs/release/promotion-packet-*.md text eol=lf
 # Directly executable tools need a single-line interpreter name, and the
 # badge checker compares the working copy with a generated LF file.
 *.sh text eol=lf
+scripts/lib/feature-gated-tests.txt text eol=lf
 .githooks/pre-commit text eol=lf
 .githooks/pre-push text eol=lf
 hooks/pre-push.sample text eol=lf

@@ -119,10 +119,11 @@ after the edit:
 @inner 3
 ```
 
-The names in a pattern are those of `grammar.js`. Published query files such as
-`highlights.scm` usually don't load yet, because Adze has no wildcards and no
-`[ ... ]` alternatives. See
-[Query compatibility](../reference/query-compatibility.md) for what works.
+The names in a pattern are those of `grammar.js`, so queries written for
+Tree-sitter mostly work as they are. That includes the `highlights.scm` files of
+the JSON, Java properties, Python, Go and JavaScript grammars. To load one, pass
+`include_str!("../highlights.scm")` as the pattern. See
+[Query compatibility](../reference/query-compatibility.md) for what is missing.
 
 `document.tree()` keeps the helper rules that Tree-sitter hides, such as the ones
 for repetitions. Skip a node when `is_visible()` is false and go on with its

@@ -367,7 +367,7 @@ impl<'a> QueryParser<'a> {
             "match" | "not-match" => {
                 let capture_id = self.parse_predicate_capture(capture_names)?;
                 let pattern = self.parse_string()?;
-                if let Err(error) = compile_full_string_regex(&pattern) {
+                if let Err(error) = regex::Regex::new(&pattern) {
                     return Err(QueryError::InvalidPredicate(format!(
                         "{predicate_name}? has an invalid regex: {error}"
                     )));
@@ -1011,7 +1011,7 @@ impl<'a> QueryMatches<'a> {
         let regex = self
             .regexes
             .entry(pattern)
-            .or_insert_with(|| compile_full_string_regex(pattern).ok())
+            .or_insert_with(|| regex::Regex::new(pattern).ok())
             .as_ref()?;
         Some(texts.iter().all(|text| regex.is_match(text)))
     }
@@ -1035,23 +1035,6 @@ impl<'a> QueryMatches<'a> {
             self.node_stack.push((child, depth));
         }
     }
-}
-
-/// Compile `pattern` so the regex operation itself requires a full-string
-/// match. `\A`/`\z` are absolute anchors, unaffected by multiline flags
-/// inside the pattern, and the non-capturing group keeps alternation and
-/// lazy quantifiers inside the anchors so the engine can backtrack into a
-/// longer alternative (for example `a|ab` on `"ab"`).
-pub(crate) fn compile_full_string_regex(pattern: &str) -> Result<regex::Regex, regex::Error> {
-    // Validate the raw pattern before wrapping: interpolation alone can
-    // balance malformed syntax (for example `a)|(b` becomes the valid
-    // `\A(?:a)|(b)\z`, whose alternatives escape the anchors), turning a
-    // user error into a silently wrong matcher.
-    regex::Regex::new(pattern)?;
-    // A verbose pattern can end in a comment that swallows the closing group.
-    // The newline ends the comment, and verbose mode ignores it otherwise.
-    regex::Regex::new(&format!(r"\A(?:{pattern})\z"))
-        .or_else(|_| regex::Regex::new(&format!("\\A(?:{pattern}\n)\\z")))
 }
 
 /// Query parsing and execution errors
@@ -1250,10 +1233,11 @@ mod tests {
             ("#match? @b \"t.*\"", "one one", false),
             ("#not-match? @b \"t.*\"", "one one", true),
             ("#not-match? @b \"t.*\"", "one two", false),
-            // A regex must match the whole text.
+            // A regex can match anywhere in the text.
             ("#match? @b \"tw|two\"", "one two", true),
-            ("#match? @b \"tw\"", "one two", false),
-            ("#not-match? @b \"tw\"", "one two", true),
+            ("#match? @b \"w\"", "one two", true),
+            ("#match? @b \"^w\"", "one two", false),
+            ("#not-match? @b \"w\"", "one two", false),
             // Predicate text can hold any characters, also before another one.
             ("#any-of? @b \"你好界\"", "one 你好界", true),
             (

@@ -49,7 +49,7 @@ pub use typed_ast::{Provenance, SyntheticReason, TypedAst};
 use typed_conversion::flat_subtree_to_parsed_node;
 
 use adze_ir::{Grammar, SymbolId};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU16;
 use std::ops::Range;
 
@@ -1162,6 +1162,9 @@ pub struct LanguageMetadata {
     child_semantics: BTreeMap<SymbolId, FieldSemantics>,
     /// Resolved subtype target kinds per declared supertype.
     subtypes: BTreeMap<SymbolId, Vec<SymbolId>>,
+    /// Kinds that a rule gives to one of its children in place of its own.
+    /// The schema facts list each child by its own kind.
+    alias_kinds: BTreeSet<SymbolId>,
     field_schema_availability: FieldSchemaAvailability,
 }
 
@@ -1503,7 +1506,16 @@ impl LanguageMetadata {
             }
         };
 
+        let alias_kinds = parse_table
+            .alias_sequences
+            .iter()
+            .flatten()
+            .flatten()
+            .map(|alias| public_id(*alias))
+            .collect();
+
         Self {
+            alias_kinds,
             name: language_name.to_string(),
             symbols,
             fields: parse_table.field_names.clone(),
@@ -1549,6 +1561,12 @@ impl LanguageMetadata {
         alias
             .and_then(|id| self.symbol(id))
             .or_else(|| self.symbol(grammar))
+    }
+
+    /// Whether some rule can show one of its children as this kind.
+    #[cfg(feature = "query")]
+    pub(crate) fn is_alias_kind(&self, kind: SymbolId) -> bool {
+        self.alias_kinds.contains(&kind)
     }
 
     /// Whether the children of this node stand in its place in a query and in

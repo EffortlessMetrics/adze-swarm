@@ -102,18 +102,22 @@ trait ViewNode<'s>: Clone + Copy {
     fn is_hidden(self) -> bool;
     /// The same node under another field name.
     fn with_field(self, field: Option<&'s str>) -> Self;
-    /// Test a kind pattern against the same grammar symbol as `symbol`.
-    fn grammar_named(self) -> Option<bool>;
-    /// Anchors consider the selected tree's visible siblings, including aliases.
-    fn named_sibling(self) -> Option<bool>;
-    /// A quoted token must match a grammar terminal even when aliased.
-    fn is_terminal(self) -> bool;
+    /// The kind that the tree shows: the alias, or else the grammar symbol.
+    fn shown_symbol(self) -> SymbolId;
+    /// Whether the shown kind is named, if that is known.
+    fn shown_named(self) -> Option<bool>;
+    /// Whether this is the anonymous token written `"text"`. An anonymous
+    /// alias has that name whatever text it covers.
+    fn is_token(self, text: &str) -> bool;
     /// Whether source-dependent capabilities are available to this view.
     fn source_available(self) -> bool {
         true
     }
     /// Whether this node is extra (skipped while sequencing)
     fn is_extra(self) -> bool;
+    /// Whether Tree-sitter shows this node to wildcards. Skipped white space
+    /// and text that the parser could not read are not shown.
+    fn fits_wildcard(self) -> bool;
     /// Source text covered by this node, if available and well-formed
     fn text(self) -> Option<&'s str>;
     /// Tells two nodes of one tree apart, also when they cover the same text.
@@ -147,6 +151,35 @@ impl<V: Copy> Siblings<'_, V> {
             None => self.owner.child(index),
         }
     }
+}
+
+/// One way to fill a place among the children: the field that the pattern names
+/// there, and the kind that it accepts. `None` stands for no field or any kind.
+type FieldChoice<'a> = (Option<&'a str>, Option<SymbolId>);
+
+/// The places where a pattern names a field, each with its alternatives.
+fn requested_fields(pattern: &PatternNode) -> Vec<Vec<FieldChoice<'_>>> {
+    let fields = pattern.fields.iter();
+    let fields = fields.map(|(name, node)| (Some(name.as_str()), node));
+    let children = pattern.children.iter().filter_map(|child| match child {
+        PatternChild::Field { name, node } => Some((Some(name.as_str()), node.as_ref())),
+        PatternChild::Node(node) => Some((None, node)),
+        PatternChild::Token(_) | PatternChild::Anchor => None,
+    });
+    fields
+        .chain(children)
+        .map(|(outer, node)| {
+            let choices = node.branches().into_iter().map(|branch| match branch {
+                Branch::Node(field, node) => {
+                    let kind = matches!(node.test, NodeTest::Kind).then_some(node.symbol);
+                    (field.or(outer), kind)
+                }
+                Branch::Token(field) => (field.or(outer), None),
+            });
+            choices.collect::<Vec<_>>()
+        })
+        .filter(|choices| choices.iter().any(|(field, _)| field.is_some()))
+        .collect()
 }
 
 /// Put the children of each hidden rule in its place, as Tree-sitter does. They
@@ -261,23 +294,26 @@ impl<'s> ViewNode<'s> for ParsedView<'s> {
         Self { field, ..self }
     }
 
-    fn grammar_named(self) -> Option<bool> {
-        self.source.map(|_| {
-            self.symbol_metadata
-                .get(self.node.symbol)
-                .is_none_or(|metadata| metadata.is_named)
-        })
+    fn shown_symbol(self) -> SymbolId {
+        self.visible()
+            .map_or(self.node.symbol, |metadata| metadata.symbol_id)
     }
 
-    fn named_sibling(self) -> Option<bool> {
+    fn shown_named(self) -> Option<bool> {
         self.source
             .map(|_| self.visible().is_none_or(|metadata| metadata.is_named))
     }
 
-    fn is_terminal(self) -> bool {
-        self.symbol_metadata
-            .get(self.node.symbol)
-            .is_some_and(|metadata| metadata.is_terminal)
+    fn is_token(self, text: &str) -> bool {
+        self.visible().is_some_and(|metadata| {
+            if metadata.is_named || self.source.is_none() {
+                false
+            } else if self.node.alias_symbol_id == Some(metadata.symbol_id) {
+                metadata.name == text
+            } else {
+                metadata.is_terminal && self.text() == Some(text)
+            }
+        })
     }
 
     fn source_available(self) -> bool {
@@ -286,6 +322,11 @@ impl<'s> ViewNode<'s> for ParsedView<'s> {
 
     fn is_extra(self) -> bool {
         self.visible().is_some_and(|metadata| metadata.is_extra)
+    }
+
+    fn fits_wildcard(self) -> bool {
+        self.visible()
+            .is_none_or(|metadata| metadata.is_visible || !metadata.is_extra)
     }
 
     fn text(self) -> Option<&'s str> {
@@ -372,42 +413,46 @@ impl<'s> ViewNode<'s> for FlatView<'s> {
         if !self.checked {
             return Ok(None);
         }
-        self.document.query_field_children(
-            self.id,
-            pattern
-                .fields
-                .iter()
-                .map(|(name, node)| (name.as_str(), node.symbol))
-                .chain(pattern.children.iter().filter_map(|child| match child {
-                    PatternChild::Field { name, node } => Some((name.as_str(), node.symbol)),
-                    _ => None,
-                })),
-            |id, field| Self { id, field, ..self },
-        )
+        self.document
+            .query_field_children(self.id, &requested_fields(pattern), |id, field| Self {
+                id,
+                field,
+                ..self
+            })
     }
 
-    fn grammar_named(self) -> Option<bool> {
-        Some(
-            self.document
-                .language()
-                .symbol(self.symbol())
-                .is_none_or(|kind| kind.is_named()),
-        )
+    fn shown_symbol(self) -> SymbolId {
+        self.visible()
+            .map_or_else(|| self.symbol(), |kind| kind.symbol_id())
     }
 
-    fn named_sibling(self) -> Option<bool> {
+    fn shown_named(self) -> Option<bool> {
         Some(self.visible().is_none_or(|kind| kind.is_named()))
     }
 
-    fn is_terminal(self) -> bool {
-        self.document
-            .language()
-            .symbol(self.symbol())
-            .is_some_and(|kind| kind.is_terminal())
+    fn is_token(self, text: &str) -> bool {
+        let alias = self.record().and_then(|record| record.alias_symbol_id());
+        self.visible().is_some_and(|kind| {
+            if kind.is_named() {
+                false
+            } else if alias == Some(kind.symbol_id()) {
+                kind.name() == text
+            } else {
+                kind.is_terminal() && self.text() == Some(text)
+            }
+        })
     }
 
     fn is_extra(self) -> bool {
         self.visible().is_some_and(|kind| kind.is_extra())
+    }
+
+    fn fits_wildcard(self) -> bool {
+        self.record()
+            .is_some_and(|record| !record.flags().is_error())
+            && self
+                .visible()
+                .is_none_or(|kind| kind.is_visible() || !kind.is_extra())
     }
 
     fn text(self) -> Option<&'s str> {
@@ -934,6 +979,8 @@ struct SequenceFrame<'p, 'l, V> {
     run: Option<Range<usize>>,
     /// End of the searched node children, also after the candidates run out.
     limit: usize,
+    /// The anchor before this pattern allows no punctuation either.
+    strict: bool,
     /// The choice that consumes no node is still available.
     may_skip: bool,
     /// Accepted node children: the index after each, and its captures.
@@ -1027,7 +1074,8 @@ fn first_run_varies(patterns: &[PatternChild]) -> Vec<bool> {
             let captures = has_capture(pattern);
             match child_node(pattern).map(|node| node.quantifier) {
                 Some(Quantifier::Plus | Quantifier::Star) => varies |= captures || before_anchor,
-                Some(Quantifier::One) => varies &= !captures,
+                // One branch can capture the child and another not.
+                Some(Quantifier::One) => varies &= !captures || captures_in_some_branches(pattern),
                 // The optional child may be absent.
                 Some(Quantifier::Optional) | None => {}
             }
@@ -1046,17 +1094,41 @@ fn varies(child: &PatternChild) -> bool {
             if node.quantifier != Quantifier::One {
                 return true;
             }
+            // One branch can capture more than another.
+            if matches!(&node.test, NodeTest::OneOf(branches) if branches.iter().any(has_capture)) {
+                return true;
+            }
             pending.extend(&node.children);
         }
     }
     false
 }
 
+/// Whether this is a `[...]` whose captures depend on the branch.
+fn captures_in_some_branches(child: &PatternChild) -> bool {
+    child_node(child).is_some_and(|node| {
+        node.capture.is_none()
+            && matches!(&node.test, NodeTest::OneOf(branches) if !branches.iter().all(has_capture))
+    })
+}
+
 /// Whether this node is captured. Its children are left in `pending`.
 fn node_captures<'p>(node: &'p PatternNode, pending: &mut Vec<&'p PatternChild>) -> bool {
     pending.extend(&node.children);
+    if let NodeTest::OneOf(branches) = &node.test {
+        pending.extend(branches);
+    }
     // A field that is only asserted has no place among the children.
     node.capture.is_some() || node.fields.values().any(|field| field.capture.is_some())
+}
+
+/// Whether the anchor before this pattern follows `_`. Tree-sitter then looks
+/// at the very next sibling and not at the next named one.
+fn follows_any(patterns: &[PatternChild], pattern_idx: usize) -> bool {
+    pattern_idx
+        .checked_sub(2)
+        .and_then(|index| child_node(patterns.get(index)?))
+        .is_some_and(|node| matches!(node.test, NodeTest::Any))
 }
 
 fn may_be_absent(node: &PatternNode) -> bool {
@@ -1545,26 +1617,13 @@ impl<'a> QueryMatcher<'a> {
     where
         V: ViewNode<'s>,
     {
-        // Check symbol: exact kind, or a subtype of the pattern's
-        // supertype kind (canonical node-types `subtypes`).
-        if pattern.symbol != node.symbol()
-            && !self
-                .query
-                .subtype_targets
-                .get(&pattern.symbol)
-                .is_some_and(|targets| targets.contains(&node.symbol()))
-        {
+        let mut found = if let NodeTest::OneOf(branches) = &pattern.test {
+            self.branch_matches(branches, node, limit, first_only)
+        } else if self.test_holds(pattern, node) {
+            self.children_matches(pattern, node, limit, first_only)
+        } else {
             return Vec::new();
-        }
-        // Confirm named/anonymous status matches the pattern expectation
-        if node
-            .grammar_named()
-            .is_some_and(|named| named != pattern.is_named)
-        {
-            return Vec::new();
-        }
-
-        let mut found = self.children_matches(pattern, node, limit, first_only);
+        };
         if found.is_empty() {
             match quantifier {
                 Quantifier::One | Quantifier::Plus => return found,
@@ -1577,6 +1636,85 @@ impl<'a> QueryMatcher<'a> {
             for state in &mut found {
                 state.captures.insert(0, (capture_id, node));
             }
+        }
+        found
+    }
+
+    /// Whether the node itself is what the pattern asks for.
+    fn test_holds<'s, V>(&self, pattern: &PatternNode, node: V) -> bool
+    where
+        V: ViewNode<'s>,
+    {
+        match &pattern.test {
+            NodeTest::Kind => {
+                // An exact kind, or a subtype of the pattern's supertype kind
+                // (canonical node-types `subtypes`).
+                let shown = node.shown_symbol();
+                (pattern.symbol == shown
+                    || self
+                        .query
+                        .subtype_targets
+                        .get(&pattern.symbol)
+                        .is_some_and(|kinds| {
+                            kinds.contains(&shown) || kinds.contains(&node.symbol())
+                        }))
+                    && node
+                        .shown_named()
+                        .is_none_or(|named| named == pattern.is_named)
+            }
+            // Without metadata nothing tells names from tokens, so nothing matches.
+            NodeTest::AnyNamed => node.fits_wildcard() && node.shown_named() == Some(true),
+            NodeTest::Any => node.fits_wildcard(),
+            NodeTest::Token(text) => node.is_token(text),
+            // Its branches are matched instead.
+            NodeTest::OneOf(_) => false,
+        }
+    }
+
+    /// List every way that any branch of a `[...]` matches a node.
+    fn branch_matches<'s, V>(
+        &self,
+        branches: &[PatternChild],
+        node: V,
+        limit: &MatchLimit,
+        first_only: bool,
+    ) -> Vec<MatchState<V>>
+    where
+        V: ViewNode<'s>,
+    {
+        let mut found = Vec::new();
+        for branch in branches {
+            match branch {
+                PatternChild::Token(text) if node.is_token(text) => {
+                    found.push(MatchState::empty());
+                }
+                PatternChild::Field { name, .. } if node.field_name() != Some(name) => {}
+                PatternChild::Node(pattern) => {
+                    found.extend(self.node_matches(
+                        pattern,
+                        Quantifier::One,
+                        node,
+                        limit,
+                        first_only,
+                    ));
+                }
+                PatternChild::Field { node: pattern, .. } => {
+                    found.extend(self.node_matches(
+                        pattern,
+                        Quantifier::One,
+                        node,
+                        limit,
+                        first_only,
+                    ));
+                }
+                PatternChild::Token(_) | PatternChild::Anchor => {}
+            }
+            if first_only && !found.is_empty() {
+                return found;
+            }
+        }
+        if found.len() > 1 {
+            keep_longest(&mut found);
         }
         found
     }
@@ -1595,12 +1733,7 @@ impl<'a> QueryMatcher<'a> {
         if pattern.fields.is_empty() && pattern.children.is_empty() {
             return vec![MatchState::empty()];
         }
-        let fields = if !pattern.fields.is_empty()
-            || pattern
-                .children
-                .iter()
-                .any(|c| matches!(c, PatternChild::Field { .. }))
-        {
+        let fields = if !requested_fields(pattern).is_empty() {
             let Ok(fields) = node.field_sequence(pattern) else {
                 return Vec::new();
             };
@@ -1950,6 +2083,7 @@ impl<'a> QueryMatcher<'a> {
             searched_from: at.node_idx,
             run: None,
             limit,
+            strict: at.anchored_next && follows_any(pattern_children, at.pattern_idx),
             may_skip,
             occurrences: Vec::new(),
             ways: Ways::none(search.limit),
@@ -2022,7 +2156,7 @@ impl<'a> QueryMatcher<'a> {
             }
             Choice::Token(token) => {
                 while let Some((index, child)) = self.next_candidate(frame, parent, search) {
-                    if child.is_terminal() && child.text() == Some(token) {
+                    if child.is_token(token) {
                         return Some(after(index + 1, false));
                     }
                     search.record_misses(frame.at.pattern_idx, frame.searched_from..index + 1);
@@ -2208,7 +2342,7 @@ impl<'a> QueryMatcher<'a> {
         let ignorable = |index: usize| {
             consumed.contains(&index)
                 || parent.child(index).is_some_and(|child| {
-                    self.node_is_extra(child) || child.named_sibling() == Some(false)
+                    self.node_is_extra(child) || child.shown_named() == Some(false)
                 })
         };
         if pattern_idx == 0 {
@@ -2253,7 +2387,7 @@ impl<'a> QueryMatcher<'a> {
             // Anchors constrain named siblings. Keep punctuation available
             // for explicit literals, but never search past a named sibling.
             // A legacy view without metadata retains strict adjacency.
-            if frame.at.anchored_next && child.named_sibling() != Some(false) {
+            if frame.strict || frame.at.anchored_next && child.shown_named() != Some(false) {
                 frame.candidates.end = frame.candidates.start;
             }
             return Some((index, child));
@@ -2655,7 +2789,7 @@ mod tests {
         assert_eq!(matches[0].captures[0].node.start_byte, 0);
         assert_eq!(matches[0].captures[0].node.end_byte, 2);
 
-        // Full-string regex through the public matcher: `a|ab` on "ab".
+        // A regex through the public matcher: `a|ab` on "ab".
         let query =
             compile_query(r#"(identifier) @name (#match? @name "a|ab")"#, &grammar).unwrap();
         let matcher = QueryMatcher::new(&query, "ab", &metadata);
@@ -2800,6 +2934,23 @@ mod tests {
     }
 
     #[test]
+    fn test_source_free_named_wildcard_returns_no_match() {
+        let root = make_root(vec![make_node(1, 0, 1)], 1);
+        let query = |test| query_with_root(PatternNode::matching(test));
+        let named = query(NodeTest::AnyNamed);
+        let any = query(NodeTest::Any);
+
+        assert!(QueryMatcher::source_free(&named).matches(&root).is_empty());
+        assert_eq!(QueryMatcher::source_free(&any).matches(&root).len(), 2);
+
+        // Positive control: metadata tells the named root from its token.
+        let mut metadata = test_symbol_metadata();
+        metadata[1].is_named = false;
+        let matcher = QueryMatcher::new(&named, "+", &metadata);
+        assert_eq!(matcher.matches(&root).len(), 1);
+    }
+
+    #[test]
     fn test_source_free_literal_token_returns_no_match() {
         let query = literal_child_query("+");
         let root = make_root(vec![make_node(1, 0, 1)], 1);
@@ -2810,7 +2961,8 @@ mod tests {
         );
 
         // Positive control: the same shape matches once source is attached.
-        let metadata = test_symbol_metadata();
+        let mut metadata = test_symbol_metadata();
+        metadata[1].is_named = false;
         let matcher = QueryMatcher::new(&query, "+", &metadata);
         assert_eq!(matcher.matches(&root).len(), 1);
     }
@@ -3169,12 +3321,16 @@ mod tests {
         let source = "+";
         let root = make_root(vec![make_node(1, 0, 1)], source.len());
         let query = literal_child_query("+");
-        let metadata = test_symbol_metadata();
+        let mut metadata = test_symbol_metadata();
+        let count = |metadata: &[SymbolMetadata]| {
+            let matcher = QueryMatcher::new(&query, source, metadata);
+            matcher.matches(&root).len()
+        };
 
-        let matcher = QueryMatcher::new(&query, source, &metadata);
-        let matches = matcher.matches(&root);
-
-        assert_eq!(matches.len(), 1);
+        // `"get"` is a keyword, not a name that is spelled the same.
+        assert_eq!(count(&metadata), 0);
+        metadata[1].is_named = false;
+        assert_eq!(count(&metadata), 1);
     }
 
     #[test]
@@ -3183,6 +3339,7 @@ mod tests {
         let root = make_root(vec![make_node(1, 0, 1)], source.len());
         let query = literal_child_query("+");
         let mut metadata = test_symbol_metadata();
+        metadata[1].is_named = false;
         metadata[1].is_terminal = false;
         for symbols in [metadata.as_slice(), &[]] {
             let matcher = QueryMatcher::new(&query, source, symbols);
