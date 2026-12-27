@@ -57,7 +57,48 @@ pub(super) fn legacy_inline_grammar(content: &str) -> Result<Option<GrammarJs>> 
         return Ok(None);
     }
     let source = grammar_declaration(content, true)?;
-    let body = source.body.as_ref();
+    let (has_object, mut selected) = legacy_inline_object(&source.body)?;
+    if !has_object
+        && source.preamble.contains("inline")
+        && let (_, Some(candidate)) = legacy_inline_object(&source.preamble)?
+    {
+        // grammar(desc) is unambiguous only when this very object is the
+        // direct initializer of the exported top-level constant. A marker
+        // in another declaration cannot authorize an arbitrary expression.
+        let exported = source.body.trim();
+        let exported = exported.strip_suffix(',').unwrap_or(exported).trim_end();
+        let binding = Regex::new(&format!(r"^const\s+({IDENTIFIER})\s*=\s*"))?;
+        let mut found = false;
+        for start in source.constants() {
+            let Some(captures) = binding.captures(start) else {
+                continue;
+            };
+            if captures.get(1).is_none_or(|m| m.as_str() != exported) {
+                continue;
+            }
+            let value = start
+                .get(captures.get(0).context("missing inline binding")?.end()..)
+                .context("invalid inline binding boundary")?;
+            let (initializer, _) = next_statement(value)?;
+            if found || initializer != candidate {
+                bail!("expected one direct inline grammar object for const {exported}");
+            }
+            found = true;
+        }
+        if !found {
+            bail!("indirect inline grammar requires the name of a single const object");
+        }
+        selected = Some(candidate);
+    }
+    let Some(body) = selected else {
+        return Ok(None);
+    };
+    ImprovedGrammarJsParser::new(body)?
+        .parse_grammar_object(body)
+        .map(Some)
+}
+
+fn legacy_inline_object(body: &str) -> Result<(bool, Option<&str>)> {
     // The corpus reader accepts grammar objects inside different wrappers,
     // including parentheses and named calls. Locate complete objects rather
     // than treating an occurrence in a literal, comment or nested rule as
@@ -85,25 +126,28 @@ pub(super) fn legacy_inline_grammar(content: &str) -> Result<Option<GrammarJs>> 
     let mut object = None;
     for range in ranges {
         let candidate = body.get(range).context("invalid legacy object boundary")?;
-        if !candidate.contains("name") || !candidate.contains("rules") {
+        if !candidate.contains("name") && !candidate.contains("rules") {
             continue;
         }
-        if property(candidate, "name")?.is_some() && property(candidate, "rules")?.is_some() {
+        let named = property(candidate, "name")?.is_some();
+        let rules = property(candidate, "rules")?.is_some();
+        if named && rules {
             objects += 1;
-            if !inline_rules(candidate)?.is_empty() {
+        }
+        if (named || rules) && property(candidate, "inline")?.is_some() {
+            let declarations = inline_rules(candidate)?;
+            if !named || !rules {
+                bail!("inline requires a grammar name and rules object");
+            }
+            if !declarations.is_empty() {
                 object = Some(candidate);
             }
         }
     }
-    let Some(body) = object else {
-        return Ok(None);
-    };
-    if objects != 1 {
+    if object.is_some() && objects != 1 {
         bail!("ambiguous legacy inline declaration, use a single module.exports = grammar(...)");
     }
-    ImprovedGrammarJsParser::new(body)?
-        .parse_grammar_object(body)
-        .map(Some)
+    Ok((objects != 0, object))
 }
 
 fn grammar_declaration(content: &str, fragment: bool) -> Result<GrammarSource<'_>> {

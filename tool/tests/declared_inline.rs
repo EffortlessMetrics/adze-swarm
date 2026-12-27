@@ -464,6 +464,42 @@ fn legacy_wrapper_trivia_does_not_hide_real_declarations() {
 }
 
 #[test]
+fn legacy_inline_cannot_disappear_on_a_missing_object() {
+    for declaration in ["$.missing", "42"] {
+        for rules in ["", ", rule: {}"] {
+            let input = format!(
+                "module.exports = grammar({{name:'example',inline:$=>[{declaration}]{rules}}});"
+            );
+            let error = adze_tool::parse_grammar_js(&input).expect_err("incomplete inline grammar");
+            assert!(format!("{error:#}").contains("inline"), "{error:#}");
+        }
+    }
+}
+
+#[test]
+fn legacy_inline_cannot_disappear_on_an_indirect_object() {
+    let indirect = r#"const desc = {name: 'example',inline: $ => [$.letter],rules:{
+        source_file: $ => $.letter,
+        letter: $ => 'a'
+    }};
+    module.exports = grammar(desc);"#;
+    let parsed = adze_tool::parse_grammar_js(indirect).unwrap();
+    assert_eq!(parsed.inline, ["letter"]);
+    for wrong in [
+        indirect.replace("$.letter]", "$.missing]"),
+        indirect.replace("$.letter]", "42]"),
+        indirect.replace("grammar(desc)", "grammar(other)"),
+        indirect.replace("grammar(desc)", "grammar(make(desc))"),
+    ] {
+        let err = adze_tool::parse_grammar_js(&wrong).expect_err("unresolved inline grammar");
+        assert!(
+            format!("{err:#}").to_lowercase().contains("inline"),
+            "{err:#}"
+        );
+    }
+}
+
+#[test]
 fn an_unused_declaration_does_not_erase_an_invalid_reference() {
     use adze_ir::{Symbol, SymbolId};
     let old_dir = tempfile::tempdir().unwrap();

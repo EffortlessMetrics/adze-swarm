@@ -30,7 +30,7 @@ stability claims; rows below link to that file instead of restating tiers.
 
 | Construct | Fixture | Expected typed shape | Engine | Status |
 | --- | --- | --- | --- | --- |
-| Explicit acyclic inline rules | [Generated consumer](../../tool/tests/fixtures/native_start_identity/inline_rules.rs) and [refusal controls](../../tool/tests/declared_inline.rs) | `()123!` has four physical children with spans `0..1`, `1..2`, `2..5` and `5..6` from the CLI and JSON. For `(abc)!` and `(123)!` the Rust builder preserves both aliases and selects the correct `part` and `tail` IDs, including with a hidden supertype on the field. A bad inline list leaves the generated parser intact. | Dense and compressed deterministic LR. The hidden supertype case also runs both streaming GLR layouts. | Proved by `cargo test --locked -p adze-tool --test declared_inline --test native_start_identity -- --nocapture`. Twenty-nine generator and importer tests and one harness, with 21 default, 37 GLR and 41 selected-tree consumer tests. Zero ignored. [Declaration limits](#explicit-inline-declarations). |
+| Explicit acyclic inline rules | [Generated consumer](../../tool/tests/fixtures/native_start_identity/inline_rules.rs) and [refusal controls](../../tool/tests/declared_inline.rs) | `()123!` has four physical children with spans `0..1`, `1..2`, `2..5` and `5..6` from the CLI and JSON. For `(abc)!` and `(123)!` the Rust builder preserves both aliases and selects the correct `part` and `tail` IDs, including with a hidden supertype on the field. A bad inline list leaves the generated parser intact. | Dense and compressed deterministic LR. The hidden supertype case also runs both streaming GLR layouts. | Proved by `cargo test --locked -p adze-tool --test declared_inline --test native_start_identity -- --nocapture`. Thirty-one generator and importer tests and one harness, with 21 default, 37 GLR and 41 selected-tree consumer tests. Zero ignored. [Declaration limits](#explicit-inline-declarations). |
 | Regex leaf + transform closure (`\d+` -> `i32`) | `example/src/typed_ast_contract.rs` | `parse("42") == Expr::Number(42)` | pure-rust | Proved (`test_regex_leaf_transform_valid_number_exact_value`) |
 | ASCII bracket classes + word-token narrowing (`[A-Z]+`, `[A-Z_]+` with `#[adze::word]`, `[0-9a-f]+`, `[a-cX-Z]`, control classes) | `example/src/character_classes.rs` (`marker`, `record`, `controls`) + downstream `tool/tests/lexer_admission.rs` | `<ADZE>` yields name `ADZE` at `(1,5)`; `A_:09af` yields key `A_` and value `09af` at `(3,7)` through `parse()` and diagnostic-free `parse_document().ast()`; lowercase/digit/underscore/non-ASCII/NUL and widened-identifier inputs (`<a>`, `<_>`, `A2:0/X`, `A:FF/a`, `a:0/X`) rejected | pure-rust | Proved (`character_classes::*` 3 tests via `cargo test --manifest-path example/Cargo.toml --lib -- character_classes`; downstream `downstream_build_rejects_an_unemittable_declaration_then_recovers` asserts the `(3,7)` value span and `parse()`/document agreement via `cargo test -p adze-tool --test lexer_admission`) |
 | Unsupported compound or zero-width lexical pattern | `tool/tests/lexer_admission.rs` | Generation refuses `[0-9a-f]+(-[0-9a-f]+)*` and `\s*` before writing parser files. See [author diagnostics](../reference/diagnostics-and-recovery.md#lexer-errors-during-generation). | shared generation before LR/GLR dispatch | Rejection proved (6 tests via `cargo test -p adze-tool --test lexer_admission`: compound refusal without overwriting, extra/conflicted admission, typed refusal at both native ABI entry points, whitespace-extra refusal, downstream build refusal-then-recovery, grammar.js refusal). General regex syntax remains outside the subset. |
@@ -177,6 +177,13 @@ in [grammar.js](../../tool/tests/fixtures/native_start_identity/inline.js),
 in the JSON `inline` array of rule names, or in `GrammarBuilder::inline`.
 Use the static list form for JavaScript. A missing rule or malformed list
 stops generation. Removing the declaration preserves the wrapper.
+
+For file generation, put the object directly in
+`module.exports = grammar({ ... })`. The separate legacy corpus reader
+(`adze_tool::parse_grammar_js`) also reads a single static object in a
+named `const` when `grammar(desc)` names that binding. It checks the outer
+list even if the grammar is incomplete. Keep the object literal in place
+when a computed reference or multiple candidate objects make it ambiguous.
 
 ```sh
 adze-gen generate --grammar grammar.js --output src
