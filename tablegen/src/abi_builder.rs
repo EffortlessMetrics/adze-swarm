@@ -50,6 +50,28 @@ pub struct AbiLanguageBuilder<'a> {
     grammar: &'a Grammar,
     parse_table: &'a ParseTable,
     compressed_tables: Option<&'a CompressedTables>,
+    scanner: ScannerSource,
+}
+
+/// The scanner behind a grammar's external tokens.
+#[doc(hidden)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ScannerSource {
+    /// The Rust scanner registered under the grammar's name when a parse
+    /// starts. Without one, no external token is recognized.
+    #[default]
+    Registered,
+    /// A Rust scanner type in scope where the generated module is included.
+    Rust(String),
+    /// A Tree-sitter C scanner. The build must link its
+    /// `tree_sitter_<name>_external_scanner_*` functions.
+    C,
+}
+
+/// Name of the `TSLexer::log` function that a build links with a C scanner.
+#[doc(hidden)]
+pub fn c_scanner_log_symbol(grammar: &str) -> String {
+    format!("tree_sitter_{grammar}_adze_scanner_log")
 }
 
 impl<'a> AbiLanguageBuilder<'a> {
@@ -58,7 +80,15 @@ impl<'a> AbiLanguageBuilder<'a> {
             grammar,
             parse_table,
             compressed_tables: None,
+            scanner: ScannerSource::default(),
         }
+    }
+
+    /// Select the scanner to call. The default is a registered Rust scanner.
+    #[doc(hidden)]
+    pub fn with_scanner(mut self, scanner: ScannerSource) -> Self {
+        self.scanner = scanner;
+        self
     }
 
     pub fn with_compressed_tables(mut self, tables: &'a CompressedTables) -> Self {

@@ -15,7 +15,7 @@ owned_seams = [
     "tool/tests/fixtures/ambiguous_equivalence/src/lib.rs",
 ]
 shared_seams = [
-    "CHANGELOG.md",
+    "tool/tests/fixtures/native_dense_actions/mixed.rs",
     "docs/how-to/query-with-metadata.md",
     "docs/reference/query-compatibility.md",
     "docs/reference/tree-sitter-compatibility.md",

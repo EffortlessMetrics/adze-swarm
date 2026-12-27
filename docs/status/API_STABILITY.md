@@ -144,6 +144,14 @@ The main user-facing crate. Re-exports `adze-macro` proc-macros at the top level
 | `parser_selection` | Unstable | — | ✅ | ✅ |
 | `optimizations` | Unstable | — | ✅ | — |
 
+> **0.10.0 note (visibility, #871):** 0.10.0 leaves the parser-engine, tree
+> storage, lexer, backend-reporting and code-generation rows above out of
+> the generated documentation. They still compile and none is a stability
+> promise. `optimizations` is deprecated. The [upgrade guide](../how-to/upgrade-a-parser.md#internal-modules-left-out-of-the-documentation)
+> lists them with replacements. `parser_v4`, `parser`, `node`,
+> `pure_parser`, `pure_incremental` and `glr_incremental` stay documented
+> because current guides or public signatures name them.
+
 > **0.10.0 note (errors):** `ParseErrorReason` is `#[non_exhaustive]` and
 > gained an explicit `UnexpectedEof` variant so true end-of-input is
 > distinguishable from an unexpected non-EOF token. This is an intentional
@@ -153,7 +161,7 @@ The main user-facing crate. Re-exports `adze-macro` proc-macros at the top level
 > **Generated extraction in 0.10.0 (#1474, #1480)**
 > The existing non-exhaustive `errors::ParseErrorReason` gains
 > `RecursionLimit { depth: usize, limit: usize }`. The public
-> `extract_budget::TYPED_EXTRACTION_DEPTH_LIMIT` is 256. A generated root
+> `extract_budget::TYPED_EXTRACTION_DEPTH_LIMIT` is 1,024. A generated root
 > starts at zero. Each generated struct or enum inside it adds a level.
 > Transparent wrappers and list length add none. Generated `try_extract`
 > reports conversion, missing-node and depth errors even for grammars with

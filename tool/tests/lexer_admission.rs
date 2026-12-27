@@ -67,7 +67,7 @@ fn public_capacity_precedes_scanner_width_only_for_exhausted_names() -> anyhow::
             assert!(
                 message.contains("capacity_and_slots")
                     && message.contains("65536 external scanner slots")
-                    && message.contains("at most 16"),
+                    && message.contains("at most 65534"),
                 "{message}"
             );
         }
@@ -77,7 +77,7 @@ fn public_capacity_precedes_scanner_width_only_for_exhausted_names() -> anyhow::
 }
 
 #[test]
-fn external_scanner_limit_is_checked_before_constructing_the_automaton() -> anyhow::Result<()> {
+fn a_seventeenth_external_scanner_slot_builds() -> anyhow::Result<()> {
     use adze_ir::builder::GrammarBuilder;
     use adze_tool::pure_rust_builder::build_parser;
     let dir = tempfile::tempdir()?;
@@ -93,20 +93,12 @@ fn external_scanner_limit_is_checked_before_constructing_the_automaton() -> anyh
             .build()
     };
     for compressed in [false, true] {
-        let good = build_parser(grammar(16), options(dir.path(), compressed))?;
-        let bytes = fs::read(&good.parser_path)?;
-        let Err(error) = build_parser(grammar(17), options(dir.path(), compressed)) else {
-            panic!("accepted a seventeenth external scanner slot");
-        };
-        let message = format!("{error:#}");
-        assert!(
-            message.contains("scanner_limit")
-                && message.contains("17")
-                && message.contains("16")
-                && message.contains("external"),
-            "{message}"
-        );
-        assert_eq!(fs::read(&good.parser_path)?, bytes);
+        for count in [16, 17] {
+            let built = build_parser(grammar(count), options(dir.path(), compressed))?;
+            let parser = fs::read_to_string(&built.parser_path)?;
+            let declared = format!("EXTERNAL_TOKEN_COUNT: usize = {count}usize");
+            assert!(parser.contains(&declared), "{declared}");
+        }
     }
     Ok(())
 }

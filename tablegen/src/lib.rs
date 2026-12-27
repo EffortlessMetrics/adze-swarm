@@ -37,16 +37,20 @@ pub mod external_scanner;
 /// External scanner code generation (v2, improved).
 pub mod external_scanner_v2;
 /// Producer-owned canonical selected-node field projection programs.
+#[doc(hidden)]
 pub mod field_projection;
 /// Canonical field semantic schema derived from (possibly normalized) grammars.
+#[doc(hidden)]
 pub mod field_schema;
 /// Language builder for generating static parsers
 pub mod generate;
 /// Helper utilities for table generation
+#[doc(hidden)]
 pub mod helpers;
 /// Language code generation from parse tables.
 pub mod language_gen;
 /// Lexer generation utilities
+#[doc(hidden)]
 pub mod lexer_gen;
 /// Lexical metadata propagation into generated ABI artifacts (#924).
 pub(crate) mod lexical_abi;
@@ -76,6 +80,8 @@ pub use helpers::{collect_token_indices, eof_accepts_or_reduces};
 // Re-export key types
 /// ABI-compatible language struct builder.
 pub use abi_builder::{AbiLanguageBuilder, MAX_ABI_RHS_LENGTH};
+#[doc(hidden)]
+pub use abi_builder::{ScannerSource, c_scanner_log_symbol};
 /// Compressed table types and compressor.
 pub use compress::{
     ActionEntry, CompressedActionEntry, CompressedActionTable, CompressedGotoEntry,
