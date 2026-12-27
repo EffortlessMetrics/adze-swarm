@@ -15,6 +15,9 @@ mod runner_cache_store;
 mod runner_custody;
 #[path = "../src/runner_invocation.rs"]
 mod runner_invocation;
+#[cfg(windows)]
+#[path = "../src/runner_private_root_windows.rs"]
+mod runner_private_root_windows;
 #[cfg(target_os = "linux")]
 #[path = "../src/runner_process.rs"]
 mod runner_process;

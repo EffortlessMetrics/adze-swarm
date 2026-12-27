@@ -70,6 +70,10 @@ impl RunnerBuildDir {
         // A new CLI version resolves different Adze packages.
         let home = root.join(concat!("runner-deps-", env!("CARGO_PKG_VERSION")));
         let target = home.join("target");
+        if !linker_opens(&target) {
+            log::debug!("shared runner dependencies: the linker cannot open {target:?}");
+            return None;
+        }
         let claimed = (|| -> std::io::Result<Option<File>> {
             std::fs::create_dir_all(&home)?;
             refuse_non_directory(&target)?;
@@ -203,7 +207,7 @@ fn cargo_config_files() -> Vec<PathBuf> {
     };
     let cargo_home = match std::env::var_os("CARGO_HOME") {
         Some(home) => Some(cwd.join(home)),
-        None => std::env::var_os("HOME").map(|home| Path::new(&home).join(".cargo")),
+        None => std::env::home_dir().map(|home| home.join(".cargo")),
     };
     cwd.ancestors()
         .map(|dir| dir.join(".cargo"))
@@ -256,6 +260,46 @@ fn allows_execution(dir: &Path) -> bool {
 
 #[cfg(not(target_os = "linux"))]
 fn allows_execution(_dir: &Path) -> bool {
+    true
+}
+
+/// Microsoft's linker converts paths to the system code page. It fails with
+/// LNK1104 when a character is missing there, for example `♥` on a Western
+/// European system.
+#[cfg(windows)]
+fn linker_opens(path: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt as _;
+    use windows_sys::Win32::Globalization::{
+        CP_ACP, CP_UTF8, GetACP, WC_NO_BEST_FIT_CHARS, WideCharToMultiByte,
+    };
+    // SAFETY: takes no arguments and only reads a system setting.
+    if unsafe { GetACP() } == CP_UTF8 {
+        return true;
+    }
+    let path: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let Ok(len) = i32::try_from(path.len()) else {
+        return false;
+    };
+    let mut replaced = 0;
+    // SAFETY: `len` is the length of `path`. An output length of zero asks only
+    // for the required size, so the null output buffer is never written.
+    let size = unsafe {
+        WideCharToMultiByte(
+            CP_ACP,
+            WC_NO_BEST_FIT_CHARS,
+            path.as_ptr(),
+            len,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null(),
+            &mut replaced,
+        )
+    };
+    size > 0 && replaced == 0
+}
+
+#[cfg(not(windows))]
+fn linker_opens(_path: &Path) -> bool {
     true
 }
 
