@@ -15,6 +15,8 @@
 //! 7. sym_alias_*      — alias symbol resolution
 //! 8. sym_roundtrip_*  — symbol mapping roundtrip verification
 
+mod support;
+
 use adze_glr_core::{GotoIndexing, LexMode, ParseTable};
 use adze_ir::{
     AliasSequence, ExternalToken, FieldId, Grammar, ProductionId, Rule, StateId, Symbol, SymbolId,
@@ -139,7 +141,7 @@ fn make_lang_gen_table(grammar: &Grammar, states: usize, symbol_count: usize) ->
         index_to_symbol,
         nonterminal_to_index: BTreeMap::new(),
         symbol_metadata: vec![],
-        token_count: symbol_count.saturating_sub(1),
+        token_count: 1 + grammar.tokens.len(),
         external_token_count: grammar.externals.len(),
         eof_symbol: SymbolId(0),
         start_symbol: SymbolId(0),
@@ -231,7 +233,10 @@ fn sym_name_token_appears_in_lang_gen() {
     );
     let pt = make_lang_gen_table(&grammar, 1, 2);
     let output = lang_gen_output(&grammar, &pt);
-    assert!(output.contains("identifier"), "token name must appear");
+    assert!(
+        support::has_name(&output, "identifier"),
+        "token name must appear"
+    );
 }
 
 #[test]
@@ -548,7 +553,10 @@ fn sym_token_in_lang_gen_output() {
     );
     let pt = make_lang_gen_table(&grammar, 1, 2);
     let output = lang_gen_output(&grammar, &pt);
-    assert!(output.contains("dot"), "token must appear in SYMBOL_NAMES");
+    assert!(
+        support::has_name(&output, "dot"),
+        "token must appear in SYMBOL_NAME_PTRS"
+    );
 }
 
 #[test]
@@ -796,7 +804,7 @@ fn sym_field_abi_output_contains_field_names() {
     s2i.insert(SymbolId(10), 2);
     let output = abi_output(&grammar, s2i, SymbolId(0));
     assert!(
-        output.contains("FIELD_NAMES") || output.contains("field_names"),
+        output.contains("FIELD_NAME_PTRS") || output.contains("field_names"),
         "field names section must be present"
     );
 }
@@ -1147,7 +1155,7 @@ fn sym_roundtrip_serialized_names_match_lang_gen() {
     for name in &names {
         if name != "end" {
             assert!(
-                lang_output.contains(name),
+                support::has_name(&lang_output, name),
                 "name '{name}' must appear in lang gen output"
             );
         }
@@ -1194,8 +1202,8 @@ fn sym_roundtrip_static_gen_contains_all_tokens() {
     let pt = make_lang_gen_table(&grammar, 1, 3);
     let static_gen = StaticLanguageGenerator::new(grammar.clone(), pt);
     let output = static_gen.generate_language_code().to_string();
-    assert!(output.contains("lp"));
-    assert!(output.contains("rp"));
+    assert!(support::has_name(&output, "lp"));
+    assert!(support::has_name(&output, "rp"));
 }
 
 #[test]
@@ -1243,8 +1251,8 @@ fn sym_roundtrip_deterministic_output() {
             (SymbolId(1), string_token("x", "x")),
             (SymbolId(2), string_token("y", "y")),
         ],
-        vec![simple_rule(10, vec![], 0)],
-        vec![(SymbolId(10), "prog".to_string())],
+        vec![simple_rule(3, vec![], 0)],
+        vec![(SymbolId(3), "prog".to_string())],
     );
     let pt = make_lang_gen_table(&grammar, 1, 4);
     let output1 = lang_gen_output(&grammar, &pt);

@@ -1,5 +1,7 @@
 //! Characterization tests for lexical ABI propagation (#924 PR3).
 
+#![allow(deprecated)] // `LanguageBuilder::generate_language`
+
 use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
 use adze_ir::builder::GrammarBuilder;
 use adze_ir::{Grammar, LexicalMetadata};

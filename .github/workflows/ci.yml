@@ -299,8 +299,8 @@ jobs:
         # Doctests run first; see matrix-smoke.
         run: |
           status=0
-          cargo test --workspace --release ${{ matrix.features }} --doc || status=$?
-          cargo test --workspace --release ${{ matrix.features }} --lib --bins --tests --examples -- --test-threads=$RUST_TEST_THREADS || status=$?
+          cargo test --workspace --release --no-fail-fast ${{ matrix.features }} --doc || status=$?
+          cargo test --workspace --release --no-fail-fast ${{ matrix.features }} --lib --bins --tests --examples -- --test-threads=$RUST_TEST_THREADS || status=$?
           exit $status
       
       - name: Run invariant tests with strict-invariants
@@ -699,8 +699,8 @@ jobs:
         # Doctests run first; see matrix-smoke.
         run: |
           status=0
-          cargo test --workspace --features incremental_glr --doc || status=$?
-          cargo test --workspace --features incremental_glr --lib --bins --tests --examples -- --test-threads=$RUST_TEST_THREADS || status=$?
+          cargo test --workspace --no-fail-fast --features incremental_glr --doc || status=$?
+          cargo test --workspace --no-fail-fast --features incremental_glr --lib --bins --tests --examples -- --test-threads=$RUST_TEST_THREADS || status=$?
           exit $status
       
       - name: Test experimental examples (opt-in)

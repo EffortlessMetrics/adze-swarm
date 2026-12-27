@@ -584,6 +584,7 @@ fn operand(value: &Expression) -> String {
             }
         }
         Expression::BareNew(n) => node("new", [callee(&n.callee)]),
+        Expression::Jsx(e) => jsx(e),
     }
 }
 
@@ -807,6 +808,75 @@ fn object(value: &ObjectExpression) -> String {
             .collect(),
     };
     node("object", parts)
+}
+
+fn jsx_namespaced(name: &JsxNamespacedName) -> String {
+    format!("{}:{}", name.namespace.name, name.name.name)
+}
+
+fn jsx_name(name: &JsxName) -> String {
+    match name {
+        JsxName::Simple(i) => i.name.clone(),
+        JsxName::Namespaced(n) => jsx_namespaced(n),
+        JsxName::Member(m) => m
+            .properties
+            .iter()
+            .fold(m.object.name.clone(), |object, p| {
+                node(".", [object, p.name.name.clone()])
+            }),
+    }
+}
+
+fn jsx_tag(tag: &JsxTag) -> Vec<String> {
+    let mut parts = vec![jsx_name(&tag.name)];
+    parts.extend(tag.attributes.iter().map(|attribute| match attribute {
+        JsxAttribute::Spread(s) => node("...", [assigned(&s.spread.argument)]),
+        JsxAttribute::Named(a) => {
+            let name = match &a.name {
+                JsxAttributeName::Simple(i) => i.name.clone(),
+                JsxAttributeName::Namespaced(n) => jsx_namespaced(n),
+            };
+            let value = a.value.as_ref().map(|init| match &init.value {
+                JsxAttributeValue::String(s) => s.value.clone(),
+                JsxAttributeValue::Expression(e) => node("expr", [assigned(&e.value)]),
+                JsxAttributeValue::Element(e) => jsx(e),
+            });
+            node("attr", [name].into_iter().chain(value))
+        }
+    }));
+    parts
+}
+
+/// Text without the delimiter that its token starts with.
+fn jsx_text(token: &str) -> Option<String> {
+    let text = &token[1..];
+    (!text.is_empty()).then(|| format!("«{text}»"))
+}
+
+fn jsx_paired(start: &JsxStart, children: &[JsxChild], close: &JsxClose) -> String {
+    let (name, mut parts) = match &start.tag {
+        JsxStartTag::Fragment(_) => (None, vec!["_".into()]),
+        JsxStartTag::Element(tag) => (Some(jsx_name(&tag.name)), jsx_tag(tag)),
+    };
+    assert_eq!(name, close.name.as_ref().map(jsx_name), "closing tag");
+    parts.extend(jsx_text(&start.text.text));
+    for child in children {
+        let (child, text) = match child {
+            JsxChild::Empty(c) => (node("jsx", jsx_tag(&c.tag)), &c.text.text),
+            JsxChild::Paired(c) => (jsx_paired(&c.start, &c.children, &c.close), &c.text.text),
+            JsxChild::Expression(c) => (node("expr", c.value.iter().map(item)), &c.text.text),
+        };
+        parts.push(child);
+        parts.extend(jsx_text(text));
+    }
+    node("jsx", parts)
+}
+
+fn jsx(element: &JsxElement) -> String {
+    match element {
+        JsxElement::Empty(e) => node("jsx", jsx_tag(&e.tag)),
+        JsxElement::Paired(e) => jsx_paired(&e.start, &e.children, &e.close),
+    }
 }
 
 fn primary(value: &PrimaryExpression) -> String {
