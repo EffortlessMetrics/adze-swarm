@@ -148,22 +148,26 @@ leaves out that derivation and marks the node. A complete parse that uses a
 marked node has infinitely many trees, and the driver refuses it with
 `parse aborted: reduction cycle`.
 
-### Tokens per stack
+### Tokens shared by stacks
 
-Stacks at one position can expect different tokens. In `List<List<T>> x;`, a
-stack inside type arguments expects `>`, while an expression stack expects
-`>>`. Each stack reads the token of its own lex mode, so both readings
-continue. The longest token goes first, and the other stacks lex again at the
-same position. Stacks that read different tokens join again when they reach
-one position in one parser state. Within one state, the longest match still
-wins.
+Stacks at one position can expect different tokens. They all take one: the
+earliest, then the longest. A stack that has no action for it ends. This keeps
+a stack that does not expect a keyword from reading it as a name, and one that
+does not expect a line end from skipping it.
 
-What one stack reads does not depend on the others, with two exceptions. A
-zero-width scanner token goes before the others' tokens. A scanner that cannot
-save its state is shared by all stacks.
+Operators are the exception. In `List<List<T>> x;`, a stack inside type
+arguments expects `>`, while an expression stack expects `>>`. Both readings
+continue: the longest operator goes first, and stacks that read a shorter one
+lex again at the same position. An operator is text of ASCII punctuation only,
+without quotes, backquotes and underscores. Stacks that read different tokens
+join again when they reach one position in one parser state. Within one state,
+the longest match still wins.
 
-A stack that has no token, or no action for it, ends. If no stack can use any token,
-recovery and the error start from all of them and the longest token.
+A zero-width scanner token goes before all others, and only to the stacks
+whose scan produced it.
+
+If no stack can use any token, recovery and the error start from all of them
+and the longest token.
 
 ### Streaming rule identity and selected roots
 

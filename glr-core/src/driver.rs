@@ -357,6 +357,28 @@ impl GlrState {
     }
 }
 
+/// Whether `own` is a shorter operator at the start of the operator `first`,
+/// as `>` is in `>>`.
+///
+/// Only then can two readings both be right about the text. A stack that does
+/// not expect a keyword would read it as a name, and one that does not expect
+/// a line end would skip it. Neither may contradict a stack that knows better.
+fn splits_operator(
+    input: &str,
+    first: crate::ts_lexer::NextToken,
+    own: crate::ts_lexer::NextToken,
+) -> bool {
+    let text = input.get(first.start as usize..first.end as usize);
+    own.start == first.start
+        && own.start < own.end
+        && own.end < first.end
+        && text.is_some_and(|text| {
+            text.bytes().all(|byte| {
+                byte.is_ascii_punctuation() && !matches!(byte, b'"' | b'\'' | b'`' | b'_')
+            })
+        })
+}
+
 /// Stacks that wait for the others to reach their position.
 struct Parked {
     heads: Vec<Head>,
@@ -619,7 +641,7 @@ impl<'t> Driver<'t> {
     ///
     /// This implements the full GLR-aware lexing algorithm:
     /// - Lexes at each position based on active stack states
-    /// - Lets each stack read the token of its own lex mode when they differ
+    /// - Shares one token among all stacks, except those that read a shorter operator
     /// - Integrates external scanners when present
     ///
     /// A zero-width marker can change the lex mode without consuming input.
@@ -748,7 +770,7 @@ impl<'t> Driver<'t> {
         // Stacks at other positions. An empty token after padding moves only
         // the stacks that take it. The stacks furthest behind always go next.
         let mut ahead: BTreeMap<usize, Parked> = BTreeMap::new();
-        // Stacks that could not use their own token here, with the first such
+        // Stacks that failed here while others wait, with the first such
         // token. Recovery sees all of them if no other token fits either.
         let mut rejected: Option<(crate::ts_lexer::NextToken, Vec<Head>)> = None;
 
@@ -926,7 +948,7 @@ impl<'t> Driver<'t> {
                     }
                 }
 
-                // Each stack reads exactly the token of its own mode (#928).
+                // The token that each stack would read alone (#928).
                 let mut own_tokens: SmallVec<[Option<TokenCandidate>; 4]> = SmallVec::new();
                 let first = if zero_width.is_some() {
                     zero_width
@@ -967,34 +989,25 @@ impl<'t> Driver<'t> {
                 };
                 let first = first.ok_or_else(|| GlrError::Lex("no token was read".into()))?;
 
-                // Stacks with another token than the first wait their turn.
-                if own_tokens
-                    .iter()
-                    .any(|own| own.is_none_or(|own| own.token != first))
-                {
+                // Stacks that read a shorter operator wait their turn. All
+                // others share the first token, whatever they read alone.
+                let shorter = |own: &Option<TokenCandidate>| {
+                    own.is_some_and(|own| splits_operator(input, first, own.token))
+                };
+                if own_tokens.iter().any(shorter) {
                     let heads = std::mem::take(&mut state.heads);
                     let posts = std::mem::take(&mut branch_posts);
-                    for (idx, (head, own)) in heads.into_iter().zip(own_tokens).enumerate() {
-                        match own {
-                            Some(own) if own.token == first => {}
-                            Some(_) => {
-                                waiting.push(head);
-                                continue;
-                            }
-                            // This stack ends, unless all of them do.
-                            None => {
-                                let (_, heads) =
-                                    rejected.get_or_insert_with(|| (first, Vec::new()));
-                                heads.push(head);
-                                continue;
-                            }
+                    for (idx, (head, own)) in heads.into_iter().zip(&own_tokens).enumerate() {
+                        if shorter(own) {
+                            waiting.push(head);
+                            continue;
                         }
                         if let Some(post) = posts.get(&idx) {
                             branch_posts.insert(state.heads.len(), post.clone());
                         }
                         state.heads.push(head);
                     }
-                    split = !waiting.is_empty();
+                    split = true;
                 }
                 first
             };

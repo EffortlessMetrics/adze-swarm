@@ -1,4 +1,4 @@
-//! Merged states must not change what another stack reads (#928).
+//! Merged states must not change the token that several stacks share (#928).
 use adze_glr_core::ts_lexer::NextToken;
 use adze_glr_core::{
     Driver, FirstFollowSets, LexMode, LexicalInterference, ParseTable, StepPrecedences,
@@ -11,8 +11,7 @@ use adze_ir::{Grammar, StateId, SymbolId, builder::GrammarBuilder};
 ///
 /// After `pn` one stack needs `a` and the other needs `b`. The state after
 /// `qn` only differs from the first in its lookahead `bc`. Joining the two
-/// offers `bc` after `pn`. That is the longer token, and it must not take the
-/// text that the other stack needs.
+/// offers `bc` after `pn`, which takes the text that the other stack needs.
 fn grammar() -> Grammar {
     GrammarBuilder::new("shared")
         .token("p", "p")
@@ -90,15 +89,13 @@ fn a_merged_state_does_not_take_text_from_another_stack() {
     // The lexer facts are directed: `bc` takes text from `b`, never the reverse.
     let aware = build(&grammar, &[(bc, b)].into());
 
-    // Without the lexical facts the states join. Each stack reads its own
-    // token, so the stack that needs `b` still gets it.
+    // Without the lexical facts the states join and the valid input fails.
+    assert!(!accepts(&grammar, &unaware, "pnbc"));
     assert_eq!(aware.state_count, unaware.state_count + 1);
-    for table in [&aware, &unaware] {
-        for text in ["pna", "qnbc", "pnbc"] {
-            assert!(accepts(&grammar, table, text), "{text}");
-        }
-        for text in ["qna", "qnb", "pnb"] {
-            assert!(!accepts(&grammar, table, text), "{text}");
-        }
+    for text in ["pna", "qnbc", "pnbc"] {
+        assert!(accepts(&grammar, &aware, text), "{text}");
+    }
+    for text in ["qna", "qnb", "pnb"] {
+        assert!(!accepts(&grammar, &aware, text), "{text}");
     }
 }

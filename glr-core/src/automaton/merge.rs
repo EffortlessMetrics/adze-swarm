@@ -383,11 +383,10 @@ impl<'r> Joined<'r> {
 
 /// What the lexer allows, by action column.
 ///
-/// The lexer runs right after the active stacks shifted a token, so the states
-/// that lex at one position were all entered by the same token. A token that
-/// would beat one accepted in any of those states stays out of all of them.
-/// This is stricter than the driver needs since each stack reads its own token
-/// (#928).
+/// The active stacks share a token unless one reads a shorter operator (#928),
+/// and the lexer runs right after they shifted one. So the states that lex
+/// together were all entered by the same token. A token that would beat one
+/// accepted in any of those states has to stay out of all of them.
 struct Facts {
     words: usize,
     /// Columns that would take input from a token.
