@@ -113,7 +113,7 @@ _ci-supported-tooling:
     cargo test --locked -p xtask --test guide_samples
     # Default-feature checks can't see these three.
     cargo clippy --locked -p adze --lib --no-default-features --features tree-sitter-c2rust -- -D warnings
-    cargo clippy --manifest-path example/Cargo.toml -- -D warnings
+    cargo clippy --locked --manifest-path example/Cargo.toml -- -D warnings
     cargo check --locked --all-features --all-targets -p adze -p adze-macro -p adze-tool -p adze-common -p adze-ir -p adze-glr-core -p adze-tablegen
     bash scripts/check-generated-views.sh
     bash scripts/check-selected-trees.sh
