@@ -507,8 +507,10 @@ mod tests {
         }
         let last = grammar.rules[&expression].last().unwrap();
         let text = super::rule_text(&grammar, last);
-        assert!(text.contains(r#"... "o7" ... | ...) "o199" ("#), "{text}");
+        assert!(text.contains(r#"| ... "o7" ... | ...)"#), "{text}");
+        assert!(text.contains(r#") "o199" ("#), "{text}");
         assert!(!text.contains(r#""o8""#), "{text}");
+        assert!(text.len() < 5_000, "{} bytes", text.len());
     }
 
     #[test]
