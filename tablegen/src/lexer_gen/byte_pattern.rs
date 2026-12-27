@@ -191,7 +191,8 @@ impl BytePattern {
             // first terminator, including the final two bytes of **/.
             Self::BlockComment => quote! {
                 if lexer_byte_at_rel(lexer, 0) != u32::from(b'/')
-                    || lexer_byte_at_rel(lexer, 1) != u32::from(b'*') {
+                    || lexer_byte_at_rel(lexer, 1) != u32::from(b'*')
+                    || !lexer_has(lexer, 4) {
                     return None;
                 }
                 let remaining = (*lexer_view(lexer)).input_len.saturating_sub(lexer_pos(lexer));

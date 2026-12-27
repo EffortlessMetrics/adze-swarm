@@ -32,7 +32,7 @@ fn middle_edit(c: &mut Criterion) {
             size / 2,
             "",
             None,
-            ("delete_fallback", size),
+            ("delete", size),
         );
     }
     group.finish();

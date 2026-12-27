@@ -27,7 +27,7 @@ fn deletions(c: &mut Criterion) {
             size / 2,
             "",
             Some(BenchmarkId::new("initial_parse", size)),
-            ("delete_fallback", size),
+            ("delete", size),
         );
     }
     group.finish();
@@ -43,7 +43,7 @@ fn deletions(c: &mut Criterion) {
             index,
             "",
             None,
-            ("delete_fallback", label),
+            ("delete", label),
         );
     }
     locations.finish();

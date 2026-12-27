@@ -161,6 +161,23 @@ ambiguous grammar -> may full reparse
 external scanner state -> may full reparse
 ```
 
+Two low-level Experimental parsers reuse work today. Their results equal a
+full parse of the new source:
+
+- `pure_incremental::IncrementalParser` reparses the smallest part of the
+  tree around the edit and keeps the other nodes. Use `parse_with_edits`,
+  which takes the previous tree by value and moves its nodes. `parse` borrows
+  the tree and copies them, which can cost as much as a full parse. Nodes
+  after the edit still need new positions, so an edit near the end of a file
+  costs least. A grammar with an external scanner, or a new source that
+  leaves nothing to keep, gets a full parse.
+- `IncrementalGLRParser` keeps the parser states from before the first
+  changed token and parses everything from there. An edit at the start saves
+  nothing.
+
+`AdzeDocument` does not use either of them yet. `grammar::parse_document`
+parses the whole source each time.
+
 Performance claims need benchmark fixtures, a regression receipt, and a
 support-tier row. Until then, the incremental lifecycle is about correct,
 observable state transitions.

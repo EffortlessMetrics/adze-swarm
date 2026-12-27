@@ -74,7 +74,7 @@ fn literal_match(bytes: &[u8]) -> Option<TokenStream> {
     let value = Literal::byte_string(bytes);
     let size = bytes.len();
     Some(quote! {
-        (remaining >= #size && #value.iter().enumerate()
+        (lexer_has(lexer, #size) && #value.iter().enumerate()
             .all(|(i, b)| lexer_byte_at_rel(lexer, i) == u32::from(*b))).then_some(#size)
     })
 }
@@ -147,7 +147,7 @@ fn scalar(kind: &HirKind) -> Option<TokenStream> {
                 0xf0..=0xf4 => 4usize,
                 _ => 0usize,
             };
-            if width == 0 || remaining - pos < width {
+            if width == 0 || !lexer_has(lexer, pos + width) {
                 None
             } else {
                 let mut bytes = [0u8; 4];

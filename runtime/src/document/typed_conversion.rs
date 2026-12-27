@@ -159,6 +159,7 @@ pub(super) fn flat_subtree_to_parsed_node(
                         field_id: Some(field),
                         display_alias: None,
                         language: Some(parsed_language as *const _),
+                        reuse: None,
                     },
                 );
             }
@@ -208,6 +209,7 @@ pub(super) fn flat_subtree_to_parsed_node(
                 }),
                 display_alias: None,
                 language: Some(parsed_language as *const _),
+                reuse: None,
             },
         ));
     }
