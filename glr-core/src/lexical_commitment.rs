@@ -39,6 +39,9 @@ pub struct TokenCandidate {
 pub enum LexicalSelectionReason {
     /// The initial candidate stayed in the lead, even if others were considered.
     SoleCandidate,
+    /// The winner starts before the previous leader, which had stepped over
+    /// text that a stack can use as a token, such as a newline.
+    EarlierStart,
     /// The winner consumed more input bytes than the previous leader.
     LongerMatch,
     /// The winner had an action on an active stack and displaced an
@@ -122,6 +125,16 @@ pub fn select_global_lexical_candidate(
             best = Some((*candidate, LexicalSelectionReason::SoleCandidate));
             continue;
         };
+
+        // A candidate that starts later treats the text before it as an extra.
+        // Where another stack reads that text as a token, dropping it would
+        // lose the only parse that accounts for it.
+        if token.start != best_candidate.token.start {
+            if token.start < best_candidate.token.start {
+                best = Some((*candidate, LexicalSelectionReason::EarlierStart));
+            }
+            continue;
+        }
 
         let best_len = (best_candidate.token.end - best_candidate.token.start) as i64;
         let cand_len = (token.end - token.start) as i64;

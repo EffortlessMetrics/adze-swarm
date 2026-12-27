@@ -679,8 +679,15 @@ fn inline_roles_are_read_from_outer_properties_only() {
         ("precedence", "precedences: $ => [[$.pair, $.source_file]],"),
     ] {
         std::fs::write(&path, source(outer, "!")).unwrap();
-        let err = build_parser_from_grammar_js(&path, options(&dir, true))
-            .expect_err("removed a reserved symbol");
+        let result = build_parser_from_grammar_js(&path, options(&dir, true));
+        // Like Tree-sitter, a file import ignores a role that has no effect
+        // once the rule is inlined. An extra still needs a token.
+        if role != "extra" {
+            let built = result.unwrap_or_else(|error| panic!("{role}: {error:#}"));
+            assert!(!built.node_types_json.contains("\"pair\""), "{role}");
+            continue;
+        }
+        let err = result.expect_err("removed a reserved symbol");
         let diagnostic = format!("{err:#}");
         assert!(
             diagnostic.contains(role) && diagnostic.contains("pair"),
@@ -797,17 +804,17 @@ fn a_nested_rank_cannot_disappear_before_the_inline_guard() {
         "source_file":{"type":"SYMBOL","name":"pair"},
         "pair":{"type":"CHOICE","members":[{"type":"PREC_DYNAMIC","value":3,"content":{"type":"STRING","value":"a"}},{"type":"STRING","value":"b"}]}
     }});
-    for result in [
-        build_parser_from_grammar_js(&path, options(&dir, true)),
-        build_parser_from_json(json.to_string(), options(&dir, false)),
-    ] {
-        let err = result.expect_err("lost precedence");
-        let diagnostic = format!("{err:#}");
-        for term in ["inline", "pair", "precedence"] {
-            assert!(diagnostic.contains(term), "{diagnostic}");
-        }
+    let err = build_parser_from_json(json.to_string(), options(&dir, false))
+        .expect_err("lost precedence");
+    let diagnostic = format!("{err:#}");
+    for term in ["inline", "pair", "precedence"] {
+        assert!(diagnostic.contains(term), "{diagnostic}");
     }
     assert!(!dir.path().join("grammar_ranked").exists());
+    // The file import moves the score to the substituted production.
+    let built = build_parser_from_grammar_js(&path, options(&dir, true)).unwrap();
+    let compact: String = built.parser_code.split_whitespace().collect();
+    assert!(compact.contains("dynamic_precedence:3"));
 }
 
 #[test]

@@ -382,6 +382,7 @@ dependencies = [
  "proptest",
  "quote",
  "regex",
+ "regex-syntax",
  "serde",
  "serde_json",
  "syn 2.0.117",

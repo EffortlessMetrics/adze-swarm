@@ -1,9 +1,9 @@
 # Direct forest splicing
 
-> **Status:** Design only. No current parser joins parts of an old forest to
-> a new one. [`glr_incremental.rs`](../../runtime/src/glr_incremental.rs)
-> reuses a whole forest when no token moved, and otherwise parses all of the
-> input again. See the
+> **Status:** Design only. No current GLR parser joins parts of an old forest
+> to a new one. [`glr_incremental.rs`](../../runtime/src/glr_incremental.rs)
+> reuses a whole forest when no token moved. After other edits it continues
+> from a saved state and parses everything after the edit again. See the
 > [incremental architecture](glr-incremental-architecture.md).
 
 Direct forest splicing is a proposal for reusing the unchanged parts of a GLR

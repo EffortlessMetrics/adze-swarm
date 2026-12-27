@@ -6,7 +6,7 @@
 //! stored offset, and 65,535 is a valid start. Zero cells indicate no alias.
 
 use adze_glr_core::ParseTable;
-use adze_ir::{Grammar, ProductionId};
+use adze_ir::{Grammar, ProductionId, TokenPattern};
 use std::collections::HashSet;
 
 use crate::{Result, TableGenError};
@@ -131,8 +131,9 @@ fn checked_alias_map_offset(
 
 /// Resolve an alias name to its parse-table symbol column.
 ///
-/// External tokens have their own parse-table columns. Check them after
-/// internal tokens and rules to preserve existing name precedence. Only
+/// An alias normally names a node kind. Quotes, as in `"if"`, select the
+/// literal of that text instead, which keeps the two apart. External tokens
+/// have their own parse-table columns and come after tokens and rules. Only
 /// undeclared names return `Ok(None)` and leave a zero cell. Declared names
 /// must have an unambiguous, nonzero column in the table.
 fn resolve_alias_symbol(
@@ -141,23 +142,39 @@ fn resolve_alias_symbol(
     owners: &[u8],
     alias: &str,
 ) -> Result<Option<u16>> {
-    let Some(symbol_id) = grammar
-        .tokens
-        .iter()
-        .find_map(|(id, token)| (token.name == alias).then_some(*id))
-        .or_else(|| {
-            grammar
-                .rule_names
-                .iter()
-                .find_map(|(id, name)| (name == alias).then_some(*id))
+    // Quotes ask for the literal, as in the name of a literal such as `"_"`.
+    let text = alias
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .filter(|text| !text.is_empty());
+    let token = |literal: bool| {
+        grammar.tokens.iter().find_map(|(id, token)| {
+            let named = token.name == alias || (literal && Some(token.name.as_str()) == text);
+            (named && matches!(token.pattern, TokenPattern::String(_)) == literal).then_some(*id)
         })
-        .or_else(|| {
-            grammar
-                .externals
-                .iter()
-                .find_map(|token| (token.name == alias).then_some(token.symbol_id))
-        })
-    else {
+    };
+    let named = || {
+        token(false)
+            .or_else(|| {
+                grammar
+                    .rule_names
+                    .iter()
+                    .find_map(|(id, name)| (name == alias).then_some(*id))
+            })
+            .or_else(|| {
+                grammar
+                    .externals
+                    .iter()
+                    .find_map(|token| (token.name == alias).then_some(token.symbol_id))
+            })
+    };
+    // Without quotes, a node kind goes before a literal of the same text.
+    let resolved = if text.is_some() {
+        token(true).or_else(named)
+    } else {
+        named().or_else(|| token(true))
+    };
+    let Some(symbol_id) = resolved else {
         return Ok(None);
     };
 

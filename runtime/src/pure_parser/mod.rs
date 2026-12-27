@@ -768,6 +768,7 @@ impl Parser {
                     is_missing: false,
                     display_alias: None,
                     field_id: None,
+                    promoted_from: None,
                     reuse: record.then(|| {
                         let mut reuse = NodeReuse::new(current_state, current_state);
                         reuse.ahead = NodeReuse::ahead_of(token_end, token.settled);
@@ -869,6 +870,7 @@ impl Parser {
                         is_missing: false,
                         display_alias: None,
                         field_id: None,
+                        promoted_from: None,
                         reuse: record.then(|| {
                             let mut reuse = NodeReuse::new(current_state, next_state);
                             reuse.ahead = NodeReuse::ahead_of(token_end, token.settled);
@@ -988,6 +990,7 @@ impl Parser {
                         is_missing: token.length == 0,
                         display_alias: None,
                         field_id: None,
+                        promoted_from: None,
                         reuse: None,
                     };
 
@@ -1681,27 +1684,60 @@ impl Parser {
                     attachments.push(entry.pending);
                 }
             }
-            // Field-map child indices describe semantic RHS slots, never
-            // extras or recovery attachments.
-            self.assign_field_ids_for_production(language, production_index, &mut children);
             // Alias positions, like fields, address semantic children before
             // extras and recovery nodes are attached. Never infer a rule
             // from the surviving child's name, shape or byte range.
             #[cfg(feature = "pure-rust")]
-            if language.alias_count != 0
-                && children.len() == child_count
-                && let Some(aliases) = crate::decoder::alias_row(
+            let aliases = if language.alias_count != 0 && children.len() == child_count {
+                crate::decoder::alias_row(
                     language,
                     usize::from(production_index),
                     language.production_id_count as usize,
                 )
-            {
-                for (child, &column) in children.iter_mut().zip(aliases) {
-                    if let Some(alias) = std::num::NonZeroU16::new(column)
-                        && u32::from(column) < language.symbol_count
-                    {
-                        child.display_alias = Some(alias);
-                    }
+            } else {
+                None
+            }
+            .unwrap_or_default();
+            #[cfg(feature = "pure-rust")]
+            for (child, &column) in children.iter_mut().zip(aliases) {
+                if column != 0
+                    && u32::from(column) < language.symbol_count
+                    && let Some(symbol) = child.promoted_from.take()
+                {
+                    // The alias names the hidden rule, so bring its node
+                    // back around the child that had replaced it.
+                    let (start_byte, end_byte) = (child.start_byte, child.end_byte);
+                    let (start_point, end_point) = (child.start_point, child.end_point);
+                    let wrapper = Subtree {
+                        symbol,
+                        children: Vec::with_capacity(1),
+                        start_byte,
+                        end_byte,
+                        start_point,
+                        end_point,
+                        is_extra: false,
+                        is_error: false,
+                        is_missing: false,
+                        display_alias: None,
+                        field_id: None,
+                        promoted_from: None,
+                        // A later parse takes the child and wraps it again.
+                        reuse: None,
+                    };
+                    nodes += 1;
+                    let only = std::mem::replace(child, wrapper);
+                    child.children.push(only);
+                }
+            }
+            // Field-map child indices describe semantic RHS slots, never
+            // extras or recovery attachments.
+            self.assign_field_ids_for_production(language, production_index, &mut children);
+            #[cfg(feature = "pure-rust")]
+            for (child, &column) in children.iter_mut().zip(aliases) {
+                if let Some(alias) = std::num::NonZeroU16::new(column)
+                    && u32::from(column) < language.symbol_count
+                {
+                    child.display_alias = Some(alias);
                 }
             }
             let start_byte = children
@@ -1737,7 +1773,8 @@ impl Parser {
             }
             let mut parent = if elide_unary {
                 // Return the child directly, skipping the hidden wrapper
-                if let Some(node) = children.pop() {
+                if let Some(mut node) = children.pop() {
+                    node.promoted_from = Some(symbol);
                     node
                 } else {
                     Subtree {
@@ -1752,6 +1789,7 @@ impl Parser {
                         is_missing: false,
                         display_alias: None,
                         field_id: None,
+                        promoted_from: None,
                         reuse: None,
                     }
                 }
@@ -1769,6 +1807,7 @@ impl Parser {
                     is_missing: false,
                     display_alias: None,
                     field_id: None,
+                    promoted_from: None,
                     reuse: None,
                 }
             };
@@ -1818,6 +1857,7 @@ impl Parser {
                         let mut reuse = NodeReuse::new(prev_state, goto_state);
                         reuse.field_id = parent.field_id;
                         reuse.display_alias = parent.display_alias;
+                        reuse.promoted_from = parent.promoted_from;
                         reuse.ahead = NodeReuse::ahead_of(parent.end_byte, decided);
                         reuse.gap = gap;
                         reuse.nodes = nodes;
@@ -3035,6 +3075,7 @@ mod tests {
                 is_missing: false,
                 display_alias: None,
                 field_id: None,
+                promoted_from: None,
                 reuse: None,
             },
             Subtree {
@@ -3049,6 +3090,7 @@ mod tests {
                 is_missing: false,
                 display_alias: None,
                 field_id: None,
+                promoted_from: None,
                 reuse: None,
             },
         ];
@@ -3111,6 +3153,7 @@ mod tests {
             is_missing: false,
             display_alias: None,
             field_id: None,
+            promoted_from: None,
             reuse: None,
         }];
 
