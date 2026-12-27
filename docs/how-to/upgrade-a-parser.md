@@ -415,6 +415,14 @@ pre-1.0 release. For application metrics, time the generated `parse` or
 If your build denies warnings and you can't move yet, put
 `#[allow(deprecated)]` on the code that uses it.
 
+### Unfinished parser in adze-tablegen
+
+In 0.10.0, `adze_tablegen::parser` is deprecated and hidden from the
+documentation. Its `Parser` was never finished and can't parse real grammars.
+No Adze parser uses it. Call the generated `parse` or `parse_document`
+instead. Existing imports compile with a deprecation warning. The module will
+be removed in a later pre-1.0 release.
+
 ## 3. Reproduce the checked example
 
 The preserved

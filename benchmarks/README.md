@@ -13,7 +13,6 @@ each source file.
 | `document_projection` | projection | active | arithmetic | Advisory `parse_document`, typed AST projection, and JSON projection fixture bench |
 | `glr_hot` | real_parser | active | arithmetic | Hot-path medium/large arithmetic fixtures |
 | `glr_performance_real` | real_parser | active | arithmetic | Full GLR parsing with valid arithmetic fixtures |
-| `incremental_bench` | real_parser | active | synthetic_arithmetic | Full-reparse vs incremental reparse |
 | `optimization_bench` | infrastructure | legacy | synthetic_infrastructure | Superseded by `arena_vs_box_allocation` and `stack_optimization` |
 | `stack_optimization` | infrastructure | active | synthetic_infrastructure | Vec vs persistent stack micro-benchmarks |
 | `arena_vs_box_allocation` | infrastructure | active | synthetic_infrastructure | Arena vs Box allocation comparison |
@@ -83,7 +82,8 @@ benchmark manually:
 - `criterion-smoke.yml` runs `cargo bench -p adze-benchmarks --no-run` on
   schedule and manual dispatch.
 - `ci.yml` remains a scheduled/manual legacy full-CI lane and compile-checks
-  selected benchmark surfaces, including `incremental_bench`.
+  selected benchmark surfaces, including the incremental benchmarks in
+  [`runtime/benches/`](../docs/status/PERFORMANCE.md).
 - `pure-rust-ci.yml` compile-checks all benches only on workflow dispatch, not
   on ordinary pull requests.
 

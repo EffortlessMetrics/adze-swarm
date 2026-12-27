@@ -118,14 +118,17 @@ pub(super) enum Statement {
         body: Box<Statement>,
     },
     Throw(Expr),
+    ExportDefault(Expr),
     Block(Vec<Statement>),
 }
 
-pub(super) fn parse_program(tokens: &[Token]) -> Result<Vec<Statement>> {
+/// Parse a file, counting levels of nesting from `depth`.
+pub(super) fn parse_program(tokens: &[Token], depth: usize) -> Result<Vec<Statement>> {
     let mut parser = Parser {
         tokens,
         position: 0,
-        depth: 0,
+        depth,
+        top: depth + 1,
     };
     let mut program = Vec::new();
     while !matches!(parser.kind(), TokenKind::End) {
@@ -138,6 +141,8 @@ struct Parser<'a> {
     tokens: &'a [Token],
     position: usize,
     depth: usize,
+    /// Depth of the statements that no block contains.
+    top: usize,
 }
 
 const END: Token = Token {
@@ -386,6 +391,14 @@ impl<'a> Parser<'a> {
                 });
                 Ok(())
             }
+            "export" if self.depth == self.top => {
+                self.position += 1;
+                if !self.eat_word("default") {
+                    bail!("line {line}: only `export default` is supported");
+                }
+                out.push(Statement::ExportDefault(self.expression()?));
+                self.end_statement()
+            }
             _ => {
                 out.push(Statement::Expression(self.expression()?));
                 self.end_statement()
@@ -626,8 +639,8 @@ impl<'a> Parser<'a> {
 
     fn unary(&mut self) -> Result<Expr> {
         let line = self.line();
-        for operator in ["!", "-", "+"] {
-            if self.eat(operator) {
+        for operator in ["!", "-", "+", "typeof"] {
+            if self.eat(operator) || (operator == "typeof" && self.eat_word(operator)) {
                 let operand = self.descend(Self::unary)?;
                 return Ok(Expr {
                     line,
@@ -710,6 +723,7 @@ impl<'a> Parser<'a> {
                         tokens,
                         position: 0,
                         depth: self.depth,
+                        top: self.top,
                     };
                     values.push(parser.expression()?);
                     if !matches!(parser.kind(), TokenKind::End) {

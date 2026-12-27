@@ -370,7 +370,8 @@ fn missing_and_unexpected_tokens_have_explicit_recovery_differences() {
         if missing {
             let close = object.child(object.child_count() - 1).unwrap();
             assert_eq!(close.kind(), "}");
-            assert!(close.is_missing());
+            // Adze also sets the error flag on a missing node.
+            assert!(close.is_missing() && !close.is_error());
             same_span(source, error, close, 6..6);
         } else {
             let context = object.named_child(0).unwrap();

@@ -101,12 +101,24 @@ opt-level = 2
             include_str!("fixtures/upstream_grammar_import/features.json"),
         ),
         (
+            "joined.js",
+            include_str!("fixtures/upstream_grammar_import/joined.js"),
+        ),
+        (
             "scanned.js",
             include_str!("fixtures/upstream_grammar_import/scanned.js"),
         ),
         (
             "scanner.c",
             include_str!("fixtures/upstream_grammar_import/scanner.c"),
+        ),
+        (
+            "tokens.js",
+            include_str!("fixtures/upstream_grammar_import/tokens.js"),
+        ),
+        (
+            "tokens.json",
+            include_str!("fixtures/upstream_grammar_import/tokens.json"),
         ),
         (
             "trivia.js",
@@ -147,8 +159,73 @@ opt-level = 2
         "stdout:\n{stdout}\nstderr:\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let passed = format!("test result: ok. {} passed; 0 failed", 12 + usize::from(go));
+    let passed = format!("test result: ok. {} passed; 0 failed", 17 + usize::from(go));
     anyhow::ensure!(stdout.contains(&passed), "{stdout}");
+    Ok(())
+}
+
+/// The code blocks of a guide in one language, in order.
+fn code_blocks<'a>(guide: &'a str, language: &str) -> Vec<&'a str> {
+    let mut parts = guide.split("```");
+    let mut found = Vec::new();
+    while let (Some(_), Some(block)) = (parts.next(), parts.next()) {
+        if let Some((name, code)) = block.split_once('\n')
+            && name == language
+        {
+            found.push(code);
+        }
+    }
+    found
+}
+
+/// Build the project that the guide describes and compare what it prints.
+#[test]
+fn the_import_guide_prints_what_it_says() -> anyhow::Result<()> {
+    let guide = include_str!("../../docs/how-to/import-a-tree-sitter-grammar.md");
+    let (tables, rust, text) = (
+        code_blocks(guide, "toml"),
+        code_blocks(guide, "rust"),
+        code_blocks(guide, "text"),
+    );
+    let (&[tables], &[build, program], &[_, printed]) = (&tables[..], &rust[..], &text[..]) else {
+        anyhow::bail!("the guide has other code blocks now, so update this test");
+    };
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("the tool belongs to a repository"))?;
+    let project = tempfile::Builder::new()
+        .prefix("adze-import-guide-")
+        .tempdir()?;
+    let path = project.path();
+    // A backslash starts an escape in TOML, so Windows paths need slashes.
+    let checkout = repository.display().to_string().replace('\\', "/");
+    let tables = tables.replace("../adze-swarm", &checkout);
+    std::fs::create_dir(path.join("src"))?;
+    std::fs::write(
+        path.join("Cargo.toml"),
+        format!(
+            "[package]\nname = \"json-app\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\
+             [workspace]\n{tables}\n[dev-dependencies]\ntree-sitter-json = \"=0.24.8\"\n"
+        ),
+    )?;
+    std::fs::copy(repository.join("Cargo.lock"), path.join("Cargo.lock"))?;
+    std::fs::write(path.join("build.rs"), build)?;
+    std::fs::write(path.join("src/main.rs"), program)?;
+    let grammar = grammar_of(path, "tree-sitter-json")?;
+    std::fs::copy(grammar, path.join("grammar.js"))?;
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map_or_else(|| repository.join("target"), PathBuf::from)
+        .join("upstream-grammar-consumer");
+    let output = cargo(path, &["run", "--quiet"])
+        .env("CARGO_TARGET_DIR", target)
+        .output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    anyhow::ensure!(output.status.success(), "{stderr}");
+    anyhow::ensure!(
+        !stderr.contains("never used"),
+        "the guide's program has warnings:\n{stderr}"
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), printed);
     Ok(())
 }
 
