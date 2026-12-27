@@ -162,6 +162,76 @@ The [API comparison](../status/api-snapshot/README.md#compare-the-six-profiles)
 lists the source revisions. The preserved application below does not
 construct these structs directly.
 
+### Behavior changes in 0.10.0
+
+A successful build doesn't show that results stayed the same. Check each
+entry that applies to your grammar or tool. Regenerate the parser with the
+matching runtime first.
+
+#### Grouping of `a[i]`, `f(x)` and `a ? b : c`
+
+A precedence attribute now applies when the operator isn't the last token of
+the variant. The old generator ignored it there. Compare the trees for
+expressions that mix these forms with other operators, such as `-a[i]` and
+`a + b ? c : d`. If you changed levels to work around the old grouping, undo
+that. See [Set and test operator precedence](handle-precedence.md).
+
+#### Queries on a variant with one named field
+
+A variant such as `Pair { inner: Pair }` in an enum `Item` now has its own
+node, `Item_Pair`, and the `inner` field belongs to that node. Change a query
+like `(Item inner: (Pair) @p)` to `(Item_Pair inner: (Pair) @p)`. The typed
+value keeps its shape. Converting it used to fail.
+
+#### Ranges in `Spanned<T>`
+
+When the last part of a value is absent, its range now ends at its last
+token. It used to include the whitespace or comments after it. Update saved
+ranges that depended on this.
+
+#### Cancellation flags
+
+In `adze::pure_parser` and `adze::pure_incremental`, `set_cancellation_flag`
+takes `Option<Arc<AtomicBool>>`. It used to take a raw pointer. Pass a clone
+and keep the original to cancel from another thread:
+
+```rust,ignore
+let flag = Arc::new(AtomicBool::new(false));
+parser.set_cancellation_flag(Some(Arc::clone(&flag)));
+```
+
+#### JSON tree helpers
+
+In `adze::serialization`, `tree_to_json`, `node_to_json` and
+`TreeSerializer::serialize_node` now return a `Result`. Add `?` or handle the
+error, which reports a tree nested deeper than 1,024 levels. For deeper trees
+use `ParseDocument::to_json_string` or `SExpressionSerializer`.
+
+#### Fields of a parsed query pattern
+
+In `adze::query::ast`, `PatternNode::fields` lists only the node's own fields.
+A lookup such as `root.fields["left"].fields["name"]` finds nothing. Follow
+`PatternChild::Field` in `children` instead.
+
+#### `adze-tool` without default features
+
+The `cli` module and the `adze-gen` command need the `cli` feature. It is on
+by default, so add it only when you set `default-features = false`. A build
+that needs only Rust parsers can use
+[`pure_rust_parsers`](../../tool/README.md#build-only-rust-parsers).
+
+#### Precedence levels above 32767
+
+The generator now reports an error for these. They used to wrap to a negative
+level and could reverse a grouping. Only the order of levels matters, so
+choose smaller numbers.
+
+#### Imported `prec.dynamic`
+
+It now scores complete trees at run time. It used to settle the conflict when
+the parser was generated. Enable `glr` for such a grammar, or give the rule a
+static level.
+
 ### `Spanned` comparisons
 
 `adze::Spanned<T>` implements `PartialEq`, `Eq` and `Hash` in 0.10.0 when

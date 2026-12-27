@@ -203,9 +203,10 @@ Paren(
 
 ## Common Issues
 
-### Build error: "parser not found"
+### Build error: `OUT_DIR` not defined, or a missing `parser_*.rs` file
 
-**Solution**: Make sure `build.rs` exists and contains the `build_parsers` call.
+**Solution**: The generated parser is missing. Make sure `build.rs` exists and
+calls `adze_tool::try_build_parsers` with the path to your grammar.
 
 ### Parse error: "unexpected token"
 

@@ -45,23 +45,25 @@ capture's text.
 
 ### 3. `#match?` - Regular Expression Predicate
 
-Tests whether captured source text matches a regular expression.
+Tests whether a regular expression matches the whole captured text.
+Tree-sitter accepts a match anywhere in the text, so a ported pattern can
+need `.*` at either end.
 
 ```scm
 ; Match identifiers starting with underscore
-(identifier) @private (#match? @private "^_")
+(identifier) @private (#match? @private "_.*")
 
 ; Match camelCase identifiers
-(identifier) @camel (#match? @camel "^[a-z][a-zA-Z0-9]*$")
+(identifier) @camel (#match? @camel "[a-z][a-zA-Z0-9]*")
 ```
 
 ### 4. `#not-match?` - Negative Regular Expression
 
-Tests whether captured source text does not match a regular expression.
+Tests whether a regular expression fails to match the whole captured text.
 
 ```scm
 ; Match identifiers that don't start with underscore
-(identifier) @public (#not-match? @public "^_")
+(identifier) @public (#not-match? @public "_.*")
 ```
 
 ### 5. `#any-of?` - Set Membership Predicate
@@ -133,8 +135,8 @@ queries that need captured text.
 
 ## Tree-sitter Compatibility Boundary
 
-The predicate surface is intended to behave like Tree-sitter for the documented
-subset above. It is not a claim that every Tree-sitter predicate, directive, or
+The predicate surface follows Tree-sitter for the documented subset above,
+except that `#match?` and `#not-match?` test the whole captured text. It is not a claim that every Tree-sitter predicate, directive, or
 query feature is supported.
 
 Current non-claims:
