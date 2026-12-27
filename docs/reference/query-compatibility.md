@@ -80,7 +80,13 @@ then test each match on its own.
   and return the matches found so far. On long rows, write an anchor
   (`(p) @x . (p) @y`), use fields, or capture one child and compare in your own
   code. A predicate does not help, because it runs on the listed matches.
-- Children without a capture do not add matches.
+- The same error ends a search that drops far too many shorter forms of its
+  matches, more than 16,777,216 captured nodes on one run beyond a small
+  allowance for each child. `(row (p)+ @x (p) @x)` reaches it between 5,000
+  and 6,000 children, although it has one match. Write `(p)+ @x` instead.
+- A child without a capture adds no match of its own. It can only move the
+  start of a later run: `(row (q)? (p)+ @x)` on `p q p` gives one match for
+  each `p`, because the second run is the first one after `q`.
 - An optional or repeated child can be left out. A match whose captures all
   appear in another match of the same node is dropped, so the longest one
   remains. Tree-sitter does the same, but can keep a shorter match that it

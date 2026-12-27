@@ -12,7 +12,7 @@ use crate::parser_v4::ParseNode;
 use adze_glr_core::SymbolMetadata;
 use adze_ir::SymbolId;
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
 /// A match of a query pattern
@@ -396,10 +396,18 @@ impl<N> MatchState<N> {
 /// very many ways to match, such as every pair of a long row.
 const MATCH_LIMIT: usize = 1 << 22;
 
+/// Most captured nodes in dropped choices, beyond a share for each child.
+/// Optional and repeated patterns can fit in very many ways that all shrink
+/// to one match, and each way takes time.
+const DROPPED_LIMIT: usize = 1 << 24;
+
+/// Captured nodes a list may gain before it is first shortened.
+const FIRST_PRUNE: usize = 1 << 10;
+
 /// Matches, and whether they are all there.
 struct Found<T> {
     matches: T,
-    /// False if the search stopped at [`MATCH_LIMIT`].
+    /// False if the search stopped at [`MATCH_LIMIT`] or [`DROPPED_LIMIT`].
     complete: bool,
 }
 
@@ -419,6 +427,8 @@ impl<T> Found<T> {
 /// What one run may still collect.
 struct MatchLimit {
     room: Cell<usize>,
+    /// What is left of [`DROPPED_LIMIT`].
+    dropped_room: Cell<usize>,
     exceeded: Cell<bool>,
 }
 
@@ -426,6 +436,7 @@ impl MatchLimit {
     fn new(room: usize) -> Self {
         Self {
             room: Cell::new(room),
+            dropped_room: Cell::new(DROPPED_LIMIT),
             exceeded: Cell::new(false),
         }
     }
@@ -433,6 +444,14 @@ impl MatchLimit {
     /// What a match after the first counts for.
     fn cost<N>(state: &MatchState<N>) -> usize {
         state.captures.len().max(1)
+    }
+
+    /// Record choices that led to no match of their own.
+    fn drop_choices(&self, count: usize) {
+        match self.dropped_room.get().checked_sub(count) {
+            Some(room) => self.dropped_room.set(room),
+            None => self.exceeded.set(true),
+        }
     }
 }
 
@@ -512,13 +531,27 @@ struct ChildSearch<'a> {
     // From this pattern on nothing is captured, so one way to finish the
     // sequence stands for all of them.
     capture_free_from: usize,
-    // Continuations that already led to matches, by the captures before them.
-    // Only a pattern without captures can reach one of them twice.
-    finished: HashSet<(usize, Continuation)>,
-    // The earliest such node child for each later pattern without anchors.
-    // Starting after it finds nothing new.
-    finished_from: HashMap<(usize, usize), usize>,
+    // From each pattern on, whether a repeated capture can depend on where
+    // the search starts. Only the first run that matches counts, and a later
+    // start can have another first run.
+    first_run_varies: Vec<bool>,
+    // What already led to matches, for the captures now in place. Later
+    // prefixes come last.
+    finished: Vec<Finished>,
     limit: &'a MatchLimit,
+}
+
+/// What already led to matches after the same earlier captures.
+struct Finished {
+    prefix: usize,
+    /// Only a pattern without captures can reach one of these twice.
+    continuations: HashSet<Continuation>,
+    /// The earliest such node child for each later pattern without anchors
+    /// or first runs that vary. Starting after it finds nothing new.
+    from: HashMap<usize, usize>,
+    /// The end of each first run that matched, by its pattern and start. A
+    /// start inside one only shortens it.
+    runs: BTreeMap<(usize, usize), usize>,
 }
 
 impl ChildSearch<'_> {
@@ -556,24 +589,86 @@ impl ChildSearch<'_> {
         self.captures.get(pattern_idx).copied().unwrap_or(true)
     }
 
+    fn first_run_varies(&self, pattern_idx: usize) -> bool {
+        self.first_run_varies
+            .get(pattern_idx)
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// What finished with these captures. Prefixes are numbered in the order
+    /// they appear, so a later one belongs to choices that were taken back.
+    fn finished(&mut self, prefix: usize) -> Option<&mut Finished> {
+        while self
+            .finished
+            .last()
+            .is_some_and(|last| last.prefix > prefix)
+        {
+            self.finished.pop();
+        }
+        self.finished
+            .last_mut()
+            .filter(|last| last.prefix == prefix)
+    }
+
+    fn finished_or_new(&mut self, prefix: usize) -> &mut Finished {
+        if self.finished(prefix).is_none() {
+            self.finished.push(Finished {
+                prefix,
+                continuations: HashSet::new(),
+                from: HashMap::new(),
+                runs: BTreeMap::new(),
+            });
+        }
+        let last = self.finished.len() - 1;
+        &mut self.finished[last]
+    }
+
+    /// Whether a run from `start` is the end of one that already matched.
+    fn run_has_matched(&mut self, prefix: usize, pattern_idx: usize, start: usize) -> bool {
+        self.finished(prefix).is_some_and(|finished| {
+            finished
+                .runs
+                .range((pattern_idx, 0)..=(pattern_idx, start))
+                .next_back()
+                .is_some_and(|(_, &end)| start < end)
+        })
+    }
+
+    fn record_matched_run(&mut self, prefix: usize, pattern_idx: usize, run: Range<usize>) {
+        let finished = self.finished_or_new(prefix);
+        finished.runs.insert((pattern_idx, run.start), run.end);
+    }
+
+    /// Whether a later start only has fewer matches.
+    fn covers_later_starts(&self, at: Continuation) -> bool {
+        self.is_monotonic(at) && !self.first_run_varies(at.pattern_idx)
+    }
+
     /// Whether the matches from here on were already found with these captures.
-    fn has_finished(&self, prefix: usize, at: Continuation) -> bool {
-        self.finished.contains(&(prefix, at))
-            || self.is_monotonic(at)
-                && self
-                    .finished_from
-                    .get(&(prefix, at.pattern_idx))
-                    .is_some_and(|&start| start <= at.node_idx)
+    fn has_finished(&mut self, prefix: usize, at: Continuation) -> bool {
+        let covered = self.covers_later_starts(at);
+        self.finished(prefix).is_some_and(|finished| {
+            finished.continuations.contains(&at)
+                || covered
+                    && finished
+                        .from
+                        .get(&at.pattern_idx)
+                        .is_some_and(|&start| start <= at.node_idx)
+        })
     }
 
     fn record_finished(&mut self, prefix: usize, at: Continuation) {
-        if self.is_monotonic(at) && !at.takes_next {
-            self.finished_from
-                .entry((prefix, at.pattern_idx))
+        let covers = self.covers_later_starts(at) && !at.takes_next;
+        let finished = self.finished_or_new(prefix);
+        if covers {
+            finished
+                .from
+                .entry(at.pattern_idx)
                 .and_modify(|start| *start = at.node_idx.min(*start))
                 .or_insert(at.node_idx);
         } else {
-            self.finished.insert((prefix, at));
+            finished.continuations.insert(at);
         }
     }
 
@@ -623,6 +718,8 @@ struct SequenceFrame<'p, V> {
     candidates: Range<usize>,
     /// Starts before this one lie inside a run that was already tried.
     next_start: usize,
+    /// The current repeated run, before any child was given back.
+    run: Option<Range<usize>>,
     /// End of the searched node children, also after the candidates run out.
     limit: usize,
     /// The choice that consumes no node is still available.
@@ -677,6 +774,29 @@ fn has_capture(child: &PatternChild) -> bool {
         }
     }
     false
+}
+
+/// For each pattern, whether the search from it on can reach a repeated
+/// capture before a capture that settles on one child.
+fn first_run_varies(patterns: &[PatternChild]) -> Vec<bool> {
+    let mut varies = false;
+    let mut from: Vec<_> = patterns
+        .iter()
+        .rev()
+        .map(|pattern| {
+            if has_capture(pattern) {
+                match child_node(pattern).map(|node| node.quantifier) {
+                    Some(Quantifier::Plus | Quantifier::Star) => varies = true,
+                    Some(Quantifier::One) => varies = false,
+                    // The optional child may be absent.
+                    Some(Quantifier::Optional) | None => {}
+                }
+            }
+            varies
+        })
+        .collect();
+    from.reverse();
+    from
 }
 
 /// Whether matches of this child can capture different numbers of nodes.
@@ -1317,8 +1437,8 @@ impl<'a> QueryMatcher<'a> {
             ),
             capture_free_from: after_last(captures.iter().rposition(|captures| *captures)),
             captures,
-            finished: HashSet::new(),
-            finished_from: HashMap::new(),
+            first_run_varies: first_run_varies(pattern_children),
+            finished: Vec::new(),
             limit,
         };
         let mut found = Vec::new();
@@ -1326,7 +1446,25 @@ impl<'a> QueryMatcher<'a> {
         let mut next = Some(Continuation::default());
         let mut prefix = 0;
         let mut prefixes = 0;
+        // Without a pattern that may be absent or repeat, all matches capture
+        // equally many nodes. They can still coincide around an anchor.
+        let varies = search.anchor_free_from > 0 || pattern_children.iter().any(varies);
         let mut held = 0;
+        let mut prune_at = FIRST_PRUNE;
+        // Each child may cost a few choices without counting as excess.
+        let mut free = 8 * (parent.child_count() + pattern_children.len());
+        // Drop the shorter forms while searching, so that they take up
+        // neither memory nor the match limit.
+        let mut prune = |found: &mut Vec<MatchState<V>>, held: &mut usize| {
+            let first = found.first().map_or(0, MatchLimit::cost);
+            let before = first + *held;
+            keep_longest(found);
+            let after: usize = found.iter().map(MatchLimit::cost).sum();
+            *held = after - found.first().map_or(0, MatchLimit::cost);
+            let dropped = before.saturating_sub(after);
+            limit.drop_choices(dropped.saturating_sub(free));
+            free = free.saturating_sub(dropped);
+        };
         loop {
             // This list, or one below it, grew too large.
             if limit.exceeded.get() {
@@ -1351,10 +1489,14 @@ impl<'a> QueryMatcher<'a> {
                             if !found.is_empty() {
                                 held += MatchLimit::cost(&state);
                             }
+                            found.push(state);
+                            if varies && (held > prune_at || held > limit.room.get()) {
+                                prune(&mut found, &mut held);
+                                prune_at = FIRST_PRUNE.max(2 * held);
+                            }
                             if held > limit.room.get() {
                                 limit.exceeded.set(true);
                             }
-                            found.push(state);
                             None
                         }
                         opened => Some(opened),
@@ -1399,11 +1541,8 @@ impl<'a> QueryMatcher<'a> {
                 }
             }
         }
-        // Without a pattern that may be absent or repeat, all matches capture
-        // equally many nodes. They can still coincide around an anchor.
-        let varies = search.anchor_free_from > 0 || pattern_children.iter().any(varies);
         if varies && found.len() > 1 {
-            keep_longest(&mut found);
+            prune(&mut found, &mut held);
         }
         found
     }
@@ -1479,8 +1618,10 @@ impl<'a> QueryMatcher<'a> {
             .get(at.pattern_idx)
             .copied()
             .unwrap_or(at.node_idx);
-        // Leaving out a child that captures nothing allows every later match.
+        // Leaving out a child that captures nothing allows every later match,
+        // except a run that is the first one only after that child.
         let absent = may_skip
+            && !search.first_run_varies(at.pattern_idx + 1)
             && !matches!(choice, Choice::Anchor)
             && search.is_monotonic(at)
             && !search.has_capture(at.pattern_idx);
@@ -1496,6 +1637,7 @@ impl<'a> QueryMatcher<'a> {
             choice,
             candidates: at.node_idx..end,
             next_start: at.node_idx,
+            run: None,
             limit,
             may_skip,
             occurrences: Vec::new(),
@@ -1582,6 +1724,18 @@ impl<'a> QueryMatcher<'a> {
                         .node_matches(node, Quantifier::One, child, search.limit)
                         .into_iter();
                     if let Some(captures) = frame.ways.next() {
+                        if first_is_best
+                            && frame.may_skip
+                            && self.starts_captured_run(
+                                pattern_children,
+                                pattern_idx,
+                                child,
+                                search,
+                            )
+                        {
+                            // Tree-sitter leaves this child to the run.
+                            break;
+                        }
                         frame.occurrences.push((index + 1, captures));
                         return Some(after(index + 1, false));
                     }
@@ -1592,6 +1746,9 @@ impl<'a> QueryMatcher<'a> {
                 // patterns have matched, a shorter run captures something new
                 // only when they take the child that it gives back.
                 frame.run_matched |= tail_matched;
+                if tail_matched && let Some(run) = frame.run.take() {
+                    search.record_matched_run(frame.prefix, frame.at.pattern_idx, run);
+                }
                 if let Some((end, _)) = frame.occurrences.pop() {
                     if !frame.run_matched {
                         search.record_failed_occurrence(frame.at.pattern_idx, end - 1);
@@ -1626,6 +1783,11 @@ impl<'a> QueryMatcher<'a> {
                     if start < frame.next_start {
                         continue;
                     }
+                    if search.run_has_matched(frame.prefix, frame.at.pattern_idx, start) {
+                        // Everything this run leads to was already found.
+                        frame.matched = true;
+                        break;
+                    }
                     frame.occurrences = self.repeated_run(
                         node,
                         field,
@@ -1636,6 +1798,7 @@ impl<'a> QueryMatcher<'a> {
                     );
                     if let Some(&(end, _)) = frame.occurrences.last() {
                         frame.next_start = end;
+                        frame.run = Some(start..end);
                     }
                 }
                 if let Some(&(end, _)) = frame.occurrences.last() {
@@ -1653,6 +1816,36 @@ impl<'a> QueryMatcher<'a> {
                 ..after(frame.at.node_idx, frame.at.anchored_next)
             }
         })
+    }
+
+    /// Whether the pattern at `pattern_idx` is a repeated capture that takes
+    /// this child.
+    fn starts_captured_run<'s, V>(
+        &self,
+        pattern_children: &[PatternChild],
+        pattern_idx: usize,
+        child: V,
+        search: &ChildSearch<'_>,
+    ) -> bool
+    where
+        V: ViewNode<'s>,
+    {
+        let Some(next) = pattern_children.get(pattern_idx) else {
+            return false;
+        };
+        let Some(node) = child_node(next) else {
+            return false;
+        };
+        let field_fits = match next {
+            PatternChild::Field { name, .. } => child.field_name() == Some(name.as_str()),
+            _ => true,
+        };
+        search.has_capture(pattern_idx)
+            && matches!(node.quantifier, Quantifier::Plus | Quantifier::Star)
+            && field_fits
+            && !self
+                .node_matches(node, Quantifier::One, child, search.limit)
+                .is_empty()
     }
 
     fn anchor_satisfied<'s, V>(

@@ -565,3 +565,43 @@ fn neighbours_without_captures_do_not_multiply_the_list() {
     let matches = query.matches_document(&document).unwrap();
     assert_eq!(matches.len(), count - 2);
 }
+
+#[test]
+fn a_repeated_capture_restarts_after_each_pair_of_neighbours() {
+    // The commas end each run, so every pair is followed by its own first run.
+    let source = r#"{"a":1,"b":2,"c":3,"d":4}"#;
+    let document = adze_example::json_like::grammar::parse_document(source).unwrap();
+    let hits = |pattern: &str| {
+        let query = compile_query_for_document(pattern, &document).unwrap();
+        let hit = query.capture_index("hit").unwrap();
+        let matches = query.matches_document(&document).unwrap();
+        let captures = matches.iter().flat_map(|found| &found.captures);
+        captures
+            .filter(|capture| capture.index == hit)
+            .map(|capture| document.tree().node(capture.node_id).unwrap().byte_range())
+            .collect::<Vec<_>>()
+    };
+    for pattern in [
+        "(Object entries: (Entry) . entries: (Entry) entries: (Entry) @hit)",
+        "(Object entries: (Entry) . entries: (Entry) entries: (Entry)+ @hit)",
+        "(Object entries: (Entry) . entries: (Entry) @witness entries: (Entry)+ @hit)",
+    ] {
+        assert_eq!(hits(pattern), [13..18, 19..24], "{pattern}");
+    }
+    let last = r#"((Object entries: (Entry) . entries: (Entry) entries: (Entry)+ @hit)
+        (#eq? @hit "\"d\":4"))"#;
+    assert_eq!(hits(last), [19..24]);
+}
+
+#[test]
+fn neighbours_before_a_repeated_capture_do_not_multiply_the_list() {
+    let count = 3_000;
+    let source = format!("{{{}}}", vec![r#""k":1"#; count].join(","));
+    let document = adze_example::json_like::grammar::parse_document(&source).unwrap();
+    let query = compile_query_for_document(
+        "(Object entries: (Entry) . entries: (Entry) entries: (Entry)+ @hit)",
+        &document,
+    )
+    .unwrap();
+    assert_eq!(query.matches_document(&document).unwrap().len(), count - 2);
+}

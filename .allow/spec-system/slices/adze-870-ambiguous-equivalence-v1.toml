@@ -8,7 +8,6 @@ claim_boundary = "Return every match of a query pattern, drop the shorter forms 
 non_goals = ["No change to tie selection, no sibling groups, wildcards or alternation in queries, no support tier, cross-grammar parity or release change."]
 return_conditions = ["Review the recorded tie and anchor differences if the forest selection key, the query matcher or the upstream Tree-sitter version changes."]
 owned_seams = [
-    "runtime/src/query/matcher_v2.rs",
     "runtime/tests/query_cursor_captures.rs",
     "tool/tests/ambiguous_equivalence.rs",
     "tool/tests/fixtures/ambiguous_equivalence/build.rs",
@@ -26,9 +25,11 @@ shared_seams = [
     "docs/status/api-snapshot/adze-serialization.json",
     "docs/status/api-snapshot/adze-ts-compat.json",
     "docs/status/api-snapshot/release-index.json",
+    "runtime/src/query/matcher_v2.rs",
     "runtime/src/query/parser.rs",
     "runtime/src/query/schema_identity.rs",
     "runtime/tests/query_document.rs",
+    "runtime/tests/query_search_memory.rs",
     "runtime/tests/upstream_query_independent_matrix.rs",
 ]
 forbidden_seams = ["glr-core/src", "tool/src", "tablegen", "grammars", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]

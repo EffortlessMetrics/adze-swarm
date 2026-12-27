@@ -357,6 +357,10 @@ fn queries_return_every_match_that_upstream_does() {
         "(row (p)+ @x (q) @y)",
         "(row (p)+ @x (p) @y)",
         "(row (p)* @x (q) @y)",
+        "(row (q)? (p)+ @x)",
+        "(row (p)? (p)+ @x)",
+        "(row (p) (p)+ @x)",
+        "(row (p)+ @x (p) @x)",
         "(row (q) @y (p)* @x)",
         // A predicate checks every match, not only the first.
         "((row (p) @x (q) @y) (#eq? @y \"b\"))",
