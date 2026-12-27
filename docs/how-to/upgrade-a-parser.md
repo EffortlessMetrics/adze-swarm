@@ -232,6 +232,20 @@ It now scores complete trees at run time. It used to settle the conflict when
 the parser was generated. Enable `glr` for such a grammar, or give the rule a
 static level.
 
+#### Results of `GrammarValidator`
+
+These changes affect code that calls `adze_ir::GrammarValidator` itself:
+
+- `ValidationWarning` has a new variant, `UnreachableRule`, and is now
+  `#[non_exhaustive]`. Add a `_ =>` arm to a `match` on it. Unreachable rules
+  used to arrive as `UnusedToken`, which now names only tokens.
+- `CyclicRule` is reported only when rules can derive themselves without any
+  other input, such as `a: b` with `b: a`. Every recursive grammar used to get
+  this error.
+- `InvalidRegex` is reported for any regex that adze can't read. Only an empty
+  one used to be.
+- Extras and the word token no longer count as unused.
+
 ### `Spanned` comparisons
 
 `adze::Spanned<T>` implements `PartialEq`, `Eq` and `Hash` in 0.10.0 when

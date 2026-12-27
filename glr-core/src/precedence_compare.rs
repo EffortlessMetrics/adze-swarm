@@ -28,6 +28,8 @@ impl StaticPrecedenceResolver {
         let mut token_precedences = HashMap::new();
         let mut rule_precedences = HashMap::new();
 
+        let is_fragile = |id: &SymbolId| grammar.tokens.get(id).is_some_and(|t| t.fragile);
+
         // Extract token precedences from precedence declarations
         for prec_decl in &grammar.precedences {
             for &symbol_id in &prec_decl.symbols {
@@ -36,7 +38,7 @@ impl StaticPrecedenceResolver {
                     PrecedenceInfo {
                         level: prec_decl.level,
                         associativity: prec_decl.associativity,
-                        is_fragile: false, // Set based on grammar annotations
+                        is_fragile: is_fragile(&symbol_id),
                     },
                 );
             }
@@ -67,7 +69,7 @@ impl StaticPrecedenceResolver {
                                     PrecedenceInfo {
                                         level: *level,
                                         associativity: assoc,
-                                        is_fragile: false,
+                                        is_fragile: is_fragile(token_id),
                                     },
                                 );
                             }

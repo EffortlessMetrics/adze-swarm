@@ -23,7 +23,7 @@ pub(super) fn build_symbol_metadata(grammar: &Grammar) -> Vec<SymbolMetadata> {
             is_supertype: false,
             is_terminal: true,
             is_extra: grammar.extras.contains(symbol_id),
-            is_fragile: false,
+            is_fragile: token.fragile,
             symbol_id: *symbol_id,
         });
     }
@@ -58,7 +58,10 @@ pub(super) fn build_symbol_metadata(grammar: &Grammar) -> Vec<SymbolMetadata> {
             is_supertype: false,
             is_terminal: true,
             is_extra: grammar.extras.contains(&external.symbol_id),
-            is_fragile: false,
+            is_fragile: grammar
+                .tokens
+                .get(&external.symbol_id)
+                .is_some_and(|token| token.fragile),
             symbol_id: external.symbol_id,
         });
     }
@@ -140,6 +143,21 @@ mod tests {
         assert!(!entry.is_extra);
         assert!(!entry.is_fragile);
         assert_eq!(entry.symbol_id, SymbolId(1));
+    }
+
+    #[test]
+    fn build_symbol_metadata_keeps_the_fragile_mark() {
+        let mut grammar = Grammar::new("g".to_string());
+        for (id, fragile) in [(1, true), (2, false)] {
+            let mut token = token("t", TokenPattern::String("t".to_string()));
+            token.fragile = fragile;
+            grammar.tokens.insert(SymbolId(id), token);
+        }
+        let marks: Vec<_> = build_symbol_metadata(&grammar)
+            .iter()
+            .map(|entry| (entry.symbol_id.0, entry.is_fragile))
+            .collect();
+        assert_eq!(marks, [(1, true), (2, false)]);
     }
 
     #[test]
