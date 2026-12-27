@@ -143,6 +143,20 @@ macro_rules! debug_trace {
     };
 }
 
+/// Grammar JSON key for the alias marked `#[adze::external_scanner]`. Only
+/// the pure-Rust builder reads it.
+pub(crate) const RUST_SCANNER_KEY: &str = "rust_scanner";
+
+/// Whether a rule contains this exact symbol reference.
+fn mentions(rule: &Value, symbol: &Value) -> bool {
+    rule == symbol
+        || match rule {
+            Value::Object(entries) => entries.values().any(|value| mentions(value, symbol)),
+            Value::Array(items) => items.iter().any(|item| mentions(item, symbol)),
+            _ => false,
+        }
+}
+
 const MISSING_MATCHER: &str = "this #[adze::leaf] needs a string literal for `text` or `pattern`";
 
 // A present but malformed leaf cannot be treated like an unannotated
@@ -1457,6 +1471,7 @@ fn expand_module(
 
     let mut extras_list = vec![];
     let mut externals_list = vec![];
+    let mut rust_scanner = None;
     let mut conflicts_list = vec![];
 
     let grammar_name = module
@@ -1680,7 +1695,7 @@ fn expand_module(
                 }
 
                 // Generate rules for non-external structs AND extra structs (even if they're not referenced)
-                if !is_external || is_extra {
+                if !is_external || (is_extra && !s.fields.is_empty()) {
                     gen_struct_or_variant(
                         s.ident.to_string(),
                         s.attrs.clone(),
@@ -1702,6 +1717,16 @@ fn expand_module(
                 }
 
                 (s.ident.to_string(), s.attrs.clone())
+            }
+
+            Item::Type(alias)
+                if alias
+                    .attrs
+                    .iter()
+                    .any(|a| a.path() == &syn::parse_quote!(adze::external_scanner)) =>
+            {
+                rust_scanner = Some(alias.ident.to_string());
+                continue;
             }
 
             _ => continue,
@@ -1746,14 +1771,14 @@ fn expand_module(
         preserve_variant_fields(bindings, &mut rules_map, word_rule.as_deref());
     }
 
-    // Add all external tokens to the extras list as well
-    // This makes them behave like implicit tokens that can appear anywhere
+    // An external token that no rule names can only appear between other
+    // tokens, so it is an extra. A rule that names one requires it, as an
+    // indentation grammar does for its block markers.
     for external in &externals_list {
-        if let Some(name) = external.get("name") {
-            extras_list.push(json!({
-                "type": "SYMBOL",
-                "name": name
-            }));
+        if !extras_list.contains(external)
+            && !rules_map.values().any(|rule| mentions(rule, external))
+        {
+            extras_list.push(external.clone());
         }
     }
 
@@ -1777,6 +1802,10 @@ fn expand_module(
         );
     }
 
+    if let (Some(scanner), Some(entries)) = (rust_scanner, grammar.as_object_mut()) {
+        entries.insert(RUST_SCANNER_KEY.to_string(), json!(scanner));
+    }
+
     // Only include externals if there are any
     if !externals_list.is_empty() {
         grammar
@@ -1784,6 +1813,15 @@ fn expand_module(
             .unwrap()
             .insert("externals".to_string(), json!(externals_list));
     }
+
+    // A conflict names rules. A variant that holds an external token directly
+    // has no rule of its own to reduce.
+    for conflict in &mut conflicts_list {
+        if let Some(names) = conflict.as_array_mut() {
+            names.retain(|name| externals_list.iter().all(|token| token["name"] != *name));
+        }
+    }
+    conflicts_list.retain(|conflict| conflict.as_array().is_some_and(|names| names.len() > 1));
 
     // Only include conflicts if generated wrapper variants need them.
     if !conflicts_list.is_empty() {

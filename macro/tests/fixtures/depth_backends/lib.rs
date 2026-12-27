@@ -106,8 +106,8 @@ mod tests {
             matches!(
                 errors[0].reason,
                 ParseErrorReason::RecursionLimit {
-                    depth: 257,
-                    limit: 256
+                    depth: 1025,
+                    limit: 1024
                 }
             ),
             "{errors:?}"
@@ -147,12 +147,12 @@ mod tests {
             .stack_size(256 * 1024)
             .spawn(|| {
                 // Whitespace is not part of the refused array. The document is depth zero.
-                let spaced = format!("{}   []{}", "[".repeat(256), "]".repeat(256));
-                refusal(plain::parse(&spaced).unwrap_err(), 259);
-                refusal(checked::parse(&spaced).unwrap_err(), 259);
-                for depth in [256, 257, 1024] {
+                let spaced = format!("{}   []{}", "[".repeat(1024), "]".repeat(1024));
+                refusal(plain::parse(&spaced).unwrap_err(), 1027);
+                refusal(checked::parse(&spaced).unwrap_err(), 1027);
+                for depth in [1024, 1025, 2048] {
                     let text = format!("{}{}", "[".repeat(depth), "]".repeat(depth));
-                    if depth == 256 {
+                    if depth == 1024 {
                         let value = plain::parse(&text).unwrap();
                         let mut current = &value;
                         for _ in 0..depth {
@@ -161,8 +161,8 @@ mod tests {
                         assert!(current.array.is_none());
                         drop(checked::parse(&text).unwrap());
                     } else {
-                        refusal(plain::parse(&text).unwrap_err(), 256);
-                        refusal(checked::parse(&text).unwrap_err(), 256);
+                        refusal(plain::parse(&text).unwrap_err(), 1024);
+                        refusal(checked::parse(&text).unwrap_err(), 1024);
                     }
                 }
             })

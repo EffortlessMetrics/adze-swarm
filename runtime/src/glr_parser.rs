@@ -1,4 +1,7 @@
-//! GLR (Generalized LR) Parser Implementation
+//! Legacy GLR parser for direct and incremental callers.
+//!
+//! Generated `parse()` and `parse_document()` use `adze_glr_core::Driver`
+//! instead.
 //!
 //! This module implements a GLR parser that can handle ambiguous grammars by maintaining
 //! multiple parse stacks simultaneously. When the parser encounters a shift/reduce or

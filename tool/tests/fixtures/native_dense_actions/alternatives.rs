@@ -343,8 +343,69 @@ mod foreign {
     }
 }
 
+// Two one-slot arms cannot claim the same literal. The longer arm gives the
+// token its name.
+#[adze::grammar("leaf_tie")]
+mod leaf_tie {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub enum Pick {
+        First(#[adze::leaf(text = "7", try_transform = |v| super::checked(v))] i32),
+        Second(#[adze::leaf(text = "7", try_transform = |v| super::checked(v))] i32),
+        Pair(#[adze::leaf(text = "+")] (), #[adze::leaf(text = "7")] ()),
+    }
+}
+
+#[adze::grammar("leaf_short_first")]
+mod short_first {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub enum Body {
+        Short(#[adze::leaf(text = "7", try_transform = |v| super::checked(v))] i32),
+        Long(#[adze::leaf(text = "+")] (), #[adze::leaf(text = "7")] ()),
+    }
+}
+
+#[adze::grammar("leaf_long_first")]
+mod long_first {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub enum Body {
+        Long(#[adze::leaf(text = "+")] (), #[adze::leaf(text = "7")] ()),
+        Short(#[adze::leaf(text = "7", try_transform = |v| super::checked(v))] i32),
+    }
+}
+
+fn indistinguishable_literals_do_not_run_converters() {
+    assert!(leaf_tie::parse("7").is_err());
+    let doc = leaf_tie::parse_document("7").unwrap();
+    assert!(doc.ast::<leaf_tie::Pick>().is_err());
+    saw(&[]);
+    assert_eq!(leaf_tie::parse("+7").unwrap(), leaf_tie::Pick::Pair((), ()));
+
+    assert_eq!(
+        short_first::parse("7").unwrap(),
+        short_first::Body::Short(7)
+    );
+    saw(&["7"]);
+    assert_eq!(long_first::parse("7").unwrap(), long_first::Body::Short(7));
+    saw(&["7"]);
+    assert_eq!(
+        long_first::parse("+7").unwrap(),
+        long_first::Body::Long((), ())
+    );
+    // The same enum and literal in another language select no converter.
+    let doc = short_first::parse_document("7").unwrap();
+    assert_eq!(doc.outcome(), ParseOutcome::Complete);
+    assert!(doc.ast::<long_first::Body>().is_err());
+    let doc = long_first::parse_document("7").unwrap();
+    assert!(doc.ast::<short_first::Body>().is_err());
+    saw(&[]);
+}
+
 #[test]
 fn indistinguishable_constructors_do_not_run_converters() {
+    indistinguishable_literals_do_not_run_converters();
     use tie::Pick;
     let doc = tie::parse_document("1+").unwrap();
     assert_eq!(doc.outcome(), ParseOutcome::Complete);

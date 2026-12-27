@@ -7,6 +7,7 @@ mod c_backend;
 #[cfg(not(feature = "build_parsers"))]
 #[path = "no_c_backend.rs"]
 mod c_backend;
+mod glr_feature;
 mod pure_rust;
 #[cfg(feature = "build_parsers")]
 mod scanner;
@@ -17,10 +18,14 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
+#[cfg(feature = "build_parsers")]
+use crate::pure_rust_builder::ScannerBuild;
 #[cfg(not(feature = "build_parsers"))]
 use c_backend::prepare_c;
 #[cfg(feature = "build_parsers")]
 use pure_rust::run_pure_rust_builder;
+#[cfg(feature = "build_parsers")]
+pub(crate) use sysroot::write_wasm_sysroot_if_needed;
 
 /// Compatibility wrapper for build scripts that return `()`.
 ///
@@ -88,7 +93,7 @@ fn prepare_c(root_file: &Path) -> Result<CBuild> {
     // `include!(.../parser_<grammar>.rs)` path. Generating the Rust parser here
     // avoids that mismatch and keeps C codegen behavior unchanged.
     // Cargo directives occupy one line even for multiline source errors.
-    let rust_failure = run_pure_rust_builder(root_file)
+    let rust_failure = run_pure_rust_builder(root_file, ScannerBuild::LogOnly)
         .err()
         .map(|error| format!("{error:#}").replace(['\r', '\n'], " "));
     if let Some(error) = &rust_failure {

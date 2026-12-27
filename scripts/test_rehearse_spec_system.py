@@ -172,49 +172,67 @@ class Verdicts(unittest.TestCase):
         return rehearsal.rehearse(self.tree, {"graph": check}, self.case(expected))
 
     def test_named_nonzero_finding_and_clean_replay_is_detected(self):
-        rows, repairs = self.run_with((1, [{"code": "rule_code", "message": "first\nsecond"}]))
+        rows, repairs, _ = self.run_with((1, [{"code": "rule_code", "message": "first\nsecond"}]))
         self.assertEqual([], repairs)
         self.assertTrue(rows[0]["detected"])
         self.assertEqual("first", rows[0]["message"])
         self.assertEqual((1, 0, 0), (rows[0]["exit"], rows[0]["replay_exit"], rows[0]["replay_findings"]))
 
     def test_zero_exit_with_a_finding_is_not_enforcement(self):
-        rows, repairs = self.run_with((0, [{"code": "rule_code", "message": "m"}]))
+        rows, repairs, _ = self.run_with((0, [{"code": "rule_code", "message": "m"}]))
         self.assertFalse(rows[0]["detected"])
         self.assertEqual(1, len(repairs))
 
     def test_failure_for_another_reason_does_not_count(self):
-        rows, repairs = self.run_with((1, [{"code": "other", "message": "m"}]))
+        rows, repairs, _ = self.run_with((1, [{"code": "other", "message": "m"}]))
         self.assertFalse(rows[0]["detected"])
-        rows, _ = self.run_with((1, []))
+        rows, _, _ = self.run_with((1, []))
         self.assertFalse(rows[0]["detected"])
 
     def test_unavailable_tool_is_not_a_detection(self):
-        rows, repairs = self.run_with((None, []))
+        rows, repairs, _ = self.run_with((None, []))
         self.assertFalse(rows[0]["detected"])
         self.assertTrue(repairs)
 
     def test_exit_signal_or_empty_message_is_not_a_named_detection(self):
         for status, message in [(2, "fault"), (-9, "fault"), (1, "  ")]:
             with self.subTest(status=status):
-                rows, _ = self.run_with((status, [{"code": "rule_code", "message": message}]))
+                rows, _, _ = self.run_with((status, [{"code": "rule_code", "message": message}]))
                 self.assertFalse(rows[0]["detected"])
 
     def test_report_quotes_the_expected_finding(self):
-        rows, _ = self.run_with((1, [{"code": "other", "message": "unrelated"},
+        rows, _, _ = self.run_with((1, [{"code": "other", "message": "unrelated"},
                                      {"code": "rule_code", "message": "expected"}]))
         self.assertEqual("expected", rows[0]["message"])
 
     def test_failing_baseline_cannot_credit_later_detection(self):
         results = iter([(1, []), (1, [{"code": "rule_code", "message": "fault"}]), (0, [])])
-        rows, repairs = rehearsal.rehearse(self.tree, {"graph": lambda tree: next(results)}, self.case())
+        rows, repairs, _ = rehearsal.rehearse(self.tree, {"graph": lambda tree: next(results)}, self.case())
         self.assertIn("baseline", repairs[0])
         self.assertFalse(any(row["detected"] for row in rows))
 
+    def test_known_overlap_does_not_stop_or_satisfy_a_case(self):
+        known = {"code": "seam_overlap", "message": "a overlaps b"}
+        new = {"code": "seam_overlap", "message": "c overlaps d"}
+        start = (1, [known])
+        rows, repairs, baseline = self.run_with((1, [known, new]), clean=start, expected="seam_overlap")
+        self.assertEqual([], repairs)
+        self.assertEqual("c overlaps d", rows[0]["message"])
+        self.assertEqual({"graph": {"exit": 1, "findings": [known]}}, baseline)
+        rows, _, _ = self.run_with(start, clean=start, expected="seam_overlap")
+        self.assertFalse(rows[0]["detected"])
+
+    def test_replay_must_return_to_the_known_findings(self):
+        known = {"code": "seam_overlap", "message": "a overlaps b"}
+        for after in ((0, []), (1, [known, known]), (1, [dict(known, message="other")])):
+            with self.subTest(after=after):
+                results = iter([(1, [known]), (1, [known, {"code": "rule_code", "message": "m"}]), after])
+                rows, _, _ = rehearsal.rehearse(self.tree, {"graph": lambda tree: next(results)}, self.case())
+                self.assertFalse(rows[0]["detected"])
 
     def test_dirty_baseline_or_replay_is_reported(self):
         stuck = (1, [{"code": "rule_code", "message": "m"}])
-        rows, repairs = self.run_with(stuck, clean=stuck)
+        rows, repairs, _ = self.run_with(stuck, clean=stuck)
         self.assertFalse(rows[0]["detected"])
         self.assertIn("baseline", repairs[0])
 

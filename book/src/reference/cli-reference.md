@@ -285,7 +285,8 @@ adze doc src/lib.rs --output docs/grammar.md
 
 Without `--output` the command writes Markdown alone to standard output.
 For a project with several grammars, each gets a heading. Use `///` above
-the grammar module, types, variants and fields. Blank lines and Markdown
+the grammar module, types, variants and fields. Each documented type gets a
+heading with its name and a list of its documented members. Blank lines and Markdown
 indentation are preserved. Literal `#[doc = "..."]` attributes also work.
 Module lookup follows the parser generator. It handles the starter's
 `#[path = "grammar.rs"]` in `src/lib.rs`. Some nested `#[path]` declarations
@@ -355,8 +356,11 @@ for each grammar that the parser builder constructs.
 adze stats src/lib.rs
 ```
 
+Under the conflict count, each line names the rules that compete and the
+tokens where they do. See [Find conflicts](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/how-to/handle-precedence.md#find-conflicts).
+
 The counts depend on your grammar and the generator version. A conflict
-count alone does not tell you how an ambiguous input will parse. Test the
+alone does not tell you how an ambiguous input will parse. Test the
 expected tree for a specific expression.
 
 ### `version`

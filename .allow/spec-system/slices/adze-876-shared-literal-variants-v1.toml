@@ -1,0 +1,42 @@
+schema_version = "2.0"
+id = "adze.slice.876.shared-literal-variants.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0004#fallible-typed-extraction"
+change_class = "behavior_change"
+claim_boundary = "In generated pure-Rust typed extraction, an enum variant holding one literal accepts either native name of its own token, checked against the source bytes. A literal shared with a repetition delimiter or a named field therefore keeps its variant. A token from another grammar, or a literal two such variants share, selects none and runs no conversion."
+non_goals = ["No changes to token interning, native symbol names, grammar lowering, the C backend, engine selection or support tiers."]
+return_conditions = ["Rerun the shared literal test when token interning, native literal names or enum variant selection changes."]
+owned_seams = [
+    "example/src/shared_literals.rs",
+    "runtime/tests/shared_literal_variants.rs",
+]
+shared_seams = [
+    "macro/src/expansion.rs",
+    "runtime/src/__private/extraction.rs",
+    "tool/tests/fixtures/native_dense_actions/build.rs",
+    "example/src/lib.rs",
+    "docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md",
+    "CHANGELOG.md",
+]
+forbidden_seams = [
+    "tablegen/src",
+    "glr-core/src",
+    "ir/src",
+    "tool/src",
+    "docs/status/SUPPORT_TIERS.md",
+    "policy",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0004#fallible-typed-extraction"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

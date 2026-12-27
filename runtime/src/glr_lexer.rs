@@ -5,6 +5,7 @@
 // This module provides tokenization for GLR parsing
 
 use adze_ir::{Grammar, SymbolId, TokenPattern};
+use adze_tablegen::lexer_gen::ascii_shorthand_classes;
 use regex::Regex;
 
 /// Token with position information
@@ -80,9 +81,13 @@ impl GLRLexer {
                     TokenMatcher::Literal(s.clone())
                 }
                 TokenPattern::Regex(pattern) => {
+                    // Generated lexers read `\d`, `\w` and `\s` as ASCII too.
+                    // An invalid pattern keeps its text for the error below.
+                    let pattern = ascii_shorthand_classes(pattern)
+                        .unwrap_or(std::borrow::Cow::Borrowed(pattern));
                     // Add ^ anchor if not present to ensure matching at position
                     let anchored_pattern = if pattern.starts_with('^') {
-                        pattern.clone()
+                        pattern.into_owned()
                     } else {
                         format!("^{}", pattern)
                     };
@@ -248,6 +253,22 @@ where
 mod tests {
     use super::*;
     use adze_ir::{Grammar, Token, TokenPattern};
+
+    #[test]
+    fn test_shorthand_classes_are_ascii() {
+        let mut grammar = Grammar::new("digits".to_string());
+        grammar.tokens.insert(
+            SymbolId(1),
+            Token {
+                name: "number".to_string(),
+                pattern: TokenPattern::Regex(r"-?\d+".to_string()),
+                fragile: false,
+            },
+        );
+        let mut lexer = GLRLexer::new(&grammar, "-12٣".to_string()).unwrap();
+        assert_eq!(lexer.next_token().unwrap().text, "-12");
+        assert!(lexer.next_token().is_none());
+    }
 
     #[test]
     fn test_literal_token_matching() {

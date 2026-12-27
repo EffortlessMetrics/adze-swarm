@@ -153,6 +153,7 @@ dependencies = [
  "syn-inline-mod",
  "tempfile",
  "thiserror",
+ "toml",
  "tree-sitter",
  "tree-sitter-generate",
  "unicode-normalization",

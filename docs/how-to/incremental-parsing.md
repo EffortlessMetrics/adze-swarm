@@ -61,18 +61,16 @@ open file:
 
 on edit:
   next_source = apply edit to source
-  next_document = request document for next_source
+  next_document = document.reparse(next_source, edits, options)
   changed = conservative changed ranges between document and next_document
   invalidate editor data for changed ranges
   inspect next_document.metadata for fallback
   replace source and document
 ```
 
-There is no call that takes an edit yet. "Request document for next_source"
-means `parse_document(next_source)`, followed by
-`with_full_reparse_fallback_metadata`. The
+`reparse` parses the whole new source today, so it saves no time yet. The
 [working example](../explanations/incremental-parsing-theory.md#document-snapshots)
-shows both calls and `changed_ranges`.
+shows the edit type and `changed_ranges`.
 
 This loop remains useful even when every edit falls back to a full reparse,
 because consumers still receive a coherent document and an honest invalidation
@@ -187,7 +185,7 @@ full parse of the new source:
   the first kept state gets a full parse.
 
 `AdzeDocument` does not use either of them yet. `grammar::parse_document`
-parses the whole source each time.
+and `AdzeDocument::reparse` parse the whole source each time.
 
 Performance claims need benchmark fixtures, a regression receipt, and a
 support-tier row. Until then, the incremental lifecycle is about correct,

@@ -58,6 +58,12 @@ first alternative that matches wins, `+` and `*` are greedy and `+?` and
 `-?\d+` is compiled into the generated lexer. When two tokens match at the
 same position, the longer match wins.
 
+There is one difference: `\d`, `\w` and `\s` match ASCII only, as they do in
+Tree-sitter. `\d` is `[0-9]`, `\w` is `[0-9A-Za-z_]`, and `\s` is a space, tab,
+newline, vertical tab, form feed or carriage return. `\D`, `\W` and `\S` match
+every other character. Use `\p{Nd}` for digits and `\p{L}` for letters in any
+script.
+
 A token must consume input, and it cannot look at its surroundings. For
 example, the following declaration stops generation because `$` is an
 anchor.

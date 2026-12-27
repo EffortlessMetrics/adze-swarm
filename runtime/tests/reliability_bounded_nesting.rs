@@ -13,7 +13,10 @@ use std::time::Instant;
 
 use adze::errors::{ParseError, ParseErrorReason};
 use adze::extract_budget::TYPED_EXTRACTION_DEPTH_LIMIT as TYPED_SAFE_DEPTH;
-use adze_example::{lambda_calculus::grammar as lambda, typed_ast_contract::mixed};
+use adze_example::{
+    lambda_calculus::grammar as lambda,
+    typed_ast_contract::{grammar as arithmetic, mixed},
+};
 
 /// Structural depth exercised for the flat-document route, whose builder is
 /// stack-safe far beyond the typed bound.
@@ -30,7 +33,19 @@ fn unclosed(depth: usize) -> String {
 #[test]
 fn test_valid_nesting_within_bound_is_clean_and_exact() {
     let started = Instant::now();
-    let depths = [1usize, 2, 4, 8, 16, 32, 64, 128, 255, TYPED_SAFE_DEPTH];
+    let depths = [
+        1usize,
+        2,
+        4,
+        8,
+        16,
+        32,
+        64,
+        128,
+        256,
+        1023,
+        TYPED_SAFE_DEPTH,
+    ];
     for depth in depths {
         let source = nested(depth);
         let document = mixed::parse_document(&source)
@@ -168,16 +183,16 @@ fn refused(errors: Vec<ParseError>) {
         matches!(
             error.reason,
             ParseErrorReason::RecursionLimit {
-                depth: 257,
-                limit: 256
+                depth: 1025,
+                limit: 1024
             }
         ),
         "{error:?}"
     );
-    // The first refused inner value starts after 257 opening parentheses.
-    assert_eq!((error.start, error.end), (257, 257));
+    // The first refused inner value starts after 1025 opening parentheses.
+    assert_eq!((error.start, error.end), (1025, 1025));
     assert!(error.expected.is_empty());
-    assert!(error.to_string().contains("typed extraction depth 257"));
+    assert!(error.to_string().contains("typed extraction depth 1025"));
 }
 
 fn check_refusal(depth: usize) {
@@ -207,8 +222,8 @@ fn check_refusal(depth: usize) {
 
 #[test]
 fn nested_values_above_the_limit_return_one_structured_error() {
-    assert_eq!(TYPED_SAFE_DEPTH, 256);
-    for depth in [257, 512, 1024] {
+    assert_eq!(TYPED_SAFE_DEPTH, 1024);
+    for depth in [1025, 2048] {
         check_refusal(depth);
     }
 }
@@ -254,10 +269,47 @@ fn small_stack_builds_and_drops_the_limit_and_recovers_from_refusal() {
         .stack_size(256 * 1024)
         .spawn(|| {
             check_small_stack_success(64);
-            check_small_stack_success(256);
-            check_refusal(257);
+            check_small_stack_success(TYPED_SAFE_DEPTH);
+            check_refusal(TYPED_SAFE_DEPTH + 1);
             check_refusal(DOCUMENT_SAFE_DEPTH);
-            check_small_stack_success(256);
+            check_small_stack_success(TYPED_SAFE_DEPTH);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// A long sum is ordinary input, although each operator nests the left side
+/// one level deeper. The spawned thread has the default 2 MiB stack.
+#[test]
+fn an_operator_chain_of_a_thousand_terms_is_a_usable_value() {
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(|| {
+            for terms in [257, 258, 1000, TYPED_SAFE_DEPTH + 1] {
+                let source = vec!["1"; terms].join(" + ");
+                let value = arithmetic::parse(&source).unwrap();
+                let mut inner = &value;
+                for _ in 1..terms {
+                    let arithmetic::Expr::Add(left, (), right) = inner else {
+                        panic!("expected a sum");
+                    };
+                    assert!(matches!(right.as_ref(), arithmetic::Expr::Number(1)));
+                    inner = left;
+                }
+                assert!(matches!(inner, arithmetic::Expr::Number(1)));
+                // Applications print and compare these values with derives.
+                assert_eq!(format!("{value:?}").matches("Add(").count(), terms - 1);
+                let document = arithmetic::parse_document(&source).unwrap();
+                let projected = document.ast::<arithmetic::Expr>().unwrap();
+                assert!(projected == value);
+            }
+            let source = vec!["1"; TYPED_SAFE_DEPTH + 2].join(" + ");
+            let errors = arithmetic::parse(&source).unwrap_err();
+            assert!(matches!(
+                errors[0].reason,
+                ParseErrorReason::RecursionLimit { .. }
+            ));
         })
         .unwrap()
         .join()
@@ -267,7 +319,7 @@ fn small_stack_builds_and_drops_the_limit_and_recovers_from_refusal() {
 #[test]
 fn legacy_shim_panics_with_the_reason_instead_of_overflowing() {
     use adze::Extract;
-    let source = nested(257);
+    let source = nested(TYPED_SAFE_DEPTH + 1);
     let mut parser = adze::pure_parser::Parser::new();
     parser.set_language(mixed::language()).unwrap();
     let result = parser.parse_string(&source);
@@ -280,6 +332,6 @@ fn legacy_shim_panics_with_the_reason_instead_of_overflowing() {
         std::panic::catch_unwind(|| mixed::Expr::extract(Some(root), source.as_bytes(), 0, None))
             .expect_err("raw extract has no Result channel");
     let text = payload.downcast_ref::<String>().expect("formatted panic");
-    assert!(text.contains("typed extraction depth 257"), "{text}");
-    assert!(text.contains("256"));
+    assert!(text.contains("typed extraction depth 1025"), "{text}");
+    assert!(text.contains("1024"));
 }
