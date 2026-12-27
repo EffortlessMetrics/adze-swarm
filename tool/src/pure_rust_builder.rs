@@ -70,6 +70,7 @@ macro_rules! debug_file_writeln {
 
 mod build_pipeline;
 mod declared_inline;
+mod format;
 mod grouping;
 mod vector_fields;
 

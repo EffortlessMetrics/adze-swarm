@@ -610,16 +610,12 @@ impl BuildPipeline {
         parser_file: &mut impl Write,
         language_code: &TokenStream,
     ) -> Result<()> {
-        use prettyplease::unparse as pretty_unparse;
-        use syn::{File, parse2};
-
-        let file_ast: File = parse2(language_code.clone()).with_context(|| {
+        let formatted = super::format::format_module(language_code.clone()).with_context(|| {
             format!(
                 "failed to parse generated Rust for grammar '{}'",
                 self.grammar_name
             )
         })?;
-        let formatted = pretty_unparse(&file_ast);
 
         // Always end with a trailing newline (avoids include! edge cases).
         if formatted.ends_with('\n') {
