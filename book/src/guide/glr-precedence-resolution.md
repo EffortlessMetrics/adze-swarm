@@ -52,8 +52,8 @@ The level applies to every token written in the variant, not only to the
 last one. Give an `Index` variant such as `Expr "[" Expr "]"` the highest
 level to read `-a[c]` as `-(a[c])`. Give a conditional such as
 `Expr "?" Expr ":" Expr` a level below addition to read `a + b ? c : d` as
-`(a + b) ? c : d`. A token inside a separate struct, such as an argument
-list, doesn't get the level. The
+`(a + b) ? c : d`. The level also reaches a token inside a separate type,
+such as [an argument list](https://github.com/EffortlessMetrics/adze-swarm/blob/main/example/src/nested_operator_precedence.rs). The
 [postfix example](https://github.com/EffortlessMetrics/adze-swarm/blob/main/example/src/postfix_precedence.rs)
 tests these groupings.
 
