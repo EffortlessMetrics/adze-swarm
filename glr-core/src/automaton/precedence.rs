@@ -193,34 +193,47 @@ pub(super) fn decide_with_precedence(
 
     let rulep = prec.rule_prec[reduce_rule_id as usize];
 
+    // An unranked rule shifts at the terminal's default level, if it has one.
+    let default = if prec.overloaded.contains(&lookahead_tok_idx) {
+        None
+    } else {
+        prec.tok_prec_by_index
+            .get(lookahead_tok_idx)
+            .copied()
+            .flatten()
+            .map(|token| token.prec)
+    };
+
     // Only kernel items in the destination actually shifted this terminal.
     // A prefix '-' must not lend its stronger precedence to an infix '-'.
     // Preserve the usual highest level when several such rules are viable.
-    let declared = prec
-        .shift_levels
-        .get(&lookahead_tok_idx)
-        .zip(shifted)
-        .and_then(|(levels, state)| {
-            state
-                .items
-                .iter()
-                .filter_map(|item| levels.get(&(item.rule_id, item.position)).copied())
-                .max()
-        });
-    // An unranked rule shifts at the terminal's default level, if it has one.
-    let shift = declared.or_else(|| {
-        if prec.overloaded.contains(&lookahead_tok_idx) {
-            return None;
+    // The default takes part only when an unranked rule can really shift.
+    let levels = prec.shift_levels.get(&lookahead_tok_idx);
+    let mut declared = None;
+    let mut unranked = false;
+    for item in shifted.into_iter().flat_map(|state| &state.items) {
+        if item.position == 0 {
+            continue;
         }
-        let default = prec.tok_prec_by_index.get(lookahead_tok_idx)?;
-        default.map(|token| token.prec)
-    });
+        match levels.and_then(|levels| levels.get(&(item.rule_id, item.position))) {
+            Some(&level) => declared = declared.max(Some(level)),
+            None => unranked = true,
+        }
+    }
+    let shift = if unranked || declared.is_none() {
+        declared.max(default)
+    } else {
+        declared
+    };
     let (Some(shift), Some(reduce)) = (shift, rulep.prec) else {
         return PrecDecision::NoInfo;
     };
 
     use core::cmp::Ordering::*;
     match (shift.cmp(&reduce), rulep.assoc) {
+        // A shift without any level cannot lose to the reduction just because
+        // a ranked rule shares its column.
+        (Less | Equal, _) if unranked && default.is_none() => PrecDecision::NoInfo,
         (Greater, _) => PrecDecision::PreferShift,
         (Less, _) => PrecDecision::PreferReduce,
         (Equal, Assoc::Left) => PrecDecision::PreferReduce,
@@ -1097,6 +1110,51 @@ mod tests {
             let sum = table.goto(shift(&table, expr, plus), e).unwrap();
             let actions = table.actions(sum, x);
             assert!(matches!(actions, [Action::Shift(_)]), "{actions:?}");
+        }
+    }
+
+    // S -> A x c | a x b [1] [| a x] [| d x [3]], with A -> a [2].
+    // Returns whether the state after a can shift and reduce on x.
+    fn mixed_shift_levels(unranked: bool, default: bool, reverse: bool) -> (bool, bool) {
+        let [a, x, b, c, d, s, reduced] = [1, 2, 3, 4, 5, 6, 7].map(SymbolId);
+        let mut g = Grammar::new("mixed".into());
+        for (id, text) in [(a, "a"), (x, "x"), (b, "b"), (c, "c"), (d, "d")] {
+            g.tokens.insert(id, make_token(text));
+        }
+        let mut starts = vec![
+            make_rule(s, vec![Nt(reduced), T(x), T(c)], None, None, 0),
+            priority_rule(s, vec![T(a), T(x), T(b)], 1, 1),
+        ];
+        if unranked {
+            starts.push(make_rule(s, vec![T(a), T(x)], None, None, 2));
+        }
+        if default {
+            starts.push(priority_rule(s, vec![T(d), T(x)], 3, 3));
+        }
+        if reverse {
+            starts.reverse();
+        }
+        g.rules.insert(s, starts);
+        g.rules
+            .insert(reduced, vec![priority_rule(reduced, vec![T(a)], 2, 4)]);
+        let table = build_lr1_automaton(&g, &FirstFollowSets::compute(&g).unwrap()).unwrap();
+        let actions = table.actions(shift(&table, table.initial_state, a), x);
+        (
+            actions.iter().any(|a| matches!(a, Action::Shift(_))),
+            actions.iter().any(|a| matches!(a, Action::Reduce(_))),
+        )
+    }
+
+    #[test]
+    fn unranked_shift_is_not_hidden_by_a_lower_declared_level() {
+        for reverse in [false, true] {
+            // The unranked rule shifts at the default level 3.
+            assert_eq!(mixed_shift_levels(true, true, reverse), (true, false));
+            // Without it, only level 1 competes and the reduction wins.
+            assert_eq!(mixed_shift_levels(false, true, reverse), (false, true));
+            // With no default to compare, both readings stay.
+            assert_eq!(mixed_shift_levels(true, false, reverse), (true, true));
+            assert_eq!(mixed_shift_levels(false, false, reverse), (false, true));
         }
     }
 
