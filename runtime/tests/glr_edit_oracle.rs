@@ -427,3 +427,31 @@ fn many_edits_match_fresh_parses() {
         assert!(failed > 0, "{}: no failed edit", g.name);
     }
 }
+
+#[test]
+fn long_chains_do_not_overflow_the_stack() {
+    let g = arithmetic();
+    let source = format!("1{}", "+1".repeat(20_000));
+    let changed = format!("{source}-1");
+    let (tokens, more) = (lex(&g, &source), lex(&g, &changed));
+    let edit = GLREdit {
+        old_range: source.len()..source.len(),
+        new_text: b"-1".to_vec(),
+        old_token_range: tokens.len()..tokens.len(),
+        new_tokens: more[tokens.len()..].to_vec(),
+        old_tokens: tokens.clone(),
+        old_forest: None,
+    };
+    let parse = move || {
+        let mut p = parser(&g);
+        let forest = p.parse_incremental(&tokens, &[]).unwrap();
+        let edited = p.parse_incremental(&more, &[edit]).unwrap();
+        for (forest, tokens) in [(&forest, &tokens), (&edited, &more)] {
+            assert_eq!(forest.token_range, 0..tokens.len());
+            assert_eq!(forest.byte_range.end, tokens.len());
+        }
+        // Dropping both forests and the parser must not recurse either.
+    };
+    let small = std::thread::Builder::new().stack_size(1 << 20);
+    small.spawn(parse).unwrap().join().unwrap();
+}
