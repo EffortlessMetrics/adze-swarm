@@ -276,13 +276,14 @@ fn parse_with_no_valid_parse_returns_error() {
 // ===========================================================================
 
 #[test]
-fn fork_produces_two_roots_when_both_paths_accept() {
+fn fork_paths_with_the_same_tree_share_one_root() {
     let table = fork_accept_table();
     let mut engine = GLREngine::new(table, GLRConfig::default());
     let tokens = vec![sym_token(1, 0, 1), eof_token(1)];
 
     let forest = engine.parse(&tokens).expect("should succeed");
-    assert_eq!(forest.root_count(), 2);
+    // Both paths only shift the token, so there is one tree and no ambiguity.
+    assert_eq!(forest.root_count(), 1);
 }
 
 #[test]
@@ -547,5 +548,6 @@ fn large_fork_within_limit_succeeds() {
     let tokens = vec![sym_token(1, 0, 1), eof_token(1)];
 
     let forest = engine.parse(&tokens).expect("should succeed with 10 forks");
-    assert_eq!(forest.root_count(), n);
+    // All paths build the same one-token tree.
+    assert_eq!(forest.root_count(), 1);
 }

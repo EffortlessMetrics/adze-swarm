@@ -1,5 +1,10 @@
 use super::Parser;
-use crate::{error::ParseError, language::Language, tree::Tree};
+use crate::{
+    deadline::Deadline,
+    error::{ErrorLocation, ParseError},
+    language::{Language, SymbolMetadata},
+    tree::Tree,
+};
 
 /// GLR parsing state (pure-Rust mode, bypasses TSLanguage)
 #[derive(Debug)]
@@ -23,21 +28,27 @@ impl Parser {
     /// - Uses GLREngine to build ParseForest
     /// - Uses ForestConverter to convert forest to Tree
     ///
-    pub(super) fn parse_glr(
-        &mut self,
-        input: &[u8],
-        _old_tree: Option<&Tree>,
-    ) -> Result<Tree, ParseError> {
+    pub(super) fn parse_glr(&mut self, input: &[u8]) -> Result<Tree, ParseError> {
+        let deadline = Deadline::after(self.timeout);
         let glr_state = self
             .glr_state
             .as_ref()
             .ok_or_else(|| ParseError::with_msg("No GLR state"))?;
 
-        let tokens = tokenize_input(input, glr_state)?;
-        let forest = parse_tokens(&tokens, glr_state.parse_table)?;
+        let tokens = tokenize_input(input, glr_state, deadline)?;
+        let forest = parse_tokens(&tokens, glr_state.parse_table, deadline).map_err(|error| {
+            // The engine sees tokens only, so it cannot count lines.
+            match error.location.as_ref().map(|location| location.byte_offset) {
+                Some(offset) => error.with_location(ErrorLocation::from_byte_offset(input, offset)),
+                None => error,
+            }
+        })?;
         let mut tree = convert_forest_to_tree(&forest, input)?;
 
-        tree.set_language(build_language_from_parse_table(glr_state.parse_table));
+        tree.set_language(build_language_from_parse_table(
+            glr_state.parse_table,
+            glr_state.symbol_metadata.clone(),
+        ));
         tree.set_source(input.to_vec());
 
         Ok(tree)
@@ -124,6 +135,7 @@ impl Parser {
     /// Set token patterns for GLR mode tokenizer (Phase 3.2)
     ///
     /// Token patterns define how to scan input into tokens for the GLR parser.
+    /// Without them, only empty input can be parsed.
     ///
     /// # Contract
     ///
@@ -159,32 +171,43 @@ impl Parser {
     }
 }
 
-fn tokenize_input(input: &[u8], glr_state: &GLRState) -> Result<Vec<crate::Token>, ParseError> {
-    use crate::tokenizer::{Tokenizer, WhitespaceMode};
+fn tokenize_input(
+    input: &[u8],
+    glr_state: &GLRState,
+    deadline: Deadline,
+) -> Result<Vec<crate::Token>, ParseError> {
+    use crate::tokenizer::{Tokenizer, TokenizerError, WhitespaceMode};
 
-    if let Some(ref patterns) = glr_state.token_patterns {
-        let tokenizer = Tokenizer::new(patterns.clone(), WhitespaceMode::Skip);
-        tokenizer
-            .scan(input)
-            .map_err(|e| ParseError::with_msg(&e.to_string()))
-    } else {
-        Ok(vec![crate::Token {
-            kind: 0,
-            start: input.len() as u32,
-            end: input.len() as u32,
-        }])
-    }
+    let patterns = match &glr_state.token_patterns {
+        Some(patterns) => patterns.clone(),
+        None if input.is_empty() => Vec::new(),
+        None => {
+            return Err(ParseError::with_msg(
+                "No token patterns: call set_token_patterns() before parsing non-empty input",
+            ));
+        }
+    };
+    Tokenizer::new(patterns, WhitespaceMode::Skip).scan_with(
+        input,
+        || deadline.check(),
+        |error| {
+            let TokenizerError::InvalidToken { position, .. } = &error;
+            let location = ErrorLocation::from_byte_offset(input, *position);
+            ParseError::with_msg(&error.to_string()).with_location(location)
+        },
+    )
 }
 
 fn parse_tokens(
     tokens: &[crate::Token],
     parse_table: &'static adze_glr_core::ParseTable,
+    deadline: Deadline,
 ) -> Result<crate::glr_engine::ParseForest, ParseError> {
     use crate::glr_engine::{GLRConfig, GLREngine};
 
-    let config = GLRConfig::default();
-    let mut engine = GLREngine::new(parse_table, config);
-    engine.parse(tokens)
+    GLREngine::new(parse_table, GLRConfig::default())
+        .with_deadline(deadline)
+        .parse(tokens)
 }
 
 fn convert_forest_to_tree(
@@ -226,7 +249,10 @@ fn validate_parse_table(table: &adze_glr_core::ParseTable) -> Result<(), ParseEr
 /// - Non-terminals: Use `grammar.rule_names[symbol_id]`
 /// - Unknown symbols: Use "unknown"
 ///
-fn build_language_from_parse_table(parse_table: &'static adze_glr_core::ParseTable) -> Language {
+fn build_language_from_parse_table(
+    parse_table: &'static adze_glr_core::ParseTable,
+    symbol_metadata: Vec<SymbolMetadata>,
+) -> Language {
     let vec_size = symbol_name_vec_size(parse_table);
     let mut symbol_names = vec![String::from("unknown"); vec_size];
 
@@ -250,7 +276,7 @@ fn build_language_from_parse_table(parse_table: &'static adze_glr_core::ParseTab
         #[cfg(feature = "glr")]
         tokenize: None,
         symbol_names,
-        symbol_metadata: Vec::new(),
+        symbol_metadata,
         field_names: Vec::new(),
         #[cfg(feature = "external_scanners")]
         external_scanner: None,
