@@ -45,7 +45,7 @@
 //! ### API Stability
 //! - `ForestView` trait is sealed and cannot be implemented outside this crate
 //! - `Action` enum is marked `#[non_exhaustive]` for future extensibility
-//! - Test-only APIs are gated behind `test-helpers` feature
+//! - Test-only APIs are gated behind the `test-api` feature
 //!
 //! ### Validation
 //! Enable the `strict-invariants` feature to validate parse tables at runtime.
@@ -62,6 +62,7 @@ pub use error::Result as GlrResult;
 pub use GLRError as GlrError;
 
 mod action_utils;
+mod canonical;
 mod grammar_start;
 
 /// Conflict inspection API for analyzing GLR parse table conflicts

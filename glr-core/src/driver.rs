@@ -599,12 +599,9 @@ impl<'t> Driver<'t> {
     /// Build union of valid external symbols across all active stacks
     fn union_valid_external_symbols(&self, tops: &[StateId]) -> Vec<bool> {
         let mut mask = vec![false; self.tables.external_token_count];
-        for &top_state in tops {
-            for ext_idx in 0..self.tables.external_token_count {
-                let sym = SymbolId((self.tables.token_count + ext_idx) as u16);
-                if !self.tables.actions(top_state, sym).is_empty() {
-                    mask[ext_idx] = true;
-                }
+        for &top in tops {
+            for (slot, valid) in mask.iter_mut().zip(self.valid_external_for_top(top)) {
+                *slot |= valid;
             }
         }
         mask
@@ -641,6 +638,11 @@ impl<'t> Driver<'t> {
     /// Parse with a branch-aware external scanner (#931): each stack carries
     /// its own snapshot, fork clones it, and only shifting branches commit
     /// the post-scan snapshot.
+    ///
+    /// The scanner goes first on each stack, and the internal lexer covers
+    /// what it declines. It also runs at the end of the input. A zero-width
+    /// external token applies only to the stacks whose scan produced it. The
+    /// others keep their place and lex again at the same position.
     pub fn parse_streaming_with_branch_scanner<L, S>(
         &mut self,
         input: &str,
@@ -659,6 +661,16 @@ impl<'t> Driver<'t> {
     }
 
     fn valid_external_for_top(&self, top: StateId) -> Vec<bool> {
+        // The automaton records validity by scanner slot. A slot can share
+        // the column of an ordinary token, so prefer it over the columns.
+        if let Some(row) = self
+            .tables
+            .external_scanner_states
+            .get(usize::from(top.0))
+            .filter(|row| row.len() == self.tables.external_token_count)
+        {
+            return row.clone();
+        }
         let mut mask = vec![false; self.tables.external_token_count];
         for ext_idx in 0..self.tables.external_token_count {
             let sym = SymbolId((self.tables.token_count + ext_idx) as u16);
@@ -667,6 +679,29 @@ impl<'t> Driver<'t> {
             }
         }
         mask
+    }
+
+    /// Scan for one stack, starting from its own scanner state. Returns the
+    /// token and the state that a stack shifting it must keep.
+    fn scan_branch(
+        &self,
+        scanner: &mut dyn BranchExternalScanner,
+        head: &Head,
+        top: StateId,
+        mode: crate::LexMode,
+        input: &str,
+        pos: usize,
+    ) -> Option<(crate::ts_lexer::NextToken, ExternalScannerSnapshot)> {
+        if mode.external_lex_state == 0 {
+            return None;
+        }
+        let valid = self.valid_external_for_top(top);
+        if !valid.contains(&true) || !scanner.restore(head.snapshot.as_ref()?) {
+            return None;
+        }
+        let token = scanner.scan(input, pos, &valid, mode)?;
+        // A token whose state cannot be kept would corrupt later scans.
+        Some((token, scanner.snapshot()?))
     }
 
     fn parse_streaming_inner<L>(
@@ -702,21 +737,41 @@ impl<'t> Driver<'t> {
         let mut zero_width_shifts = 0;
         let mut eof_expected = None;
         let mut checkpoint: Option<InsertionCheckpoint> = None;
+        // Stacks at other positions. An empty token after padding moves only
+        // the stacks that take it. The stacks furthest behind always go next.
+        let mut ahead: Vec<(usize, Head)> = Vec::new();
 
         // Main parse loop - lex at each position based on active stacks
-        while pos <= input.len() && !state.heads.is_empty() {
+        while pos <= input.len() && !(state.heads.is_empty() && ahead.is_empty()) {
+            if let Some(first) = ahead.iter().map(|(at, _)| *at).min()
+                && (first <= pos || state.heads.is_empty())
+            {
+                if first != pos {
+                    ahead.extend(state.heads.drain(..).map(|head| (pos, head)));
+                    pos = first;
+                    zero_width_shifts = 0;
+                    inserts_at_pos = 0;
+                }
+                let (here, later): (Vec<_>, Vec<_>) =
+                    ahead.into_iter().partition(|(at, _)| *at == pos);
+                state.heads.extend(here.into_iter().map(|(_, head)| head));
+                ahead = later;
+            }
             self.last_token_end = pos;
             let mut branch_posts: std::collections::HashMap<
                 usize,
                 (crate::ts_lexer::NextToken, ExternalScannerSnapshot),
             > = std::collections::HashMap::new();
+            let eof = crate::ts_lexer::NextToken {
+                kind: self.tables.eof_symbol.0 as u32,
+                start: pos as u32,
+                end: pos as u32,
+            };
+            // Stacks that wait while others take a zero-width token.
+            let mut waiting = Vec::new();
             // If we're at EOF, use EOF token
-            let lookahead = if pos >= input.len() {
-                crate::ts_lexer::NextToken {
-                    kind: self.tables.eof_symbol.0 as u32,
-                    start: pos as u32,
-                    end: pos as u32,
-                }
+            let lookahead = if pos >= input.len() && !branch_capable {
+                eof
             } else {
                 // Gather distinct lex modes from all active stacks
                 // Use SmallVec since there are typically only 1-2 distinct modes
@@ -732,37 +787,41 @@ impl<'t> Driver<'t> {
                 // Collect candidate tokens from all modes
                 let mut candidates = Vec::new();
 
+                let mut zero_width = None;
                 if branch_capable {
                     // Per-branch scan (#931): restore each stack's snapshot,
                     // scan, capture post state for that stack only.
+                    let mut internal: SmallVec<[crate::LexMode; 2]> = SmallVec::new();
                     for (idx, (head, &top)) in state.heads.iter().zip(&tops).enumerate() {
                         let mode = self.tables.lex_mode(top);
-                        if let Some(token) = internal_lexer(input, pos, mode) {
+                        if let Some(ext) = external_scanner.as_deref_mut()
+                            && let Some((token, post)) =
+                                self.scan_branch(ext, head, top, mode, input, pos)
+                        {
+                            branch_posts.insert(idx, (token, post));
+                            if token.start as usize >= pos && token.start == token.end {
+                                zero_width.get_or_insert(token);
+                            }
+                            if !candidates.contains(&(token, true)) {
+                                candidates.push((token, true));
+                            }
+                            continue;
+                        }
+                        // Stacks in one mode get the same internal token.
+                        if internal.contains(&mode) {
+                            continue;
+                        }
+                        internal.push(mode);
+                        let token = if pos >= input.len() {
+                            Some(eof)
+                        } else {
+                            internal_lexer(input, pos, mode)
+                        };
+                        if let Some(token) = token
+                            && !candidates.contains(&(token, false))
+                        {
                             candidates.push((token, false));
                         }
-                        if mode.external_lex_state == 0 {
-                            continue;
-                        }
-                        let valid = self.valid_external_for_top(top);
-                        if !valid.iter().any(|b| *b) {
-                            continue;
-                        }
-                        let Some(ext) = external_scanner.as_deref_mut() else {
-                            continue;
-                        };
-                        let Some(snap) = head.snapshot.clone() else {
-                            continue;
-                        };
-                        if !ext.restore(&snap) {
-                            continue;
-                        }
-                        if let Some(token) = ext.scan(input, pos, &valid, mode) {
-                            if let Some(post) = ext.snapshot() {
-                                branch_posts.insert(idx, (token, post));
-                            }
-                            candidates.push((token, true));
-                        }
-                        // Restore initial for next branch is via its own snapshot above.
                     }
                 }
                 for mode in if branch_capable {
@@ -793,6 +852,11 @@ impl<'t> Driver<'t> {
 
                 // Choose best candidate using the documented global lexical commitment policy (#928)
                 if candidates.is_empty() {
+                    if !ahead.is_empty() {
+                        // These stacks fail while others can still continue.
+                        state.heads.clear();
+                        continue;
+                    }
                     if let Some(original) = checkpoint.take() {
                         original.restore(&mut state, &mut pos);
                         if self.try_skip_character(&mut state, input, &mut pos)? {
@@ -813,6 +877,21 @@ impl<'t> Driver<'t> {
                         found_is_eof: pos >= input.len(),
                         expected: self.expected_terminals_for_tops(&tops),
                     })));
+                }
+
+                if let Some(token) = zero_width {
+                    let heads = std::mem::take(&mut state.heads);
+                    let posts = std::mem::take(&mut branch_posts);
+                    for (idx, head) in heads.into_iter().enumerate() {
+                        match posts.get(&idx) {
+                            Some((scanned, post)) if *scanned == token => {
+                                branch_posts.insert(state.heads.len(), (token, post.clone()));
+                                state.heads.push(head);
+                            }
+                            _ => waiting.push(head),
+                        }
+                    }
+                    candidates = vec![(token, true)];
                 }
 
                 let token_candidates: Vec<TokenCandidate> = candidates
@@ -864,6 +943,30 @@ impl<'t> Driver<'t> {
                 // The trailing extras have already been consumed here.
                 self.last_token_end = pos;
                 inserts_at_pos = 0;
+                if !ahead.is_empty() {
+                    // Stacks before the end of the input go first.
+                    state.heads.append(&mut waiting);
+                    continue;
+                }
+            }
+
+            // Beside a branch scanner, the lexer returns extras one by one
+            // so that every stack can scan again after each of them.
+            if branch_capable && token_end > pos && self.declared_extra(token_sym) {
+                let tops = state.head_states()?;
+                let passes = |&top: &StateId| {
+                    leaf_actions(self.tables.actions(top, token_sym)).any(|action| {
+                        matches!(*action, Action::Shift(to)
+                            if self.automatic_extra_shift(top, token_sym, to))
+                    })
+                };
+                if branch_posts.values().all(|(token, _)| *token != lookahead)
+                    && tops.iter().all(passes)
+                {
+                    pos = token_end;
+                    zero_width_shifts = 0;
+                    continue;
+                }
             }
 
             // Keep the heads with their pre-scan snapshots. Recovery re-lexes
@@ -893,6 +996,15 @@ impl<'t> Driver<'t> {
 
             state.check_accepts()?;
             // If no stack had any real action, try recovery
+            if !has_any_real_action && !waiting.is_empty() {
+                // These stacks fail while others can still continue.
+                state.heads = waiting;
+                continue;
+            }
+            if !has_any_real_action && !ahead.is_empty() {
+                state.heads.clear();
+                continue;
+            }
             if !has_any_real_action {
                 state.heads = before;
                 let tops = state.head_states()?;
@@ -960,6 +1072,22 @@ impl<'t> Driver<'t> {
                 // Commit the new frontier
                 state.heads = next;
                 state.shifted_tokens += 1;
+                if state.heads.len() + waiting.len() + ahead.len() > Self::MAX_ACTIVE_STACKS {
+                    return Err(self.refuse_stacks(
+                        pos,
+                        Self::MAX_ACTIVE_STACKS,
+                        "scanning a zero-width token",
+                    ));
+                }
+                if token_end > pos && !waiting.is_empty() {
+                    ahead.extend(state.heads.drain(..).map(|head| (token_end, head)));
+                    // The others still have to read what the scanner skipped.
+                    state.heads = waiting;
+                    checkpoint = None;
+                    inserts_at_pos = 0;
+                    continue;
+                }
+                state.heads.append(&mut waiting);
                 // Leave the shared scanner at a surviving frontier state,
                 // not a rejected/dead branch's snapshot.
                 if branch_capable

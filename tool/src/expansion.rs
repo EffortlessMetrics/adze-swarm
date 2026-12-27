@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use adze_common::*;
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
-use syn::{parse::Parse, punctuated::Punctuated, spanned::Spanned, *};
+use syn::{ext::IdentExt, parse::Parse, punctuated::Punctuated, spanned::Spanned, *};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::error::{Result as ToolResult, ToolError};
@@ -143,6 +143,20 @@ macro_rules! debug_trace {
     };
 }
 
+/// Grammar JSON key for the alias marked `#[adze::external_scanner]`. Only
+/// the pure-Rust builder reads it.
+pub(crate) const RUST_SCANNER_KEY: &str = "rust_scanner";
+
+/// Whether a rule contains this exact symbol reference.
+fn mentions(rule: &Value, symbol: &Value) -> bool {
+    rule == symbol
+        || match rule {
+            Value::Object(entries) => entries.values().any(|value| mentions(value, symbol)),
+            Value::Array(items) => items.iter().any(|item| mentions(item, symbol)),
+            _ => false,
+        }
+}
+
 const MISSING_MATCHER: &str = "this #[adze::leaf] needs a string literal for `text` or `pattern`";
 
 // A present but malformed leaf cannot be treated like an unannotated
@@ -218,11 +232,27 @@ fn missing_matcher_error(attrs: &[Attribute]) -> Option<ToolError> {
     Some(syn::Error::new_spanned(attr, MISSING_MATCHER).into())
 }
 
-fn delimiter_field(attrs: &[Attribute]) -> Option<FieldThenParams> {
+fn delimiter_fields(attrs: &[Attribute]) -> impl Iterator<Item = syn::Result<FieldThenParams>> {
     attrs
         .iter()
-        .find(|attr| attr.path() == &syn::parse_quote!(adze::delimited))
-        .and_then(|attr| attr.parse_args_with(FieldThenParams::parse).ok())
+        .filter(|attr| attr.path() == &syn::parse_quote!(adze::delimited))
+        .map(|attr| {
+            attr.parse_args_with(FieldThenParams::parse)
+                .map_err(|error| {
+                    syn::Error::new(
+                        error.span(),
+                        format!(
+                            "invalid #[adze::delimited]: {error}. Write a matcher and a type, \
+                             such as `#[adze::delimited(#[adze::leaf(text = \",\")] ())]`"
+                        ),
+                    )
+                })
+        })
+}
+
+/// The delimiter that applies, which is the first one declared.
+fn delimiter_field(attrs: &[Attribute]) -> syn::Result<Option<FieldThenParams>> {
+    delimiter_fields(attrs).next().transpose()
 }
 
 fn gen_field(
@@ -419,7 +449,7 @@ fn gen_field(
             lexical,
         )?;
 
-        let delimited_params = delimiter_field(&leaf_attrs);
+        let delimited_params = delimiter_field(&leaf_attrs)?;
 
         // A named delimiter is a real grammar child. Promoting it would
         // require a corresponding unfielded child grant on the source owner.
@@ -431,7 +461,6 @@ fn gen_field(
                 .any(|attr| attr.path() == &syn::parse_quote!(adze::leaf))
         });
         let delimiter_json = if let Some(p) = delimited_params {
-            check_container_inner_type(&p.field.ty)?;
             Some(gen_field(
                 format!("{path}_vec_delimiter"),
                 p.field.ty,
@@ -851,24 +880,85 @@ fn repeated_field_labels(fields: &Fields) -> Vec<String> {
 /// Rust parses these. The type helpers return them unchanged, so a field with
 /// a matcher would otherwise be read as a plain token.
 fn check_container_inner_type(mut ty: &Type) -> ToolResult<()> {
-    while let Type::Path(path) = ty
-        && let Some(segment) = path.path.segments.last()
-        && let syn::PathArguments::AngleBracketed(arguments) = &segment.arguments
-        && ["Vec", "Option", "Box", "Spanned"]
+    loop {
+        let path = match ty {
+            Type::Paren(inner) => {
+                ty = &inner.elem;
+                continue;
+            }
+            Type::Group(inner) => {
+                ty = &inner.elem;
+                continue;
+            }
+            Type::Path(path) => path,
+            _ => return Ok(()),
+        };
+        let Some(segment) = path.path.segments.last() else {
+            return Ok(());
+        };
+        let syn::PathArguments::AngleBracketed(arguments) = &segment.arguments else {
+            return Ok(());
+        };
+        // `r#Vec` names the same type as `Vec`.
+        let name = segment.ident.unraw();
+        if !["Vec", "Option", "Box", "Spanned"]
             .iter()
-            .any(|container| segment.ident == container)
-    {
+            .any(|container| name == container)
+        {
+            return Ok(());
+        }
         let Some(syn::GenericArgument::Type(inner)) = arguments.args.first() else {
             return Err(syn::Error::new(
                 segment.ident.span(),
-                format!(
-                    "`{0}` needs an inner type here, such as `{0}<Expression>`",
-                    segment.ident
-                ),
+                format!("`{name}` needs an inner type here, such as `{name}<Expression>`"),
             )
             .into());
         };
         ty = inner;
+    }
+}
+
+/// Refuse `#[adze::r#leaf]`, `#[::adze::leaf]` and the like. Attributes are
+/// matched by their plain spelling, so the others would be ignored.
+fn check_attribute_spelling(attrs: &[Attribute]) -> ToolResult<()> {
+    for attr in attrs {
+        let segments = &attr.path().segments;
+        if segments.len() != 2
+            || segments
+                .first()
+                .is_none_or(|first| first.ident.unraw() != "adze")
+        {
+            continue;
+        }
+        if let Some(colons) = attr.path().leading_colon {
+            return Err(syn::Error::new_spanned(
+                colons,
+                "remove the leading `::`. Write this attribute as `#[adze::...]`",
+            )
+            .into());
+        }
+        if let Some(raw) = segments
+            .iter()
+            .find(|segment| segment.ident != segment.ident.unraw())
+        {
+            let plain = raw.ident.unraw();
+            return Err(syn::Error::new(
+                raw.ident.span(),
+                format!("write `{plain}` instead of `r#{plain}` in this attribute"),
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
+/// Check a field's attributes and containers, and those of a delimiter nested
+/// in its attributes.
+fn check_field(field: &syn::Field) -> ToolResult<()> {
+    check_attribute_spelling(&field.attrs)?;
+    check_container_inner_type(&field.ty)?;
+    for delimiter in delimiter_fields(&field.attrs) {
+        check_field(&delimiter?.field)?;
     }
     Ok(())
 }
@@ -884,13 +974,16 @@ fn gen_struct_or_variant(
 ) -> ToolResult<Option<Value>> {
     // Single-token rules return early below, so validate their annotations too.
     let precedence = Precedence::from_attrs(&attrs)?;
+    check_attribute_spelling(&attrs)?;
     for field in fields.iter().filter(|field| !is_skipped_field(field)) {
-        check_container_inner_type(&field.ty)?;
+        check_field(field)?;
     }
 
     // Check if this is a single-leaf variant (enum variant with a single leaf field)
+    // A skipped field consumes no token, even if a matcher is declared for it.
     if let Fields::Unnamed(fields_unnamed) = &mut fields
         && fields_unnamed.unnamed.len() == 1
+        && !fields_unnamed.unnamed.iter().any(is_skipped_field)
     {
         let field = &mut fields_unnamed.unnamed[0];
         // As in macro expansion the field annotation takes precedence.
@@ -1297,27 +1390,26 @@ pub(crate) fn pattern_location<'a>(
 ) -> Option<ToolError> {
     let (_, items) = module.content.as_ref()?;
     let mut site = None;
-    let mut visit = |declaration,
-                     attrs: &[Attribute],
-                     fields: &'a Fields,
-                     owner: std::fmt::Arguments<'_>| {
-        for attrs in std::iter::once(attrs).chain(fields.iter().map(|field| field.attrs.as_slice()))
-        {
-            // A delimiter can itself be a delimited vector. Include
-            // every nested leaf before deciding whether a match is unique.
-            let delimiters =
-                std::iter::successors(delimiter_field(attrs), |d| delimiter_field(&d.field.attrs));
-            for span in matching_literals(attrs, pattern)
-                .chain(delimiters.flat_map(|d| matching_literals(&d.field.attrs, pattern)))
+    let mut visit =
+        |declaration, attrs: &[Attribute], fields: &'a Fields, owner: std::fmt::Arguments<'_>| {
+            for attrs in
+                std::iter::once(attrs).chain(fields.iter().map(|field| field.attrs.as_slice()))
             {
-                if site.is_some() {
-                    return None;
+                // A delimiter can itself be a delimited vector. Include
+                // every nested leaf before deciding whether a match is unique.
+                let nested = |attrs: &[Attribute]| delimiter_field(attrs).ok().flatten();
+                let delimiters = std::iter::successors(nested(attrs), |d| nested(&d.field.attrs));
+                for span in matching_literals(attrs, pattern)
+                    .chain(delimiters.flat_map(|d| matching_literals(&d.field.attrs, pattern)))
+                {
+                    if site.is_some() {
+                        return None;
+                    }
+                    site = Some((span, declaration, fields, owner.to_string()));
                 }
-                site = Some((span, declaration, fields, owner.to_string()));
             }
-        }
-        Some(())
-    };
+            Some(())
+        };
     for item in items {
         match item {
             Item::Struct(s) => visit(s.span(), &s.attrs, &s.fields, format_args!("`{}`", s.ident))?,
@@ -1379,6 +1471,7 @@ fn expand_module(
 
     let mut extras_list = vec![];
     let mut externals_list = vec![];
+    let mut rust_scanner = None;
     let mut conflicts_list = vec![];
 
     let grammar_name = module
@@ -1602,7 +1695,7 @@ fn expand_module(
                 }
 
                 // Generate rules for non-external structs AND extra structs (even if they're not referenced)
-                if !is_external || is_extra {
+                if !is_external || (is_extra && !s.fields.is_empty()) {
                     gen_struct_or_variant(
                         s.ident.to_string(),
                         s.attrs.clone(),
@@ -1624,6 +1717,16 @@ fn expand_module(
                 }
 
                 (s.ident.to_string(), s.attrs.clone())
+            }
+
+            Item::Type(alias)
+                if alias
+                    .attrs
+                    .iter()
+                    .any(|a| a.path() == &syn::parse_quote!(adze::external_scanner)) =>
+            {
+                rust_scanner = Some(alias.ident.to_string());
+                continue;
             }
 
             _ => continue,
@@ -1668,14 +1771,14 @@ fn expand_module(
         preserve_variant_fields(bindings, &mut rules_map, word_rule.as_deref());
     }
 
-    // Add all external tokens to the extras list as well
-    // This makes them behave like implicit tokens that can appear anywhere
+    // An external token that no rule names can only appear between other
+    // tokens, so it is an extra. A rule that names one requires it, as an
+    // indentation grammar does for its block markers.
     for external in &externals_list {
-        if let Some(name) = external.get("name") {
-            extras_list.push(json!({
-                "type": "SYMBOL",
-                "name": name
-            }));
+        if !extras_list.contains(external)
+            && !rules_map.values().any(|rule| mentions(rule, external))
+        {
+            extras_list.push(external.clone());
         }
     }
 
@@ -1699,6 +1802,10 @@ fn expand_module(
         );
     }
 
+    if let (Some(scanner), Some(entries)) = (rust_scanner, grammar.as_object_mut()) {
+        entries.insert(RUST_SCANNER_KEY.to_string(), json!(scanner));
+    }
+
     // Only include externals if there are any
     if !externals_list.is_empty() {
         grammar
@@ -1706,6 +1813,15 @@ fn expand_module(
             .unwrap()
             .insert("externals".to_string(), json!(externals_list));
     }
+
+    // A conflict names rules. A variant that holds an external token directly
+    // has no rule of its own to reduce.
+    for conflict in &mut conflicts_list {
+        if let Some(names) = conflict.as_array_mut() {
+            names.retain(|name| externals_list.iter().all(|token| token["name"] != *name));
+        }
+    }
+    conflicts_list.retain(|conflict| conflict.as_array().is_some_and(|names| names.len() > 1));
 
     // Only include conflicts if generated wrapper variants need them.
     if !conflicts_list.is_empty() {
@@ -1977,6 +2093,8 @@ mod tests {
             ("Option<'static>", "Option"),
             ("std::vec::Vec<>", "Vec"),
             ("Option<Box<>>", "Box"),
+            ("(Vec<>)", "Vec"),
+            ("Option<(Box<>)>", "Box"),
         ] {
             // A matcher makes the field a token, so its type is not looked up.
             for matcher in ["", "#[adze::leaf(text = \"x\")]"] {
@@ -1984,6 +2102,10 @@ mod tests {
                     format!("pub struct Policy {{\n{matcher} pub unit:\n{ty}, }}"),
                     format!("pub enum Policy {{\nUnit({matcher}\n{ty}), }}"),
                     format!("pub enum Policy {{\nUnit {{ {matcher} unit:\n{ty} }}, }}"),
+                    format!(
+                        "pub struct Policy(#[adze::delimited({matcher}\n\n{ty})]
+                        #[adze::leaf(pattern = \"a\")] Vec<String>);"
+                    ),
                     format!(
                         "pub struct Policy {{ #[adze::delimited({matcher}\n\n{ty})]
                         #[adze::leaf(pattern = \"a\")] units: Vec<String>, }}"

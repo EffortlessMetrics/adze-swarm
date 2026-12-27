@@ -199,7 +199,9 @@ adze doc src/grammar.rs
 adze doc src/lib.rs --output docs/grammar.md
 ```
 
-The first command prints Markdown to stdout. The second follows the
+Each documented item gets a heading with its name, followed by a
+list of its documented variants and fields. The first command prints
+Markdown to stdout. The second follows the
 modules in `src/lib.rs` and creates the `docs` directory if needed. Use a
 separate file for the output. Invalid or missing modules stop generation
 before the command replaces existing documentation.
@@ -241,6 +243,12 @@ directly and run `cargo test` with the features you intend to ship.
 Pass the file that declares a single top-level `#[adze::grammar(...)]` module.
 For the starter this is `src/grammar.rs`. The crate entry point `src/lib.rs`
 imports that module and works for `check`, `stats`, `doc` and `build`.
+
+`adze parse` compiles that file as a crate of its own. If it is `src/lib.rs`
+with a `pub` grammar module, the crate's other modules can use `crate::` paths
+as usual. The temporary crate depends only on `adze`, so a file that uses
+another package does not compile there. Call the grammar's `parse()` from a
+test or an example in your project instead.
 
 Static `adze parse` output is still advisory. The default `tree`, `json`,
 `sexp`, `dot`, and document projection modes compile a temporary

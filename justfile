@@ -98,12 +98,16 @@ snap:
 
 # Update docs/status/KNOWN_RED.md whenever ci-supported targets change.
 # Run formatting, strict Clippy and tests for the seven supported core crates
+# (the merge queue sets SUPPORTED_PROOF_PART to run one part: checks, tests-tool or tests-core)
 ci-supported:
     # #867: authoritative no-panic gate. Cheap static scan first so the
     # supported proof and the required merge context fail on new unreceipted
     # production panic-family debt without spending the full proof budget.
     cargo run -q -p xtask -- check-no-panic-family --mode blocking-ceiling
     ./scripts/ci-supported.sh
+    if [[ "${SUPPORTED_PROOF_PART:-all}" != tests-* ]]; then just _ci-supported-tooling; fi
+
+_ci-supported-tooling:
     bash scripts/check-generated-views.sh
     bash scripts/check-selected-trees.sh
     just check-dev-tools

@@ -192,8 +192,19 @@ jobs:
             echo "Spec-system comparison unavailable. Inspect the advisory step log." >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      # #919: evidence for a later promotion decision. The rehearsal edits a
-      # scratch copy in blocking mode and leaves the checked-in profile advisory.
+      # #919: the comparison above stays advisory. Only the rules rehearsed
+      # below can fail this step, and so can a missing or partial comparison.
+      - name: Enforce rehearsed structural rules
+        if: always()
+        env:
+          REVIEW: ${{ steps.spec_review.outputs.directory }}
+        run: |
+          set -euo pipefail
+          python3 -B scripts/test_enforce_spec_system.py
+          python3 -B scripts/enforce_spec_system.py "${REVIEW:-missing-comparison}"
+
+      # #919: shows that each enforced rule still fails and clears. The rehearsal
+      # edits a scratch copy and leaves the checked-in profile advisory.
       - name: Rehearse candidate blocking rules (advisory)
         id: spec_rehearsal
         if: always()

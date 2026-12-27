@@ -129,6 +129,12 @@ the arithmetic example, `Number` contains a value while `Add` and `Mul`
 contain two operands. In the [configuration recipe](https://github.com/EffortlessMetrics/adze-swarm/blob/main/examples/cookbook/src/lib.rs),
 two variants represent the fixed keywords `true` and `false`.
 
+Variants can contain lists and optional parts. `Array((), Vec<Value>, ())`
+and `Object((), Vec<Pair>, ())` can share an enum because their brackets
+differ. The parser tells variants apart by the tokens they require. If a
+variant requires none and has the same number of parts as another, mark it
+`#[adze::no_inline]`.
+
 For an identifier that shares a prefix with a keyword, use a
 [designated word token](https://github.com/EffortlessMetrics/adze-swarm/blob/main/example/src/words.rs).
 The words example accepts `if iffy` and rejects `ifhello` as a single
@@ -141,7 +147,7 @@ Test the first failure a user is likely to see.
 | Symptom | Check | Example repair |
 | --- | --- | --- |
 | Generation identifies two roots | The `language` attributes in the module | Keep it on the returned type only |
-| The generated lexer rejects a pattern | The named leaf and pattern in the build error | Split the pattern into a sequence of simpler leaves |
+| The generated lexer rejects a pattern | The named leaf and pattern in the build error | Remove anchors and word boundaries, and make sure the pattern can't match empty text |
 | Input fails at a space | The grammar's extras | Add whitespace handling and test both spaced and compact input |
 | Valid digits overflow the destination type | The `try_transform` result and diagnostic span | Choose the right numeric type or show the conversion error |
 | A list loses its first or last item | The exact typed output for one and several items | Check which rule owns each delimiter and separator |

@@ -1,4 +1,7 @@
-//! GLR (Generalized LR) Parser Implementation
+//! Legacy GLR parser for direct and incremental callers.
+//!
+//! Generated `parse()` and `parse_document()` use `adze_glr_core::Driver`
+//! instead.
 //!
 //! This module implements a GLR parser that can handle ambiguous grammars by maintaining
 //! multiple parse stacks simultaneously. When the parser encounters a shift/reduce or
@@ -177,6 +180,12 @@ enum RecoveryEvent {
     Delete(SymbolId),
     /// Popped N symbols from stacks
     Pop(usize),
+}
+
+/// Parser state between two tokens. The subtrees are shared, not copied.
+pub(crate) struct Checkpoint {
+    stacks: Vec<ParseStack>,
+    next_stack_id: usize,
 }
 
 /// GLR parser engine
@@ -1275,6 +1284,23 @@ impl GLRParser {
         // summary `selected` index addresses the same alternative here.
         let (canonical, _) = canonicalize_alternative_entries(entries, None);
         Ok(canonical.into_iter().map(|(_, tree)| tree).collect())
+    }
+
+    /// Capture everything the tokens so far decided. Without error recovery
+    /// the parser carries nothing else from one token to the next.
+    pub(crate) fn checkpoint(&self) -> Checkpoint {
+        Checkpoint {
+            stacks: self.stacks.clone(),
+            next_stack_id: self.next_stack_id,
+        }
+    }
+
+    /// Continue as if only the tokens before `checkpoint` had been processed.
+    pub(crate) fn resume(&mut self, checkpoint: &Checkpoint) {
+        self.reset();
+        self.stacks.clone_from(&checkpoint.stacks);
+        self.next_stack_id = checkpoint.next_stack_id;
+        self.pending_stacks = (0..self.stacks.len()).collect();
     }
 
     /// Reset parser state for reuse

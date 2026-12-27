@@ -83,11 +83,16 @@ two spaces. The last letter now starts at byte 3.
 
 In `incremental_simple`, `replace_reuse` changes a letter without changing
 the token kinds or their byte spans. The fixed-token adapter can reuse the
-immutable forest. `delete_fallback` changes the layout and measures a full
-reparse. The fixtures check `last_parse_status()` before timing either path.
+immutable forest. `delete` moves the later tokens, so the adapter resumes
+from its state before the edit and parses the rest. Deleting the first token
+takes a full parse. The fixtures check `last_parse_status()` before timing either path.
 Include the cost of lexing and editor updates separately when evaluating an
 application. The [document lifecycle](../how-to/incremental-parsing.md)
 remains experimental.
+
+These targets do not time `pure_incremental::IncrementalParser`. It has no
+recorded baseline. What it saves depends on where the edit is, because the
+tree stores absolute positions and every node after the edit must be updated.
 
 ### Interpreting results
 

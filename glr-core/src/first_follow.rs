@@ -436,6 +436,15 @@ impl FirstFollowSets {
         first_of_sequence_static(suffix.iter().chain([&end]), &self.first, &self.nullable)
     }
 
+    /// FIRST of `suffix`, and whether all of it can be empty.
+    pub(crate) fn first_and_nullable(
+        &self,
+        suffix: &[Symbol],
+    ) -> Result<(FixedBitSet, bool), GLRError> {
+        let first = first_of_sequence_static(suffix, &self.first, &self.nullable)?;
+        Ok((first, sequence_is_nullable(suffix, &self.nullable)))
+    }
+
     /// Get FIRST set for a symbol
     pub fn first(&self, symbol: SymbolId) -> Option<&FixedBitSet> {
         self.first.get(&symbol)
