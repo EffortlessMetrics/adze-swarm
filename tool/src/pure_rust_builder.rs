@@ -291,6 +291,35 @@ pub fn build_parser_from_grammar_js(
     build_parser(grammar, options).with_context(context)
 }
 
+/// Build a parser from the `grammar.json` file that `tree-sitter generate`
+/// writes and published grammar crates ship as `src/grammar.json`.
+///
+/// The document holds the finished rules, so this also accepts grammars whose
+/// `grammar.js` uses JavaScript that [`build_parser_from_grammar_js`] cannot
+/// evaluate. Both functions build the same parser from the same rules.
+///
+/// # Errors
+///
+/// Returns an error if the file cannot be read, is not a Tree-sitter grammar
+/// document or describes a grammar that cannot be built.
+pub fn build_parser_from_grammar_json(
+    grammar_json_path: &Path,
+    options: BuildOptions,
+) -> Result<BuildResult> {
+    let context = || format!("building grammar from {}", grammar_json_path.display());
+    let text = fs::read_to_string(grammar_json_path)
+        .with_context(|| format!("Failed to read grammar.json file at {grammar_json_path:?}"))?;
+    let document = serde_json::from_str(&text)
+        .context("Failed to parse grammar.json")
+        .with_context(context)?;
+    let flat = crate::grammar_js::import_grammar_json(document)
+        .context("Failed to convert grammar.json to IR")
+        .with_context(context)?;
+    build_pipeline::BuildPipeline::from_flat(flat, options)
+        .and_then(build_pipeline::BuildPipeline::run)
+        .with_context(context)
+}
+
 /// Build a parser for all grammars in a crate.
 ///
 /// A root load failure preserves the underlying [`crate::ToolError`] and

@@ -357,8 +357,7 @@ pub(crate) enum Imported {
 pub(crate) fn import_grammar_js(source: &str) -> Result<Imported> {
     let unevaluated = match evaluate_grammar_js(source) {
         Ok(document) => {
-            let (grammar, ranks) = from_evaluated(document)?;
-            return flatten::lower(&grammar, &ranks)
+            return import_grammar_json(document)
                 .map(Imported::Flat)
                 .context("Failed to convert grammar.js to IR");
         }
@@ -378,6 +377,12 @@ pub(crate) fn import_grammar_js(source: &str) -> Result<Imported> {
         .convert()
         .map(Imported::Declarations)
         .context("Failed to convert grammar.js to IR")
+}
+
+/// Lower the `grammar.json` document that `tree-sitter generate` writes.
+pub(crate) fn import_grammar_json(document: Value) -> Result<FlatGrammar> {
+    let (grammar, ranks) = from_evaluated(document)?;
+    flatten::lower(&grammar, &ranks)
 }
 
 /// Read the declarations of `grammar.js` without converting them.
