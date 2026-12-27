@@ -633,8 +633,10 @@ impl GeneratedLanguageDescriptorV2 {
                             (field.repeat, field.transparent)
                         };
                     if alternative.rhs.get(field.position) != Some(&carrier)
+                        // Earlier programs have no inner-edge identity. Two
+                        // field names cannot claim the same physical slot.
                         || (projection.projection_revision < 4
-                            && !occurrences.insert((field.position, field.name)))
+                            && !occurrences.insert(field.position))
                         || !facts.iter().any(|fact| {
                             fact.name == field.name && fact.targets.contains(&field.target)
                         })

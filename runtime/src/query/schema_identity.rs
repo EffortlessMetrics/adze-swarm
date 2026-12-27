@@ -285,19 +285,16 @@ impl CanonicalFacts {
         let mut field_names: Vec<String> = language.fields().to_vec();
         sorted_unique(&mut field_names);
 
-        // Canonical facts are keyed by symbol id; the declared field table
-        // supplies every name an owner can carry, so the (kind × field) walk
-        // enumerates exactly the grants the schema recorded.
+        // Compare the physical field table above independently of the
+        // canonical owner grants. Complete IR can preserve the latter
+        // when the analysis table has no field slots at all.
         let mut fields = Vec::new();
         for kind in language.symbols() {
             let owner = kind.symbol_id();
-            for name in language.fields() {
-                let Some(facts) = language.field_semantics(owner, name) else {
-                    continue;
-                };
+            for (name, facts) in language.query_owner_fields(owner) {
                 fields.push(FieldFact {
                     owner: kind.name().to_string(),
-                    name: name.clone(),
+                    name: name.to_owned(),
                     required: facts.required,
                     multiple: facts.multiple,
                     targets: document_target_names(language, &facts.target_kinds),

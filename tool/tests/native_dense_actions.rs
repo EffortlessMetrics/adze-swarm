@@ -1,0 +1,152 @@
+//! Exercise the actual generated module in a separately compiled consumer (#1060).
+#[test]
+fn generated_rule_indexed_actions() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap();
+    let project = tempfile::Builder::new()
+        .prefix("adze-dense-")
+        .tempdir()
+        .unwrap();
+    let dir = project.path();
+    std::fs::create_dir(dir.join("src")).unwrap();
+    let manifest = format!(
+        r#"[package]
+name = "adze-dense-consumer"
+version = "0.0.0"
+edition = "2024"
+[workspace]
+[features]
+default = ["pure-rust"]
+pure-rust = ["adze/pure-rust"]
+glr = ["adze/glr"]
+query = ["adze/query"]
+[dependencies]
+adze = {{ path = {:?}, default-features = false }}
+adze-ir = {{ path = {:?} }}
+adze-glr-core = {{ path = {:?} }}
+[build-dependencies]
+adze-tool = {{ path = {:?} }}
+adze-ir = {{ path = {:?} }}
+serde_json = "1"
+"#,
+        root.join("runtime"),
+        root.join("ir"),
+        root.join("glr-core"),
+        root.join("tool"),
+        root.join("ir")
+    );
+    std::fs::write(dir.join("Cargo.toml"), manifest).unwrap();
+    std::fs::copy(root.join("Cargo.lock"), dir.join("Cargo.lock")).unwrap();
+    std::fs::write(
+        dir.join("build.rs"),
+        include_str!("fixtures/native_dense_actions/build.rs"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        include_str!("fixtures/native_dense_actions/lib.rs"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/sequence.rs"),
+        include_str!("fixtures/native_dense_actions/sequence.rs"),
+    )
+    .unwrap();
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| root.join("target"))
+        .join("native-dense-actions-consumer");
+    for glr in [false, true] {
+        let mut command = std::process::Command::new(env!("CARGO"));
+        command
+            .current_dir(dir)
+            .env("CARGO_TARGET_DIR", &target)
+            .args(["test", "--offline", "--lib"]);
+        if glr {
+            command.args(["--features", "glr"]);
+        }
+        let output = command.output().unwrap();
+        let log = String::from_utf8_lossy(&output.stdout);
+        println!("native indexed consumer, glr={glr}\n{log}");
+        assert!(
+            output.status.success(),
+            "glr={glr}\n{log}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let mut cases = vec![
+            "test_ranked_single_fields_compete_at_the_completed_rule",
+            "test_later_suffix_distinguishes_equal_wrappers_without_an_early_reduction",
+            "test_list_starters_cannot_erase_an_unrelated_reduction",
+            "test_public_zero_is_distinct_from_the_eof_column",
+            "test_mixed_scanner_uses_the_required_token_once",
+            "test_normalized_field_and_alias_select_the_original_tail",
+            "sequence::test_generated_sequence_field_targets_and_accessors",
+            "test_lr_stateless_scanner_extra_skips_in_both_layouts",
+            "test_lr_external_terminals_are_action_columns",
+            "test_raw_lr_expected_symbols_exclude_extras_and_gotos",
+            "test_declared_external_extra_keeps_its_state_zero_loop",
+            "test_shadowed_scanner_keeps_one_visible_item_rule",
+            "test_declared_nonterminal_extra_is_not_a_goto_overwrite",
+            "test_real_dense_rule_indexed_actions",
+            "test_dense_and_compressed_generated_semantics",
+            "test_shared_alias_preserves_typed_selection",
+            "test_dense_record_retains_optional_and_repeated_fields",
+            "test_generated_identity_requires_total_rule_map",
+            "test_dense_malformed_records_do_not_dispatch",
+            "test_mixed_requires_both_sections",
+        ];
+        if glr {
+            cases.push("test_empty_list_reduction_is_needed_for_the_required_tail");
+            cases.push("test_streaming_preserves_public_zero_in_both_layouts");
+            cases.push("test_uncompressed_conflict_keeps_every_branch");
+        }
+        let count = cases.len();
+        for case in cases {
+            assert_eq!(
+                log.lines()
+                    .filter(|l| *l == format!("test {case} ... ok"))
+                    .count(),
+                1,
+                "glr={glr}\n{log}"
+            );
+        }
+        assert!(
+            log.contains(&format!(
+                "test result: ok. {count} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
+            )),
+            "glr={glr}\n{log}"
+        );
+    }
+    // Keep both original feature sets intact. Compile the named-field query
+    // against the generated document in a separate, explicitly selected run.
+    let case = "sequence::test_checked_query_preserves_bound_sequence_targets";
+    let output = std::process::Command::new(env!("CARGO"))
+        .current_dir(dir)
+        .env("CARGO_TARGET_DIR", &target)
+        .args([
+            "test",
+            "--offline",
+            "--lib",
+            "--features",
+            "query",
+            case,
+            "--",
+            "--exact",
+        ])
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&output.stdout);
+    println!("native indexed consumer, query=true\n{log}");
+    assert!(
+        output.status.success()
+            && log
+                .lines()
+                .filter(|l| *l == format!("test {case} ... ok"))
+                .count()
+                == 1
+            && log.contains("test result: ok. 1 passed; 0 failed; 0 ignored;"),
+        "{log}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

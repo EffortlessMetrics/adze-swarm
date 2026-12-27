@@ -166,6 +166,10 @@ Rust conversions. In that case the field targets the selected declaration's
 wrapper. Its child is the matched token. Both `parse` and `document.ast()`
 use the wrapper identity, so an overflow in a selected `u8` conversion
 remains an error even if a sibling's string conversion would succeed.
+The same rule applies when a literal such as `_/[0-9]+/` has the same
+displayed kind as a regex token. Distinct token IDs alone cannot tell
+the generated single-field extractor which conversion to call.
+
 A named list variant extracts the list from its generated container
 and projects the individual elements in source order. Before stripping any
 optional wrapper, the extractor checks the selected owner, field and
@@ -197,6 +201,62 @@ tables and facts-only descriptors keep the physical container. Programs
 without a vector transition use their existing revision. Use
 `try_cast` or `field_projection_view` to distinguish a valid empty list
 from an unavailable or incomplete projection.
+
+## Importing a field declaration
+
+In a plain `grammar.js` rule, `prec.left(1, field("item", $.word))`
+binds `item` to the physical child at position zero. A surrounding
+sequence can place that child at a later position. A repeat can contribute
+more than one occurrence. Two direct labels on one child, such as
+`field("outer", field("inner", $.word))`, are unsupported. A precedence
+annotation, choice, repetition, optional wrapper or single-child sequence
+between the two labels does not introduce a separate owner. Give the
+inner binding its own named rule if the tree needs both owners.
+
+For multi-child sequences the importer retains distinct explicit
+wrappers only when their terminal is used exclusively at the same
+position in otherwise identical alternatives. It counts uses across
+the grammar, including nested and named rules. Another use, field
+binding or precedence keeps the shared terminal inline. For example, two ranked
+alternatives for `x:a` and a third for `x:b` all shift the colon before
+the parser decides between them. The completed rules carry the field
+and precedence. The shared `x` has no extra wrapper node in that case.
+This also applies to static precedence on a single child. For example,
+if two `v` arms bind the same literal at ranks 2 and 3 and an `other`
+arm binds it at rank 1, the completed rule at rank 3 selects `v`.
+An early wrapper reduction would lose that decision. The rightmost
+terminal of a longer ranked sequence can participate in the same decision.
+
+For unranked generated single-field variants, the Rust producer compares
+the field label and displayed token kind within the enum. If both match,
+it normally emits each variant's lexical wrapper as a one-child syntax
+sequence. A designated word stays lexical in the emitted grammar. The pure
+Rust converter retains its wrapper at the choice. For C generation, arms
+that reduce the same terminal directly share a conflict declaration,
+including any competing direct tuple or referenced leaf. Distinct
+matchers can have the same displayed name without a conflict.
+This preserves the wrapper as the discriminant for typed extraction even
+when other fields elsewhere use the same literal at different ranks.
+The selected wrapper covers the token's bytes and contains the token.
+Retaining two alternatives does not resolve a genuinely ambiguous input.
+A plain repetition of a fielded item contributes the named field without
+also granting unfielded children for the same positions.
+
+For generated lists without a delimiter, revision 5 records the element
+name on the first item. The recursive alternative appends the next item
+without another physical label. The builder checks the declared container,
+element name and item symbol against the original `REPEAT1` and its
+prepared rules. A plain imported repetition keeps its own field bindings.
+It cannot claim the generated vector projection by matching a rule name.
+
+Field names iterate in lexical order. Look up a field by its ID instead
+of using the iteration position. Distinct syntax rules can share one
+production record when their ordered field IDs and child positions agree.
+For exhaustion, the Rust converter returns a downcastable
+`adze_tool::grammar_js::converter::FieldSpaceExhausted` for field names
+or `adze_ir::GrammarError` for symbols, rule IDs and metadata slots.
+The importer reserves symbol zero for EOF. Downstream tables and scanners
+also have their own limits.
 
 ## Upgrading generated parsers
 

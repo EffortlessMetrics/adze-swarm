@@ -28,6 +28,15 @@ fn build_lex_modes_matching(
     external_scanner_states: &[Vec<bool>],
     eligible: impl Fn(&Action) -> bool,
 ) -> Vec<LexMode> {
+    // The fallible automaton builder diagnoses excessive width before
+    // constructing rows. Legacy callers can also supply masks directly.
+    // Never return a partial vector or wrap a high bit into another slot.
+    if external_scanner_states
+        .iter()
+        .any(|slots| slots.len() > u16::BITS as usize)
+    {
+        return Vec::new();
+    }
     let mut signature_to_lex_state: BTreeMap<Vec<u16>, u16> = BTreeMap::new();
     let mut next_lex_state = 0u16;
 

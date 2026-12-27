@@ -10,7 +10,6 @@ return_conditions = ["Run both Python profiles and the strict golden comparisons
 owned_seams = [
     "grammars/python/Cargo.toml",
     "grammars/python/tests/inline_suite_test.rs",
-    "grammars/python/tests/syntax_route.rs",
 ]
 shared_seams = [
     ".allow/spec-system/slices/adze-878-python-constants-v1.toml",
@@ -19,6 +18,7 @@ shared_seams = [
     "golden-tests/src/lib.rs",
     "grammars/python/src/lib.rs",
     "grammars/python/tests/incremental_glr_test.rs",
+    "grammars/python/tests/syntax_route.rs",
     "runtime/Cargo.toml",
 ]
 forbidden_seams = ["runtime/src/__private.rs", "golden-tests/python/expected", "docs/status/SUPPORT_TIERS.md", ".github/workflows", "policy"]

@@ -8,10 +8,12 @@ claim_boundary = "Keep the pure incremental parser's fallback and edit metadata 
 non_goals = ["No change to tree editing, parser selection, GLR, actual reuse, AdzeDocument ranges or support tiers."]
 return_conditions = ["Repeat the edited-to-plain parse sequence with and without a prior tree when the parser lifecycle or status fields change."]
 owned_seams = [
-    "runtime/src/pure_incremental.rs",
     "docs/specs/ADZE-SPEC-0009-incremental-document-lifecycle.md",
 ]
-shared_seams = ["docs/reference/SPEC_SYSTEM.md", "scripts/test_spec_system_ledger.py"]
+shared_seams = [
+    "runtime/src/pure_incremental.rs",
+    "docs/reference/SPEC_SYSTEM.md", "scripts/test_spec_system_ledger.py",
+]
 forbidden_seams = [
     "runtime/src/pure_parser",
     "runtime/src/glr_incremental.rs",

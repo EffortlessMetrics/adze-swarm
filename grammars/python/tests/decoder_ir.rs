@@ -40,16 +40,27 @@ fn generated_python_metadata_preserves_rule_and_field_identities() {
     for (id, token) in &grammar.tokens {
         assert_eq!(tokens[&id.0.to_string()]["name"], token.name);
     }
-    // Native flags cover extra tokens. External scanner policy is separate.
+    // Compare the full declarations, including external extras. This is
+    // metadata parity only. No scanner callback runs in this test.
     let mut extras: Vec<_> = source["extras"]
         .as_array()
         .unwrap()
         .iter()
-        .filter_map(Value::as_u64)
-        .filter(|id| tokens.contains_key(&id.to_string()))
+        .map(|value| value.as_u64().unwrap())
         .collect();
     extras.sort_unstable();
-    assert!(!extras.is_empty());
+    assert!(extras.iter().any(|id| tokens.contains_key(&id.to_string())));
+    assert!(extras.iter().any(|id| {
+        grammar
+            .externals
+            .iter()
+            .any(|e| u64::from(e.symbol_id.0) == *id)
+    }));
+    assert_eq!(grammar.extras, table.extras);
+    for id in &table.extras {
+        let metadata = &table.symbol_metadata[table.symbol_to_index[id]];
+        assert!(metadata.is_terminal && metadata.is_extra);
+    }
     assert_eq!(
         grammar
             .extras

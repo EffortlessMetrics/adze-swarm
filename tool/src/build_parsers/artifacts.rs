@@ -1,7 +1,8 @@
 //! Generated parser artifact materialization.
 
-use std::{io::Write, path::PathBuf};
+use std::path::{Path, PathBuf};
 
+use anyhow::{Context, Result};
 use serde_json::Value;
 
 use super::BuildParserOptions;
@@ -17,63 +18,72 @@ impl GrammarArtifacts {
         grammar: &Value,
         grammar_c: &str,
         options: &BuildParserOptions,
-    ) -> Self {
-        let tempfile = tempfile::Builder::new()
-            .prefix("grammar")
-            .tempdir()
-            .unwrap();
-
+    ) -> Result<Self> {
         let (dir, _tempdir) = if options.emit_artifacts {
             let grammar_dir =
-                PathBuf::from(options.out_dir.as_str()).join(format!("grammar_{grammar_name}"));
+                PathBuf::from(&options.out_dir).join(format!("grammar_{grammar_name}"));
             // The Rust generator and authored scanners share this directory.
             // Materialize only our owned files; never clear other producers.
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .create(grammar_dir.clone())
-                .expect("Couldn't create grammar JSON directory");
+            std::fs::create_dir_all(&grammar_dir)
+                .with_context(|| format!("creating {}", grammar_dir.display()))?;
             (grammar_dir, None)
         } else {
+            let tempfile = tempfile::Builder::new()
+                .prefix("grammar")
+                .tempdir()
+                .context("creating temporary C parser directory")?;
             (tempfile.path().into(), Some(tempfile))
         };
 
-        write_parser_c(&dir, grammar_c);
-        write_grammar_json(&dir, grammar_name, grammar);
-        write_parser_header(&dir);
+        write_artifact(&dir.join("parser.c"), grammar_c.as_bytes())?;
+        let json = serde_json::to_vec_pretty(grammar).context("encoding grammar artifact")?;
+        write_artifact(&dir.join(format!("{grammar_name}.json")), &json)?;
+        let header_dir = dir.join("tree_sitter");
+        std::fs::create_dir_all(&header_dir)
+            .with_context(|| format!("creating {}", header_dir.display()))?;
+        write_artifact(
+            &header_dir.join("parser.h"),
+            tree_sitter::PARSER_HEADER.as_bytes(),
+        )?;
 
-        Self { dir, _tempdir }
+        Ok(Self { dir, _tempdir })
     }
 }
 
 pub(crate) fn dump_path(options: &BuildParserOptions) -> PathBuf {
-    PathBuf::from(options.out_dir.as_str()).join("last_grammar.json")
+    PathBuf::from(&options.out_dir).join("last_grammar.json")
 }
 
-fn write_parser_c(dir: &std::path::Path, grammar_c: &str) {
-    let mut f = std::fs::File::create(dir.join("parser.c")).unwrap();
-    f.write_all(grammar_c.as_bytes()).unwrap();
-}
-
-fn write_grammar_json(dir: &std::path::Path, grammar_name: &str, grammar: &Value) {
-    let mut grammar_json_file =
-        std::fs::File::create(dir.join(format!("{grammar_name}.json"))).unwrap();
-    grammar_json_file
-        .write_all(serde_json::to_string_pretty(grammar).unwrap().as_bytes())
-        .unwrap();
-}
-
-fn write_parser_header(dir: &std::path::Path) {
-    let header_dir = dir.join("tree_sitter");
-    std::fs::create_dir_all(&header_dir).unwrap();
-    let mut parser_file = std::fs::File::create(header_dir.join("parser.h")).unwrap();
-    parser_file
-        .write_all(tree_sitter::PARSER_HEADER.as_bytes())
-        .unwrap();
+fn write_artifact(path: &Path, contents: &[u8]) -> Result<()> {
+    std::fs::write(path, contents).with_context(|| format!("writing {}", path.display()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn required_artifact_errors_keep_the_destination_and_io_error() {
+        for path in ["parser.c", "fixture.json", "tree_sitter/parser.h"] {
+            let root = tempfile::tempdir().unwrap();
+            let blocked = root.path().join("grammar_fixture").join(path);
+            std::fs::create_dir_all(&blocked).unwrap();
+            let sentinel = blocked.join("retain");
+            std::fs::write(&sentinel, "other owner").unwrap();
+            let options = BuildParserOptions {
+                out_dir: root.path().display().to_string(),
+                emit_artifacts: true,
+                use_pure_rust: false,
+            };
+            let error =
+                GrammarArtifacts::create("fixture", &serde_json::json!({}), "int x;", &options)
+                    .err()
+                    .expect("a directory cannot serve as a generated file");
+            assert!(error.downcast_ref::<std::io::Error>().is_some());
+            assert!(format!("{error:#}").contains(&blocked.display().to_string()));
+            assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "other owner");
+        }
+    }
 
     #[test]
     fn test_c_artifacts_preserve_other_owners_and_refresh_idempotently() {
@@ -98,7 +108,8 @@ mod tests {
         };
         for c_source in ["first generated C", "updated generated C"] {
             let grammar = serde_json::json!({"name":"fixture", "source":c_source});
-            let artifacts = GrammarArtifacts::create("fixture", &grammar, c_source, &options);
+            let artifacts =
+                GrammarArtifacts::create("fixture", &grammar, c_source, &options).unwrap();
             assert_eq!(artifacts.dir, dir);
             for (name, bytes) in retained {
                 assert_eq!(

@@ -22,6 +22,10 @@ use adze::generated_schema::{
 use adze_example::fielded_repeat_left_recursion_contract::grammar as split;
 use adze_ir::SymbolId;
 
+#[cfg(feature = "query")]
+#[path = "generated_repeat_carrier_entry/checked_queries.rs"]
+mod checked_queries;
+
 type Expected = (String, usize, usize);
 /// Declared literal text and byte span, as written in the test's surface.
 type ExpectedSpan = (&'static str, usize, usize);
@@ -243,6 +247,59 @@ fn descriptor_with(
         field_projection: Some(GeneratedFieldProjectionV1 { owners, ..program }),
         ..base
     }))
+}
+
+#[test]
+fn legacy_repeat_slot_cannot_be_granted_to_two_field_names() {
+    use adze::generated_schema::{GeneratedFieldFact, GeneratedFieldSchemaV1};
+    let base = split::LANGUAGE_DESCRIPTOR_V2;
+    let (owner, items, _) = generated_items_carrier();
+    let [alternative] = owner.alternatives else {
+        panic!("expected the single split owner alternative");
+    };
+    let mut descriptor = *descriptor_with(owner, alternative.rhs, items);
+    let mut program = descriptor.field_projection.unwrap();
+    program.projection_revision = 3;
+    descriptor.field_projection = Some(program);
+    assert_eq!(descriptor.validate(), Ok(()));
+
+    // Keep both fact sets self-consistent and the original optional note.
+    // Only the second claim on the exact same repeat slot is invalid.
+    let mut fields = alternative.fields.to_vec();
+    fields.push(GeneratedFieldOccurrence {
+        name: "note",
+        ..items
+    });
+    let alternatives = Box::leak(Box::new([GeneratedOwnerAlternative {
+        fields: Box::leak(fields.into_boxed_slice()),
+        ..*alternative
+    }]));
+    program.owners = Box::leak(Box::new([GeneratedOwnerProjection {
+        alternatives,
+        ..owner
+    }]));
+    descriptor.field_projection = Some(program);
+    let mut facts = base.field_schema.facts.to_vec();
+    let note = facts
+        .iter_mut()
+        .find(|fact| fact.owner == owner.owner && fact.name == "note")
+        .unwrap();
+    let mut targets = note.targets.to_vec();
+    targets.push(items.target);
+    targets.sort_unstable();
+    *note = GeneratedFieldFact {
+        multiple: true,
+        targets: Box::leak(targets.into_boxed_slice()),
+        ..*note
+    };
+    descriptor.field_schema = GeneratedFieldSchemaV1 {
+        facts: Box::leak(facts.into_boxed_slice()),
+        ..base.field_schema
+    };
+    assert_eq!(
+        descriptor.validate(),
+        Err(GeneratedSchemaError::InvalidProjection)
+    );
 }
 
 #[test]

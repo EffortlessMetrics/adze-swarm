@@ -20,6 +20,7 @@
 // Pure-Rust Tree-sitter compatible parser runtime
 // This implements the core parsing algorithm with GLR support
 
+pub(crate) mod dense;
 mod helpers;
 mod progress;
 pub(crate) mod timeout;
@@ -45,6 +46,38 @@ pub type TSStateId = u16;
 pub type TSFieldId = u16;
 
 impl TSLanguage {
+    /// ACTION includes both the internal token range (including EOF)
+    /// and the external terminal columns that follow it.
+    fn terminal_columns(&self) -> u16 {
+        self.token_count
+            .saturating_add(self.external_token_count)
+            .min(self.symbol_count)
+            .min(u32::from(u16::MAX)) as u16
+    }
+
+    /// A native module can have both dense and pair-stream rows.
+    /// Mixed tables must supply the storage for both readers.
+    pub(crate) fn validate_table_storage(&self) -> Result<(), &'static str> {
+        if self.large_state_count > self.state_count {
+            return Err("Invalid language: large_state_count exceeds state_count");
+        }
+        if self.large_state_count > 0
+            && (self.parse_table.is_null() || self.parse_actions.is_null())
+        {
+            return Err(
+                "Invalid language: large_state_count > 0 but parse_table/parse_actions is null",
+            );
+        }
+        if (self.large_state_count == 0 || self.large_state_count < self.state_count)
+            && (self.small_parse_table.is_null() || self.small_parse_table_map.is_null())
+        {
+            return Err(
+                "Invalid language: small table path missing small_parse_table/small_parse_table_map",
+            );
+        }
+        Ok(())
+    }
+
     /// Resolve a syntax rule to its shareable metadata slot.
     pub(crate) fn production_for_rule(&self, rule_index: usize) -> Option<u16> {
         if rule_index >= self.rule_count as usize {
@@ -279,21 +312,7 @@ impl Parser {
             ));
         }
 
-        // Validate required pointers based on table type
-        if language.large_state_count > 0 {
-            // Large-table path requires parse_table + parse_actions
-            if language.parse_table.is_null() || language.parse_actions.is_null() {
-                return Err(
-                    "Invalid language: large_state_count > 0 but parse_table/parse_actions is null"
-                        .to_string(),
-                );
-            }
-        } else {
-            // Small-table path requires both small arrays
-            if language.small_parse_table.is_null() || language.small_parse_table_map.is_null() {
-                return Err("Invalid language: small table path missing small_parse_table/small_parse_table_map".to_string());
-            }
-        }
+        language.validate_table_storage()?;
 
         // Symbol metadata & names must be present
         if language.symbol_names.is_null() || language.symbol_metadata.is_null() {
@@ -583,7 +602,7 @@ impl Parser {
                     is_extra: true,
                     is_error: false,
                     is_missing: false,
-                    production_id: 0,
+                    display_alias: None,
                     field_id: None,
                 };
 
@@ -674,7 +693,7 @@ impl Parser {
                         is_extra: token.is_extra,
                         is_error: false,
                         is_missing: false,
-                        production_id: 0,
+                        display_alias: None,
                         field_id: None,
                     };
 
@@ -778,7 +797,7 @@ impl Parser {
                         is_extra: false,
                         is_error: true,
                         is_missing: token.length == 0,
-                        production_id: 0,
+                        display_alias: None,
                         field_id: None,
                     };
 
@@ -878,7 +897,7 @@ impl Parser {
                 // `Vec<bool>` is bitpacked and unsuitable for FFI; use `u8`.
                 let external_count = language.external_token_count as usize;
                 let mut valid_symbols = vec![0u8; external_count + 1];
-                for i in 0..external_count {
+                for i in 0..external_count.min(u16::BITS as usize) {
                     if (lex_mode.external_lex_state >> i) & 1 != 0 {
                         valid_symbols[i + 1] = 1;
                     }
@@ -928,7 +947,7 @@ impl Parser {
                     return Token {
                         symbol,
                         length: ext_lexer.token_end,
-                        is_extra: false,
+                        is_extra: self.is_extra_symbol(language, symbol),
                         is_invalid: false,
                     };
                 }
@@ -1069,7 +1088,7 @@ impl Parser {
         // by `large_state_count`, `symbol_count`, and `state_count`.
         unsafe {
             let large_state_count = language.large_state_count as usize;
-            let token_count = language.token_count as u16;
+            let token_count = language.terminal_columns();
 
             // eprintln!("=== Dumping state {} ===", state);
             // eprintln!(
@@ -1129,7 +1148,7 @@ impl Parser {
 
             let large_state_count = language.large_state_count as usize;
             let symbol_count = language.symbol_count as usize;
-            let token_count = language.token_count as u16;
+            let token_count = language.terminal_columns();
 
             // Only non-terminals have goto entries
             if symbol < token_count {
@@ -1235,7 +1254,7 @@ impl Parser {
 
             let large_state_count = language.large_state_count as usize;
             let symbol_count = language.symbol_count as usize;
-            let token_count = language.token_count as u16;
+            let token_count = language.terminal_columns();
 
             // Only tokens (not non-terminals) are valid lookaheads
             if symbol >= token_count {
@@ -1256,6 +1275,19 @@ impl Parser {
                 let action_value = *language.parse_table.add(index);
 
                 if action_value != 0 {
+                    if let Some(action) = language.native_dense_action(action_value) {
+                        use adze_glr_core::Action as Indexed;
+                        return match action {
+                            Indexed::Shift(target) => Action::Shift(target.0),
+                            // The LR reduction boundary takes one-based
+                            // syntax indices for both representations.
+                            Indexed::Reduce(rule) => {
+                                rule.0.checked_add(1).map_or(Action::Error, Action::Reduce)
+                            }
+                            Indexed::Accept => Action::Accept,
+                            _ => Action::Error,
+                        };
+                    }
                     return self.decode_action(language, action_value as usize);
                 }
             } else {
@@ -1306,8 +1338,11 @@ impl Parser {
         // │ 0x0000   │ Error        │ 0000000000000000 │
         // │ 0x0001   │ Shift(1)     │ 0nnnnnnnnnnnnnnn │
         // │ 0x7FFF   │ Shift(32767) │ 0111111111111111 │
-        // │ 0x8000   │ Reduce(0)    │ 1nnnnnnnnnnnnnnn │
-        // │ 0xFFFE   │ Reduce(32766)│ 1111111111111110 │
+        // │ 0x8000   │ Invalid      │ 1000000000000000 │
+        // │ 0x8001   │ Reduce(1)    │ 1000000000000001 │
+        // │ 0xFFFC   │ Reduce(32764)│ 1111111111111100 │
+        // │ 0xFFFD   │ Recover      │ 1111111111111101 │
+        // │ 0xFFFE   │ Error        │ 1111111111111110 │
         // │ 0xFFFF   │ Accept       │ 1111111111111111 │
         // └──────────┴──────────────┴──────────────────┘
         //
@@ -1320,9 +1355,9 @@ impl Parser {
         if action_index == 0xFFFF {
             // Accept action (encoded as 0xFFFF in compression)
             Action::Accept
-        } else if action_index == 0 {
-            // Error action (encoded as 0 or missing from table)
-            // tablegen/compress.rs skips Action::Error entries to save space
+        } else if matches!(action_index, 0 | 0x8000 | 0xFFFD | 0xFFFE) {
+            // As in dense rows, recovery enters the LR error path.
+            // No reserved value can select a syntax reduction.
             Action::Error
         } else if action_index & 0x8000 != 0 {
             // Reduce action (high bit set)
@@ -1467,6 +1502,26 @@ impl Parser {
             // Field-map child indices describe semantic RHS slots, never
             // extras or recovery attachments.
             self.assign_field_ids_for_production(language, production_index, &mut children);
+            // Alias positions, like fields, address semantic children before
+            // extras and recovery nodes are attached. Never infer a rule
+            // from the surviving child's name, shape or byte range.
+            #[cfg(feature = "pure-rust")]
+            if language.alias_count != 0
+                && children.len() == child_count
+                && let Some(aliases) = crate::decoder::alias_row(
+                    language,
+                    usize::from(production_index),
+                    language.production_id_count as usize,
+                )
+            {
+                for (child, &column) in children.iter_mut().zip(aliases) {
+                    if let Some(alias) = std::num::NonZeroU16::new(column)
+                        && u32::from(column) < language.symbol_count
+                    {
+                        child.display_alias = Some(alias);
+                    }
+                }
+            }
             let start_byte = children
                 .first()
                 .map_or(consumed_position, |node| node.start_byte);
@@ -1513,7 +1568,7 @@ impl Parser {
                         is_extra: false,
                         is_error: false,
                         is_missing: false,
-                        production_id,
+                        display_alias: None,
                         field_id: None,
                     }
                 }
@@ -1529,7 +1584,7 @@ impl Parser {
                     is_extra: false,
                     is_error: false,
                     is_missing: false,
-                    production_id,
+                    display_alias: None,
                     field_id: None,
                 }
             };
@@ -1648,43 +1703,15 @@ impl Parser {
         self.get_goto(language, state, symbol).unwrap_or(0)
     }
 
-    /// Get expected symbols for error reporting
+    /// Expected input excludes automatically skipped extras, regardless of
+    /// how the table encodes a shift back to the initial state.
     fn get_expected_symbols(&self, language: &TSLanguage, state: TSStateId) -> Vec<TSSymbol> {
-        let mut expected = Vec::new();
-
-        // Check all possible symbols in the parse table
-        // The parse table uses the symbol_to_index mapping, so we need to check
-        // all symbols from 0 to symbol_count
-        let symbol_count = language.symbol_count as u16;
-
-        // For now, check all symbols to see what's valid
-        // We can optimize this later to only check terminals
-        for symbol in 0..symbol_count {
-            let action = self.get_action(language, state, symbol);
-            if !matches!(action, Action::Error) {
-                expected.push(symbol);
-                // Debug: print symbol names for expected symbols
-                if state == 0 {
-                    // SAFETY: `symbol_names` is a static array of `symbol_count`
-                    // C-string entries. `symbol` is bounds-checked before indexing.
-                    unsafe {
-                        let symbol_names = std::slice::from_raw_parts(
-                            language.symbol_names,
-                            language.symbol_count as usize,
-                        );
-                        if symbol < language.symbol_count as u16 {
-                            let name_ptr = symbol_names[symbol as usize];
-                            if !name_ptr.is_null() {
-                                let c_str = CStr::from_ptr(name_ptr as *const c_char);
-                                let _name = c_str.to_string_lossy();
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        expected
+        (0..language.terminal_columns())
+            .filter(|&symbol| {
+                !self.is_extra_symbol(language, symbol)
+                    && !matches!(self.get_action(language, state, symbol), Action::Error)
+            })
+            .collect()
     }
 
     /// Re-parses the source after an edit, falling back to a full reparse.
@@ -2970,7 +2997,7 @@ mod tests {
                 is_extra: false,
                 is_error: false,
                 is_missing: false,
-                production_id: 0,
+                display_alias: None,
                 field_id: None,
             },
             Subtree {
@@ -2983,7 +3010,7 @@ mod tests {
                 is_extra: false,
                 is_error: false,
                 is_missing: false,
-                production_id: 0,
+                display_alias: None,
                 field_id: None,
             },
         ];
@@ -3044,7 +3071,7 @@ mod tests {
             is_extra: false,
             is_error: false,
             is_missing: false,
-            production_id: 0,
+            display_alias: None,
             field_id: None,
         }];
 

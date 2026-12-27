@@ -1,20 +1,10 @@
 // Test GLR fork/merge functionality
+use adze::glr_lexer::GLRLexer;
+use adze::glr_parser::GLRParser;
+use adze::subtree;
 use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
 use adze_ir::{Grammar, ProductionId, Rule, Symbol, SymbolId, Token, TokenPattern};
 use std::sync::Arc;
-
-// Import internal modules for testing
-#[path = "../src/error_recovery.rs"]
-mod error_recovery;
-#[path = "../src/glr_lexer.rs"]
-mod glr_lexer;
-#[path = "../src/glr_parser.rs"]
-mod glr_parser;
-#[path = "../src/subtree.rs"]
-mod subtree;
-
-use glr_lexer::GLRLexer;
-use glr_parser::GLRParser;
 
 /// Create an ambiguous grammar: E → E E | a
 /// This grammar is ambiguous for strings like "aaa"

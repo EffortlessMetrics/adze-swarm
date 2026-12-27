@@ -22,8 +22,11 @@ cargo run --quiet --example parse -- "1 + 2 * 3"
 Add(Number(1), (), Mul(Number(2), (), Number(3)))
 ```
 
-The starter uses the CLI and dependencies from this checkout. For a walkthrough
-of the generated files and a bad-input example, see [Build your first parser](./docs/tutorials/quickstart-10-minutes.md).
+The starter uses the CLI and dependencies from this checkout. Work from a
+source checkout for now: installing Adze 0.10.0 from crates.io has not been
+verified. To keep the checkout clean, [create the project outside it](./docs/tutorials/quickstart-10-minutes.md#put-the-project-outside-the-checkout).
+For a walkthrough of the generated files and a bad-input example, see
+[Build your first parser](./docs/tutorials/quickstart-10-minutes.md).
 
 ## How the grammar is written
 
@@ -96,10 +99,11 @@ Add a `build.rs` pointing to the file that contains your `#[adze::grammar]` modu
 ```rust
 use std::path::PathBuf;
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo::rustc-check-cfg=cfg(adze_unsafe_attrs)");
     // src/lib.rs for library crates, src/main.rs for binary crates
-    adze_tool::build_parsers(&PathBuf::from("src/lib.rs"));
+    adze_tool::try_build_parsers(&PathBuf::from("src/lib.rs"))?;
+    Ok(())
 }
 ```
 

@@ -412,6 +412,82 @@ fn test_conflicted_stack_limit_cannot_trigger_an_lr_retry() {
 }
 
 #[test]
+fn test_generated_documents_share_one_source_index() {
+    use adze::__private::engine_observation::document_index_counts;
+    use adze::document::{DocumentPoint, PointRange};
+
+    fn point(text: &str, at: usize) -> DocumentPoint {
+        let prefix = &text.as_bytes()[..at];
+        let row = prefix.iter().filter(|&&b| b == b'\n').count();
+        let column = prefix.iter().rev().take_while(|&&b| b != b'\n').count();
+        DocumentPoint {
+            row: row as u32,
+            column: column as u32,
+        }
+    }
+    type Parse = fn(&str) -> Result<adze::document::AdzeDocument, Vec<adze::errors::ParseError>>;
+    let mut scans = Vec::new();
+    let mut check = |input: &str, events: &[Event], parse: Parse| {
+        let before = document_index_counts();
+        let document = exactly(events, || parse(input)).unwrap();
+        let after = document_index_counts();
+        let outcome = document.outcome();
+        let observed = (after.0 - before.0, after.1 - before.1);
+        if observed != (1, input.len()) {
+            scans.push((
+                format!("{events:?} {input:?} {outcome:?}"),
+                observed,
+                input.len(),
+            ));
+        }
+        assert_eq!(document.tree().root().kind_name(), Some("source_file"));
+        assert_eq!(
+            document.diagnostics().is_empty(),
+            outcome == ParseOutcome::Complete
+        );
+        let expected = |range: std::ops::Range<usize>| PointRange {
+            start: point(input, range.start),
+            end: point(input, range.end),
+        };
+        for diagnostic in document.diagnostics() {
+            assert_eq!(diagnostic.point_range, expected(diagnostic.byte_span()));
+        }
+        for i in 0..document.tree().node_count() {
+            let node = document
+                .tree()
+                .node(adze::document::NodeId::new(i))
+                .unwrap();
+            assert_eq!(node.point_range(), expected(node.byte_range()));
+        }
+        assert_eq!(document_index_counts(), after);
+        outcome
+    };
+    assert_eq!(
+        check("1 +\n 2", &LR, arithmetic::parse_document),
+        ParseOutcome::Complete
+    );
+    for input in ["", "1 +\n", "1 +\né", "1+\0"] {
+        assert_eq!(
+            check(input, &LR, arithmetic::parse_document),
+            ParseOutcome::Failed
+        );
+    }
+    #[cfg(feature = "glr")]
+    for (input, outcome) in [
+        ("7 + 7", ParseOutcome::Complete),
+        ("7 +\r\n  ", ParseOutcome::Recovered),
+        ("7 +\r\n 🦀", ParseOutcome::Failed),
+        ("7 +\0", ParseOutcome::Failed),
+    ] {
+        assert_eq!(check(input, &CONFLICTED, counted::parse_document), outcome);
+    }
+    assert!(
+        scans.is_empty(),
+        "unexpected index builds or byte visits: {scans:?}"
+    );
+}
+
+#[test]
 fn test_failure_reuse_and_conversion_do_not_retry() {
     for source in ["7+7", "7+\0", "7+λ", "7+", "7+7"] {
         let direct = exactly(&CONFLICTED, || counted::parse(source));
@@ -520,41 +596,99 @@ fn test_external_masks_cannot_authorize_guessed_generated_modes() {
     assert!(routable(py::language(), &original));
     let valid = exactly(&CONFLICTED, || py::parse_document(source)).unwrap();
     assert_eq!(valid.outcome(), ParseOutcome::Complete);
-    let mut raw = *py::language();
-    raw.lex_modes = std::ptr::null();
-    let language = Box::leak(Box::new(raw));
+    // With complete action rows, reconstruction can now produce the
+    // very same numbers. These are still private names of lexer arms.
+    // Exchange two names in *both* a working scanner and its mode table
+    // to force the discrepancy independently of incidental numbering.
+    use adze::pure_parser::{TSLanguage, TSLexState};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    fn swap(id: u16) -> u16 {
+        match id {
+            0 => 1,
+            1 => 0,
+            _ => id,
+        }
+    }
+    unsafe extern "C" fn renamed(lexer: *mut std::ffi::c_void, mut mode: TSLexState) -> bool {
+        CALLS.fetch_add(1, Ordering::SeqCst);
+        mode.lex_state = swap(mode.lex_state);
+        // SAFETY: forward the original callback argument and undo the
+        // bijection before indexing the real generated lexer.
+        py::language()
+            .lex_fn
+            .is_some_and(|lex| unsafe { lex(lexer, mode) })
+    }
+    let modes: Vec<_> = original
+        .lex_modes
+        .iter()
+        .map(|mode| TSLexState {
+            lex_state: swap(mode.lex_state),
+            external_lex_state: mode.external_lex_state,
+        })
+        .collect();
+    assert_eq!(modes.len(), py::language().state_count as usize);
+    let alternate: &'static TSLanguage = Box::leak(Box::new(TSLanguage {
+        lex_modes: modes.leak().as_ptr(),
+        lex_fn: Some(renamed),
+        ..*py::language()
+    }));
     let mut identity = py::START_IDENTITY;
-    identity.language = language;
-    let table = identity.decode_for(language).unwrap();
-    let prepared = prepare_streaming_parse_table(language, table.clone());
-    assert!(
-        prepared
-            .lex_modes
-            .iter()
-            .any(|mode| mode.external_lex_state != 0)
-    );
-    assert!(
-        prepared
-            .lex_modes
-            .iter()
-            .zip(&original.lex_modes)
-            .any(|(a, b)| a.lex_state != b.lex_state)
-    );
-    assert!(!routable(language, &table));
-    let events = [Event::Selected(EngineDispatch::UnsupportedConflictedTable)];
-    let typed = exactly(&events, || {
-        parse_with_identity::<Hint<false>>(source, language, Some(&identity))
-    });
-    let document = exactly(&events, || {
-        parse_document_with_identity(source, language, Some(&identity), "python")
-    });
-    for errors in [typed.unwrap_err(), document.unwrap_err()] {
-        assert_eq!(errors.len(), 1);
-        assert!(matches!(
-            errors[0].reason,
-            ParseErrorReason::UnsupportedConflictedTable
-        ));
-        assert_eq!(errors[0].byte_span(), 0..0);
+    identity.language = alternate;
+    let alternate_table = identity.decode_for(alternate).unwrap();
+    assert!(routable(alternate, &alternate_table));
+    let clean = exactly(&CONFLICTED, || {
+        parse_document_with_identity(source, alternate, Some(&identity), "python")
+    })
+    .unwrap();
+    assert_eq!(clean.outcome(), ParseOutcome::Complete);
+    assert_eq!(clean.tree().root().byte_range(), 0..source.len());
+    assert!(CALLS.swap(0, Ordering::SeqCst) > 0);
+
+    for (complete, expected, changed) in [
+        (py::language(), &original.lex_modes, false),
+        (alternate, &alternate_table.lex_modes, true),
+    ] {
+        let language: &'static TSLanguage = Box::leak(Box::new(TSLanguage {
+            lex_modes: std::ptr::null(),
+            ..*complete
+        }));
+        identity.language = language;
+        let table = identity.decode_for(language).unwrap();
+        let prepared = prepare_streaming_parse_table(language, table.clone());
+        assert_eq!(prepared.lex_modes.len(), expected.len());
+        assert!(
+            prepared
+                .lex_modes
+                .iter()
+                .any(|mode| mode.external_lex_state != 0)
+        );
+        if changed {
+            assert!(
+                prepared
+                    .lex_modes
+                    .iter()
+                    .zip(expected)
+                    .any(|(a, b)| a.lex_state != b.lex_state)
+            );
+        }
+        assert!(!routable(language, &table));
+        let events = [Event::Selected(EngineDispatch::UnsupportedConflictedTable)];
+        let typed = exactly(&events, || {
+            parse_with_identity::<Hint<false>>(source, language, Some(&identity))
+        });
+        let document = exactly(&events, || {
+            parse_document_with_identity(source, language, Some(&identity), "python")
+        });
+        for errors in [typed.unwrap_err(), document.unwrap_err()] {
+            assert_eq!(errors.len(), 1);
+            assert!(matches!(
+                errors[0].reason,
+                ParseErrorReason::UnsupportedConflictedTable
+            ));
+            assert_eq!(errors[0].byte_span(), 0..0);
+        }
+        assert_eq!(CALLS.load(Ordering::SeqCst), 0);
     }
 }
 
@@ -581,6 +715,41 @@ fn test_synthetic_missing_lexer_is_confined_to_legacy_route() {
     assert_eq!(document.outcome(), ParseOutcome::Complete);
     assert_eq!(document.tree().root().byte_range(), 0..1);
     assert!(document.diagnostics().is_empty());
+
+    struct MustNotExtract;
+    impl Extract<Self> for MustNotExtract {
+        type LeafFn = ();
+        fn extract(_: Option<&ParsedNode>, _: &[u8], _: usize, _: Option<&()>) -> Self {
+            panic!("invalid input reached extraction");
+        }
+    }
+
+    for (input, span) in [
+        ("xλx", 1..3),
+        ("x\0", 1..2),
+        ("x\r\n🦀", 3..7),
+        ("?x", 0..1),
+    ] {
+        let Err(errors) = exactly(&events, || {
+            parse_with_identity::<MustNotExtract>(input, language, Some(&identity))
+        }) else {
+            panic!("accepted an invalid suffix");
+        };
+        assert_eq!(errors.len(), 1);
+        assert!(matches!(
+            errors[0].reason,
+            ParseErrorReason::UnexpectedToken(_)
+        ));
+        assert_eq!(errors[0].byte_span(), span);
+        let failed = exactly(&events, || {
+            parse_document_with_identity(input, language, Some(&identity), "no_lexer")
+        })
+        .unwrap();
+        assert_eq!(failed.outcome(), ParseOutcome::Failed);
+        assert_eq!(failed.diagnostics().len(), 1);
+        assert_eq!(failed.diagnostics()[0].byte_span(), span);
+        assert!(failed.tree().has_errors());
+    }
 }
 
 #[test]

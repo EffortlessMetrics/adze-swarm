@@ -29,9 +29,6 @@ impl<'a> AbiLanguageBuilder<'a> {
                 } else if let Some(token) = self.grammar.tokens.get(symbol_id) {
                     // Terminal symbol
                     token.name.clone()
-                } else if let Some(rule_name) = self.grammar.rule_names.get(symbol_id) {
-                    // Non-terminal with explicit name
-                    rule_name.clone()
                 } else if let Some(external) = self
                     .grammar
                     .externals
@@ -39,7 +36,10 @@ impl<'a> AbiLanguageBuilder<'a> {
                     .find(|external| external.symbol_id == *symbol_id)
                 {
                     // External token
-                    external.name.clone()
+                    external.kind_name(self.grammar).to_owned()
+                } else if let Some(rule_name) = self.grammar.rule_names.get(symbol_id) {
+                    // Non-terminal with explicit name
+                    rule_name.clone()
                 } else {
                     // Non-terminal without name - generate one
                     format!("rule_{}", symbol_id.0)

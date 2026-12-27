@@ -8,13 +8,13 @@ claim_boundary = "Keep upstream selected-tree observations separate from the nat
 non_goals = ["No adapter implementation, new grammar coverage, proof of equivalence, support promotion, release qualification or change to required workflow triggers."]
 return_conditions = ["Recheck both readers, the distinction between preview and update, fixture bytes, failure exits, hosted runner selection and the manual job summaries when the reference contract, inputs or workflow change."]
 owned_seams = [
-    "golden-tests/references.py",
     "golden-tests/fixture_summary.py",
     "golden-tests/generate_references.sh",
-    "scripts/test_golden_references.py",
 ]
 shared_seams = [
     ".gitattributes",
+    "golden-tests/references.py",
+    "scripts/test_golden_references.py",
     "golden-tests/src/lib.rs",
     "golden-tests/README.md",
     "book/src/testing.md",

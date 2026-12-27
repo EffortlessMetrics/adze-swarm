@@ -78,7 +78,7 @@ enum ResultFacts {
     Diagnostic(ParseOutcome, Range<usize>, &'static str),
 }
 
-pub(super) struct Fixture(ResultFacts, &'static [Fact]);
+pub(super) struct Fixture(ResultFacts, pub(super) &'static [Fact]);
 
 type Field = Option<(u16, &'static str)>;
 // Kind, byte span, direct child count, all true flags, incoming field.
@@ -455,6 +455,32 @@ pub(super) const OVERFLOW: Fixture = Fixture(
     ],
 );
 
+// One field name on both list elements; the delimiter and the line break
+// stay unfielded siblings, and the second element starts a new row.
+pub(super) const DELIMITED: Fixture = Fixture(
+    ResultFacts::Clean,
+    &[
+        ("source_file", 0..4, 1, RULE, None),
+        ("CsvList", 0..4, 4, RULE, None),
+        (
+            "_/[a-zA-Z_][a-zA-Z0-9_]*/",
+            0..1,
+            0,
+            &["terminal"],
+            Some((3, "items")),
+        ),
+        (",", 1..2, 0, LITERAL, None),
+        (r"_/\s/", 2..3, 0, EXTRA, None),
+        (
+            "_/[a-zA-Z_][a-zA-Z0-9_]*/",
+            3..4,
+            0,
+            &["terminal"],
+            Some((3, "items")),
+        ),
+    ],
+);
+
 pub(super) const OBJECT: Fixture = Fixture(
     ResultFacts::Clean,
     &[
@@ -486,3 +512,148 @@ pub(super) const OPTIONAL: Fixture = Fixture(
         (".", 3..4, 0, LITERAL, Some((1, "_d"))),
     ],
 );
+
+/// What stands behind one fixture family of the matrix.
+pub(super) enum Cell {
+    /// A libtest name in the projection suite, including any module prefix.
+    Test(&'static str),
+    /// A projection proved by another integration test file, with what it adds.
+    Elsewhere(&'static str, &'static str),
+    /// A projection this matrix does not prove for the family, and why.
+    Unsupported(&'static str, &'static str),
+}
+
+/// The #870 fixture families and the cells behind each one. A family may
+/// list a test more than once across rows; every test in the suite appears
+/// in at least one row, and the manifest test below keeps both in step.
+pub(super) const MATRIX: &[(&str, &[Cell])] = &[
+    (
+        "deterministic arithmetic with precedence",
+        &[
+            Cell::Test("generated_document_ast_cst_and_json_projections_agree"),
+            Cell::Test("tree_sitter_projection_matches_document_selected_tree"),
+            Cell::Test("query_captures_name_the_same_document_nodes"),
+            Cell::Test("glr_precedence_control_parse_document_ast_agree_without_ambiguity"),
+        ],
+    ),
+    (
+        "optional, repeated and delimited fields",
+        &[
+            Cell::Test("optional_fields_distinguish_outer_and_nested_numbers"),
+            Cell::Test("trivia::ordered_fields_across_trivia_match_queries_typed_nodes_and_compat"),
+            Cell::Test("delimited_field_repeats_across_a_line_break"),
+            Cell::Elsewhere(
+                "fielded_cardinality_generated.rs",
+                "zero, one and several repeated children with transported cardinality",
+            ),
+        ],
+    ),
+    (
+        "object-like named fields",
+        &[Cell::Test("object_fields_share_the_declared_key_and_value")],
+    ),
+    (
+        "visible aliases versus grammar identity",
+        &[
+            Cell::Test("alias_changes_operator_identity_without_moving_its_field"),
+            Cell::Unsupported(
+                "typed AST, typed CST and query",
+                "no generated example declares an alias; the row uses a hand-built table",
+            ),
+        ],
+    ),
+    (
+        "extras, comments and whitespace",
+        &[
+            Cell::Test("trivia::ordered_fields_across_trivia_match_queries_typed_nodes_and_compat"),
+            Cell::Test("multibyte_comment_and_line_break_are_separate_extras"),
+            Cell::Test("delimited_field_repeats_across_a_line_break"),
+        ],
+    ),
+    (
+        "UTF-8 and multiline ranges",
+        &[
+            Cell::Test(
+                "trivia::recovered_list_refuses_typed_fields_and_retains_the_multibyte_error",
+            ),
+            Cell::Test("multibyte_comment_and_line_break_are_separate_extras"),
+            Cell::Test("delimited_field_repeats_across_a_line_break"),
+            Cell::Test("glr_streaming_lex_modes_parse_document_ast_and_json_agree"),
+        ],
+    ),
+    (
+        "unexpected end of input and missing syntax",
+        &[
+            Cell::Test("diagnostic_document_and_json_projection_agree_for_recovered_input"),
+            Cell::Test("glr_streaming_recovered_eof_projections_agree"),
+        ],
+    ),
+    (
+        "invalid and misplaced tokens",
+        &[
+            Cell::Test(
+                "trivia::recovered_list_refuses_typed_fields_and_retains_the_multibyte_error",
+            ),
+            Cell::Test("recognized_token_error_is_on_the_second_plus"),
+            Cell::Test("glr_ambiguous_expr_recovered_input_diagnostic_json_agrees"),
+        ],
+    ),
+    (
+        "shift/reduce and reduce/reduce ambiguity",
+        &[
+            Cell::Test("glr_ambiguous_expr_parse_document_ast_and_json_agree"),
+            Cell::Test("glr_ambiguous_expr_tree_sitter_projection_matches_document"),
+            Cell::Test("glr_ambiguous_expr_parser_parse_aligns_with_parse_document"),
+            Cell::Test("glr_reduce_reduce_document_ambiguity_matches_json"),
+            Cell::Test("glr_reduce_reduce_tree_sitter_projection_matches_document"),
+            Cell::Test("glr_dangling_else_parse_document_ast_and_json_agree"),
+            Cell::Test("glr_dangling_else_tree_sitter_projection_matches_document_recursively"),
+            Cell::Unsupported(
+                "ts-compat and query alternatives",
+                "both read the selected tree only; alternatives are native and JSON facts",
+            ),
+        ],
+    ),
+    (
+        "repeated runs and reuse after a failure",
+        &[
+            Cell::Test("repeated_and_post_failure_parses_project_identically"),
+            Cell::Test("glr_dangling_else_projection_digest_child"),
+            Cell::Test("glr_dangling_else_separate_processes_agree_on_projection"),
+        ],
+    ),
+    (
+        "one conversion per typed projection",
+        &[Cell::Test(
+            "complete_streaming_syntax_converts_once_per_projection",
+        )],
+    ),
+    (
+        "query captures beyond named kinds and fields",
+        &[
+            Cell::Test("trivia::ordered_fields_across_trivia_match_queries_typed_nodes_and_compat"),
+            Cell::Test(
+                "trivia::recovered_list_refuses_typed_fields_and_retains_the_multibyte_error",
+            ),
+            Cell::Elsewhere(
+                "upstream_query_independent_matrix.rs",
+                "capture agreement against an independent upstream parser",
+            ),
+            Cell::Elsewhere(
+                "query_document.rs",
+                "a quoted literal as a child of a named pattern, such as `(Expr_Add \"+\") @sum`",
+            ),
+            Cell::Unsupported(
+                "query",
+                "wildcard, `ERROR` and `MISSING` patterns, and a quoted literal as a pattern of its own, do not compile",
+            ),
+        ],
+    ),
+    (
+        "external scanner",
+        &[Cell::Unsupported(
+            "every projection",
+            "external_word_example declares scanner tokens without a scanner implementation",
+        )],
+    ),
+];

@@ -62,6 +62,98 @@ pub enum FieldProjectionError {
 pub(super) struct ProjectionIndex {
     available: bool,
     fields: BTreeMap<NodeId, Result<BTreeMap<String, Vec<NodeId>>, FieldProjectionError>>,
+    // Store only substitutions the physical field-ID edges cannot express.
+    // The target IDs themselves already live in fields above.
+    #[cfg(feature = "query")]
+    carriers: BTreeMap<NodeId, Box<[CarrierSlot]>>,
+    // Recovery preserves observable direct edges. Only the logical fields
+    // that require a verified transition must stay unavailable in queries.
+    #[cfg(feature = "query")]
+    recovered: BTreeMap<NodeId, RecoveryFields>,
+    #[cfg(feature = "query")]
+    positional: bool,
+}
+
+#[cfg(feature = "query")]
+#[derive(Clone, Debug)]
+struct CarrierSlot {
+    child: NodeId,
+    name: String,
+    occurrences: std::ops::Range<usize>,
+}
+
+/// The producer determines both field authority and the meaning of an
+/// extra flag. In a complete analysis reduction every child consumes a
+/// grammar slot, even if its display symbol is marked as an extra.
+#[derive(Clone, Copy)]
+enum FieldSource {
+    Generated { tagged: bool },
+    CompleteIr { tagged: bool },
+}
+
+impl FieldSource {
+    fn requires_tags(self) -> bool {
+        match self {
+            Self::Generated { tagged } | Self::CompleteIr { tagged } => tagged,
+        }
+    }
+}
+
+/// Fields requiring a transition are unavailable in recovery, except for
+/// independently observed direct slots that happen to have the same name.
+/// An admitted all-direct owner has an empty map. An explicitly incomplete
+/// owner without a program has no entry at all.
+#[cfg(feature = "query")]
+type RecoveryFields = BTreeMap<String, BTreeSet<(adze_ir::SymbolId, NodeId)>>;
+
+#[cfg(feature = "query")]
+fn recovery_fields(
+    record: AdzeNode<'_>,
+    owner: &OwnerProjection,
+    programs: &Programs<'_>,
+    source: FieldSource,
+) -> RecoveryFields {
+    let direct_certified = source.requires_tags();
+    let children = rhs_children(record, source);
+    let selected = children
+        .as_ref()
+        .and_then(|children| alternative_for(owner, children, programs));
+    let direct = |field: &FieldOccurrence| {
+        field.optional.is_none() && field.repeat.is_none() && field.transparent.is_none()
+    };
+    let mut grants = RecoveryFields::new();
+    // A checked query can request a carrier declared only on a sibling
+    // alternative. Recovery cannot certify its absence or use a stray tag
+    // in its place. Only the selected direct slots below can grant access.
+    for field in owner.alternatives.iter().flat_map(|rule| &rule.fields) {
+        // Legacy programs cannot certify all direct slots in bulk. Require
+        // a matching physical tag at the selected position for each one.
+        if !direct_certified || !direct(field) {
+            grants.entry(field.name.clone()).or_default();
+        }
+    }
+    if let (Some(rule), Some(children)) = (selected, children) {
+        for field in &rule.fields {
+            if direct(field)
+                && let Some(allowed) = grants.get_mut(&field.name)
+                && let Some(child) = children.get(field.position)
+                && !child.is_error()
+                && !child.is_missing()
+                && child.grammar_id() == field.target
+                && child.field_id().is_some()
+                && child.field_name() == Some(field.name.as_str())
+            {
+                allowed.insert((field.target, child.node_id()));
+            }
+        }
+    }
+    grants
+}
+
+struct SelectedFields {
+    targets: BTreeMap<String, Vec<NodeId>>,
+    #[cfg(feature = "query")]
+    carriers: Vec<CarrierSlot>,
 }
 /// Borrowed capability for a node whose selected fields and targets were checked.
 ///
@@ -170,28 +262,57 @@ impl AdzeDocument {
             .collect();
         // Generated programs omit unsupported nested owners, which therefore
         // stay Unavailable. Only complete IR can identify unadmitted repeats.
-        self.bind_projection_owners(&owners, program.projection_revision >= 2, &BTreeSet::new());
+        let source = FieldSource::Generated {
+            tagged: program.projection_revision >= 2,
+        };
+        self.bind_projection_owners(owners, source, &BTreeSet::new());
     }
 
-    pub(crate) fn bind_complete_ir_projection(&mut self, grammar: &adze_ir::Grammar) {
+    pub(crate) fn bind_complete_ir_projection(
+        &mut self,
+        grammar: &adze_ir::Grammar,
+        table: &adze_glr_core::ParseTable,
+    ) {
         let owners = adze_tablegen::field_projection::for_grammar(grammar);
         let incomplete: BTreeSet<_> =
             adze_tablegen::field_projection::unadmitted_nested_repeat_owners(grammar)
                 .into_iter()
                 .collect();
-        self.bind_projection_owners(&owners, true, &incomplete);
+        // An LR analysis table retains its prepared grammar but has no
+        // physical field table at all. The matching IR's selected positions
+        // can then certify direct children. Never bypass a partial field
+        // table or borrow positions from a different grammar.
+        let positional = !grammar.fields.is_empty()
+            && table.field_names.is_empty()
+            && table.field_map.is_empty()
+            && table.grammar == *grammar;
+        let source = FieldSource::CompleteIr {
+            tagged: !positional,
+        };
+        self.bind_projection_owners(owners, source, &incomplete);
     }
 
     fn bind_projection_owners(
         &mut self,
-        owners: &[OwnerProjection],
-        direct_certified: bool,
+        mut owners: Vec<OwnerProjection>,
+        source: FieldSource,
         incomplete_owners: &BTreeSet<adze_ir::SymbolId>,
     ) {
+        // Legacy descriptors may present valid slots out of order. Normalize
+        // once for typed and query consumers. Stable ordering preserves the
+        // declared inner positions of newer transparent helpers.
+        for rule in owners.iter_mut().flat_map(|owner| &mut owner.alternatives) {
+            rule.fields.sort_by_key(|field| field.position);
+        }
         let programs: Programs<'_> = owners.iter().map(|owner| (owner.owner, owner)).collect();
+        // A recovered document has no strict projection at any node. Decide
+        // this once instead of rescanning for a surviving node per owner.
+        let complete = self.outcome() == ParseOutcome::Complete;
         let mut index = ProjectionIndex {
             available: true,
-            fields: BTreeMap::new(),
+            #[cfg(feature = "query")]
+            positional: !source.requires_tags(),
+            ..ProjectionIndex::default()
         };
         for node in self
             .syntax()
@@ -224,11 +345,124 @@ impl AdzeDocument {
                         FieldProjectionError::Unavailable { node }
                     }
                 })
-                .and_then(|owner| project_owner(self, node, owner, direct_certified, &programs));
+                .and_then(|owner| {
+                    if !complete {
+                        #[cfg(feature = "query")]
+                        index
+                            .recovered
+                            .insert(node, recovery_fields(record, owner, &programs, source));
+                        return Err(FieldProjectionError::Incomplete { node });
+                    }
+                    project_owner(self, node, owner, source, &programs)
+                })
+                .map(|projection| {
+                    #[cfg(feature = "query")]
+                    if !projection.carriers.is_empty() {
+                        index
+                            .carriers
+                            .insert(node, projection.carriers.into_boxed_slice());
+                    }
+                    projection.targets
+                });
             index.fields.insert(node, result);
         }
         std::sync::Arc::make_mut(&mut self.snapshot).projection = index;
     }
+
+    /// Substitute just the requested fields in a checked sibling pattern.
+    /// Facts-only documents keep their physical field semantics. A failed
+    /// projection is distinct from an absent field, even for ? or *.
+    #[cfg(feature = "query")]
+    pub(crate) fn query_field_children<'a, 'p, V>(
+        &'a self,
+        owner: NodeId,
+        fields_requested: impl Iterator<Item = (&'p str, adze_ir::SymbolId)> + Clone,
+        mut view: impl FnMut(NodeId, Option<&'a str>) -> V,
+    ) -> Result<Option<Vec<V>>, ()> {
+        let projection = &self.snapshot.projection;
+        if let Some(grants) = projection.recovered.get(&owner) {
+            let mut mixed = false;
+            for (name, target) in fields_requested {
+                if let Some(allowed) = grants.get(name) {
+                    if !allowed
+                        .iter()
+                        .any(|(symbol, _)| self.language().is_subtype_of(*symbol, target))
+                    {
+                        return Err(());
+                    }
+                    mixed = true;
+                }
+            }
+            if !mixed {
+                return Ok(None);
+            }
+            let mut sequence = Vec::new();
+            for edge in self.tree().node(owner).ok_or(())?.child_edges() {
+                let child = edge.child().ok_or(())?;
+                let name = edge
+                    .field_id()
+                    .and_then(|id| self.language().field_name_for_id(id.get()))
+                    .filter(|name| {
+                        grants.get(*name).is_none_or(|allowed| {
+                            allowed.contains(&(child.grammar_id(), child.node_id()))
+                        })
+                    });
+                sequence.push(view(child.node_id(), name));
+            }
+            return Ok(Some(sequence));
+        }
+        let requested = |name: &str| fields_requested.clone().any(|(key, _)| key == name);
+        let fields = match projection.fields.get(&owner) {
+            None | Some(Err(FieldProjectionError::Unavailable { .. })) => return Ok(None),
+            Some(Err(_)) => return Err(()),
+            Some(Ok(fields)) => fields,
+        };
+        // A positional alternative can omit every requested field. Its
+        // physical siblings still participate in the match, but none of
+        // their incidental labels can bind an absent slot.
+        let slots = projection
+            .carriers
+            .get(&owner)
+            .map(Box::as_ref)
+            .unwrap_or_default();
+        if !projection.positional && !slots.iter().any(|slot| requested(&slot.name)) {
+            return Ok(None);
+        }
+        let mut sequence = Vec::new();
+        for edge in self.tree().node(owner).ok_or(())?.child_edges() {
+            let child = edge.child().ok_or(())?.node_id();
+            // Several distinct inner positions can share one transparent
+            // helper. Preserve their certified order and consume the helper
+            // once, including when every requested occurrence is absent.
+            let first = slots.partition_point(|slot| slot.child < child);
+            let mut replaced = false;
+            for slot in slots
+                .get(first..)
+                .ok_or(())?
+                .iter()
+                .take_while(|slot| slot.child == child)
+                .filter(|slot| requested(&slot.name))
+            {
+                replaced = true;
+                let (name, targets) = fields.get_key_value(&slot.name).ok_or(())?;
+                let occurrences = targets.get(slot.occurrences.clone()).ok_or(())?;
+                sequence.extend(occurrences.iter().map(|&id| view(id, Some(name.as_str()))));
+            }
+            if !replaced {
+                // Revision 1 establishes positions without certifying any
+                // physical tags. A stale tag on a different child must not
+                // resurrect a verified empty field.
+                let physical = if projection.positional {
+                    None
+                } else {
+                    edge.field_name()
+                };
+                sequence.push(view(child, physical));
+            }
+        }
+        Ok(Some(sequence))
+    }
+
     /// Strictly validate fields on one owner using the producer's shared projection.
     ///
     /// This is node-scoped: target nodes retain their own separate validation
@@ -332,11 +566,16 @@ fn single_rule<'a>(
     Some(rule)
 }
 
-/// RHS positions exclude extras, but a missing child must fail the path.
-fn rhs_children<'doc>(node: AdzeNode<'doc>) -> Option<Vec<AdzeNode<'doc>>> {
+/// Generated trees may interleave extras. An LR analysis reduction instead
+/// pops exactly the selected RHS width. Removing a child based on its alias
+/// or display flags could falsely select a shorter sibling alternative.
+fn rhs_children<'doc>(node: AdzeNode<'doc>, source: FieldSource) -> Option<Vec<AdzeNode<'doc>>> {
     node.child_edges()
         .map(|edge| edge.child())
-        .filter(|child| child.is_none_or(|node| !node.is_extra()))
+        .filter(|child| {
+            matches!(source, FieldSource::CompleteIr { .. })
+                || child.is_none_or(|node| !node.is_extra())
+        })
         .collect()
 }
 
@@ -418,15 +657,13 @@ fn project_owner(
     document: &AdzeDocument,
     id: NodeId,
     owner: &OwnerProjection,
-    direct_certified: bool,
+    source: FieldSource,
     programs: &Programs<'_>,
-) -> Result<BTreeMap<String, Vec<NodeId>>, FieldProjectionError> {
+) -> Result<SelectedFields, FieldProjectionError> {
+    let direct_certified = source.requires_tags();
     let incomplete = || FieldProjectionError::Incomplete { node: id };
-    if document.outcome() != ParseOutcome::Complete {
-        return Err(incomplete());
-    }
     let node = document.tree().node(id).ok_or_else(incomplete)?;
-    let children = rhs_children(node).ok_or_else(incomplete)?;
+    let children = rhs_children(node, source).ok_or_else(incomplete)?;
     // The owner's alternatives are identity-bearing: with several prepared
     // alternatives exactly one may describe these children. A single
     // alternative keeps the historical positional-and-semantic order, so the
@@ -458,6 +695,8 @@ fn project_owner(
         .flat_map(|alternative| &alternative.fields)
         .map(|field| (field.name.clone(), Vec::new()))
         .collect();
+    #[cfg(feature = "query")]
+    let mut carriers = Vec::new();
     if direct_certified
         && alternative.fields.iter().all(|field| {
             field.optional.is_none() && field.repeat.is_none() && field.transparent.is_none()
@@ -470,10 +709,16 @@ fn project_owner(
                 return Err(incomplete());
             }
             if let Some(name) = child.field_name() {
-                fields
-                    .get_mut(name)
-                    .ok_or_else(incomplete)?
-                    .push(child.node_id());
+                let targets = fields.get_mut(name).ok_or_else(incomplete)?;
+                #[cfg(feature = "query")]
+                if child.field_id().is_none() {
+                    carriers.push(CarrierSlot {
+                        child: child.node_id(),
+                        name: name.to_owned(),
+                        occurrences: targets.len()..targets.len() + 1,
+                    });
+                }
+                targets.push(child.node_id());
             }
         }
         validate_observed_fields(document, id, &fields)?;
@@ -482,7 +727,13 @@ fn project_owner(
         {
             return Err(incomplete());
         }
-        return Ok(fields);
+        #[cfg(feature = "query")]
+        carriers.sort_by_key(|slot| slot.child);
+        return Ok(SelectedFields {
+            targets: fields,
+            #[cfg(feature = "query")]
+            carriers,
+        });
     }
     if !alternative_matches(alternative, &children, programs) {
         return Err(incomplete());
@@ -507,6 +758,8 @@ fn project_owner(
     for field in &alternative.fields {
         let targets = fields.get_mut(&field.name).ok_or_else(incomplete)?;
         let selected = children.get(field.position).ok_or_else(incomplete)?;
+        #[cfg(feature = "query")]
+        let first = targets.len();
         if let Some(repeat) = field.repeat.as_ref() {
             // Zero occurrences is the empty carrier alone: it contributes no
             // target and no Empty/None occurrence. Otherwise walk only the
@@ -553,7 +806,7 @@ fn project_owner(
                 if carrier.grammar_id() != repeat.helper && !is_entry {
                     return Err(incomplete());
                 }
-                let carrier_children = rhs_children(carrier).ok_or_else(incomplete)?;
+                let carrier_children = rhs_children(carrier, source).ok_or_else(incomplete)?;
                 if carrier_children
                     .iter()
                     .any(|child| child.is_error() || child.is_missing())
@@ -594,7 +847,7 @@ fn project_owner(
             }
         } else if let Some(optional) = field.optional.as_ref() {
             if selected.grammar_id() == optional.helper {
-                let selected_children = rhs_children(*selected).ok_or_else(incomplete)?;
+                let selected_children = rhs_children(*selected, source).ok_or_else(incomplete)?;
                 match selected_children.as_slice() {
                     [] => {}
                     [child] if child.grammar_id() == field.target => targets.push(child.node_id()),
@@ -609,9 +862,9 @@ fn project_owner(
             let helper = single_rule(programs, transparent.helper).ok_or_else(incomplete)?;
             let name = Some(field.name.as_str());
             if selected.grammar_id() == transparent.helper {
-                let wrapper_children = rhs_children(*selected).ok_or_else(incomplete)?;
+                let wrapper_children = rhs_children(*selected, source).ok_or_else(incomplete)?;
                 if wrapper_children.len() != helper.rhs.len()
-                    || !direct_bindings_match(helper, &wrapper_children)
+                    || (direct_certified && !direct_bindings_match(helper, &wrapper_children))
                     || wrapper_children
                         .iter()
                         .zip(&helper.rhs)
@@ -629,7 +882,11 @@ fn project_owner(
                 // For an outer binding the edge leads to the unfielded
                 // wrapper. A hoisted binding belongs to the inner edge.
                 // Equal token kinds in another slot do not certify either.
-                let binding_matches = if helper.fields.is_empty() {
+                let binding_matches = if !direct_certified {
+                    // A positional program proves the exact wrapper and
+                    // inner slot without requiring a physical label.
+                    selected.field_name().is_none() && inner.field_name().is_none()
+                } else if helper.fields.is_empty() {
                     selected.field_name() == name && inner.field_name().is_none()
                 } else {
                     selected.field_name().is_none() && inner.field_name() == name
@@ -638,7 +895,9 @@ fn project_owner(
                     return Err(incomplete());
                 }
                 targets.push(inner.node_id());
-            } else if selected.grammar_id() == field.target && selected.field_name() == name {
+            } else if selected.grammar_id() == field.target
+                && selected.field_name() == direct_certified.then_some(field.name.as_str())
+            {
                 targets.push(selected.node_id());
             } else {
                 return Err(incomplete());
@@ -650,9 +909,29 @@ fn project_owner(
         } else {
             return Err(incomplete());
         }
+        #[cfg(feature = "query")]
+        if !direct_certified
+            || field.repeat.is_some()
+            || field.optional.is_some()
+            || field.transparent.is_some()
+            || selected.field_id().is_none()
+        {
+            carriers.push(CarrierSlot {
+                child: selected.node_id(),
+                name: field.name.clone(),
+                occurrences: first..targets.len(),
+            });
+        }
     }
     validate_observed_fields(document, id, &fields)?;
-    Ok(fields)
+    #[cfg(feature = "query")]
+    // Preserve inner slot order for a shared hidden helper.
+    carriers.sort_by_key(|slot| slot.child);
+    Ok(SelectedFields {
+        targets: fields,
+        #[cfg(feature = "query")]
+        carriers,
+    })
 }
 
 fn validate_observed_fields(
@@ -826,6 +1105,25 @@ mod tests {
         source: &str,
         payload_children: Vec<ParseNode>,
     ) -> AdzeDocument {
+        document_with_table(grammar, source, payload_children, &table())
+    }
+
+    fn document_with_table(
+        grammar: &Grammar,
+        source: &str,
+        payload_children: Vec<ParseNode>,
+        table: &ParseTable,
+    ) -> AdzeDocument {
+        document_with_errors(grammar, source, payload_children, table, 0)
+    }
+
+    fn document_with_errors(
+        grammar: &Grammar,
+        source: &str,
+        payload_children: Vec<ParseNode>,
+        table: &ParseTable,
+        errors: usize,
+    ) -> AdzeDocument {
         let payload = ParseNode {
             symbol: SymbolId(11),
             symbol_id: SymbolId(11),
@@ -844,7 +1142,48 @@ mod tests {
             alias_symbol_id: None,
             children: vec![payload],
         };
-        AdzeDocument::from_parse_result(source, root, 0, "multi_alternative", grammar, &table())
+        AdzeDocument::from_parse_result(source, root, errors, "multi_alternative", grammar, table)
+    }
+
+    #[cfg(feature = "query")]
+    #[test]
+    fn checked_spliced_field_survives_an_empty_numeric_field_table() {
+        use crate::query::{compile_query_for_document, matcher_v2::QueryMatcher};
+        for optional in [true, false] {
+            let mut grammar = direct_grammar();
+            let rules = grammar.rules.get_mut(&SymbolId(11)).unwrap();
+            rules.truncate(1);
+            if optional {
+                rules[0].rhs[0] = Symbol::Optional(Box::new(Symbol::Terminal(SymbolId(1))));
+            }
+            grammar.normalize();
+            let mut table = table();
+            table.field_names.clear();
+            table.symbol_metadata[1].is_named = true;
+            let doc = document_with_table(
+                &grammar,
+                "7",
+                vec![leaf(SymbolId(1), 0, 1, Some("value"))],
+                &table,
+            );
+            let id = node_with_id(&doc, SymbolId(1));
+            let owner = node_with_id(&doc, SymbolId(11));
+            let token = doc.tree().node(id).unwrap();
+            assert_eq!(token.field_name(), Some("value"));
+            assert_eq!(token.field_id(), None);
+            assert!(doc.language().fields().is_empty());
+            let view = doc.field_projection_view(owner, &["value"]).unwrap();
+            assert_eq!(
+                view.nodes("value").map(|n| n.node_id()).collect::<Vec<_>>(),
+                [id]
+            );
+            let query = compile_query_for_document("(Payload value: (num @n))", &doc).unwrap();
+            let matcher = QueryMatcher::new(&query, "", &[]);
+            assert!(matcher.matches_document(&doc).is_empty());
+            let matches = matcher.matches_document_checked(&doc).unwrap();
+            assert_eq!(matches.len(), 1, "optional={optional}");
+            assert_eq!(matches[0].captures[0].node_id, id);
+        }
     }
 
     /// Payload selects the token directly (direct alternatives, or a hidden
@@ -876,6 +1215,215 @@ mod tests {
         document_with(grammar, source, vec![wrapper])
     }
 
+    #[cfg(feature = "query")]
+    #[test]
+    fn legacy_positional_fields_override_physical_tags_in_checked_queries() {
+        use crate::query::{compile_query_for_document, matcher_v2::QueryMatcher};
+        let mut grammar = direct_grammar();
+        let rules = grammar.rules.get_mut(&SymbolId(11)).unwrap();
+        rules.truncate(1);
+        let num = Symbol::Terminal(SymbolId(1));
+        rules[0].rhs = vec![num.clone(), num.clone(), Symbol::Optional(Box::new(num))];
+        rules[0].fields = vec![(FieldId(1), 2)];
+        grammar.normalize();
+        let owners = adze_tablegen::field_projection::for_grammar(&grammar);
+        let plan = plan_for(&grammar, SymbolId(11));
+        let helper = plan.alternatives[0].rhs[2];
+        let mut table = table();
+        table.symbol_metadata[1].is_named = true;
+        let mut doc = document_with_table(
+            &grammar,
+            "78",
+            vec![
+                leaf(SymbolId(1), 0, 1, None),
+                leaf(SymbolId(1), 1, 2, Some("value")),
+                leaf(helper, 2, 2, None),
+            ],
+            &table,
+        );
+        doc.bind_projection_owners(
+            owners,
+            FieldSource::Generated { tagged: false },
+            &BTreeSet::new(),
+        );
+        let id = node_with_id(&doc, SymbolId(11));
+        let view = doc.field_projection_view(id, &["value"]).unwrap();
+        assert_eq!(view.nodes("value").count(), 0);
+        let query = compile_query_for_document("(Payload value: (num @n))", &doc).unwrap();
+        let matcher = QueryMatcher::new(&query, "", &[]);
+        assert_eq!(matcher.matches_document(&doc).len(), 1);
+        assert!(matcher.matches_document_checked(&doc).unwrap().is_empty());
+    }
+
+    #[cfg(feature = "query")]
+    #[test]
+    fn legacy_alternative_without_fields_cannot_recover_a_stale_tag() {
+        use crate::query::{compile_query_for_document, matcher_v2::QueryMatcher};
+        let mut grammar = direct_grammar();
+        let second = &mut grammar.rules.get_mut(&SymbolId(11)).unwrap()[1];
+        second.rhs.insert(0, Symbol::Terminal(SymbolId(1)));
+        second.fields.clear();
+        let owners = adze_tablegen::field_projection::for_grammar(&grammar);
+        let mut table = table();
+        table.symbol_metadata[1].is_named = true;
+        let mut doc = document_with_table(
+            &grammar,
+            "7x",
+            vec![
+                leaf(SymbolId(1), 0, 1, Some("value")),
+                leaf(SymbolId(2), 1, 2, None),
+            ],
+            &table,
+        );
+        doc.bind_projection_owners(
+            owners,
+            FieldSource::Generated { tagged: false },
+            &BTreeSet::new(),
+        );
+        let id = node_with_id(&doc, SymbolId(11));
+        let view = doc.field_projection_view(id, &["value"]).unwrap();
+        assert_eq!(view.nodes("value").count(), 0);
+        let query = compile_query_for_document("(Payload value: (num @n))", &doc).unwrap();
+        let matcher = QueryMatcher::new(&query, "", &[]);
+        assert_eq!(matcher.matches_document(&doc).len(), 1);
+        assert!(matcher.matches_document_checked(&doc).unwrap().is_empty());
+        let unfielded = compile_query_for_document("(Payload (num @n))", &doc).unwrap();
+        assert_eq!(unfielded.matches_document(&doc).unwrap().len(), 1);
+    }
+
+    #[cfg(feature = "query")]
+    #[test]
+    fn legacy_positional_direct_fields_have_no_numeric_tag_requirement() {
+        let mut grammar = direct_grammar();
+        grammar.rules.get_mut(&SymbolId(11)).unwrap().truncate(1);
+        let owners = adze_tablegen::field_projection::for_grammar(&grammar);
+        let mut table = table();
+        table.symbol_metadata[1].is_named = true;
+        let mut doc =
+            document_with_table(&grammar, "7", vec![leaf(SymbolId(1), 0, 1, None)], &table);
+        doc.bind_projection_owners(
+            owners,
+            FieldSource::Generated { tagged: false },
+            &BTreeSet::new(),
+        );
+        let id = node_with_id(&doc, SymbolId(11));
+        let view = doc.field_projection_view(id, &["value"]).unwrap();
+        let expected = view.nodes("value").next().unwrap().node_id();
+        let query =
+            crate::query::compile_query_for_document("(Payload value: (num @n))", &doc).unwrap();
+        let found = query.matches_document(&doc).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].captures[0].node_id, expected);
+    }
+
+    #[test]
+    #[cfg(feature = "query")]
+    fn legacy_recovered_direct_matches_only_the_selected_physical_tag() {
+        use crate::query::compile_query_for_document;
+        let mut grammar = direct_grammar();
+        let rules = grammar.rules.get_mut(&SymbolId(11)).unwrap();
+        rules.truncate(1);
+        rules[0].rhs.push(Symbol::Terminal(SymbolId(1)));
+        let owners = adze_tablegen::field_projection::for_grammar(&grammar);
+        let mut table = table();
+        table.symbol_metadata[1].is_named = true;
+        for tagged in [Some(0), Some(1), None] {
+            let mut doc = document_with_errors(
+                &grammar,
+                "78",
+                (0..2)
+                    .map(|i| {
+                        leaf(
+                            SymbolId(1),
+                            i,
+                            i + 1,
+                            (tagged == Some(i)).then_some("value"),
+                        )
+                    })
+                    .collect(),
+                &table,
+                1,
+            );
+            doc.bind_projection_owners(
+                owners.clone(),
+                FieldSource::Generated { tagged: false },
+                &BTreeSet::new(),
+            );
+            assert_eq!(doc.outcome(), ParseOutcome::Recovered);
+            let query = compile_query_for_document("(Payload value: (num @x))", &doc).unwrap();
+            let found = query.matches_document(&doc).unwrap();
+            assert_eq!(found.len(), usize::from(tagged == Some(0)), "{tagged:?}");
+            if let Some(m) = found.first() {
+                let node = doc.tree().node(m.captures[0].node_id).unwrap();
+                assert_eq!(node.utf8_text().unwrap(), "7");
+            }
+        }
+    }
+
+    #[test]
+    fn out_of_order_legacy_program_projects_in_source_order() {
+        let mut grammar = direct_grammar();
+        let rules = grammar.rules.get_mut(&SymbolId(11)).unwrap();
+        rules.truncate(1);
+        rules[0]
+            .rhs
+            .push(Symbol::Optional(Box::new(Symbol::Terminal(SymbolId(1)))));
+        rules[0].fields.push((FieldId(1), 1));
+        grammar.normalize();
+        let mut owners = adze_tablegen::field_projection::for_grammar(&grammar);
+        let payload = owners
+            .iter_mut()
+            .find(|owner| owner.owner == SymbolId(11))
+            .unwrap();
+        let fields = &mut payload.alternatives[0].fields;
+        fields.sort_by_key(|field| std::cmp::Reverse(field.position));
+        assert_eq!(
+            fields
+                .iter()
+                .map(|field| field.position)
+                .collect::<Vec<_>>(),
+            [1, 0]
+        );
+        let mut table = table();
+        table.symbol_metadata[1].is_named = true;
+        let mut doc = document_with_table(
+            &grammar,
+            "78",
+            vec![
+                leaf(SymbolId(1), 0, 1, Some("value")),
+                leaf(SymbolId(1), 1, 2, Some("value")),
+            ],
+            &table,
+        );
+        doc.bind_projection_owners(
+            owners,
+            FieldSource::Generated { tagged: true },
+            &BTreeSet::new(),
+        );
+        let id = node_with_id(&doc, SymbolId(11));
+        let view = doc.field_projection_view(id, &["value"]).unwrap();
+        let ids: Vec<_> = view.nodes("value").map(|t| t.node_id()).collect();
+        assert_eq!(ids.len(), 2);
+        assert_eq!(doc.tree().node(ids[0]).unwrap().byte_range(), 0..1);
+        assert_eq!(doc.tree().node(ids[1]).unwrap().byte_range(), 1..2);
+        #[cfg(feature = "query")]
+        {
+            let query =
+                crate::query::compile_query_for_document("(Payload value: (num @n)+)", &doc)
+                    .unwrap();
+            let found = query.matches_document(&doc).unwrap();
+            assert_eq!(found.len(), 1);
+            assert_eq!(
+                found[0]
+                    .captures
+                    .iter()
+                    .map(|c| c.node_id)
+                    .collect::<Vec<_>>(),
+                ids
+            );
+        }
+    }
+
     fn node_with_id(document: &AdzeDocument, symbol: SymbolId) -> NodeId {
         (0..document.tree().node_count())
             .map(NodeId::new)
@@ -892,7 +1440,12 @@ mod tests {
     ) -> Result<BTreeMap<String, Vec<NodeId>>, FieldProjectionError> {
         let owners = adze_tablegen::field_projection::for_grammar(grammar);
         let programs = owners.iter().map(|owner| (owner.owner, owner)).collect();
-        project_owner(document, node, plan, direct, &programs)
+        let source = if direct {
+            FieldSource::Generated { tagged: true }
+        } else {
+            FieldSource::Generated { tagged: false }
+        };
+        project_owner(document, node, plan, source, &programs).map(|p| p.targets)
     }
 
     fn plan_for(grammar: &Grammar, owner: SymbolId) -> OwnerProjection {

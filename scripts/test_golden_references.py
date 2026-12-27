@@ -77,10 +77,14 @@ class GoldenReferences(unittest.TestCase):
         self.pair("python", "empty.py")
         self.pair("python", "simple_program.py")
         self.pair("python", "unicode_identifiers.py")
-        for language, count in (("javascript", 1), ("go", 1), ("python", 3)):
+        _, nested, digest = self.pair("python", "deeply_nested.py")
+        for language, count in (("javascript", 1), ("go", 1), ("python", 4)):
             with self.subTest(language=language):
                 result = self.invoke("--check", language)
                 self.assertIn(f"{language}: {count} reference pairs".encode(), result.stdout)
+        nested.unlink()
+        digest.unlink()
+        self.assertIn(b"deeply_nested.sexp", self.invoke("--check", "python", status=1).stderr)
 
     def test_removing_both_files_does_not_shrink_coverage(self):
         self.pair("javascript", "other.js")

@@ -15,6 +15,7 @@ use super::decode_grammar_and_symbols;
 fn decode_alias_sequences(
     lang: &TSLanguage,
     index_to_symbol: &[SymbolId],
+    syntax: &[ParseRule],
 ) -> Vec<Vec<Option<SymbolId>>> {
     let production_count = if lang.production_id_count > 0 {
         lang.production_id_count as usize
@@ -42,11 +43,25 @@ fn decode_alias_sequences(
     } else {
         usize::from(lang.rule_count)
     };
-    if production_count > 100_000 || rules.saturating_mul(stride) > 10_000_000 {
+    // The ABI limits physical storage (productions * stride). Repeating
+    // shared padding per syntax rule could be much larger. In that case
+    // retain every usable alias, bounded by the u8 widths of TS_RULES.
+    let compact = rules.saturating_mul(stride) > 10_000_000;
+    if production_count > 100_000
+        || production_count.saturating_mul(stride) > 10_000_000
+        || (compact && (lang.rules.is_null() || syntax.len() != rules))
+    {
         return Vec::new();
     }
     (0..rules)
         .map(|rule| {
+            let width = if compact {
+                syntax
+                    .get(rule)
+                    .map_or(0, |row| stride.min(usize::from(row.rhs_len)))
+            } else {
+                stride
+            };
             let slot = if lang.rule_count == 0 || lang.production_id_map.is_null() {
                 Some(rule)
             } else {
@@ -55,9 +70,10 @@ fn decode_alias_sequences(
             let Some(row) =
                 slot.and_then(|id| super::productions::alias_row(lang, id, production_count))
             else {
-                return vec![None; stride];
+                return vec![None; width];
             };
             row.iter()
+                .take(width)
                 .map(|&raw| {
                     // Cells are columns. An invalid column can collide
                     // with a real public ID in a sparse language.
@@ -115,7 +131,7 @@ fn decode_parse_table_inner(
     );
     decode_small_states(
         lang,
-        symbol_count,
+        &symbol_metadata,
         tcols,
         rules.len(),
         &mut goto_table,
@@ -130,7 +146,7 @@ fn decode_parse_table_inner(
     let lex_modes = decode_lex_modes(lang);
     let field_names: Vec<String> = grammar.fields.values().cloned().collect();
     grammar.extras = extras.clone();
-    let alias_sequences = decode_alias_sequences(lang, &index_to_symbol);
+    let alias_sequences = decode_alias_sequences(lang, &index_to_symbol, &rules);
 
     let mut table = ParseTable {
         action_table,
@@ -259,10 +275,19 @@ fn decode_parse_rules(
     rules
 }
 
-fn build_reduce_rule_map(rules: &[ParseRule]) -> HashMap<(u16, u8), u16> {
+// A repeated shape cannot identify a syntax rule in an untagged record.
+// Keep ambiguity explicit, including after three or more occurrences.
+type LegacyShapeMap = HashMap<(u16, u8), Option<u16>>;
+
+fn build_reduce_rule_map(rules: &[ParseRule]) -> LegacyShapeMap {
     let mut rid_by_pair = HashMap::with_capacity(rules.len());
     for (i, r) in rules.iter().enumerate() {
-        rid_by_pair.insert((r.lhs.0, r.rhs_len as u8), i as u16);
+        if let Ok(width) = u8::try_from(r.rhs_len) {
+            rid_by_pair
+                .entry((r.lhs.0, width))
+                .and_modify(|match_id| *match_id = None)
+                .or_insert_with(|| u16::try_from(i).ok());
+        }
     }
     rid_by_pair
 }
@@ -273,7 +298,7 @@ fn decode_large_states(
     symbol_count: usize,
     tcols: usize,
     rules: &[ParseRule],
-    rid_by_pair: &HashMap<(u16, u8), u16>,
+    rid_by_pair: &LegacyShapeMap,
     index_to_symbol: &[SymbolId],
     goto_table: &mut [Vec<StateId>],
     extras_set: &mut BTreeSet<SymbolId>,
@@ -311,7 +336,7 @@ fn decode_large_state_cell(
     table_value: u16,
     tcols: usize,
     rules: &[ParseRule],
-    rid_by_pair: &HashMap<(u16, u8), u16>,
+    rid_by_pair: &LegacyShapeMap,
     index_to_symbol: &[SymbolId],
     state_gotos: &mut [StateId],
     extras_set: &mut BTreeSet<SymbolId>,
@@ -325,6 +350,16 @@ fn decode_large_state_cell(
 
     if table_value == 0 {
         return Vec::new();
+    }
+
+    // Native indexed reductions carry a RuleId. They must never go
+    // through the legacy (LHS, arity) shape inference below.
+    if let Some(action) = lang.native_dense_action(table_value) {
+        return if matches!(action, Action::Error) {
+            Vec::new()
+        } else {
+            vec![action]
+        };
     }
 
     // SAFETY: `table_value` is read from trusted TSLanguage action-table data.
@@ -348,7 +383,7 @@ fn decode_large_state_cell(
 
 fn decode_small_states(
     lang: &TSLanguage,
-    symbol_count: usize,
+    symbols: &[adze_glr_core::SymbolMetadata],
     tcols: usize,
     rules_len: usize,
     goto_table: &mut [Vec<StateId>],
@@ -369,7 +404,7 @@ fn decode_small_states(
             state,
             start_offset,
             end_offset,
-            symbol_count,
+            symbols,
             tcols,
             rules_len,
             goto_table,
@@ -385,7 +420,7 @@ fn decode_small_state_pairs(
     state: usize,
     start_offset: usize,
     end_offset: usize,
-    symbol_count: usize,
+    symbols: &[adze_glr_core::SymbolMetadata],
     tcols: usize,
     rules_len: usize,
     goto_table: &mut [Vec<StateId>],
@@ -398,7 +433,15 @@ fn decode_small_state_pairs(
         let action_index = unsafe { *lang.small_parse_table.add(offset + 1) } as usize;
         offset += 2;
 
-        if symbol >= symbol_count || action_index == 0 {
+        let Some(meta) = symbols.get(symbol) else {
+            continue;
+        };
+        if action_index == 0 {
+            // Only an explicit extra pair in row zero can represent
+            // the initial state's self-loop. Other zeros remain absent.
+            if state == 0 && symbol < tcols && meta.is_extra {
+                state_actions[symbol].push(Action::Shift(StateId(0)));
+            }
             continue;
         }
 
@@ -413,6 +456,10 @@ fn decode_small_state_pairs(
 fn decode_small_action(lang: &TSLanguage, action_index: usize, rules_len: usize) -> Option<Action> {
     let action = if action_index == 0xFFFF {
         Action::Accept
+    } else if action_index == 0xFFFE || action_index == 0 {
+        return None;
+    } else if action_index == 0xFFFD {
+        Action::Recover
     } else if action_index & 0x8000 != 0 {
         let encoded_rule_id = (action_index & 0x7FFF).checked_sub(1)?;
         // The production map holds one entry per rule (`rule_count`), so the
@@ -582,7 +629,7 @@ fn infer_legacy_start(table: &ParseTable) -> SymbolId {
 pub(super) fn decode_action(
     action: &TSParseAction,
     rules: &[ParseRule],
-    rid_by_pair: &HashMap<(u16, u8), u16>,
+    rid_by_pair: &LegacyShapeMap,
 ) -> Action {
     // Based on Tree-sitter's encoding, action_type determines the action
     // The TSParseAction struct contains different data depending on action type
@@ -596,38 +643,25 @@ pub(super) fn decode_action(
             Action::Shift(StateId(action.symbol))
         }
         x if x == TSActionTag::Reduce as u8 => {
-            // Normalize Reduce action to proper rule index
-            let direct = action.symbol as usize;
-
-            // Fast path: symbol already a valid rule index and matches child_count
-            let rid: u16 =
-                if direct < rules.len() && (rules[direct].rhs_len as u8) == action.child_count {
-                    // Using rule ID directly from symbol field
-                    action.symbol
-                } else {
-                    // Fallback: legacy TS encoding (symbol = LHS, child_count = rhs_len)
-                    // This happens when symbol is the LHS column index
-                    let key = (action.symbol, action.child_count);
-                    match rid_by_pair.get(&key) {
-                        Some(&rid) => rid,
-                        None => {
-                            debug_assert!(
-                                false,
-                                "Reduce mapping failed: no rule for (lhs={}, rhs_len={})",
-                                action.symbol, action.child_count
-                            );
-                            // In release, use a distinct sentinel past rules.len()
-                            // so later bounds checks catch it deterministically.
-                            u16::MAX
-                        }
-                    }
-                };
-
-            // Short-circuit invalid rule IDs
-            if rid == u16::MAX || (rid as usize) >= rules.len() {
-                Action::Error // Invalid reduce rule
+            // An explicit positional index takes precedence over legacy
+            // shape inference. A missing or ambiguous legacy shape is
+            // unusable in both debug and release builds.
+            let id = if rules
+                .get(usize::from(action.symbol))
+                .is_some_and(|rule| rule.rhs_len == u16::from(action.child_count))
+            {
+                Some(action.symbol)
             } else {
-                Action::Reduce(RuleId(rid))
+                rid_by_pair
+                    .get(&(action.symbol, action.child_count))
+                    .copied()
+                    .flatten()
+            };
+            match id {
+                Some(rule) if rule != u16::MAX && usize::from(rule) < rules.len() => {
+                    Action::Reduce(RuleId(rule))
+                }
+                _ => Action::Error,
             }
         }
         x if x == TSActionTag::Accept as u8 => {
@@ -654,6 +688,59 @@ mod tests {
     use super::*;
     use crate::pure_parser::{ExternalScanner, TREE_SITTER_LANGUAGE_VERSION, TSRule};
     use adze_ir::ProductionId;
+
+    #[test]
+    fn padded_alias_storage_is_expanded_by_rule_width_when_shared() {
+        let mut language = *sparse_language();
+        let mut row = vec![0u16; usize::from(u16::MAX)];
+        row[0] = 2;
+        let rules = [TSRule {
+            lhs: 2,
+            rhs_len: 1,
+            _pad: 0,
+        }; 153];
+        let map = [0u16; 153];
+        let offsets = [0u16];
+        language.production_count = 1;
+        language.production_id_count = 1;
+        language.max_alias_sequence_length = u16::MAX;
+        language.alias_count = 1;
+        language.alias_sequences = row.as_ptr();
+        language.alias_map = offsets.as_ptr();
+        language.production_id_map = map.as_ptr();
+        language.rule_count = rules.len() as u16;
+        language.rules = rules.as_ptr();
+        let symbols = [SymbolId(0), SymbolId(11), SymbolId(77)];
+        let syntax =
+            decode_parse_rules(&language, &adze_ir::Grammar::new("padded".into()), &symbols);
+        let aliases = decode_alias_sequences(&language, &symbols, &syntax);
+        assert_eq!(aliases.len(), 153);
+        assert!(aliases.iter().all(|row| *row == [Some(SymbolId(77))]));
+    }
+
+    #[test]
+    fn legacy_reductions_require_a_unique_shape_or_explicit_rule() {
+        let action = |symbol| TSParseAction {
+            action_type: TSActionTag::Reduce as u8,
+            extra: 0,
+            child_count: 1,
+            dynamic_precedence: 0,
+            symbol,
+        };
+        let row = || ParseRule {
+            lhs: SymbolId(17),
+            rhs_len: 1,
+        };
+        let run = |rules: &[ParseRule], symbol| {
+            decode_action(&action(symbol), rules, &build_reduce_rule_map(rules))
+        };
+        assert_eq!(run(&[row()], 17), Action::Reduce(RuleId(0)));
+        assert_eq!(run(&[row(), row()], 0), Action::Reduce(RuleId(0)));
+        assert_eq!(run(&[row(), row()], 1), Action::Reduce(RuleId(1)));
+        assert_eq!(run(&[row(), row()], 17), Action::Error);
+        assert_eq!(run(&[row(), row(), row()], 17), Action::Error);
+        assert_eq!(run(&[row()], 18), Action::Error);
+    }
 
     /// Sparse-production fixture: FEWER rules than production slots
     /// (`production_id_count = 5 > rule_count = 2`). The map stays
@@ -774,6 +861,10 @@ mod tests {
         assert_eq!(reduce(5), None);
         // Underflowing encode (rule "minus one") and Accept arm are unaffected.
         assert_eq!(decode_small_action(lang, 0x8000, 2), None);
+        assert_eq!(decode_small_action(lang, 0, 2), None);
+        assert_eq!(decode_small_action(lang, 0xFFFD, 2), Some(Action::Recover));
+        assert_eq!(decode_small_action(lang, 0xFFFE, 2), None);
+        assert_eq!(decode_small_action(lang, 0xFFFF, 2), Some(Action::Accept));
         assert_eq!(decode_small_action(lang, 0xFFFF, 2), Some(Action::Accept));
 
         // Executable form of the map-sizing contract: the old

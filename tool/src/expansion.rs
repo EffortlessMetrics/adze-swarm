@@ -28,6 +28,100 @@ fn record_wrapper_token_relation(lexical: &mut LexicalExpansion, wrapper: &str, 
         .insert(wrapper.to_string(), token.to_string());
 }
 
+// Match the macro's named_leaf_binding at the producer. Only a new
+// matcher emitted by this variant can be its discriminant. A reference
+// to another type, including a transform-only leaf, declares no matcher.
+fn variant_leaf_binding<'a>(
+    variant: &Variant,
+    member: &'a Value,
+    lexical: &'a LexicalExpansion,
+    first_new_wrapper: usize,
+) -> Option<(&'a str, &'a str, &'a str)> {
+    let Fields::Named(fields) = &variant.fields else {
+        return None;
+    };
+    if fields.named.len() != 1 || member.get("type")? != "FIELD" {
+        return None;
+    }
+    let content = member.get("content")?;
+    if content.get("type")? != "SYMBOL" {
+        return None;
+    }
+    let field = member.get("name")?.as_str()?;
+    let wrapper = content.get("name")?.as_str()?;
+    let (index, _, token) = lexical.wrappers.get_full(wrapper)?;
+    (index >= first_new_wrapper).then_some((field, wrapper, token))
+}
+
+// A bare named token used more than once stays a syntax rule in the
+// C generator. All reductions of the same terminal in this choice must
+// be declared together. A direct tuple leaf reduces as the choice itself.
+// Keep the matcher distinct from its displayed name (a literal can spell
+// exactly the same thing as a hidden pattern).
+fn variant_leaf_conflicts(
+    choice: &str,
+    members: &[Value],
+    rules: &Map<String, Value>,
+    bindings: &HashMap<(String, String), Vec<String>>,
+    conflicts: &mut Vec<Value>,
+) {
+    let named: HashSet<_> = bindings.values().flatten().map(String::as_str).collect();
+    let mut reductions = IndexMap::<_, indexmap::IndexSet<_>>::new();
+    for member in members {
+        let arm = member
+            .get("content")
+            .filter(|_| member.get("type").is_some_and(|kind| kind == "FIELD"))
+            .unwrap_or(member);
+        let (owner, leaf) = match arm.get("type").and_then(Value::as_str) {
+            Some("SYMBOL") => {
+                let Some(name) = arm.get("name").and_then(Value::as_str) else {
+                    continue;
+                };
+                let Some(body) = rules.get(name) else {
+                    continue;
+                };
+                (name, body)
+            }
+            _ => (choice, arm),
+        };
+        if let Some(kind @ ("STRING" | "PATTERN")) = leaf.get("type").and_then(Value::as_str)
+            && let Some(value) = leaf.get("value").and_then(Value::as_str)
+        {
+            reductions.entry((kind, value)).or_default().insert(owner);
+        }
+    }
+    for group in reductions.into_values() {
+        if group.len() > 1 && group.iter().any(|name| named.contains(name)) {
+            conflicts.push(json!(group));
+        }
+    }
+}
+
+// If both field and displayed kind are shared, the generated extractor
+// needs the wrapper as a discriminant. A unique word token must remain
+// lexical for the C generator. The pure converter retains its wrapper
+// at the ambiguous choice site.
+fn preserve_variant_fields(
+    bindings: HashMap<(String, String), Vec<String>>,
+    rules: &mut Map<String, Value>,
+    word: Option<&str>,
+) {
+    for group in bindings.into_values().filter(|group| group.len() > 1) {
+        for wrapper in group {
+            if Some(wrapper.as_str()) != word
+                && let Some(body) = rules.get_mut(&wrapper)
+                && matches!(
+                    body.get("type").and_then(Value::as_str),
+                    Some("STRING" | "PATTERN")
+                )
+            {
+                let leaf = body.take();
+                *body = json!({"type":"SEQ", "members":[leaf]});
+            }
+        }
+    }
+}
+
 #[cfg(not(debug_assertions))]
 macro_rules! debug_trace {
     ($($arg:tt)*) => {};
@@ -1255,11 +1349,13 @@ fn expand_module(
 
     // Optionally locate the rule annotated with `#[adze::word]`.
     let mut word_rule = None;
+    let mut variant_bindings = Vec::new();
     for c in contents.iter() {
         let (symbol, attrs) = match c {
             Item::Enum(e) => {
                 let mut members: Vec<Value> = vec![];
                 let mut wrapper_conflict_set = vec![];
+                let mut variant_leaves = HashMap::new();
 
                 for v in e.variants.iter() {
                     let variant_path = format!("{}_{}", e.ident, v.ident);
@@ -1273,7 +1369,7 @@ fn expand_module(
                         );
                     }
 
-                    // Generate the variant rule
+                    let first_new_wrapper = lexical.wrappers.len();
                     let inline_rule = gen_struct_or_variant(
                         variant_path.clone(),
                         v.attrs.clone(),
@@ -1305,9 +1401,20 @@ fn expand_module(
                         })
                     };
 
+                    if let Some((field, wrapper, token)) =
+                        variant_leaf_binding(v, &variant_member, lexical, first_new_wrapper)
+                    {
+                        variant_leaves
+                            .entry((field.to_owned(), token.to_owned()))
+                            .or_insert_with(Vec::new)
+                            .push(wrapper.to_owned());
+                    }
                     members.push(variant_member);
                 }
 
+                if !variant_leaves.is_empty() {
+                    variant_bindings.push((e.ident.to_string(), variant_leaves));
+                }
                 if wrapper_conflict_set.len() > 1 {
                     conflicts_list.push(json!(wrapper_conflict_set));
                 }
@@ -1404,7 +1511,21 @@ fn expand_module(
         }
     }
 
-    // source_file rule already inserted above - don't overwrite it!
+    // A third arm may refer to a terminal type declared after the enum.
+    // Resolve every choice against the complete, unmodified matcher map
+    // before turning any of its bindings into syntax wrappers.
+    for (choice, bindings) in &variant_bindings {
+        if let Some(members) = rules_map
+            .get(choice)
+            .and_then(|rule| rule.get("members"))
+            .and_then(Value::as_array)
+        {
+            variant_leaf_conflicts(choice, members, &rules_map, bindings, &mut conflicts_list);
+        }
+    }
+    for (_, bindings) in variant_bindings {
+        preserve_variant_fields(bindings, &mut rules_map, word_rule.as_deref());
+    }
 
     // Add all external tokens to the extras list as well
     // This makes them behave like implicit tokens that can appear anywhere

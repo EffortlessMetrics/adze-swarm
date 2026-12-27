@@ -24,10 +24,20 @@ use std::collections::BTreeMap;
 ///
 /// Compute `first_follow` from the same grammar. The builder augments the
 /// start rule internally and retains unresolved actions for GLR parsing.
+/// Native lex modes use a 16-bit mask. A grammar declaring more than 16
+/// external tokens returns [`GLRError::StateMachine`] before table construction.
 pub fn build_lr1_automaton(
     grammar: &Grammar,
     first_follow: &FirstFollowSets,
 ) -> Result<ParseTable, GLRError> {
+    if grammar.externals.len() > u16::BITS as usize {
+        return Err(GLRError::StateMachine(format!(
+            "grammar '{}' declares {} external scanner slots. The native lex mode mask supports at most {}",
+            grammar.name,
+            grammar.externals.len(),
+            u16::BITS
+        )));
+    }
     let partitions = SymbolPartitions::collect(grammar)?;
     let nonterminal_symbols = &partitions.nonterminal_symbols;
     let eof_symbol = partitions.eof_symbol;

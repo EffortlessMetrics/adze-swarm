@@ -108,11 +108,11 @@ pub fn compile_query_for_document(
             .child_semantics(owner)
             .map(|facts| (None, facts))
             .into_iter()
-            .chain(language.fields().iter().filter_map(move |name| {
+            .chain(
                 language
-                    .field_semantics(owner, name)
-                    .map(|facts| (Some(name.as_str()), facts))
-            }))
+                    .query_owner_fields(owner)
+                    .map(|(name, facts)| (Some(name), facts)),
+            )
             .map(|(field, facts)| Carrier {
                 field,
                 targets: facts.target_kinds.iter().copied(),

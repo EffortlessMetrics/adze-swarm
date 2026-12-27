@@ -5,6 +5,71 @@ use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
 use adze_ir::{Grammar, ProductionId, Rule, Symbol, SymbolId, Token, TokenPattern};
 use std::sync::Arc;
 
+fn lexical_grammar() -> Grammar {
+    let mut grammar = Grammar::new("legacy".to_string());
+    grammar.tokens.insert(
+        SymbolId(2),
+        Token {
+            name: "letter".to_string(),
+            pattern: TokenPattern::String("x".to_string()),
+            fragile: false,
+        },
+    );
+    grammar
+}
+
+#[test]
+fn callback_refuses_invalid_suffix_at_the_first_scalar() {
+    let grammar = lexical_grammar();
+    for (input, span) in [
+        ("xλx", 1..3),
+        ("x \0x", 2..3),
+        ("x\r\n🦀", 3..7),
+        ("x?", 1..2),
+        ("λx", 0..2),
+    ] {
+        let mut seen = Vec::new();
+        let failure = tokenize_and_parse(&grammar, input, |symbol, text, offset| {
+            seen.push((symbol, text.to_owned(), offset));
+        })
+        .unwrap_err();
+        assert!(failure.contains(&format!("{}..{}", span.start, span.end)));
+        if span.start == 0 {
+            assert!(seen.is_empty());
+        } else {
+            assert_eq!(seen, [(SymbolId(2), "x".to_owned(), 0)]);
+        }
+    }
+}
+
+#[test]
+fn a_contextual_empty_match_cannot_consume_a_scalar() {
+    let mut grammar = lexical_grammar();
+    // This matches no empty input but has a zero-width match before a word.
+    grammar.tokens.insert(
+        SymbolId(1),
+        Token {
+            name: "boundary".to_string(),
+            pattern: TokenPattern::Regex(r"\b".to_string()),
+            fragile: false,
+        },
+    );
+    let mut lexer = GLRLexer::new(&grammar, "xλx".to_string()).unwrap();
+    for _ in 0..2 {
+        let tokens = lexer.tokenize_all();
+        assert_eq!(tokens.len(), 1);
+        assert_eq!(tokens[0].text, "x");
+        assert_eq!(tokens[0].byte_offset, 0);
+        assert_eq!(lexer.invalid_span(), Some((1, 3)));
+        lexer.reset();
+        assert_eq!(lexer.invalid_span(), None);
+    }
+
+    let mut seen = Vec::new();
+    tokenize_and_parse(&grammar, "x x", |_, _, offset| seen.push(offset)).unwrap();
+    assert_eq!(seen, [0, 2]);
+}
+
 #[test]
 fn test_arithmetic_with_lexer() {
     let mut grammar = Grammar::new("arithmetic".to_string());

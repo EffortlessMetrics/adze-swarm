@@ -139,6 +139,131 @@ projections disagree and syntax cannot distinguish them, it returns a
 missing reduction identity error. The older infallible adapter for
 hand-built subtrees leaves an unresolved alias absent.
 
+### Native action tables and metadata
+
+Each generated reduction selects a syntax rule. Two rules can share a
+production slot even when their left sides and widths differ. The parser
+reads the left side and width from `TS_RULES[rule_id]`, then follows
+`PRODUCTION_ID_MAP[rule_id]` to the field and alias rows. The displayed
+alias is independent of the child's grammar symbol. The same position
+can have both a field and an alias.
+
+An uncompressed Rust module can store a prefix of single-action states
+in a rectangular table. A terminal cell indexes a versioned action array.
+Index zero means no action. Its reserved record describes the layout and
+the last usable index. Reductions carry zero-based rule IDs. A nonterminal
+cell contains the destination state directly.
+
+From the first conflict or fork onward, every state uses pairs of columns
+and values. Modules built with compression use this format throughout.
+Repeated columns retain competing actions. The automaton orders shifts
+before reductions. Deterministic LR follows the first action, while
+streaming GLR can reduce a prefix or an empty list before shifting the
+same lookahead. A list starter elsewhere in the grammar cannot decide
+that conflict. Its public symbol ID can also differ from its column.
+
+Reduction values carry a tagged one-based rule number.
+An explicit zero shift for a declared extra in state
+zero keeps that initial loop distinct from an absent pair. The generator
+checks an independently supplied compressed stream against the automaton.
+It rejects stale rule ordering, missing or duplicate column owners,
+incomplete ACTION and GOTO rows, displaced EOF columns, stale scanner
+slots, conflicting uses of a shared field slot and alias vectors whose
+length differs from the normalized rule width before writing parser
+output. Raw LR diagnostics include expected terminal columns, including
+external terminals. They omit automatically skipped extras and GOTO
+columns in both layouts. Shared alias rows can have wide padding.
+The decoder can discard padding beyond each rule's arity when expanding
+those rows.
+
+A single-token nonterminal extra makes its leaves eligible in each lexer
+mode. Its synthetic self-loop does not replace the GOTO for that column.
+Use one token pattern per alternative. A multi-token sequence is refused
+because skipping each part separately would also accept incomplete input.
+An external extra retains the terminal flag, extra flag and self-loops,
+including the one in state zero. The tool registers wrapped external leaves
+before constructing the automaton. Callers supplying their own automaton
+must declare those leaves as extras so that shifts and scanner slots agree.
+Native lex modes have a 16-bit scanner mask. More than 16 external tokens
+are refused before the tool constructs the automaton.
+Use distinct terminals for skipped input and required syntax. The native
+builder refuses to emit a parser when an extra also shifts to a new state.
+In each state the scanner mask and lex mode must enable exactly the
+external tokens usable as lookahead. This also applies to executable
+tables supplied without a grammar snapshot. Extra bits can change which
+token a scanner returns. For example, parsing `a!` can require the external
+`!` as lookahead to reduce the prefix `a` before shifting `!`. The
+automaton builder also checks the 16-slot limit. The two low-level mode
+helpers return an empty vector for a wider mask.
+
+The downstream test uses a stateless LR scanner with both a
+required token and a skipped token, alongside a controlled lexer for a
+separate external terminal.
+Scanner state across calls and divergent GLR branches remains Experimental
+under #931.
+
+Run `cargo test --locked -p adze-tool --test native_dense_actions -- --nocapture`
+for the downstream build. It compares generated dense, mixed and compressed
+modules, including reordered alternatives, sparse IDs, extras and both sides
+of a conflict. A separate grammar checks the field and alias on a third
+child before and after grammar serialization and repeated normalization.
+Raw untagged action records retain their compatibility reader.
+When it needs a left-side and width lookup, the match must be unique.
+
+The generated streaming parser requires the original state-to-lexer-mode
+mapping. External masks alone cannot identify a mode. The same language
+can number two modes in either order. Both orderings must parse with their
+own mapping and refuse a missing mapping before calling the lexer.
+
+The Python streaming example illustrates why retained syntax matters.
+For `def foo(\n` the parser reports `Failed` at byte 9. Finishing an inline
+function needs at least four more tokens, for example `):x\n`, beyond the
+three insertions allowed at one position. A synthetic identifier at EOF
+does not represent the function. With the closing `)` present, recovery
+retains the original `def`, name and parameters, and links three missing
+nodes at byte 10. Adding `:`, then `x`, then a newline takes the missing
+count from three to zero. Only the complete input yields a typed function.
+
+#### Rule and metadata consumers
+
+| Boundary | Identity check |
+| --- | --- |
+| IR and builder | [Normalization](../explanations/symbol-normalization.md#positional-fields-and-aliases) and wrapper desugaring rebuild the derived rule map. Shared metadata never implies shared syntax. |
+| Automaton and writer | The reduction uses the dense rule index. Native generation compares the rule array, the automaton's grammar snapshot when supplied, and both derived maps before encoding actions. |
+| Generated identity and LR | The checked entry requires a complete map. LR reads the syntax row first. Only a legacy language without a rule array uses the production-indexed left side and width. |
+| Decoder and streaming | The decoder rebuilds grammar rules in order, reads field and alias rows by slot, and keeps reductions indexed by syntax rule. The streaming projection follows the driver's rule on each reduction. The rule width alone cannot reconstruct arbitrary RHS symbols. |
+| Synthetic language adapters | A lex-function-free GLR caller without a declared or table start still has a legacy slot-zero start heuristic. It does not choose a generated reduction. #897 owns the remaining adapter. |
+
+## Source positions in generated documents
+
+When a native parse produces a document, its diagnostics and selected tree
+share a temporary index of line starts. LF advances the zero-based row.
+Columns count bytes, including CR and tab. The index clamps offsets at EOF.
+The document retains the resulting points and the immutable source. Reading a
+node or diagnostic does not build a new index.
+
+`bash scripts/check-generated-views.sh` counts index builds and indexed bytes
+for generated LR and streaming GLR documents. It checks every node and
+diagnostic against an independent byte count on complete and failed parses
+and on a recovered streaming parse. These counts cover line indexing only.
+Lexing, copying the source into the snapshot and rendering excerpts do
+separate work.
+
+To inspect construction costs locally, run
+
+```sh
+cargo test --locked -p adze --no-default-features \
+  --features pure-rust,glr,runtime-e2e,serialization --lib \
+  flat_document_phases_preserve_one_index_and_shared_clone_storage -- --nocapture
+```
+
+The test reports nine-sample medians for a wide tree and a chain. Each
+has 4,097 nodes and 12,288 source bytes. Timings separate line indexing,
+flat records, traversal with parent checks, 256 snapshot clones, dropping
+those clones and dropping the last owner. They exclude parsing, fixture
+setup and source snapshot creation. This instrumented test gates counts,
+structure and shared storage. Its timings are advisory.
+
 ## Entry-point inventory
 
 | Entry point | Owner/status | Notes |
@@ -173,6 +298,14 @@ boundaries remain:
   lex-fn-less synthetic languages. It is explicitly dispatched, never
   a silent fallback, but it is a second GLR implementation: #897 owns
   deleting or feature-gating it when its callers are migrated.
+  Both projections run the same compatibility adapter. Only a clean
+  token stream can reach EOF. The first invalid scalar stops the parse
+  at its UTF-8 byte range, even after a valid prefix. A zero-width
+  boundary assertion cannot consume a character or mask a real token.
+  Callers of `GLRLexer::tokenize_all` must check `invalid_span()` before
+  accepting the returned prefix. `tokenize_and_parse` returns an error
+  with that byte range after delivering any preceding tokens. Discard
+  the partial parse on error.
 - `parser_v4` remains as the document/`ParseNode` substrate. Deleting
   it is not dispatch work; #897 owns any further consolidation.
 - `runtime2` remains an experimental, dev-only proving ground. Its non-claim
@@ -279,8 +412,11 @@ cargo test --locked -p adze --no-default-features --features pure-rust,glr,incre
 cargo test --locked -p adze-golden-tests --lib --features python-grammar python_
 ```
 
-Only the [three saved Python projections](../../golden-tests/README.md#inspect-python-fixture-coverage)
-are strict goldens. Legacy parse skips do not count as successful parses.
+The [Python fixture guide](../../golden-tests/README.md#inspect-python-fixture-coverage)
+lists the strict goldens and their comparison commands. Legacy parse skips
+do not count as successful parses. Within delimiters, whitespace is a grammar
+extra. For example, at the end of `def foo(\n` the parser expects a closing
+parenthesis or a parameter name.
 
 ## Proof
 

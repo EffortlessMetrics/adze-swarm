@@ -11,14 +11,14 @@ owned_seams = [
     "runtime/tests/generated_grammar_matrix.rs",
     "tablegen/tests/error_roundtrip_fail.rs",
     "tablegen/tests/external_scanner_integration.rs",
-    "tablegen/tests/fixtures/lex_mode_lookahead/build.rs",
     "tablegen/tests/fixtures/lex_mode_lookahead/external_grammar.rs",
-    "tablegen/tests/fixtures/lex_mode_lookahead/lib.rs",
     "tablegen/tests/helpers_util_tests.rs",
-    "tablegen/tests/lex_mode_lookahead_1186.rs",
     "tablegen/tests/test_e2e_grammars.rs",
 ]
 shared_seams = [
+    "tablegen/tests/fixtures/lex_mode_lookahead/build.rs",
+    "tablegen/tests/fixtures/lex_mode_lookahead/lib.rs",
+    "tablegen/tests/lex_mode_lookahead_1186.rs",
     "tablegen/src/helpers.rs",
     "scripts/check-cookbook.py",
     "docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md",

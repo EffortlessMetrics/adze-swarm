@@ -1,0 +1,25 @@
+schema_version = "2.0"
+id = "adze.slice.897.legacy-lexer.v1"
+generation = 1
+source_issue = "issue:897"
+design_reference = "ADZE-SPEC-0012#single-engine-dispatch"
+change_class = "behavior_change"
+claim_boundary = "Share the no-lexer compatibility token stream and finish boundary. Refuse invalid suffixes through the callback and both projections with UTF-8 byte offsets. Contextual empty matches cannot consume input."
+non_goals = ["No API rename, generated route, precedence, external scanner, recovery policy or support tier change."]
+return_conditions = ["Recheck lexer progress, first invalid scalar, route observations and the generated conflict fixture if dispatch or token recognition changes."]
+owned_seams = ["runtime/src/glr_lexer.rs","runtime/tests/test_glr_lexer_integration.rs"]
+shared_seams = ["runtime/src/__private.rs","runtime/tests/generated_engine_execution.rs","docs/reference/parser-engine-ownership.md"]
+forbidden_seams = ["glr-core","runtime/src/glr_parser.rs","runtime/src/glr_streaming_runtime.rs","macro","tool",".github/workflows"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#single-engine-dispatch"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

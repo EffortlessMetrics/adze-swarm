@@ -1,0 +1,41 @@
+schema_version = "2.0"
+id = "adze.slice.1191.projected-extra-fields.v1"
+generation = 1
+source_issue = "issue:1191"
+design_reference = "ADZE-SPEC-0013#checked-query-matching"
+change_class = "behavior_change"
+claim_boundary = "Anchor named siblings across punctuation, search for nonempty repetitions before the empty match and compare the selected generated fields across document consumers."
+non_goals = ["No new query syntax, wrapper traversal, grammar change, second parse, upstream parity or release claim."]
+return_conditions = ["Recheck field assignment, extra order, anchor and repetition controls after changing the matcher or the selected syntax producer."]
+owned_seams = ["runtime/tests/projection_equivalence/trivia.rs"]
+shared_seams = [
+    ".allow/spec-system/slices/adze-870-projection-matrix-v1.toml",
+    "runtime/src/query/matcher_v2.rs",
+    "runtime/tests/projection_equivalence.rs",
+    "runtime/tests/query_differential.rs",
+    "runtime/tests/ts_compat_imported_selected_tree.rs",
+    "runtime/tests/upstream_query_independent_matrix.rs",
+    "docs/reference/query-compatibility.md",
+]
+forbidden_seams = ["runtime/src/pure_parser", "runtime/src/document", "tool", "tablegen", "docs/status/SUPPORT_TIERS.md", "policy/release-graph.toml"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0013#checked-query-matching"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0003#canonical-parse-product"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#shared-language-schema"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

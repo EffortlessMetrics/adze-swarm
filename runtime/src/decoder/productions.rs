@@ -77,7 +77,7 @@ fn decode_rule_rhs(
 
 /// The native ABI stores a complete fixed-width row per production slot.
 /// Use the same checked bounds for rule reconstruction and alias presentation.
-pub(super) fn alias_row(
+pub(crate) fn alias_row(
     lang: &TSLanguage,
     production_index: usize,
     production_count: usize,

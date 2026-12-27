@@ -17,6 +17,7 @@ mod grammar_analysis;
 mod grammar_docs;
 mod grammar_output;
 mod grammar_source;
+mod parse_diagnostics;
 mod runner_cache;
 mod runner_cache_io;
 mod runner_cache_store;
@@ -582,11 +583,12 @@ pure-rust = ["adze/pure-rust"]
     // Create build.rs
     let build_rs = r#"use std::path::PathBuf;
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo::rustc-check-cfg=cfg(adze_unsafe_attrs)");
     println!("cargo:rerun-if-changed=src/lib.rs");
     println!("cargo:rerun-if-changed=src/grammar.rs");
-    adze_tool::build_parsers(&PathBuf::from("src/lib.rs"));
+    adze_tool::try_build_parsers(&PathBuf::from("src/lib.rs"))?;
+    Ok(())
 }
 "#;
 
@@ -1103,6 +1105,10 @@ fn watch_and_build(path: &Path, output: Option<PathBuf>) -> Result<()> {
     }
 }
 
+/// The whole user-facing contract of `adze parse --dynamic`. The guide in
+/// book/src/guide/dynamic-loading.md quotes this text and a test compares them.
+const DYNAMIC_PARSE_UNAVAILABLE: &str = "Dynamic parse mode is unavailable: `adze parse --dynamic` is not implemented and no grammar library was loaded. Parse statically with `adze parse <grammar.rs> <input>` instead.";
+
 fn parse_file(
     grammar: &Path,
     input: &Path,
@@ -1111,10 +1117,8 @@ fn parse_file(
     _symbol: &str,
 ) -> Result<()> {
     if dynamic {
-        anyhow::bail!(
-            "{}",
-            "Dynamic parse mode is unavailable: `adze parse --dynamic` is not implemented and no grammar library was loaded. Parse statically with `adze parse <grammar.rs> <input>` instead.".red()
-        );
+        // Refuse before touching either path. No profile contains a loader.
+        anyhow::bail!("{}", DYNAMIC_PARSE_UNAVAILABLE.red());
     }
 
     log::debug!(
@@ -1175,6 +1179,7 @@ fn parse_file_static_tree(grammar: &Path, input: &Path) -> Result<()> {
 
     let mut rendered = String::new();
     render_selected_tree(root, 0, None, &mut rendered);
+    parse_diagnostics::write_tree_diagnostics(&document, std::io::stderr().lock())?;
     print!("{rendered}");
     Ok(())
 }
@@ -1346,7 +1351,11 @@ fn run_static_parse_runner_uncached(
     fs::write(runner.path().join("build.rs"), &spec.build_rs)?;
     fs::write(src_dir.join("main.rs"), &spec.main_rs)?;
 
-    eprintln!("compiling temporary parse runner (first run may take a while)...");
+    use std::io::Write as _;
+    let _ = writeln!(
+        std::io::stderr().lock(),
+        "compiling temporary parse runner (first run may take a while)..."
+    );
     let invocation = runner_invocation::RunnerInvocation {
         program: "cargo".into(),
         args: vec![
@@ -1785,11 +1794,12 @@ adze-tool = {tool_dependency}
 fn parse_runner_build_rs(grammar: &Path) -> String {
     let grammar = rust_string_literal(&grammar.display().to_string());
     format!(
-        r#"fn main() {{
+        r#"fn main() -> Result<(), Box<dyn std::error::Error>> {{
     let grammar = std::path::PathBuf::from({grammar});
     println!("cargo::rustc-check-cfg=cfg(adze_unsafe_attrs)");
     println!("cargo:rerun-if-changed={{}}", grammar.display());
-    adze_tool::build_parsers(&grammar);
+    adze_tool::try_build_parsers(&grammar)?;
+    Ok(())
 }}
 "#
     )
@@ -2089,6 +2099,13 @@ mod generated_runner_argv_tests;
 #[cfg(test)]
 mod tests {
     use super::toml_basic_string_literal;
+
+    #[test]
+    fn temporary_runner_propagates_generation_errors_to_cargo() {
+        let script = super::parse_runner_build_rs(std::path::Path::new("grammar é.rs"));
+        assert!(script.contains("adze_tool::try_build_parsers(&grammar)?;"));
+        assert!(!script.contains("adze_tool::build_parsers("));
+    }
 
     #[test]
     fn claim_staging_dir_never_deletes_colliding_paths() {

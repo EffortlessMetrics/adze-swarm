@@ -287,8 +287,8 @@ fn main() {
         println!("test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s");
     } else if args == ["run","--example","parse","--","1 + 2 * 3"] {
         println!("Add(Number(1), (), Mul(Number(2), (), Number(3)))");
-    } else if args == ["run","--example","parse","--","1 + @"] {
-        eprintln!("unexpected token \"@\", expected one of: number at 1:5 (bytes 4..5)\n1 + @\n    ^");
+    } else if args == ["run","--quiet","--example","parse","--","1 + @"] {
+        eprintln!("unexpected token \"@\", expected one of: number at 1:5 (bytes 4..5)\n1 + @\n    ^\nunexpected end of input, expected one of: number at 1:6 (bytes 5..5)\n1 + @\n     ^");
         std::process::exit(1);
     } else { panic!("unexpected argv: {args:?}"); }
 }
@@ -1131,7 +1131,7 @@ fn test_run_with_prior_install_init_journals_writes_single_multi_journal_receipt
         r#"fn main() {
         match std::env::args().nth(1).as_deref() {
             Some("1 + 2 * 3") => println!("Add(Number(1), (), Mul(Number(2), (), Number(3)))"),
-            Some("1 + @") => {eprintln!("unexpected token \"@\", expected one of: number at 1:5 (bytes 4..5)\n1 + @\n    ^"); std::process::exit(1);}
+            Some("1 + @") => {eprintln!("unexpected token \"@\", expected one of: number at 1:5 (bytes 4..5)\n1 + @\n    ^\nunexpected end of input, expected one of: number at 1:6 (bytes 5..5)\n1 + @\n     ^"); std::process::exit(1);}
             _ => panic!("wrong argument"),
         }
     }"#,
@@ -1261,7 +1261,7 @@ test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
                 "starter-parse-invalid",
                 1,
                 "",
-                "    Running `target/debug/examples/parse '1 + @'`\nunexpected token \"@\", expected one of: number at 1:5 (bytes 4..5)\n1 + @\n    ^\n",
+                "unexpected token \"@\", expected one of: number at 1:5 (bytes 4..5)\n1 + @\n    ^\nunexpected end of input, expected one of: number at 1:6 (bytes 5..5)\n1 + @\n     ^\n",
             ),
         ]
     }
@@ -1273,13 +1273,6 @@ test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 
         for newline in ["\n", "\r\n"] {
             let mut commands = starter_commands();
-            // Cargo progress and a long target path can fill the entire
-            // 240-character view before the parser prints its diagnostic.
-            commands[2].stderr = format!(
-                "  Finished {}\n{}error: process exited with status 1\n",
-                "🦀".repeat(260),
-                commands[2].stderr
-            );
             for command in &mut commands {
                 command.stdout = command.stdout.replace('\n', newline);
                 command.stderr = command.stderr.replace('\n', newline);
@@ -1301,7 +1294,7 @@ test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
             let json = serde_json::to_value(receipt).unwrap();
             assert_eq!(
                 json["commands"][2]["stderr_excerpt"],
-                "unexpected token \"@\", expected one of: number at 1:5 (bytes 4..5)\n1 + @\n    ^"
+                "unexpected token \"@\", expected one of: number at 1:5 (bytes 4..5)\n1 + @\n    ^\nunexpected end of input, expected one of: number at 1:6 (bytes 5..5)\n1 + @\n     ^"
             );
             assert_eq!(json["commands"][2]["exit_code"], 1);
             assert_eq!(json["commands"][2]["success"], false);
@@ -1375,6 +1368,15 @@ test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
         for wrong in [
             "downloaded 1024 bytes from server".to_owned(),
             "expected one of: number".to_owned(),
+            original.split("unexpected end").next().unwrap().to_owned(),
+            original.replace("5..5", "4..5"),
+            original.replace("1:6", "1:5"),
+            original.replace("     ^", "    ^"),
+            original.trim_end().to_owned(),
+            format!("other failure\n{original}"),
+            format!("  Finished {}\n{original}", "🦀".repeat(260)),
+            format!("{original}error: unrelated failure\n"),
+            original.repeat(2),
             original.replace("4..5", "3..4"),
             original.replace("    ^", "   ^"),
             original.replace("1 + @\n", "2 + @\n"),

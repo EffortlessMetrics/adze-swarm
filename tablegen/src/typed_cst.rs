@@ -157,8 +157,14 @@ impl<'a> TypedCstGenerator<'a> {
     }
 
     fn root_constructor(&self, specs: &BTreeMap<SymbolId, WrapperSpec>) -> TokenStream {
-        let source_file_id = self.grammar.find_symbol_by_name("source_file");
-        let Some(spec) = source_file_id.and_then(|id| specs.get(&id)) else {
+        // A scanner ID may carry an unrelated rule label in handwritten IR.
+        // Only a rule with this name can own the root constructor.
+        let Some(spec) = self
+            .grammar
+            .all_rules()
+            .filter_map(|rule| specs.get(&rule.lhs))
+            .find(|spec| spec.kind_name == "source_file")
+        else {
             return quote! {};
         };
 
@@ -178,8 +184,19 @@ impl<'a> TypedCstGenerator<'a> {
         let mut used_idents = BTreeSet::new();
         let field_target_terminals = schema_field_terminals(schema);
 
-        for (symbol_id, name) in &self.grammar.rule_names {
-            if name.starts_with('_') {
+        let scanner_kinds: BTreeMap<_, _> = self
+            .grammar
+            .externals
+            .iter()
+            .map(|external| (external.symbol_id, external.kind_name(self.grammar)))
+            .collect();
+        for (symbol_id, label) in &self.grammar.rule_names {
+            let scanner = scanner_kinds.get(symbol_id).copied();
+            let name = scanner.unwrap_or(label);
+            if name.starts_with('_')
+                || (scanner.is_none()
+                    && self.grammar.rules.get(symbol_id).is_some_and(Vec::is_empty))
+            {
                 continue;
             }
 
@@ -188,7 +205,7 @@ impl<'a> TypedCstGenerator<'a> {
                 WrapperSpec {
                     declared_external: false,
                     ident: unique_type_ident(name, "SyntaxNode", *symbol_id, &mut used_idents),
-                    kind_name: name.clone(),
+                    kind_name: name.to_owned(),
                 },
             );
         }
@@ -240,17 +257,18 @@ impl<'a> TypedCstGenerator<'a> {
             .collect();
         externals.sort_by_key(|external| external.symbol_id);
         for external in externals {
+            let name = external.kind_name(self.grammar);
             specs
                 .entry(external.symbol_id)
                 .or_insert_with(|| WrapperSpec {
                     declared_external: true,
                     ident: unique_type_ident(
-                        &format!("{}_token", external.name),
+                        &format!("{name}_token"),
                         "Token",
                         external.symbol_id,
                         &mut used_idents,
                     ),
-                    kind_name: external.name.clone(),
+                    kind_name: name.to_owned(),
                 });
         }
 
