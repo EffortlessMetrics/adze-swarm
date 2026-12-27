@@ -590,6 +590,23 @@ impl<'a> Programs<'a> {
             .filter(|kind| kind.is_supertype() && !kind.is_visible())
         {
             let id = kind.symbol_id();
+            // A genuine multi-child production names the whole field.
+            // Its width is independently checked against the producer;
+            // preserve that nominal edge and its sibling fields. Nested
+            // supertypes do not opt into the one-hop substitution either.
+            let targets = language.subtypes(id);
+            if programs.owners.get(&id).is_some_and(|owner| {
+                owner
+                    .alternatives
+                    .iter()
+                    .any(|rule| rule.rhs.len() != 1 || !rule.fields.is_empty())
+            }) || targets.iter().any(|child| {
+                language
+                    .symbol(*child)
+                    .is_some_and(|kind| !kind.is_visible() || kind.is_supertype())
+            }) {
+                continue;
+            }
             // LR elides a hidden unary production. Streaming GLR keeps
             // its node. The same concrete child is eligible in both only
             // when the producer's full set of alternatives proves it.
@@ -597,7 +614,6 @@ impl<'a> Programs<'a> {
             let Some(owner) = programs.owners.get(&id) else {
                 continue;
             };
-            let targets = language.subtypes(id);
             let mut observed = BTreeSet::new();
             if owner.alternatives.len() == targets.len()
                 && owner.alternatives.iter().all(|rule| {

@@ -252,6 +252,45 @@ fn external_subtype_keeps_ordinary_sibling_handles() {
 }
 
 #[test]
+fn compound_declaration_keeps_its_nominal_edge_and_sibling() {
+    macro_rules! check {
+        ($module:ident, $engine:expr) => {{
+            assert_eq!(
+                engine_dispatch_for_language($module::START_IDENTITY.language),
+                $engine
+            );
+            for (input, pos) in [("1a!", 2), ("!", 0)] {
+                let doc = $module::parse_document(input).unwrap();
+                assert_eq!(doc.outcome(), ParseOutcome::Complete);
+                let root = doc.tree().root();
+                doc.validate_fields_strict_at(root.node_id()).unwrap();
+                let owner = $module::syntax::source_file(&doc).unwrap();
+                let tail = owner.tail().unwrap();
+                assert_eq!(tail.text(), Some("!"));
+                assert_eq!(tail.byte_range(), Some(pos..pos + 1));
+                let view = doc
+                    .field_projection_view(owner.node_id(), &["part", "tail"])
+                    .unwrap();
+                assert_eq!(view.nodes("tail").next().unwrap().node_id(), tail.node_id());
+                let mut projected = view.nodes("part");
+                if pos > 0 {
+                    let part = root.child(0).unwrap();
+                    assert_eq!(part.kind_name(), Some("_value"));
+                    assert_eq!(part.field_name(), Some("part"));
+                    assert_eq!(part.byte_range(), 0..pos);
+                    assert_eq!(part.child_count(), 2);
+                    assert_eq!(projected.next().unwrap().node_id(), part.node_id());
+                }
+                assert!(projected.next().is_none());
+            }
+        }};
+    }
+    check!(dense_compound, EngineDispatch::DeterministicLr);
+    #[cfg(feature = "glr")]
+    check!(paired_compound, EngineDispatch::StreamingGlr);
+}
+
+#[test]
 fn hidden_owner_requires_exact_alternatives() {
     use adze::__private::parse_document_with_descriptor_v2_and_identity;
     macro_rules! check {

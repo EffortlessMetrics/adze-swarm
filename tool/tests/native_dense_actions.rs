@@ -103,6 +103,7 @@ serde_json = "1"
             "visibility::normalized_supertype_fields_preserve_cardinality",
             "visibility::hoisted_binding_keeps_the_inner_slot",
             "visibility::external_subtype_keeps_ordinary_sibling_handles",
+            "visibility::compound_declaration_keeps_its_nominal_edge_and_sibling",
             "test_mixed_field_bindings",
             "test_mixed_field_rejections",
             "test_mixed_lexical_selection",

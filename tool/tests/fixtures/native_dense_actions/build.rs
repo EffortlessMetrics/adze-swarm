@@ -573,9 +573,51 @@ fn external_supertype() {
     build_parser(grammar, BuildOptions::default()).unwrap();
 }
 
+fn compound_supertypes() {
+    for (name, conflict) in [("dense_compound", false), ("paired_compound", true)] {
+        let mut builder = adze_ir::builder::GrammarBuilder::new(name)
+            .token("digits", "/[0-9]+/")
+            .token("letters", "/[a-z]+/")
+            .token("bang", "!")
+            .rule("source_file", vec!["_value", "bang"])
+            .rule("source_file", vec!["bang"])
+            .rule("_value", vec!["number", "name"])
+            .rule("number", vec!["digits"])
+            .rule("name", vec!["letters"])
+            .supertype("_value")
+            .start("source_file");
+        if conflict {
+            builder = builder.rule("number", vec!["digits"]);
+        }
+        let mut grammar = builder.build();
+        grammar.fields.insert(FieldId(1), "part".into());
+        grammar.fields.insert(FieldId(2), "tail".into());
+        let root = grammar.start_symbol().unwrap();
+        let owners = grammar.rules.get_mut(&root).unwrap();
+        owners[0].fields.extend([(FieldId(1), 0), (FieldId(2), 1)]);
+        owners[1].fields.push((FieldId(2), 0));
+        let generated = build_parser(
+            grammar,
+            BuildOptions {
+                compress_tables: conflict,
+                ..BuildOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            generated.build_stats.conflict_cells,
+            usize::from(conflict),
+            "{name}"
+        );
+        assert!(!generated.parser_code.contains("fn part_number"));
+        assert!(!generated.parser_code.contains("fn part_name"));
+    }
+}
+
 fn main() {
     hidden_supertypes();
     external_supertype();
+    compound_supertypes();
     enum RankSite {
         Whole,
         Nested,

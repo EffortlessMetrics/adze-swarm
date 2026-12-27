@@ -42,6 +42,9 @@ generated!(dense_hoisted);
 #[cfg(feature = "glr")]
 generated!(paired_hoisted);
 generated!(scanner_super);
+generated!(dense_compound);
+#[cfg(feature = "glr")]
+generated!(paired_compound);
 mod visibility;
 generated!(paired);
 generated!(dense_rev);

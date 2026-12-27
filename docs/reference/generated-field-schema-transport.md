@@ -146,14 +146,18 @@ invoke a scanner. This shape check provides no scanner callback support.
 The [generated consumer](../../tool/tests/fixtures/native_dense_actions/visibility.rs)
 checks two ways the engines represent the same value. LR can omit the
 hidden node. Streaming GLR can retain both the declared wrapper and its
-supertype. The raw tree preserves those differences. Checked projection
-requires one unfielded, visible child per supertype alternative and the
-exact set of recorded subtypes. It follows only the recorded slots. A
-missing or stale alternative prevents the checked cast even if the parser
+supertype. The raw tree preserves those differences. Selecting a concrete
+child requires one unfielded, visible child per supertype alternative
+and the exact set of recorded subtypes. The field projection follows only
+recorded slots. A missing or stale unary alternative prevents the checked cast even if the parser
 consumed the entire input. Use `try_cast` to distinguish this condition
 from a different root kind. This contract uses the alternative identities
 in projection revision four or later. It provides no general traversal
-through arbitrary nested supertypes or compound productions.
+through arbitrary nested supertypes or compound productions. For a
+compound declaration such as `_value → number name`, the original
+field refers to that whole node. Fields on its siblings remain usable
+whether or not the selected alternative contains `_value`. The query
+examples above use named alternatives.
 
 ## Reading generated list and enum fields
 
