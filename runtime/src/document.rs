@@ -3,6 +3,7 @@
 //! A document snapshot owns source, syntax, language, diagnostics and
 //! ambiguity facts. Cloning a document shares that immutable snapshot.
 
+pub use crate::glr_parser::AmbiguitySummary;
 use crate::parser_v4::ParseNode;
 use adze_glr_core::{ParseTable, SymbolMetadata as TableSymbolMetadata};
 use std::sync::Arc;
@@ -350,7 +351,7 @@ impl AdzeDocument {
     /// The alpha document path records summaries only when generated
     /// `parse_document()` routes through the true-GLR runtime. Conflict-free
     /// documents return an empty slice.
-    pub fn ambiguities(&self) -> &[crate::glr_parser::AmbiguitySummary] {
+    pub fn ambiguities(&self) -> &[AmbiguitySummary] {
         &self.snapshot.ambiguities
     }
 

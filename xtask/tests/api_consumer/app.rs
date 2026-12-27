@@ -63,6 +63,7 @@ fn check_error(error: &ParseError, span: std::ops::Range<usize>) {
     ));
 }
 
+#[allow(deprecated)]
 fn main() {
     // Existing code can still name these accidental implementation helpers
     // after the documentation cleanup. There is no stable metrics API.

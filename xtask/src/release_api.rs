@@ -134,9 +134,11 @@ impl Policy {
             .and_then(|s| s.split_once(" = "))
             .and_then(|(_, target)| target.split_ascii_whitespace().next())
             .and_then(lookup);
-        let in_hidden_module = path
-            .match_indices("::")
-            .any(|(at, _)| hidden_modules.contains(&path[..at]));
+        // A glob re-export inside a module is listed at the module's own path.
+        let in_hidden_module = hidden_modules.contains(path)
+            || path
+                .match_indices("::")
+                .any(|(at, _)| hidden_modules.contains(&path[..at]));
         let extra = if krate == "adze" && !line.starts_with("hidden-") && !in_hidden_module {
             None
         } else {
