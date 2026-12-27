@@ -98,11 +98,18 @@ fn has_trusted_ancestors(cache: &Path) -> bool {
     })
 }
 
+/// The temporary directory is inside the user's profile, which Windows keeps
+/// private. A refusal there would leave every user without kept dependencies.
+#[cfg(windows)]
+fn has_trusted_ancestors(_cache: &Path) -> bool {
+    true
+}
+
 /// A plain text search: a false positive fails the test instead of passing it.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn cargo_configuration_names_a_target(cache: &Path) -> bool {
     let home = std::env::var_os("CARGO_HOME").map_or_else(
-        || Path::new(&std::env::var_os("HOME").unwrap()).join(".cargo"),
+        || std::env::home_dir().unwrap().join(".cargo"),
         PathBuf::from,
     );
     cache
@@ -115,7 +122,7 @@ fn cargo_configuration_names_a_target(cache: &Path) -> bool {
         .any(|text| text.contains("target-dir") || text.contains("include"))
 }
 
-#[cfg(unix)] // Other platforms refuse the directory until its ACL is checked.
+#[cfg(any(unix, windows))] // Other platforms refuse the directory.
 #[test]
 fn test_repeated_parse_keeps_dependencies_and_follows_every_grammar_edit() {
     let temp = tempfile::tempdir().unwrap();

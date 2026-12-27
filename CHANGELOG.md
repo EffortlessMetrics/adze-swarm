@@ -32,8 +32,7 @@ for publication and install verification.
   and the nullable start flag.
 
 ### Added
-- On Linux and macOS, `adze parse` keeps its compiled dependencies between
-  runs. It still rebuilds the parser from the current grammar each time. See
+- `adze parse` keeps its compiled dependencies between runs. It still rebuilds the parser from the current grammar each time. See
   [static runner builds](./cli/README.md#static-runner-builds-and-cache-admission)
   for the location, the size limit and how to turn it off (#1067).
 - `GrammarLexer::try_next_token` distinguishes end of input from a byte that

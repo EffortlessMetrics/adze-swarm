@@ -198,7 +198,7 @@ fn cargo_config_files() -> Vec<PathBuf> {
     };
     let cargo_home = match std::env::var_os("CARGO_HOME") {
         Some(home) => Some(cwd.join(home)),
-        None => std::env::var_os("HOME").map(|home| Path::new(&home).join(".cargo")),
+        None => std::env::home_dir().map(|home| home.join(".cargo")),
     };
     cwd.ancestors()
         .map(|dir| dir.join(".cargo"))

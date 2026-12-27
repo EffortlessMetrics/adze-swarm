@@ -25,6 +25,8 @@ mod runner_cache_store;
 mod runner_custody;
 mod runner_invocation;
 mod runner_output;
+#[cfg(windows)]
+mod runner_private_root_windows;
 #[cfg(target_os = "linux")]
 mod runner_process;
 mod runner_protocol;
