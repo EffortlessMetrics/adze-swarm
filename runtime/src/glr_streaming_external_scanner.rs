@@ -15,14 +15,13 @@
 //! threads one snapshot per GLR branch: fork clones it, only shifting
 //! branches commit post-scan state, and rejected branches drop theirs (#931).
 
-#![cfg(all(feature = "glr", feature = "pure-rust", feature = "external_scanners"))]
+#![cfg(all(feature = "glr", feature = "pure-rust"))]
 
 use adze_glr_core::LexMode;
 use adze_glr_core::driver::{BranchExternalScanner, ExternalScannerSnapshot};
 use adze_glr_core::ts_lexer::NextToken;
-use core::ffi::c_void;
 
-use crate::lex::TsLexer;
+use crate::external_scanner::generated::{LanguageScanner, MAX_STATE_BYTES, StateError};
 use crate::pure_parser::TSLanguage;
 
 /// Maximum bytes captured by a single generated-scanner snapshot.
@@ -30,7 +29,7 @@ use crate::pure_parser::TSLanguage;
 /// Bounds snapshot values carried by this wrapper. A serialize callback must
 /// respect this buffer capacity; an excessive reported length is an error.
 /// This limit does not bound memory owned internally by a scanner callback.
-pub const MAX_GENERATED_SCANNER_SNAPSHOT_BYTES: usize = 1024;
+pub const MAX_GENERATED_SCANNER_SNAPSHOT_BYTES: usize = MAX_STATE_BYTES;
 
 /// Structured failure from a single generated external-scanner invocation.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -58,7 +57,8 @@ pub enum StreamingExternalScanError {
         /// Byte offset where scanning started.
         pos: usize,
     },
-    /// The scanner produced a zero-width token.
+    /// Reserved. Zero-width tokens are accepted because a scanner uses them
+    /// for indentation and omitted terminators.
     #[error("external scanner produced a zero-width token at byte {pos}")]
     ZeroWidth {
         /// Byte offset where scanning started.
@@ -80,28 +80,38 @@ pub enum StreamingExternalScanError {
     RestoreUnsupported,
 }
 
+impl From<StateError> for StreamingExternalScanError {
+    fn from(error: StateError) -> Self {
+        match error {
+            StateError::TooLarge(len) => Self::SnapshotTooLarge {
+                len,
+                max: MAX_STATE_BYTES,
+            },
+            StateError::Unsupported => Self::SnapshotUnsupported,
+        }
+    }
+}
+
 /// Persistent generated external scanner state for streaming lexing.
 pub struct GeneratedExternalStreamingScanner<'a> {
-    language: &'a TSLanguage,
-    scanner_instance: *mut c_void,
+    scanner: LanguageScanner<'a>,
+    /// First state too large to keep. The driver cannot report it.
+    oversized: std::cell::Cell<Option<usize>>,
 }
 
 impl<'a> GeneratedExternalStreamingScanner<'a> {
     /// Create a scanner wrapper for the given generated language.
     pub fn new(language: &'a TSLanguage) -> Self {
-        let scanner_instance = language
-            .external_scanner
-            .create
-            .map(|create| unsafe { create() })
-            .unwrap_or(core::ptr::null_mut());
-
         Self {
-            language,
-            scanner_instance,
+            scanner: LanguageScanner::new(language),
+            oversized: std::cell::Cell::new(None),
         }
     }
 
     /// Scan at `pos` when `valid_symbols` is the union mask from active GLR stacks.
+    ///
+    /// A scanner can also recognize a token at the end of the input, and a
+    /// token can be zero bytes wide.
     pub fn scan_at(
         &mut self,
         input: &str,
@@ -109,53 +119,29 @@ impl<'a> GeneratedExternalStreamingScanner<'a> {
         valid_symbols: &[bool],
         _mode: LexMode,
     ) -> Result<Option<NextToken>, StreamingExternalScanError> {
-        let scan_fn = self
-            .language
-            .external_scanner
-            .scan
-            .ok_or(StreamingExternalScanError::MissingScannerFn)?;
-
-        if pos >= input.len() {
+        if self.scanner.language().external_scanner.scan.is_none() {
+            return Err(StreamingExternalScanError::MissingScannerFn);
+        }
+        if pos > input.len() {
             return Ok(None);
         }
-
-        if !valid_symbols.iter().any(|valid| *valid) {
+        if !valid_symbols.contains(&true) {
             return Err(StreamingExternalScanError::NoValidSymbols { pos });
         }
-
-        let ts_valid_symbols = to_tree_sitter_valid_symbols(valid_symbols);
-        let source = input.as_bytes();
-        let start = pos;
-        let token = scan_once(
-            self.language,
-            scan_fn,
-            self.scanner_instance,
-            source,
-            start,
-            &ts_valid_symbols,
-        )?;
-
-        let Some((external_index, end)) = token else {
-            return Err(StreamingExternalScanError::NoProgress { pos: start });
-        };
-
-        if end <= start {
-            return Err(StreamingExternalScanError::ZeroWidth { pos: start });
-        }
-
-        let driver_index = external_index.saturating_sub(1) as usize;
-        if !valid_symbols.get(driver_index).copied().unwrap_or(false) {
+        let token = self
+            .scanner
+            .scan(input.as_bytes(), pos, valid_symbols)
+            .ok_or(StreamingExternalScanError::NoProgress { pos })?;
+        if valid_symbols.get(token.slot) != Some(&true) {
             return Err(StreamingExternalScanError::InvalidSymbol {
-                symbol: external_index,
-                pos: start,
+                symbol: u16::try_from(token.slot + 1).unwrap_or(u16::MAX),
+                pos,
             });
         }
-
-        let kind = map_external_symbol(self.language, external_index);
         Ok(Some(NextToken {
-            kind: kind as u32,
-            start: start as u32,
-            end: end as u32,
+            kind: u32::from(self.scanner.column(token.slot)),
+            start: token.start as u32,
+            end: token.end as u32,
         }))
     }
 
@@ -167,27 +153,7 @@ impl<'a> GeneratedExternalStreamingScanner<'a> {
     /// Present hooks receive the original instance pointer, including null
     /// when the language does not allocate an instance.
     pub fn snapshot(&self) -> Result<Vec<u8>, StreamingExternalScanError> {
-        let hooks = &self.language.external_scanner;
-        let serialize = match (hooks.serialize, hooks.deserialize) {
-            (Some(serialize), Some(_)) => serialize,
-            (None, None) if hooks.create.is_none() && self.scanner_instance.is_null() => {
-                return Ok(Vec::new());
-            }
-            _ => return Err(StreamingExternalScanError::SnapshotUnsupported),
-        };
-        let mut buffer = [0u8; MAX_GENERATED_SCANNER_SNAPSHOT_BYTES];
-        // SAFETY: The language's callback accepts its original instance pointer
-        // (possibly null) and must write at most this buffer's capacity. The
-        // post-call length check validates the report; it cannot prevent an
-        // unsafe callback from violating its write-bound contract.
-        let len = unsafe { serialize(self.scanner_instance, buffer.as_mut_ptr()) } as usize;
-        if len > buffer.len() {
-            return Err(StreamingExternalScanError::SnapshotTooLarge {
-                len,
-                max: buffer.len(),
-            });
-        }
-        Ok(buffer[..len].to_vec())
+        self.scanner.save().map_err(Into::into)
     }
 
     /// Roll the scanner back to a previously captured branch snapshot.
@@ -198,43 +164,33 @@ impl<'a> GeneratedExternalStreamingScanner<'a> {
     /// excessive lengths and unavailable restoration; only the hookless,
     /// unallocated empty-state convention is a no-op.
     pub fn restore(&mut self, snapshot: &[u8]) -> Result<(), StreamingExternalScanError> {
-        if snapshot.len() > MAX_GENERATED_SCANNER_SNAPSHOT_BYTES {
-            return Err(StreamingExternalScanError::SnapshotTooLarge {
-                len: snapshot.len(),
-                max: MAX_GENERATED_SCANNER_SNAPSHOT_BYTES,
-            });
-        }
-        let Some(deserialize) = self.language.external_scanner.deserialize else {
-            if self.language.external_scanner.create.is_none()
-                && self.language.external_scanner.serialize.is_none()
-                && self.scanner_instance.is_null()
-                && snapshot.is_empty()
-            {
-                return Ok(());
-            }
-            return Err(StreamingExternalScanError::RestoreUnsupported);
-        };
-        let buffer = if snapshot.is_empty() {
-            core::ptr::null()
-        } else {
-            snapshot.as_ptr()
-        };
-        // SAFETY: The callback accepts its original instance pointer (possibly
-        // null). Empty snapshots use the null-buffer, zero-length reset
-        // convention. Otherwise the original snapshot outlives the call and
-        // the hook contract bounds reads by the passed length.
-        unsafe {
-            deserialize(self.scanner_instance, buffer, snapshot.len() as u32);
-        }
-        Ok(())
+        self.scanner.restore(snapshot).map_err(|error| match error {
+            StateError::Unsupported => StreamingExternalScanError::RestoreUnsupported,
+            too_large => too_large.into(),
+        })
+    }
+
+    /// Why a recognized token was refused, if its state could not be kept.
+    pub(crate) fn state_failure(&self) -> Option<StreamingExternalScanError> {
+        self.oversized
+            .get()
+            .map(|len| StateError::TooLarge(len).into())
     }
 }
 
 impl BranchExternalScanner for GeneratedExternalStreamingScanner<'_> {
     fn snapshot(&self) -> Option<ExternalScannerSnapshot> {
-        GeneratedExternalStreamingScanner::snapshot(self)
-            .ok()
-            .map(ExternalScannerSnapshot::new)
+        match self.scanner.save() {
+            Ok(state) => Some(ExternalScannerSnapshot::new(state)),
+            Err(error) => {
+                if let StateError::TooLarge(len) = error
+                    && self.oversized.get().is_none()
+                {
+                    self.oversized.set(Some(len));
+                }
+                None
+            }
+        }
     }
     fn restore(&mut self, snapshot: &ExternalScannerSnapshot) -> bool {
         GeneratedExternalStreamingScanner::restore(self, snapshot.as_bytes()).is_ok()
@@ -250,20 +206,6 @@ impl BranchExternalScanner for GeneratedExternalStreamingScanner<'_> {
     }
 }
 
-impl Drop for GeneratedExternalStreamingScanner<'_> {
-    fn drop(&mut self) {
-        if !self.scanner_instance.is_null()
-            && let Some(destroy) = self.language.external_scanner.destroy
-        {
-            // SAFETY: `scanner_instance` was created by the language `create` hook
-            // and is destroyed exactly once here.
-            unsafe {
-                destroy(self.scanner_instance);
-            }
-        }
-    }
-}
-
 /// Build a `Driver::parse_streaming` external-scanner closure for a generated language.
 pub fn make_generated_external_streaming_scanner<'a>(
     language: &'a TSLanguage,
@@ -271,123 +213,12 @@ pub fn make_generated_external_streaming_scanner<'a>(
     GeneratedExternalStreamingScanner::new(language)
 }
 
-fn map_external_symbol(language: &TSLanguage, external_index: u16) -> u16 {
-    if language.external_scanner.symbol_map.is_null() {
-        return external_index;
-    }
-
-    // SAFETY: Tree-sitter external scanners use 1-based indices into `symbol_map`.
-    unsafe {
-        *language
-            .external_scanner
-            .symbol_map
-            .add(external_index as usize)
-    }
-}
-
-fn to_tree_sitter_valid_symbols(valid_symbols: &[bool]) -> Vec<bool> {
-    let mut ts_valid = vec![false; valid_symbols.len() + 1];
-    for (idx, valid) in valid_symbols.iter().enumerate() {
-        ts_valid[idx + 1] = *valid;
-    }
-    ts_valid
-}
-
-fn scan_once(
-    _language: &TSLanguage,
-    scan_fn: unsafe extern "C" fn(*mut c_void, *mut c_void, *const bool) -> bool,
-    scanner_instance: *mut c_void,
-    source: &[u8],
-    pos: usize,
-    valid_symbols: &[bool],
-) -> Result<Option<(u16, usize)>, StreamingExternalScanError> {
-    #[repr(C)]
-    struct Backing<'a> {
-        input: &'a [u8],
-        pos: usize,
-        mark: usize,
-    }
-
-    unsafe extern "C" fn lookahead(lex: *mut TsLexer) -> u32 {
-        unsafe {
-            if lex.is_null() || (*lex).data.is_null() {
-                return 0;
-            }
-            let backing = &*((*lex).data as *const Backing);
-            if backing.pos < backing.input.len() {
-                backing.input[backing.pos] as u32
-            } else {
-                0
-            }
-        }
-    }
-
-    unsafe extern "C" fn advance(lex: *mut TsLexer, skip: bool) {
-        unsafe {
-            if lex.is_null() || (*lex).data.is_null() {
-                return;
-            }
-            let backing = &mut *((*lex).data as *mut Backing);
-            if backing.pos < backing.input.len() {
-                backing.pos += 1;
-                if !skip {
-                    backing.mark = backing.pos;
-                }
-            }
-        }
-    }
-
-    unsafe extern "C" fn mark_end(lex: *mut TsLexer) {
-        unsafe {
-            if lex.is_null() || (*lex).data.is_null() {
-                return;
-            }
-            let backing = &mut *((*lex).data as *mut Backing);
-            backing.mark = backing.pos;
-        }
-    }
-
-    let mut backing = Backing {
-        input: &source[pos..],
-        pos: 0,
-        mark: 0,
-    };
-    let mut ts_lexer = TsLexer {
-        lookahead,
-        advance,
-        mark_end,
-        result_symbol: u16::MAX,
-        data: &mut backing as *mut _ as *mut c_void,
-    };
-
-    // SAFETY: `scan_fn` is the generated external scanner. `valid_symbols` is a
-    // live slice for the duration of the call. `scanner_instance` may be null when
-    // the grammar does not allocate scanner state.
-    let ok = unsafe {
-        scan_fn(
-            scanner_instance,
-            &mut ts_lexer as *mut _ as *mut c_void,
-            valid_symbols.as_ptr(),
-        )
-    };
-
-    if !ok || ts_lexer.result_symbol == u16::MAX || ts_lexer.result_symbol == 0 {
-        return Ok(None);
-    }
-
-    let end = if backing.mark > 0 {
-        pos + backing.mark
-    } else {
-        pos + backing.pos
-    };
-
-    Ok(Some((ts_lexer.result_symbol, end)))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lex::TsLexer;
     use crate::pure_parser::{ExternalScanner, SyncPtr, TSParseAction, TSRule};
+    use core::ffi::c_void;
     use core::ptr;
 
     unsafe extern "C" fn stub_scan_fn(
@@ -835,7 +666,7 @@ mod tests {
     }
 
     fn counter_of(scanner: &GeneratedExternalStreamingScanner) -> u32 {
-        assert!(!scanner.scanner_instance.is_null());
-        unsafe { *(scanner.scanner_instance as *const u32) }
+        assert!(!scanner.scanner.instance.is_null());
+        unsafe { *(scanner.scanner.instance as *const u32) }
     }
 }

@@ -1,3 +1,4 @@
+use super::c_scanner::{CScanner, ScannerBuild};
 #[cfg(debug_assertions)]
 use super::open_builder_debug_file;
 use super::vector_fields::{PreparedFields, VectorOrigins};
@@ -18,6 +19,7 @@ pub(super) struct BuildPipeline {
     options: BuildOptions,
     grammar_name: String,
     vectors: VectorOrigins,
+    c_scanner: Option<CScanner>,
 }
 
 // The table owns its own copy of all retained source expressions.
@@ -36,6 +38,7 @@ pub(super) struct GeneratedParser {
     directory: PathBuf,
     source: Vec<u8>,
     artifacts: Option<(BuildPipeline, BuildTable)>,
+    c_scanner: Option<CScanner>,
 }
 
 impl GeneratedParser {
@@ -56,6 +59,9 @@ impl GeneratedParser {
                 self.result.parser_path
             )
         })?;
+        if let Some(scanner) = &self.c_scanner {
+            scanner.compile(&self.directory)?;
+        }
         Ok(self.result)
     }
 }
@@ -73,6 +79,7 @@ impl BuildPipeline {
             grammar,
             options,
             vectors: VectorOrigins::default(),
+            c_scanner: None,
         };
         // Imported IR can exceed both the name domain and the native
         // scanner width. Preserve the builder's typed registry failure
@@ -89,6 +96,18 @@ impl BuildPipeline {
         let mut pipeline = Self::new(grammar, options)?;
         pipeline.vectors = vectors;
         Ok(pipeline)
+    }
+
+    /// Use the grammar's C scanner if one of the directories has it.
+    pub(super) fn with_c_scanner(
+        mut self,
+        directories: &[PathBuf],
+        build: ScannerBuild,
+    ) -> Result<Self> {
+        if !self.grammar.externals.is_empty() {
+            self.c_scanner = CScanner::find(directories, &self.grammar_name, build)?;
+        }
+        Ok(self)
     }
 
     pub(super) fn run(self) -> Result<BuildResult> {
@@ -151,6 +170,7 @@ impl BuildPipeline {
             result,
             directory,
             source,
+            c_scanner: self.c_scanner.take(),
             artifacts: self.options.emit_artifacts.then_some((self, table)),
         })
     }
@@ -444,7 +464,8 @@ impl BuildPipeline {
         parse_table: &ParseTable,
         first_follow: &FirstFollowSets,
     ) -> Result<TokenStream> {
-        let builder = AbiLanguageBuilder::new(&self.grammar, parse_table);
+        let builder = AbiLanguageBuilder::new(&self.grammar, parse_table)
+            .with_c_scanner(self.c_scanner.is_some());
         if self.options.compress_tables {
             use adze_tablegen::compress::TableCompressor;
 

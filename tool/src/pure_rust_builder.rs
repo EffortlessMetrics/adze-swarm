@@ -69,6 +69,8 @@ macro_rules! debug_file_writeln {
 }
 
 mod build_pipeline;
+mod c_scanner;
+pub(crate) use c_scanner::ScannerBuild;
 mod declared_inline;
 mod vector_fields;
 
@@ -298,8 +300,12 @@ pub fn build_parser_from_grammar_js(
     // Keep this aligned with `build_parser_from_json` until that optimizer
     // behavior is fixed.
 
-    // Build the parser
-    build_parser(grammar, options)
+    // Upstream repositories keep `src/scanner.c` beside grammar.js.
+    let directory = grammar_js_path.parent().unwrap_or(Path::new(""));
+    let directories = [directory.join("src"), directory.to_path_buf()];
+    build_pipeline::BuildPipeline::new(grammar, options)
+        .and_then(|pipeline| pipeline.with_c_scanner(&directories, ScannerBuild::Scanner))
+        .and_then(build_pipeline::BuildPipeline::run)
         .with_context(|| format!("building grammar from {}", grammar_js_path.display()))
 }
 
@@ -310,7 +316,13 @@ pub fn build_parser_from_grammar_js(
 pub fn build_parser_for_crate(root_file: &Path, options: BuildOptions) -> Result<Vec<BuildResult>> {
     let file = crate::load_grammar_file(root_file, |_, _| {})
         .with_context(|| format!("loading Rust grammar from {}", root_file.display()))?;
-    build_crate_grammars(root_file, file.output(), Some(root_file), options)
+    build_crate_grammars(
+        root_file,
+        file.output(),
+        Some(root_file),
+        options,
+        ScannerBuild::Scanner,
+    )
 }
 
 /// Build parsers from an already expanded Rust source file.
@@ -337,7 +349,7 @@ pub fn build_parser_from_expanded_file(
         );
         return Err(crate::ToolError::from(error).into());
     }
-    build_crate_grammars(root_file, file, None, options)
+    build_crate_grammars(root_file, file, None, options, ScannerBuild::Scanner)
 }
 
 struct MissingModule<'a>(Option<&'a syn::ItemMod>);
@@ -356,11 +368,12 @@ impl<'ast> syn::visit::Visit<'ast> for MissingModule<'ast> {
 pub(crate) fn build_parser_for_crate_with_inputs(
     root_file: &Path,
     options: BuildOptions,
+    scanner: ScannerBuild,
     on_inputs: impl FnOnce(&crate::GrammarInputs) -> Result<()>,
 ) -> Result<Vec<BuildResult>> {
     let traced = crate::load_grammar_file_with_inputs(root_file);
     on_inputs(&traced.inputs)?;
-    build_crate_grammars(root_file, &traced.file?, Some(root_file), options)
+    build_crate_grammars(root_file, &traced.file?, Some(root_file), options, scanner)
 }
 
 fn build_crate_grammars(
@@ -368,7 +381,20 @@ fn build_crate_grammars(
     file: &syn::File,
     source_root: Option<&Path>,
     options: BuildOptions,
+    scanner: ScannerBuild,
 ) -> Result<Vec<BuildResult>> {
+    // The C backend also looks in the package's `src` directory.
+    let mut directories: Vec<_> = root_file
+        .parent()
+        .map(Path::to_path_buf)
+        .into_iter()
+        .collect();
+    if let Some(package) = std::env::var_os("CARGO_MANIFEST_DIR") {
+        let sources = Path::new(&package).join("src");
+        if !directories.contains(&sources) {
+            directories.push(sources);
+        }
+    }
     // Validate every module first. An unsupported declaration in the last
     // module must not replace the working parser for the first one.
     let declarations = crate::grammar_values(&file.items, source_root)
@@ -379,6 +405,7 @@ fn build_crate_grammars(
         .into_iter()
         .map(|(module, value)| {
             build_pipeline::BuildPipeline::from_json(&value, options.clone())
+                .and_then(|pipeline| pipeline.with_c_scanner(&directories, scanner))
                 .map_err(|error| with_leaf_location(error, module, source_root, &value))
         })
         .collect::<Result<Vec<_>>>()
