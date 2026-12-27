@@ -401,6 +401,9 @@ impl TableCompressor {
     /// [`crate::eof_accepts_or_reduces`] does not infer this case.
     /// A nonempty start can require reductions before its first shift.
     /// Such a prefix must reach a token shift on the same lookahead.
+    /// When neither original check succeeds, this additional search
+    /// returns a compression error after 262,144 queued operations
+    /// across all lookaheads. The diagnostic names the token column.
     ///
     /// ```
     /// use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
@@ -485,12 +488,13 @@ impl TableCompressor {
 
             let mut reachable = has_token_shift || eof_ok;
             if !reachable {
+                let mut budget = validation::PREFIX_WORK_LIMIT;
                 for &column in token_indices {
                     if column != eof_idx
                         && state0_actions
                             .get(column)
                             .is_some_and(|cell| !cell.is_empty())
-                        && validation::can_shift_after_reductions(parse_table, column)?
+                        && validation::can_shift_after_reductions(parse_table, column, &mut budget)?
                     {
                         reachable = true;
                         break;

@@ -15,12 +15,21 @@ fn row<'a, T>(data: &'a [T], offsets: &[u16], state: usize) -> Result<&'a [T]> {
         .ok_or_else(|| TableGenError::InvalidTable(format!("invalid compressed row {state}")))
 }
 
+// An ordinary table has at most 65,535 explicitly encoded actions.
+// Bound the extra prefix search independently of grammar-provided
+// widths. The direct shift and nullable EOF checks require no search.
+pub(super) const PREFIX_WORK_LIMIT: usize = 262_144;
+
 /// State zero can reduce an empty prefix before the first token of a
 /// *nonempty* start. Keep the lookahead fixed and require a real shift.
 /// This check only runs when there is no direct shift or nullable EOF.
-pub(super) fn can_shift_after_reductions(table: &ParseTable, column: usize) -> Result<bool> {
+pub(super) fn can_shift_after_reductions(
+    table: &ParseTable,
+    column: usize,
+    budget: &mut usize,
+) -> Result<bool> {
     use adze_ir::{StateId, SymbolId};
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::{BTreeMap, BTreeSet, VecDeque, btree_map::Entry};
 
     // A stack at byte zero is represented by its top state and predecessor
     // edges. A pending reduction waits for a path of exactly rhs_len edges.
@@ -35,15 +44,26 @@ pub(super) fn can_shift_after_reductions(table: &ParseTable, column: usize) -> R
         Reduce(StateId, SymbolId, u16),
     }
 
+    // Limit total queued events across lookaheads, before growing either
+    // the agenda or the predecessor graph. One short cycle can otherwise
+    // combine every distinct rule LHS with every possible u16 pop length.
+    let mut enqueue = |agenda: &mut VecDeque<Work>, event| -> Result<()> {
+        *budget = budget.checked_sub(1).ok_or_else(|| TableGenError::Compression(format!(
+            "initial reduction search exceeded {PREFIX_WORK_LIMIT} steps at token column {column}"
+        )))?;
+        agenda.push_back(event);
+        Ok(())
+    };
     let start = StateId(0);
     let mut tops = BTreeMap::from([(start, Top::default())]);
-    let mut work = vec![Work::Read(start)];
+    let mut work = VecDeque::new();
+    enqueue(&mut work, Work::Read(start))?;
     let valid = |state: StateId| {
         state.0 != u16::MAX
             && usize::from(state.0) < table.state_count
             && usize::from(state.0) < table.action_table.len()
     };
-    while let Some(step) = work.pop() {
+    while let Some(step) = work.pop_front() {
         match step {
             Work::Read(state) => {
                 let Some(cell) = table
@@ -59,7 +79,7 @@ pub(super) fn can_shift_after_reductions(table: &ParseTable, column: usize) -> R
                         Action::Shift(dest) if valid(dest) => return Ok(true),
                         Action::Reduce(id) => {
                             if let Some(rule) = table.rules.get(usize::from(id.0)) {
-                                work.push(Work::Reduce(state, rule.lhs, rule.rhs_len));
+                                enqueue(&mut work, Work::Reduce(state, rule.lhs, rule.rhs_len))?;
                             }
                         }
                         _ => {}
@@ -70,14 +90,17 @@ pub(super) fn can_shift_after_reductions(table: &ParseTable, column: usize) -> R
                 let Some(next) = table.goto(base, lhs).filter(|state| valid(*state)) else {
                     continue;
                 };
-                let top = tops.entry(next).or_insert_with(|| {
-                    work.push(Work::Read(next));
-                    Top::default()
-                });
+                let top = match tops.entry(next) {
+                    Entry::Vacant(entry) => {
+                        enqueue(&mut work, Work::Read(next))?;
+                        entry.insert(Top::default())
+                    }
+                    Entry::Occupied(entry) => entry.into_mut(),
+                };
                 if top.predecessors.insert(base) {
                     // An existing reduction can now pop through this new edge.
                     for &(symbol, remaining) in &top.waiting {
-                        work.push(Work::Reduce(base, symbol, remaining));
+                        enqueue(&mut work, Work::Reduce(base, symbol, remaining))?;
                     }
                 }
             }
@@ -86,7 +109,7 @@ pub(super) fn can_shift_after_reductions(table: &ParseTable, column: usize) -> R
                 let top = tops.entry(state).or_default();
                 if top.waiting.insert((lhs, remaining)) {
                     for &base in &top.predecessors {
-                        work.push(Work::Reduce(base, lhs, remaining));
+                        enqueue(&mut work, Work::Reduce(base, lhs, remaining))?;
                     }
                 }
             }

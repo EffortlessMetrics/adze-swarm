@@ -386,6 +386,47 @@ fn nested_fork_after_an_empty_prefix_is_refused_before_expansion() {
 }
 
 #[test]
+fn cyclic_empty_prefix_cannot_expand_unbounded_pop_requests() {
+    let (grammar, mut table, col) = empty_prefix();
+    let [Action::Reduce(empty)] = table.action_table[0][col].as_slice() else {
+        unreachable!()
+    };
+    let empty = *empty;
+    let lhs = table.rules[usize::from(empty.0)].lhs;
+    let next = usize::from(table.goto(StateId(0), lhs).unwrap().0);
+    table.goto_table[next] = table.goto_table[0].clone();
+    // Both columns explore the same self-edge and one wide pop. Each
+    // finishes below the limit alone. Starting a second column must not
+    // reset the search allowance.
+    let spare = grammar
+        .tokens
+        .iter()
+        .find(|(_, t)| t.name == "spare")
+        .unwrap()
+        .0;
+    let other = table.symbol_to_index[spare];
+    let wide = adze_ir::RuleId(table.rules.len().try_into().unwrap());
+    table.rules.push(adze_glr_core::ParseRule {
+        lhs: adze_ir::SymbolId(100),
+        rhs_len: u16::MAX,
+    });
+    for column in [col, other] {
+        table.action_table[0][column] = vec![Action::Reduce(empty)];
+        table.action_table[next][column] = vec![Action::Reduce(empty), Action::Reduce(wide)];
+    }
+    let col = col.max(other);
+    let result =
+        TableCompressor::new().compress(&table, &collect_token_indices(&grammar, &table), false);
+    let error = result.err().expect("bounded prefix admission").to_string();
+    assert!(
+        error.contains("initial reduction")
+            && error.contains("262144")
+            && error.contains(&format!("column {col}")),
+        "{error}"
+    );
+}
+
+#[test]
 fn invalid_initial_fork_is_refused_before_state_zero_diagnostics() {
     let (mut table, _) = pair();
     let eof = table.symbol_to_index[&table.eof_symbol];
