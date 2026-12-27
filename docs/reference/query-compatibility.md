@@ -71,7 +71,8 @@ compilation rejects `(Expr_Add (Expr)+ @side)`.
 A generated parser nests helper rules for repetitions, and a rule can be hidden
 by a leading underscore or by being a supertype. As in Tree-sitter, a pattern
 does not see such a rule. Its children count as children of the nearest shown
-ancestor and take over its field. So `(array (number) @n)` on `[1, 2, 3]` gives
+ancestor. Those without a field of their own take over its field, except
+comments and other extras. So `(array (number) @n)` on `[1, 2, 3]` gives
 three matches, although the document nests the last two. A captured node keeps
 its own place in the document.
 
