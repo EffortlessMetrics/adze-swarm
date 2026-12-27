@@ -79,6 +79,11 @@ Run `cargo test --locked -p adze-tool --test native_dense_actions -- --nocapture
 The three `alternatives::` tests run in the generated default and GLR
 consumers. They cover operator values, tuple and named constructors,
 overlapping signatures, conversion counts and precise failure locations.
+Two further runs select just the operator case with `runtime-e2e`
+instrumentation. Each direct or document call must record one engine
+selection followed by one input event on the calling thread. The default
+profile runs LR and the GLR profile runs the streaming driver, including
+when the input ends in a NUL, an emoji or an incomplete expression.
 The discriminator does not cover optional or repeated slots. Separately,
 lexical selection can make a later suffix unreachable when alternatives
 begin with identical regex leaves. Track that producer case in #876.

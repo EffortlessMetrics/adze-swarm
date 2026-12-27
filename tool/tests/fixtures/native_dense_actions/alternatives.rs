@@ -47,15 +47,29 @@ mod operators {
     }
 }
 
-fn check_route() {
-    #[cfg(feature = "glr")]
+#[track_caller]
+fn checked_route<T>(run: impl FnOnce() -> T) -> T {
+    #[cfg(feature = "observe")]
     {
-        use adze::glr_streaming_runtime::{TrueGlrParseRoute, last_true_glr_parse_route};
-        assert_eq!(
-            last_true_glr_parse_route(),
-            Some(TrueGlrParseRoute::StreamingDriver)
-        );
+        use adze::__private::EngineDispatch;
+        use adze::__private::engine_observation::{Event, observe};
+        let (result, events) = observe(run);
+        let expected = if cfg!(feature = "glr") {
+            [
+                Event::Selected(EngineDispatch::StreamingGlr),
+                Event::StreamingInput,
+            ]
+        } else {
+            [
+                Event::Selected(EngineDispatch::DeterministicLr),
+                Event::LrInput,
+            ]
+        };
+        assert_eq!(events, expected);
+        result
     }
+    #[cfg(not(feature = "observe"))]
+    run()
 }
 
 #[test]
@@ -65,8 +79,10 @@ fn selected_operators_and_conversions() {
         ("1+2", Add(Box::new(Number(1)), (), Box::new(Number(2)))),
         ("1 × 2", Mul(Box::new(Number(1)), (), Box::new(Number(2)))),
     ] {
-        assert_eq!(operators::parse(source).unwrap(), expected);
-        check_route();
+        assert_eq!(
+            checked_route(|| operators::parse(source)).unwrap(),
+            expected
+        );
         saw(&["1", "2"]);
     }
     for value in [
@@ -78,8 +94,7 @@ fn selected_operators_and_conversions() {
     ] {
         let source = format!("1 +\r\n2×{value}");
         let end = source.len();
-        let doc = operators::parse_document(&source).unwrap();
-        check_route();
+        let doc = checked_route(|| operators::parse_document(&source)).unwrap();
         saw(&[]);
         assert_eq!(doc.outcome(), ParseOutcome::Complete);
         assert!(doc.diagnostics().is_empty());
@@ -107,8 +122,7 @@ fn selected_operators_and_conversions() {
         assert_eq!(ok.value(), &Number(1));
         assert_eq!(ok.provenance(), &Provenance::Node(base.node_id()));
         saw(&["1"]);
-        let direct = operators::parse(&source);
-        check_route();
+        let direct = checked_route(|| operators::parse(&source));
         saw(&["1", "2", &value]);
         let whole = doc.ast::<Expr>();
         saw(&["1", "2", &value]);
@@ -177,10 +191,8 @@ fn selected_operators_and_conversions() {
     }
     for tail in ["\0", "😀", "+"] {
         let source = format!("1 +\r\n2×13{tail}");
-        let errors = operators::parse(&source).unwrap_err();
-        check_route();
-        let doc = operators::parse_document(&source).unwrap();
-        check_route();
+        let errors = checked_route(|| operators::parse(&source)).unwrap_err();
+        let doc = checked_route(|| operators::parse_document(&source)).unwrap();
         assert_ne!(doc.outcome(), ParseOutcome::Complete);
         let root = doc.tree().root();
         for es in [
