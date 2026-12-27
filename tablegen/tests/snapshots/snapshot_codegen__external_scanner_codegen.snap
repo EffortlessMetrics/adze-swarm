@@ -7,8 +7,11 @@ expression: formatted
          TSLanguage , TSParseAction , TSRule , SyncPtr , TREE_SITTER_LANGUAGE_VERSION , ExternalScanner , TSLexState
     }
      ;
-     # [doc = r" SAFETY: Runtime adapters store `TsLexer.data` as a pointer to a backing"] # [doc = r" struct whose first fields are `(input: &[u8], pos: usize, ...)`."] # [repr (C)] struct LexerBackingView {
+     # [doc = r" SAFETY: Runtime adapters store `TsLexer.data` as a pointer to a backing"] # [doc = r" struct whose first fields are `(input: &[u8], pos: usize, ...)`."] # [repr (C)] # [derive (Clone , Copy)] struct LexerBackingView {
          input_ptr : * const u8 , input_len : usize , pos : usize ,
+    }
+     # [doc = r" The view that matchers read through. It lives in `lexer_fn`, so"] # [doc = r" adapters need not know about the extra field."] # [repr (C)] struct LexerReads {
+         view : LexerBackingView , # [doc = r" One past the furthest index any matcher asked for."] furthest : usize ,
     }
      # [doc = r" SAFETY: `lexer` is a valid `TsLexer` for the duration of the call."] unsafe fn lexer_view (lexer : * mut adze :: lex :: TsLexer) -> * mut LexerBackingView {
          unsafe {
@@ -16,10 +19,12 @@ expression: formatted
         }
 
     }
-     # [doc = r" SAFETY: `lexer` is valid and its backing view matches `LexerBackingView`."] unsafe fn lexer_byte_at_rel (lexer : * mut adze :: lex :: TsLexer , rel : usize) -> u32 {
+     # [doc = r" SAFETY: `lexer` is valid and its backing view matches `LexerBackingView`."] # [doc = r" Every read is noted, so an incremental parse knows which later"] # [doc = r" edits can change this token. Matchers must read bytes only here."] unsafe fn lexer_byte_at_rel (lexer : * mut adze :: lex :: TsLexer , rel : usize) -> u32 {
          unsafe {
-             let view = & * lexer_view (lexer) ;
+             let reads = & mut * ((* lexer) . data as * mut LexerReads) ;
+             let view = & reads . view ;
              let idx = view . pos . saturating_add (rel) ;
+             reads . furthest = reads . furthest . max (idx . saturating_add (1)) ;
              if idx < view . input_len {
                  * view . input_ptr . add (idx) as u32
             }
@@ -27,6 +32,19 @@ expression: formatted
                  0
             }
 
+        }
+
+    }
+     # [doc = r" SAFETY: `lexer` is valid and its backing view matches `LexerBackingView`."] # [doc = r" Whether `len` bytes remain. A short input is itself something a"] # [doc = r" later edit can change, although no byte was read."] # [allow (dead_code)] unsafe fn lexer_has (lexer : * mut adze :: lex :: TsLexer , len : usize) -> bool {
+         unsafe {
+             let reads = & mut * ((* lexer) . data as * mut LexerReads) ;
+             let view = & reads . view ;
+             let enough = view . input_len . saturating_sub (view . pos) >= len ;
+             if ! enough {
+                 reads . furthest = view . input_len . saturating_add (1) ;
+
+            }
+             enough
         }
 
     }
@@ -59,8 +77,21 @@ expression: formatted
              return false ;
 
         }
-         let lexer = state_ptr as * mut adze :: lex :: TsLexer ;
-         match lex_mode . lex_state {
+         let outer = state_ptr as * mut adze :: lex :: TsLexer ;
+         let mut reads = LexerReads {
+             view : unsafe {
+                 * lexer_view (outer)
+            }
+             , furthest : 0
+        }
+         ;
+         let mut inner = unsafe {
+             :: std :: ptr :: read (outer)
+        }
+         ;
+         inner . data = & mut reads as * mut LexerReads as * mut :: std :: ffi :: c_void ;
+         let lexer = & mut inner as * mut adze :: lex :: TsLexer ;
+         let matched = match lex_mode . lex_state {
              0u16 => false , 1u16 => {
                  let mut best_sym : Option < u16 > = None ;
                  let mut best_len : usize = 0 ;
@@ -98,24 +129,24 @@ expression: formatted
                 }
                  let _ = best_pri ;
                  if let Some (sym) = best_sym {
-                     let start = unsafe {
-                         lexer_pos (lexer)
-                    }
-                     ;
                      unsafe {
-                         lexer_set_pos (lexer , start + best_len) ;
-                         (* lexer) . result_symbol = sym ;
-                         ((* lexer) . mark_end) (lexer) ;
+                         lexer_set_pos (outer , lexer_pos (outer) + best_len) ;
+                         (* outer) . result_symbol = sym ;
+                         ((* outer) . mark_end) (outer) ;
 
                     }
-                     return true ;
-
+                     true
                 }
-                 false
+                 else {
+                     false
+                }
+
             }
              2u16 => false , 3u16 => false , _ => false ,
         }
-
+         ;
+         adze :: lex :: report_lookahead (reads . furthest) ;
+         matched
     }
      static SYMBOL_NAME_0 : & [u8] = & [101u8 , 110u8 , 100u8 , 0u8] ;
      static SYMBOL_NAME_1 : & [u8] = & [105u8 , 100u8 , 101u8 , 110u8 , 116u8 , 105u8 , 102u8 , 105u8 , 101u8 , 114u8 , 0u8] ;
@@ -133,19 +164,19 @@ expression: formatted
      pub static SMALL_PARSE_TABLE : & [u16] = & [] ;
      pub static SMALL_PARSE_TABLE_MAP : & [u32] = & [0u32] ;
      static PARSE_ACTIONS : & [TSParseAction] = & [:: adze :: __private :: dense_action_header_v1 (5u16) , TSParseAction {
-         action_type : :: adze :: ts_format :: TSActionTag :: Shift as u8 , extra : 0 , child_count : 0u8 , dynamic_precedence : 0 , symbol : 1u16 ,
+         action_type : :: adze :: ts_format :: TSActionTag :: Shift as u8 , extra : 0 , child_count : 0u8 , dynamic_precedence : 0i8 , symbol : 1u16 ,
     }
      , TSParseAction {
-         action_type : :: adze :: ts_format :: TSActionTag :: Shift as u8 , extra : 0 , child_count : 0u8 , dynamic_precedence : 0 , symbol : 3u16 ,
+         action_type : :: adze :: ts_format :: TSActionTag :: Shift as u8 , extra : 0 , child_count : 0u8 , dynamic_precedence : 0i8 , symbol : 3u16 ,
     }
      , TSParseAction {
-         action_type : :: adze :: ts_format :: TSActionTag :: Accept as u8 , extra : 0 , child_count : 0u8 , dynamic_precedence : 0 , symbol : 0u16 ,
+         action_type : :: adze :: ts_format :: TSActionTag :: Accept as u8 , extra : 0 , child_count : 0u8 , dynamic_precedence : 0i8 , symbol : 0u16 ,
     }
      , TSParseAction {
-         action_type : :: adze :: ts_format :: TSActionTag :: Shift as u8 , extra : 0 , child_count : 0u8 , dynamic_precedence : 0 , symbol : 4u16 ,
+         action_type : :: adze :: ts_format :: TSActionTag :: Shift as u8 , extra : 0 , child_count : 0u8 , dynamic_precedence : 0i8 , symbol : 4u16 ,
     }
      , TSParseAction {
-         action_type : :: adze :: ts_format :: TSActionTag :: Reduce as u8 , extra : 0 , child_count : 3u8 , dynamic_precedence : 0 , symbol : 0u16 ,
+         action_type : :: adze :: ts_format :: TSActionTag :: Reduce as u8 , extra : 0 , child_count : 3u8 , dynamic_precedence : 0i8 , symbol : 0u16 ,
     }
     ] ;
      static LEX_MODES : & [TSLexState] = & [TSLexState {
