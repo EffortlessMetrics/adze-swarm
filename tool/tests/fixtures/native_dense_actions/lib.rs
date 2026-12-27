@@ -23,6 +23,60 @@ macro_rules! generated {
     };
 }
 generated!(dense);
+generated!(dense_super);
+generated!(paired_super);
+#[cfg(feature = "glr")]
+generated!(dense_super_glr);
+#[cfg(feature = "glr")]
+generated!(paired_super_glr);
+#[cfg(feature = "glr")]
+generated!(paired_siblings);
+generated!(dense_siblings);
+generated!(dense_super_many);
+#[cfg(feature = "glr")]
+generated!(paired_super_many);
+generated!(dense_super_optional);
+generated!(dense_super_plus);
+#[cfg(feature = "glr")]
+generated!(paired_super_optional);
+#[cfg(feature = "glr")]
+generated!(paired_super_plus);
+generated!(dense_hoisted);
+#[cfg(feature = "glr")]
+generated!(paired_hoisted);
+generated!(scanner_super);
+generated!(dense_compound);
+generated!(dense_nested);
+generated!(dense_anonymous);
+generated!(dense_optional_pair);
+#[cfg(feature = "glr")]
+generated!(paired_optional_pair);
+#[cfg(not(feature = "glr"))]
+generated!(overlap);
+#[cfg(not(feature = "glr"))]
+generated!(wrapped_overlap);
+generated!(dense_optional_direct);
+#[cfg(feature = "glr")]
+generated!(paired_optional_direct);
+generated!(dense_plus_direct);
+#[cfg(feature = "glr")]
+generated!(paired_plus_direct);
+generated!(dense_star_direct);
+#[cfg(feature = "glr")]
+generated!(paired_star_direct);
+generated!(dense_choice_direct);
+#[cfg(feature = "glr")]
+generated!(paired_choice_direct);
+generated!(dense_sequence_direct);
+#[cfg(feature = "glr")]
+generated!(paired_sequence_direct);
+#[cfg(feature = "glr")]
+generated!(paired_anonymous);
+#[cfg(feature = "glr")]
+generated!(paired_nested);
+#[cfg(feature = "glr")]
+generated!(paired_compound);
+mod visibility;
 generated!(paired);
 generated!(dense_rev);
 generated!(paired_rev);

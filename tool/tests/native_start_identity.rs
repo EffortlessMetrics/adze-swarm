@@ -105,7 +105,7 @@ cc = {{ version = "1", optional = true }}
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| repository.join("target"))
         .join("native-start-identity-consumer");
-    for (features, expected_count) in [(None, 20), (Some("glr"), 36), (Some("selected-trees"), 40)]
+    for (features, expected_count) in [(None, 21), (Some("glr"), 37), (Some("selected-trees"), 41)]
     {
         let mut command = std::process::Command::new(env!("CARGO"));
         command
@@ -139,6 +139,7 @@ cc = {{ version = "1", optional = true }}
         );
         for name in [
             "generated_fields_follow_both_substitutions",
+            "inlining_preserves_the_hidden_supertype_and_aliased_tail",
             "file_and_json_use_the_same_physical_sequence",
         ] {
             let expected = format!("test inline_rules::{name} ... ok");

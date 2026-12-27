@@ -3,10 +3,14 @@
 pub fn generate(options: &adze_tool::BuildOptions) {
     use adze_ir::{AliasSequence, FieldId, builder::GrammarBuilder};
     use adze_tool::pure_rust_builder::{build_parser, build_parser_from_json};
-    for (name, compressed, conflict) in [
-        ("inline_dense", false, false),
-        ("inline_compressed", true, false),
-        ("inline_streaming", true, true),
+    for (name, compressed, conflict, hidden) in [
+        ("inline_dense", false, false, false),
+        ("inline_compressed", true, false, false),
+        ("inline_streaming", true, true, false),
+        ("inline_hidden_dense", false, false, true),
+        ("inline_hidden_compressed", true, false, true),
+        ("inline_hidden_streaming", false, true, true),
+        ("inline_hidden_paired", true, true, true),
     ] {
         let mut builder = GrammarBuilder::new(name)
             .token("left", "(")
@@ -15,9 +19,20 @@ pub fn generate(options: &adze_tool::BuildOptions) {
             .token("digits", "/[0-9]+/")
             .token("letters", "/[a-z]+/")
             .rule("source_file", vec!["group", "bang"])
-            .rule("group", vec!["left", "atom", "right"])
-            .rule("atom", vec!["number"])
-            .rule("atom", vec!["word"])
+            .rule("group", vec!["left", "atom", "right"]);
+        builder = if hidden {
+            builder
+                .rule("atom", vec!["_wrapped"])
+                .rule("_wrapped", vec!["_value"])
+                .rule("_value", vec!["number"])
+                .rule("_value", vec!["word"])
+                .supertype("_value")
+        } else {
+            builder
+                .rule("atom", vec!["number"])
+                .rule("atom", vec!["word"])
+        };
+        builder = builder
             .rule("number", vec!["digits"])
             .rule("word", vec!["letters"])
             .inline("group")
@@ -52,13 +67,22 @@ pub fn generate(options: &adze_tool::BuildOptions) {
                 .any(|r| r["type"] == "group" || r["type"] == "atom")
         );
         let root = rows.iter().find(|r| r["type"] == "source_file").unwrap();
+        let targets = if hidden {
+            assert!(!rows.iter().any(|r| r["type"] == "_wrapped"));
+            let value = rows.iter().find(|r| r["type"] == "_value").unwrap();
+            assert_eq!(
+                value["subtypes"],
+                serde_json::json!([
+                    {"type":"number","named":true},{"type":"word","named":true}
+                ])
+            );
+            serde_json::json!([{"type":"_value","named":true}])
+        } else {
+            serde_json::json!([{"type":"number","named":true},{"type":"word","named":true}])
+        };
         assert_eq!(
             root["fields"]["part"],
-            serde_json::json!({
-                "required":true,"multiple":false,"types":[
-                    {"type":"number","named":true},{"type":"word","named":true}
-                ]
-            }),
+            serde_json::json!({"required":true,"multiple":false,"types":targets}),
             "{schema}"
         );
         assert_eq!(root["fields"]["tail"]["required"], true);

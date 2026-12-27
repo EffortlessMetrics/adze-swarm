@@ -5,11 +5,9 @@
 //! from the crate root, following named and glob re-exports, so cfg-gated
 //! modules appear in the profile that enables them.
 //!
-//! Scope limit: rustdoc omits `#[doc(hidden)]` items unless
-//! `--document-hidden-items` is passed, and this extractor does not pass it.
-//! The snapshot therefore covers the documented reachable surface, not
-//! reachable-but-hidden macro glue. Widening it changes every committed
-//! baseline at once and is tracked in `docs/status/API_SURFACE_0.10.0.md`.
+//! The six documented snapshots still reject hidden items. The separate
+//! release inventory uses `--document-hidden-items` and records additional
+//! contract details without widening the documented baselines.
 //!
 //! Docs/spans/item-ids are excluded from item lines, so private
 //! implementation-only edits do not create snapshot churn; ordering is
@@ -113,7 +111,7 @@ impl Profile {
     // Pin the effective runtime features too. Added defaults or implicit
     // dependencies change the meaning of a profile even if its CLI and
     // visible item lines remain identical.
-    fn resolved_features(self) -> &'static [&'static str] {
+    pub(crate) fn resolved_features(self) -> &'static [&'static str] {
         match self {
             Self::Default => &["default", "pure-rust"],
             Self::NativeGlr => &["default", "glr", "pure-rust"],
@@ -410,6 +408,7 @@ fn canonicalize(value: &Value, index: &Index, paths: Option<&Index>) -> Result<V
 struct Surface<'a> {
     index: &'a Index,
     paths: Option<&'a Index>,
+    release: bool,
     recorded: HashSet<(String, String)>,
     lines: BTreeSet<String>,
 }
@@ -428,15 +427,22 @@ impl Surface<'_> {
         if let Some(scope) = scope {
             // Distinguish methods on specialized receivers and changes to
             // the bounds required by their enclosing impl.
+            let body = &scope["inner"]["impl"];
             signature["impl"] = canonicalize(
                 &serde_json::json!({
-                    "for":scope["for"], "generics":scope["generics"]
+                    "for":body["for"], "generics":body["generics"]
                 }),
                 self.index,
                 self.paths,
             )?;
+            if !visibility_tag(self.release, scope).is_empty() {
+                signature["impl"]["doc_hidden"] = Value::Bool(true);
+            }
         }
-        self.lines.insert(format!("{kind} {path} {signature}"));
+        let hidden = visibility_tag(self.release, &self.index[id]);
+        let attrs = contract_attributes(self.release, &self.index[id]);
+        self.lines
+            .insert(format!("{hidden}{kind} {path} {signature}{attrs}"));
 
         let children = match kind {
             "struct" => data
@@ -455,16 +461,88 @@ impl Surface<'_> {
         }
         if let Some(impls) = data.get("impls") {
             for id in impls.as_array().context("invalid rustdoc impl list")? {
-                let body = self
+                let implementation = self
                     .index
                     .get(&item_id(id)?)
-                    .and_then(|v| v.pointer("/inner/impl"))
                     .with_context(|| format!("missing rustdoc impl {id} for {path}"))?;
+                let body = implementation
+                    .pointer("/inner/impl")
+                    .with_context(|| format!("invalid rustdoc impl {id} for {path}"))?;
                 if body["trait"].is_null() && body["is_synthetic"] != true {
-                    self.members(path, &body["items"], "impl", Some(body))?;
+                    self.members(path, &body["items"], "impl", Some(implementation))?;
+                } else if self.release {
+                    self.trait_impl(path, id)?;
                 }
             }
         }
+        // A local trait can also be implemented on a foreign type, e.g.
+        // Extract for Vec. Its associated bindings are part of the contract.
+        if self.release
+            && kind == "trait"
+            && let Some(ids) = data.get("implementations")
+        {
+            for id in ids
+                .as_array()
+                .context("invalid trait implementation list")?
+            {
+                self.trait_impl(path, id)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn trait_impl(&mut self, path: &str, id: &Value) -> Result<()> {
+        let item = self
+            .index
+            .get(&item_id(id)?)
+            .with_context(|| format!("missing implementation {id} for {path}"))?;
+        let body = item
+            .pointer("/inner/impl")
+            .context("expected a rustdoc implementation")?;
+        if item["crate_id"] != 0
+            || body["is_synthetic"] == true
+            || !body["blanket_impl"].is_null()
+            || body["trait"].is_null()
+        {
+            return Ok(());
+        }
+        // Ignore inherited method lists, expansion IDs and method bodies.
+        // The public trait already contributes the method declarations.
+        let mut bindings = std::collections::BTreeMap::new();
+        for id in body["items"]
+            .as_array()
+            .context("invalid trait implementation items")?
+        {
+            let member = self
+                .index
+                .get(&item_id(id)?)
+                .with_context(|| format!("missing impl member {id} for {path}"))?;
+            if matches!(kind_of(&member["inner"])?, "assoc_type" | "assoc_const") {
+                let name = member["name"]
+                    .as_str()
+                    .context("unnamed associated binding")?;
+                // These are user-defined Rust names, including valid names
+                // such as "id" that are metadata keys in the rustdoc schema.
+                // Normalize only the compiler's value, never the name map.
+                bindings.insert(
+                    name,
+                    canonicalize(&member["inner"], self.index, self.paths)?,
+                );
+            }
+        }
+        let mut signature = canonicalize(
+            &serde_json::json!({
+                "trait":body["trait"],"for":body["for"],"generics":body["generics"],
+                "negative":body["is_negative"],"unsafe":body["is_unsafe"]
+            }),
+            self.index,
+            self.paths,
+        )?;
+        signature["bindings"] = serde_json::to_value(bindings)?;
+        let hidden = visibility_tag(self.release, item);
+        let attrs = contract_attributes(self.release, item);
+        self.lines
+            .insert(format!("{hidden}impl {path} {signature}{attrs}"));
         Ok(())
     }
 
@@ -509,6 +587,58 @@ impl Surface<'_> {
 
 /// Extract sorted public item lines from rustdoc JSON text.
 pub fn items_from_rustdoc_json(text: &str) -> Result<(u64, Vec<String>)> {
+    extract_items(text, "adze", None)
+}
+
+// Keep externally observable layout, matching and diagnostic attributes.
+// Compiler traces, lint configuration and inlining are private build details.
+fn contract_attributes(release: bool, item: &Value) -> String {
+    if !release {
+        return String::new();
+    }
+    let mut attrs = BTreeSet::new();
+    if let Some(items) = item["attrs"].as_array() {
+        for attr in items {
+            if attr == "non_exhaustive"
+                || attr.get("repr").is_some()
+                || attr.get("must_use").is_some()
+            {
+                attrs.insert(attr.to_string());
+            }
+        }
+    }
+    if !item["deprecation"].is_null() {
+        attrs.insert(serde_json::json!({"deprecation": &item["deprecation"]}).to_string());
+    }
+    if attrs.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " attrs=[{}]",
+            attrs.into_iter().collect::<Vec<_>>().join(",")
+        )
+    }
+}
+
+fn visibility_tag(release: bool, item: &Value) -> &'static str {
+    if release
+        && item["attrs"]
+            .as_array()
+            .is_some_and(|attrs| attrs.iter().any(|a| a["other"] == "#[doc(hidden)]"))
+    {
+        "hidden-"
+    } else {
+        ""
+    }
+}
+
+/// The release inventory also records hidden public API. Bind it to the
+/// selected Cargo package, including the root's compiler-reported version.
+pub(crate) fn extract_items(
+    text: &str,
+    name: &str,
+    package_version: Option<&str>,
+) -> Result<(u64, Vec<String>)> {
     let doc: Value = serde_json::from_str(text).context("parsing rustdoc JSON")?;
     let format_version = doc
         .get("format_version")
@@ -518,32 +648,38 @@ pub fn items_from_rustdoc_json(text: &str) -> Result<(u64, Vec<String>)> {
     let index = doc["index"]
         .as_object()
         .context("rustdoc JSON missing index")?;
-    if doc["includes_private"] == true
-        || index.values().any(|item| {
-            item["crate_id"] == 0
-                && item["attrs"]
-                    .as_array()
-                    .is_some_and(|attrs| attrs.iter().any(|a| a["other"] == "#[doc(hidden)]"))
-        })
+    if package_version.is_none()
+        && (doc["includes_private"] == true
+            || index
+                .values()
+                .any(|item| item["crate_id"] == 0 && !visibility_tag(true, item).is_empty()))
     {
         bail!("API snapshots require documented public items only. Check RUSTDOCFLAGS");
     }
     let root_key = item_id(&doc["root"])?;
     let root = index.get(&root_key).context("rustdoc root not in index")?;
-    if root["name"] != "adze"
+    if let Some(version) = package_version
+        && (doc["crate_version"] != version
+            || doc["includes_private"] != false
+            || root["crate_id"] != 0
+            || !doc["paths"].is_object())
+    {
+        bail!("expected public rustdoc JSON for {name} version {version}");
+    }
+    if root["name"] != name
         || root
             .pointer("/inner/module/items")
             .and_then(Value::as_array)
             .is_none()
     {
-        bail!("expected rustdoc JSON for the adze root module");
+        bail!("expected rustdoc JSON for the {name} root module");
     }
 
     let mut items = BTreeSet::new();
     let mut definitions = BTreeSet::new();
     let mut visited = HashSet::new();
-    let mut stack = vec![(root_key, "adze".to_owned(), Vec::<String>::new())];
-    items.insert("module adze".to_owned());
+    let mut stack = vec![(root_key, name.to_owned(), Vec::<String>::new())];
+    items.insert(format!("module {name}"));
 
     while let Some((mod_key, prefix, mut ancestors)) = stack.pop() {
         // Recursive named re-exports can keep growing the path while
@@ -566,6 +702,8 @@ pub fn items_from_rustdoc_json(text: &str) -> Result<(u64, Vec<String>)> {
                 continue;
             }
             let inner = &item["inner"];
+            let hidden = visibility_tag(package_version.is_some(), item);
+            let attrs = contract_attributes(package_version.is_some(), item);
             if let Some(u) = inner.get("use").or_else(|| inner.get("import")) {
                 let name = u["name"].as_str().context("missing re-export name")?;
                 let source = u["source"].as_str().context("missing re-export source")?;
@@ -575,12 +713,22 @@ pub fn items_from_rustdoc_json(text: &str) -> Result<(u64, Vec<String>)> {
                 } else {
                     format!("{prefix}::{name}")
                 };
-                items.insert(format!(
-                    "reexport {path} -> {source}{}",
+                let mut edge = format!(
+                    "{hidden}reexport {path} -> {source}{}",
                     if glob { "::*" } else { "" }
-                ));
+                );
                 if !u["id"].is_null() {
                     let target = item_id(&u["id"])?;
+                    if package_version.is_some()
+                        && let Some(info) = doc["paths"].get(&target)
+                    {
+                        let resolved: Vec<&str> = Deserialize::deserialize(&info["path"])?;
+                        if resolved.is_empty() {
+                            bail!("empty resolved re-export path for {path}")
+                        }
+                        edge.push_str(" = ");
+                        edge.push_str(&resolved.join("::"));
+                    }
                     if let Some(titem) = index.get(&target)
                         && titem.pointer("/inner/module/is_stripped") == Some(&Value::Bool(false))
                         && titem["crate_id"] == 0
@@ -588,13 +736,15 @@ pub fn items_from_rustdoc_json(text: &str) -> Result<(u64, Vec<String>)> {
                         stack.push((target, path, ancestors.clone()));
                     }
                 }
+                edge.push_str(&attrs);
+                items.insert(edge);
                 continue;
             }
             let name = item["name"].as_str().context("missing public item name")?;
             let path = format!("{prefix}::{name}");
             if inner.get("module").is_some() {
                 if inner.pointer("/module/is_stripped") != Some(&Value::Bool(true)) {
-                    items.insert(format!("module {path}"));
+                    items.insert(format!("{hidden}module {path}{attrs}"));
                     stack.push((key, path, ancestors.clone()));
                 }
             } else {
@@ -622,6 +772,7 @@ pub fn items_from_rustdoc_json(text: &str) -> Result<(u64, Vec<String>)> {
     // signature wins if rustdoc also supplies a paths entry for it.
     let mut surface = Surface {
         index,
+        release: package_version.is_some(),
         paths: doc["paths"].as_object(),
         recorded: HashSet::new(),
         lines: items,
@@ -630,7 +781,8 @@ pub fn items_from_rustdoc_json(text: &str) -> Result<(u64, Vec<String>)> {
         surface.definition(&id, &path, None)?;
     }
     let items = surface.lines;
-    if items.len() < MIN_ITEMS {
+    let min_items = if name == "adze" { MIN_ITEMS } else { 2 };
+    if items.len() < min_items {
         bail!(
             "rustdoc extraction yielded only {} public item(s)",
             items.len()
@@ -639,7 +791,7 @@ pub fn items_from_rustdoc_json(text: &str) -> Result<(u64, Vec<String>)> {
     Ok((format_version, items.into_iter().collect()))
 }
 
-fn pinned(root: &Path, tool: &str) -> Command {
+pub(crate) fn pinned(root: &Path, tool: &str) -> Command {
     let mut command = Command::new("rustup");
     command
         .current_dir(root)
@@ -651,7 +803,7 @@ fn pinned(root: &Path, tool: &str) -> Command {
     command
 }
 
-fn checked_stdout(command: &mut Command, step: &str) -> Result<String> {
+pub(crate) fn checked_stdout(command: &mut Command, step: &str) -> Result<String> {
     let output = command
         .output()
         .with_context(|| format!("running {step}"))?;

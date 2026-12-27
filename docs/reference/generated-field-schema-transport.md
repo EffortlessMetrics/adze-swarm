@@ -127,6 +127,58 @@ or ambiguous match gives `Incomplete`. An owner without a usable program gives
 helper and slot explicitly. An arbitrary search through descendants could
 select a sibling with the same field name.
 
+## Fields declared through hidden supertypes
+
+For a field such as `part: _value` with `_value → number | name`, the
+node-types field and `checked_field_semantics` retain the declared target
+`_value`. Use `language.subtypes` to enumerate its kinds. Regenerate the
+Rust bindings to obtain `part_number()` and `part_name()`. On input
+`123!` only the first accessor returns a node. Its ID is the same one
+captured by both `(source_file part: (number @v))` and
+`(source_file part: (_value @v))`. On a repeated field the accessors
+return vectors filtered by kind. Use `field_projection_view` for all
+occurrences in source order. Existing accessor names are assigned first.
+A colliding new name receives a numeric suffix. A scanner declaration
+such as `INDENT` contributes a `part_indent()` accessor, even when it has
+no independent grammar rule. Accessing the numeric sibling does not
+invoke a scanner. This shape check provides no scanner callback support.
+
+The [generated consumer](../../tool/tests/fixtures/native_dense_actions/visibility.rs)
+checks two ways the engines represent the same value. LR can omit the
+hidden node. Streaming GLR can retain both the declared wrapper and its
+supertype. The raw tree preserves those differences. Selecting a concrete
+child requires one unfielded, visible child per supertype alternative
+and the exact set of recorded subtypes. The field projection follows only
+recorded slots. If a unary alternative is missing or disagrees with the
+declared subtypes, a checked cast can fail even when the parser
+consumed the entire input. Use `try_cast` to distinguish this condition
+from a different root kind. This contract uses the alternative identities
+in projection revision four or later. It provides no general traversal
+through arbitrary nested supertypes or compound productions. For a
+compound declaration such as `_value → number name`, the original
+field refers to that whole node. Fields on its siblings remain usable
+whether or not the selected alternative contains `_value`. The query
+examples above use named alternatives.
+
+With an additional hidden rule such as `_value → _inner` and
+`_inner → number name`, the LR tree can keep only the `_inner` node.
+There is no `_value` handle to return and the two children do not
+denote a single concrete subtype. Strict projection returns `Incomplete`
+for that selection. Streaming GLR retains the nominal edge in this
+fixture. Both engines accept the alternative that omits the field.
+The consumer exercises named and literal pairs. Only the declared
+production identities include both, since child metadata excludes
+anonymous literals.
+
+An unrelated hidden helper can have the same leaves as the original
+alternative. If the selected edge and all document facts agree, a
+document can retain its nominal projection. A generated cast that
+promises concrete accessors also checks that the projection delivered
+concrete nodes, including fields reached through other handles. When
+direct and elided alternatives overlap in LR, complete field labels
+can distinguish them. Ambiguous unlabelled choices remain incomplete.
+Regenerate the descriptor and bindings together.
+
 ## Reading generated list and enum fields
 
 A `Vec<Payload>` annotated with `#[adze::field("item")]` generates a

@@ -59,6 +59,11 @@ serde_json = "1"
     )
     .unwrap();
     std::fs::write(
+        dir.join("src/visibility.rs"),
+        include_str!("fixtures/native_dense_actions/visibility.rs"),
+    )
+    .unwrap();
+    std::fs::write(
         dir.join("src/sequence.rs"),
         include_str!("fixtures/native_dense_actions/sequence.rs"),
     )
@@ -92,6 +97,15 @@ serde_json = "1"
             "test_mixed_scanner_uses_the_required_token_once",
             "test_normalized_field_and_alias_select_the_original_tail",
             "sequence::test_generated_sequence_field_targets_and_accessors",
+            "visibility::hidden_field_has_concrete_handles",
+            "visibility::hidden_owner_requires_exact_alternatives",
+            "visibility::stale_subtype_facts_and_alternatives_do_not_select_nominal_fields",
+            "visibility::repeated_supertypes_preserve_occurrences",
+            "visibility::normalized_supertype_fields_preserve_cardinality",
+            "visibility::hoisted_binding_keeps_the_inner_slot",
+            "visibility::external_subtype_keeps_ordinary_sibling_handles",
+            "visibility::compound_declaration_keeps_its_nominal_edge_and_sibling",
+            "visibility::normalized_alternatives_keep_nominal_fields_and_siblings",
             "test_mixed_field_bindings",
             "test_mixed_field_rejections",
             "test_mixed_lexical_selection",
@@ -120,6 +134,8 @@ serde_json = "1"
             cases.push("test_empty_list_reduction_is_needed_for_the_required_tail");
             cases.push("test_streaming_preserves_public_zero_in_both_layouts");
             cases.push("test_uncompressed_conflict_keeps_every_branch");
+        } else {
+            cases.push("visibility::direct_tag_selects_the_ordinary_alternative");
         }
         let count = cases.len();
         for case in cases {
@@ -143,6 +159,7 @@ serde_json = "1"
     let queries = [
         "sequence::test_checked_query_preserves_bound_sequence_targets",
         "test_mixed_field_query",
+        "visibility::query_returns_concrete_subtype",
     ];
     let output = std::process::Command::new(env!("CARGO"))
         .current_dir(dir)
@@ -168,7 +185,34 @@ serde_json = "1"
                 .filter(|l| *l == format!("test {case} ... ok"))
                 .count()
                 == 1)
-            && log.contains("test result: ok. 2 passed; 0 failed; 0 ignored;"),
+            && log.contains("test result: ok. 3 passed; 0 failed; 0 ignored;"),
+        "{log}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let case = "visibility::query_returns_concrete_subtype";
+    let output = std::process::Command::new(env!("CARGO"))
+        .current_dir(dir)
+        .env("CARGO_TARGET_DIR", &target)
+        .args([
+            "test",
+            "--offline",
+            "--lib",
+            "--features",
+            "query,glr",
+            "--",
+            "--exact",
+            case,
+        ])
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&output.stdout);
+    println!("native indexed consumer, query=true glr=true\n{log}");
+    assert!(
+        output.status.success()
+            && log
+                .lines()
+                .any(|line| line == format!("test {case} ... ok"))
+            && log.contains("test result: ok. 1 passed; 0 failed; 0 ignored;"),
         "{log}\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
