@@ -9,6 +9,12 @@ All notable changes to this project will be documented in this file.
   automaton in the generated lexer and matches what the `regex` crate
   matches at the cursor. Zero-width patterns, anchors, word boundaries and
   automata over 4,096 states are still refused during generation.
+- `\d`, `\w` and `\s` in a token pattern match ASCII only, as in Tree-sitter.
+  Before, `\d+` was ASCII but `-?\d+` also accepted digits such as `٣`, and
+  `\s+` stopped at a vertical tab. Write `\p{Nd}` or `\p{L}` for Unicode
+  (#876).
+- A named pattern rule accepts named groups such as `(?P<id>a)`, as an inline
+  pattern already did (#876).
 
 ## [0.10.0] - In development
 
@@ -51,6 +57,10 @@ for publication and install verification.
   `ParseDocument::to_json_string` or `SExpressionSerializer` (#1745).
 
 ### Added
+- **Experimental:** `AdzeDocument::reparse` takes the new source and a list of
+  `adze::document::SourceEdit`, and returns the next document. It parses the
+  whole source for now and records that in the metadata. Documents from parsers
+  that were generated earlier return an error, so generate them again.
 - The [JavaScript example grammar](./grammars/javascript/README.md) parses
   everyday code: member assignment, arrow functions, classes, templates,
   regular expressions, modules and comments. It still needs a semicolon between
@@ -122,10 +132,6 @@ for publication and install verification.
   or cannot start (#1594).
 - Build scripts generate parsers for large grammars in about half the time.
   The generated source is the same (#876).
-- Generated parsers for large grammars are smaller and compile faster. The
-  JavaScript example takes rustc about half as long in a development build.
-  Lexer modes share one table of tokens and typed wrapper methods are inline
-  (#876).
 - Generated typed extraction now accepts up to 256 levels below the root.
   Deeper values return `ParseErrorReason::RecursionLimit` from `parse`,
   `try_extract` and document projections (#1474, #1480). Use the existing
@@ -142,6 +148,9 @@ for publication and install verification.
 - **CLI project handling**: `adze init` refuses a non-empty destination and validates the project name; `adze test` uses the requested project path (#997, #1023, #1024, #1073, #1092)
 
 ### Fixed
+- An enum variant holding one literal, such as `Comma(#[adze::leaf(text = ",")] ())`,
+  can share that literal with a list separator or a struct field. Such input
+  used to fail with "Could not determine enum variant from tree structure".
 - Precedence attributes now apply to rules whose operator is not their last
   token, such as `a[i]`, `f(x)` and `a ? b : c`. Regenerated parsers can
   group these differently. Check grammars that worked around the old

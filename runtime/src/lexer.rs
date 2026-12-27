@@ -268,6 +268,27 @@ mod tests {
     }
 
     #[test]
+    fn test_shorthand_classes_are_ascii_as_in_generated_lexers() {
+        let length = |pattern: &str, input: &str| {
+            CompiledPattern::compile(&TokenPattern::Regex(pattern.to_string()))
+                .expect("valid pattern")
+                .prefix_len(input.as_bytes())
+        };
+        for (pattern, input, expected) in [
+            (r"\d+", "12٣", Some(2)),
+            (r"\d+", "٣", None),
+            (r"-?\d+", "-12٣", Some(3)),
+            (r"-?\d+", "٣", None),
+            (r"\w+", "aé", Some(1)),
+            (r"\s+", " \u{b}\u{a0}", Some(2)),
+            (r"\s", "\u{a0}", None),
+            (r"\p{Nd}+", "٣", Some(2)),
+        ] {
+            assert_eq!(length(pattern, input), expected, "{pattern} on {input:?}");
+        }
+    }
+
+    #[test]
     fn test_regex_pattern() {
         let tokens = vec![
             (SymbolId(1), TokenPattern::Regex(r"\d+".to_string()), 0),

@@ -1,22 +1,21 @@
-//! Version 4 parser implementation with GLR support.
+//! Table-driven LR parser for hand-built grammars and parse tables.
+//!
+//! Generated `parse()` and `parse_document()` don't use it. It refuses a table
+//! with conflicts instead of picking one action. [`ParseNode`] is also the tree
+//! that generated documents are built from.
 #![cfg_attr(feature = "strict_docs", allow(missing_docs))]
-
-// Enhanced Pure-Rust parser with external scanner support
-// This module superseded parser_v3 with full external scanner integration
-// (parser_v3 removed by the legacy deletion; see #897)
 
 use crate::arena_allocator::{ArenaMetrics, NodeHandle, TreeArena, TreeNode};
 use crate::external_scanner::ExternalScannerRuntime;
-use crate::glr_forest::{ForestNode, GLRParserState, PackedNode};
+use crate::glr_forest::GLRParserState;
 use crate::lexer::{GrammarLexer, Token as LexerToken};
 use crate::pure_parser::timeout::ParseTimeout;
 use crate::scanner_registry::DynExternalScanner;
 use crate::tree_node_data::TreeNodeData;
 use adze_glr_core::{Action, ParseRule, ParseTable, conflict_inspection::state_has_conflicts};
-use adze_ir::{Grammar, Rule, RuleId, StateId, SymbolId, TokenPattern};
+use adze_ir::{Grammar, RuleId, StateId, SymbolId, TokenPattern};
 use anyhow::{Context, Result, anyhow, bail};
 use std::collections::HashSet;
-use std::rc::Rc;
 
 use crate::parser_v4_action_utils::action_priority as rank_action_priority;
 use crate::parser_v4_external_setup::build_external_scanner;
@@ -24,8 +23,6 @@ use crate::parser_v4_external_setup::build_external_scanner;
 const PARSE_WITH_CUSTOM_LEXER_UNSUPPORTED: &str = "Custom lexer functions are not yet supported by parser_v4 runtime. \
      Provide a grammar/tokenization path without a custom transform lexer.";
 const GLR_CONFLICT_REQUIRES_TRUE_GLR: &str = "GLR conflict encountered in parser_v4: refusing ordered first-success fallback. Route conflicted tables to the GLR parser runtime.";
-
-// Types are defined directly in parser_v4 (the former parser_v3 dependency was removed; see #897)
 
 /// Error type for parsing operations
 #[derive(Debug, thiserror::Error)]
@@ -248,12 +245,6 @@ impl Parser {
     /// Get the parse table used by this parser
     pub fn parse_table(&self) -> &ParseTable {
         &self.parse_table
-    }
-
-    /// Internal helper to find rule without Result wrapper
-    #[allow(dead_code)]
-    fn find_rule_by_production_id_internal(&self, rule_id: RuleId) -> Option<&ParseRule> {
-        self.parse_table.rules.get(rule_id.0 as usize)
     }
 
     /// Create a new parser with the given grammar and parse table
@@ -694,7 +685,10 @@ impl Parser {
     /// Internal parsing implementation shared by parse() and parse_tree()
     /// Returns (ParseNode, error_count)
     fn parse_internal(&mut self, input: &str, _return_tree: bool) -> Result<(ParseNode, usize)> {
-        // eprintln!("\nStarting parse of: {:?}", input);
+        #[cfg(feature = "runtime-e2e")]
+        crate::__private::engine_observation::record(
+            crate::__private::engine_observation::Event::TableParserInput,
+        );
         if self.has_conflicted_actions() {
             bail!("{GLR_CONFLICT_REQUIRES_TRUE_GLR}");
         }
@@ -1366,355 +1360,6 @@ impl Parser {
         }
 
         Ok(valid_externals)
-    }
-
-    /// Get action from parse table
-    #[allow(dead_code)]
-    fn get_action(&self, state: StateId, symbol: SymbolId) -> Result<Action> {
-        let state_idx = state.0 as usize;
-        if state_idx < self.parse_table.action_table.len()
-            && let Some(&symbol_idx) = self.parse_table.symbol_to_index.get(&symbol)
-            && symbol_idx < self.parse_table.action_table[state_idx].len()
-        {
-            let action_cell = &self.parse_table.action_table[state_idx][symbol_idx];
-            if action_cell.is_empty() {
-                return Ok(Action::Error);
-            } else if action_cell.len() == 1 {
-                return Ok(action_cell[0].clone());
-            } else {
-                // Multiple actions - create a Fork
-                return Ok(Action::Fork(action_cell.clone()));
-            }
-        }
-
-        // No action found - this is an error
-        Ok(Action::Error)
-    }
-
-    /// Get expected symbols for error reporting
-    #[allow(dead_code)]
-    fn get_expected_symbols(&self, state: StateId) -> Vec<SymbolId> {
-        let state_idx = state.0 as usize;
-        let mut expected = Vec::new();
-
-        if state_idx < self.parse_table.action_table.len() {
-            let state_actions = &self.parse_table.action_table[state_idx];
-
-            // Iterate through all symbols to find ones with non-error actions
-            for (&symbol_id, &idx) in &self.parse_table.symbol_to_index {
-                if idx < state_actions.len() {
-                    let action_cell = &state_actions[idx];
-                    if !action_cell.is_empty() {
-                        // Include only terminals and external tokens
-                        if self.grammar.tokens.contains_key(&symbol_id)
-                            || self
-                                .grammar
-                                .externals
-                                .iter()
-                                .any(|ext| ext.symbol_id == symbol_id)
-                        {
-                            expected.push(symbol_id);
-                        }
-                    }
-                }
-            }
-        }
-
-        expected
-    }
-
-    /// Find a rule by its ID
-    fn find_rule_by_id(&self, rule_id: RuleId) -> Result<&Rule> {
-        // Rules are stored per symbol, need to search all of them
-        for (_, rules) in &self.grammar.rules {
-            for rule in rules {
-                if rule.production_id.0 == rule_id.0 {
-                    return Ok(rule);
-                }
-            }
-        }
-        bail!(
-            "Rule with ID {:?} not found in grammar (searched all symbol rule sets)",
-            rule_id
-        )
-    }
-
-    // GLR-specific methods
-
-    /// Get next token (handles external scanner)
-    #[allow(dead_code)]
-    fn get_next_token(&mut self, lexer: &mut GrammarLexer) -> Result<LexerToken> {
-        // Try external scanner on first active head
-        if !self.glr_state.active_heads.is_empty() {
-            let current_state =
-                StateId(self.glr_state.gss_nodes[self.glr_state.active_heads[0]].state as u16);
-            if let Some(external_token) = self.try_external_scanner(current_state)? {
-                return Ok(external_token);
-            }
-        }
-
-        // Fall back to regular lexer
-        match lexer.next_token(&self.input, self.position) {
-            Some(tok) => Ok(tok),
-            None => bail!(
-                "Lexer failed to produce token at position {} (input length: {} bytes)",
-                self.position,
-                self.input.len()
-            ),
-        }
-    }
-
-    /// Handle shift in GLR mode
-    #[allow(dead_code)]
-    fn handle_glr_shift(
-        &mut self,
-        gss_idx: usize,
-        next_state: StateId,
-        token: LexerToken,
-    ) -> Result<usize> {
-        // Create terminal forest node
-        let terminal_node =
-            self.glr_state
-                .get_or_create_forest_node(token.symbol, token.start, token.end, || {
-                    ForestNode::Terminal {
-                        symbol: token.symbol,
-                        start: token.start,
-                        end: token.end,
-                        text: token.text.clone(),
-                    }
-                });
-
-        // Fork or reuse GSS node
-        let new_gss_idx = self.glr_state.fork(gss_idx, next_state.0 as usize);
-
-        // Add link from new node to parent
-        self.glr_state.gss_nodes[new_gss_idx]
-            .parents
-            .push(crate::glr_forest::GSSLink {
-                parent: gss_idx,
-                tree_node: terminal_node,
-            });
-
-        Ok(new_gss_idx)
-    }
-
-    /// Handle reduce in GLR mode
-    #[allow(dead_code)]
-    fn handle_glr_reduce(&mut self, gss_idx: usize, rule_id: RuleId) -> Result<Vec<usize>> {
-        // Clone the rule data we need to avoid borrow checker issues
-        let (rule_lhs, rule_len) = {
-            let rule = self.find_rule_by_id(rule_id)?;
-            (rule.lhs, rule.rhs.len())
-        };
-        let mut new_heads = Vec::new();
-
-        // Perform reduction starting from this GSS node
-        self.perform_glr_reduce(
-            gss_idx,
-            rule_lhs,
-            rule_id,
-            rule_len,
-            Vec::new(),
-            &mut new_heads,
-        )?;
-
-        Ok(new_heads)
-    }
-
-    /// Maximum recursion depth to prevent stack overflow attacks
-    const MAX_RECURSION_DEPTH: usize = 1000;
-
-    /// Recursively perform GLR reduction with stack overflow protection
-    #[allow(dead_code)]
-    fn perform_glr_reduce(
-        &mut self,
-        current_gss: usize,
-        rule_lhs: SymbolId,
-        rule_id: RuleId,
-        remaining: usize,
-        children: Vec<Rc<ForestNode>>,
-        new_heads: &mut Vec<usize>,
-    ) -> Result<()> {
-        self.perform_glr_reduce_with_depth(
-            current_gss,
-            rule_lhs,
-            rule_id,
-            remaining,
-            children,
-            new_heads,
-            0,
-        )
-    }
-
-    /// Internal recursive function with depth tracking
-    #[allow(
-        dead_code,
-        clippy::too_many_arguments,
-        reason = "legacy Clippy suppression is kept explicit while staged cleanup narrows this surface"
-    )]
-    fn perform_glr_reduce_with_depth(
-        &mut self,
-        current_gss: usize,
-        rule_lhs: SymbolId,
-        rule_id: RuleId,
-        remaining: usize,
-        children: Vec<Rc<ForestNode>>,
-        new_heads: &mut Vec<usize>,
-        depth: usize,
-    ) -> Result<()> {
-        // Check recursion depth to prevent stack overflow
-        if depth >= Self::MAX_RECURSION_DEPTH {
-            bail!(
-                "Maximum recursion depth exceeded in GLR reduction (depth: {})",
-                depth
-            );
-        }
-
-        // Validate current_gss index to prevent out-of-bounds access
-        if current_gss >= self.glr_state.gss_nodes.len() {
-            bail!(
-                "Invalid GSS node index: {} (max: {})",
-                current_gss,
-                self.glr_state.gss_nodes.len()
-            );
-        }
-        if remaining == 0 {
-            // Reduction complete - create non-terminal node
-            let mut children = children; // Make mutable for reverse
-            children.reverse(); // Children were collected in reverse order
-
-            let start = if children.is_empty() {
-                self.position
-            } else {
-                match children
-                    .first()
-                    .expect("children verified non-empty above")
-                    .as_ref()
-                {
-                    ForestNode::Terminal { start, .. } => *start,
-                    ForestNode::NonTerminal { start, .. } => *start,
-                }
-            };
-
-            let end = if children.is_empty() {
-                self.position
-            } else {
-                match children
-                    .last()
-                    .expect("children verified non-empty above")
-                    .as_ref()
-                {
-                    ForestNode::Terminal { end, .. } => *end,
-                    ForestNode::NonTerminal { end, .. } => *end,
-                }
-            };
-
-            let packed_node = PackedNode {
-                rule_id,
-                children: children.clone(),
-            };
-
-            let forest_node = self
-                .glr_state
-                .merge_trees(rule_lhs, start, end, packed_node);
-
-            // Get goto state
-            let current_state = self.glr_state.gss_nodes[current_gss].state;
-            let goto_state = self.get_goto_for_state(current_state, rule_lhs)?;
-
-            // Create or reuse GSS node for goto state
-            let new_gss = self.glr_state.fork(current_gss, goto_state);
-            self.glr_state.gss_nodes[new_gss]
-                .parents
-                .push(crate::glr_forest::GSSLink {
-                    parent: current_gss,
-                    tree_node: forest_node,
-                });
-
-            new_heads.push(new_gss);
-        } else {
-            // Continue reduction - follow all parent links with bounds checking
-            let parents = self.glr_state.gss_nodes[current_gss].parents.clone();
-
-            // Prevent excessive branching that could lead to exponential explosion
-            if parents.len() > 100 {
-                bail!(
-                    "Excessive parent links in GSS node: {} (current: {})",
-                    parents.len(),
-                    current_gss
-                );
-            }
-
-            for link in parents {
-                // Validate parent index
-                if link.parent >= self.glr_state.gss_nodes.len() {
-                    continue; // Skip invalid parent link
-                }
-
-                let mut new_children = children.clone();
-                new_children.push(link.tree_node.clone());
-
-                // Check for reasonable children count to prevent memory exhaustion
-                if new_children.len() > 10000 {
-                    bail!(
-                        "Excessive children count in GLR reduction: {}",
-                        new_children.len()
-                    );
-                }
-
-                self.perform_glr_reduce_with_depth(
-                    link.parent,
-                    rule_lhs,
-                    rule_id,
-                    remaining.saturating_sub(1), // Prevent underflow
-                    new_children,
-                    new_heads,
-                    depth + 1,
-                )?;
-            }
-        }
-
-        Ok(())
-    }
-
-    /// Get goto state for a given state and symbol
-    #[allow(dead_code)]
-    fn get_goto_for_state(&self, state: usize, symbol: SymbolId) -> Result<usize> {
-        let from = StateId(u16::try_from(state)?);
-        let target = self.get_goto_state(from, symbol)?;
-        if target != StateId(0) {
-            return Ok(usize::from(target.0));
-        }
-        bail!(
-            "No goto action for symbol {:?} in state {} (goto table has {} states)",
-            symbol,
-            state,
-            self.parse_table.goto_table.len()
-        )
-    }
-
-    /// Build final tree from accepted GSS node
-    #[allow(dead_code)]
-    fn build_final_tree(&self, gss_idx: usize) -> Result<ForestNode> {
-        // Find the path from this node to the start
-        let mut current = gss_idx;
-        let mut nodes = Vec::new();
-
-        while !self.glr_state.gss_nodes[current].parents.is_empty() {
-            let link = &self.glr_state.gss_nodes[current].parents[0];
-            nodes.push(link.tree_node.clone());
-            current = link.parent;
-        }
-
-        // The last node should be the root of the parse tree
-        if let Some(root) = nodes.last() {
-            Ok(root.as_ref().clone())
-        } else {
-            bail!(
-                "No parse tree found after processing {} GSS nodes",
-                nodes.len()
-            )
-        }
     }
 
     /// Get raw input bytes

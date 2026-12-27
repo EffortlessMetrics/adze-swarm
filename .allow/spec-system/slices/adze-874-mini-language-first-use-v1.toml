@@ -9,11 +9,11 @@ non_goals = ["No change to matched tokens, backend selection, operator precedenc
 return_conditions = ["Recheck strict Clippy on the example when lexer templates change, wrong-target string extraction when its grammar changes, and both hint outcomes when backend selection changes."]
 owned_seams = [
     "examples/comprehensive",
-    "tablegen/src/lexer_gen/simple.rs",
-    "tablegen/src/lexer_gen/byte_pattern.rs",
 ]
 shared_seams = [
     "CHANGELOG.md",
+    "tablegen/src/lexer_gen/simple.rs",
+    "tablegen/src/lexer_gen/byte_pattern.rs",
     "docs/reference/grammar-examples.md",
     "tablegen/tests/generated_lexer.rs",
     "tool/src/build_parsers/c_backend.rs",

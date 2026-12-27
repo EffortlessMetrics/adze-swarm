@@ -70,7 +70,12 @@ mod grammar {
                     )?));
                 }
                 if child_count == 0 {
-                    if __adze_kind == "\"true\"" {
+                    if ::adze::__private::extraction::same_language(node, &LANGUAGE)
+                        && !node.is_named()
+                        && (__adze_kind == "true" || __adze_kind == "\"true\"")
+                        && source.get(node.start_byte..node.end_byte)
+                            == ::core::option::Option::Some("true".as_bytes())
+                    {
                         return ::core::result::Result::Ok(BoolExpr::Literal(<adze::WithLeaf<
                             bool,
                         > as ::adze::Extract<_>>::try_extract(
@@ -80,7 +85,12 @@ mod grammar {
                             ::core::option::Option::Some(&|_| true),
                         )?));
                     }
-                    if __adze_kind == "\"false\"" {
+                    if ::adze::__private::extraction::same_language(node, &LANGUAGE)
+                        && !node.is_named()
+                        && (__adze_kind == "false" || __adze_kind == "\"false\"")
+                        && source.get(node.start_byte..node.end_byte)
+                            == ::core::option::Option::Some("false".as_bytes())
+                    {
                         return ::core::result::Result::Ok(BoolExpr::LiteralFalse(
                             <adze::WithLeaf<bool> as ::adze::Extract<_>>::try_extract(
                                 ::core::option::Option::Some(node),

@@ -136,3 +136,37 @@ fn grammar_validate_lexical_patterns_collects_errors() {
         .expect_err("invalid patterns should fail");
     assert_eq!(errors.len(), 1);
 }
+
+#[test]
+fn validate_token_pattern_accepts_groups_and_text_that_only_looks_unsupported() {
+    for pattern in [
+        "(?P<id>a)",
+        "(?<code>[A-Z]+)",
+        "(?:a|b)",
+        r"\(?=",
+        "[(?=]+",
+        "[](?!]",
+        r"\\1",
+    ] {
+        let result = validate_token_pattern("token", &TokenPattern::Regex(pattern.to_string()));
+        assert_eq!(result, Ok(()), "{pattern}");
+    }
+    let literal = TokenPattern::String("(?<".to_string());
+    assert_eq!(validate_token_pattern("token", &literal), Ok(()));
+}
+
+#[test]
+fn validate_token_pattern_names_lookaround_and_backreferences() {
+    for (pattern, construct) in [
+        ("a(?=b)", "positive lookahead"),
+        ("a(?!b)", "negative lookahead"),
+        ("(?<=a)b", "positive lookbehind"),
+        ("(?<!a)b", "negative lookbehind"),
+        (r"(a)\1", "backreferences"),
+        (r"[]]\2", "backreferences"),
+    ] {
+        let err = validate_token_pattern("token", &TokenPattern::Regex(pattern.to_string()))
+            .expect_err(pattern);
+        assert!(err.message.contains(construct), "{pattern}: {err}");
+    }
+}

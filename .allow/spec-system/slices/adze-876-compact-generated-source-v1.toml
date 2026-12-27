@@ -10,7 +10,6 @@ return_conditions = ["Replay the generated lexer tests and the JavaScript tree t
 owned_seams = ["tablegen/src/lexer_gen/shared.rs"]
 shared_seams = [
     ".allow/spec-system/slices/adze-874-mini-language-first-use-v1.toml",
-    "CHANGELOG.md",
     "tablegen/src/lexer_gen.rs",
     "tablegen/src/typed_cst.rs",
     "tablegen/tests/generated_lexer.rs",
