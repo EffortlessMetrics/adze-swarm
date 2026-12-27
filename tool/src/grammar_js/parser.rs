@@ -4,7 +4,7 @@
 //! It starts with regex-based parsing for MVP and can be upgraded to a full JS parser later.
 
 use super::{GrammarJs, Rule};
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use indexmap::IndexMap;
 use regex::Regex;
 
@@ -29,7 +29,7 @@ impl SimpleGrammarJsParser {
     }
 
     fn parse(&self) -> Result<GrammarJs> {
-        if let Some(grammar) = self.declared_inline_grammar()? {
+        if let Some(grammar) = super::parser_v2::legacy_inline_grammar(&self.content)? {
             grammar.validate()?;
             return Ok(grammar);
         }
@@ -71,31 +71,6 @@ impl SimpleGrammarJsParser {
         word_regex
             .captures(&self.content)
             .map(|caps| caps[1].to_string())
-    }
-
-    // A declared substitution needs the same roles as executable generation.
-    // Preserve the legacy fragment reader for sources without that property.
-    fn declared_inline_grammar(&self) -> Result<Option<GrammarJs>> {
-        if !self.content.contains("inline") {
-            return Ok(None);
-        }
-        let wrapped;
-        let (content, source) =
-            if let Some(source) = super::parser_v2::exported_grammar(&self.content)? {
-                (&self.content, source)
-            } else {
-                let body = self.content.trim_end().trim_end_matches(';');
-                wrapped = format!("module.exports = grammar({body}\n);");
-                (
-                    &wrapped,
-                    super::parser_v2::grammar_source(&wrapped)
-                        .context("reading outer inline rules in grammar.js")?,
-                )
-            };
-        if super::parser_v2::inline_rules(&source.body)?.is_empty() {
-            return Ok(None);
-        }
-        super::parser_v2::parse_grammar_js_v2(content).map(Some)
     }
 
     fn extract_conflicts(&self) -> Vec<Vec<String>> {

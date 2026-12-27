@@ -19,7 +19,11 @@ fn label(grammar: &Grammar, id: SymbolId) -> String {
 
 /// Record dependency edges only between declared inline rules. Ordinary
 /// recursion through a retained nonterminal need not be unfolded.
-fn dependencies(rule: &Rule, declared: &BTreeSet<SymbolId>) -> Result<BTreeSet<SymbolId>> {
+fn dependencies(
+    grammar: &Grammar,
+    rule: &Rule,
+    declared: &BTreeSet<SymbolId>,
+) -> Result<BTreeSet<SymbolId>> {
     let mut edges = BTreeSet::new();
     let mut pending: Vec<_> = rule.rhs.iter().map(|item| (item, false)).collect();
     while let Some((item, nested)) = pending.pop() {
@@ -32,7 +36,24 @@ fn dependencies(rule: &Rule, declared: &BTreeSet<SymbolId>) -> Result<BTreeSet<S
                 edges.insert(*id);
             }
             Symbol::Terminal(id) | Symbol::External(id) if declared.contains(id) => {
-                bail!("syntax symbol {id} also used in a terminal slot")
+                let error = if matches!(item, Symbol::Terminal(_))
+                    && !grammar.tokens.contains_key(id)
+                {
+                    adze_glr_core::GLRError::from(GrammarError::SymbolCategoryMismatch {
+                        symbol: *id,
+                        referencing_rule: rule.lhs,
+                        referenced_as: "terminal",
+                        defined_as: "rule",
+                    })
+                } else {
+                    adze_glr_core::GLRError::InvalidSymbolState {
+                        operation: format!(
+                            "grammar '{}' rule {} uses syntax symbol {} in a terminal or scanner slot",
+                            grammar.name, rule.lhs.0, id.0
+                        ),
+                    }
+                };
+                return Err(error.into());
             }
             Symbol::Optional(child) | Symbol::Repeat(child) | Symbol::RepeatOne(child) => {
                 pending.push((child, true))
@@ -217,7 +238,7 @@ fn order(
     for (&owner, rules) in &grammar.rules {
         let mut edges = BTreeSet::new();
         for rule in rules {
-            edges.extend(dependencies(rule, declared).with_context(|| {
+            edges.extend(dependencies(grammar, rule, declared).with_context(|| {
                 format!("invalid inline occurrence in '{}'", label(grammar, owner))
             })?);
         }

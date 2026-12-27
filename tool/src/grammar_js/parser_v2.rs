@@ -49,10 +49,27 @@ impl GrammarSource<'_> {
 /// The file builder may try either importer. Share lexical boundaries and
 /// scanner ordinals so a retry cannot change the meaning of a declaration.
 pub(super) fn grammar_source(content: &str) -> Result<GrammarSource<'_>> {
-    exported_grammar(content)?.context("Could not find module.exports = grammar(...) pattern")
+    grammar_declaration(content, false)
 }
 
-pub(super) fn exported_grammar(content: &str) -> Result<Option<GrammarSource<'_>>> {
+// The legacy corpus reader also accepts a bare object. Preserve the
+// boundaries of the ordinary reader and trim the optional terminator
+// only after comments and literals have been distinguished.
+pub(super) fn legacy_inline_grammar(content: &str) -> Result<Option<GrammarJs>> {
+    if !content.contains("inline") {
+        return Ok(None);
+    }
+    let source = grammar_declaration(content, true)?;
+    let body = source.body.trim_end().trim_end_matches(';').trim_end();
+    if inline_rules(body)?.is_empty() {
+        return Ok(None);
+    }
+    ImprovedGrammarJsParser::new(body)?
+        .parse_grammar_object(body)
+        .map(Some)
+}
+
+fn grammar_declaration(content: &str, fragment: bool) -> Result<GrammarSource<'_>> {
     let declaration = Regex::new(r"^module\.exports\s*=\s*grammar\s*\(\s*")?;
     let mut start = None;
     let mut constants = Vec::new();
@@ -80,7 +97,14 @@ pub(super) fn exported_grammar(content: &str) -> Result<Option<GrammarSource<'_>
         },
         |span| comments.push(span),
     )?;
-    let Some(start) = start else { return Ok(None) };
+    if start.is_none() && fragment {
+        return Ok(GrammarSource {
+            body: blank_comments(content, comments)?,
+            preamble: std::borrow::Cow::Borrowed(""),
+            constants: vec![],
+        });
+    }
+    let start = start.context("Could not find module.exports = grammar(...) pattern")?;
     let preamble = blank_comments(
         content
             .get(..declaration_at)
@@ -93,11 +117,11 @@ pub(super) fn exported_grammar(content: &str) -> Result<Option<GrammarSource<'_>
     let mut comments = Vec::new();
     let end = ImprovedGrammarJsParser::scan_boundary(body, ')', |span| comments.push(span))?;
     let body = body.get(..end).context("Invalid grammar end")?;
-    Ok(Some(GrammarSource {
+    Ok(GrammarSource {
         body: blank_comments(body, comments)?,
         preamble,
         constants,
-    }))
+    })
 }
 
 fn blank_comments(

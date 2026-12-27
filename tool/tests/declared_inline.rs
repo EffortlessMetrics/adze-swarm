@@ -362,11 +362,18 @@ fn an_unrelated_word_in_a_legacy_fragment_does_not_require_an_export() {
         format!("// module.exports\n{fragment}"),
         fragment.replace("'inline'", "'module.exports'"),
         format!("{fragment};"),
+        format!("{fragment}; // footer"),
+        format!("{fragment}; /* footer */"),
     ] {
         let parsed = adze_tool::parse_grammar_js(&input).unwrap();
         assert_eq!(parsed.name, "inline_example");
         assert!(parsed.inline.is_empty());
     }
+    let bare = r#"{name:'inline_example',inline:$=>[$.letter],rules:{source_file:$=>$.letter,letter:$=>'a'}}; // footer"#;
+    assert_eq!(
+        adze_tool::parse_grammar_js(bare).unwrap().inline,
+        ["letter"]
+    );
 }
 
 #[test]
@@ -641,4 +648,43 @@ fn a_terminal_without_a_native_token_cannot_vanish_with_its_owner() {
         );
     }
     assert!(!dir.path().join("grammar_inlined").exists());
+}
+
+#[test]
+fn inline_consumers_preserve_the_compiler_error_and_referencing_rule() {
+    use adze_glr_core::GLRError;
+    use adze_ir::{GrammarError, Symbol};
+    let dir = tempfile::tempdir().unwrap();
+    for scanner in [false, true] {
+        for declare in [false, true] {
+            let mut g = pair();
+            if !declare {
+                g.inline_rules.clear();
+            }
+            let root = g.start_symbol().unwrap();
+            let id = g.find_symbol_by_name("pair").unwrap();
+            g.rules.get_mut(&root).unwrap()[0].rhs[0] = if scanner {
+                Symbol::External(id)
+            } else {
+                Symbol::Terminal(id)
+            };
+            let err = build_parser(g, options(&dir, false))
+                .expect_err("used syntax rule in an input slot");
+            let typed = err.downcast_ref::<GLRError>();
+            if scanner {
+                assert!(
+                    matches!(typed,Some(GLRError::InvalidSymbolState{operation}) if operation.contains(&format!("symbol {}",id.0))),
+                    "{err:#}"
+                );
+            } else {
+                assert!(
+                    matches!(typed,Some(GLRError::GrammarError(GrammarError::SymbolCategoryMismatch{
+                    symbol,referencing_rule,referenced_as:"terminal",defined_as:"rule"
+                })) if *symbol==id && *referencing_rule==root),
+                    "{err:#}"
+                );
+            }
+            assert!(!dir.path().join("grammar_inlined").exists());
+        }
+    }
 }
