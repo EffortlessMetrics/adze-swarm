@@ -214,10 +214,7 @@ impl BuildPipeline {
                 };
                 // The automaton orders shifts first for deterministic readers.
                 // Keep every action so GLR can still explore reductions.
-                let normalized = adze_tablegen::compress::state_merge::merge_states_to_fit(
-                    &self.grammar,
-                    table.with_detected_goto_indexing(),
-                );
+                let normalized = table.with_detected_goto_indexing();
 
                 // Ensure invariants
                 debug_assert_eq!(
