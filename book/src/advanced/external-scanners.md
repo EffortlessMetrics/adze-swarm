@@ -51,8 +51,8 @@ The type needs `Default` and
 - A scanner must not panic. A panic stops the process.
 
 A grammar can have at most 16 external tokens. An external token that no rule
-uses can appear between any other tokens. Add `#[adze::extra]` to allow that
-for a token that a rule does use.
+uses can appear between any other tokens. A token that a rule uses can't also
+be `#[adze::extra]`: the build reports an error.
 
 If a grammar has no `external_scanner` item, the parser looks for a scanner
 that the application registered under the grammar's name with
