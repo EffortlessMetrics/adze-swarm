@@ -4,7 +4,7 @@
 //! including precedence and associativity-based conflict resolution, and detailed conflict
 //! analysis statistics.
 
-use crate::{Action, ParseTable};
+use crate::ParseTable;
 use adze_ir::{Associativity, Grammar, PrecedenceKind, SymbolId};
 use std::collections::HashMap;
 
@@ -44,38 +44,23 @@ impl ConflictAnalyzer {
         }
     }
 
-    /// Analyze conflicts in a parse table and return statistics
-    pub fn analyze_table(&mut self, _table: &ParseTable) -> ConflictStats {
+    /// Count the conflicts that remain in a parse table.
+    ///
+    /// Each action cell counts once per kind, as in
+    /// [`count_conflicts`](crate::conflict_inspection::count_conflicts), and
+    /// every conflicted cell is left for GLR forking. A finished table no
+    /// longer records what precedence, associativity or a default settled,
+    /// so those three counts stay zero.
+    pub fn analyze_table(&mut self, table: &ParseTable) -> ConflictStats {
         self.stats = ConflictStats::default();
-
-        // In the actual ParseTable implementation, we'd need to check for multiple
-        // actions for the same state/symbol combination. For now, this is a simplified
-        // version that assumes conflicts are represented differently.
-
-        // Note: The current ParseTable structure doesn't support multiple actions
-        // per state/symbol pair, which is needed for GLR parsing.
-
+        // The shared counter requires an initial state.
+        if !table.action_table.is_empty() {
+            let summary = crate::conflict_inspection::count_conflicts(table);
+            self.stats.shift_reduce_conflicts = summary.shift_reduce;
+            self.stats.reduce_reduce_conflicts = summary.reduce_reduce;
+            self.stats.explicit_glr = summary.conflict_details.len();
+        }
         self.stats.clone()
-    }
-
-    #[allow(dead_code)]
-    fn categorize_conflicts(&mut self, actions: &[Action]) {
-        let shifts = actions
-            .iter()
-            .filter(|a| matches!(a, Action::Shift(_)))
-            .count();
-        let reduces = actions
-            .iter()
-            .filter(|a| matches!(a, Action::Reduce(_)))
-            .count();
-
-        if shifts > 0 && reduces > 0 {
-            self.stats.shift_reduce_conflicts += shifts * reduces;
-        }
-
-        if reduces > 1 {
-            self.stats.reduce_reduce_conflicts += reduces * (reduces - 1) / 2;
-        }
     }
 
     pub fn get_stats(&self) -> &ConflictStats {
@@ -203,10 +188,40 @@ mod tests {
         let mut analyzer = ConflictAnalyzer::new();
         let stats = analyzer.analyze_table(&table);
 
-        // Since the current ParseTable doesn't support multiple actions,
-        // we expect no conflicts
+        // An empty table has no conflicts
         assert_eq!(stats.shift_reduce_conflicts, 0);
         assert_eq!(stats.reduce_reduce_conflicts, 0);
+        assert_eq!(stats.explicit_glr, 0);
+    }
+
+    #[test]
+    fn analyze_table_counts_the_conflicts_in_a_built_table() {
+        // `e -> e e | a` needs a fork, `s -> a` does not.
+        let build = |recursive: bool| {
+            let mut builder = adze_ir::builder::GrammarBuilder::new("conflicts")
+                .token("a", "a")
+                .rule("e", vec!["a"]);
+            if recursive {
+                builder = builder.rule("e", vec!["e", "e"]);
+            }
+            let mut grammar = builder.start("e").build();
+            let sets = crate::FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+            crate::build_lr1_automaton(&grammar, &sets).unwrap()
+        };
+
+        let mut analyzer = ConflictAnalyzer::new();
+        let ambiguous = build(true);
+        let expected = crate::conflict_inspection::count_conflicts(&ambiguous);
+        let stats = analyzer.analyze_table(&ambiguous);
+        assert!(stats.shift_reduce_conflicts > 0);
+        assert_eq!(stats.shift_reduce_conflicts, expected.shift_reduce);
+        assert_eq!(stats.reduce_reduce_conflicts, expected.reduce_reduce);
+        assert_eq!(stats.explicit_glr, expected.conflict_details.len());
+
+        // A second table starts from zero.
+        let stats = analyzer.analyze_table(&build(false));
+        assert_eq!(stats.shift_reduce_conflicts, 0);
+        assert_eq!(stats.explicit_glr, 0);
     }
 
     #[test]

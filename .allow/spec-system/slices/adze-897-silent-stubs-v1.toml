@@ -1,0 +1,51 @@
+schema_version = "2.0"
+id = "adze.slice.897.silent-stubs.v1"
+generation = 1
+source_issue = "issue:897"
+design_reference = "ADZE-SPEC-0013#checked-query-matching"
+change_class = "behavior_change"
+claim_boundary = "Public helpers that returned a fixed answer compute it or report why they cannot: GLR subtree query predicates, GLR tree parents and fields, table conflict counts, generated language code, playground conflicts and adze-gen node types. Tests that were ignored for reasons that no longer hold run again."
+non_goals = ["No change to generated parser dispatch, document-backed queries, external scanners, incremental parsing or support tiers."]
+return_conditions = ["Recheck the helpers when #897 retires a module."]
+owned_seams = [
+    "glr-core/src/advanced_conflict.rs",
+    "glr-core/tests/conflict_detection_comprehensive.rs",
+    "runtime/tests/parser_v3_test.rs",
+    "runtime/tests/test_glr_table_debug.rs",
+    "runtime/tests/test_pure_rust_e2e.rs",
+    "runtime/tests/tree_cursor_tests.rs",
+    "tablegen/tests/generate_proptest.rs",
+    "tablegen/tests/language_code_consumer.rs",
+    "tablegen/tests/language_gen_comprehensive.rs",
+    "tool/src/cli/parse.rs",
+    "tool/src/cli/test.rs",
+    "tool/tests/cli_test.rs",
+]
+shared_seams = [
+    "playground/src/analyzer.rs",
+    "playground/src/lib.rs",
+    "runtime/src/glr_query.rs",
+    "runtime/src/glr_tree_bridge.rs",
+    "runtime/src/query/predicate_eval.rs",
+    "tablegen/src/generate.rs",
+    "tool/src/cli.rs",
+    "tool/src/pure_rust_builder.rs",
+    "tool/src/pure_rust_builder/build_pipeline.rs",
+    "CHANGELOG.md",
+    "docs/status/API_STABILITY.md",
+    "docs/status/api-snapshot",
+]
+forbidden_seams = ["docs/status/SUPPORT_TIERS.md", "glr-core/src/driver.rs", "tool/src/grammar_js", "runtime/src/pure_incremental.rs"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0013#checked-query-matching"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

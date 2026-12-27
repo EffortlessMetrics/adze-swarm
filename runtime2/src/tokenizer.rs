@@ -18,7 +18,7 @@ use std::fmt;
 ///
 /// - Thread-safe (Send + Sync)
 /// - Deterministic (same input → same tokens)
-/// - Complete coverage (no input bytes skipped)
+/// - Complete coverage (only whitespace can be skipped)
 /// - Position tracking (byte offsets)
 ///
 #[derive(Debug)]
@@ -53,8 +53,12 @@ pub enum Matcher {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WhitespaceMode {
     /// Skip whitespace (most common)
+    ///
+    /// Skips tokens of symbol 255, and whitespace that no pattern matches.
     Skip,
     /// Preserve whitespace as tokens
+    ///
+    /// Whitespace that no pattern matches is an error.
     Preserve,
 }
 
@@ -106,12 +110,12 @@ impl Tokenizer {
     /// - `input` is valid bytes
     ///
     /// ## Postconditions
-    /// - All input bytes covered (no gaps)
+    /// - All input bytes covered, except for skipped whitespace
     /// - Tokens in order (sorted by start position)
     /// - Last token is EOF with position at input.len()
     ///
     /// ## Invariants
-    /// - For all tokens: `token\[i\].end == token\[i+1\].start` (no gaps/overlaps)
+    /// - For all tokens: `token\[i\].end <= token\[i+1\].start` (no overlaps)
     /// - EOF token always present: tokens.last().kind == 0
     ///
     /// ## Errors
@@ -122,15 +126,36 @@ impl Tokenizer {
     /// - Pattern precedence for ties
     ///
     pub fn scan(&self, input: &[u8]) -> Result<Vec<Token>, TokenizerError> {
+        self.scan_with(input, || Ok(()), |error| error)
+    }
+
+    /// Scan, and call `keep_going` before each token so that it can stop the scan.
+    pub(crate) fn scan_with<E>(
+        &self,
+        input: &[u8],
+        mut keep_going: impl FnMut() -> Result<(), E>,
+        to_error: impl FnOnce(TokenizerError) -> E,
+    ) -> Result<Vec<Token>, E> {
         let mut tokens = Vec::new();
         let mut position: usize = 0;
+        // Patterns match text, so they can see up to the first invalid byte.
+        let text = match std::str::from_utf8(input) {
+            Ok(text) => text,
+            Err(error) => {
+                let valid = &input[..error.valid_up_to()];
+                std::str::from_utf8(valid).unwrap_or_default()
+            }
+        };
 
         while position < input.len() {
+            keep_going()?;
+
             // Try all patterns at current position (maximal munch)
             let mut best_match: Option<(SymbolId, usize, bool)> = None; // (symbol, length, is_keyword)
+            let rest = text.get(position..).unwrap_or_default();
 
             for pattern in &self.patterns {
-                if let Some(match_len) = pattern.match_at(input, position) {
+                if let Some(match_len) = pattern.match_start(rest) {
                     // Prefer longer matches (maximal munch)
                     let is_better = match best_match {
                         None => true,
@@ -171,13 +196,18 @@ impl Tokenizer {
                 };
                 tokens.push(token);
                 position += length;
+            } else if let Some(space) = rest.chars().next().filter(|c| c.is_whitespace())
+                && self.whitespace_mode == WhitespaceMode::Skip
+            {
+                // No pattern needs this whitespace.
+                position += space.len_utf8();
             } else {
                 // No pattern matched - error
                 let snippet = String::from_utf8_lossy(
                     &input[position..std::cmp::min(position + 20, input.len())],
                 )
                 .to_string();
-                return Err(TokenizerError::InvalidToken { position, snippet });
+                return Err(to_error(TokenizerError::InvalidToken { position, snippet }));
             }
         }
 
@@ -193,36 +223,20 @@ impl Tokenizer {
 }
 
 impl TokenPattern {
-    /// Try to match pattern at given position
+    /// Return the length of the match at the start of `text`.
     ///
-    /// Returns Some(length) if match succeeds, None otherwise
-    fn match_at(&self, input: &[u8], position: usize) -> Option<usize> {
-        match &self.matcher {
-            Matcher::Literal(lit) => {
-                let lit_bytes = lit.as_bytes();
-                if position + lit_bytes.len() <= input.len()
-                    && &input[position..position + lit_bytes.len()] == lit_bytes
-                {
-                    Some(lit_bytes.len())
-                } else {
-                    None
-                }
+    /// An empty match is not a token: it would never move the scanner forward.
+    fn match_start(&self, text: &str) -> Option<usize> {
+        let length = match &self.matcher {
+            Matcher::Literal(literal) => {
+                text.starts_with(literal.as_str()).then_some(literal.len())
             }
-            Matcher::Regex(regex) => {
-                // Convert remaining input to str for regex matching
-                let remaining = &input[position..];
-                let input_str = std::str::from_utf8(remaining).ok()?;
-
-                // Match must start at position 0 (current position)
-                regex.find(input_str).and_then(|m| {
-                    if m.start() == 0 {
-                        Some(m.end() - m.start()) // Return match length, not absolute position
-                    } else {
-                        None // Match doesn't start at current position
-                    }
-                })
-            }
-        }
+            Matcher::Regex(regex) => regex
+                .find(text)
+                .filter(|found| found.start() == 0)
+                .map(|found| found.end()),
+        };
+        length.filter(|&length| length > 0)
     }
 }
 
@@ -238,10 +252,10 @@ mod tests {
             is_keyword: false,
         };
 
-        assert_eq!(pattern.match_at(b"+", 0), Some(1));
-        assert_eq!(pattern.match_at(b"++", 0), Some(1));
-        assert_eq!(pattern.match_at(b"a+", 1), Some(1));
-        assert_eq!(pattern.match_at(b"-", 0), None);
+        assert_eq!(pattern.match_start("+"), Some(1));
+        assert_eq!(pattern.match_start("++"), Some(1));
+        assert_eq!(pattern.match_start(&"a+"[1..]), Some(1));
+        assert_eq!(pattern.match_start("-"), None);
     }
 
     #[test]
@@ -252,9 +266,9 @@ mod tests {
             is_keyword: false,
         };
 
-        assert_eq!(pattern.match_at(b"123", 0), Some(3));
-        assert_eq!(pattern.match_at(b"123abc", 0), Some(3));
-        assert_eq!(pattern.match_at(b"abc123", 0), None);
+        assert_eq!(pattern.match_start("123"), Some(3));
+        assert_eq!(pattern.match_start("123abc"), Some(3));
+        assert_eq!(pattern.match_start("abc123"), None);
     }
 
     #[test]

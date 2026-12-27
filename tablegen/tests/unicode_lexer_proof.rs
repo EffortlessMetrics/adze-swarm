@@ -101,6 +101,7 @@ const HEADER: &str = r###"
 mod adze {
     pub mod pure_parser { pub struct TSLexState { pub lex_state: u16 } }
     pub mod lex {
+        pub fn report_lookahead(_: usize) {}
         pub struct TsLexer {
             pub data: *mut std::ffi::c_void,
             pub result_symbol: u16,

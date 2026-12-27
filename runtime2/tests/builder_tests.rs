@@ -238,7 +238,7 @@ fn parsed_tree_clone_is_independent() {
     );
 }
 
-/// When incremental feature is disabled, parse_incremental falls back to full parse.
+/// When incremental feature is disabled, an old tree leads to a full parse.
 #[test]
 fn parse_with_old_tree_succeeds() {
     let lang = make_language();

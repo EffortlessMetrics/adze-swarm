@@ -119,6 +119,14 @@ name = "glr_edge_cases"
 required-features = ["test-utils", "glr"]
 
 [[test]]
+name = "glr_mode_results"
+required-features = ["pure-rust"]
+
+[[test]]
+name = "language_mode_results"
+required-features = ["test-utils", "glr"]
+
+[[test]]
 name = "language_api_advanced_comprehensive"
 required-features = ["test-utils"]
 

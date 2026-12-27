@@ -3,6 +3,7 @@
 //! These types are used internally by the parser and externally by callers
 //! that receive [`ParseResult`].
 
+use super::reuse::NodeReuse;
 use super::{Point, TSLanguage, TSStateId, TSSymbol};
 use std::ffi::c_void;
 
@@ -16,6 +17,26 @@ pub(super) struct StackEntry {
     pub(super) point: Point,
     /// Non-RHS nodes encountered after this semantic stack entry.
     pub(super) pending: Vec<Subtree>,
+    /// One past the last byte that decided this entry and what was skipped
+    /// after it. `usize::MAX` when the lexer did not say.
+    pub(super) settled: usize,
+    /// An error was recorded here, so a later parse must meet it again.
+    pub(super) dirty: bool,
+}
+
+impl StackEntry {
+    /// The state a parse starts from.
+    pub(super) fn base(state: TSStateId, position: usize, point: Point) -> Self {
+        Self {
+            state,
+            subtree: None,
+            position,
+            point,
+            pending: Vec::new(),
+            settled: 0,
+            dirty: false,
+        }
+    }
 }
 
 /// Lexer state
@@ -45,6 +66,8 @@ pub(crate) struct Subtree {
     pub(crate) display_alias: Option<std::num::NonZeroU16>,
     /// Optional field identifier for this node within its parent
     pub(crate) field_id: Option<u16>,
+    /// What a later parse needs to keep this node. Recorded on request.
+    pub(crate) reuse: Option<Box<NodeReuse>>,
 }
 
 /// The result of a parse operation.
@@ -96,6 +119,8 @@ pub struct ParsedNode {
     // Display only. Extraction keeps using the original grammar symbol.
     pub(crate) display_alias: Option<std::num::NonZeroU16>,
     pub(crate) language: Option<*const TSLanguage>,
+    /// What a later parse needs to keep this node, when recorded.
+    pub(crate) reuse: Option<Box<NodeReuse>>,
 }
 
 impl Clone for ParsedNode {
@@ -127,6 +152,7 @@ impl Clone for ParsedNode {
                 field_id: node.field_id,
                 display_alias: node.display_alias,
                 language: node.language,
+                reuse: node.reuse.clone(),
             };
             if let Some((_, siblings)) = frames.last_mut() {
                 siblings.push(cloned);
@@ -143,6 +169,22 @@ impl Drop for ParsedNode {
         while let Some(mut node) = pending.pop() {
             pending.append(&mut node.children);
             // `node` now owns no descendants, so its drop has constant depth.
+        }
+    }
+}
+
+impl ParsedNode {
+    /// Extend this node around its actual ordered attachments.
+    pub(super) fn include_child_bounds(&mut self) {
+        for child in &self.children {
+            if child.start_byte < self.start_byte {
+                self.start_byte = child.start_byte;
+                self.start_point = child.start_point;
+            }
+            if child.end_byte > self.end_byte {
+                self.end_byte = child.end_byte;
+                self.end_point = child.end_point;
+            }
         }
     }
 }
@@ -255,6 +297,7 @@ impl ParsedNodeBuilder {
             field_id: self.field_id,
             display_alias: None,
             language: None,
+            reuse: None,
         }
     }
 }
