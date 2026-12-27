@@ -698,17 +698,17 @@ module.exports = grammar({
         assert!(
             result
                 .parser_code
-                .contains("self . projection . nodes (\"left\")")
+                .contains("field_target (& self . projection , \"left\" ,")
         );
         assert!(
             result
                 .parser_code
-                .contains("self . projection . nodes (\"operator\")")
+                .contains("field_target (& self . projection , \"operator\" ,")
         );
         assert!(
             result
                 .parser_code
-                .contains("self . projection . nodes (\"right\")")
+                .contains("field_target (& self . projection , \"right\" ,")
         );
         assert!(
             result
@@ -724,7 +724,7 @@ module.exports = grammar({
         let written = fs::read_to_string(&result.parser_path).unwrap();
         assert!(written.contains("pub mod syntax"));
         assert!(written.contains("pub fn parse_document"));
-        assert!(written.contains(".nodes(\"left\")"));
+        assert!(written.contains("field_target(&self.projection, \"left\","));
     }
 
     #[test]
