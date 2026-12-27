@@ -69,7 +69,7 @@ fn setup() -> tempfile::TempDir {
     .unwrap();
     fs::write(
         root.join("benchmarks/Cargo.toml"),
-        "[package]\nname='adze-benchmarks'\nversion='0.10.0'\nedition='2024'\n",
+        "[package]\nname='adze-benchmarks'\nversion='0.10.0'\nedition='2024'\n[features]\nproduct-paths=[]\n",
     )
     .unwrap();
     fs::write(
@@ -185,6 +185,198 @@ fn smoke(root: &Path, error: Option<&str>) {
         error,
     );
     assert_eq!(root.join("out.json").exists(), error.is_none());
+}
+
+#[path = "../../benchmarks/src/product_cases.rs"]
+mod product_cases;
+
+fn product_setup() -> tempfile::TempDir {
+    let tmp = setup();
+    let root = tmp.path();
+    let mut runner: Value =
+        serde_json::from_slice(&fs::read(root.join("cases.json")).unwrap()).unwrap();
+    runner["schema"] = json!(product_cases::SCHEMA);
+    runner["grammar"] = json!(product_cases::GRAMMAR);
+    let cases = runner["cases"].as_array_mut().unwrap();
+    for case in cases.iter_mut() {
+        case["origin"] = json!(product_cases::LR);
+        case["timing"]["mad_ns"] = json!(0);
+        case["timing"]["samples_ns"] = json!([1]);
+    }
+    for entry in product_cases::CASES {
+        cases.push(json!({
+            "surface":entry.surface,"fixture":entry.fixture,"origin":entry.origin,
+            "query":entry.query(),
+            "fixture_bytes":entry.source.len(),"fixture_sha256":format!("{:x}",Sha256::digest(entry.source)),
+            "oracle":entry.oracle,"claim_boundary":entry.boundary,
+            "timing":{"warmup":0,"samples":1,"min_ns":1,"max_ns":1,"median_ns":1,"mean_ns":1,"mad_ns":0,"samples_ns":[1]}
+        }));
+    }
+    fs::write(root.join("cases.json"), runner.to_string()).unwrap();
+    // Exercise feature forwarding to both subprocesses. Either omission must
+    // break the success path, even when the synthetic facts would otherwise pass.
+    for file in [TEST, "benchmarks/src/bin/perf_runner.rs"] {
+        let src = fs::read_to_string(root.join(file)).unwrap();
+        fs::write(
+            root.join(file),
+            format!(
+                "#[cfg(not(feature=\"product-paths\"))] compile_error!(\"wrong features\");\n{src}"
+            ),
+        )
+        .unwrap();
+    }
+    tmp
+}
+
+const PATHS: &[&str] = &[
+    "--profile",
+    "product-paths",
+    "--runner-class",
+    "synthetic-fixture",
+];
+
+#[test]
+fn product_paths_writes_and_replays_a_sub_tick_tree_sample() {
+    let tmp = product_setup();
+    let root = tmp.path();
+    let cases = root.join("cases.json");
+    let mut runner: Value = serde_json::from_slice(&fs::read(&cases).unwrap()).unwrap();
+    let index = runner["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|case| case["surface"] == product_cases::TREE.surface)
+        .unwrap();
+    let tick = json!({
+        "warmup":0, "samples":1, "min_ns":0, "max_ns":0, "median_ns":0,
+        "mean_ns":0, "mad_ns":0, "samples_ns":[0]
+    });
+    runner["cases"][index]["timing"] = tick.clone();
+    fs::write(&cases, runner.to_string()).unwrap();
+    request(root, "baseline.json", PATHS, None);
+    let baseline: Value =
+        serde_json::from_slice(&fs::read(root.join("baseline.json")).unwrap()).unwrap();
+    assert_eq!(baseline["cases"][index]["timing"], tick);
+    request(
+        root,
+        "repeat.json",
+        &[PATHS, &["--compare", "baseline.json"]].concat(),
+        None,
+    );
+}
+
+#[test]
+fn profile_checks_its_feature_runner_and_receipt_before_comparing() {
+    let tmp = product_setup();
+    let root = tmp.path();
+    request(root, "baseline.json", PATHS, None);
+    let bytes = fs::read(root.join("baseline.json")).unwrap();
+    let receipt: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(receipt["schema"], 2);
+    assert_eq!(receipt["receipt_profile"], "product-paths");
+    let count = 28;
+    assert_eq!(count, 13 + product_cases::CASES.len());
+    assert_eq!(receipt["cases"].as_array().unwrap().len(), count);
+    assert!(
+        receipt["runner_command"]
+            .as_str()
+            .unwrap()
+            .ends_with("--features product-paths --bin perf_runner -- --warmup 0 --iterations 1")
+    );
+    assert_eq!(
+        receipt["cases"][count - 1]["timing"]["warm_samples_ns"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    let compare = &[PATHS, &["--compare", "baseline.json"]].concat();
+    request(root, "repeat.json", compare, None);
+    assert_eq!(fs::read(root.join("baseline.json")).unwrap(), bytes);
+    let output = fs::read(root.join("repeat.json")).unwrap();
+
+    let key = "invalid comparison baseline";
+    request(
+        root,
+        "repeat.json",
+        &["--compare", "baseline.json"],
+        Some(key),
+    );
+    let mutations = [
+        ("/schema", json!(1)),
+        ("/manifest/0/command", json!("cargo test")),
+        ("/runner_command", json!("cargo run")),
+        ("/oracle_command", json!("cargo test")),
+        ("/environment/features", json!("defaults")),
+        ("/environment/host", json!({})),
+        ("/comparison_policy/blocking", json!(true)),
+        ("/comparison_policy/noise_threshold_pct", json!(50.0)),
+        ("/limitations", json!([])),
+        ("/cases/14/query", json!("(_) @any")),
+        ("/cases/0/timing/samples_ns", json!([1, 1])),
+        ("/cases/12/timing/samples_ns", json!([2])),
+        ("/cases/12/origin", json!("legacy-glr")),
+        ("/cases/12/timing/mad_ns", json!(1)),
+        ("/cases/12/fixture_sha256", json!("0".repeat(64))),
+        ("/cases/12/claim_boundary", json!("invalid")),
+        ("/cases/12/oracle", json!("unchecked")),
+    ];
+    for (path, bad) in mutations {
+        let mut changed = receipt.clone();
+        *changed.pointer_mut(path).unwrap() = bad;
+        fs::write(root.join("baseline.json"), changed.to_string()).unwrap();
+        request(root, "repeat.json", compare, Some(key));
+        assert_eq!(
+            fs::read(root.join("repeat.json")).unwrap(),
+            output,
+            "{path}"
+        );
+    }
+    let mut missing_spawn = receipt;
+    missing_spawn["cases"][count - 1]["timing"]["warm_samples_ns"] = json!([]);
+    fs::write(root.join("baseline.json"), missing_spawn.to_string()).unwrap();
+    request(root, "repeat.json", compare, Some(key));
+    assert_eq!(fs::read(root.join("repeat.json")).unwrap(), output);
+}
+
+#[test]
+fn product_paths_refuses_a_smoke_baseline_and_missing_or_duplicated_runner_cases() {
+    let tmp = setup();
+    let root = tmp.path();
+    smoke(root, None);
+    request(
+        root,
+        "never.json",
+        &[PATHS, &["--compare", "out.json"]].concat(),
+        Some("invalid comparison baseline"),
+    );
+    request(
+        root,
+        "never.json",
+        PATHS,
+        Some("wrong perf_runner case schema"),
+    );
+    assert!(!root.join("never.json").exists());
+
+    let product = product_setup();
+    let root = product.path();
+    let mut runner: Value =
+        serde_json::from_slice(&fs::read(root.join("cases.json")).unwrap()).unwrap();
+    let removed = runner["cases"].as_array_mut().unwrap().pop().unwrap();
+    fs::write(root.join("cases.json"), runner.to_string()).unwrap();
+    request(root, "never.json", PATHS, Some("missing perf_runner cases"));
+    runner["cases"]
+        .as_array_mut()
+        .unwrap()
+        .extend([removed.clone(), removed]);
+    fs::write(root.join("cases.json"), runner.to_string()).unwrap();
+    request(
+        root,
+        "never.json",
+        PATHS,
+        Some("unexpected or duplicate case"),
+    );
+    assert!(!root.join("never.json").exists());
 }
 
 #[test]

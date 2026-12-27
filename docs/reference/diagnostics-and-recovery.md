@@ -187,6 +187,13 @@ first affected line. They expand tabs to eight-cell stops and escape
 control characters. For `1 + λ`, the error starts at `1:5` and covers
 bytes `4..6`. A single caret marks `λ`.
 
+The generated decimal matcher checks the next Unicode character before
+ending a number. In the Python example, `x = 50😀` points at the emoji
+at bytes `6..10`. The digits belong to the number. A character that can
+continue an identifier, such as `π` in `50π`, keeps the two parts from
+being read as separate tokens. This check uses the generated lexer's
+identifier rules, which cover a subset of combining marks.
+
 ```rust
 let source = "1 + \u{03bb}";
 let document = grammar::parse_document(source)?;
