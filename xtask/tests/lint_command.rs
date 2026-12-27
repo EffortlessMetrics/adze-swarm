@@ -199,6 +199,16 @@ fn explicit_git_scope_cannot_fall_back_to_other_files() {
     let message = String::from_utf8_lossy(&missing.stderr);
     assert!(message.contains("read staged unstaged.rs"), "{message}");
 
+    // Git reports the real directory, whichever name the caller used.
+    #[cfg(unix)]
+    {
+        let links = tempfile::tempdir().unwrap();
+        let link = links.path().join("link");
+        std::os::unix::fs::symlink(root, &link).unwrap();
+        let linked = check(&["--changed-only", link.join(file).to_str().unwrap()]);
+        assert!(linked.status.success(), "{linked:?}");
+    }
+
     let invalid = check(&["--since", "no-such-revision"]);
     assert!(!invalid.status.success(), "{invalid:?}");
     assert!(String::from_utf8_lossy(&invalid.stderr).contains("git diff"));
