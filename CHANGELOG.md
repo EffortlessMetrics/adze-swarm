@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **General regex tokens**: a leaf pattern with no specialized matcher, such
+  as `-?\d+`, `[a-z]+(-[a-z]+)*` or `(?s)/\*.*?\*/`, now compiles to a byte
+  automaton in the generated lexer and matches what the `regex` crate
+  matches at the cursor. Zero-width patterns, anchors, word boundaries and
+  automata over 4,096 states are still refused during generation.
+
 ## [0.10.0] - In development
 
 Changes for 0.10.0 include streaming GLR parsing, fallible token conversion,
@@ -36,6 +42,10 @@ for publication and install verification.
   `PatternChild::Field` in `children`, which holds the complete pattern.
 
 ### Added
+- On Linux and macOS, `adze parse` keeps its compiled dependencies between
+  runs. It still rebuilds the parser from the current grammar each time. See
+  [static runner builds](./cli/README.md#static-runner-builds-and-cache-admission)
+  for the location, the size limit and how to turn it off (#1067).
 - `GrammarLexer::try_next_token` distinguishes end of input from a byte that
   matches no token. Use `LexError.position` to locate the error (#1511).
 - The [configuration sample](./samples/config-dsl/README.md) walks through a
