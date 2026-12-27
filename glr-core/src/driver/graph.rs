@@ -88,6 +88,8 @@ pub(super) struct Closure {
     nested: bool,
     /// Derivations of a node, once `nested` makes a repeat possible.
     known: FxHashMap<usize, FxHashSet<(Option<RuleId>, Children)>>,
+    /// Children of a node, built in this closure, that cover its whole span.
+    nested_in: FxHashMap<usize, FxHashSet<usize>>,
 }
 
 impl Closure {
@@ -259,6 +261,7 @@ impl StackGraph {
             nodes: FxHashMap::default(),
             nested: false,
             known: FxHashMap::default(),
+            nested_in: FxHashMap::default(),
         }
     }
 
@@ -355,7 +358,7 @@ impl StackGraph {
         };
         let key = (vertex, below, lhs, span);
         if let Some(&id) = closure.nodes.get(&key) {
-            if Self::derives_itself(forest, closure.first_node, id, span, &children) {
+            if !Self::nests(closure, forest, id, span, &children) {
                 reductions.cyclic.insert(id);
                 return Ok(Reduced::Repeat);
             }
@@ -390,7 +393,9 @@ impl StackGraph {
             closure.nested = true;
         }
 
-        let id = push_node(forest, lhs, span, children.into_vec());
+        let id = push_node(forest, lhs, span, children.to_vec());
+        // Nothing contains a new node yet, so this only records its children.
+        Self::nests(closure, forest, id, span, &children);
         reductions.record(id, rule);
         closure.nodes.insert(key, id);
         let links = &mut self.vertex_mut(vertex)?.links;
@@ -405,35 +410,51 @@ impl StackGraph {
         })
     }
 
-    /// Would these children make `target` its own descendant? A child lies
-    /// within its parent's span, so every node on such a cycle has one span.
-    fn derives_itself(
+    /// Record `children` under `target`, or return `false` if they would make
+    /// it its own descendant.
+    ///
+    /// A child lies within its parent's span, so every node on such a cycle
+    /// has one span. Recorded edges never form a cycle, so only a new edge
+    /// needs a walk.
+    fn nests(
+        closure: &mut Closure,
         forest: &ParseForest,
-        first_node: usize,
         target: usize,
         span: (usize, usize),
         children: &[usize],
     ) -> bool {
-        let mut seen: SmallVec<[usize; 8]> = SmallVec::from_slice(children);
-        let mut next = 0;
-        while let Some(&id) = seen.get(next) {
-            next += 1;
+        let known = closure.nested_in.get(&target);
+        let mut added: SmallVec<[usize; 4]> = SmallVec::new();
+        for &child in children {
+            let same_span = child >= closure.first_node
+                && forest
+                    .nodes
+                    .get(&child)
+                    .is_some_and(|node| node.span == span);
+            if same_span
+                && !added.contains(&child)
+                && !known.is_some_and(|known| known.contains(&child))
+            {
+                added.push(child);
+            }
+        }
+        if added.is_empty() {
+            return true;
+        }
+        let mut seen: FxHashSet<usize> = added.iter().copied().collect();
+        let mut pending = added.clone();
+        while let Some(id) = pending.pop() {
             if id == target {
-                return true;
+                return false;
             }
-            let Some(node) = forest.nodes.get(&id) else {
-                continue;
-            };
-            if id < first_node || node.span != span {
-                continue;
-            }
-            for child in node.alternatives.iter().flat_map(|alt| &alt.children) {
-                if !seen.contains(child) {
-                    seen.push(*child);
+            for &child in closure.nested_in.get(&id).into_iter().flatten() {
+                if seen.insert(child) {
+                    pending.push(child);
                 }
             }
         }
-        false
+        closure.nested_in.entry(target).or_default().extend(added);
+        true
     }
 
     /// Add `head`'s next configuration to `next`, sharing equal heads.
