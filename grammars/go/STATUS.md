@@ -27,8 +27,10 @@ Go's own parser builds, printed by
 [`go_ast_outline.go`](tests/support/go_ast_outline.go). It also checks that
 broken source is refused.
 
-The same comparison was run once by hand, on 2026-12-27, over the 6,837 files of
-the Go 1.27.5 standard library outside `testdata`. @@
+The same comparison was run by hand over the 6,837 files of the Go 1.27.5
+standard library outside `testdata`, on 2026-12-27. Every file that parsed gave
+the tree of Go's own parser. Eight files are refused, all for the first two
+limits below.
 
 ## Limits
 

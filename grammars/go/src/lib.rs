@@ -1,3 +1,10 @@
+//! Everyday Go for Adze. See `STATUS.md` for the tested syntax and limits.
+
+#![allow(
+    clippy::manual_non_exhaustive,
+    reason = "a grammar struct has a private unit field for each fixed token"
+)]
+
 #[adze::grammar("go")]
 pub mod grammar {
     #[adze::language]
