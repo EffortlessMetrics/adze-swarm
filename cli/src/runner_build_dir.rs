@@ -1,0 +1,229 @@
+//! Private Cargo target directory that keeps compiled dependencies between
+//! `adze parse` runs (issue #1067).
+//!
+//! Only dependencies are kept. Each parse still writes a new runner project,
+//! gives its package a name no other run uses, and asks Cargo to build it. The
+//! grammar's parser is therefore generated and compiled from the current files
+//! every time, whatever their timestamps say, and Cargo decides whether each
+//! dependency is current. No executable from an earlier run is ever started.
+//!
+//! Anything that prevents safe use of the directory returns `None`, and the
+//! caller builds in its temporary project as before.
+
+use std::ffi::OsString;
+use std::fs::{File, OpenOptions};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Compiled dependencies for one toolchain take well under a third of this.
+const MAX_BYTES: u64 = 2 << 30;
+
+/// Cargo target selection the user already made. It wins over this directory.
+const TARGET_DIR_VARIABLES: [&str; 2] = ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"];
+
+/// One run's use of the shared directory. Dropping it removes the files built
+/// for that run's own package, then releases the directory.
+pub(crate) struct RunnerBuildDir {
+    target: PathBuf,
+    package: String,
+    /// Shared while in use. Emptying the directory needs an exclusive lock.
+    _lock: File,
+}
+
+impl RunnerBuildDir {
+    /// Claim the directory below `root` for a build derived from `package`.
+    pub(crate) fn claim(root: &Path, package: &str) -> Option<Self> {
+        Self::claim_within(root, package, MAX_BYTES)
+    }
+
+    /// Whether the user's environment leaves the target directory to us.
+    pub(crate) fn is_unclaimed_by_environment() -> bool {
+        TARGET_DIR_VARIABLES
+            .iter()
+            .all(|name| std::env::var_os(name).is_none())
+    }
+
+    fn claim_within(root: &Path, package: &str, max_bytes: u64) -> Option<Self> {
+        // A new CLI version resolves different Adze packages.
+        let home = root.join(concat!("runner-deps-", env!("CARGO_PKG_VERSION")));
+        let target = home.join("target");
+        let claimed = (|| -> std::io::Result<Option<File>> {
+            std::fs::create_dir_all(&home)?;
+            let lock = OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(home.join("lock"))?;
+            if tree_bytes(&target) > max_bytes && lock.try_lock().is_ok() {
+                // No other run holds the lock, so nothing here is in use.
+                let removed = std::fs::remove_dir_all(&target);
+                lock.unlock()?;
+                removed?;
+            }
+            // Another run may be emptying the directory. Do not wait for it.
+            Ok(lock.try_lock_shared().is_ok().then_some(lock))
+        })();
+        let lock = match claimed {
+            Ok(Some(lock)) => lock,
+            Ok(None) => {
+                log::debug!("shared runner dependencies are being cleared by another run");
+                return None;
+            }
+            Err(error) => {
+                log::debug!("shared runner dependencies are unavailable: {error}");
+                return None;
+            }
+        };
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()?
+            .as_nanos();
+        Some(Self {
+            target,
+            package: format!("{package}-{:x}-{nanos:x}", std::process::id()),
+            _lock: lock,
+        })
+    }
+
+    /// Package name used by this run alone.
+    pub(crate) fn package(&self) -> &str {
+        &self.package
+    }
+
+    /// Cargo settings for a build in this directory. Debug information and
+    /// incremental state make up most of an ordinary target directory, and a
+    /// runner that is compiled once and discarded uses neither.
+    pub(crate) fn environment(&self) -> Vec<(OsString, OsString)> {
+        let mut environment = vec![("CARGO_TARGET_DIR".into(), self.target.clone().into())];
+        for (name, value) in [("CARGO_INCREMENTAL", "0"), ("CARGO_PROFILE_DEV_DEBUG", "0")] {
+            if std::env::var_os(name).is_none() {
+                environment.push((name.into(), value.into()));
+            }
+        }
+        environment
+    }
+}
+
+impl Drop for RunnerBuildDir {
+    fn drop(&mut self) {
+        // Cargo writes to target/<profile>, or target/<triple>/<profile> when a
+        // build target is configured. Crate names replace '-' with '_'.
+        let crate_name = self.package.replace('-', "_");
+        for profile in subdirectories(&self.target)
+            .into_iter()
+            .flat_map(|dir| std::iter::once(dir.clone()).chain(subdirectories(&dir)))
+        {
+            for dir in ["", "deps", "build", ".fingerprint", "incremental"] {
+                let Ok(entries) = std::fs::read_dir(profile.join(dir)) else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    let name = entry.file_name();
+                    let Some(name) = name.to_str() else { continue };
+                    let name = name.strip_prefix("lib").unwrap_or(name);
+                    if !name.starts_with(&self.package) && !name.starts_with(&crate_name) {
+                        continue;
+                    }
+                    let path = entry.path();
+                    let removed = if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                        std::fs::remove_dir_all(&path)
+                    } else {
+                        std::fs::remove_file(&path)
+                    };
+                    if let Err(error) = removed {
+                        // Left-over files count toward the size limit.
+                        log::debug!("cannot remove {}: {error}", path.display());
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn subdirectories(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|entry| entry.path())
+        .collect()
+}
+
+/// Sum file lengths. Hard links count twice, so this can only overestimate.
+fn tree_bytes(dir: &Path) -> u64 {
+    walkdir::WalkDir::new(dir)
+        .into_iter()
+        .flatten()
+        .filter(|entry| entry.file_type().is_file())
+        .filter_map(|entry| entry.metadata().ok())
+        .map(|metadata| metadata.len())
+        .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RunnerBuildDir;
+
+    fn write(path: std::path::PathBuf, len: usize) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, vec![0; len]).unwrap();
+    }
+
+    #[test]
+    fn test_concurrent_claims_use_distinct_packages_and_remove_only_their_own_files() {
+        let root = tempfile::tempdir().unwrap();
+        let first = RunnerBuildDir::claim_within(root.path(), "runner-a", 1 << 20).unwrap();
+        let second = RunnerBuildDir::claim_within(root.path(), "runner-a", 1 << 20).unwrap();
+        assert_ne!(first.package(), second.package());
+
+        let debug = first.target.join("debug");
+        let cross = first.target.join("some-triple/debug");
+        let mut own = Vec::new();
+        for profile in [&debug, &cross] {
+            let crate_name = first.package().replace('-', "_");
+            own.push(profile.join(first.package()));
+            own.push(profile.join(format!("deps/{crate_name}-01")));
+            own.push(profile.join(format!("build/{}-01/output", first.package())));
+            own.push(profile.join(format!(".fingerprint/{}-01/dep", first.package())));
+        }
+        let kept = [
+            debug.join(second.package()),
+            debug.join("deps/libadze-01.rlib"),
+            debug.join(".fingerprint/adze-01/dep"),
+        ];
+        for path in own.iter().chain(&kept) {
+            write(path.clone(), 1);
+        }
+        drop(first);
+        assert!(own.iter().all(|path| !path.exists()));
+        assert!(kept.iter().all(|path| path.exists()));
+    }
+
+    #[test]
+    fn test_oversized_directory_is_emptied_only_when_unused() {
+        let root = tempfile::tempdir().unwrap();
+        let active = RunnerBuildDir::claim_within(root.path(), "runner", 10).unwrap();
+        let dependency = active.target.join("debug/deps/libadze-01.rlib");
+        write(dependency.clone(), 11);
+
+        let joined = RunnerBuildDir::claim_within(root.path(), "runner", 10).unwrap();
+        assert!(dependency.exists(), "another run still uses this directory");
+        drop((active, joined));
+
+        let emptied = RunnerBuildDir::claim_within(root.path(), "runner", 10).unwrap();
+        assert!(!dependency.exists());
+        drop(emptied);
+    }
+
+    #[test]
+    fn test_directory_being_emptied_is_not_used() {
+        let root = tempfile::tempdir().unwrap();
+        let claim = RunnerBuildDir::claim_within(root.path(), "runner", 10).unwrap();
+        let home = claim.target.parent().unwrap().to_owned();
+        drop(claim);
+        let clearing = std::fs::File::open(home.join("lock")).unwrap();
+        clearing.try_lock().unwrap();
+        assert!(RunnerBuildDir::claim_within(root.path(), "runner", 10).is_none());
+    }
+}
