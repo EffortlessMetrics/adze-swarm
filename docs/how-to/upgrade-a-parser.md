@@ -200,6 +200,17 @@ let flag = Arc::new(AtomicBool::new(false));
 parser.set_cancellation_flag(Some(Arc::clone(&flag)));
 ```
 
+#### Fields of an incremental forest node
+
+`adze::glr_incremental::ForestNode` now implements `Drop`. Code that moves a
+field out of an owned node, such as `let alternatives = node.alternatives;`,
+no longer compiles. Clone the field, or use `std::mem::take` on `alternatives`.
+
+#### A new reason for choosing a token
+
+`adze_glr_core::lexical_commitment::LexicalSelectionReason` has a new variant, `EarlierStart`.
+Add an arm for it if you match every variant without a wildcard.
+
 #### JSON tree helpers
 
 In `adze::serialization`, `tree_to_json`, `node_to_json` and
@@ -212,6 +223,12 @@ use `ParseDocument::to_json_string` or `SExpressionSerializer`.
 In `adze::query::ast`, `PatternNode::fields` lists only the node's own fields.
 A lookup such as `root.fields["left"].fields["name"]` finds nothing. Follow
 `PatternChild::Field` in `children` instead.
+
+#### Reasons for choosing a reading
+
+`adze::glr_parser::SelectionReason` is now `#[non_exhaustive]`, so that later
+releases can add a reason. Add a `_ =>` arm to a `match` on it. Comparing with
+`==` works as before.
 
 #### `adze-tool` without default features
 

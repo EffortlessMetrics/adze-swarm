@@ -38,7 +38,11 @@ pub struct AlternativeSummary {
 }
 
 /// Reason the GLR runtime selected one complete alternative.
+///
+/// Later releases can add reasons, so a `match` outside this crate needs a
+/// wildcard arm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SelectionReason {
     /// Only one complete parse was retained.
     SingleParse,

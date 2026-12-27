@@ -1,14 +1,11 @@
 (Program
-  (StatementList
-    (StatementList_Statements_statements_vec_contents
-      (Statement
-        (Statement_Empty
-          (EmptyStatement
-            ";"
-          )
+  (Program_body_vec_contents
+    (Statement
+      (Statement_Empty
+        (EmptyStatement
+          ";"
         )
       )
     )
-    ""
   )
 )

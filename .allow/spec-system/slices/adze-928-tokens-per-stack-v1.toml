@@ -1,0 +1,39 @@
+schema_version = "2.0"
+id = "adze.slice.928.tokens-per-stack.v1"
+generation = 1
+source_issue = "issue:928"
+design_reference = "ADZE-SPEC-0012#streaming-glr"
+change_class = "behavior_change"
+claim_boundary = "Let each stack of the streaming driver read the token of its own lex mode, and join stacks again when they reach one position in one state. Recover from all stacks when none can use its token."
+non_goals = ["No change to longest match or lexical priority within one lex mode, zero-width scanner tokens, recovery policy, generated tables, the legacy GLR parser, incremental parsing or support tiers."]
+return_conditions = ["Repeat the comparison with separate stacks and the generated nested generics test after changing token selection, lex modes or the order in which stacks advance."]
+owned_seams = [
+    "glr-core/tests/lexical_branching.rs",
+    "glr-core/tests/streaming_lexer_commitment.rs",
+    "example/src/nested_generics.rs",
+    "runtime/tests/nested_generics.rs",
+]
+shared_seams = [
+    "example/src/lib.rs",
+    "glr-core/src/automaton/merge.rs",
+    "glr-core/src/driver.rs",
+    "glr-core/src/lexical_commitment.rs",
+    "glr-core/tests/merge_shared_tokens.rs",
+    "docs/reference/parser-engine-ownership.md",
+    "docs/status/api-snapshot/release-index.json",
+    ".allow/spec-system/slices/adze-871-api-documentation-v1.toml",
+]
+forbidden_seams = ["ir", "macro", "tablegen", "tool/src", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#streaming-glr"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

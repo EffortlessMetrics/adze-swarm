@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "compiler": "rustc 1.102.0-nightly (3ef0c22cd 2026-11-11)",
   "host": "x86_64-unknown-linux-gnu",
   "rustdoc_format": 61,
@@ -51,8 +51,7 @@
           "effective_features": [
             "default",
             "pure-rust"
-          ],
-          "item_count": 2948
+          ]
         },
         "document-query": {
           "args": [
@@ -68,8 +67,7 @@
             "serde_json",
             "serialization",
             "ts-compat"
-          ],
-          "item_count": 3353
+          ]
         },
         "native-glr": {
           "args": [
@@ -80,8 +78,7 @@
             "default",
             "glr",
             "pure-rust"
-          ],
-          "item_count": 3059
+          ]
         },
         "serialization": {
           "args": [
@@ -94,8 +91,7 @@
             "serde",
             "serde_json",
             "serialization"
-          ],
-          "item_count": 3058
+          ]
         },
         "tree-sitter-c2rust": {
           "args": [
@@ -106,8 +102,7 @@
           "effective_features": [
             "tree-sitter-c2rust",
             "tree-sitter-runtime-c2rust"
-          ],
-          "item_count": 1733
+          ]
         },
         "tree-sitter-standard": {
           "args": [
@@ -117,8 +112,7 @@
           ],
           "effective_features": [
             "tree-sitter-standard"
-          ],
-          "item_count": 1733
+          ]
         },
         "ts-compat": {
           "args": [
@@ -130,8 +124,7 @@
             "pure-rust",
             "serde_json",
             "ts-compat"
-          ],
-          "item_count": 3093
+          ]
         }
       },
       "items": {
@@ -1733,7 +1726,7 @@
           "accidental -> not-public #897 (adze::glr_lexer) | struct_field adze::glr_lexer::TokenWithPosition::text {\"struct_field\":{\"resolved_path\":{\"path\":\"alloc::string::String\",\"args\":null}}}",
           "accidental -> not-public #897 (adze::glr_parser) | constant adze::glr_parser::config::DEFAULT_SAFE_DEDUP_THRESHOLD {\"constant\":{\"type\":{\"primitive\":\"usize\"},\"const\":{\"expr\":\"10\",\"value\":\"10usize\",\"is_literal\":true}}}",
           "accidental -> not-public #897 (adze::glr_parser) | enum adze::glr_parser::GLRError {\"enum\":{\"generics\":{\"params\":[],\"where_predicates\":[]},\"has_stripped_variants\":false,\"variants\":[\"ComplexSymbolNotNormalized\"]}}",
-          "accidental -> not-public #897 (adze::glr_parser) | enum adze::glr_parser::ambiguity::SelectionReason {\"enum\":{\"generics\":{\"params\":[],\"where_predicates\":[]},\"has_stripped_variants\":false,\"variants\":[\"SingleParse\",\"ErrorCost\",\"DynamicPrecedence\",\"StableStructuralTieBreak\"]}}",
+          "accidental -> not-public #897 (adze::glr_parser) | enum adze::glr_parser::ambiguity::SelectionReason {\"enum\":{\"generics\":{\"params\":[],\"where_predicates\":[]},\"has_stripped_variants\":false,\"variants\":[\"SingleParse\",\"ErrorCost\",\"DynamicPrecedence\",\"StableStructuralTieBreak\"]}} attrs=[\"non_exhaustive\"]",
           "accidental -> not-public #897 (adze::glr_parser) | function adze::glr_parser::GLRParser::enable_error_recovery {\"function\":{\"sig\":{\"inputs\":[[\"self\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":true,\"type\":{\"generic\":\"Self\"}}}],[\"config\",{\"resolved_path\":{\"path\":\"adze::error_recovery::ErrorRecoveryConfig\",\"args\":null}}]],\"output\":null,\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null},\"impl\":{\"for\":{\"resolved_path\":{\"path\":\"adze::glr_parser::GLRParser\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]}}}",
           "accidental -> not-public #897 (adze::glr_parser) | function adze::glr_parser::GLRParser::expected_symbol_names {\"function\":{\"sig\":{\"inputs\":[[\"self\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"generic\":\"Self\"}}}]],\"output\":{\"resolved_path\":{\"path\":\"alloc::vec::Vec\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"resolved_path\":{\"path\":\"alloc::string::String\",\"args\":null}}}],\"constraints\":[]}}}},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null},\"impl\":{\"for\":{\"resolved_path\":{\"path\":\"adze::glr_parser::GLRParser\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]}}}",
           "accidental -> not-public #897 (adze::glr_parser) | function adze::glr_parser::GLRParser::expected_symbols {\"function\":{\"sig\":{\"inputs\":[[\"self\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"generic\":\"Self\"}}}]],\"output\":{\"resolved_path\":{\"path\":\"alloc::vec::Vec\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"resolved_path\":{\"path\":\"adze_ir::SymbolId\",\"args\":null}}}],\"constraints\":[]}}}},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null},\"impl\":{\"for\":{\"resolved_path\":{\"path\":\"adze::glr_parser::GLRParser\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]}}}",
@@ -2660,6 +2653,7 @@
           "intended -> intended #871 (adze::external_scanner) | trait adze::external_scanner::types::Lexer {\"trait\":{\"is_auto\":false,\"is_unsafe\":false,\"is_dyn_compatible\":true,\"items\":[\"advance\",\"byte_column\",\"column\",\"is_at_included_range_start\",\"is_eof\",\"lookahead\",\"lookahead_n\",\"mark_end\",\"skip_bytes\"],\"generics\":{\"params\":[],\"where_predicates\":[]},\"bounds\":[]}}",
           "intended -> intended #871 (adze::external_scanner) | type_alias adze::external_scanner::types::DynExternalScanner {\"type_alias\":{\"type\":{\"dyn_trait\":{\"traits\":[{\"trait\":{\"path\":\"adze::external_scanner::types::ExternalScanner\",\"args\":null},\"generic_params\":[]},{\"trait\":{\"path\":\"core::marker::Send\",\"args\":null},\"generic_params\":[]},{\"trait\":{\"path\":\"core::marker::Sync\",\"args\":null},\"generic_params\":[]}],\"lifetime\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]}}}",
           "intended -> intended #871 (adze::extract_budget) | constant adze::extract_budget::TYPED_EXTRACTION_DEPTH_LIMIT {\"constant\":{\"type\":{\"primitive\":\"usize\"},\"const\":{\"expr\":\"1024\",\"value\":\"1_024usize\",\"is_literal\":true}}}",
+          "intended -> intended #871 (adze::extract_budget) | function adze::extract_budget::with_depth_limit {\"function\":{\"sig\":{\"inputs\":[[\"limit\",{\"primitive\":\"usize\"}],[\"body\",{\"impl_trait\":[{\"trait_bound\":{\"trait\":{\"path\":\"core::ops::function::FnOnce\",\"args\":{\"parenthesized\":{\"inputs\":[],\"output\":{\"generic\":\"R\"}}}},\"generic_params\":[],\"modifier\":\"none\"}}]}]],\"output\":{\"generic\":\"R\"},\"is_c_variadic\":false},\"generics\":{\"params\":[{\"name\":\"R\",\"kind\":{\"type\":{\"bounds\":[],\"default\":null,\"is_synthetic\":false}}},{\"name\":\"impl FnOnce() -> R\",\"kind\":{\"type\":{\"bounds\":[{\"trait_bound\":{\"trait\":{\"path\":\"core::ops::function::FnOnce\",\"args\":{\"parenthesized\":{\"inputs\":[],\"output\":{\"generic\":\"R\"}}}},\"generic_params\":[],\"modifier\":\"none\"}}],\"default\":null,\"is_synthetic\":true}}}],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null}}",
           "intended -> intended #871 (adze::extract_budget) | module adze::extract_budget",
           "intended -> intended #871 (adze::linecol) | module adze::linecol",
           "intended -> intended #871 (adze::linecol) | reexport adze::linecol -> adze_linecol_core::* = adze_linecol_core",
@@ -3426,6 +3420,7 @@
           "intended -> intended #871 (adze::Extract) | trait adze::Extract {\"trait\":{\"is_auto\":false,\"is_unsafe\":false,\"is_dyn_compatible\":false,\"items\":[\"HAS_CONFLICTS\",\"LeafFn\",\"__adze_extract\",\"extract\",\"try_extract\"],\"generics\":{\"params\":[{\"name\":\"Output\",\"kind\":{\"type\":{\"bounds\":[],\"default\":null,\"is_synthetic\":false}}}],\"where_predicates\":[]},\"bounds\":[]}}",
           "intended -> intended #871 (adze::Spanned) | impl adze::Spanned {\"trait\":{\"path\":\"adze::Extract\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"resolved_path\":{\"path\":\"adze::Spanned\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"generic\":\"U\"}}],\"constraints\":[]}}}}}],\"constraints\":[]}}},\"for\":{\"resolved_path\":{\"path\":\"adze::Spanned\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"generic\":\"T\"}}],\"constraints\":[]}}}},\"generics\":{\"params\":[{\"name\":\"T\",\"kind\":{\"type\":{\"bounds\":[{\"trait_bound\":{\"trait\":{\"path\":\"adze::Extract\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"generic\":\"U\"}}],\"constraints\":[]}}},\"generic_params\":[],\"modifier\":\"none\"}}],\"default\":null,\"is_synthetic\":false}}},{\"name\":\"U\",\"kind\":{\"type\":{\"bounds\":[],\"default\":null,\"is_synthetic\":false}}}],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{\"LeafFn\":{\"assoc_type\":{\"generics\":{\"params\":[],\"where_predicates\":[]},\"bounds\":[],\"type\":{\"qualified_path\":{\"name\":\"LeafFn\",\"args\":null,\"self_type\":{\"generic\":\"T\"},\"trait\":{\"path\":\"adze::Extract\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"generic\":\"U\"}}],\"constraints\":[]}}}}},\"default_unstable\":null}}}}",
           "intended -> intended #871 (adze::errors) | enum adze::errors::ParseErrorReason {\"enum\":{\"generics\":{\"params\":[],\"where_predicates\":[]},\"has_stripped_variants\":false,\"variants\":[\"ParserWorkLimit\",\"RecursionLimit\",\"UnexpectedToken\",\"UnexpectedEof\",\"FailedNode\",\"MissingToken\",\"ConversionFailed\"]}} attrs=[\"non_exhaustive\"]",
+          "macro-only -> macro-only #871 (adze::__private) | function adze::__private::extraction::has_shape {\"function\":{\"sig\":{\"inputs\":[[\"node\",{\"resolved_path\":{\"path\":\"adze::__private::extraction::Node\",\"args\":{\"angle_bracketed\":{\"args\":[{\"lifetime\":\"'_\"}],\"constraints\":[]}}}}],[\"name\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"primitive\":\"str\"}}}],[\"parts\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"slice\":{\"tuple\":[{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"primitive\":\"str\"}}},{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"primitive\":\"str\"}}},{\"primitive\":\"bool\"}]}}}}]],\"output\":{\"primitive\":\"bool\"},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null}}",
           "macro-only -> macro-only #897 (adze::pure_parser) | function adze::pure_parser::types::ParsedNode::builder {\"function\":{\"sig\":{\"inputs\":[[\"symbol\",{\"resolved_path\":{\"path\":\"adze::pure_parser::TSSymbol\",\"args\":null}}],[\"children\",{\"resolved_path\":{\"path\":\"alloc::vec::Vec\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"resolved_path\":{\"path\":\"adze::pure_parser::types::ParsedNode\",\"args\":null}}}],\"constraints\":[]}}}}],[\"start_byte\",{\"primitive\":\"usize\"}],[\"end_byte\",{\"primitive\":\"usize\"}]],\"output\":{\"resolved_path\":{\"path\":\"adze::pure_parser::types::ParsedNodeBuilder\",\"args\":null}},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null},\"impl\":{\"for\":{\"resolved_path\":{\"path\":\"adze::pure_parser::types::ParsedNode\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]}}}",
           "macro-only -> macro-only #897 (adze::pure_parser) | function adze::pure_parser::types::ParsedNode::child {\"function\":{\"sig\":{\"inputs\":[[\"self\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"generic\":\"Self\"}}}],[\"index\",{\"primitive\":\"usize\"}]],\"output\":{\"resolved_path\":{\"path\":\"core::option::Option\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"resolved_path\":{\"path\":\"adze::pure_parser::types::ParsedNode\",\"args\":null}}}}}],\"constraints\":[]}}}},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null},\"impl\":{\"for\":{\"resolved_path\":{\"path\":\"adze::pure_parser::types::ParsedNode\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]}}}",
           "macro-only -> macro-only #897 (adze::pure_parser) | function adze::pure_parser::types::ParsedNode::child_count {\"function\":{\"sig\":{\"inputs\":[[\"self\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"generic\":\"Self\"}}}]],\"output\":{\"primitive\":\"usize\"},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null},\"impl\":{\"for\":{\"resolved_path\":{\"path\":\"adze::pure_parser::types::ParsedNode\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]}}}",
@@ -3646,8 +3641,7 @@
           "args": [],
           "effective_features": [
             "default"
-          ],
-          "item_count": 215
+          ]
         }
       },
       "items": {
@@ -3903,13 +3897,13 @@
       "selections": {
         "default": {
           "args": [],
-          "effective_features": [],
-          "item_count": 60
+          "effective_features": []
         }
       },
       "items": {
         "default": [
           "intended -> intended #871 (adze_common) | function adze_common::alternatives::identical_variants {\"function\":{\"sig\":{\"inputs\":[[\"item\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"resolved_path\":{\"path\":\"syn::item::ItemEnum\",\"args\":null}}}}]],\"output\":{\"resolved_path\":{\"path\":\"core::option::Option\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"tuple\":[{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"resolved_path\":{\"path\":\"syn::data::Variant\",\"args\":null}}}},{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"resolved_path\":{\"path\":\"syn::data::Variant\",\"args\":null}}}}]}}],\"constraints\":[]}}}},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null}} attrs=[{\"must_use\":{\"reason\":null}}]",
+          "intended -> intended #871 (adze_common) | function adze_common::alternatives::is_non_empty_list {\"function\":{\"sig\":{\"inputs\":[[\"attrs\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"slice\":{\"resolved_path\":{\"path\":\"syn::attr::Attribute\",\"args\":null}}}}}]],\"output\":{\"primitive\":\"bool\"},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null}} attrs=[{\"must_use\":{\"reason\":null}}]",
           "intended -> intended #871 (adze_common) | function adze_common::alternatives::name_indistinct_variants {\"function\":{\"sig\":{\"inputs\":[[\"item\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":true,\"type\":{\"resolved_path\":{\"path\":\"syn::item::ItemEnum\",\"args\":null}}}}]],\"output\":null,\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null}}",
           "intended -> intended #871 (adze_common) | function adze_common::declared_field_name {\"function\":{\"sig\":{\"inputs\":[[\"attrs\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"slice\":{\"resolved_path\":{\"path\":\"syn::attr::Attribute\",\"args\":null}}}}}]],\"output\":{\"resolved_path\":{\"path\":\"syn::error::Result\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"resolved_path\":{\"path\":\"core::option::Option\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"resolved_path\":{\"path\":\"alloc::string::String\",\"args\":null}}}],\"constraints\":[]}}}}}],\"constraints\":[]}}}},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null}}",
           "intended -> intended #871 (adze_common) | function adze_common::hidden_pattern_token_name {\"function\":{\"sig\":{\"inputs\":[[\"pattern\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"primitive\":\"str\"}}}]],\"output\":{\"resolved_path\":{\"path\":\"alloc::string::String\",\"args\":null}},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null}} attrs=[{\"must_use\":{\"reason\":null}}]",
@@ -3947,6 +3941,7 @@
           "intended -> intended #871 (adze_common) | reexport adze_common -> syntax::* = adze_common::syntax",
           "intended -> intended #871 (adze_common) | reexport adze_common::filter_inner_type -> adze_common_type_ops_core::filter_inner_type = adze_common_type_ops_core::srp::filter::filter_inner_type",
           "intended -> intended #871 (adze_common) | reexport adze_common::identical_variants -> alternatives::identical_variants = adze_common::alternatives::identical_variants",
+          "intended -> intended #871 (adze_common) | reexport adze_common::is_non_empty_list -> alternatives::is_non_empty_list = adze_common::alternatives::is_non_empty_list",
           "intended -> intended #871 (adze_common) | reexport adze_common::name_indistinct_variants -> alternatives::name_indistinct_variants = adze_common::alternatives::name_indistinct_variants",
           "intended -> intended #871 (adze_common) | reexport adze_common::syntax::filter_inner_type -> adze_common_type_ops_core::filter_inner_type = adze_common_type_ops_core::srp::filter::filter_inner_type",
           "intended -> intended #871 (adze_common) | reexport adze_common::syntax::try_extract_inner_type -> adze_common_type_ops_core::try_extract_inner_type = adze_common_type_ops_core::srp::extract::try_extract_inner_type",
@@ -3993,8 +3988,7 @@
           "args": [],
           "effective_features": [
             "default"
-          ],
-          "item_count": 7
+          ]
         }
       },
       "items": {
@@ -4045,8 +4039,7 @@
           "args": [],
           "effective_features": [
             "default"
-          ],
-          "item_count": 817
+          ]
         }
       },
       "items": {
@@ -4286,6 +4279,60 @@
           "accidental -> not-public #858 (adze_glr_core::version_info) | variant adze_glr_core::version_info::CompareResult::TakeLeft {\"variant\":{\"kind\":\"plain\",\"discriminant\":null}}",
           "accidental -> not-public #858 (adze_glr_core::version_info) | variant adze_glr_core::version_info::CompareResult::TakeRight {\"variant\":{\"kind\":\"plain\",\"discriminant\":null}}",
           "accidental -> not-public #858 (adze_glr_core::version_info) | variant adze_glr_core::version_info::CompareResult::Tie {\"variant\":{\"kind\":\"plain\",\"discriminant\":null}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::build_lr1_automaton_with_steps) | function adze_glr_core::automaton::build_lr1_automaton_with_steps {\"function\":{\"sig\":{\"inputs\":[[\"grammar\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"resolved_path\":{\"path\":\"adze_ir::Grammar\",\"args\":null}}}}],[\"first_follow\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"resolved_path\":{\"path\":\"adze_glr_core::first_follow::FirstFollowSets\",\"args\":null}}}}],[\"steps\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"resolved_path\":{\"path\":\"adze_glr_core::automaton::steps::StepPrecedences\",\"args\":null}}}}],[\"interference\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"resolved_path\":{\"path\":\"adze_glr_core::automaton::merge::LexicalInterference\",\"args\":null}}}}]],\"output\":{\"resolved_path\":{\"path\":\"core::result::Result\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"resolved_path\":{\"path\":\"adze_glr_core::parse_table::ParseTable\",\"args\":null}}},{\"type\":{\"resolved_path\":{\"path\":\"adze_glr_core::GLRError\",\"args\":null}}}],\"constraints\":[]}}}},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::build_lr1_automaton_with_steps) | hidden-reexport adze_glr_core::build_lr1_automaton_with_steps -> automaton::build_lr1_automaton_with_steps = adze_glr_core::automaton::build_lr1_automaton_with_steps",
+          "accidental -> not-public #876 (adze_glr_core::automaton::merge) | hidden-reexport adze_glr_core::LexicalInterference -> automaton::LexicalInterference = adze_glr_core::automaton::merge::LexicalInterference",
+          "accidental -> not-public #876 (adze_glr_core::automaton::merge) | type_alias adze_glr_core::automaton::merge::LexicalInterference {\"type_alias\":{\"type\":{\"resolved_path\":{\"path\":\"alloc::collections::btree::set::BTreeSet\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"tuple\":[{\"resolved_path\":{\"path\":\"adze_ir::SymbolId\",\"args\":null}},{\"resolved_path\":{\"path\":\"adze_ir::SymbolId\",\"args\":null}}]}}],\"constraints\":[]}}}},\"generics\":{\"params\":[],\"where_predicates\":[]}}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | enum adze_glr_core::automaton::steps::Level {\"enum\":{\"generics\":{\"params\":[],\"where_predicates\":[]},\"has_stripped_variants\":false,\"variants\":[\"Unranked\",\"Number\",\"Named\"]}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | enum adze_glr_core::automaton::steps::RankedEntry {\"enum\":{\"generics\":{\"params\":[],\"where_predicates\":[]},\"has_stripped_variants\":false,\"variants\":[\"Named\",\"Rule\"]}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | hidden-impl adze_glr_core::automaton::steps::Level {\"trait\":{\"path\":\"core::clone::TrivialClone\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze_glr_core::automaton::steps::Level\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | hidden-impl adze_glr_core::automaton::steps::RankedEntry {\"trait\":{\"path\":\"core::clone::TrivialClone\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze_glr_core::automaton::steps::RankedEntry\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | hidden-reexport adze_glr_core::Level -> automaton::Level = adze_glr_core::automaton::steps::Level",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | hidden-reexport adze_glr_core::ProductionPrecedence -> automaton::ProductionPrecedence = adze_glr_core::automaton::steps::ProductionPrecedence",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | hidden-reexport adze_glr_core::RankedEntry -> automaton::RankedEntry = adze_glr_core::automaton::steps::RankedEntry",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | hidden-reexport adze_glr_core::StepPrecedences -> automaton::StepPrecedences = adze_glr_core::automaton::steps::StepPrecedences",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | impl adze_glr_core::automaton::steps::Level {\"trait\":{\"path\":\"core::clone::Clone\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze_glr_core::automaton::steps::Level\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | impl adze_glr_core::automaton::steps::Level {\"trait\":{\"path\":\"core::cmp::Eq\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze_glr_core::automaton::steps::Level\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | impl adze_glr_core::automaton::steps::Level {\"trait\":{\"path\":\"core::cmp::Ord\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze_glr_core::automaton::steps::Level\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | impl adze_glr_core::automaton::steps::Level {\"trait\":{\"path\":\"core::cmp::PartialEq\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze_glr_core::automaton::steps::Level\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | impl adze_glr_core::automaton::steps::Level {\"trait\":{\"path\":\"core::cmp::PartialOrd\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze_glr_core::automaton::steps::Level\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | impl adze_glr_core::automaton::steps::Level {\"trait\":{\"path\":\"core::default::Default\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze_glr_core::automaton::steps::Level\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | impl adze_glr_core::automaton::steps::Level {\"trait\":{\"path\":\"core::fmt::Debug\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze_glr_core::automaton::steps::Level\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | impl adze_glr_core::automaton::steps::Level {\"trait\":{\"path\":\"core::marker::Copy\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze_glr_core::automaton::steps::Level\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | impl adze_glr_core::automaton::steps::Level {\"trait\":{\"path\":\"core::marker::StructuralPartialEq\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze_glr_core::automaton::steps::Level\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | impl adze_glr_core::automaton::steps::ProductionPrecedence {\"trait\":{\"path\":\"core::clone::Clone\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze_glr_core::automaton::steps::ProductionPrecedence\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | impl adze_glr_core::automaton::steps::ProductionPrecedence {\"trait\":{\"path\":\"core::cmp::Eq\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze_glr_core::automaton::steps::ProductionPrecedence\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | impl adze_glr_core::automaton::steps::ProductionPrecedence {\"trait\":{\"path\":\"core::cmp::PartialEq\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze_glr_core::automaton::steps::ProductionPrecedence\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | impl adze_glr_core::automaton::steps::ProductionPrecedence {\"trait\":{\"path\":\"core::default::Default\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze_glr_core::automaton::steps::ProductionPrecedence\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | impl adze_glr_core::automaton::steps::ProductionPrecedence {\"trait\":{\"path\":\"core::fmt::Debug\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze_glr_core::automaton::steps::ProductionPrecedence\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | impl adze_glr_core::automaton::steps::ProductionPrecedence {\"trait\":{\"path\":\"core::marker::StructuralPartialEq\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze_glr_core::automaton::steps::ProductionPrecedence\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | impl adze_glr_core::automaton::steps::RankedEntry {\"trait\":{\"path\":\"core::clone::Clone\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze_glr_core::automaton::steps::RankedEntry\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | impl adze_glr_core::automaton::steps::RankedEntry {\"trait\":{\"path\":\"core::cmp::Eq\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze_glr_core::automaton::steps::RankedEntry\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | impl adze_glr_core::automaton::steps::RankedEntry {\"trait\":{\"path\":\"core::cmp::PartialEq\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze_glr_core::automaton::steps::RankedEntry\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | impl adze_glr_core::automaton::steps::RankedEntry {\"trait\":{\"path\":\"core::fmt::Debug\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze_glr_core::automaton::steps::RankedEntry\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | impl adze_glr_core::automaton::steps::RankedEntry {\"trait\":{\"path\":\"core::marker::Copy\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze_glr_core::automaton::steps::RankedEntry\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | impl adze_glr_core::automaton::steps::RankedEntry {\"trait\":{\"path\":\"core::marker::StructuralPartialEq\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze_glr_core::automaton::steps::RankedEntry\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | impl adze_glr_core::automaton::steps::StepPrecedences {\"trait\":{\"path\":\"core::clone::Clone\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze_glr_core::automaton::steps::StepPrecedences\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | impl adze_glr_core::automaton::steps::StepPrecedences {\"trait\":{\"path\":\"core::cmp::Eq\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze_glr_core::automaton::steps::StepPrecedences\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | impl adze_glr_core::automaton::steps::StepPrecedences {\"trait\":{\"path\":\"core::cmp::PartialEq\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze_glr_core::automaton::steps::StepPrecedences\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | impl adze_glr_core::automaton::steps::StepPrecedences {\"trait\":{\"path\":\"core::default::Default\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze_glr_core::automaton::steps::StepPrecedences\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | impl adze_glr_core::automaton::steps::StepPrecedences {\"trait\":{\"path\":\"core::fmt::Debug\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze_glr_core::automaton::steps::StepPrecedences\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | impl adze_glr_core::automaton::steps::StepPrecedences {\"trait\":{\"path\":\"core::marker::StructuralPartialEq\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze_glr_core::automaton::steps::StepPrecedences\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | struct adze_glr_core::automaton::steps::ProductionPrecedence {\"struct\":{\"kind\":{\"plain\":{\"fields\":[\"steps\",\"dynamic\"],\"has_stripped_fields\":false}},\"generics\":{\"params\":[],\"where_predicates\":[]}}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | struct adze_glr_core::automaton::steps::StepPrecedences {\"struct\":{\"kind\":{\"plain\":{\"fields\":[\"productions\",\"orderings\"],\"has_stripped_fields\":false}},\"generics\":{\"params\":[],\"where_predicates\":[]}}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | struct_field adze_glr_core::automaton::steps::Level::Named::0 {\"struct_field\":{\"primitive\":\"u16\"}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | struct_field adze_glr_core::automaton::steps::Level::Number::0 {\"struct_field\":{\"primitive\":\"i16\"}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | struct_field adze_glr_core::automaton::steps::ProductionPrecedence::dynamic {\"struct_field\":{\"primitive\":\"i16\"}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | struct_field adze_glr_core::automaton::steps::ProductionPrecedence::steps {\"struct_field\":{\"resolved_path\":{\"path\":\"alloc::vec::Vec\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"tuple\":[{\"resolved_path\":{\"path\":\"adze_glr_core::automaton::steps::Level\",\"args\":null}},{\"resolved_path\":{\"path\":\"core::option::Option\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"resolved_path\":{\"path\":\"adze_ir::Associativity\",\"args\":null}}}],\"constraints\":[]}}}}]}}],\"constraints\":[]}}}}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | struct_field adze_glr_core::automaton::steps::RankedEntry::Named::0 {\"struct_field\":{\"primitive\":\"u16\"}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | struct_field adze_glr_core::automaton::steps::RankedEntry::Rule::0 {\"struct_field\":{\"resolved_path\":{\"path\":\"adze_ir::SymbolId\",\"args\":null}}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | struct_field adze_glr_core::automaton::steps::StepPrecedences::orderings {\"struct_field\":{\"resolved_path\":{\"path\":\"alloc::vec::Vec\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"resolved_path\":{\"path\":\"alloc::vec::Vec\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"resolved_path\":{\"path\":\"adze_glr_core::automaton::steps::RankedEntry\",\"args\":null}}}],\"constraints\":[]}}}}}],\"constraints\":[]}}}}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | struct_field adze_glr_core::automaton::steps::StepPrecedences::productions {\"struct_field\":{\"resolved_path\":{\"path\":\"alloc::collections::btree::map::BTreeMap\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"resolved_path\":{\"path\":\"adze_ir::ProductionId\",\"args\":null}}},{\"type\":{\"resolved_path\":{\"path\":\"adze_glr_core::automaton::steps::ProductionPrecedence\",\"args\":null}}}],\"constraints\":[]}}}}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | variant adze_glr_core::automaton::steps::Level::Named {\"variant\":{\"kind\":{\"tuple\":[\"0\"]},\"discriminant\":null}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | variant adze_glr_core::automaton::steps::Level::Number {\"variant\":{\"kind\":{\"tuple\":[\"0\"]},\"discriminant\":null}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | variant adze_glr_core::automaton::steps::Level::Unranked {\"variant\":{\"kind\":\"plain\",\"discriminant\":null}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | variant adze_glr_core::automaton::steps::RankedEntry::Named {\"variant\":{\"kind\":{\"tuple\":[\"0\"]},\"discriminant\":null}}",
+          "accidental -> not-public #876 (adze_glr_core::automaton::steps) | variant adze_glr_core::automaton::steps::RankedEntry::Rule {\"variant\":{\"kind\":{\"tuple\":[\"0\"]},\"discriminant\":null}}",
           "accidental -> not-public #897 (adze_glr_core::lib_v2) | function adze_glr_core::lib_v2::build_lr1_automaton_v2 {\"function\":{\"sig\":{\"inputs\":[[\"grammar\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"resolved_path\":{\"path\":\"adze_ir::Grammar\",\"args\":null}}}}],[\"first_follow\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"resolved_path\":{\"path\":\"adze_glr_core::first_follow::FirstFollowSets\",\"args\":null}}}}]],\"output\":{\"resolved_path\":{\"path\":\"core::result::Result\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"resolved_path\":{\"path\":\"adze_glr_core::parse_table::ParseTable\",\"args\":null}}},{\"type\":{\"resolved_path\":{\"path\":\"adze_glr_core::GLRError\",\"args\":null}}}],\"constraints\":[]}}}},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null}}",
           "accidental -> not-public #897 (adze_glr_core::lib_v2) | hidden-module adze_glr_core::lib_v2",
           "compat -> not-public #1060 (adze_glr_core::forest_view::Forest::reduction_rule) | hidden-function adze_glr_core::forest_view::Forest::reduction_rule {\"function\":{\"sig\":{\"inputs\":[[\"self\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"generic\":\"Self\"}}}],[\"id\",{\"primitive\":\"u32\"}]],\"output\":{\"resolved_path\":{\"path\":\"core::option::Option\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"resolved_path\":{\"path\":\"adze_ir::RuleId\",\"args\":null}}}],\"constraints\":[]}}}},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null},\"impl\":{\"for\":{\"resolved_path\":{\"path\":\"adze_glr_core::forest_view::Forest\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]}}}",
@@ -4340,7 +4387,7 @@
           "intended -> intended #858 (adze_glr_core) | assoc_const adze_glr_core::driver::Driver::MAX_ACTIVE_STACKS {\"assoc_const\":{\"type\":{\"primitive\":\"usize\"},\"value\":\"1024\",\"default_unstable\":null},\"impl\":{\"for\":{\"resolved_path\":{\"path\":\"adze_glr_core::driver::Driver\",\"args\":{\"angle_bracketed\":{\"args\":[{\"lifetime\":\"'t\"}],\"constraints\":[]}}}},\"generics\":{\"params\":[{\"name\":\"'t\",\"kind\":{\"lifetime\":{\"outlives\":[]}}}],\"where_predicates\":[]}}}",
           "intended -> intended #858 (adze_glr_core) | assoc_const adze_glr_core::driver::Driver::MAX_SHARED_LINKS {\"assoc_const\":{\"type\":{\"primitive\":\"usize\"},\"value\":\"_\",\"default_unstable\":null},\"impl\":{\"for\":{\"resolved_path\":{\"path\":\"adze_glr_core::driver::Driver\",\"args\":{\"angle_bracketed\":{\"args\":[{\"lifetime\":\"'t\"}],\"constraints\":[]}}}},\"generics\":{\"params\":[{\"name\":\"'t\",\"kind\":{\"lifetime\":{\"outlives\":[]}}}],\"where_predicates\":[]}}}",
           "intended -> intended #858 (adze_glr_core) | assoc_const adze_glr_core::driver::Driver::RECOVERY_BEAM {\"assoc_const\":{\"type\":{\"primitive\":\"u32\"},\"value\":\"3\",\"default_unstable\":null},\"impl\":{\"for\":{\"resolved_path\":{\"path\":\"adze_glr_core::driver::Driver\",\"args\":{\"angle_bracketed\":{\"args\":[{\"lifetime\":\"'t\"}],\"constraints\":[]}}}},\"generics\":{\"params\":[{\"name\":\"'t\",\"kind\":{\"lifetime\":{\"outlives\":[]}}}],\"where_predicates\":[]}}}",
-          "intended -> intended #858 (adze_glr_core) | constant adze_glr_core::lexical_commitment::GLOBAL_LEXICAL_COMMITMENT_POLICY {\"constant\":{\"type\":{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"primitive\":\"str\"}}},\"const\":{\"expr\":\"\\\"global\\\"\",\"value\":null,\"is_literal\":true}}}",
+          "intended -> intended #858 (adze_glr_core) | constant adze_glr_core::lexical_commitment::GLOBAL_LEXICAL_COMMITMENT_POLICY {\"constant\":{\"type\":{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"primitive\":\"str\"}}},\"const\":{\"expr\":\"\\\"global\\\"\",\"value\":null,\"is_literal\":true}}} attrs=[{\"deprecation\":{\"since\":\"0.10.0\",\"note\":\"each stack now reads the token of its own lex mode\"}}]",
           "intended -> intended #858 (adze_glr_core) | constant adze_glr_core::lexical_commitment::MAX_LEX_CANDIDATES_PER_POSITION {\"constant\":{\"type\":{\"primitive\":\"usize\"},\"const\":{\"expr\":\"64\",\"value\":\"64usize\",\"is_literal\":true}}}",
           "intended -> intended #858 (adze_glr_core) | constant adze_glr_core::ts_lexer::MAX_EXTERNAL_SCANNER_SNAPSHOT_BYTES {\"constant\":{\"type\":{\"primitive\":\"usize\"},\"const\":{\"expr\":\"1024\",\"value\":\"1_024usize\",\"is_literal\":true}}}",
           "intended -> intended #858 (adze_glr_core) | enum adze_glr_core::GLRError {\"enum\":{\"generics\":{\"params\":[],\"where_predicates\":[]},\"has_stripped_variants\":false,\"variants\":[\"GrammarError\",\"ConflictResolution\",\"StateMachine\",\"TableValidation\",\"ComplexSymbolsNotNormalized\",\"ExpectedSimpleSymbol\",\"InvalidSymbolState\"]}}",
@@ -4349,7 +4396,7 @@
           "intended -> intended #858 (adze_glr_core) | enum adze_glr_core::conflicts::ConflictType {\"enum\":{\"generics\":{\"params\":[],\"where_predicates\":[]},\"has_stripped_variants\":false,\"variants\":[\"ShiftReduce\",\"ReduceReduce\"]}}",
           "intended -> intended #858 (adze_glr_core) | enum adze_glr_core::driver::GlrError {\"enum\":{\"generics\":{\"params\":[],\"where_predicates\":[]},\"has_stripped_variants\":false,\"variants\":[\"Lex\",\"Parse\",\"UnexpectedToken\",\"Other\"]}}",
           "intended -> intended #858 (adze_glr_core) | enum adze_glr_core::lexical_commitment::CandidateOrigin {\"enum\":{\"generics\":{\"params\":[],\"where_predicates\":[]},\"has_stripped_variants\":false,\"variants\":[\"Internal\",\"External\"]}}",
-          "intended -> intended #858 (adze_glr_core) | enum adze_glr_core::lexical_commitment::LexicalSelectionReason {\"enum\":{\"generics\":{\"params\":[],\"where_predicates\":[]},\"has_stripped_variants\":false,\"variants\":[\"SoleCandidate\",\"LongerMatch\",\"ActionableOverNonActionable\",\"PreferredInternalOrigin\",\"LowerSymbolId\"]}}",
+          "intended -> intended #858 (adze_glr_core) | enum adze_glr_core::lexical_commitment::LexicalSelectionReason {\"enum\":{\"generics\":{\"params\":[],\"where_predicates\":[]},\"has_stripped_variants\":false,\"variants\":[\"SoleCandidate\",\"EarlierStart\",\"LongerMatch\",\"ActionableOverNonActionable\",\"PreferredInternalOrigin\",\"LowerSymbolId\"]}}",
           "intended -> intended #858 (adze_glr_core) | enum adze_glr_core::parse_table::Action {\"enum\":{\"generics\":{\"params\":[],\"where_predicates\":[]},\"has_stripped_variants\":false,\"variants\":[\"Shift\",\"Reduce\",\"Accept\",\"Error\",\"Recover\",\"Fork\"]}} attrs=[\"non_exhaustive\"]",
           "intended -> intended #858 (adze_glr_core) | enum adze_glr_core::parse_table::GotoIndexing {\"enum\":{\"generics\":{\"params\":[],\"where_predicates\":[]},\"has_stripped_variants\":false,\"variants\":[\"NonterminalMap\",\"DirectSymbolId\"]}}",
           "intended -> intended #858 (adze_glr_core) | function adze_glr_core::automaton::build_lr1_automaton {\"function\":{\"sig\":{\"inputs\":[[\"grammar\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"resolved_path\":{\"path\":\"adze_ir::Grammar\",\"args\":null}}}}],[\"first_follow\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"resolved_path\":{\"path\":\"adze_glr_core::first_follow::FirstFollowSets\",\"args\":null}}}}]],\"output\":{\"resolved_path\":{\"path\":\"core::result::Result\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"resolved_path\":{\"path\":\"adze_glr_core::parse_table::ParseTable\",\"args\":null}}},{\"type\":{\"resolved_path\":{\"path\":\"adze_glr_core::GLRError\",\"args\":null}}}],\"constraints\":[]}}}},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null}}",
@@ -4856,6 +4903,7 @@
           "intended -> intended #858 (adze_glr_core) | variant adze_glr_core::lexical_commitment::CandidateOrigin::External {\"variant\":{\"kind\":\"plain\",\"discriminant\":null}}",
           "intended -> intended #858 (adze_glr_core) | variant adze_glr_core::lexical_commitment::CandidateOrigin::Internal {\"variant\":{\"kind\":\"plain\",\"discriminant\":null}}",
           "intended -> intended #858 (adze_glr_core) | variant adze_glr_core::lexical_commitment::LexicalSelectionReason::ActionableOverNonActionable {\"variant\":{\"kind\":\"plain\",\"discriminant\":null}}",
+          "intended -> intended #858 (adze_glr_core) | variant adze_glr_core::lexical_commitment::LexicalSelectionReason::EarlierStart {\"variant\":{\"kind\":\"plain\",\"discriminant\":null}}",
           "intended -> intended #858 (adze_glr_core) | variant adze_glr_core::lexical_commitment::LexicalSelectionReason::LongerMatch {\"variant\":{\"kind\":\"plain\",\"discriminant\":null}}",
           "intended -> intended #858 (adze_glr_core) | variant adze_glr_core::lexical_commitment::LexicalSelectionReason::LowerSymbolId {\"variant\":{\"kind\":\"plain\",\"discriminant\":null}}",
           "intended -> intended #858 (adze_glr_core) | variant adze_glr_core::lexical_commitment::LexicalSelectionReason::PreferredInternalOrigin {\"variant\":{\"kind\":\"plain\",\"discriminant\":null}}",
@@ -4892,8 +4940,7 @@
           "args": [],
           "effective_features": [
             "default"
-          ],
-          "item_count": 660
+          ]
         }
       },
       "items": {
@@ -5582,8 +5629,7 @@
           "args": [],
           "effective_features": [
             "default"
-          ],
-          "item_count": 20
+          ]
         }
       },
       "items": {
@@ -5629,8 +5675,7 @@
       "selections": {
         "default": {
           "args": [],
-          "effective_features": [],
-          "item_count": 15
+          "effective_features": []
         },
         "pure-rust": {
           "args": [
@@ -5639,8 +5684,7 @@
           ],
           "effective_features": [
             "pure-rust"
-          ],
-          "item_count": 15
+          ]
         }
       },
       "items": {
@@ -5681,8 +5725,7 @@
       "selections": {
         "default": {
           "args": [],
-          "effective_features": [],
-          "item_count": 128
+          "effective_features": []
         }
       },
       "items": {
@@ -5847,20 +5890,24 @@
           "effective_features": [
             "default",
             "tree-sitter-c2rust"
-          ],
-          "item_count": 580
+          ]
         }
       },
       "items": {
         "default": [
+          "accidental -> not-public #1130 (adze_tablegen::lexer_gen) | constant adze_tablegen::lexer_gen::LEXICAL_PRECEDENCE_STEP {\"constant\":{\"type\":{\"primitive\":\"i16\"},\"const\":{\"expr\":\"256\",\"value\":\"256i16\",\"is_literal\":true}}}",
+          "accidental -> not-public #1130 (adze_tablegen::lexer_gen) | constant adze_tablegen::lexer_gen::LONGEST_MATCH_PREFIX {\"constant\":{\"type\":{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"primitive\":\"str\"}}},\"const\":{\"expr\":\"\\\"(?-U)\\\"\",\"value\":null,\"is_literal\":true}}}",
           "accidental -> not-public #1130 (adze_tablegen::lexer_gen) | function adze_tablegen::lexer_gen::generate_lexer {\"function\":{\"sig\":{\"inputs\":[[\"grammar\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"resolved_path\":{\"path\":\"adze_ir::Grammar\",\"args\":null}}}}],[\"symbol_to_index\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"resolved_path\":{\"path\":\"alloc::collections::btree::map::BTreeMap\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"resolved_path\":{\"path\":\"adze_ir::SymbolId\",\"args\":null}}},{\"type\":{\"primitive\":\"usize\"}}],\"constraints\":[]}}}}}}]],\"output\":{\"resolved_path\":{\"path\":\"proc_macro2::TokenStream\",\"args\":null}},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null}}",
           "accidental -> not-public #1130 (adze_tablegen::lexer_gen) | function adze_tablegen::lexer_gen::generate_lexer_with_table {\"function\":{\"sig\":{\"inputs\":[[\"grammar\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"resolved_path\":{\"path\":\"adze_ir::Grammar\",\"args\":null}}}}],[\"symbol_to_index\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"resolved_path\":{\"path\":\"alloc::collections::btree::map::BTreeMap\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"resolved_path\":{\"path\":\"adze_ir::SymbolId\",\"args\":null}}},{\"type\":{\"primitive\":\"usize\"}}],\"constraints\":[]}}}}}}],[\"parse_table\",{\"resolved_path\":{\"path\":\"core::option::Option\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"resolved_path\":{\"path\":\"adze_glr_core::parse_table::ParseTable\",\"args\":null}}}}}],\"constraints\":[]}}}}]],\"output\":{\"resolved_path\":{\"path\":\"proc_macro2::TokenStream\",\"args\":null}},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null}}",
+          "accidental -> not-public #1130 (adze_tablegen::lexer_gen) | function adze_tablegen::lexer_gen::interference::lexical_interference {\"function\":{\"sig\":{\"inputs\":[[\"grammar\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"resolved_path\":{\"path\":\"adze_ir::Grammar\",\"args\":null}}}}]],\"output\":{\"resolved_path\":{\"path\":\"alloc::collections::btree::set::BTreeSet\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"tuple\":[{\"resolved_path\":{\"path\":\"adze_ir::SymbolId\",\"args\":null}},{\"resolved_path\":{\"path\":\"adze_ir::SymbolId\",\"args\":null}}]}}],\"constraints\":[]}}}},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null}}",
+          "accidental -> not-public #1130 (adze_tablegen::lexer_gen) | function adze_tablegen::lexer_gen::unsupported_pattern {\"function\":{\"sig\":{\"inputs\":[[\"owner\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"primitive\":\"str\"}}}],[\"pattern\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"resolved_path\":{\"path\":\"adze_ir::TokenPattern\",\"args\":null}}}}]],\"output\":{\"resolved_path\":{\"path\":\"core::option::Option\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"resolved_path\":{\"path\":\"adze_ir::lexical::LexicalPatternError\",\"args\":null}}}],\"constraints\":[]}}}},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null}}",
           "accidental -> not-public #1130 (adze_tablegen::lexer_gen) | function adze_tablegen::lexer_gen::unsupported_pattern_reason {\"function\":{\"sig\":{\"inputs\":[[\"pattern\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"resolved_path\":{\"path\":\"adze_ir::TokenPattern\",\"args\":null}}}}],[\"is_word_token\",{\"primitive\":\"bool\"}]],\"output\":{\"resolved_path\":{\"path\":\"core::option::Option\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"resolved_path\":{\"path\":\"alloc::string::String\",\"args\":null}}}],\"constraints\":[]}}}},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null}}",
           "accidental -> not-public #1130 (adze_tablegen::lexer_gen) | function adze_tablegen::lexer_gen::validate_lexer {\"function\":{\"sig\":{\"inputs\":[[\"grammar\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"resolved_path\":{\"path\":\"adze_ir::Grammar\",\"args\":null}}}}]],\"output\":{\"resolved_path\":{\"path\":\"adze_tablegen::error::Result\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"tuple\":[]}}],\"constraints\":[]}}}},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null}}",
           "accidental -> not-public #1130 (adze_tablegen::lexer_gen) | hidden-function adze_tablegen::lexer_gen::prepare_native_lexer {\"function\":{\"sig\":{\"inputs\":[[\"grammar\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":true,\"type\":{\"resolved_path\":{\"path\":\"adze_ir::Grammar\",\"args\":null}}}}]],\"output\":{\"resolved_path\":{\"path\":\"adze_tablegen::error::Result\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"tuple\":[]}}],\"constraints\":[]}}}},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null}}",
           "accidental -> not-public #1130 (adze_tablegen::lexer_gen) | hidden-function adze_tablegen::lexer_gen::shorthand::ascii_shorthand_classes {\"function\":{\"sig\":{\"inputs\":[[\"pattern\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"primitive\":\"str\"}}}]],\"output\":{\"resolved_path\":{\"path\":\"core::option::Option\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"resolved_path\":{\"path\":\"alloc::borrow::Cow\",\"args\":{\"angle_bracketed\":{\"args\":[{\"lifetime\":\"'_\"},{\"type\":{\"primitive\":\"str\"}}],\"constraints\":[]}}}}}],\"constraints\":[]}}}},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null}} attrs=[{\"must_use\":{\"reason\":null}}]",
           "accidental -> not-public #1130 (adze_tablegen::lexer_gen) | hidden-module adze_tablegen::lexer_gen",
           "accidental -> not-public #1130 (adze_tablegen::lexer_gen) | hidden-reexport adze_tablegen::lexer_gen::ascii_shorthand_classes -> shorthand::ascii_shorthand_classes = adze_tablegen::lexer_gen::shorthand::ascii_shorthand_classes",
+          "accidental -> not-public #1130 (adze_tablegen::lexer_gen) | reexport adze_tablegen::lexer_gen::lexical_interference -> interference::lexical_interference = adze_tablegen::lexer_gen::interference::lexical_interference",
           "accidental -> not-public #1165 (adze_tablegen::field_projection) | constant adze_tablegen::field_projection::FIELD_PROJECTION_REVISION {\"constant\":{\"type\":{\"primitive\":\"u32\"},\"const\":{\"expr\":\"4\",\"value\":\"4u32\",\"is_literal\":true}}}",
           "accidental -> not-public #1165 (adze_tablegen::field_projection) | constant adze_tablegen::field_projection::VECTOR_PROJECTION_REVISION {\"constant\":{\"type\":{\"primitive\":\"u32\"},\"const\":{\"expr\":\"5\",\"value\":\"5u32\",\"is_literal\":true}}}",
           "accidental -> not-public #1165 (adze_tablegen::field_projection) | function adze_tablegen::field_projection::for_grammar {\"function\":{\"sig\":{\"inputs\":[[\"grammar\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"resolved_path\":{\"path\":\"adze_ir::Grammar\",\"args\":null}}}}]],\"output\":{\"resolved_path\":{\"path\":\"alloc::vec::Vec\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"resolved_path\":{\"path\":\"adze_tablegen::field_projection::OwnerProjection\",\"args\":null}}}],\"constraints\":[]}}}},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null}} attrs=[{\"must_use\":{\"reason\":null}}]",
@@ -5942,6 +5989,7 @@
           "accidental -> not-public #1165 (adze_tablegen::field_schema) | variant adze_tablegen::field_schema::AuxShape::Opaque {\"variant\":{\"kind\":\"plain\",\"discriminant\":null}}",
           "accidental -> not-public #1165 (adze_tablegen::field_schema) | variant adze_tablegen::field_schema::AuxShape::Repeat {\"variant\":{\"kind\":{\"struct\":{\"fields\":[\"inner\"],\"has_stripped_fields\":false}},\"discriminant\":null}}",
           "accidental -> not-public #1165 (adze_tablegen::field_schema) | variant adze_tablegen::field_schema::AuxShape::RepeatOne {\"variant\":{\"kind\":{\"struct\":{\"fields\":[\"inner\"],\"has_stripped_fields\":false}},\"discriminant\":null}}",
+          "accidental -> not-public #876 (adze_tablegen::abi_builder::AbiLanguageBuilder::with_packed_states) | hidden-function adze_tablegen::abi_builder::AbiLanguageBuilder::with_packed_states {\"function\":{\"sig\":{\"inputs\":[[\"self\",{\"generic\":\"Self\"}]],\"output\":{\"generic\":\"Self\"},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null},\"impl\":{\"for\":{\"resolved_path\":{\"path\":\"adze_tablegen::abi_builder::AbiLanguageBuilder\",\"args\":{\"angle_bracketed\":{\"args\":[{\"lifetime\":\"'a\"}],\"constraints\":[]}}}},\"generics\":{\"params\":[{\"name\":\"'a\",\"kind\":{\"lifetime\":{\"outlives\":[]}}}],\"where_predicates\":[]}}}",
           "accidental -> not-public #876 (adze_tablegen::helpers) | function adze_tablegen::helpers::collect_token_indices {\"function\":{\"sig\":{\"inputs\":[[\"grammar\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"resolved_path\":{\"path\":\"adze_ir::Grammar\",\"args\":null}}}}],[\"parse_table\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"resolved_path\":{\"path\":\"adze_glr_core::parse_table::ParseTable\",\"args\":null}}}}]],\"output\":{\"resolved_path\":{\"path\":\"alloc::vec::Vec\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"primitive\":\"usize\"}}],\"constraints\":[]}}}},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null}} attrs=[{\"must_use\":{\"reason\":null}}]",
           "accidental -> not-public #876 (adze_tablegen::helpers) | function adze_tablegen::helpers::eof_accepts_or_reduces {\"function\":{\"sig\":{\"inputs\":[[\"parse_table\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"resolved_path\":{\"path\":\"adze_glr_core::parse_table::ParseTable\",\"args\":null}}}}]],\"output\":{\"primitive\":\"bool\"},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null}} attrs=[{\"must_use\":{\"reason\":null}}]",
           "accidental -> not-public #876 (adze_tablegen::helpers) | hidden-module adze_tablegen::helpers",
@@ -6467,8 +6515,7 @@
             "cli",
             "default",
             "pure_rust_parsers"
-          ],
-          "item_count": 307
+          ]
         }
       },
       "items": {
@@ -6549,6 +6596,7 @@
           "experimental -> experimental #876 (adze_tool::grammar_js) | function adze_tool::grammar_js::GrammarJs::validate {\"function\":{\"sig\":{\"inputs\":[[\"self\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"generic\":\"Self\"}}}]],\"output\":{\"resolved_path\":{\"path\":\"anyhow::Result\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"tuple\":[]}}],\"constraints\":[]}}}},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null},\"impl\":{\"for\":{\"resolved_path\":{\"path\":\"adze_tool::grammar_js::GrammarJs\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]}}}",
           "experimental -> experimental #876 (adze_tool::grammar_js) | function adze_tool::grammar_js::converter::GrammarJsConverter::convert {\"function\":{\"sig\":{\"inputs\":[[\"self\",{\"generic\":\"Self\"}]],\"output\":{\"resolved_path\":{\"path\":\"anyhow::Result\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"resolved_path\":{\"path\":\"adze_ir::Grammar\",\"args\":null}}}],\"constraints\":[]}}}},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null},\"impl\":{\"for\":{\"resolved_path\":{\"path\":\"adze_tool::grammar_js::converter::GrammarJsConverter\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]}}}",
           "experimental -> experimental #876 (adze_tool::grammar_js) | function adze_tool::grammar_js::converter::GrammarJsConverter::new {\"function\":{\"sig\":{\"inputs\":[[\"grammar_js\",{\"resolved_path\":{\"path\":\"adze_tool::grammar_js::GrammarJs\",\"args\":null}}]],\"output\":{\"generic\":\"Self\"},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null},\"impl\":{\"for\":{\"resolved_path\":{\"path\":\"adze_tool::grammar_js::converter::GrammarJsConverter\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]}}}",
+          "experimental -> experimental #876 (adze_tool::grammar_js) | function adze_tool::grammar_js::evaluator::evaluate_grammar_js {\"function\":{\"sig\":{\"inputs\":[[\"source\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"primitive\":\"str\"}}}]],\"output\":{\"resolved_path\":{\"path\":\"anyhow::Result\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"resolved_path\":{\"path\":\"serde_json::value::Value\",\"args\":null}}}],\"constraints\":[]}}}},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null}}",
           "experimental -> experimental #876 (adze_tool::grammar_js) | function adze_tool::grammar_js::from_json {\"function\":{\"sig\":{\"inputs\":[[\"value\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"resolved_path\":{\"path\":\"serde_json::value::Value\",\"args\":null}}}}]],\"output\":{\"resolved_path\":{\"path\":\"anyhow::Result\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"resolved_path\":{\"path\":\"adze_tool::grammar_js::GrammarJs\",\"args\":null}}}],\"constraints\":[]}}}},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null}}",
           "experimental -> experimental #876 (adze_tool::grammar_js) | function adze_tool::grammar_js::helpers::HelperFunctions::evaluate_helper {\"function\":{\"sig\":{\"inputs\":[[\"name\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"primitive\":\"str\"}}}],[\"args\",{\"resolved_path\":{\"path\":\"alloc::vec::Vec\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"resolved_path\":{\"path\":\"adze_tool::grammar_js::Rule\",\"args\":null}}}],\"constraints\":[]}}}}]],\"output\":{\"resolved_path\":{\"path\":\"anyhow::Result\",\"args\":{\"angle_bracketed\":{\"args\":[{\"type\":{\"resolved_path\":{\"path\":\"adze_tool::grammar_js::Rule\",\"args\":null}}}],\"constraints\":[]}}}},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null},\"impl\":{\"for\":{\"resolved_path\":{\"path\":\"adze_tool::grammar_js::helpers::HelperFunctions\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]}}}",
           "experimental -> experimental #876 (adze_tool::grammar_js) | function adze_tool::grammar_js::helpers::HelperFunctions::is_helper_function {\"function\":{\"sig\":{\"inputs\":[[\"name\",{\"borrowed_ref\":{\"lifetime\":null,\"is_mutable\":false,\"type\":{\"primitive\":\"str\"}}}]],\"output\":{\"primitive\":\"bool\"},\"is_c_variadic\":false},\"generics\":{\"params\":[],\"where_predicates\":[]},\"header\":{\"is_const\":false,\"is_unsafe\":false,\"is_async\":false,\"abi\":\"Rust\"},\"has_body\":true,\"default_unstable\":null},\"impl\":{\"for\":{\"resolved_path\":{\"path\":\"adze_tool::grammar_js::helpers::HelperFunctions\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]}}}",
@@ -6576,6 +6624,7 @@
           "experimental -> experimental #876 (adze_tool::grammar_js) | impl adze_tool::grammar_js::converter::FieldSpaceExhausted {\"trait\":{\"path\":\"core::fmt::Display\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze_tool::grammar_js::converter::FieldSpaceExhausted\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
           "experimental -> experimental #876 (adze_tool::grammar_js) | module adze_tool::grammar_js",
           "experimental -> experimental #876 (adze_tool::grammar_js) | module adze_tool::grammar_js::converter",
+          "experimental -> experimental #876 (adze_tool::grammar_js) | module adze_tool::grammar_js::evaluator",
           "experimental -> experimental #876 (adze_tool::grammar_js) | module adze_tool::grammar_js::helpers",
           "experimental -> experimental #876 (adze_tool::grammar_js) | module adze_tool::grammar_js::imported_identity",
           "experimental -> experimental #876 (adze_tool::grammar_js) | module adze_tool::grammar_js::json_converter",
@@ -6585,6 +6634,7 @@
           "experimental -> experimental #876 (adze_tool::grammar_js) | module adze_tool::grammar_js::parser_v3",
           "experimental -> experimental #876 (adze_tool::grammar_js) | reexport adze_tool::grammar_js::GrammarJsConverter -> converter::GrammarJsConverter = adze_tool::grammar_js::converter::GrammarJsConverter",
           "experimental -> experimental #876 (adze_tool::grammar_js) | reexport adze_tool::grammar_js::GrammarJsParserV3 -> parser_v3::GrammarJsParserV3 = adze_tool::grammar_js::parser_v3::GrammarJsParserV3",
+          "experimental -> experimental #876 (adze_tool::grammar_js) | reexport adze_tool::grammar_js::evaluate_grammar_js -> evaluator::evaluate_grammar_js = adze_tool::grammar_js::evaluator::evaluate_grammar_js",
           "experimental -> experimental #876 (adze_tool::grammar_js) | reexport adze_tool::grammar_js::helpers::hidden_pattern_token_name -> adze_common::hidden_pattern_token_name = adze_common::hidden_pattern_token_name",
           "experimental -> experimental #876 (adze_tool::grammar_js) | reexport adze_tool::grammar_js::hidden_pattern_token_name -> helpers::hidden_pattern_token_name = adze_common::hidden_pattern_token_name",
           "experimental -> experimental #876 (adze_tool::grammar_js) | reexport adze_tool::grammar_js::infer_imported_compiler_identity -> imported_identity::infer_imported_compiler_identity = adze_tool::grammar_js::imported_identity::infer_imported_compiler_identity",
