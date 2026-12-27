@@ -2,7 +2,10 @@
 //!
 //! Generate and compress LR(1) parse tables for Adze grammars.
 
-// Table generation requires unsafe for FFI-compatible Language struct generation
+// Reading a FFI-compatible Language struct requires unsafe. Only the modules
+// that allow it below may use it, and the Miri job in ci.yml runs only their
+// tests. Add a module there when you allow unsafe code in it.
+#![deny(unsafe_code)]
 #![forbid(unsafe_op_in_unsafe_fn)]
 #![deny(private_interfaces)]
 #![cfg_attr(feature = "strict_api", deny(unreachable_pub))]
@@ -43,6 +46,7 @@ pub mod field_projection;
 #[doc(hidden)]
 pub mod field_schema;
 /// Language builder for generating static parsers
+#[allow(unsafe_code)]
 pub mod generate;
 /// Helper utilities for table generation
 #[doc(hidden)]
@@ -57,6 +61,7 @@ pub(crate) mod lexical_abi;
 /// NODE_TYPES JSON metadata generation.
 pub mod node_types;
 /// Parser template and parse table code generation.
+#[allow(unsafe_code)]
 pub mod parser;
 /// .parsetable binary file format writer
 #[cfg(feature = "serialization")]
@@ -68,6 +73,7 @@ pub mod serializer;
 /// Typed CST wrapper code generation.
 pub mod typed_cst;
 /// Parse table and language struct validation.
+#[allow(unsafe_code)]
 pub mod validation;
 
 /// Error and Result types for table generation.

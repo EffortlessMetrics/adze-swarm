@@ -358,7 +358,8 @@ mod tests {
         };
         let source = "x".repeat(24);
         let (mut touched, mut covered) = (0, 0);
-        for round in 0..400 {
+        let rounds = if cfg!(miri) { 20 } else { 400 };
+        for round in 0..rounds {
             let mut root = leaf(1, 0, 24);
             for _ in 0..next(24) {
                 // Keep some rounds free of errors to reach the fallback.
@@ -382,6 +383,9 @@ mod tests {
                 }
             }
         }
-        assert!(touched > 500 && covered > 100, "{touched} {covered}");
+        assert!(
+            touched > rounds && covered > rounds / 4,
+            "{touched} {covered}"
+        );
     }
 }

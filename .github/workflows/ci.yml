@@ -385,7 +385,11 @@ jobs:
           # casts. Some tests read files, which isolation blocks.
           # Fixtures leak on purpose; the AddressSanitizer job checks for leaks.
           MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-permissive-provenance -Zmiri-disable-isolation -Zmiri-ignore-leaks"
-        run: cargo +nightly miri test -p ${{ matrix.crate }} --lib
+        # adze-tablegen refuses unsafe code outside these three modules (see its
+        # lib.rs). Miri has nothing to find in the others, and they take hours.
+        run: >
+          cargo +nightly miri test -p ${{ matrix.crate }} --lib --
+          ${{ matrix.crate == 'adze-tablegen' && 'generate:: parser:: validation::' || '' }}
       
       - name: Run Miri on external scanner tests
         if: ${{ !cancelled() && matrix.crate == 'adze' }}

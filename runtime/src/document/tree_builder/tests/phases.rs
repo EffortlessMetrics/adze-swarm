@@ -4,8 +4,8 @@ use super::*;
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-const EDGES: usize = 4096;
-const SAMPLES: usize = 9;
+const EDGES: usize = if cfg!(miri) { 64 } else { 4096 };
+const SAMPLES: usize = if cfg!(miri) { 3 } else { 9 };
 const COPIES: usize = 256;
 
 fn fixture(source: &str, chain: bool) -> ParseNode {

@@ -6,7 +6,7 @@
 
 use super::*;
 
-pub(crate) const DEEP_TOKEN_COUNT: usize = 12_000;
+pub(crate) const DEEP_TOKEN_COUNT: usize = if cfg!(miri) { 200 } else { 12_000 };
 
 static NAMES: [SyncPtr; 3] = [
     SyncPtr::new(c"end".as_ptr().cast()),

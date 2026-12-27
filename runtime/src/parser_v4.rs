@@ -1467,16 +1467,17 @@ mod tests {
 
     #[test]
     fn arena_copy_preserves_deep_zero_width_nodes() {
+        const DEPTH: usize = if cfg!(miri) { 200 } else { 32_768 };
         let mut parser = Parser::new(Grammar::default(), ParseTable::default(), "deep".into());
         let mut node = Parser::synthetic_missing_node(7);
-        for _ in 0..32_768 {
+        for _ in 0..DEPTH {
             let mut parent = Parser::synthetic_missing_node(7);
             parent.children.push(node);
             node = parent;
         }
         let root = parser.allocate_tree_nodes(&node).unwrap();
         let mut view = crate::node::Node::new(root, &parser.arena);
-        for _ in 0..32_768 {
+        for _ in 0..DEPTH {
             assert_eq!(view.byte_range(), (7, 7));
             view = view.child(0).unwrap();
         }
