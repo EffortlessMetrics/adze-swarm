@@ -120,7 +120,7 @@ cc = "1"
         assert!(output.status.success(), "{backend}: {stdout}\n{stderr}");
         assert!(
             stdout.contains(
-                "test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
+                "test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
             ),
             "{backend}: {stdout}"
         );
@@ -133,6 +133,8 @@ cc = "1"
             "tuple_labels_and_skips",
             "anonymous_leaves",
             "nested_left_associative_conversions",
+            "optional_and_repeated_precedence_tokens",
+            "one_named_rule_field_keeps_its_variant",
             "lexical_newtype",
             "container_newtype",
             "transformed_reference",

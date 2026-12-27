@@ -21,7 +21,7 @@ The `()` in each node stands for the operator token.
 ## Choose a grouping
 
 Put one attribute on each operator variant that needs a precedence level.
-Operators in the same group can share a level.
+Operators in the same group can share a level. The highest level is 32767.
 
 | Goal | Attribute | Example |
 | --- | --- | --- |
@@ -121,6 +121,51 @@ The error includes `found: prec_left, prec_left`. Remove the second
 attribute so addition stays below multiplication. To change the grouping,
 replace the original attribute. Run the check again, then run `cargo test`
 in `calc`. The check validates the grammar and the tests verify its behavior.
+
+## Prefer one reading of ambiguous input
+
+Levels remove a choice when the parser is generated. Some choices depend on
+what follows. In `a * b;` the first name could start a pointer declaration
+or a product. Score the reading you prefer with `#[adze::prec_dynamic(1)]`.
+
+```rust
+#[adze::language]
+#[derive(Debug, PartialEq, Eq)]
+pub enum Statement {
+    Multiply(
+        Value,
+        #[adze::leaf(text = "*")] (),
+        Value,
+        #[adze::leaf(text = ";")] (),
+    ),
+    #[adze::prec_dynamic(1)]
+    Declare(
+        Name,
+        #[adze::leaf(text = "*")] (),
+        Name,
+        #[adze::leaf(text = ";")] (),
+    ),
+}
+
+pub struct Value {
+    pub name: Name,
+}
+```
+
+The GLR parser keeps both readings and selects the tree whose rules have the
+highest total. A rule without a score counts as zero, and a negative score
+makes a reading less likely. Scores run from -128 to 127. A rule can have
+either a score or one of the level attributes. Error-free trees are still
+preferred over recovered ones.
+
+Give competing readings the same token type, as `Name` is here. Two fields that
+each repeat a regular expression are separate tokens, and the lexer picks one
+before scores apply.
+
+Enable the `glr` feature. Without it the parser follows a single path and
+ignores the score. The
+[tests](../../runtime/tests/dynamic_precedence.rs) check a positive and a
+negative score on the same input.
 
 ## Reject chained comparisons
 
