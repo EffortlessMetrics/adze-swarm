@@ -173,9 +173,10 @@ full parse of the new source:
   leaves nothing to keep, gets a full parse.
 - `IncrementalGLRParser` returns the previous forest when every token keeps
   its kind and byte range, wherever the edit is. After any other edit it
-  keeps the parser states from before the first token that changed kind or
-  range and parses everything from there. When that is the first token, it
-  saves nothing.
+  uses parser states saved before the first token that changed kind or
+  range. It resumes from the nearest one, which can be some way back: at most
+  64 are kept, spaced evenly, so a long input has wide gaps. An edit before
+  the first kept state gets a full parse.
 
 `AdzeDocument` does not use either of them yet. `grammar::parse_document`
 parses the whole source each time.

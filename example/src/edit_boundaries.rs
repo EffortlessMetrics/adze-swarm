@@ -66,17 +66,17 @@ pub mod empty_or_tight {
     pub enum Item {
         /// An optional gap and a body.
         #[adze::no_inline]
-        Parts(Gap, Body),
+        Parts(Option<Gap>, Body),
         /// `ab` needs an exclamation mark.
         #[adze::no_inline]
         Tight(#[adze::leaf(text = "ab")] (), #[adze::leaf(text = "!")] ()),
     }
 
-    /// An optional underscore.
+    /// An underscore. When it is missing, an empty node stands in its place.
     #[derive(Debug, PartialEq, Eq)]
     pub struct Gap {
         #[adze::leaf(text = "_")]
-        _marker: Option<()>,
+        _marker: (),
     }
 
     /// `b`, optionally after `a`.
