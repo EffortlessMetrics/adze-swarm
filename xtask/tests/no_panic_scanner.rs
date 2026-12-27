@@ -867,6 +867,56 @@ fn test_ceiling_mode_enforces_receipt_freshness() {
     assert!(text.contains("expired receipt(s)"), "{text}");
 }
 
+#[path = "no_panic_scanner/receipt_replay.rs"]
+mod receipt_replay;
+
+#[cfg(unix)]
+#[test]
+fn two_physical_sources_cannot_share_a_receipt_path() {
+    use std::os::unix::ffi::OsStrExt;
+    for (label, normal, ambiguous) in [
+        (
+            "literal-backslash",
+            "runtime/src/lib.rs",
+            &b"runtime/src\\lib.rs"[..],
+        ),
+        (
+            "lossy-unicode",
+            "runtime/src/\u{fffd}.rs",
+            &b"runtime/src/\xff.rs"[..],
+        ),
+    ] {
+        let dir = fixture_root(label);
+        let source = "fn f(x: Option<u8>) { x.unwrap(); }";
+        write_file(&dir, normal, source);
+        write_ceiling(&dir, &ceiling_ledger("2099-01-01", 0, 0, "", ""));
+        proposed_receipt(&dir);
+        assert!(run(&dir, "blocking-ceiling").status.success());
+        std::fs::write(dir.join(std::ffi::OsStr::from_bytes(ambiguous)), source).unwrap();
+        for mode in ["blocking-ceiling", "blocking-strict", "advisory"] {
+            let result = run(&dir, mode);
+            assert!(!result.status.success(), "{label} passed {mode}");
+            let report = report_json(&dir);
+            assert_eq!(report["matched"], 1);
+            assert_eq!(report["selected_files"], 2);
+            assert_eq!(report["scanned_files"], 1);
+            assert_eq!(report["failed_files"], 1);
+            assert!(
+                report["failed_details"][0]["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("receipt path")
+            );
+        }
+        let proposal = Command::new(env!("CARGO_BIN_EXE_xtask"))
+            .arg("no-panic-propose")
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(!proposal.status.success(), "{label} reached the proposal");
+    }
+}
+
 fn proposed_receipt(dir: &Path) {
     let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
         .arg("no-panic-propose")

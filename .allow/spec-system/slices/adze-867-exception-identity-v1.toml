@@ -11,6 +11,7 @@ owned_seams = [
     "policy/no-panic-allowlist.toml",
 ]
 shared_seams = [
+    ".allow/spec-system/slices/adze-879-executed-sites-v1.toml",
     "xtask/src/policy/no_panic.rs",
     "xtask/tests/no_panic_scanner.rs",
     "docs/NO_PANIC_POLICY.md",

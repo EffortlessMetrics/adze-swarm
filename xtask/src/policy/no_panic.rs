@@ -743,10 +743,15 @@ pub fn run_classify_log(log: &Path) -> Result<()> {
             }
             None => file_scope.as_str().to_owned(),
         };
-        site.receipt = matched
-            .iter()
-            .find_map(|f| allowlist.match_finding(f))
-            .map(|entry| entry.id.clone());
+        // Nested indexes can start at the same source column. A panic
+        // header cannot tell which access failed, even if only one of the
+        // candidates has a matching receipt.
+        site.receipt = match matched.as_slice() {
+            [finding] => allowlist
+                .match_finding(finding)
+                .map(|entry| entry.id.clone()),
+            _ => None,
+        };
         site.ledger = if matched.is_empty() {
             "unscanned_family"
         } else if site.receipt.is_some() {
@@ -1843,8 +1848,26 @@ fn scan_workspace(root: &Path, prefixes: &[String]) -> Result<(Vec<Finding>, Sca
         if path.extension().and_then(|s| s.to_str()) != Some("rs") {
             continue;
         }
+        stats.selected += 1;
         let rel = match path.strip_prefix(root) {
-            Ok(rel) => rel.to_string_lossy().replace('\\', "/"),
+            Ok(rel) => {
+                // Ledger paths use UTF-8 and slash separators. A lossy
+                // conversion or a literal Unix backslash could otherwise
+                // assign two physical files the same approved path.
+                let Some(name) = rel
+                    .to_str()
+                    .map(|name| name.replace('\\', "/"))
+                    .filter(|name| Path::new(name) == rel)
+                else {
+                    stats.failed.push(FailedFile {
+                        path: format!("{rel:?}"),
+                        reason: "source cannot be represented by a unique UTF-8 receipt path"
+                            .into(),
+                    });
+                    continue;
+                };
+                name
+            }
             Err(err) => {
                 stats.failed.push(FailedFile {
                     path: path.to_string_lossy().replace('\\', "/"),
@@ -1853,7 +1876,6 @@ fn scan_workspace(root: &Path, prefixes: &[String]) -> Result<(Vec<Finding>, Sca
                 continue;
             }
         };
-        stats.selected += 1;
         stats.paths.push(rel.clone());
         let scope = workspace_scope(root, &rel, prefixes);
         match scan_file(path, &rel, scope) {

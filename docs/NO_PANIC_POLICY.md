@@ -66,6 +66,12 @@ Make the calls distinguishable or remove the panic before proposing an
 exception. The separate per-file and per-family ceiling still counts all
 unreceipted production findings.
 
+An executed panic header can identify the exact column of two nested
+indexes. In that case the replay lists both candidates without assigning
+a receipt. The scanner also requires each source path to round-trip through
+its UTF-8 spelling with slash separators. For example, a literal backslash
+in a Unix filename fails scan integrity because it can alias another file.
+
 The checker rejects duplicate or blank receipt IDs, unknown classifications,
 and missing review details. Replace the generated owner and explanation
 placeholders before copying an entry into the allowlist. The checker cannot
