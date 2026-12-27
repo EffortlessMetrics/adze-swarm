@@ -1,12 +1,10 @@
 //! Public driver that runs the GLR engine and returns a trait-object forest.
 
 use crate::forest_view::{Forest, ForestView, Span};
-use crate::lexical_commitment::{
-    CandidateOrigin, TokenCandidate, has_action_for_any_stack, select_global_lexical_candidate,
-};
+use crate::lexical_commitment::{CandidateOrigin, TokenCandidate, select_global_lexical_candidate};
 use crate::parse_forest::{ERROR_SYMBOL, ParseForest};
 use crate::{Action, ParseTable, RuleId, StateId, SymbolId};
-use smallvec::{SmallVec, smallvec};
+use smallvec::SmallVec;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::OnceLock;
 
@@ -598,7 +596,7 @@ impl<'t> Driver<'t> {
         self
     }
 
-    /// Build union of valid external symbols across all active stacks
+    /// Build union of valid external symbols across these stacks
     fn union_valid_external_symbols(&self, tops: &[StateId]) -> Vec<bool> {
         let mut mask = vec![false; self.tables.external_token_count];
         for &top in tops {
@@ -848,11 +846,12 @@ impl<'t> Driver<'t> {
                         } else {
                             internal_lexer(input, pos, mode)
                         };
-                        if let Some(token) = token {
-                            by_mode.push((mode, smallvec![candidate(token, false)]));
-                            if !candidates.contains(&(token, false)) {
-                                candidates.push((token, false));
-                            }
+                        let own = token.map(|token| candidate(token, false));
+                        by_mode.push((mode, own.into_iter().collect()));
+                        if let Some(token) = token
+                            && !candidates.contains(&(token, false))
+                        {
+                            candidates.push((token, false));
                         }
                     }
                 }
@@ -872,8 +871,13 @@ impl<'t> Driver<'t> {
                     if mode.external_lex_state != 0
                         && let Some(ref mut ext) = external_scanner
                     {
-                        // Build union of valid external symbols across all stacks
-                        let valid_ext = self.union_valid_external_symbols(&tops);
+                        // Build union of valid external symbols across this mode's stacks
+                        let users: Vec<_> = tops
+                            .iter()
+                            .copied()
+                            .filter(|&top| self.tables.lex_mode(top) == mode)
+                            .collect();
+                        let valid_ext = self.union_valid_external_symbols(&users);
 
                         // Only call external scanner if at least one symbol is valid
                         if valid_ext.iter().any(|&b| b)
@@ -936,9 +940,11 @@ impl<'t> Driver<'t> {
                 let first =
                     select_global_lexical_candidate(self.tables, &token_candidates, &tops)?.token;
 
-                // Each stack reads the token of its own mode (#928). Stacks
-                // with another usable token than the first wait their turn.
-                if zero_width.is_none() && token_candidates.len() > 1 {
+                // Each stack reads exactly the token of its own mode (#928).
+                // Stacks with another token than the first wait their turn.
+                let same =
+                    token_candidates.len() == 1 && by_mode.iter().all(|(_, own)| !own.is_empty());
+                if zero_width.is_none() && !same {
                     let mut own_tokens: SmallVec<
                         [(crate::LexMode, crate::ts_lexer::NextToken); 2],
                     > = SmallVec::new();
@@ -962,11 +968,19 @@ impl<'t> Driver<'t> {
                             let known = own_tokens.iter().find(|(known, _)| *known == mode);
                             known.map(|&(_, token)| token)
                         });
-                        if own.is_some_and(|own| {
-                            own != first && has_action_for_any_stack(self.tables, &[top], own.kind)
-                        }) {
-                            waiting.push(head);
-                            continue;
+                        match own {
+                            Some(own) if own == first => {}
+                            Some(_) => {
+                                waiting.push(head);
+                                continue;
+                            }
+                            // This stack ends, unless all of them do.
+                            None => {
+                                let (_, heads) =
+                                    rejected.get_or_insert_with(|| (first, Vec::new()));
+                                heads.push(head);
+                                continue;
+                            }
                         }
                         if let Some(post) = post {
                             branch_posts.insert(state.heads.len(), post.clone());

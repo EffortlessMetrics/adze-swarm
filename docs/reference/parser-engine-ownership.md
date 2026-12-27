@@ -158,7 +158,11 @@ same position. Stacks that read different tokens join again when they reach
 one position in one parser state. Within one state, the longest match still
 wins.
 
-A stack that cannot use its token ends. If no stack can use any token,
+What one stack reads does not depend on the others, with two exceptions. A
+zero-width scanner token goes before the others' tokens. A scanner that cannot
+save its state is shared by all stacks.
+
+A stack that has no token, or no action for it, ends. If no stack can use any token,
 recovery and the error start from all of them and the longest token.
 
 ### Streaming rule identity and selected roots

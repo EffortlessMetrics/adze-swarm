@@ -255,6 +255,47 @@ fn stacks_that_read_different_tokens_join_again() {
 }
 
 #[test]
+fn a_stack_without_a_token_does_not_take_another_stacks_token() {
+    // Both contexts accept `b`, but the lexer finds one only in the first.
+    let table = table(
+        &["a", "b", "c"],
+        &[
+            ("S", &["x", "b"]),
+            ("S", &["y", "b"]),
+            ("S", &["y", "c"]),
+            ("x", &["p", "a"]),
+            ("y", &["q", "a"]),
+            ("p", &["a"]),
+            ("q", &["a"]),
+        ],
+    );
+    let lexer = Lexer::new(&table);
+    let c = table
+        .grammar
+        .tokens
+        .iter()
+        .find(|(_, token)| token.name == "c");
+    let c = (String::from("c"), u32::from(c.unwrap().0.0));
+    let count = |strict: bool| {
+        let forest = Driver::new(&table)
+            .parse_streaming(
+                "aab",
+                |input: &str, at: usize, mode: LexMode| {
+                    let expects_c = lexer.modes[&mode.lex_state].contains(&c);
+                    (!(strict && at == 2 && expects_c))
+                        .then(|| lexer.next(input, at, mode))
+                        .flatten()
+                },
+                None::<fn(&str, usize, &[bool], LexMode) -> Option<NextToken>>,
+            )
+            .unwrap();
+        show(&forest).len()
+    };
+    assert_eq!(count(false), 2);
+    assert_eq!(count(true), 1);
+}
+
+#[test]
 fn an_error_after_split_tokens_is_the_same_as_without_the_split() {
     let table = generics();
     for input in ["n<n<n>>;", "n<n<n>>>>;", "n>>", "n<n<n>>n", ">>"] {

@@ -6,11 +6,16 @@
 //!
 //! At each position the driver selects one candidate per active mode, then the
 //! best of those with [`select_global_lexical_candidate`]. That token goes
-//! first, to every stack that has no other usable token. The remaining stacks
-//! stay in place and lex again. Stacks behind the others always go next, and
-//! stacks that reach one position in one state join again.
+//! first, to the stacks whose mode found it. The remaining stacks stay in place
+//! and lex again. Stacks behind the others always go next, and stacks that
+//! reach one position in one state join again.
 //!
-//! A stack that cannot use its token ends. If no stack can use any token,
+//! What one stack reads never depends on another, with two exceptions. A
+//! zero-width scanner token goes before the others' tokens. A scanner that
+//! cannot save its state is shared, so its calls for one mode can affect its
+//! answers for the next.
+//!
+//! A stack that has no token, or no action for it, ends. If no stack can use any token,
 //! recovery starts from all of them with the first token.
 
 use crate::driver::GlrError;
