@@ -394,8 +394,11 @@ impl StackGraph {
         }
 
         let id = push_node(forest, lhs, span, children.to_vec());
-        // Nothing contains a new node yet, so this only records its children.
-        Self::nests(closure, forest, id, span, &children);
+        // Nothing contains a new node yet, so its children need no walk.
+        let nested = Self::new_nested(closure, forest, id, span, &children);
+        if !nested.is_empty() {
+            closure.nested_in.insert(id, nested.into_iter().collect());
+        }
         reductions.record(id, rule);
         closure.nodes.insert(key, id);
         let links = &mut self.vertex_mut(vertex)?.links;
@@ -410,21 +413,17 @@ impl StackGraph {
         })
     }
 
-    /// Record `children` under `target`, or return `false` if they would make
-    /// it its own descendant.
-    ///
-    /// A child lies within its parent's span, so every node on such a cycle
-    /// has one span. Recorded edges never form a cycle, so only a new edge
-    /// needs a walk.
-    fn nests(
-        closure: &mut Closure,
+    /// The children that cover all of `target`'s span and are not recorded
+    /// under it yet.
+    fn new_nested(
+        closure: &Closure,
         forest: &ParseForest,
         target: usize,
         span: (usize, usize),
         children: &[usize],
-    ) -> bool {
+    ) -> SmallVec<[usize; 4]> {
         let known = closure.nested_in.get(&target);
-        let mut added: SmallVec<[usize; 4]> = SmallVec::new();
+        let mut added = SmallVec::new();
         for &child in children {
             let same_span = child >= closure.first_node
                 && forest
@@ -438,6 +437,23 @@ impl StackGraph {
                 added.push(child);
             }
         }
+        added
+    }
+
+    /// Record `children` under the existing node `target`, or return `false`
+    /// if they would make it its own descendant.
+    ///
+    /// A child lies within its parent's span, so every node on such a cycle
+    /// has one span. Recorded edges never form a cycle, so only a new edge
+    /// needs a walk.
+    fn nests(
+        closure: &mut Closure,
+        forest: &ParseForest,
+        target: usize,
+        span: (usize, usize),
+        children: &[usize],
+    ) -> bool {
+        let added = Self::new_nested(closure, forest, target, span, children);
         if added.is_empty() {
             return true;
         }
