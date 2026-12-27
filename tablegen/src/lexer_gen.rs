@@ -9,7 +9,7 @@
 mod byte_pattern;
 mod dfa;
 mod interference;
-pub use interference::lexical_interference;
+mod shorthand;
 mod simple;
 
 use adze_glr_core::{Action, ParseTable};
@@ -18,6 +18,10 @@ use byte_pattern::BytePattern;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use std::collections::{BTreeMap, BTreeSet};
+
+pub use interference::lexical_interference;
+#[doc(hidden)]
+pub use shorthand::ascii_shorthand_classes;
 
 /// Distance between the priorities of consecutive explicit lexical precedences.
 ///
@@ -290,10 +294,20 @@ pub(crate) fn try_generate_lexer_with_table(
         /// SAFETY: Runtime adapters store `TsLexer.data` as a pointer to a backing
         /// struct whose first fields are `(input: &[u8], pos: usize, ...)`.
         #[repr(C)]
+        #[derive(Clone, Copy)]
         struct LexerBackingView {
             input_ptr: *const u8,
             input_len: usize,
             pos: usize,
+        }
+
+        /// The view that matchers read through. It lives in `lexer_fn`, so
+        /// adapters need not know about the extra field.
+        #[repr(C)]
+        struct LexerReads {
+            view: LexerBackingView,
+            /// One past the furthest index any matcher asked for.
+            furthest: usize,
         }
 
         /// SAFETY: `lexer` is a valid `TsLexer` for the duration of the call.
@@ -302,15 +316,35 @@ pub(crate) fn try_generate_lexer_with_table(
         }
 
         /// SAFETY: `lexer` is valid and its backing view matches `LexerBackingView`.
+        /// Every read is noted, so an incremental parse knows which later
+        /// edits can change this token. Matchers must read bytes only here.
         unsafe fn lexer_byte_at_rel(lexer: *mut adze::lex::TsLexer, rel: usize) -> u32 {
             unsafe {
-                let view = &*lexer_view(lexer);
+                let reads = &mut *((*lexer).data as *mut LexerReads);
+                let view = &reads.view;
                 let idx = view.pos.saturating_add(rel);
+                reads.furthest = reads.furthest.max(idx.saturating_add(1));
                 if idx < view.input_len {
                     *view.input_ptr.add(idx) as u32
                 } else {
                     0
                 }
+            }
+        }
+
+        /// SAFETY: `lexer` is valid and its backing view matches `LexerBackingView`.
+        /// Whether `len` bytes remain. A short input is itself something a
+        /// later edit can change, although no byte was read.
+        #[allow(dead_code)]
+        unsafe fn lexer_has(lexer: *mut adze::lex::TsLexer, len: usize) -> bool {
+            unsafe {
+                let reads = &mut *((*lexer).data as *mut LexerReads);
+                let view = &reads.view;
+                let enough = view.input_len.saturating_sub(view.pos) >= len;
+                if !enough {
+                    reads.furthest = view.input_len.saturating_add(1);
+                }
+                enough
             }
         }
 
@@ -383,12 +417,20 @@ pub(crate) fn try_generate_lexer_with_table(
                 return false;
             }
 
-            let lexer = state_ptr as *mut adze::lex::TsLexer;
             #separation
-            match #lex_state {
+            let outer = state_ptr as *mut adze::lex::TsLexer;
+            // SAFETY: `outer` is live and its fields are plain values. The
+            // copy reads through `reads`, and only `outer` is ever committed.
+            let mut reads = LexerReads { view: unsafe { *lexer_view(outer) }, furthest: 0 };
+            let mut inner = unsafe { ::std::ptr::read(outer) };
+            inner.data = &mut reads as *mut LexerReads as *mut ::std::ffi::c_void;
+            let lexer = &mut inner as *mut adze::lex::TsLexer;
+            let matched = match #lex_state {
                 #(#mode_match_arms)*
                 #unknown_mode_arm
-            }
+            };
+            adze::lex::report_lookahead(reads.furthest);
+            matched
         }
     })
 }
@@ -677,13 +719,18 @@ fn pattern_to_candidate(pattern: &TokenPattern, _is_word_token: bool) -> Option<
                 r"'([^'\\]|\\.)*'" => Some(CandidatePattern::QuotedString(b'\'')),
                 r#""([^"\\]|\\.)*""# => Some(CandidatePattern::QuotedString(b'"')),
                 // Word metadata does not widen a declared character class.
-                _ => BytePattern::ascii_class(regex)
-                    .map(CandidatePattern::Byte)
-                    .or_else(|| simple::SimplePattern::lower(regex).map(CandidatePattern::Simple))
-                    .or_else(|| {
-                        dfa::DfaPattern::lower(regex)
-                            .map(|pattern| CandidatePattern::Dfa(std::sync::Arc::new(pattern)))
-                    }),
+                _ => {
+                    let regex = &*shorthand::ascii_shorthand_classes(regex)?;
+                    BytePattern::ascii_class(regex)
+                        .map(CandidatePattern::Byte)
+                        .or_else(|| {
+                            simple::SimplePattern::lower(regex).map(CandidatePattern::Simple)
+                        })
+                        .or_else(|| {
+                            dfa::DfaPattern::lower(regex)
+                                .map(|pattern| CandidatePattern::Dfa(std::sync::Arc::new(pattern)))
+                        })
+                }
             }
         }
     }
@@ -1038,15 +1085,15 @@ fn generate_mode_arm(
             let _ = best_pri;
 
             if let Some(sym) = best_sym {
-                let start = unsafe { lexer_pos(lexer) };
                 unsafe {
-                    lexer_set_pos(lexer, start + best_len);
-                    (*lexer).result_symbol = sym;
-                    ((*lexer).mark_end)(lexer);
+                    lexer_set_pos(outer, lexer_pos(outer) + best_len);
+                    (*outer).result_symbol = sym;
+                    ((*outer).mark_end)(outer);
                 }
-                return true;
+                true
+            } else {
+                false
             }
-            false
         }
     }
 }
@@ -1103,7 +1150,7 @@ fn generate_match_expr(pattern: &CandidatePattern, literal_limit: Option<usize>)
             });
             let len = bytes.len();
             quote! {
-                if (*lexer_view(lexer)).input_len.saturating_sub(lexer_pos(lexer)) < #len {
+                if !lexer_has(lexer, #len) {
                     return None;
                 }
                 #(#byte_checks)*
@@ -1319,13 +1366,18 @@ fn generate_match_expr(pattern: &CandidatePattern, literal_limit: Option<usize>)
             }
         }
         CandidatePattern::Whitespace => quote! {
-            if !(lexer_byte_at_rel(lexer, 0) as u8).is_ascii_whitespace() {
-                return None;
-            }
-            let mut len = 1usize;
-            while (lexer_byte_at_rel(lexer, len) as u8).is_ascii_whitespace() {
+            let mut len = 0usize;
+            loop {
+                // `is_ascii_whitespace` omits the vertical tab.
+                let byte = lexer_byte_at_rel(lexer, len) as u8;
+                if !(byte.is_ascii_whitespace() || byte == 0x0b) {
+                    break;
+                }
                 len += 1;
                 #stop
+            }
+            if len == 0 {
+                return None;
             }
             Some(len)
         },

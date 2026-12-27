@@ -17,7 +17,6 @@ owned_seams = [
 ]
 shared_seams = [
     ".allow/spec-system/slices/adze-876-upstream-grammar-import-v1.toml",
-    "CHANGELOG.md",
     "docs/reference/tree-sitter-compatibility.md",
     "ir/src/lexical.rs",
     "ir/src/lib.rs",
@@ -25,6 +24,7 @@ shared_seams = [
     "runtime/src/glr_streaming_runtime.rs",
     "runtime/src/lex/native_callback.rs",
     "runtime/src/pure_parser/mod.rs",
+    "runtime/src/pure_parser/reuse.rs",
     "runtime/src/pure_parser/types.rs",
     "tablegen/src/lexer_gen.rs",
     "tool/src/cli.rs",

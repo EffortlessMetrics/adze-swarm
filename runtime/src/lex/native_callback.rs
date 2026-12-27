@@ -5,7 +5,7 @@ use super::TsLexer;
 use crate::pure_parser::{TSLanguage, TSLexState};
 use core::ffi::c_void;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LexContext {
     /// Compatibility entry point with a full-symbol rather than terminal domain.
     #[cfg(all(feature = "pure-rust", feature = "glr"))]
@@ -80,7 +80,7 @@ impl LexContext {
 /// `token.immediate(...)` in a grammar allows no whitespace in front of the
 /// token. The engines skip extras, so only they know, and they tell a lexer
 /// that has such tokens through its mode.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Adjacency {
     immediate_tokens: bool,
     separator_end: Option<usize>,
@@ -101,6 +101,18 @@ impl Adjacency {
         }
     }
 
+    /// Forget earlier extras and begin at `position`, where whitespace came
+    /// before if `separated`.
+    pub(crate) fn restart(&mut self, position: usize, separated: bool) {
+        self.separator_end = (self.immediate_tokens && separated).then_some(position);
+    }
+
+    /// Whether whitespace came right before `position`. This is always false
+    /// for a language in which it makes no difference.
+    pub(crate) fn separated(self, position: usize) -> bool {
+        self.separator_end == Some(position)
+    }
+
     /// Record a skipped extra. Whitespace and line continuations separate two
     /// tokens. A comment does not, unless whitespace follows it.
     pub(crate) fn skip(&mut self, source: &[u8], extra: std::ops::Range<usize>) {
@@ -116,7 +128,7 @@ impl Adjacency {
 
     /// The mode for calling the generated lexer at `position`.
     pub(crate) fn mode(self, mut mode: TSLexState, position: usize) -> TSLexState {
-        if self.separator_end == Some(position) {
+        if self.separated(position) {
             mode.lex_state |= adze_ir::AFTER_SEPARATOR;
         }
         mode
@@ -211,6 +223,7 @@ pub(crate) fn lex_once(
         data: &mut backing as *mut _ as *mut c_void,
     };
 
+    super::lookahead::reset();
     // SAFETY: `lex_fn` is the generated language lexer. `ts_lexer` uses the
     // same `TsLexer` ABI layout that generated lexers expect.
     let ok = unsafe { lex_fn(&mut ts_lexer as *mut _ as *mut c_void, lex_mode) };

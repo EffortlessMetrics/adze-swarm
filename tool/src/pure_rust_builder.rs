@@ -69,7 +69,11 @@ macro_rules! debug_file_writeln {
 }
 
 mod build_pipeline;
+mod conflicts;
 mod declared_inline;
+mod format;
+mod grouping;
+pub use conflicts::GrammarConflict;
 mod vector_fields;
 
 pub(crate) fn parser_file_name(grammar: &str) -> String {
@@ -127,9 +131,14 @@ pub struct BuildStats {
     pub symbol_count: usize,
     /// Number of cells in the action table with multiple possible actions
     pub conflict_cells: usize,
+    /// Rules and tokens behind those cells, one entry for each set of rules
+    pub conflicts: Vec<GrammarConflict>,
 }
 
-fn compute_build_stats(parse_table: &adze_glr_core::ParseTable) -> BuildStats {
+fn compute_build_stats(
+    parse_table: &adze_glr_core::ParseTable,
+    conflicts: Vec<GrammarConflict>,
+) -> BuildStats {
     let mut conflict_cells = 0;
 
     for state_actions in &parse_table.action_table {
@@ -148,6 +157,7 @@ fn compute_build_stats(parse_table: &adze_glr_core::ParseTable) -> BuildStats {
         state_count: parse_table.state_count,
         symbol_count: parse_table.symbol_count,
         conflict_cells,
+        conflicts,
     }
 }
 
@@ -269,22 +279,30 @@ pub fn build_parser_from_grammar_js(
     grammar_js_path: &Path,
     options: BuildOptions,
 ) -> Result<BuildResult> {
-    // Read and parse grammar.js
-    let grammar_js_content = fs::read_to_string(grammar_js_path)
-        .with_context(|| format!("Failed to read grammar.js file at {:?}", grammar_js_path))?;
+    let source = read_grammar_js_file(grammar_js_path)?;
+    grammar_js_pipeline(&source, grammar_js_path, options)
+        .and_then(build_pipeline::BuildPipeline::run)
+        .with_context(|| format!("building grammar from {}", grammar_js_path.display()))
+}
 
-    let context = || format!("building grammar from {}", grammar_js_path.display());
-    let grammar = match crate::grammar_js::import_grammar_js(&grammar_js_content, grammar_js_path)
-        .with_context(context)?
-    {
-        crate::grammar_js::Imported::Flat(flat) => {
-            return build_pipeline::BuildPipeline::from_flat(flat, options)
-                .and_then(build_pipeline::BuildPipeline::run)
-                .with_context(context);
-        }
-        crate::grammar_js::Imported::Declarations(grammar) => grammar,
-    };
+/// Generate the node types for a grammar.js file without writing a parser.
+pub(crate) fn node_types_from_grammar_js(grammar_js_path: &Path) -> Result<String> {
+    let source = read_grammar_js_file(grammar_js_path)?;
+    grammar_js_pipeline(&source, grammar_js_path, BuildOptions::default())
+        .and_then(|pipeline| pipeline.without_trace_file().generate())
+        .map(build_pipeline::GeneratedParser::into_node_types_json)
+        .with_context(|| format!("building grammar from {}", grammar_js_path.display()))
+}
 
+fn read_grammar_js_file(path: &Path) -> Result<String> {
+    fs::read_to_string(path).with_context(|| format!("Failed to read grammar.js file at {path:?}"))
+}
+
+fn grammar_js_pipeline(
+    source: &str,
+    path: &Path,
+    options: BuildOptions,
+) -> Result<build_pipeline::BuildPipeline> {
     // TODO: Re-enable optimization after fixing unit rule elimination.
     //
     // The grammar.js path produces pattern-wrapper unit productions such as
@@ -293,9 +311,14 @@ pub fn build_parser_from_grammar_js(
     // leaving a grammar with tokens but no rules under `--all-features`.
     // Keep this aligned with `build_parser_from_json` until that optimizer
     // behavior is fixed.
-
-    // Build the parser
-    build_parser(grammar, options).with_context(context)
+    match crate::grammar_js::import_grammar_js(source, path)? {
+        crate::grammar_js::Imported::Flat(flat) => {
+            build_pipeline::BuildPipeline::from_flat(flat, options)
+        }
+        crate::grammar_js::Imported::Declarations(grammar) => {
+            build_pipeline::BuildPipeline::new(grammar, options)
+        }
+    }
 }
 
 /// Build a parser from the `grammar.json` file that `tree-sitter generate`
@@ -334,7 +357,7 @@ pub fn build_parser_from_grammar_json(
 pub fn build_parser_for_crate(root_file: &Path, options: BuildOptions) -> Result<Vec<BuildResult>> {
     let file = crate::load_grammar_file(root_file, |_, _| {})
         .with_context(|| format!("loading Rust grammar from {}", root_file.display()))?;
-    build_crate_grammars(root_file, file.output(), Some(root_file), options)
+    build_crate_grammars(root_file, file.output(), Some(root_file), options, |_| {})
 }
 
 /// Build parsers from an already expanded Rust source file.
@@ -361,7 +384,7 @@ pub fn build_parser_from_expanded_file(
         );
         return Err(crate::ToolError::from(error).into());
     }
-    build_crate_grammars(root_file, file, None, options)
+    build_crate_grammars(root_file, file, None, options, |_| {})
 }
 
 struct MissingModule<'a>(Option<&'a syn::ItemMod>);
@@ -381,10 +404,27 @@ pub(crate) fn build_parser_for_crate_with_inputs(
     root_file: &Path,
     options: BuildOptions,
     on_inputs: impl FnOnce(&crate::GrammarInputs) -> Result<()>,
+    on_warning: impl FnMut(BuildWarning<'_>),
 ) -> Result<Vec<BuildResult>> {
     let traced = crate::load_grammar_file_with_inputs(root_file);
     on_inputs(&traced.inputs)?;
-    build_crate_grammars(root_file, &traced.file?, Some(root_file), options)
+    build_crate_grammars(
+        root_file,
+        &traced.file?,
+        Some(root_file),
+        options,
+        on_warning,
+    )
+}
+
+/// Something the author should know about a grammar that still builds.
+#[derive(Clone, Copy)]
+#[cfg_attr(not(feature = "build_parsers"), allow(dead_code))]
+pub(crate) enum BuildWarning<'a> {
+    /// Precedence is missing or has no effect
+    Grouping(&'a str),
+    /// The grammar needs more than one token of lookahead, or GLR
+    Conflict(&'a str),
 }
 
 fn build_crate_grammars(
@@ -392,6 +432,7 @@ fn build_crate_grammars(
     file: &syn::File,
     source_root: Option<&Path>,
     options: BuildOptions,
+    mut on_warning: impl FnMut(BuildWarning<'_>),
 ) -> Result<Vec<BuildResult>> {
     // Validate every module first. An unsupported declaration in the last
     // module must not replace the working parser for the first one.
@@ -402,6 +443,12 @@ fn build_crate_grammars(
         })?
         .into_iter()
         .map(|(module, value)| {
+            if let Some(warning) = grouping::level_without_operands(module) {
+                let name = value.get("name").and_then(Value::as_str).unwrap_or("?");
+                on_warning(BuildWarning::Grouping(&format!(
+                    "grammar '{name}': {warning}"
+                )));
+            }
             build_pipeline::BuildPipeline::from_json(&value, options.clone())
                 .map_err(|error| with_leaf_location(error, module, source_root, &value))
         })
@@ -414,6 +461,14 @@ fn build_crate_grammars(
         .map(build_pipeline::BuildPipeline::generate)
         .collect::<Result<Vec<_>>>()
         .with_context(|| format!("generating grammars in {}", root_file.display()))?;
+    for parser in &generated {
+        if let Some(text) = &parser.grouping_warning {
+            on_warning(BuildWarning::Grouping(text));
+        }
+        if let Some(text) = &parser.conflict_warning {
+            on_warning(BuildWarning::Conflict(text));
+        }
+    }
     generated
         .into_iter()
         .map(build_pipeline::GeneratedParser::write)

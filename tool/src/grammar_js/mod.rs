@@ -99,7 +99,8 @@ pub struct GrammarJs {
 ///
 /// Check representative inputs with the generated parser. Preserving
 /// metadata alone does not establish how each engine handles extras.
-/// Dynamic precedence can become static or disappear during conversion.
+/// Dynamic precedence scores a whole rule or a member of a nested choice.
+/// Conversion drops it anywhere else.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum Rule {
@@ -365,17 +366,7 @@ pub(crate) fn import_grammar_js(source: &str, path: &Path) -> Result<Imported> {
         }
         Err(error) => error,
     };
-    let grammar = match GrammarJsParserV3::new(source.to_owned()).parse() {
-        Ok(grammar) => grammar,
-        // V2 may recognize another supported declaration. If neither does,
-        // retain the specific V3 error for block-local helpers.
-        Err(first) => parse_grammar_js_v2(source).with_context(|| {
-            format!(
-                "Failed to parse grammar.js (V3 reported {first:#}). Evaluation stopped at {unevaluated:#}"
-            )
-        })?,
-    };
-    GrammarJsConverter::new(grammar)
+    GrammarJsConverter::new(read_declarations(source, &unevaluated)?)
         .convert()
         .map(Imported::Declarations)
         .context("Failed to convert grammar.js to IR")
@@ -391,7 +382,21 @@ pub(crate) fn import_grammar_json(document: Value) -> Result<FlatGrammar> {
 pub(crate) fn read_grammar_js(source: &str, path: &Path) -> Result<GrammarJs> {
     match evaluator::evaluate(source, Some(path)) {
         Ok(grammar) => from_evaluated(grammar.document).map(|(grammar, _)| grammar),
-        Err(_) => parse_grammar_js_v2(source),
+        Err(error) => read_declarations(source, &error),
+    }
+}
+
+/// Read source that the evaluator refused with the older readers.
+fn read_declarations(source: &str, unevaluated: &anyhow::Error) -> Result<GrammarJs> {
+    match GrammarJsParserV3::new(source.to_owned()).parse() {
+        Ok(grammar) => Ok(grammar),
+        // V2 may recognize another supported declaration. If neither does,
+        // retain the specific V3 error for block-local helpers.
+        Err(first) => parse_grammar_js_v2(source).with_context(|| {
+            format!(
+                "Failed to parse grammar.js (V3 reported {first:#}). Evaluation stopped at {unevaluated:#}"
+            )
+        }),
     }
 }
 

@@ -19,7 +19,7 @@ use adze_tablegen::lexer_gen::{LEXICAL_PRECEDENCE_STEP, LONGEST_MATCH_PREFIX};
 use anyhow::{Context, Result, bail, ensure};
 use indexmap::{IndexMap, IndexSet};
 use regex_syntax::hir::{Hir, HirKind};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Alternatives of one rule after expanding its choices.
 const MAX_PRODUCTIONS: usize = 4096;
@@ -304,12 +304,6 @@ impl Lowering<'_> {
     /// Whether an extra spells out one comment without `token(...)`. The lexer
     /// skips an extra whole, so its parts are not separate nodes.
     fn compound_extra(&self, name: &str, body: &JsRule) -> bool {
-        fn is_text(rule: &JsRule) -> bool {
-            match rule {
-                JsRule::Symbol { .. } | JsRule::Field { .. } | JsRule::Alias { .. } => false,
-                _ => is_token(rule) || children(rule).iter().all(is_text),
-            }
-        }
         let declared = self
             .source
             .extras
@@ -863,17 +857,36 @@ impl Lowering<'_> {
             })?;
             self.grammar.word_token = Some(id);
         }
+        let separator = || LexicalMetadata {
+            immediate: false,
+            lexical_priority: SEPARATOR_PRIORITY,
+        };
+        let required: HashSet<SymbolId> = self
+            .grammar
+            .all_rules()
+            .flat_map(|rule| &rule.rhs)
+            .filter_map(|child| match child {
+                Symbol::Terminal(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
         for extra in &self.source.extras {
-            let id = match extra {
+            let mut id = match extra {
                 JsRule::Symbol { name } => self
                     .lexical
                     .get(name)
                     .or_else(|| self.externals.get(name))
                     .copied()
                     .with_context(|| format!("extra '{name}' must be a token"))?,
-                body if is_token(body) => {
+                body if is_text(body) => {
                     let known = self.grammar.tokens.len();
-                    let id = self.token(body, None).context("invalid extra")?;
+                    let id = if is_token(body) {
+                        self.token(body, None)
+                    } else {
+                        let content = Box::new(body.clone());
+                        self.token(&JsRule::Token { content }, None)
+                    }
+                    .context("invalid extra")?;
                     // An extra without a name is skipped like whitespace. It
                     // is only a node where a rule uses the same token.
                     if self.grammar.tokens.len() > known
@@ -882,25 +895,27 @@ impl Lowering<'_> {
                     {
                         token.name = super::hidden_pattern_token_name(text);
                     }
-                    // A pattern that is also a token of some rule keeps the
-                    // level it has there.
-                    if !self.grammar.all_rules().any(|rule| {
-                        rule.rhs
-                            .iter()
-                            .any(|child| matches!(child, Symbol::Terminal(used) if *used == id))
-                    }) {
-                        self.grammar.set_lexical_metadata(
-                            id,
-                            LexicalMetadata {
-                                immediate: false,
-                                lexical_priority: SEPARATOR_PRIORITY,
-                            },
-                        );
+                    if !required.contains(&id) {
+                        self.grammar.set_lexical_metadata(id, separator());
                     }
                     id
                 }
                 _ => bail!("an extra must be a token or the name of one"),
             };
+            // The parser skips every extra. A token that a rule also requires
+            // therefore gets a second symbol to skip. The lexer prefers the
+            // first one, which it only offers where the rule can take it.
+            if required.contains(&id)
+                && let Some(token) = self.grammar.tokens.get(&id).cloned()
+            {
+                let metadata = match extra {
+                    JsRule::Symbol { .. } => self.grammar.lexical_metadata_for(id),
+                    _ => separator(),
+                };
+                id = self.symbol()?;
+                self.grammar.tokens.insert(id, token);
+                self.grammar.set_lexical_metadata(id, metadata);
+            }
             if !self.grammar.extras.contains(&id) {
                 self.grammar.extras.push(id);
             }
@@ -1050,6 +1065,14 @@ fn join(left: &Production, right: &Production) -> Production {
     Production {
         steps: left.steps.iter().chain(&right.steps).cloned().collect(),
         dynamic_precedence: larger,
+    }
+}
+
+/// Whether the rule describes text only, with no part that is a node.
+fn is_text(rule: &JsRule) -> bool {
+    match rule {
+        JsRule::Symbol { .. } | JsRule::Field { .. } | JsRule::Alias { .. } => false,
+        _ => is_token(rule) || children(rule).iter().all(is_text),
     }
 }
 

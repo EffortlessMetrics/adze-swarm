@@ -28,7 +28,9 @@ ambiguity summary: span=0..9 alternatives=2 selected=Some(0) reason=StableStruct
 
 The nested expression is on the right. The example's grammar intentionally
 leaves a conflict. Use the grouping rule of your own language when it
-matters which tree the parser picks.
+matters which tree the parser picks. When only the complete input shows
+which reading is right, score the one you prefer with
+[`#[adze::prec_dynamic(1)]`](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/how-to/handle-precedence.md#prefer-one-reading-of-ambiguous-input).
 
 ## Selected tree and ambiguity summary
 

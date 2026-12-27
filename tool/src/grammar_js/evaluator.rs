@@ -626,6 +626,17 @@ impl Machine {
         Ok(())
     }
 
+    /// Count the size of a value that an expression or a call produced.
+    fn charge(&mut self, value: &Value) {
+        let length = match value {
+            Value::Str(text) => text.len(),
+            Value::List(list) => list.len(),
+            Value::Record(record) => record.members.len(),
+            _ => 0,
+        };
+        self.steps = self.steps.saturating_add(length / STEP_SIZE);
+    }
+
     fn descend<T>(&mut self, run: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         if self.depth >= MAX_DEPTH {
             bail!("grammar.js calls and expressions nest more than {MAX_DEPTH} levels");
@@ -995,12 +1006,7 @@ impl Machine {
         self.step(expression.line)?;
         self.descend(|this| {
             let value = this.eval_kind(expression, scope)?;
-            let length = match &value {
-                Value::Str(text) => text.len(),
-                Value::List(list) => list.len(),
-                _ => 0,
-            };
-            this.steps = this.steps.saturating_add(length / STEP_SIZE);
+            this.charge(&value);
             Ok(value)
         })
         .map_err(|error| {
@@ -1034,6 +1040,9 @@ impl Machine {
                     text.push_str(chunk);
                     if let Some(value) = values.next() {
                         text.push_str(&self.eval(value, scope)?.text()?);
+                    }
+                    if text.len() > MAX_LENGTH {
+                        break;
                     }
                 }
                 Value::string(text)?
@@ -1288,7 +1297,11 @@ impl Machine {
 
     fn call(&mut self, function: &Value, arguments: Vec<Value>) -> Result<Value> {
         match function {
-            Value::Builtin(name) => self.builtin(name, arguments),
+            Value::Builtin(name) => {
+                let value = self.builtin(name, arguments)?;
+                self.charge(&value);
+                Ok(value)
+            }
             Value::Require(module) => self.require(*module, &arguments),
             Value::Exports(_) => {
                 let function = self.settle(function.clone())?;
@@ -1329,7 +1342,19 @@ impl Machine {
         let first = arguments.first();
         match name {
             "concat" => {
-                let mut joined = items.clone();
+                // One array can be an argument many times. Add up the lengths
+                // before copying anything.
+                let length = arguments.iter().fold(items.len(), |length, argument| {
+                    length.saturating_add(match argument {
+                        Value::List(more) => more.len(),
+                        _ => 1,
+                    })
+                });
+                if length > MAX_LENGTH {
+                    bail!("an array has more than {MAX_LENGTH} elements");
+                }
+                let mut joined = Vec::with_capacity(length);
+                joined.extend(items.iter().cloned());
                 for argument in &arguments {
                     match argument {
                         Value::List(more) => joined.extend(more.items()),
@@ -1587,9 +1612,11 @@ impl Machine {
             "Object.fromEntries" => {
                 let mut result = IndexMap::new();
                 for entry in elements(argument(0))? {
-                    let pair = elements(&entry)?;
-                    let key = pair.first().context("an entry needs a key")?.text()?;
-                    let value = pair.get(1).cloned().unwrap_or(Value::Undefined);
+                    let Value::List(pair) = &entry else {
+                        bail!("an entry must be an array, not {}", entry.describe());
+                    };
+                    let key = pair.get(0).context("an entry needs a key")?.text()?;
+                    let value = pair.get(1).unwrap_or(Value::Undefined);
                     result.insert(key, value);
                 }
                 Value::record(result)
@@ -1974,6 +2001,9 @@ fn string_method(text: &str, name: &str, arguments: &[Value]) -> Result<Value> {
             let mut joined = text.to_owned();
             for value in arguments {
                 joined.push_str(&value.text()?);
+                if joined.len() > MAX_LENGTH {
+                    break;
+                }
             }
             Value::string(joined)
         }

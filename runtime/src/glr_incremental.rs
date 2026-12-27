@@ -1,14 +1,16 @@
 //! Experimental incremental parsing of a complete GLR token stream.
 //!
 //! The cache belongs to one parser. Edits that keep all token kinds and byte
-//! spans can share the entire immutable forest, including its alternatives.
+//! spans share the entire immutable forest, including its alternatives. After
+//! any other edit the parser resumes from its state shortly before the first
+//! token that changed, so it processes that token and everything after it.
 //! Check [`IncrementalGLRParser::last_parse_status`] for a full reparse when
-//! tokens move, change kind, or cannot be matched to the previous parse.
+//! the first token changed or the previous parse cannot be used.
 //!
 //! This adapter is separate from generated document parsing.
 #![cfg_attr(feature = "strict_docs", allow(missing_docs))]
 
-use crate::glr_parser::GLRParser;
+use crate::glr_parser::{Checkpoint, GLRParser};
 use crate::subtree::Subtree;
 use adze_glr_core::ParseTable;
 use adze_ir::{Grammar, RuleId, SymbolId};
@@ -63,7 +65,8 @@ pub fn get_reuse_count() -> usize {
 pub struct IncrementalParseStatus {
     /// True when incremental parsing explicitly fell back to a full reparse.
     pub full_reparse_fallback: bool,
-    /// Reused terminal nodes in one derivation, counted once across forks.
+    /// Terminals of one derivation that were not parsed again, counted once
+    /// across forks.
     pub reused_node_count: usize,
     /// Invalidated byte ranges derived from incoming edits.
     pub invalidated_ranges: Vec<Range<usize>>,
@@ -344,10 +347,87 @@ impl ChunkIdentifier {
     }
 }
 
+const TOKEN_LAYOUT_CHANGED: &str = "token_layout_changed";
+
+/// All of a token that the fixed-token parser depends on.
+type TokenKey = (SymbolId, Range<usize>);
+
+/// Parser states along the previous token stream.
+struct Trail {
+    /// Tokens processed before each checkpoint, in ascending order.
+    checkpoints: Vec<(usize, Checkpoint)>,
+    /// Tokens between checkpoints.
+    interval: usize,
+    tokens: Vec<TokenKey>,
+}
+
+impl Trail {
+    /// A deep stack makes each checkpoint proportional to the input, so their
+    /// number is bounded and their spacing grows instead.
+    const MAX_CHECKPOINTS: usize = 64;
+
+    fn new() -> Self {
+        Self {
+            checkpoints: Vec::new(),
+            interval: 1,
+            tokens: Vec::new(),
+        }
+    }
+
+    /// Forget everything from the first changed token on. Returns how many
+    /// tokens need no processing, after moving `engine` to that point.
+    fn rewind(&mut self, tokens: &[GLRToken], engine: &mut GLRParser) -> usize {
+        let same = self
+            .tokens
+            .iter()
+            .zip(tokens)
+            .take_while(|((symbol, span), token)| {
+                *symbol == token.symbol
+                    && span.start == token.start_byte
+                    && span.end == token.end_byte
+            })
+            .count();
+        let kept = self.checkpoints.partition_point(|(at, _)| *at <= same);
+        self.checkpoints.truncate(kept);
+        let Some((at, checkpoint)) = self.checkpoints.last() else {
+            return 0;
+        };
+        engine.resume(checkpoint);
+        self.tokens.truncate(*at);
+        *at
+    }
+
+    fn record(&mut self, processed: usize, engine: &GLRParser) {
+        if processed == 0 || !processed.is_multiple_of(self.interval) {
+            return;
+        }
+        if self
+            .checkpoints
+            .last()
+            .is_some_and(|(at, _)| *at >= processed)
+        {
+            return;
+        }
+        if self.checkpoints.len() == Self::MAX_CHECKPOINTS {
+            self.interval *= 2;
+            let interval = self.interval;
+            self.checkpoints
+                .retain(|(at, _)| at.is_multiple_of(interval));
+            if !processed.is_multiple_of(interval) {
+                return;
+            }
+        }
+        self.checkpoints.push((processed, engine.checkpoint()));
+    }
+}
+
 /// GLR-aware incremental parser
 pub struct IncrementalGLRParser {
-    grammar: Grammar,
+    engine: GLRParser,
+    /// The state before any token.
+    start: Checkpoint,
     table: ParseTable,
+    trail: Trail,
     previous_forest: Option<Arc<ForestNode>>,
     layout: Option<Vec<(SymbolId, Range<usize>)>>,
     last_parse_status: IncrementalParseStatus,
@@ -418,9 +498,12 @@ impl IncrementalGLRParser {
         table: ParseTable,
         previous_forest: Option<Arc<ForestNode>>,
     ) -> Self {
+        let engine = GLRParser::new(table.clone(), grammar);
         Self {
-            grammar,
+            start: engine.checkpoint(),
+            engine,
             table,
+            trail: Trail::new(),
             previous_forest,
             layout: None,
             last_parse_status: IncrementalParseStatus::default(),
@@ -437,8 +520,11 @@ impl IncrementalGLRParser {
     /// With edits, reuse an immutable forest only when this parser has already
     /// parsed exactly the same token kinds and byte positions. A change in
     /// spelling alone cannot affect the fixed-token parser, which only uses
-    /// the length of each UTF-8 token text. Every other edit takes a full
-    /// parse and records a fallback, including attempts that return an error.
+    /// the length of each UTF-8 token text. After any other edit, keep the
+    /// parser state from before the first changed token. When no token can be
+    /// kept, take a full parse and record a fallback. The status describes an
+    /// attempt that returns an error in the same way, but nothing from it can
+    /// be reused later.
     pub fn parse_incremental(
         &mut self,
         tokens: &[GLRToken],
@@ -449,6 +535,7 @@ impl IncrementalGLRParser {
             ..Default::default()
         };
 
+        let mut resumable = false;
         if edits.is_empty() {
             self.last_parse_status.fallback_reason = Some("fresh_parse_no_edits");
         } else {
@@ -461,6 +548,7 @@ impl IncrementalGLRParser {
                     return Ok(forest);
                 }
                 Err(reason) => {
+                    resumable = reason == TOKEN_LAYOUT_CHANGED;
                     self.last_parse_status.full_reparse_fallback = true;
                     self.last_parse_status.fallback_reason = Some(reason);
                 }
@@ -470,7 +558,25 @@ impl IncrementalGLRParser {
         // Never let a failed attempt leave a reusable prior snapshot.
         self.previous_forest = None;
         self.layout = None;
-        let forest = self.parse_fresh(tokens)?;
+        let mut trail = std::mem::replace(&mut self.trail, Trail::new());
+        if !resumable {
+            trail = Trail::new();
+        }
+        validate_tokens(tokens)?;
+        let kept = trail.rewind(tokens, &mut self.engine);
+        if kept == 0 {
+            trail = Trail::new();
+            self.engine.resume(&self.start);
+        }
+        // The kept tokens saved work even if a later token fails.
+        if kept > 0 {
+            self.last_parse_status.full_reparse_fallback = false;
+            self.last_parse_status.fallback_reason = None;
+            self.last_parse_status.reused_node_count = kept;
+            SUBTREE_REUSE_COUNT.fetch_add(kept, Ordering::SeqCst);
+        }
+        let forest = self.parse_from(tokens, kept, &mut trail)?;
+        self.trail = trail;
         self.layout = terminal_layout(&forest, tokens, &self.table);
         self.previous_forest = Some(Arc::clone(&forest));
         Ok(forest)
@@ -504,7 +610,7 @@ impl IncrementalGLRParser {
                     && span.len() == token.text.len()
             })
         {
-            return Err("token_layout_changed");
+            return Err(TOKEN_LAYOUT_CHANGED);
         }
         if tokens.iter().any(|t| std::str::from_utf8(&t.text).is_err()) {
             return Err("invalid_token_text");
@@ -512,21 +618,23 @@ impl IncrementalGLRParser {
         Ok(Arc::clone(forest))
     }
 
-    fn parse_fresh(&self, tokens: &[GLRToken]) -> Result<Arc<ForestNode>, String> {
-        let mut parser = GLRParser::new(self.table.clone(), self.grammar.clone());
-        let mut total_bytes = 0;
-        for token in tokens {
-            let text = std::str::from_utf8(&token.text)
-                .map_err(|e| format!("Invalid UTF-8 in token at byte {}: {e}", token.start_byte))?;
-            if token.start_byte < total_bytes
-                || token.start_byte.checked_add(text.len()) != Some(token.end_byte)
-            {
-                return Err(format!("Invalid token range at byte {}", token.start_byte));
-            }
+    /// Process `tokens` after the first `kept`, which the engine has seen.
+    fn parse_from(
+        &mut self,
+        tokens: &[GLRToken],
+        kept: usize,
+        trail: &mut Trail,
+    ) -> Result<Arc<ForestNode>, String> {
+        let parser = &mut self.engine;
+        for (index, token) in tokens.iter().enumerate().skip(kept) {
+            trail.record(index, parser);
+            let text = token_text(token)?;
             parser.process_token(token.symbol, text, token.start_byte);
-            total_bytes = token.end_byte;
+            let key = (token.symbol, token.start_byte..token.end_byte);
+            trail.tokens.push(key);
         }
-        parser.process_eof(total_bytes);
+        trail.record(tokens.len(), parser);
+        parser.process_eof(tokens.last().map_or(0, |token| token.end_byte));
         let trees = parser
             .finish_all_alternatives()
             .map_err(|e| format!("Parse error: {e}"))?;
@@ -558,6 +666,25 @@ impl IncrementalGLRParser {
             cached_subtree: None,
         }))
     }
+}
+
+fn token_text(token: &GLRToken) -> Result<&str, String> {
+    std::str::from_utf8(&token.text)
+        .map_err(|e| format!("Invalid UTF-8 in token at byte {}: {e}", token.start_byte))
+}
+
+fn validate_tokens(tokens: &[GLRToken]) -> Result<(), String> {
+    let mut total_bytes = 0;
+    for token in tokens {
+        let text = token_text(token)?;
+        if token.start_byte < total_bytes
+            || token.start_byte.checked_add(text.len()) != Some(token.end_byte)
+        {
+            return Err(format!("Invalid token range at byte {}", token.start_byte));
+        }
+        total_bytes = token.end_byte;
+    }
+    Ok(())
 }
 
 // The fixed-token GLR parser stores symbols and ranges, never token text.

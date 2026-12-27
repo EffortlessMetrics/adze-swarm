@@ -179,6 +179,13 @@ fn vector_field(field: &Field) -> bool {
     try_extract_inner_type(&field.ty, "Vec", &HashSet::from(["Spanned", "Box"])).1
 }
 
+/// A field that may be absent or repeated. The generator never lowers its
+/// short token to a bare operator, so it always keeps a field label.
+fn variable_field(field: &Field) -> bool {
+    vector_field(field)
+        || try_extract_inner_type(&field.ty, "Option", &HashSet::from(["Spanned", "Box"])).1
+}
+
 fn named_leaf(fields: &Fields) -> Option<&Field> {
     let field = single_named_field(fields)?;
     (!vector_field(field)
@@ -356,6 +363,25 @@ impl FieldBinding {
             }
         }
     }
+}
+
+// The literal an unlabelled one-slot arm declares, on its field or on itself.
+fn tuple_literal(variant: &Variant) -> Option<NativeTerminal> {
+    let Fields::Unnamed(tuple) = &variant.fields else {
+        return None;
+    };
+    let field = tuple.unnamed.first()?;
+    if tuple.unnamed.len() != 1 || variant_has_explicit_wrapper(&variant.attrs) {
+        return None;
+    }
+    let is_leaf = |attr: &Attribute| attr.path() == &syn::parse_quote!(adze::leaf);
+    let attrs = if field.attrs.iter().any(is_leaf) {
+        &field.attrs
+    } else {
+        &variant.attrs
+    };
+    NativeTerminal::from_leaf(attrs, true)
+        .filter(|terminal| matches!(terminal, NativeTerminal::Literal(_)))
 }
 
 // A reference to a lexical tuple struct can lower to the same single
@@ -914,12 +940,14 @@ fn gen_struct_or_variant(
                     // constructor path and original Rust slot for tuples.
                     // A short, unlabelled precedence operator is emitted
                     // without a FIELD. Its anonymous kind is the literal.
-                    let operator =
-                        if inline_operators && declared_field_name(&field.attrs)?.is_none() {
-                            leaf_token_kind(&field.attrs, true).filter(|text| text.len() <= 2)
-                        } else {
-                            None
-                        };
+                    let operator = if inline_operators
+                        && !variable_field(field)
+                        && declared_field_name(&field.attrs)?.is_none()
+                    {
+                        leaf_token_kind(&field.attrs, true).filter(|text| text.len() <= 2)
+                    } else {
+                        None
+                    };
                     let ident_str = match (operator, &field.ident) {
                         (Some(text), _) => text,
                         (_, Some(ident)) => {
@@ -1318,6 +1346,10 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                         })
                     }).collect::<Vec<_>>();
 
+                    let mut tuple_literals = HashMap::new();
+                    for literal in e.variants.iter().filter_map(tuple_literal) {
+                        *tuple_literals.entry(literal).or_insert(0usize) += 1;
+                    }
                     let mut native_leaf = Vec::new();
                     let mut leaf_variant_detection = e.variants.iter().filter_map(|v| {
                         // Pure-Rust wrapped variants use their named identity,
@@ -1370,6 +1402,23 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                         } else {
                             None
                         };
+                        // A literal shared with a named field or a separator
+                        // is one token, and either use can give it its name.
+                        // Accept both spellings of this variant's own text,
+                        // from this grammar only and for one arm only.
+                        if cfg!(feature = "pure-rust")
+                            && let Some(literal) = tuple_literal(v)
+                        {
+                            let matches = literal.matches(&kind, true);
+                            let unique = tuple_literals.get(&literal) == Some(&1);
+                            return unique.then(|| quote! {
+                                if ::adze::__private::extraction::same_language(node, &LANGUAGE)
+                                    && #matches
+                                {
+                                    return #extract_expr;
+                                }
+                            });
+                        }
                         match leaf_token_kind(leaf_attr_source, named.is_some()) {
                             Some(expected_kind) => {
                                 if !cfg!(feature = "pure-rust") {

@@ -38,7 +38,7 @@ Committed endpoint files live under `badges/`. Detailed reports stay under `targ
 
 ## Pull Request Evidence
 
-Pull requests run advisory `ripr` evidence, impacted evidence, fast gates, docs-sync, publish preflight, example smoke checks, and targeted mutation when routing rules require it.
+A pull request that isn't a draft runs a formatting check, path detection and a dry run of the canary plan. The native tests run in the merge queue. See [the operating model](reference/adze-swarm-operating-model.md). The advisory `ripr` workflow runs only when someone starts it.
 
 `ripr` may suggest focused tests or route targeted mutation. It does not edit code, generate tests, run mutation, or make merge decisions by default.
 

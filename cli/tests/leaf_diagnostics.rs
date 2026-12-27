@@ -285,8 +285,15 @@ fn test_ambiguous_inlined_declarations_never_guess_a_filename() {
 fn test_check_reports_a_container_without_an_inner_type() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("grammar.rs");
+    let check_source = |grammar: String| {
+        fs::write(&source, grammar).unwrap();
+        cargo_bin_cmd!("adze")
+            .current_dir(dir.path())
+            .args(["check", "grammar.rs"])
+            .assert()
+    };
     let check = |unit: &str, delimiter: &str| {
-        let grammar = format!(
+        check_source(format!(
             r#"#[adze::grammar("series")]
 mod grammar {{
     #[adze::language]
@@ -299,20 +306,36 @@ mod grammar {{
     }}
 }}
 "#
-        );
-        fs::write(&source, grammar).unwrap();
-        cargo_bin_cmd!("adze")
-            .current_dir(dir.path())
-            .args(["check", "grammar.rs"])
-            .assert()
+        ))
+    };
+    // A tuple with one matched field is read as a single token.
+    let check_tuple = |delimiter: &str| {
+        check_source(format!(
+            r#"#[adze::grammar("series")]
+mod grammar {{
+    #[adze::language]
+    pub struct Series(
+        #[adze::delimited({delimiter})]
+        #[adze::leaf(pattern = r"\d+")]
+        Vec<String>,
+    );
+}}
+"#
+        ))
     };
     let comma = "#[adze::leaf(text = \",\")] ";
 
     check("()", &format!("{comma}()")).success();
+    check_tuple(&format!("{comma}()")).success();
     for (assert, line) in [
         (check("Vec<>", &format!("{comma}()")), 6),
         (check("()", &format!("{comma}Vec<>")), 7),
         (check("()", "Vec<>"), 7),
+        (check("(Vec<>)", &format!("{comma}()")), 6),
+        (check("()", &format!("{comma}(Vec<>)")), 7),
+        (check_tuple(&format!("{comma}Vec<>")), 5),
+        (check_tuple(&format!("{comma}(Vec<>)")), 5),
+        (check_tuple("Vec<>"), 5),
     ] {
         let failed = assert.failure();
         let stderr = String::from_utf8_lossy(&failed.get_output().stderr);
@@ -322,5 +345,130 @@ mod grammar {{
         ] {
             assert!(stderr.contains(&message), "missing {message:?}: {stderr}");
         }
+    }
+}
+
+#[test]
+fn test_check_never_ignores_a_misspelled_or_malformed_delimiter() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("grammar.rs");
+    let check = |fields: &str| {
+        let item = format!(
+            "#[adze::grammar(\"series\")]\nmod grammar {{\n#[adze::language]\npub struct Series{fields}\n}}\n"
+        );
+        fs::write(&source, item).unwrap();
+        cargo_bin_cmd!("adze")
+            .current_dir(dir.path())
+            .args(["check", "grammar.rs"])
+            .assert()
+    };
+    let number = r#"#[adze::leaf(pattern = "[0-9]+")]"#;
+    // A named and a tuple grammar with the attributes on line 5.
+    let shapes = |attributes: &str| {
+        [
+            format!("{{\n{attributes}\n{number} numbers: Vec<String> }}"),
+            format!("(\n{attributes}\n{number} Vec<String>);"),
+        ]
+    };
+    let comma = r#"#[adze::leaf(text = ",")]"#;
+
+    for valid in [
+        format!("#[adze::delimited({comma} ())]"),
+        format!("#[adze::delimited({comma} r#Box<()>)]"),
+        format!("#[adze::delimited({comma} Option<(r#Vec<u8>)>)]"),
+        String::new(),
+    ] {
+        for fields in shapes(&valid) {
+            check(&fields).success();
+        }
+    }
+    for (delimiter, message) in [
+        (format!("{comma} ((std::vec::r#Vec<>))"), "`Vec` needs"),
+        (format!("{comma} r#Option<(Vec<>)>"), "`Vec` needs"),
+        (
+            format!("{comma} (::std::boxed::r#Box<'static>)"),
+            "`Box` needs",
+        ),
+        (format!("{comma} r#Spanned<(Box<>)>"), "`Box` needs"),
+        (format!("{comma} Vec<(r#Spanned<0>)>"), "`Spanned` needs"),
+        (String::new(), "invalid #[adze::delimited]"),
+        (format!("{comma} Vec<>?"), "invalid #[adze::delimited]"),
+        (
+            format!("{comma} (), non_empty ="),
+            "invalid #[adze::delimited]",
+        ),
+        (
+            r#"#[adze::r#leaf(text = ",")] ()"#.to_string(),
+            "write `leaf` instead of `r#leaf`",
+        ),
+        (
+            r#"#[::adze::leaf(text = ",")] ()"#.to_string(),
+            "remove the leading `::`",
+        ),
+    ] {
+        for second in [false, true] {
+            let mut attributes = format!("#[adze::delimited({delimiter})]");
+            if second {
+                attributes = format!("#[adze::delimited({comma} ())] {attributes}");
+            }
+            for fields in shapes(&attributes) {
+                let failed = check(&fields).failure();
+                let stderr = String::from_utf8_lossy(&failed.get_output().stderr);
+                for expected in ["grammar.rs:5:", message] {
+                    assert!(
+                        stderr.contains(expected),
+                        "missing {expected:?} for {fields}: {stderr}"
+                    );
+                }
+            }
+        }
+    }
+    for (path, message) in [
+        ("adze::r#delimited", "instead of `r#"),
+        ("r#adze::delimited", "instead of `r#"),
+        ("::adze::delimited", "remove the leading `::`"),
+    ] {
+        for fields in shapes(&format!("#[{path}({comma} ())]")) {
+            let failed = check(&fields).failure();
+            let stderr = String::from_utf8_lossy(&failed.get_output().stderr);
+            for expected in ["grammar.rs:5:", message] {
+                assert!(stderr.contains(expected), "missing {expected:?}: {stderr}");
+            }
+        }
+    }
+}
+
+#[test]
+fn test_check_refuses_a_grammar_whose_only_field_is_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("grammar.rs");
+    let check = |item: &str| {
+        let text = format!(
+            "#[adze::grammar(\"entry\")]\nmod grammar {{\n#[adze::language]\npub {item}\n}}\n"
+        );
+        fs::write(&source, text).unwrap();
+        cargo_bin_cmd!("adze")
+            .current_dir(dir.path())
+            .args(["check", "grammar.rs"])
+            .assert()
+    };
+    let leaf = "#[adze::leaf(text = \"x\")]";
+    let skip = "#[adze::skip(0)]";
+    for valid in [
+        format!("struct Entry({leaf} ());"),
+        format!("struct Entry({leaf} (), {skip} u8);"),
+        format!("enum Entry {{ One({leaf} (), {skip} u8) }}"),
+    ] {
+        check(&valid).success();
+    }
+    for invalid in [
+        format!("struct Entry({skip} u8);"),
+        format!("struct Entry({skip} {leaf} u8);"),
+        format!("enum Entry {{ One({skip} {leaf} u8) }}"),
+        format!("enum Entry {{ {leaf} One({skip} u8) }}"),
+    ] {
+        let failed = check(&invalid).failure();
+        let stderr = String::from_utf8_lossy(&failed.get_output().stderr);
+        assert!(stderr.contains("Entry"), "{invalid}: {stderr}");
     }
 }

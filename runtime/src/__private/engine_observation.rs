@@ -24,6 +24,8 @@ pub enum Event {
     TokenInput,
     /// The legacy GLR parser was instantiated.
     LegacyCreated,
+    /// `parser_v4` received input. No generated entry point does this.
+    TableParserInput,
 }
 
 thread_local! {

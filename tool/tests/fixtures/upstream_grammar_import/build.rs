@@ -20,12 +20,15 @@ fn import(grammar: &Path, out: &Path) -> BuildResult {
     build_parser_from_grammar_js(grammar, options(out)).unwrap()
 }
 
-fn reference(name: &str, out: &Path) {
-    let path = format!("{name}.json");
+fn read(path: &str) -> String {
     println!("cargo::rerun-if-changed={path}");
-    let document = std::fs::read_to_string(path).unwrap();
+    std::fs::read_to_string(path).unwrap()
+}
+
+/// Build Tree-sitter's own parser from a `grammar.json` document.
+fn reference(name: &str, document: &str, out: &Path) {
     let (_, c) =
-        tree_sitter_generate::generate_parser_for_grammar(&document, Some((0, 25, 10))).unwrap();
+        tree_sitter_generate::generate_parser_for_grammar(document, Some((0, 25, 10))).unwrap();
     std::fs::create_dir_all(out.join("tree_sitter")).unwrap();
     std::fs::write(out.join("tree_sitter/parser.h"), tree_sitter::PARSER_HEADER).unwrap();
     let parser = out.join(format!("reference_{name}.c"));
@@ -40,14 +43,19 @@ fn reference(name: &str, out: &Path) {
 fn main() {
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     import(Path::new("features.js"), &out);
-    reference("features", &out);
+    reference("features", &read("features.json"), &out);
 
     let tokens = import(Path::new("tokens.js"), &out);
-    reference("tokens", &out);
+    reference("tokens", &read("tokens.json"), &out);
     let from_json =
         build_parser_from_grammar_json(Path::new("tokens.json"), options(&out.join("json")))
             .unwrap();
     assert_eq!(from_json.parser_code, tokens.parser_code);
+
+    import(Path::new("wrapped.js"), &out);
+    import(Path::new("trivia.js"), &out);
+    let trivia = adze_tool::grammar_js::evaluate_grammar_js(&read("trivia.js")).unwrap();
+    reference("trivia", &trivia.to_string(), &out);
 
     // The test passes the grammar.js files of the published crates.
     println!("cargo::rerun-if-env-changed=UPSTREAM_JSON");

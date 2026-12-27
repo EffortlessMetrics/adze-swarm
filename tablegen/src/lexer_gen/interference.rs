@@ -2,7 +2,8 @@
 
 use super::dfa::DfaPattern;
 use super::{
-    CandidatePattern, LEXICAL_PRECEDENCE_STEP, LONGEST_MATCH_PREFIX, pattern_to_candidate,
+    CandidatePattern, LEXICAL_PRECEDENCE_STEP, LONGEST_MATCH_PREFIX, ascii_shorthand_classes,
+    pattern_to_candidate,
 };
 use adze_ir::{Grammar, SymbolId, TokenPattern};
 use std::collections::{BTreeSet, HashSet};
@@ -39,7 +40,9 @@ pub fn lexical_interference(grammar: &Grammar) -> BTreeSet<(SymbolId, SymbolId)>
                 }
                 TokenPattern::Regex(pattern) => pattern.clone(),
             };
-            let automaton = DfaPattern::lower(&pattern);
+            // Read the pattern as the generated lexer does.
+            let automaton =
+                ascii_shorthand_classes(&pattern).and_then(|pattern| DfaPattern::lower(&pattern));
             (
                 id,
                 automaton,
