@@ -28,13 +28,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Testing the workspace in one command turns on features that other
+        # members ask for. Name them, or tests that need them are left out.
         include:
           - name: runtime
-            packages: -p adze
+            packages: -p adze --features adze/glr,adze/runtime-e2e,adze/serialization,adze/ts-compat
           - name: tool
             packages: -p adze-tool
           - name: compiler
-            packages: -p adze-macro -p adze-common -p adze-ir -p adze-glr-core -p adze-tablegen
+            packages: >-
+              -p adze-macro -p adze-common -p adze-ir -p adze-glr-core -p adze-tablegen
+              --features adze-macro/pure-rust,adze-tablegen/serialization
+              --features adze-glr-core/glr_telemetry,adze-glr-core/serialization
           - name: cli
             packages: -p adze-cli
           - name: xtask
