@@ -14,6 +14,8 @@ shared_seams = [
     "runtime/src/document.rs",
     "runtime/src/__private/extraction.rs",
     "tool/tests/generated_tree_sitter_transforms.rs",
+    "tool/tests/fixtures/tree_sitter_transforms/lib.rs",
+    "tool/tests/fixtures/tree_sitter_transforms/native.rs",
     "tool/tests/native_dense_actions.rs",
     "tool/tests/fixtures/native_dense_actions/build.rs",
     "tool/tests/fixtures/native_dense_actions/lib.rs",

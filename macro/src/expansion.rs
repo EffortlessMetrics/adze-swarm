@@ -1634,12 +1634,26 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                             }
                         }
                     });
+                    let variant_node = quote! {
+                        ::adze::__private::extraction::variant_node(
+                            node, stringify!(#enum_name)
+                        )
+                    };
+                    let own_node = quote! {
+                        ::adze::__private::extraction::source_file_variant_node(node)
+                    };
+                    let variant_node = if enum_name != "source_file" {
+                        variant_node
+                    } else if cfg!(feature = "pure-rust") {
+                        own_node
+                    } else {
+                        // An independent parser can have a root rule of its own.
+                        quote! { if #provider { #own_node } else { #variant_node } }
+                    };
                     let extract_impl = generated_extract(enum_name, &grammar_name_str, "enum", quote! {
                         #vector_detection
                         #generated_fields
-                        let (node, #kind, child_count) = ::adze::__private::extraction::variant_node(
-                            node, stringify!(#enum_name)
-                        );
+                        let (node, #kind, child_count) = #variant_node;
                         // Check field identity before a literal can be mistaken
                         // for a sibling's constructor name.
                         #(#selected_fields)*

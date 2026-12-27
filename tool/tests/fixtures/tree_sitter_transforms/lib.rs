@@ -1034,6 +1034,12 @@ mod tests {
     }
 
     #[test]
+    fn native_source_file_around_an_enum_of_that_name() {
+        use super::named_like_the_root::{parse, source_file};
+        assert_eq!(parse("%29;").unwrap(), source_file::Number { value: 29 });
+    }
+
+    #[test]
     fn native_indistinguishable_arms() {
         CALLS.set((0, 0));
         let errors = super::competing::parse("29 255").unwrap_err();
