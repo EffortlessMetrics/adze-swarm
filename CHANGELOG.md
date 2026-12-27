@@ -85,6 +85,12 @@ for publication and install verification.
 - **Fallible leaf transforms**: `try_transform` extraction with structured conversion diagnostics and invalid-leaf failures that never call the converter (#864, #1045, #1082, #1085)
 - **Release graph authority**: explicit Cargo publish metadata, a package-policy checker, and the generated ledger-selected release crate graph consumed by release tooling (#855, #904–#908)
 - **Local-registry testing**: tooling to exercise packaging, installation, and `adze init` against an isolated registry (#856, #909–#912)
+- `build.rs` prints a Cargo warning when the next token cannot decide between
+  two rules and the crate does not enable `glr`. Such a parser can reject
+  valid input. `adze stats` now lists the rules and tokens of every conflict.
+  `BuildStats` has a new `conflicts` field, so code that builds one by hand
+  must supply it. See
+  [Find conflicts](./docs/how-to/handle-precedence.md#find-conflicts) (#876).
 - **Conformance profile**: nullable/FIRST/FOLLOW spec, corpus, independent Python reference, and denominator-complete Rust/Python agreement receipt (#974–#977)
 - **`Spanned` comparisons**: `adze::Spanned<T>` implements `PartialEq`, `Eq` and `Hash` when `T` does, comparing the value and the span, so grammar types with spanned fields can derive them (#871)
 - **Root node path for handwritten `Extract`**: `adze::ParsedNode` and `adze::ParsedNodeBuilder` name the pure-Rust node type without importing `pure_parser`, and a checked manifest classifies every public `adze` item (#871, #1072)
@@ -114,8 +120,6 @@ for publication and install verification.
   Clippy on the seven core crates. The default command still checks the
   workspace with all features. Both modes return an error if Clippy fails
   or cannot start (#1594).
-- `adze doc` names each type, variant and field it describes. It used to print
-  the comments alone.
 - Build scripts generate parsers for large grammars in about half the time.
   The generated source is the same (#876).
 - Generated typed extraction now accepts up to 256 levels below the root.
