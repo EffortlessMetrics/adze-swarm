@@ -7,19 +7,21 @@
 ///
 /// Save baseline:
 /// ```bash
-/// cargo bench --bench glr_performance_real
-/// cargo xtask bench --save-baseline v0.8.0
+/// cargo xtask bench --save-baseline --baseline-name before
 /// ```
 ///
 /// Compare against baseline:
 /// ```bash
-/// cargo bench --bench glr_performance_real
-/// cargo xtask compare-baseline v0.8.0 --threshold 5
+/// cargo xtask bench
+/// cargo xtask compare-baseline before --threshold 5
 /// ```
 ///
 /// ## Implementation
 ///
-/// - Parses Criterion's `target/criterion/**/base/estimates.json` files
+/// - Reads only the results of the latest `cargo xtask bench`, which starts
+///   from an empty `target/xtask-criterion`. Criterion itself never removes the
+///   results of benchmarks that a later run leaves out.
+/// - Parses each `<name>/base/estimates.json` file there
 /// - Extracts mean and std dev in nanoseconds
 /// - Saves to `baselines/<version>.json`
 /// - Compares current results against saved baseline
@@ -33,6 +35,24 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 use xshell::Shell;
+
+/// Results of the latest `cargo xtask bench`. Only that command writes here.
+const RESULTS_DIR: &str = "target/xtask-criterion";
+
+/// Remove the previous results so none can be read as part of the next run.
+/// Returns the absolute directory for Criterion, which runs elsewhere.
+pub fn start_results() -> Result<PathBuf> {
+    clear_results(Path::new(RESULTS_DIR))
+}
+
+fn clear_results(dir: &Path) -> Result<PathBuf> {
+    match std::fs::remove_dir_all(dir) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(error).with_context(|| format!("Failed to remove old results in {}", dir.display()))
+        }
+        _ => std::path::absolute(dir).context("Failed to resolve the results directory"),
+    }
+}
 
 /// Performance baseline data
 #[derive(Debug, Serialize, Deserialize)]
@@ -118,11 +138,10 @@ pub struct Comparison {
 pub fn save_baseline(_sh: &Shell, version: &str) -> Result<()> {
     println!("Saving performance baseline for version {}...", version);
 
-    // Discover all benchmarks in target/criterion/
-    let criterion_dir = PathBuf::from("target/criterion");
+    let criterion_dir = PathBuf::from(RESULTS_DIR);
     if !criterion_dir.exists() {
         bail!(
-            "Criterion output directory not found: {}\nRun benchmarks first: cargo bench",
+            "Criterion output directory not found: {}\nRun benchmarks first: cargo xtask bench",
             criterion_dir.display()
         );
     }
@@ -132,7 +151,7 @@ pub fn save_baseline(_sh: &Shell, version: &str) -> Result<()> {
 
     if benchmarks.is_empty() {
         bail!(
-            "No benchmarks found in {}\nRun benchmarks first: cargo bench",
+            "No benchmarks found in {}\nRun benchmarks first: cargo xtask bench",
             criterion_dir.display()
         );
     }
@@ -179,7 +198,7 @@ pub fn save_baseline(_sh: &Shell, version: &str) -> Result<()> {
 
 /// Discover all benchmarks in Criterion output directory
 ///
-/// Walks target/criterion/ recursively looking for base/estimates.json files.
+/// Walks the directory recursively looking for base/estimates.json files.
 /// Extracts benchmark names from directory structure.
 fn discover_benchmarks(criterion_dir: &Path) -> Result<HashMap<String, BenchmarkResult>> {
     let mut benchmarks = HashMap::new();
@@ -195,7 +214,9 @@ fn discover_benchmarks(criterion_dir: &Path) -> Result<HashMap<String, Benchmark
         if path.ends_with("base/estimates.json") {
             match parse_benchmark_from_path(path, criterion_dir) {
                 Ok((name, result)) => {
-                    benchmarks.insert(name, result);
+                    if benchmarks.insert(name.clone(), result).is_some() {
+                        bail!("Two results have the benchmark name {name}");
+                    }
                 }
                 Err(e) => {
                     eprintln!("Warning: Failed to parse {}: {}", path.display(), e);
@@ -229,29 +250,24 @@ fn parse_benchmark_from_path(
 /// - target/criterion/real_parsing/parse_arithmetic/python_small/base/estimates.json
 ///   → real_parsing/parse_arithmetic/python_small
 fn extract_benchmark_name(estimates_path: &Path, criterion_dir: &Path) -> Result<String> {
-    let relative = estimates_path
+    // Only the last two components are Criterion's. A benchmark can itself
+    // have a group or function named "base".
+    let benchmark_dir = estimates_path
         .strip_prefix(criterion_dir)
-        .context("Path is not under criterion directory")?;
-
-    // Collect path components, excluding "base" and "estimates.json"
-    let components: Vec<_> = relative
+        .context("Path is not under criterion directory")?
+        .parent()
+        .and_then(Path::parent)
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .with_context(|| {
+            format!(
+                "Could not extract benchmark name from path: {}",
+                estimates_path.display()
+            )
+        })?;
+    let components: Vec<_> = benchmark_dir
         .components()
-        .filter_map(|c| {
-            let s = c.as_os_str().to_string_lossy();
-            if s != "base" && s != "estimates.json" {
-                Some(s.into_owned())
-            } else {
-                None
-            }
-        })
+        .map(|component| component.as_os_str().to_string_lossy())
         .collect();
-
-    if components.is_empty() {
-        bail!(
-            "Could not extract benchmark name from path: {}",
-            estimates_path.display()
-        );
-    }
 
     Ok(components.join("/"))
 }
@@ -296,7 +312,7 @@ pub fn compare_baseline(_sh: &Shell, baseline_version: &str, threshold_percent: 
     let baseline_path = PathBuf::from("baselines").join(format!("{}.json", baseline_version));
     compare_files(
         &baseline_path,
-        Path::new("target/criterion"),
+        Path::new(RESULTS_DIR),
         baseline_version,
         threshold_percent,
     )
@@ -311,7 +327,7 @@ fn compare_files(
     // Load baseline
     if !baseline_path.exists() {
         bail!(
-            "Baseline not found: {}\nRun 'cargo xtask bench --save-baseline {}' first",
+            "Baseline not found: {}\nRun 'cargo xtask bench --save-baseline --baseline-name {}' first",
             baseline_path.display(),
             baseline_version
         );
@@ -328,7 +344,7 @@ fn compare_files(
     // Discover current benchmarks
     if !criterion_dir.exists() {
         bail!(
-            "Criterion output directory not found: {}\nRun benchmarks first: cargo bench",
+            "Criterion output directory not found: {}\nRun benchmarks first: cargo xtask bench",
             criterion_dir.display()
         );
     }
@@ -338,7 +354,7 @@ fn compare_files(
         discover_benchmarks(criterion_dir).context("Failed to discover current benchmarks")?;
 
     if current_benchmarks.is_empty() {
-        bail!("No current benchmarks found. Run: cargo bench");
+        bail!("No current benchmarks found. Run: cargo xtask bench");
     }
 
     println!("Found {} current benchmarks", current_benchmarks.len());
@@ -590,7 +606,12 @@ mod tests {
         std::fs::write(&baseline_path, serde_json::to_string(&saved).unwrap()).unwrap();
 
         let criterion_dir = dir.path().join("criterion");
-        for &(name, mean) in current {
+        write_results(&criterion_dir, current);
+        compare_files(&baseline_path, &criterion_dir, "saved", 5.0)
+    }
+
+    fn write_results(criterion_dir: &Path, results: &[(&str, f64)]) {
+        for &(name, mean) in results {
             let base = criterion_dir.join(name).join("base");
             std::fs::create_dir_all(&base).unwrap();
             let estimate = serde_json::json!({
@@ -603,7 +624,6 @@ mod tests {
             let estimates = serde_json::json!({ "mean": estimate, "std_dev": estimate });
             std::fs::write(base.join("estimates.json"), estimates.to_string()).unwrap();
         }
-        compare_files(&baseline_path, &criterion_dir, "saved", 5.0)
     }
 
     #[test]
@@ -627,5 +647,30 @@ mod tests {
         compare(&saved, &[("parse/small", 104.0), ("parse/new", 1.0)]).unwrap();
         let error = compare(&saved, &[("parse/small", 106.0)]).unwrap_err();
         assert!(error.to_string().contains("1 benchmark(s) regressed"));
+    }
+
+    #[test]
+    fn test_compare_baseline_keeps_base_in_benchmark_names() {
+        let saved = [("parse/small", 100.0)];
+        let error = compare(&saved, &[("parse/base/small", 100.0)]).unwrap_err();
+        assert!(error.to_string().contains("Compared 0 of 1"), "{error}");
+        let both = [("parse/small", 100.0), ("parse/base/small", 900.0)];
+        compare(&both, &both).unwrap();
+    }
+
+    #[test]
+    fn test_clear_results_drops_benchmarks_that_the_next_run_omits() {
+        let dir = tempfile::tempdir().unwrap();
+        let results = dir.path().join("results");
+        assert_eq!(
+            clear_results(&results).unwrap(),
+            results,
+            "nothing to clear"
+        );
+        write_results(&results, &[("parse/small", 100.0), ("parse/large", 100.0)]);
+        clear_results(&results).unwrap();
+        write_results(&results, &[("parse/small", 100.0)]);
+        let current = discover_benchmarks(&results).unwrap();
+        assert_eq!(current.keys().collect::<Vec<_>>(), ["parse/small"]);
     }
 }

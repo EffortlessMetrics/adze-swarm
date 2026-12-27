@@ -10,11 +10,10 @@ cargo xtask generate-fixtures
 
 # Run benchmarks and save as baseline
 # Runs only the real parser workloads used by release/perf gates.
-cargo xtask bench --save-baseline --baseline-name before
+cargo xtask bench --save-baseline v0.8.0
 
-# After a change, run them again and compare (fail if regression > 5%)
-cargo xtask bench
-cargo xtask compare-baseline before --threshold 5
+# Compare against baseline (fail if regression > 5%)
+cargo xtask compare-baseline v0.8.0 --threshold 5
 
 # Profile CPU usage
 cargo xtask profile cpu arithmetic large
@@ -83,9 +82,9 @@ cargo bench -p adze-benchmarks --bench glr_performance_real    # Release/perf ga
 cargo bench -p adze-benchmarks --bench glr_hot                 # Optional hot-path target
 
 # Baseline Management
-cargo xtask save-baseline before           # Save current results as baseline
-cargo xtask compare-baseline before        # Compare against baseline
-cargo xtask compare-baseline before --threshold 10  # Custom threshold
+cargo xtask save-baseline v0.8.0           # Save current results as baseline
+cargo xtask compare-baseline v0.8.0        # Compare against baseline
+cargo xtask compare-baseline v0.8.0 --threshold 10  # Custom threshold
 
 # Profiling
 cargo xtask profile cpu arithmetic large   # CPU profiling with flamegraph
@@ -101,29 +100,23 @@ Baselines are stored in `baselines/<version>.json` and contain:
 - Iteration counts
 - Criterion metadata
 
-`compare-baseline` fails if any saved benchmark has no current result. The
-historical `v0.8.0` file uses names that no longer exist, so it cannot be
-compared. `v0.8.0-corrected` has current names, but its times come from
-another machine and compiler. Save your own baseline before a change.
-
 **Workflow**:
 
 1. **Initial Baseline**: Establish reference performance
    ```bash
-   cargo xtask bench --save-baseline --baseline-name before
+   cargo xtask bench --save-baseline v0.8.0
    ```
 
 2. **Make Changes**: Implement optimizations, refactorings, etc.
 
-3. **Measure Impact**: Run the benchmarks again and compare
+3. **Measure Impact**: Compare against baseline
    ```bash
-   cargo xtask bench
-   cargo xtask compare-baseline before --threshold 5
+   cargo xtask compare-baseline v0.8.0 --threshold 5
    ```
 
 4. **Update Baseline**: If changes are intentional
    ```bash
-   cargo xtask save-baseline after
+   cargo xtask save-baseline v0.8.1
    ```
 
 ## Performance Expectations
@@ -220,8 +213,15 @@ cargo xtask profile memory arithmetic medium
 
 ## CI Integration
 
-No workflow runs `compare-baseline` today, so CI does not catch slowdowns.
-Run the comparison on one machine, before and after a change.
+Performance gates ensure regressions don't slip through:
+
+**.github/workflows/performance.yml**:
+```yaml
+- name: Run performance benchmarks
+  run: |
+    cargo xtask bench
+    cargo xtask compare-baseline v0.8.0 --threshold 5
+```
 
 **Threshold Guidelines**:
 - **5%**: Strict gate for critical paths

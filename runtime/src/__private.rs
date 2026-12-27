@@ -2869,10 +2869,13 @@ mod tests {
 
         assert_eq!((after.0 - before.0, after.1 - before.1), (1, source.len()));
         assert_eq!(converted.children.len(), source.len() + 3);
-        for node in converted.children.iter().chain([&converted]) {
-            let at = |byte| super::byte_to_point(source.as_bytes(), byte);
-            assert_eq!(node.start_point, at(node.start_byte), "{}", node.start_byte);
-            assert_eq!(node.end_point, at(node.end_byte), "{}", node.end_byte);
+        let at = |byte| super::byte_to_point(source.as_bytes(), byte);
+        let spans = (0..source.len() + 3).map(|start| (start, start + 2));
+        let nodes = converted.children.iter().zip(spans);
+        for (node, (start, end)) in nodes.chain([(&converted, (0, source.len()))]) {
+            assert_eq!((node.start_byte, node.end_byte), (start, end));
+            assert_eq!(node.start_point, at(start), "{start}");
+            assert_eq!(node.end_point, at(end), "{end}");
         }
     }
 

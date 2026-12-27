@@ -37,8 +37,10 @@ pub fn run_benchmarks(
 }
 
 fn run_released_parser_benchmarks(sh: &Shell) -> Result<()> {
+    let results = crate::baseline::start_results()?;
     for bench in RELEASE_PARSER_BENCHMARKS {
         cmd!(sh, "cargo bench -p adze-benchmarks --bench {bench}")
+            .env("CRITERION_HOME", &results)
             .run()
             .context(format!("Failed to run benchmark {bench}"))?;
     }
