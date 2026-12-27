@@ -366,9 +366,9 @@ fn test_streaming_nul_and_utf8_rejection_is_exact() {
     eprintln!("w4-receipt streaming-boundaries cases={}", cases.len());
 }
 
-/// Intentionally ambiguous chains grow exponentially in the number of complete
-/// alternatives; the driver must refuse at its explicit active-stack cap with a
-/// structured error and bounded wall-clock, never hang or abort.
+/// The number of complete parses of these chains grows exponentially. The
+/// driver must share them, then refuse at its explicit limit with a structured
+/// error and bounded wall-clock, never hang or abort.
 #[test]
 fn test_streaming_ambiguous_growth_is_bounded_by_explicit_stack_limit() {
     // 8 operands: 429 alternatives observed; deterministic across runs.
@@ -420,8 +420,39 @@ fn test_streaming_ambiguous_growth_is_bounded_by_explicit_stack_limit() {
         "ambiguous chain typed selection agrees"
     );
 
-    // 12 operands: explicit stack cap refusal, structured and bounded.
-    for operands in [12usize, 16] {
+    // 9 operands have 1,430 parses. Shared stacks keep them all, while the
+    // summary lists a bounded number that includes the selected one.
+    for operands in [9usize, 12, 16, 60] {
+        let source = vec!["1"; operands].join("+");
+        let started = Instant::now();
+        let parsed = driver(&source).expect("long ambiguous chain parses");
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < TIME_BOUND,
+            "{operands}-operand parse took {elapsed:?}"
+        );
+        let summary = parsed.ambiguities.expect("the chain stays ambiguous");
+        assert_eq!(summary.alternatives.len(), 1024, "{operands} operands");
+        // The selected tree sorts first among those listed, as it does when
+        // the summary lists every parse.
+        assert_eq!(summary.selected, Some(0), "{operands} operands");
+
+        let document = cnf::parse_document(&source).expect("document facts");
+        assert_eq!(document.outcome(), ParseOutcome::Complete);
+        assert_eq!(document.ambiguities(), [summary]);
+        assert_document_invariants(&document, &source, "cnf:long-chain");
+        let right_nested = (1..operands).fold(cnf::Expr::Number(1), |right, _| {
+            cnf::Expr::Binary(Box::new(cnf::Expr::Number(1)), "+".into(), Box::new(right))
+        });
+        assert_eq!(cnf::parse(&source).expect("typed parse"), right_nested);
+        assert_eq!(
+            document.ast::<cnf::Expr>().expect("typed extraction"),
+            right_nested
+        );
+    }
+
+    // Sharing is polynomial, not free. A long enough chain still refuses.
+    for operands in [200usize, 400] {
         let source = vec!["1"; operands].join("+");
         let started = Instant::now();
         let error = driver(&source)
@@ -434,7 +465,7 @@ fn test_streaming_ambiguous_growth_is_bounded_by_explicit_stack_limit() {
         );
         assert_eq!(
             error,
-            "parse error: parse aborted: active stack limit (1024) exceeded while expanding reduction branches",
+            "parse error: parse aborted: active stack limit (1048576) exceeded while expanding reduction branches",
             "{operands}-operand refusal is the explicit stack cap, recorded as a refusal"
         );
 
@@ -446,12 +477,12 @@ fn test_streaming_ambiguous_growth_is_bounded_by_explicit_stack_limit() {
         );
         assert_eq!(document.diagnostics().len(), 1);
         let diagnostic = &document.diagnostics()[0];
-        assert_eq!(diagnostic.byte_span(), 15..15);
+        assert_eq!(diagnostic.byte_span(), 369..369);
         assert_eq!(diagnostic.found, None);
         assert!(diagnostic.expected.is_empty());
         assert_eq!(
             diagnostic.message,
-            "GLR active stack limit (1024) exceeded at bytes 15..15"
+            "GLR active stack limit (1048576) exceeded at bytes 369..369"
         );
         assert_document_invariants(&document, &source, "cnf:stack-limit");
         let errors = cnf::parse(&source).expect_err("refused parse is not acceptance");
@@ -459,12 +490,12 @@ fn test_streaming_ambiguous_growth_is_bounded_by_explicit_stack_limit() {
         assert_eq!(errors[0].byte_span(), diagnostic.byte_span());
         assert!(matches!(
             errors[0].reason,
-            adze::errors::ParseErrorReason::GlrStackLimit { limit: 1024 }
+            adze::errors::ParseErrorReason::GlrStackLimit { limit: 1_048_576 }
         ));
     }
 
     eprintln!(
-        "w4-receipt bounded-ambiguity ok_operands=8 alternatives={first_alternatives} refused_operands=[12,16]"
+        "w4-receipt bounded-ambiguity ok_operands=8 alternatives={first_alternatives} parsed_operands=[9,12,16,60] refused_operands=[200,400]"
     );
 }
 

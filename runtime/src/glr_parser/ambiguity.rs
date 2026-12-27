@@ -101,6 +101,31 @@ fn selection_entries(node: &Subtree) -> impl Iterator<Item = SelectionEntry> + '
     })
 }
 
+/// Compare the same keys as [`subtree_selection_key`] without storing them.
+pub(crate) fn compare_subtrees(left: &Subtree, right: &Subtree) -> std::cmp::Ordering {
+    // Derivations of one node usually part at their first child. Settle those
+    // from the same leading entries without the traversal's allocations.
+    let shape = |tree: &Subtree| {
+        (
+            tree.node.byte_range.start,
+            tree.node.byte_range.end,
+            tree.node.symbol_id.0,
+            tree.node.is_error,
+            tree.children.len(),
+        )
+    };
+    let prefix = |tree: &Subtree| {
+        let first = tree.children.first();
+        (
+            shape(tree),
+            first.map(|edge| (edge.field_id, shape(&edge.subtree))),
+        )
+    };
+    prefix(left)
+        .cmp(&prefix(right))
+        .then_with(|| selection_entries(left).cmp(selection_entries(right)))
+}
+
 pub(super) fn precedes(left: &Subtree, right: &Subtree) -> bool {
     selection_entries(left).lt(selection_entries(right))
 }
@@ -122,10 +147,10 @@ type AlternativeCanonicalKey = (
 
 fn alternative_canonical_key(
     alternative: &AlternativeSummary,
-    structural_key: &SubtreeSelectionKey,
+    structural_key: SubtreeSelectionKey,
 ) -> AlternativeCanonicalKey {
     (
-        structural_key.clone(),
+        structural_key,
         alternative.dynamic_precedence,
         alternative.cost,
         alternative.in_error,
@@ -177,14 +202,14 @@ pub(crate) fn canonicalize_alternative_entries<T>(
     let selected_key = selected.and_then(|index| {
         entries
             .get(index)
-            .map(|(alternative, key, _)| alternative_canonical_key(alternative, key))
+            .map(|(alternative, key, _)| alternative_canonical_key(alternative, key.clone()))
     });
 
     let mut keyed: Vec<(AlternativeCanonicalKey, AlternativeSummary, T)> = entries
         .into_iter()
         .map(|(alternative, key, payload)| {
             (
-                alternative_canonical_key(&alternative, &key),
+                alternative_canonical_key(&alternative, key),
                 alternative,
                 payload,
             )
@@ -192,8 +217,7 @@ pub(crate) fn canonicalize_alternative_entries<T>(
         .collect();
     keyed.sort_by(|left, right| left.0.cmp(&right.0));
 
-    let mut seen = std::collections::HashSet::new();
-    keyed.retain(|(key, _, _)| seen.insert(key.clone()));
+    keyed.dedup_by(|right, left| right.0 == left.0);
 
     let selected =
         selected_key.and_then(|key| keyed.iter().position(|(candidate, _, _)| *candidate == key));

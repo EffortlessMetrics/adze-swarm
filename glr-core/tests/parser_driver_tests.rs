@@ -17,6 +17,10 @@ use adze_glr_core::{
 use adze_ir::{Grammar, RuleId, StateId, SymbolId};
 use std::collections::BTreeMap;
 
+#[path = "support/trees.rs"]
+mod trees;
+use trees::trees;
+
 // ─── Helpers ─────────────────────────────────────────────────────────
 
 /// Build a hand-crafted ParseTable from raw action/goto matrices.
@@ -755,13 +759,15 @@ fn reduce_reduce_parses_despite_conflict() {
 }
 
 #[test]
-fn reduce_reduce_forest_retains_multiple_roots() {
+fn reduce_reduce_forest_retains_every_derivation() {
     let table = reduce_reduce_table();
     let forest = parse_with(&table, &[(1, 0, 1)])
         .expect("reduce-reduce conflict should still produce a parse");
-    assert!(
-        forest.view().roots().len() >= 2,
-        "reduce/reduce should retain multiple complete roots for ambiguity materialization"
+    assert_eq!(forest.view().roots().len(), 1, "equal stacks share a root");
+    assert_eq!(
+        trees(&forest).len(),
+        2,
+        "reduce/reduce should retain both derivations for ambiguity materialization"
     );
 }
 
@@ -793,11 +799,11 @@ fn all_eof_paths_retain_both_nested_reduce_reduce_derivations() {
     for forest in [implicit, explicit, streaming] {
         let view = forest.view();
         assert_eq!(forest.reduction_rule(u32::MAX), None);
-        let mut derivations = view
-            .roots()
+        let mut derivations = trees(&forest)
             .iter()
-            .map(|&root| {
-                let [child] = view.best_children(root) else {
+            .map(|tree| {
+                let root = tree.root;
+                let [child] = tree.children(root) else {
                     panic!("expected S -> A or S -> B")
                 };
                 let (outer, inner) = match view.kind(*child) {
@@ -805,8 +811,8 @@ fn all_eof_paths_retain_both_nested_reduce_reduce_derivations() {
                     4 => (1, 3),
                     other => panic!("unexpected reduction child {other}"),
                 };
-                assert_eq!(forest.reduction_rule(root), Some(RuleId(outer)));
-                assert_eq!(forest.reduction_rule(*child), Some(RuleId(inner)));
+                assert_eq!(tree.rule(root), Some(RuleId(outer)));
+                assert_eq!(tree.rule(*child), Some(RuleId(inner)));
                 let [leaf] = view.best_children(*child) else {
                     panic!("expected terminal child")
                 };
@@ -877,21 +883,17 @@ fn shared_error_chunks_keep_both_prefixes_until_the_suffix_selects_one()
             );
             let view = forest.view();
             let mut prefixes = Vec::new();
-            for &root in view.roots() {
-                let children = view.best_children(root);
+            for tree in trees(&forest) {
+                let children = tree.children(tree.root);
                 let expected_rule = if view.kind(children[0]) == left { 0 } else { 1 };
-                assert_eq!(
-                    forest.reduction_rule(root),
-                    Some(RuleId(expected_rule)),
-                    "{input}"
-                );
+                assert_eq!(tree.rule(tree.root), Some(RuleId(expected_rule)), "{input}");
                 let mut pending = children.to_vec();
                 while let Some(id) = pending.pop() {
-                    let branch = view.best_children(id);
+                    let branch = tree.children(id);
                     if branch.is_empty() {
                         assert_eq!(forest.reduction_rule(id), None, "{input} terminal {id}");
                     } else {
-                        let reduced = forest.reduction_rule(id).ok_or("lost syntax rule")?;
+                        let reduced = tree.rule(id).ok_or("lost syntax rule")?;
                         let rule = &table.rules[usize::from(reduced.0)];
                         assert_eq!(view.kind(id), u32::from(rule.lhs.0));
                         pending.extend_from_slice(branch);
@@ -1066,47 +1068,100 @@ fn ambiguous_grammar_small_input_remains_under_active_stack_limit() {
 }
 
 #[test]
-fn ambiguous_grammar_large_input_hits_active_stack_limit() {
-    let mut symbol_to_index = std::collections::BTreeMap::new();
-    symbol_to_index.insert(SymbolId(0), 0);
-    symbol_to_index.insert(SymbolId(1), 1);
+fn ambiguous_grammar_counts_every_tree_of_long_input() {
+    // `S → S S | a` has one tree per binary bracketing, a Catalan number.
+    // The driver once refused the 9-token input because each had a stack.
+    let table = ambiguous_grammar_table().unwrap();
+    let a = table
+        .grammar
+        .tokens
+        .iter()
+        .find_map(|(&id, token)| (token.name == "a").then_some(u32::from(id.0)))
+        .expect("token 'a' should exist");
+    let mut catalan = vec![1u128];
+    for length in 1..=60u32 {
+        let next = (0..catalan.len())
+            .map(|left| catalan[left] * catalan[catalan.len() - 1 - left])
+            .sum();
+        catalan.push(next);
+        if !matches!(length, 1 | 2 | 8 | 9 | 60) {
+            continue;
+        }
+        let mut driver = Driver::new(&table);
+        let forest = driver
+            .parse_tokens((0..length).map(|i| (a, i, i + 1)))
+            .unwrap_or_else(|error| panic!("{length} tokens: {error}"));
+        assert_eq!(driver.active_stack_limit_failure(), None);
+        let view = forest.view();
+        let [root] = view.roots() else {
+            panic!("{length} tokens: expected one shared root");
+        };
+        // Children precede parents, so one pass in ID order can count.
+        let mut counts = BTreeMap::<u32, u128>::new();
+        for id in 0..=*root {
+            let count = |children: &[u32]| children.iter().map(|id| counts[id]).product::<u128>();
+            let later = forest.later_derivations(id).iter();
+            let total = count(view.best_children(id))
+                + later.map(|(children, _)| count(children)).sum::<u128>();
+            counts.insert(id, total);
+        }
+        assert_eq!(
+            counts[root],
+            catalan[length as usize - 1],
+            "{length} tokens"
+        );
+    }
+}
 
-    let table = ParseTable {
-        state_count: 1,
+/// On `a`, move from state 0 to each of `width` states. All of them loop on
+/// a second `a`, so no two can share a stack top.
+fn wide_shift_table(width: usize) -> ParseTable {
+    let fan = (1..=width).map(|state| Action::Shift(StateId(state as u16)));
+    let mut action_table = vec![vec![
+        vec![Action::Accept],
+        vec![Action::Fork(fan.collect())],
+    ]];
+    for state in 1..=width {
+        action_table.push(vec![
+            vec![Action::Accept],
+            vec![Action::Shift(StateId(state as u16))],
+        ]);
+    }
+    ParseTable {
+        state_count: width + 1,
         symbol_count: 2,
-        symbol_to_index,
+        symbol_to_index: BTreeMap::from([(SymbolId(0), 0), (SymbolId(1), 1)]),
         start_symbol: SymbolId(1),
         index_to_symbol: vec![SymbolId(0), SymbolId(1)],
-        action_table: vec![vec![
-            vec![Action::Accept],
-            vec![Action::Fork(vec![
-                Action::Shift(StateId(0)),
-                Action::Shift(StateId(0)),
-            ])],
-        ]],
-        goto_table: vec![vec![]],
+        action_table,
+        goto_table: vec![vec![]; width + 1],
         ..Default::default()
-    };
+    }
+}
 
-    let tokens = (0..11).map(|i| (1_u32, i, i + 1));
+#[test]
+fn distinct_live_states_hit_the_active_stack_limit() {
+    let table = wide_shift_table(Driver::MAX_ACTIVE_STACKS);
+    assert!(
+        Driver::new(&table).parse_tokens([(1, 0, 1)]).is_ok(),
+        "the bound itself is allowed"
+    );
+
+    let table = wide_shift_table(Driver::MAX_ACTIVE_STACKS + 1);
     let mut driver = Driver::new(&table);
     assert_eq!(driver.active_stack_limit_failure(), None);
-    let err = match driver.parse_tokens(tokens) {
-        Ok(_) => panic!("ambiguous input should trip the active stack guard"),
+    let err = match driver.parse_tokens([(1, 0, 1)]) {
+        Ok(_) => panic!("too many live states should trip the active stack guard"),
         Err(err) => err,
     };
-
     assert!(
         err.to_string().contains("active stack limit"),
         "unexpected error: {err}"
     );
-    assert_eq!(driver.active_stack_limit_failure(), Some((11, 1024)));
+    assert_eq!(driver.active_stack_limit_failure(), Some((1, 1024)));
     let other = Driver::new(&table);
     assert_eq!(other.active_stack_limit_failure(), None);
-    assert!(driver.parse_tokens([(1, 0, 1)]).is_ok());
-    assert_eq!(driver.active_stack_limit_failure(), None);
-    assert!(driver.parse_tokens((0..11).map(|i| (1, i, i + 1))).is_err());
-    assert_eq!(driver.active_stack_limit_failure(), Some((11, 1024)));
+    // Every parse clears the previous refusal, even one that also fails.
     assert!(driver.parse_tokens([(1, 2, 1)]).is_err());
     assert_eq!(driver.active_stack_limit_failure(), None);
 
@@ -1117,19 +1172,28 @@ fn ambiguous_grammar_large_input_hits_active_stack_limit() {
             end: pos as u32 + 2,
         })
     };
-    let failed = driver.parse_streaming(
-        &"λ".repeat(11),
-        word,
-        None::<fn(&str, usize, &[bool], _) -> _>,
-    );
+    let failed = driver.parse_streaming("λ", word, None::<fn(&str, usize, &[bool], _) -> _>);
     assert!(matches!(failed, Err(GlrError::Parse(_))));
-    assert_eq!(driver.active_stack_limit_failure(), Some((22, 1024)));
+    assert_eq!(driver.active_stack_limit_failure(), Some((2, 1024)));
+}
+
+#[test]
+fn retained_ambiguity_is_bounded() {
+    let table = ambiguous_grammar_table().unwrap();
+    let a = table
+        .grammar
+        .tokens
+        .iter()
+        .find_map(|(&id, token)| (token.name == "a").then_some(u32::from(id.0)))
+        .expect("token 'a' should exist");
+    let mut driver = Driver::new(&table);
+    let result = driver.parse_tokens((0..2_000).map(|i| (a, i, i + 1)));
     assert!(
-        driver
-            .parse_streaming("λ", word, None::<fn(&str, usize, &[bool], _) -> _>)
-            .is_ok()
+        matches!(result, Err(GlrError::Parse(reason)) if reason.contains("active stack limit (1048576)"))
     );
-    assert_eq!(driver.active_stack_limit_failure(), None);
+    let (byte, limit) = driver.active_stack_limit_failure().expect("limit facts");
+    assert_eq!(limit, Driver::MAX_SHARED_LINKS);
+    assert!((100..2_000).contains(&byte), "refused at byte {byte}");
 }
 
 #[test]
@@ -1353,12 +1417,23 @@ fn reduction_unary_cycle_is_refused_without_stack_growth() {
 
 #[test]
 fn reduction_forks_obey_the_active_stack_limit_before_shift_or_eof() {
-    let mut table = cyclic_reduction_table();
-    table.action_table[1][0] = vec![Action::Accept];
-    table.action_table[1][1] = vec![Action::Shift(StateId(1))];
-    for col in 0..=1 {
-        table.action_table[0][col] = vec![Action::Fork(vec![Action::Reduce(RuleId(1)); 1025])];
+    // Empty reductions to 1,025 different symbols reach as many states.
+    let width = Driver::MAX_ACTIVE_STACKS + 1;
+    let reductions = (0..width).map(|rule| Action::Reduce(RuleId(rule as u16)));
+    let cell = vec![Action::Fork(reductions.collect())];
+    let mut actions = vec![vec![vec![]; width + 2]; width + 1];
+    actions[0][0] = cell.clone();
+    actions[0][1] = cell;
+    let mut gotos = vec![vec![INV; width + 2]; width + 1];
+    let mut rules = Vec::new();
+    for index in 0..width {
+        gotos[0][index + 2] = StateId(index as u16 + 1);
+        rules.push(ParseRule {
+            lhs: SymbolId(index as u16 + 2),
+            rhs_len: 0,
+        });
     }
+    let table = make_table(actions, gotos, rules, SymbolId(2), SymbolId(0), 2);
     for input in [vec![], vec![(1, 0, 1)]] {
         let mut driver = Driver::new(&table);
         let result = driver.parse_tokens(input);

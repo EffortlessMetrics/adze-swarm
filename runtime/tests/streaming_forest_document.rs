@@ -1602,7 +1602,15 @@ fn test_driver_keeps_alias_distinct_reductions_with_equal_child_symbols() {
             .map(|id| Action::Reduce(RuleId(id)))
             .collect();
         let forest = Driver::new(&table).parse_tokens([(1, 0, 2)]).unwrap();
-        assert_eq!(forest.view().roots().len(), 2);
+        // Equal stacks share a root. Both reductions stay on that node.
+        let [root] = forest.view().roots() else {
+            panic!("expected one shared root")
+        };
+        assert_eq!(forest.reduction_rule(*root), Some(RuleId(order[0])));
+        let [(_, later)] = forest.later_derivations(*root) else {
+            panic!("expected a second reduction")
+        };
+        assert_eq!(*later, RuleId(order[1]));
         let doc = materialize_streaming_forest_document(
             "42",
             &forest,
