@@ -353,7 +353,7 @@ fn ranked_units(name: &str, ranks: [Option<i32>; 3], nested: bool) -> Grammar {
             content: Box::new(child),
         };
         members.push(match rank {
-            Some(value) if nested => Rule::PrecDynamic {
+            Some(value) if nested => Rule::Prec {
                 value,
                 content: Box::new(Rule::Seq { members: vec![arm] }),
             },

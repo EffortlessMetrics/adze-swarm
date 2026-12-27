@@ -72,6 +72,7 @@ mod build_pipeline;
 mod c_scanner;
 pub(crate) use c_scanner::ScannerBuild;
 mod declared_inline;
+mod grouping;
 mod vector_fields;
 
 pub(crate) fn parser_file_name(grammar: &str) -> String {
@@ -322,6 +323,7 @@ pub fn build_parser_for_crate(root_file: &Path, options: BuildOptions) -> Result
         Some(root_file),
         options,
         ScannerBuild::Scanner,
+        |_| {},
     )
 }
 
@@ -349,7 +351,14 @@ pub fn build_parser_from_expanded_file(
         );
         return Err(crate::ToolError::from(error).into());
     }
-    build_crate_grammars(root_file, file, None, options, ScannerBuild::Scanner)
+    build_crate_grammars(
+        root_file,
+        file,
+        None,
+        options,
+        ScannerBuild::Scanner,
+        |_| {},
+    )
 }
 
 struct MissingModule<'a>(Option<&'a syn::ItemMod>);
@@ -370,10 +379,18 @@ pub(crate) fn build_parser_for_crate_with_inputs(
     options: BuildOptions,
     scanner: ScannerBuild,
     on_inputs: impl FnOnce(&crate::GrammarInputs) -> Result<()>,
+    on_warning: impl FnMut(&str),
 ) -> Result<Vec<BuildResult>> {
     let traced = crate::load_grammar_file_with_inputs(root_file);
     on_inputs(&traced.inputs)?;
-    build_crate_grammars(root_file, &traced.file?, Some(root_file), options, scanner)
+    build_crate_grammars(
+        root_file,
+        &traced.file?,
+        Some(root_file),
+        options,
+        scanner,
+        on_warning,
+    )
 }
 
 fn build_crate_grammars(
@@ -382,6 +399,7 @@ fn build_crate_grammars(
     source_root: Option<&Path>,
     options: BuildOptions,
     scanner: ScannerBuild,
+    mut on_warning: impl FnMut(&str),
 ) -> Result<Vec<BuildResult>> {
     // The C backend also looks in the package's `src` directory.
     let mut directories: Vec<_> = root_file
@@ -404,6 +422,10 @@ fn build_crate_grammars(
         })?
         .into_iter()
         .map(|(module, value)| {
+            if let Some(warning) = grouping::level_without_operands(module) {
+                let name = value.get("name").and_then(Value::as_str).unwrap_or("?");
+                on_warning(&format!("grammar '{name}': {warning}"));
+            }
             build_pipeline::BuildPipeline::from_json(&value, options.clone())
                 .and_then(|pipeline| pipeline.with_c_scanner(&directories, scanner))
                 .map_err(|error| with_leaf_location(error, module, source_root, &value))
@@ -417,6 +439,12 @@ fn build_crate_grammars(
         .map(build_pipeline::BuildPipeline::generate)
         .collect::<Result<Vec<_>>>()
         .with_context(|| format!("generating grammars in {}", root_file.display()))?;
+    for warning in generated
+        .iter()
+        .filter_map(|parser| parser.warning.as_deref())
+    {
+        on_warning(warning);
+    }
     generated
         .into_iter()
         .map(build_pipeline::GeneratedParser::write)

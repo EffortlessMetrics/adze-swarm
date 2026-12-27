@@ -36,6 +36,8 @@ impl Drop for BuildTable {
 /// A module that has passed the full compiler, including ABI checks and
 /// formatting. Only explicit artifact requests retain a parse table.
 pub(super) struct GeneratedParser {
+    /// Advice for the author. It does not affect the generated files.
+    pub(super) warning: Option<String>,
     result: BuildResult,
     directory: PathBuf,
     source: Vec<u8>,
@@ -174,6 +176,7 @@ impl BuildPipeline {
             build_stats: compute_build_stats(parse_table),
         };
         Ok(GeneratedParser {
+            warning: super::grouping::undecided(&self.grammar, parse_table, &first_follow),
             result,
             directory,
             source,
