@@ -266,21 +266,31 @@ pub fn build_parser_from_grammar_js(
     grammar_js_path: &Path,
     options: BuildOptions,
 ) -> Result<BuildResult> {
+    let grammar = load_grammar_js(grammar_js_path)?;
+    // Upstream repositories keep `src/scanner.c` beside grammar.js.
+    let directory = grammar_js_path.parent().unwrap_or(Path::new(""));
+    let directories = [directory.join("src"), directory.to_path_buf()];
+    build_pipeline::BuildPipeline::new(grammar, options)
+        .and_then(|pipeline| pipeline.with_c_scanner(&directories, ScannerBuild::Scanner))
+        .and_then(build_pipeline::BuildPipeline::run)
+        .with_context(|| format!("building grammar from {}", grammar_js_path.display()))
+}
+
+/// Generate the node types for a grammar.js file without writing a parser.
+pub(crate) fn node_types_from_grammar_js(grammar_js_path: &Path) -> Result<String> {
+    let grammar = load_grammar_js(grammar_js_path)?;
+    build_pipeline::BuildPipeline::new(grammar, BuildOptions::default())
+        .and_then(|pipeline| pipeline.without_trace_file().generate())
+        .map(build_pipeline::GeneratedParser::into_node_types_json)
+        .with_context(|| format!("building grammar from {}", grammar_js_path.display()))
+}
+
+fn load_grammar_js(grammar_js_path: &Path) -> Result<Grammar> {
     // Read and parse grammar.js
     let grammar_js_content = fs::read_to_string(grammar_js_path)
         .with_context(|| format!("Failed to read grammar.js file at {:?}", grammar_js_path))?;
 
-    // Try v3 parser first, fall back to v2 if needed
-    let grammar_js = {
-        let mut parser_v3 = crate::grammar_js::GrammarJsParserV3::new(grammar_js_content.clone());
-        match parser_v3.parse() {
-            Ok(g) => g,
-            // V2 may recognize another supported declaration. If neither
-            // does, retain the specific V3 error for block-local helpers.
-            Err(first) => parse_grammar_js_v2(&grammar_js_content)
-                .with_context(|| format!("Failed to parse grammar.js (V3 reported {first:#})"))?,
-        }
-    };
+    let grammar_js = read_grammar_js(&grammar_js_content)?;
 
     // Parse grammar.js successfully
 
@@ -301,13 +311,19 @@ pub fn build_parser_from_grammar_js(
     // Keep this aligned with `build_parser_from_json` until that optimizer
     // behavior is fixed.
 
-    // Upstream repositories keep `src/scanner.c` beside grammar.js.
-    let directory = grammar_js_path.parent().unwrap_or(Path::new(""));
-    let directories = [directory.join("src"), directory.to_path_buf()];
-    build_pipeline::BuildPipeline::new(grammar, options)
-        .and_then(|pipeline| pipeline.with_c_scanner(&directories, ScannerBuild::Scanner))
-        .and_then(build_pipeline::BuildPipeline::run)
-        .with_context(|| format!("building grammar from {}", grammar_js_path.display()))
+    Ok(grammar)
+}
+
+/// Parse grammar.js with the v3 parser, and fall back to v2 if needed.
+pub(crate) fn read_grammar_js(content: &str) -> Result<crate::grammar_js::GrammarJs> {
+    let mut parser_v3 = crate::grammar_js::GrammarJsParserV3::new(content.to_string());
+    match parser_v3.parse() {
+        Ok(grammar) => Ok(grammar),
+        // V2 may recognize another supported declaration. If neither
+        // does, retain the specific V3 error for block-local helpers.
+        Err(first) => parse_grammar_js_v2(content)
+            .with_context(|| format!("Failed to parse grammar.js (V3 reported {first:#})")),
+    }
 }
 
 /// Build a parser for all grammars in a crate.

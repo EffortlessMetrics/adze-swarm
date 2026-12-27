@@ -76,12 +76,33 @@ The runtime is structured as follows:
 - [ ] Query system
 - [ ] Performance optimizations
 
+## What it does not do
+
+Where a feature is missing, the crate returns an error or says so here.
+
+- **Incremental parsing**: every changed text is parsed in full. An old tree is
+  only returned again for the same text and language, if it was not edited.
+- **Timeouts**: `set_timeout` is checked between tokens, so a parse can run
+  slightly over. It then returns `ParseErrorKind::Timeout`.
+- **External scanners**: `set_language` refuses a language that has one.
+- **Error recovery**: language mode can insert missing tokens. Check
+  `Node::has_error` and `Node::is_missing`. GLR mode reports the first error
+  instead.
+- **Ambiguous input in GLR mode**: every derivation is kept, up to 1,000 stacks
+  and 10,000 forest nodes. Input that needs more is an error.
+- **Precedence as a tie-breaker**: `DisambiguationStrategy::Precedence` returns
+  an error for an ambiguous forest, which does not record precedence. The parse
+  table applies the grammar's own precedence before that.
+- **Node positions, fields, parents and siblings**: `start_position` and
+  `end_position` are always `(0, 0)`. `child_by_field_name`, `parent` and the
+  sibling methods always return `None`. Use byte ranges and `TreeCursor`.
+
 ## Feature Flags
 
 - `arenas`: Enable arena allocators for optimization experiments
 - `pure-rust`: Enable pure-Rust GLR runtime (feature alias: `pure-rust-glr`, legacy)
-- `incremental_glr`: Enable incremental parsing support (`incremental` alias preserved for compatibility)
-- `external_scanners`: Enable external scanner support (`external-scanners` alias preserved for compatibility)
+- `incremental_glr`: Enable `Tree::edit` and the check for unchanged text (`incremental` alias preserved for compatibility)
+- `external_scanners`: Enable the external scanner types, which no parser calls yet (`external-scanners` alias preserved for compatibility)
 - `query`: Enable query system (future; `queries` alias preserved for compatibility)
 
 ## Testing

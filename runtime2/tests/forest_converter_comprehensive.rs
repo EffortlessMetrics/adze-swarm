@@ -25,6 +25,7 @@ fn leaf(id: usize, symbol: u16, range: std::ops::Range<usize>) -> (usize, Forest
         id,
         ForestNode {
             symbol: SymbolId(symbol),
+            is_token: true,
             children: vec![],
             range,
         },
@@ -41,6 +42,7 @@ fn internal(
         id,
         ForestNode {
             symbol: SymbolId(symbol),
+            is_token: false,
             children: children.into_iter().map(ForestNodeId).collect(),
             range,
         },
