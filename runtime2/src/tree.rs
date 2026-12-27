@@ -43,12 +43,12 @@ impl std::error::Error for EditError {}
 /// A parsed syntax tree.
 ///
 /// Represents the result of parsing source code into a structured syntax tree.
-/// Supports tree editing for incremental parsing and deep cloning for analysis.
+/// Supports tree editing and deep cloning for analysis.
 ///
 /// # Features
 ///
 /// - **Tree-sitter API compatibility**: Provides familiar `root_node()` interface
-/// - **Incremental parsing support**: `edit()` method updates ranges for efficient re-parsing
+/// - **Tree editing**: `edit()` shifts byte ranges to match an edited text
 /// - **Deep cloning**: Full tree duplication for analysis and experimentation
 /// - **GLR integration**: Works with both deterministic and ambiguous grammars
 ///
@@ -85,7 +85,10 @@ pub struct Tree {
     pub(crate) source: Option<Vec<u8>>,
     /// Last edit applied to this tree (for incremental parsing)
     #[cfg(feature = "incremental_glr")]
-    last_edit: Option<crate::InputEdit>,
+    pub(crate) last_edit: Option<crate::InputEdit>,
+    /// The language that the parser used, as numbered by `Parser::set_language`
+    #[cfg(feature = "incremental_glr")]
+    pub(crate) language_id: Option<u64>,
 }
 
 /// Internal tree node representation.
@@ -112,6 +115,10 @@ pub(crate) struct TreeNode {
     pub(crate) children: Vec<TreeNode>,
     /// Field ID if this node has a field name
     pub(crate) field_id: Option<u16>,
+    /// Whether error recovery inserted this token
+    pub(crate) missing: bool,
+    /// Whether this node covers text that error recovery skipped
+    pub(crate) error: bool,
     /// Whether this node has been affected by an edit
     #[cfg(feature = "incremental_glr")]
     pub(crate) dirty: bool,
@@ -132,6 +139,8 @@ impl TreeNode {
             end_byte,
             children,
             field_id: None,
+            missing: false,
+            error: false,
             #[cfg(feature = "incremental_glr")]
             dirty: false,
         }
@@ -169,6 +178,8 @@ impl Tree {
             source: None,
             #[cfg(feature = "incremental_glr")]
             last_edit: None,
+            #[cfg(feature = "incremental_glr")]
+            language_id: None,
         }
     }
 
@@ -180,19 +191,13 @@ impl Tree {
     /// Create a stub tree with an empty root node, useful for testing.
     pub fn new_stub() -> Self {
         Self {
-            root: TreeNode {
-                symbol: 0,
-                start_byte: 0,
-                end_byte: 0,
-                children: vec![],
-                field_id: None,
-                #[cfg(feature = "incremental_glr")]
-                dirty: false,
-            },
+            root: TreeNode::new_with_children(0, 0, 0, vec![]),
             language: None,
             source: None,
             #[cfg(feature = "incremental_glr")]
             last_edit: None,
+            #[cfg(feature = "incremental_glr")]
+            language_id: None,
         }
     }
 
@@ -205,33 +210,15 @@ impl Tree {
         end_byte: usize,
         children: Vec<Tree>,
     ) -> Self {
-        fn tree_to_node(mut t: Tree) -> TreeNode {
-            let child_nodes = std::mem::take(&mut t.root.children);
-            TreeNode {
-                symbol: t.root.symbol,
-                start_byte: t.root.start_byte,
-                end_byte: t.root.end_byte,
-                children: child_nodes,
-                field_id: t.root.field_id,
-                #[cfg(feature = "incremental_glr")]
-                dirty: false,
-            }
-        }
-        let child_nodes: Vec<TreeNode> = children.into_iter().map(tree_to_node).collect();
+        let child_nodes = children.into_iter().map(|tree| tree.root).collect();
         Self {
-            root: TreeNode {
-                symbol,
-                start_byte,
-                end_byte,
-                children: child_nodes,
-                field_id: None,
-                #[cfg(feature = "incremental_glr")]
-                dirty: false,
-            },
+            root: TreeNode::new_with_children(symbol, start_byte, end_byte, child_nodes),
             language: None,
             source: None,
             #[cfg(feature = "incremental_glr")]
             last_edit: None,
+            #[cfg(feature = "incremental_glr")]
+            language_id: None,
         }
     }
 
@@ -246,11 +233,13 @@ impl Tree {
     }
 
     /// Set the language for this tree
+    #[cfg_attr(not(feature = "glr"), allow(dead_code))]
     pub(crate) fn set_language(&mut self, language: Language) {
         self.language = Some(language);
     }
 
     /// Set the source bytes for this tree
+    #[cfg_attr(not(feature = "glr"), allow(dead_code))]
     pub(crate) fn set_source(&mut self, source: Vec<u8>) {
         self.source = Some(source);
     }
@@ -260,10 +249,11 @@ impl Tree {
         self.source.as_deref()
     }
 
-    /// Apply an edit to the tree for incremental parsing.
+    /// Apply an edit to the tree.
     ///
     /// Updates byte ranges throughout the tree to reflect an edit operation.
-    /// Nodes that overlap the edit are marked dirty for selective re-parsing.
+    /// Nodes that overlap the edit are marked dirty. The parser does not reuse
+    /// an edited tree: [`Parser::parse`](crate::Parser::parse) reads the whole input.
     ///
     /// # Errors
     ///

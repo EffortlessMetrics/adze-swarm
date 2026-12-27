@@ -265,6 +265,18 @@ fn work_and_nesting_are_bounded() {
         format!(
             "const d = 'xxxxxxxxxx'.split('');\nconst k = d.flatMap(_ => d).flatMap(_ => d).flatMap(_ => d);\nconst big = k.flatMap(_ => d.concat(d, d, d, d));\nk.forEach(i => big.slice(0));\n{export}"
         ),
+        // One large array or string passed many times to a single call.
+        format!(
+            "const d = 'xxxxxxxxxx'.split('');\nconst k = d.flatMap(_ => d).flatMap(_ => d).flatMap(_ => d).flatMap(_ => d);\nconst many = k.map(_ => k);\n[].concat(...many);\n{export}"
+        ),
+        format!(
+            "let s = 'xxxxxxxxxxxxxxxx';\n{}const many = 'xxxxxxxxxx'.split('').flatMap(_ => [s, s, s, s, s, s, s, s, s, s]).flatMap(_ => [s, s, s, s, s, s, s, s, s, s]);\n''.concat(...many, ...many, ...many);\n{export}",
+            "s = s + s;\n".repeat(15)
+        ),
+        // A built-in callback that copies one large object for each element.
+        format!(
+            "const d = 'xxxxxxxxxx'.split('');\nconst k = d.flatMap(_ => d).flatMap(_ => d).flatMap(_ => d).flatMap(_ => d);\nconst big = Object.fromEntries(k.map((_, i) => [i, i]));\nk.map(_ => big).map(Object.values);\n{export}"
+        ),
         // Few nodes that hold much text, in a rule and across many strings.
         format!(
             "let s = 'xxxxxxxxxxxxxxxx';\n{}let r = s;\n{}module.exports = grammar({{ name: 't', rules: {{ a: $ => r }} }});",

@@ -92,7 +92,7 @@ pub struct GrammarJsConverter {
     next_field_id: usize,
     fields: IndexMap<String, FieldId>,
     rule_count: usize,
-    productions: HashMap<Vec<(FieldId, usize)>, ProductionId>,
+    productions: HashMap<(Vec<(FieldId, usize)>, i16), ProductionId>,
     plain_vectors: HashSet<String>,
     wrappers: choice_rules::WrapperIndex,
 }
@@ -150,12 +150,21 @@ impl GrammarJsConverter {
         Ok(SymbolId(id))
     }
 
-    fn allocate_rule(&mut self, fields: &[(FieldId, usize)]) -> Result<ProductionId> {
-        // The importer refuses aliases, so the ordered field IDs and child
-        // positions are the complete metadata key. A full metadata domain
+    fn allocate_rule(
+        &mut self,
+        fields: &[(FieldId, usize)],
+        precedence: Option<PrecedenceKind>,
+    ) -> Result<ProductionId> {
+        // The importer refuses aliases, so the ordered field IDs, child
+        // positions and dynamic score are the complete metadata key. A full metadata domain
         // prevents only a new record. A full syntax domain prevents any rule.
         // Validate both before advancing either cursor.
-        let existing = self.productions.get(fields).copied();
+        let score = match precedence {
+            Some(PrecedenceKind::Dynamic(score)) => score,
+            _ => 0,
+        };
+        let key = (fields.to_vec(), score);
+        let existing = self.productions.get(&key).copied();
         let id = match existing {
             Some(id) => id,
             None => u16::try_from(self.next_production_id)
@@ -175,7 +184,7 @@ impl GrammarJsConverter {
         }
         if existing.is_none() {
             self.next_production_id += 1;
-            self.productions.insert(fields.to_vec(), id);
+            self.productions.insert(key, id);
         }
         self.rule_count += 1;
         Ok(id)
@@ -616,6 +625,19 @@ impl GrammarJsConverter {
                 }
             {
                 self.convert_rule_body(grammar, leaf, lhs_symbol)?;
+                continue;
+            }
+            // A scored leaf keeps its score on the reduction of its wrapper.
+            // It binds the same token as an unscored declaration.
+            if self.grammar_js.has_explicit_wrapper_relation(&rule_name)
+                && let JsRule::PrecDynamic { value, content } = &rule_body
+                && matches!(**content, JsRule::String { .. } | JsRule::Pattern { .. })
+            {
+                let score = Some(rule_body::dynamic_score(*value)?);
+                for token in self.lower_lexical_leaf(grammar, content)? {
+                    let rhs = vec![Symbol::Terminal(token)];
+                    self.add_rule(grammar, lhs_symbol, rhs, score, None)?;
+                }
                 continue;
             }
             // A comment declared as an extra via seq('//', /[^\n]*/)
@@ -1215,7 +1237,7 @@ impl GrammarJsConverter {
         fields: Vec<(FieldId, usize)>,
     ) -> Result<()> {
         // The authoritative map is built once in final LHS group order.
-        let production_id = self.allocate_rule(&fields)?;
+        let production_id = self.allocate_rule(&fields, precedence)?;
         // All emitters converge here after duplicate elimination, including
         // precedence and choice arms. Keep the physical binding in the
         // optional's present arm and record the actual owning alternative.

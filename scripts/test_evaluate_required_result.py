@@ -635,7 +635,9 @@ class WorkflowWiring(unittest.TestCase):
         self.assertIn("persist-credentials: false", setup)
         self.assertIn("cargo fetch --locked\n", setup)
         self.assertIn("cargo fetch --locked --manifest-path example/Cargo.toml", setup)
-        step, upload = tail.split("      - name: Upload package-wide evidence")
+        step, show_log, upload = tail.split("      - name: ")
+        self.assertTrue(show_log.startswith("Show the end of the failing command's log\n"))
+        self.assertTrue(upload.startswith("Upload package-wide evidence\n"))
         self.assertIn('CARGO_NET_OFFLINE: "true"', step)
         self.assertNotIn("continue-on-error", job)
         self.assertIn("steps.proof.outcome", upload)
@@ -715,6 +717,21 @@ class WorkflowWiring(unittest.TestCase):
                 expected = {"checkout": [], "build": [], "run": ["run"]}.get(failure, ["run", "check"])
                 observed = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
                 self.assertEqual(expected, observed)
+
+        # Rows run out of number order: the newest log belongs to the failure.
+        self.assertIn("failure() && steps.proof.outcome == 'failure'", show_log)
+        script = "set -eo pipefail\n" + textwrap.dedent(show_log.split("        run: |\n")[1])
+        for rows, shown in (((29, 5), "row 05"), ((), "")):
+            with self.subTest(rows=rows), tempfile.TemporaryDirectory() as tmp:
+                for age, row in enumerate(rows):
+                    log = Path(tmp) / "package-wide" / f"{row:02}" / "raw-output.log"
+                    log.parent.mkdir(parents=True)
+                    log.write_text(f"row {row:02}\n", encoding="utf-8")
+                    os.utime(log, (1000 + age, 1000 + age))
+                result = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
+                                        env={**os.environ, "RUNNER_TEMP": tmp})
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(shown, "\n".join(result.stdout.splitlines()[1:]))
 
     def test_manual_starter_timing_is_opt_in(self) -> None:
         path = ".github/workflows/local-release-receipt.yml"

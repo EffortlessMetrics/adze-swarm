@@ -6,7 +6,8 @@
 //! action. A joined state may reduce on a token that one copy rejected. The
 //! parser still reports the error before it shifts that token.
 
-use crate::{Action, ActionCell, ItemSetCollection};
+use crate::canonical::CanonicalCollection;
+use crate::{Action, ActionCell};
 use adze_ir::{StateId, SymbolId};
 use indexmap::IndexMap;
 use rustc_hash::{FxBuildHasher, FxHashMap};
@@ -19,7 +20,7 @@ pub type LexicalInterference = BTreeSet<(SymbolId, SymbolId)>;
 pub(super) struct Merger<'a> {
     pub(super) actions: &'a [Vec<ActionCell>],
     pub(super) gotos: &'a [Vec<StateId>],
-    pub(super) collection: &'a ItemSetCollection,
+    pub(super) collection: &'a CanonicalCollection<'a>,
     /// Symbol of each action column.
     pub(super) symbols: &'a [SymbolId],
     pub(super) externals: &'a BTreeSet<SymbolId>,
@@ -126,14 +127,15 @@ impl Merger<'_> {
     fn cores(&self) -> Vec<Vec<usize>> {
         let mut seen: FxHashMap<Vec<(u16, usize)>, usize> = FxHashMap::default();
         let mut groups: Vec<Vec<usize>> = Vec::new();
-        for (state, set) in self.collection.sets.iter().enumerate() {
-            let mut core: Vec<_> = set
-                .items
-                .iter()
-                .filter(|item| item.position > 0)
-                .map(|item| (item.rule_id.0, item.position))
+        for state in 0..self.collection.len() {
+            let core: Vec<_> = self
+                .collection
+                .cores(StateId(state as u16))
+                .into_iter()
+                .flatten()
+                .filter(|((_, position), _)| *position > 0)
+                .map(|((rule, position), _)| (rule.0, *position))
                 .collect();
-            core.dedup();
             // The runtime recognizes a skipped extra by a shift to the same
             // state. Merging must not turn a real shift of such a token into
             // that shape, so its source stays alone.

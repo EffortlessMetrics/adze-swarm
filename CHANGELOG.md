@@ -9,17 +9,6 @@ All notable changes to this project will be documented in this file.
   automaton in the generated lexer and matches what the `regex` crate
   matches at the cursor. Zero-width patterns, anchors, word boundaries and
   automata over 4,096 states are still refused during generation.
-- **Upstream `grammar.js` files**: `build_parser_from_grammar_js` and
-  `adze-gen generate` evaluate the JavaScript in the file, including
-  constants, helper functions and array methods. The JSON, Go, JavaScript and
-  Python grammars published by the Tree-sitter project now generate parsers.
-  Named precedences, `conflicts`, `prec.dynamic`, `inline` and supertypes
-  follow Tree-sitter. External scanners are not called, so Python and much
-  everyday JavaScript generate a parser that cannot read them yet. See
-  [importing grammars](./docs/reference/tree-sitter-compatibility.md#importing-grammarjs).
-- GLR parsers keep visible extras, such as comments, in the tree, and apply
-  dynamic precedence when they choose between complete parses.
-- A declared supertype is no longer visible in a tree. Its subtype is.
 
 ## [0.10.0] - In development
 
@@ -87,6 +76,22 @@ for publication and install verification.
   shows when to use a typed value or a syntax document. Run the recipes with
   `just cookbook` from the checkout (#1581, #1588).
 - **Streaming GLR runtime**: generated internal lexers and external scanners adapted to the streaming driver, conflicted parses routed through it, and the fixed pretokenization bridge removed from the supported path (#889–#892, #921, #922, #932, #954–#962)
+- `#[adze::prec_dynamic(n)]` scores a rule so the GLR parser can choose
+  between complete readings of ambiguous input. See
+  [Set and test operator precedence](./docs/how-to/handle-precedence.md#prefer-one-reading-of-ambiguous-input)
+  (#876). Where the importer keeps `prec.dynamic`, it now scores the rule. It no longer
+  resolves a conflict during generation, so such a grammar can need `glr`.
+- **Upstream `grammar.js` files**: `build_parser_from_grammar_js` and
+  `adze-gen generate` evaluate the JavaScript in the file, including
+  constants, helper functions and array methods. The JSON, Go, JavaScript and
+  Python grammars published by the Tree-sitter project now generate parsers.
+  Named precedences, `conflicts`, `prec.dynamic`, `inline` and supertypes
+  follow Tree-sitter. External scanners are not called, so Python and much
+  everyday JavaScript generate a parser that cannot read them yet. See
+  [importing grammars](./docs/reference/tree-sitter-compatibility.md#importing-grammarjs).
+- GLR parsers keep visible extras, such as comments, in the tree, and apply
+  dynamic precedence when they choose between complete parses.
+- A declared supertype is no longer visible in a tree. Its subtype is.
 - **Explicit document outcome**: generated `parse_document` reports Complete/Recovered/Failed, with direct flat-record traversal, sibling access, and construction validation (#1036, #1094)
 - **Fallible leaf transforms**: `try_transform` extraction with structured conversion diagnostics and invalid-leaf failures that never call the converter (#864, #1045, #1082, #1085)
 - **Release graph authority**: explicit Cargo publish metadata, a package-policy checker, and the generated ledger-selected release crate graph consumed by release tooling (#855, #904–#908)
@@ -97,6 +102,13 @@ for publication and install verification.
 - **Friendly ABI aliases** for TS-prefixed runtime types and node-types field cardinality derived from grammar structure (#871, #1055, #1032)
 
 ### Changed
+- **Experimental:** `pure_incremental::IncrementalParser` and the
+  `parse_*_with_tree` methods now keep unchanged nodes from the previous
+  tree, and `IncrementalGLRParser` resumes from before the first changed
+  token. Both used to parse the whole input again after an ordinary edit.
+  `full_reparse_fallback` is now true only when nothing was kept. Regenerate
+  the parser to also keep nodes before the edit. See
+  [incremental parsing](./docs/how-to/incremental-parsing.md#performance).
 - `adze::Spanned<T>` now has its own `PartialEq`, `Eq` and `Hash`, so
   method calls that used to reach the value through `Deref` change.
   `spanned.eq(&value)` and `spanned.ne(&value)` no longer compile.
@@ -113,11 +125,19 @@ for publication and install verification.
   Clippy on the seven core crates. The default command still checks the
   workspace with all features. Both modes return an error if Clippy fails
   or cannot start (#1594).
+- Build scripts generate parsers for large grammars in about half the time.
+  The generated source is the same (#876).
 - Generated typed extraction now accepts up to 256 levels below the root.
   Deeper values return `ParseErrorReason::RecursionLimit` from `parse`,
   `try_extract` and document projections (#1474, #1480). Use the existing
   syntax document for deeper inputs. The legacy `Extract::extract` method
   still panics when conversion fails.
+- A variant with one named field that refers to another rule, such as
+  `Pair { inner: Pair }`, now has its own node in the document tree and
+  `NODE_TYPES.json`. In an enum `Item` it is `Item_Pair`, and the
+  `inner` field belongs to it. Typed conversion of such a variant used to
+  fail. Regenerate parsers together with the updated macro, and update queries
+  that expected the field directly on the enum (#864).
 - **Diagnostics**: true EOF named as end of input, GLR cannot-lex errors point at the offending byte, and expected tokens use friendly names (#1007–#1021)
 - **IR normalization**: total `RuleId`-to-`ProductionId` map, full-symbol-domain helper allocation, and field origins preserved when sequences flatten (#978–#981, #1044–#1054)
 - **CLI project handling**: `adze init` refuses a non-empty destination and validates the project name; `adze test` uses the requested project path (#997, #1023, #1024, #1073, #1092)
@@ -127,6 +147,12 @@ for publication and install verification.
   token, such as `a[i]`, `f(x)` and `a ? b : c`. Regenerated parsers can
   group these differently. Check grammars that worked around the old
   grouping (#876).
+- A declared level also applies when the operator is inside its own struct or
+  enum. `Binary(Expr, Operator, Expr)` with `prec_left` used to group
+  `a - b - c` from the right (#876).
+- Generated builds warn when no level decides which operator takes a shared
+  operand, and when a level is on a rule that is only one token. See
+  [Choose a grouping](./docs/how-to/handle-precedence.md#choose-a-grouping) (#876).
 - Long lines no longer exhaust memory, time or the call stack. Reparsing with
   a previous tree stopped copying the subtree of every node, tree walkers for
   the pure-Rust runtime no longer recurse, and documents with many errors relate them to nodes in one
@@ -134,13 +160,23 @@ for publication and install verification.
   nest at most 128 levels, match any number of siblings, and no longer double
   in size for each nested field. `parse_sexpr` and the JSON tree serializers accept
   1,024 levels and return an error for deeper input.
+- Conflicted grammars parse much longer ambiguous input. The streaming GLR
+  driver kept a separate stack for every parse and refused at 1,024, so a sum
+  of nine operands without precedence failed. Equal stacks are now shared, and
+  that sum parses up to about 180 operands. A document lists at most 1,024
+  alternatives. Direct users of `Forest` can see fewer roots; see
+  [API stability](./docs/status/API_STABILITY.md) (#858).
 - `adze init` accounts for `--output` in its next steps and handles
   mixed-case and hyphenated project names. [`adze doctor`](./cli/README.md#inspecting-a-project)
   explains what to do when a new project has no lockfile (#1532, #1544).
+- `adze parse` works when the grammar is in `src/lib.rs` and other modules
+  refer to it with `crate::` paths. It used to stop with an unresolved import.
 - [`adze build --watch`](./cli/README.md#generating-parsers) picks up edits to
   sibling modules. After the first successful build, a grammar error leaves
   the previous parser in place and the watcher running. `adze doc` follows
   Rust modules from the crate root (#1535, #1580).
+- A precedence level above 32767 is now an error in the native generator. It
+  used to wrap to a negative level and could reverse the grouping (#876).
 - `adze parse` shows the cause of grammar and offline dependency errors
   when Cargo reports them. The
   [`--verbose` flag](./cli/README.md#command-reference) sends debug logs to
@@ -157,6 +193,23 @@ for publication and install verification.
 - **Delimited repetitions**: multi-element separator lists (for example `alpha, beta, gamma`) generate tables and extract exact items instead of being rejected at the first delimiter (#1095)
 - **Nested grammar semantics**: nested grammar.js constructs keep their admitted semantics in conversion, and unsupported constructs such as `ALIAS` are rejected explicitly instead of being silently dropped (#1076)
 - **ABI safety**: generated ABI construction rejects right-hand sides longer than the child-count limit instead of silently truncating them (#1077)
+- `glr_query` predicates compare source text. They used to compare symbol
+  IDs, so `#eq?` held for any two nodes of the same kind. Call
+  `QueryCursor::matches_with_source`. `matches` has no source and now finds
+  nothing for a pattern with a predicate. The parser also accepts `#not-eq?`,
+  `#not-match?` and `#any-of?`, and refuses an invalid regex. Regexes must
+  match the whole text, as in document queries (#897).
+- The `glr_query` parser accepts non-ASCII text. Error positions are byte offsets.
+- A `glr_query` match no longer includes captures from branches the matcher tried
+  and gave up on (#897).
+- `GLRNode::parent`, `GLRNode::field_name` and `GLRTreeCursor::field_name`
+  return the parent and field instead of always `None` (#897).
+- `ConflictAnalyzer::analyze_table` counts the conflicts in the table instead
+  of always reporting zero (#897).
+- `adze_tablegen::LanguageBuilder::generate_language_code` emits a
+  `language()` that returns the language instead of a null pointer. A grammar or table
+  it cannot use becomes a `compile_error!` with the reason (#897).
+- `adze-gen info --node-types` prints the generated node types (#897).
 - **Bool leaf variants**: variant-level `#[adze::leaf(text = "true")]` variants extract by token kind instead of panicking during enum-variant determination (#1107)
 - **Parse-error diagnostics**: GLR CSV parse errors report expected tokens and distinct multi-error diagnostics, and a trailing list delimiter is reported at the delimiter itself (#1097)
 - **CLI build/init**: `adze build` works outside a Cargo build script (no undocumented `OUT_DIR` requirement), `adze-gen init` is retired and points users to `adze init`, and `adze parse` failures surface the runner's root cause instead of an opaque exit code (#1079, #1080, #1099)
@@ -172,7 +225,7 @@ for publication and install verification.
   from the checkout and parses its sample program.
 
 ### Known limitations
-- Nested grammar support is bounded: `ALIAS` is rejected rather than implemented, and dynamic precedence (`PREC_DYNAMIC`) is approximated (#1076).
+- Nested grammar support is bounded: `ALIAS` is rejected rather than implemented, and dynamic precedence (`PREC_DYNAMIC`) is kept on a whole rule and on members of a nested choice, and dropped elsewhere (#1076).
 - Unit leaf variants (for example a keyword-only enum variant) still have no token-root extraction; variant-level leaves with fields are supported (#1107).
 - Check the [Linux and Windows installation results](https://github.com/EffortlessMetrics/adze-swarm/issues/880)
   for the exact candidate. A local registry rehearsal only covers the tested revision.

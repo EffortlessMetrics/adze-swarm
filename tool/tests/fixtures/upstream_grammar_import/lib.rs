@@ -15,11 +15,14 @@ macro_rules! imported {
 
 imported!(features, "/grammar_features/parser_features.rs");
 imported!(json, "/grammar_json/parser_json.rs");
+imported!(trivia, "/grammar_trivia/parser_trivia.rs");
+imported!(wrapped, "/grammar_wrapped/parser_wrapped.rs");
 #[cfg(feature = "go")]
 imported!(go, "/grammar_go/parser_go.rs");
 
 unsafe extern "C" {
     fn tree_sitter_features() -> *const ();
+    fn tree_sitter_trivia() -> *const ();
 }
 
 const FEATURES: LanguageFn = unsafe { LanguageFn::from_raw(tree_sitter_features) };
@@ -133,6 +136,76 @@ fn json_documents() {
     for bad in ["[1,]", "{\"a\" 1}", "[01]", "\"open", "nul"] {
         let document = json::parse_document(bad).unwrap();
         assert!(!document.diagnostics().is_empty(), "{bad:?} must fail");
+    }
+}
+
+/// A rule can require a token that is skipped everywhere else.
+#[test]
+fn an_extra_can_also_be_required() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_trivia) };
+    same!(
+        trivia,
+        language,
+        "( )",
+        " (   )\n( )",
+        "(\n)a(\t)",
+        "a ~ b ^^ c~d",
+        "!# note\n",
+        "! # note\n# extra\na # last",
+        "( ) # one\n!#two\n#three\n( #four\n )",
+    );
+    for bad in ["()", "!", "! a # late", "^"] {
+        let document = trivia::parse_document(bad).unwrap();
+        assert!(!document.diagnostics().is_empty(), "{bad:?} must fail");
+    }
+}
+
+/// Reusing a node must not lose the hidden rule that an alias brings back.
+#[test]
+fn an_edit_keeps_an_aliased_hidden_rule() {
+    use adze::pure_incremental::Tree;
+    use adze::pure_parser::{ParsedNode, Parser};
+
+    fn show(node: &ParsedNode, out: &mut Vec<String>, depth: usize) {
+        let (start, end) = (node.start_byte(), node.end_byte());
+        out.push(format!("{:depth$}{} {start}..{end}", "", node.kind()));
+        for child in node.children() {
+            show(child, out, depth + 1);
+        }
+    }
+    let language = &wrapped::LANGUAGE;
+    let mut parser = Parser::new();
+    parser.set_language(language).unwrap();
+    let old = "one = a (b c) d; two = e; three = f;";
+    let first = parser.parse_string_with_tree(old, None).root.unwrap();
+    // Before, inside and after each key and value.
+    for at in 0..=old.len() {
+        for typed in ["x", " ", "(z) "] {
+            let new = format!("{}{typed}{}", &old[..at], &old[at..]);
+            let tree = Tree::new(first.clone(), language, old.as_bytes());
+            let [edited, fresh] = [
+                parser.parse_string_with_tree(&new, Some(&tree)),
+                parser.parse_string(&new),
+            ]
+            .map(|result| {
+                let mut lines = vec![format!("{} errors", result.errors.len())];
+                if let Some(root) = &result.root {
+                    show(root, &mut lines, 0);
+                }
+                lines
+            });
+            assert_eq!(edited, fresh, "{new:?}");
+            if fresh[0] == "0 errors" {
+                assert_eq!(
+                    fresh
+                        .iter()
+                        .filter(|l| l.trim_start().starts_with("_key "))
+                        .count(),
+                    3,
+                    "{fresh:?}"
+                );
+            }
+        }
     }
 }
 
