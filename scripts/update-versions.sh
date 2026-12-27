@@ -24,8 +24,9 @@ files = subprocess.check_output(["git", "ls-files", "-z", "*Cargo.toml"], text=T
 manifests = [Path(name) for name in files.split("\0") if name]
 updates, found = {}, set()
 for path in manifests:
-    text = path.read_text(encoding="utf-8")
-    name = tomllib.loads(text).get("package", {}).get("name")
+    # Decode bytes so that existing line endings survive the rewrite.
+    text = path.read_bytes().decode("utf-8")
+    name = tomllib.loads(text.replace("\r\n", "\n")).get("package", {}).get("name")
     section, lines = "", []
     for line in text.splitlines(keepends=True):
         if header := re.match(r"\[+([^\]]+)\]", line):
@@ -43,7 +44,7 @@ for path in manifests:
 if missing := crates - found:
     sys.exit(f"No literal package version found for: {', '.join(sorted(missing))}")
 for path, text in updates.items():
-    path.write_text(text, encoding="utf-8")
+    path.write_bytes(text.encode("utf-8"))
     print(f"  {path}")
 PY
 

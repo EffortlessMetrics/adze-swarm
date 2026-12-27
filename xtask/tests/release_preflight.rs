@@ -452,7 +452,10 @@ fn test_update_versions_changes_only_release_crates_and_their_dependents() {
         fs::create_dir_all(fixture.path(name)).unwrap();
         fs::write(fixture.path(name).join("Cargo.toml"), text).unwrap();
     };
-    write("leaf", "[package]\nname = \"leaf\"\nversion = \"1.2.3\"\n");
+    write(
+        "leaf",
+        "[package]\nname = \"leaf\"\nversion = \"1.2.3\"\r\nedition = \"2024\"\r\n",
+    );
     write(
         "top",
         "[package]\nname = \"top\"\nversion = \"1.2.3\"\n\n[dependencies]\n\
@@ -469,7 +472,10 @@ fn test_update_versions_changes_only_release_crates_and_their_dependents() {
     let (success, text, _) = fixture.run("update-versions.sh", &["1.3.0"], "none");
     assert!(success, "{text}");
     let read = |name: &str| fs::read_to_string(fixture.path(name).join("Cargo.toml")).unwrap();
-    assert!(read("leaf").contains("version = \"1.3.0\""));
+    assert_eq!(
+        read("leaf"),
+        "[package]\nname = \"leaf\"\nversion = \"1.3.0\"\r\nedition = \"2024\"\r\n"
+    );
     let top = read("top");
     assert!(top.contains("name = \"top\"\nversion = \"1.3.0\""), "{top}");
     assert!(
