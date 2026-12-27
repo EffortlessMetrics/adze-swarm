@@ -772,6 +772,50 @@ fn should_inline_variant(attrs: &[Attribute], fields: &Fields, delegated: Option
     !(fields.len() > 1 && parsed_field_count(fields) == 1)
 }
 
+/// Apply the naming rule that extraction uses, and reject the declarations
+/// for which no rule name can work.
+fn name_variants(contents: &mut [Item]) -> ToolResult<()> {
+    let declared: HashSet<String> = contents
+        .iter()
+        .filter_map(|item| match item {
+            Item::Enum(ItemEnum { ident, .. }) | Item::Struct(ItemStruct { ident, .. }) => {
+                Some(ident.to_string())
+            }
+            _ => None,
+        })
+        .collect();
+    for item in contents {
+        let Item::Enum(item) = item else { continue };
+        if let Some((first, second)) = adze_common::identical_variants(item) {
+            let owner = &item.ident;
+            return Err(syn::Error::new_spanned(
+                &second.ident,
+                format!(
+                    "`{owner}::{}` and `{owner}::{}` accept exactly the same input, so a parse can never tell them apart. Remove one of them, or give one a different token or field type",
+                    first.ident, second.ident
+                ),
+            )
+            .into());
+        }
+        let before: Vec<_> = item.variants.iter().map(|v| v.attrs.len()).collect();
+        adze_common::name_indistinct_variants(item);
+        for (variant, attrs) in item.variants.iter().zip(before) {
+            let rule = format!("{}_{}", item.ident, variant.ident);
+            if variant.attrs.len() > attrs && declared.contains(&rule) {
+                return Err(syn::Error::new_spanned(
+                    &variant.ident,
+                    format!(
+                        "`{}::{}` needs its own node named `{rule}`, because its tokens do not tell it apart from another variant with as many fields, but a declared type already has that name. Rename the type or the variant, or give the variant a token of its own",
+                        item.ident, variant.ident
+                    ),
+                )
+                .into());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Match the macro's `lexical_newtype`.
 fn token_type(item: &Item) -> Option<String> {
     let Item::Struct(ItemStruct {
@@ -1510,6 +1554,9 @@ fn expand_module(
             "Expected the module to have inline contents (`mod my_module { .. }` syntax)",
         )
     })?;
+    let mut contents = contents.clone();
+    name_variants(&mut contents)?;
+    let contents = &contents;
 
     lexical.declared_types = Some(
         contents
@@ -2152,6 +2199,62 @@ mod tests {
             }
         };
         generate_grammar(&module).expect("every referenced type is declared");
+    }
+
+    #[test]
+    fn identical_variants_stop_the_build() {
+        expect_syn_error(
+            &parse_quote! {
+                #[adze::grammar("tie")]
+                mod grammar {
+                    #[adze::language]
+                    pub enum Pick {
+                        First(#[adze::leaf(text = "1", transform = |v| v.len())] usize, Pair),
+                        Other(#[adze::leaf(text = "2")] (), Pair),
+                        Second { #[adze::leaf(text = "1")] one: (), pair: Box<Pair> },
+                    }
+                    pub struct Pair {
+                        #[adze::leaf(text = "+")]
+                        plus: (),
+                    }
+                }
+            },
+            "`Pick::First` and `Pick::Second` accept exactly the same input",
+        );
+    }
+
+    #[test]
+    fn indistinct_variants_keep_a_named_rule() {
+        let module = |pair: syn::Ident| -> syn::ItemMod {
+            parse_quote! {
+                #[adze::grammar("same_length")]
+                mod grammar {
+                    #[adze::language]
+                    pub enum Pick {
+                        Left(#pair, Tail),
+                        Right(Tail, #pair),
+                        Long(#pair, Tail, Tail),
+                    }
+                    pub struct #pair {
+                        #[adze::leaf(text = "+")]
+                        plus: (),
+                    }
+                    pub struct Tail {
+                        #[adze::leaf(text = "-")]
+                        minus: (),
+                    }
+                }
+            }
+        };
+        let generated = generate_grammar(&module(parse_quote!(Pair))).unwrap();
+        let members = generated["rules"]["Pick"]["members"].as_array().unwrap();
+        let symbol = |name| serde_json::json!({"type": "SYMBOL", "name": name});
+        assert_eq!(members[..2], [symbol("Pick_Left"), symbol("Pick_Right")]);
+        assert_eq!(members[2]["type"], "SEQ");
+        expect_syn_error(
+            &module(parse_quote!(Pick_Right)),
+            "`Pick::Right` needs its own node named `Pick_Right`",
+        );
     }
 
     #[test]

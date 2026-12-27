@@ -76,10 +76,32 @@ repeated part keeps its position when it is empty, so `[1, 2]` and
 `{ a: 1 }` can be `Array((), Vec<Value>, ())` and
 `Object((), Vec<Pair>, ())` in one enum. Whitespace extras and skipped
 Rust fields do not take a position. The comparison uses the selected terminal kind, pattern
-column and literal bytes without trying conversions. If the tokens cannot
-distinguish the alternatives, extraction returns an error. Give the
-variants distinct syntax or use `#[adze::no_inline]` to preserve their
-wrapper nodes. Keep the macro, runtime and generator versions together.
+column and literal bytes without trying conversions. Keep the macro,
+runtime and generator versions together.
+
+### Variants that their tokens do not tell apart
+
+Variants with the same number of parts need no token of their own:
+
+```rust
+pub enum Call {
+    Table(Name, Table),
+    Text(Name, Text),
+}
+```
+
+A tree of one variant can match every mandatory token of another, either
+because the other has none or because it contains the same ones. The
+generator then keeps a named node for that variant, here `Call_Table` and
+`Call_Text`, as if it were declared with `#[adze::no_inline]`. The macro
+applies the same rule, so `f{}` and `f"x"` select the right variant. The
+nodes are visible in the document tree, the generated node types and
+queries. A variant with a distinguishing token stays inline.
+
+Two inline variants whose parts accept exactly the same input, such as
+`A(Name, Text)` and `B(Name, Text)`, stop the build. The message names both.
+Remove one, or give one a different token or part. The build also stops when
+a declared type already has the name that the node needs.
 
 Terminal columns are local to a language. A document from another
 grammar cannot supply this discriminator, even if the enum name and
@@ -89,17 +111,17 @@ both are present the native generator and extractor use the pattern.
 Run `cargo test --locked -p adze-tool --test native_dense_actions -- --nocapture`.
 The three `alternatives::` tests run in the generated default and GLR
 consumers. They cover operator values, tuple and named constructors,
-overlapping signatures, conversion counts and precise failure locations.
+conversion counts, foreign documents and precise failure locations.
 Two further runs select just the operator case with `runtime-e2e`
 instrumentation. Each direct or document call must record one engine
 selection followed by one input event on the calling thread. The default
 profile runs LR and the GLR profile runs the streaming driver, including
 when the input ends in a NUL, an emoji or an incomplete expression.
-The six `constructor_shapes::` tests in the same consumers cover
+The seven `constructor_shapes::` tests in the same consumers cover
 [optional and repeated parts](../../tool/tests/fixtures/native_dense_actions/constructor_shapes.rs).
-The content of such a part never identifies the constructor. An
-alternative without a mandatory token still needs `#[adze::no_inline]`
-beside others with the same number of children. Separately, lexical selection can make a later suffix unreachable when alternatives
+The content of such a part never identifies the constructor.
+`variants_of_one_length_need_no_token_of_their_own` covers the named nodes
+described above. Separately, lexical selection can make a later suffix unreachable when alternatives
 begin with identical regex leaves. Track that producer case in #876.
 
 ## Generated C parser extraction

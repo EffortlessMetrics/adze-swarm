@@ -312,16 +312,12 @@ fn literal_and_pattern_slots_are_jointly_discriminating() {
     }
 }
 
-#[adze::grammar("inline_tie")]
-mod tie {
+#[adze::grammar("inline_native")]
+mod native {
     #[adze::language]
     #[derive(Debug, PartialEq)]
     pub enum Pick {
         First(
-            #[adze::leaf(text = "1", try_transform = |v| super::checked(v))] i32,
-            #[adze::leaf(text = "+")] (),
-        ),
-        Second(
             #[adze::leaf(text = "1", try_transform = |v| super::checked(v))] i32,
             #[adze::leaf(text = "+")] (),
         ),
@@ -403,35 +399,17 @@ fn indistinguishable_literals_do_not_run_converters() {
     saw(&[]);
 }
 
+// Two longer variants with the same tokens stop the build, so no generated
+// parser can reach that tie (`identical_variants_stop_the_build`).
 #[test]
 fn indistinguishable_constructors_do_not_run_converters() {
     indistinguishable_literals_do_not_run_converters();
-    use tie::Pick;
-    let doc = tie::parse_document("1+").unwrap();
-    assert_eq!(doc.outcome(), ParseOutcome::Complete);
-    let root = doc.tree().root().child(0).unwrap();
-    assert_eq!(root.kind_name(), Some("Pick"));
-    assert_eq!(root.child_count(), 2);
-    for (index, kind) in ["1", "+"].into_iter().enumerate() {
-        let token = root.child(index).unwrap();
-        assert!(!token.is_named());
-        assert_eq!(token.kind_name(), Some(kind));
-    }
-    for es in [
-        tie::parse("1+").unwrap_err(),
-        doc.ast::<Pick>().unwrap_err(),
-        doc.ast_from_node::<Pick>(root.node_id()).unwrap_err(),
-    ] {
-        assert_eq!(es.len(), 1);
-        assert_eq!(es[0].byte_span(), 0..2);
-        assert!(
-            matches!(&es[0].reason,ParseErrorReason::UnexpectedToken(text) if text.contains("enum variant"))
-        );
-        saw(&[]);
-    }
-    assert_eq!(tie::parse("1-").unwrap(), Pick::Other(1, ()));
+    use native::Pick;
+    assert_eq!(native::parse("1+").unwrap(), Pick::First(1, ()));
     saw(&["1"]);
-    assert_eq!(tie::parse("2+").unwrap(), Pick::Fourth((), ()));
+    assert_eq!(native::parse("1-").unwrap(), Pick::Other(1, ()));
+    saw(&["1"]);
+    assert_eq!(native::parse("2+").unwrap(), Pick::Fourth((), ()));
     saw(&[]);
     // Same enum name, even identical tokens, but a different language.
     for source in ["2-", "1-"] {

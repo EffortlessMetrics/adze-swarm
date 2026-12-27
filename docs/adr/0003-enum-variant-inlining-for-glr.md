@@ -50,6 +50,13 @@ Enum variants will be inlined directly into CHOICE members by default, eliminati
 1. **No precedence on variant**: Variant lacks `#[adze::prec]`, `#[adze::prec_left]`, or `#[adze::prec_right]`
 2. **No explicit no_inline attribute**: Variant lacks `#[adze::no_inline]`
 3. **Non-unit fields**: Variant has fields (not a unit variant)
+4. **Identifiable by its tokens** (added for #864): no other inline variant
+   with the same number of parsed fields has all of its mandatory tokens in
+   this variant too. Otherwise extraction could not tell the two apart, so the
+   variant keeps its named rule as if it carried `#[adze::no_inline]`.
+   `adze_common::name_indistinct_variants` makes this decision for both the
+   generator and the macro. Two inline variants with identical syntax are a
+   build error, because no node name can tell which one was meant.
 
 ### New Attribute: `#[adze::no_inline]`
 
