@@ -403,6 +403,11 @@ fn metadata_reports_externals_and_forked_cells() {
         name: "indent".into(),
         symbol_id: SymbolId(41),
     });
+    table.action_table[0][0] = vec![Action::Fork(vec![Action::Error, Action::Reduce(RuleId(0))])];
+    let writer = ParsetableWriter::new(&grammar, &table, "test", "1.0.0");
+    assert!(!writer.metadata().features.glr_enabled);
+    assert_eq!(writer.metadata().statistics.multi_action_cells, 0);
+
     table.action_table[0][0] = vec![Action::Fork(vec![
         Action::Shift(StateId(1)),
         Action::Reduce(RuleId(0)),

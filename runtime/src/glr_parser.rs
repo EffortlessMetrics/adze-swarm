@@ -1338,10 +1338,7 @@ impl GLRParser {
                         .action_table
                         .get(stack.current_state().0 as usize)
                         .and_then(|row| row.get(column))
-                        .is_some_and(|cell| {
-                            cell.iter()
-                                .any(|action| !matches!(action, Action::Error | Action::Recover))
-                        })
+                        .is_some_and(|cell| cell.iter().any(Action::uses_lookahead))
                 })
             })
             .map(|(&symbol, _)| symbol)

@@ -242,7 +242,7 @@ impl ConflictResolver {
 
     fn resolve_reduce_reduce_conflict(&self, conflict: &mut Conflict, grammar: &Grammar) {
         // The highest static precedence wins; the earliest rule breaks a tie.
-        // A rule without precedence counts as level 0, as in table generation.
+        // A rule without precedence counts as level 0, as in Tree-sitter.
         let level =
             |rule_id: RuleId| match grammar.rule_by_id(rule_id).and_then(|rule| rule.precedence) {
                 Some(PrecedenceKind::Static(level)) => level,

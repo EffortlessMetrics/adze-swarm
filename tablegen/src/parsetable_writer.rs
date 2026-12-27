@@ -24,7 +24,7 @@
 //! ```
 
 use adze_bdd_governance_core::{BddPhase, GLR_CONFLICT_PRESERVATION_GRID};
-use adze_glr_core::{ParseTable, conflict_inspection::cell_has_conflict};
+use adze_glr_core::{ParseTable, conflict_inspection::effective_actions};
 use adze_ir::Grammar;
 use std::convert::TryFrom;
 use std::fs::File;
@@ -83,13 +83,16 @@ impl<'a> ParsetableWriter<'a> {
         grammar_name: impl Into<String>,
         grammar_version: impl Into<String>,
     ) -> ParsetableMetadata {
-        // A cell conflicts when it holds more than one distinct action, whether
-        // they are listed in the cell or wrapped in a `Fork`.
+        // A cell conflicts when it holds more than one distinct action that can
+        // use the token, listed in the cell or wrapped in a `Fork`.
         let multi_action_cells = parse_table
             .action_table
             .iter()
             .flat_map(|row| row.iter())
-            .filter(|cell| cell_has_conflict(cell))
+            .filter(|cell| {
+                let actions = effective_actions(cell);
+                actions.iter().filter(|a| a.uses_lookahead()).count() > 1
+            })
             .count();
         let conflict_count = multi_action_cells;
 
