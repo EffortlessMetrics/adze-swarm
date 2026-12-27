@@ -167,6 +167,13 @@ for publication and install verification.
 - **Release tooling**: the xtask release-install dry run no longer overflows the Windows main-thread stack (#1098), and the QUICK_START guide's examples compile and are compile-tested (#1100)
 - A grammar field typed `Vec<>`, or another container without an inner type,
   is reported with its location. Builds and `adze check` used to panic.
+- Generated lexers no longer contain constant conditions. One made
+  `cargo clippy` fail in crates with a token such as `//[^\r\n]*`.
+- When C parser generation fails in a crate without a `pure-rust` feature
+  and the pure-Rust parser was generated successfully, the build error shows
+  the `Cargo.toml` lines that select it.
+- The [mini-language example](./examples/comprehensive/README.md) builds
+  from the checkout and parses its sample program.
 
 ### Known limitations
 - Nested grammar support is bounded: `ALIAS` is rejected rather than implemented, and dynamic precedence (`PREC_DYNAMIC`) is approximated (#1076).

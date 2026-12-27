@@ -1,21 +1,35 @@
-use anyhow::{Context, Result, bail};
+//! Golden files for `NODE_TYPES.json`.
+//!
+//! The arithmetic golden is a snapshot of Adze's own output for
+//! `example/src/arithmetic.rs`. The others come from the tree-sitter CLI, so
+//! only `generate-golden` may write them.
+
+use anyhow::{Context, Result, bail, ensure};
 use console::style;
-use serde_json::json;
+use serde_json::Value;
 use similar::{ChangeTag, TextDiff};
 use std::fs;
 use std::path::{Path, PathBuf};
-use walkdir::WalkDir;
 use xshell::{Shell, cmd};
+
+use adze_tool::pure_rust_builder::{BuildOptions, build_parser_for_crate, build_parser_from_json};
 
 use crate::Grammar;
 
 const GOLDEN_DIR: &str = "tests/golden";
 const TEMP_DIR: &str = "target/golden-temp";
+const NODE_TYPES: &str = "NODE_TYPES.json";
+const GRAMMAR_JSON: &str = "grammar.json";
+/// Files the tree-sitter CLI writes, and their names in the golden directory.
+const TREE_SITTER_FILES: [(&str, &str); 2] = [
+    ("src/node-types.json", NODE_TYPES),
+    ("src/grammar.json", GRAMMAR_JSON),
+];
 
 pub fn generate_golden(sh: &Shell, grammar: Grammar, force: bool) -> Result<()> {
-    let golden_path = golden_path(&grammar);
+    let golden_dir = golden_path(grammar);
 
-    if golden_path.exists() && !force {
+    if golden_dir.exists() && !force {
         bail!(
             "Golden files already exist for {}. Use --force to regenerate.",
             grammar.name()
@@ -27,12 +41,9 @@ pub fn generate_golden(sh: &Shell, grammar: Grammar, force: bool) -> Result<()> 
         style(grammar.name()).cyan()
     );
 
-    // Create golden directory
-    fs::create_dir_all(&golden_path)?;
-
     match grammar {
-        Grammar::Arithmetic => generate_arithmetic_golden(sh, &golden_path)?,
-        _ => generate_external_golden(sh, &grammar, &golden_path)?,
+        Grammar::Arithmetic => write_arithmetic(&golden_dir)?,
+        _ => generate_external_golden(sh, grammar, &golden_dir)?,
     }
 
     println!(
@@ -42,191 +53,105 @@ pub fn generate_golden(sh: &Shell, grammar: Grammar, force: bool) -> Result<()> 
     Ok(())
 }
 
-fn generate_arithmetic_golden(sh: &Shell, output_dir: &Path) -> Result<()> {
-    // For local arithmetic grammar, use our own generator
-    sh.change_dir(project_root());
-
-    // Build and run the example to generate outputs
-    cmd!(sh, "cargo build -p adze-example").run()?;
-
-    // TODO: Run our tablegen to generate NODE_TYPES.json and tables
-    // For now, create placeholder
-    let node_types = r#"{
-  "arithmetic": {
-    "type": "arithmetic",
-    "named": true,
-    "fields": {},
-    "children": {
-      "multiple": true,
-      "required": true,
-      "types": [
-        {
-          "type": "expression",
-          "named": true
-        }
-      ]
-    }
-  }
-}"#;
-
-    fs::write(output_dir.join("NODE_TYPES.json"), node_types)?;
-    Ok(())
-}
-
-fn generate_external_golden(sh: &Shell, grammar: &Grammar, output_dir: &Path) -> Result<()> {
+fn generate_external_golden(sh: &Shell, grammar: Grammar, golden_dir: &Path) -> Result<()> {
     let repo_url = grammar
         .repo_url()
-        .ok_or_else(|| anyhow::anyhow!("No repository URL for {}", grammar.name()))?;
+        .with_context(|| format!("No repository URL for {}", grammar.name()))?;
 
     // Clone or update the grammar repository
-    let temp_dir = PathBuf::from(TEMP_DIR).join(grammar.name());
-
-    if temp_dir.exists() {
-        sh.change_dir(&temp_dir);
+    let checkout = project_root().join(TEMP_DIR).join(grammar.name());
+    if checkout.exists() {
+        let _dir = sh.push_dir(&checkout);
         cmd!(sh, "git pull").run()?;
     } else {
-        fs::create_dir_all(temp_dir.parent().unwrap())?;
-        sh.change_dir(temp_dir.parent().unwrap());
-        let grammar_name = grammar.name();
-        cmd!(sh, "git clone {repo_url} {grammar_name}").run()?;
-        sh.change_dir(&temp_dir);
+        cmd!(sh, "git clone {repo_url} {checkout}").run()?;
     }
 
     // Generate using tree-sitter CLI
+    let _dir = sh.push_dir(&checkout);
     cmd!(sh, "npm install")
         .run()
         .context("Failed to install dependencies. Is npm installed?")?;
-
     cmd!(sh, "npx tree-sitter generate")
         .run()
         .context("Failed to generate grammar. Is tree-sitter CLI installed?")?;
 
-    // Copy generated files to golden directory
-    let files = vec![
-        ("src/node-types.json", "NODE_TYPES.json"),
-        ("src/grammar.json", "grammar.json"),
-    ];
-
-    for (src, dst) in files {
-        let src_path = temp_dir.join(src);
-        let dst_path = output_dir.join(dst);
-
-        if src_path.exists() {
-            fs::copy(&src_path, &dst_path)
-                .with_context(|| format!("Failed to copy {} to {}", src, dst))?;
-        }
-    }
-
-    Ok(())
+    copy_tree_sitter_files(&checkout, golden_dir)
 }
 
-pub fn diff_golden(sh: &Shell, grammar: Grammar, verbose: bool) -> Result<()> {
-    let golden_dir = golden_path(&grammar);
-    if !golden_dir.exists() {
-        bail!(
-            "No golden files found for {}. Run 'cargo xtask generate-golden {}' first.",
-            grammar.name(),
-            grammar.name()
+/// Copy the generated files, or change nothing if one is missing.
+fn copy_tree_sitter_files(checkout: &Path, golden_dir: &Path) -> Result<()> {
+    for (src, _) in TREE_SITTER_FILES {
+        ensure!(
+            checkout.join(src).is_file(),
+            "tree-sitter did not write {}",
+            checkout.join(src).display()
         );
     }
-
-    // Generate current output
-    let current_dir = PathBuf::from(TEMP_DIR).join("current").join(grammar.name());
-    fs::create_dir_all(&current_dir)?;
-
-    // TODO: Generate current output using our implementation
-    generate_current_output(sh, &grammar, &current_dir)?;
-
-    // Compare files
-    let mut has_diff = false;
-    for entry in WalkDir::new(&golden_dir).into_iter().filter_map(|e| e.ok()) {
-        if !entry.file_type().is_file() {
-            continue;
-        }
-
-        let relative_path = entry.path().strip_prefix(&golden_dir)?;
-        let current_path = current_dir.join(relative_path);
-
-        if !current_path.exists() {
-            println!("{} Missing: {}", style("✗").red(), relative_path.display());
-            has_diff = true;
-            continue;
-        }
-
-        let golden_content = fs::read_to_string(entry.path())?;
-        let current_content = fs::read_to_string(&current_path)?;
-
-        if golden_content != current_content {
-            println!("{} Differs: {}", style("✗").red(), relative_path.display());
-            has_diff = true;
-
-            if verbose {
-                print_diff(&golden_content, &current_content);
-            }
-        } else {
-            println!(
-                "{} Matches: {}",
-                style("✓").green(),
-                relative_path.display()
-            );
-        }
+    fs::create_dir_all(golden_dir)?;
+    for (src, dst) in TREE_SITTER_FILES {
+        fs::copy(checkout.join(src), golden_dir.join(dst))
+            .with_context(|| format!("Failed to copy {src} to {dst}"))?;
     }
-
-    if has_diff {
-        bail!("Golden test failed. Files differ from expected output.");
-    } else {
-        println!("{} All golden tests passed!", style("✓").green());
-    }
-
     Ok(())
 }
 
-pub fn update_golden(sh: &Shell, grammar: Grammar) -> Result<()> {
-    let golden_dir = golden_path(&grammar);
-    let current_dir = PathBuf::from(TEMP_DIR).join("current").join(grammar.name());
+pub fn diff_golden(grammar: Grammar, verbose: bool) -> Result<()> {
+    diff_golden_dir(grammar, &golden_path(grammar), verbose)
+}
 
-    // Generate current output
-    fs::create_dir_all(&current_dir)?;
-    generate_current_output(sh, &grammar, &current_dir)?;
+fn diff_golden_dir(grammar: Grammar, golden_dir: &Path, verbose: bool) -> Result<()> {
+    let golden_file = golden_dir.join(NODE_TYPES);
+    let golden = fs::read_to_string(&golden_file).with_context(|| {
+        format!(
+            "No golden file at {}. Run 'cargo xtask generate-golden {}' first",
+            golden_file.display(),
+            grammar.name()
+        )
+    })?;
+    let golden = normalize(&golden)
+        .with_context(|| format!("{} is not a node type list", golden_file.display()))?;
+    let current = normalize(&current_node_types(grammar, golden_dir)?)?;
 
-    // Copy current to golden
-    fs::create_dir_all(&golden_dir)?;
-    for entry in WalkDir::new(&current_dir)
-        .into_iter()
-        .filter_map(|e| e.ok())
-    {
-        if entry.file_type().is_file() {
-            let relative_path = entry.path().strip_prefix(&current_dir)?;
-            let golden_path = golden_dir.join(relative_path);
-
-            if let Some(parent) = golden_path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-
-            fs::copy(entry.path(), &golden_path)?;
-            println!(
-                "{} Updated: {}",
-                style("✓").green(),
-                relative_path.display()
-            );
+    if golden != current {
+        println!("{} Differs: {NODE_TYPES}", style("✗").red());
+        if verbose {
+            print_diff(&pretty(&golden)?, &pretty(&current)?);
         }
+        bail!(
+            "Golden test failed for {}. Adze's node types differ from {}",
+            grammar.name(),
+            golden_file.display()
+        );
     }
-
+    println!("{} Matches: {NODE_TYPES}", style("✓").green());
     Ok(())
 }
 
-pub fn test_all_golden(sh: &Shell, verbose: bool) -> Result<()> {
-    let grammars = vec![
+pub fn update_golden(grammar: Grammar) -> Result<()> {
+    ensure!(
+        matches!(grammar, Grammar::Arithmetic),
+        "The {name} golden files come from tree-sitter, so Adze's output can't replace them. \
+         Run 'cargo xtask generate-golden {name} --force' to refresh them",
+        name = grammar.name()
+    );
+    write_arithmetic(&golden_path(grammar))?;
+    println!("{} Updated: {NODE_TYPES}", style("✓").green());
+    Ok(())
+}
+
+pub fn test_all_golden(verbose: bool) -> Result<()> {
+    let mut compared = 0;
+    let mut failed = vec![];
+
+    for grammar in [
         Grammar::Arithmetic,
         Grammar::Javascript,
         Grammar::Rust,
         Grammar::Python,
-    ];
-    let mut all_passed = true;
-
-    for grammar in grammars {
-        let golden_dir = golden_path(&grammar);
-        if !golden_dir.exists() {
+        Grammar::C,
+    ] {
+        if !golden_path(grammar).exists() {
             println!(
                 "{} Skipping {} (no golden files)",
                 style("→").yellow(),
@@ -236,188 +161,72 @@ pub fn test_all_golden(sh: &Shell, verbose: bool) -> Result<()> {
         }
 
         println!("\nTesting {}...", style(grammar.name()).cyan());
-        match diff_golden(sh, grammar, verbose) {
-            Ok(_) => {}
-            Err(e) => {
-                eprintln!("{} {}: {}", style("✗").red(), grammar.name(), e);
-                all_passed = false;
-            }
+        compared += 1;
+        if let Err(e) = diff_golden(grammar, verbose) {
+            eprintln!("{} {}: {e:#}", style("✗").red(), grammar.name());
+            failed.push(grammar.name());
         }
     }
 
-    if !all_passed {
-        bail!("Some golden tests failed");
-    }
-
+    ensure!(compared > 0, "No golden files found, so nothing was tested");
+    ensure!(
+        failed.is_empty(),
+        "Golden tests failed for: {}",
+        failed.join(", ")
+    );
+    println!("{} {compared} golden test(s) passed", style("✓").green());
     Ok(())
 }
 
-fn generate_current_output(sh: &Shell, grammar: &Grammar, output_dir: &Path) -> Result<()> {
-    match grammar {
+fn write_arithmetic(golden_dir: &Path) -> Result<()> {
+    let node_types = current_node_types(Grammar::Arithmetic, golden_dir)?;
+    fs::create_dir_all(golden_dir)?;
+    fs::write(
+        golden_dir.join(NODE_TYPES),
+        pretty(&normalize(&node_types)?)?,
+    )?;
+    Ok(())
+}
+
+/// The node types Adze produces for this grammar now.
+fn current_node_types(grammar: Grammar, golden_dir: &Path) -> Result<String> {
+    let out_dir = tempfile::tempdir()?;
+    let options = BuildOptions {
+        out_dir: out_dir.path().to_string_lossy().into_owned(),
+        emit_artifacts: false,
+        compress_tables: true,
+    };
+    let result = match grammar {
         Grammar::Arithmetic => {
-            // Try to find the generated grammar JSON
-            let grammar_json_path = find_grammar_json(sh, "arithmetic")?;
-
-            if let Ok(grammar_json) = fs::read_to_string(&grammar_json_path) {
-                // Extract node types from the grammar JSON
-                let node_infos =
-                    crate::grammar_json::extract_node_types_from_grammar_json(&grammar_json)?;
-
-                // Convert to Tree-sitter NODE_TYPES format
-                let mut node_types = vec![];
-
-                // Add the expression supertype
-                node_types.push(json!({
-                    "type": "expression",
-                    "named": true,
-                    "subtypes": [
-                        {"type": "number", "named": true},
-                        {"type": "binary_expression", "named": true}
-                    ]
-                }));
-
-                // Add binary_expression with fields
-                node_types.push(json!({
-                    "type": "binary_expression",
-                    "named": true,
-                    "fields": {
-                        "left": {
-                            "multiple": false,
-                            "required": true,
-                            "types": [{"type": "expression", "named": true}]
-                        },
-                        "operator": {
-                            "multiple": false,
-                            "required": true,
-                            "types": [
-                                {"type": "-", "named": false},
-                                {"type": "*", "named": false}
-                            ]
-                        },
-                        "right": {
-                            "multiple": false,
-                            "required": true,
-                            "types": [{"type": "expression", "named": true}]
-                        }
-                    }
-                }));
-
-                // Add number node
-                node_types.push(json!({
-                    "type": "number",
-                    "named": true,
-                    "fields": {}
-                }));
-
-                // Add literal tokens
-                for info in &node_infos {
-                    if !info.named {
-                        node_types.push(json!({
-                            "type": info.name,
-                            "named": false
-                        }));
-                    }
-                }
-
-                let json_output = serde_json::to_string_pretty(&node_types)?;
-                fs::write(output_dir.join("NODE_TYPES.json"), json_output)?;
-            } else {
-                // Fallback to placeholder
-                let node_types = r#"[
-  {
-    "type": "expression",
-    "named": true,
-    "subtypes": [
-      {
-        "type": "number",
-        "named": true
-      },
-      {
-        "type": "subtraction",
-        "named": true
-      },
-      {
-        "type": "multiplication",
-        "named": true
-      }
-    ]
-  },
-  {
-    "type": "number",
-    "named": true,
-    "fields": {}
-  },
-  {
-    "type": "subtraction",
-    "named": true,
-    "fields": {
-      "left": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "expression",
-            "named": true
-          }
-        ]
-      },
-      "right": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "expression",
-            "named": true
-          }
-        ]
-      }
-    }
-  },
-  {
-    "type": "multiplication",
-    "named": true,
-    "fields": {
-      "left": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "expression",
-            "named": true
-          }
-        ]
-      },
-      "right": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "expression",
-            "named": true
-          }
-        ]
-      }
-    }
-  },
-  {
-    "type": "-",
-    "named": false
-  },
-  {
-    "type": "*",
-    "named": false
-  }
-]"#;
-                fs::write(output_dir.join("NODE_TYPES.json"), node_types)?;
-            }
+            let source = project_root().join("example/src/arithmetic.rs");
+            build_parser_for_crate(&source, options)?
+                .into_iter()
+                .find(|result| result.grammar_name == "arithmetic")
+                .with_context(|| format!("No arithmetic grammar in {}", source.display()))?
         }
         _ => {
-            // External grammars need full implementation
-            fs::write(output_dir.join("NODE_TYPES.json"), "[]")?;
+            // Use the grammar that produced the golden node types.
+            let source = golden_dir.join(GRAMMAR_JSON);
+            let json = fs::read_to_string(&source)
+                .with_context(|| format!("Failed to read {}", source.display()))?;
+            build_parser_from_json(json, options)
+                .with_context(|| format!("Adze can't build {}", source.display()))?
         }
-    }
+    };
+    Ok(result.node_types_json)
+}
 
-    Ok(())
+/// Sort the entries, whose order carries no meaning. Comparing the parsed
+/// values also ignores the order of keys.
+fn normalize(node_types: &str) -> Result<Vec<Value>> {
+    let mut entries: Vec<Value> = serde_json::from_str(node_types)?;
+    ensure!(!entries.is_empty(), "the node type list is empty");
+    entries.sort_by_key(|entry| (entry["type"].to_string(), entry["named"].to_string()));
+    Ok(entries)
+}
+
+fn pretty(entries: &[Value]) -> Result<String> {
+    Ok(serde_json::to_string_pretty(entries)? + "\n")
 }
 
 fn print_diff(golden: &str, current: &str) {
@@ -440,7 +249,7 @@ fn print_diff(golden: &str, current: &str) {
     println!();
 }
 
-fn golden_path(grammar: &Grammar) -> PathBuf {
+fn golden_path(grammar: Grammar) -> PathBuf {
     project_root().join(GOLDEN_DIR).join(grammar.name())
 }
 
@@ -450,27 +259,89 @@ fn project_root() -> PathBuf {
     path
 }
 
-fn find_grammar_json(_sh: &Shell, grammar_name: &str) -> Result<PathBuf> {
-    // Look for the grammar JSON in the build output
-    let root = project_root();
-    let pattern = format!(
-        "{}/target/debug/build/*/out/grammar_{}/{}.json",
-        root.display(),
-        grammar_name,
-        grammar_name
-    );
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    for path in glob::glob(&pattern)
-        .context("Failed to glob for grammar JSON")?
-        .flatten()
-    {
-        if path.exists() {
-            return Ok(path);
+    const TINY_GRAMMAR: &str = r#"{
+        "name": "tiny",
+        "rules": {
+            "source_file": {"type": "SYMBOL", "name": "number"},
+            "number": {"type": "PATTERN", "value": "\\d+"}
         }
+    }"#;
+
+    #[test]
+    fn checked_in_arithmetic_golden_is_current() {
+        diff_golden(Grammar::Arithmetic, true)
+            .expect("if the change is intended, run `cargo xtask update-golden arithmetic`");
     }
 
-    bail!(
-        "Could not find grammar JSON for {}. Make sure to build with ADZE_EMIT_ARTIFACTS=true",
-        grammar_name
-    )
+    #[test]
+    fn changed_node_type_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        write_arithmetic(dir.path()).unwrap();
+        diff_golden_dir(Grammar::Arithmetic, dir.path(), false).unwrap();
+
+        let path = dir.path().join(NODE_TYPES);
+        let golden = fs::read_to_string(&path).unwrap();
+        fs::write(&path, golden.replace("Expression_Mul", "Expression_Div")).unwrap();
+        let error = diff_golden_dir(Grammar::Arithmetic, dir.path(), false).unwrap_err();
+        assert!(error.to_string().contains("differ"), "{error:#}");
+    }
+
+    #[test]
+    fn external_golden_is_compared_with_a_real_build() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(NODE_TYPES);
+        fs::write(dir.path().join(GRAMMAR_JSON), TINY_GRAMMAR).unwrap();
+
+        // An empty list used to match the empty list written for these grammars.
+        fs::write(&path, "[]").unwrap();
+        diff_golden_dir(Grammar::Rust, dir.path(), false).unwrap_err();
+
+        fs::write(&path, r#"[{"type": "other", "named": true}]"#).unwrap();
+        diff_golden_dir(Grammar::Rust, dir.path(), false).unwrap_err();
+
+        let current = current_node_types(Grammar::Rust, dir.path()).unwrap();
+        fs::write(&path, &current).unwrap();
+        diff_golden_dir(Grammar::Rust, dir.path(), false).unwrap();
+
+        // tree-sitter orders entries and keys differently.
+        let mut entries: Vec<Value> = serde_json::from_str(&current).unwrap();
+        assert!(entries.len() > 1);
+        entries.reverse();
+        for entry in &mut entries {
+            *entry = entry
+                .as_object()
+                .unwrap()
+                .clone()
+                .into_iter()
+                .rev()
+                .collect();
+        }
+        fs::write(&path, pretty(&entries).unwrap()).unwrap();
+        diff_golden_dir(Grammar::Rust, dir.path(), false).unwrap();
+    }
+
+    #[test]
+    fn update_refuses_to_replace_tree_sitter_output() {
+        let error = update_golden(Grammar::Rust).unwrap_err().to_string();
+        assert!(error.contains("generate-golden rust --force"), "{error}");
+        assert!(!golden_path(Grammar::Rust).exists());
+    }
+
+    #[test]
+    fn missing_tree_sitter_output_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (checkout, golden) = (dir.path().join("checkout"), dir.path().join("golden"));
+        fs::create_dir_all(checkout.join("src")).unwrap();
+        fs::write(checkout.join("src/node-types.json"), "[]").unwrap();
+        copy_tree_sitter_files(&checkout, &golden).unwrap_err();
+        assert!(!golden.exists());
+
+        fs::write(checkout.join("src/grammar.json"), TINY_GRAMMAR).unwrap();
+        copy_tree_sitter_files(&checkout, &golden).unwrap();
+        assert!(golden.join(GRAMMAR_JSON).exists() && golden.join(NODE_TYPES).exists());
+    }
 }

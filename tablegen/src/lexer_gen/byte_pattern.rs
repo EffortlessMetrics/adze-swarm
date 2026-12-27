@@ -114,6 +114,11 @@ impl BytePattern {
                 // A required fraction needs the dot and at least one digit
                 // before a longer match can rule out a literal.
                 let integer_stop = if required { None } else { stop };
+                let integer = if required {
+                    quote! { None }
+                } else {
+                    quote! { Some(len) }
+                };
                 quote! {
                     let mut len = 0usize;
                     while (lexer_byte_at_rel(lexer, len) as u8).is_ascii_digit() {
@@ -123,7 +128,7 @@ impl BytePattern {
                     if len == 0 { return None; }
                     if lexer_byte_at_rel(lexer, len) != u32::from(b'.')
                         || !(lexer_byte_at_rel(lexer, len + 1) as u8).is_ascii_digit() {
-                        return (!#required).then_some(len);
+                        return #integer;
                     }
                     len += 2;
                     #stop
