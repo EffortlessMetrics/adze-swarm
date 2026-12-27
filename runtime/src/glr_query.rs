@@ -979,8 +979,12 @@ impl<'a> QueryMatches<'a> {
 
     /// Whether every occurrence of every capture has the same text, or `None`
     /// when any text is unavailable. A negated predicate inverts only a known
-    /// answer.
+    /// answer. The parser refuses a comparison with fewer than two operands,
+    /// and a hand-built one has no answer either.
     fn all_equal(&self, capture_ids: &[u32]) -> Option<bool> {
+        if capture_ids.len() < 2 {
+            return None;
+        }
         let texts: Vec<_> = capture_ids
             .iter()
             .map(|&id| self.capture_texts(id))
@@ -1301,6 +1305,33 @@ mod tests {
             assert_eq!(count(&query), 0, "{predicate}");
             assert_eq!(cursor.matches(&query, &root).count(), 0, "{predicate}");
         }
+    }
+
+    #[test]
+    fn comparisons_with_one_operand_never_hold() {
+        // `@w` is captured twice, with different texts.
+        let source = "one two";
+        let (grammar, root) = word_pair(source);
+        let mut query = QueryParser::new(&grammar, "(pair (word) @w (word) @w)")
+            .parse()
+            .unwrap();
+        query.patterns[0].predicate_indices = vec![0];
+        let capture = query.capture_names["w"];
+        for predicate in [
+            Predicate::Equal(vec![capture]),
+            Predicate::NotEqual(vec![capture]),
+            Predicate::Equal(vec![]),
+            Predicate::NotEqual(vec![]),
+        ] {
+            query.predicates = vec![predicate];
+            let cursor = QueryCursor::new();
+            let found = cursor.matches_with_source(&query, &root, source).count();
+            assert_eq!(found, 0, "{:?}", query.predicates);
+        }
+        // Both occurrences take part once there are two operands.
+        query.predicates = vec![Predicate::NotEqual(vec![capture, capture])];
+        let cursor = QueryCursor::new();
+        assert_eq!(cursor.matches_with_source(&query, &root, source).count(), 1);
     }
 
     #[test]
