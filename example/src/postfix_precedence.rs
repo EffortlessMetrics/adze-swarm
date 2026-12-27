@@ -66,9 +66,30 @@ pub mod loose {
     }
 }
 
+/// `-` ends rules at two levels and also starts an unranked choice.
+#[adze::grammar("shared_minus_expression")]
+pub mod shared_minus {
+    #[adze::language]
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Expr {
+        #[adze::prec_left(1)]
+        Sub(Box<Expr>, #[adze::leaf(text = "-")] (), Box<Expr>),
+        #[adze::prec_right(3)]
+        Neg(#[adze::leaf(text = "-")] (), Box<Expr>),
+        Choice(
+            Box<Expr>,
+            #[adze::leaf(text = "-")] (),
+            Box<Expr>,
+            #[adze::leaf(text = ":")] (),
+            Box<Expr>,
+        ),
+        Name(#[adze::leaf(pattern = r"[a-z]+", transform = |s| s.to_string())] String),
+    }
+}
+
 #[cfg(all(test, feature = "pure-rust"))]
 mod tests {
-    use super::{grammar, loose};
+    use super::{grammar, loose, shared_minus};
 
     fn show(expr: &grammar::Expr) -> String {
         use grammar::Expr::*;
@@ -129,6 +150,34 @@ mod tests {
         ] {
             let parsed = loose::parse(text).expect(text);
             assert_eq!(show_loose(&parsed), expected, "{text}");
+        }
+    }
+
+    fn show_shared(expr: &shared_minus::Expr) -> String {
+        use shared_minus::Expr::*;
+        match expr {
+            Name(name) => name.clone(),
+            Sub(a, _, b) => format!("({} - {})", show_shared(a), show_shared(b)),
+            Neg(_, a) => format!("(-{})", show_shared(a)),
+            Choice(a, _, b, _, c) => {
+                let [a, b, c] = [a, b, c].map(|expr| show_shared(expr));
+                format!("({a} - {b} : {c})")
+            }
+        }
+    }
+
+    #[test]
+    fn unranked_rule_does_not_hide_the_levels_of_a_shared_operator() {
+        for (text, expected) in [
+            ("a-b-c", "((a - b) - c)"),
+            ("-a-b", "((-a) - b)"),
+            ("a-b:c", "(a - b : c)"),
+            ("a--b", "(a - (-b))"),
+        ] {
+            let parsed = shared_minus::parse(text).expect(text);
+            assert_eq!(show_shared(&parsed), expected, "{text}");
+            let doc = shared_minus::parse_document(text).expect(text);
+            assert_eq!(doc.ast::<shared_minus::Expr>().expect(text), parsed);
         }
     }
 
