@@ -131,12 +131,12 @@ impl Parser {
         let mut length = token.length;
         while position + length < source_len
             && self.is_space(position + length) == spaces
-            && matches!(
-                self.longest_token(language, recovery, position + length, point),
-                Ok(None)
-            )
-            // An unfinished search did not show that the text is unreadable.
-            && !recovery.exhausted()
+            // Without any allowance left, the whole word is one mistake.
+            && (recovery.exhausted()
+                || matches!(
+                    self.longest_token(language, recovery, position + length, point),
+                    Ok(None)
+                ))
         {
             let next = self.unreadable_width(position + length);
             if next == 0 {
@@ -167,7 +167,9 @@ impl Parser {
             .map_or(0, crate::lex::native_callback::recovery_width)
     }
 
-    /// The longest token any state reads here, extras included.
+    /// The longest token any state reads here, extras included. This runs
+    /// even after the allowance is spent, because an error must name whole
+    /// tokens.
     fn longest_token(
         &mut self,
         language: &TSLanguage,
@@ -181,9 +183,6 @@ impl Parser {
             .unwrap_or_else(|| distinct_lex_modes(language));
         let mut best: Result<Option<Token>, BrokenLexer> = Ok(None);
         for &state in &modes {
-            if recovery.exhausted() {
-                break;
-            }
             recovery.spent += 1;
             match (self.try_lex(language, state, position, point), &best) {
                 (Ok(Some(found)), Ok(longest))

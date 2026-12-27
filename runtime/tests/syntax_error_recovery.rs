@@ -168,6 +168,12 @@ fn long_broken_input_stays_within_the_repair_allowance() {
     for (index, diagnostic) in document.diagnostics().iter().enumerate().skip(1) {
         let previous = &document.diagnostics()[index - 1];
         assert!(previous.end_byte <= diagnostic.start_byte, "{index}");
+        // Errors name whole words, also after the allowance is spent.
+        let found = diagnostic.found.as_deref();
+        assert!(
+            matches!(found, Some("print" | "1" | "2" | "end of input")),
+            "{index}: {found:?}"
+        );
     }
     let mut mixed = "print 1; ".repeat(2_000);
     mixed.push_str(&"@ ) ".repeat(20_000));
