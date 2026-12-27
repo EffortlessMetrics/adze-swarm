@@ -27,6 +27,9 @@ pub fn run_tests(
         eprintln!();
         eprintln!("HOW TO TEST PARSERS TODAY:");
         eprintln!();
+        eprintln!("Run `adze test` from the adze-cli package in your grammar project,");
+        eprintln!("or call Cargo directly:");
+        eprintln!();
         eprintln!("1. Write integration tests in your parser crate:");
         eprintln!("   ```rust");
         eprintln!("   #[test]");

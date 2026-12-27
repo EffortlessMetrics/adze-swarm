@@ -1,7 +1,7 @@
 use adze_tool::pure_rust_builder::{BuildOptions, build_parser_from_grammar_js};
 
 #[test]
-#[ignore = "Full grammar.js processing pipeline generates empty parse table - needs grammar IR extraction fixes"]
+#[ignore = "blocked on number tokens: `-?\\d+` needs the general regex matcher in PR #1656"]
 fn test_json_grammar_parsing() {
     // Create a temporary grammar file
     let temp_dir = std::env::temp_dir().join("adze_json_test");

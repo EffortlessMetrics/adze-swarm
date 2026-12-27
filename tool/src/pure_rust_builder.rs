@@ -263,6 +263,21 @@ pub fn build_parser_from_grammar_js(
     grammar_js_path: &Path,
     options: BuildOptions,
 ) -> Result<BuildResult> {
+    let grammar = load_grammar_js(grammar_js_path)?;
+    build_parser(grammar, options)
+        .with_context(|| format!("building grammar from {}", grammar_js_path.display()))
+}
+
+/// Generate the node types for a grammar.js file without writing a parser.
+pub(crate) fn node_types_from_grammar_js(grammar_js_path: &Path) -> Result<String> {
+    let grammar = load_grammar_js(grammar_js_path)?;
+    build_pipeline::BuildPipeline::new(grammar, BuildOptions::default())
+        .and_then(|pipeline| pipeline.generate())
+        .map(build_pipeline::GeneratedParser::into_node_types_json)
+        .with_context(|| format!("building grammar from {}", grammar_js_path.display()))
+}
+
+fn load_grammar_js(grammar_js_path: &Path) -> Result<Grammar> {
     // Read and parse grammar.js
     let grammar_js_content = fs::read_to_string(grammar_js_path)
         .with_context(|| format!("Failed to read grammar.js file at {:?}", grammar_js_path))?;
@@ -298,9 +313,7 @@ pub fn build_parser_from_grammar_js(
     // Keep this aligned with `build_parser_from_json` until that optimizer
     // behavior is fixed.
 
-    // Build the parser
-    build_parser(grammar, options)
-        .with_context(|| format!("building grammar from {}", grammar_js_path.display()))
+    Ok(grammar)
 }
 
 /// Build a parser for all grammars in a crate.

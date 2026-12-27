@@ -247,3 +247,64 @@ fn test_parse_with_example_crate() {
         );
     }
 }
+
+fn adze_gen_info(grammar: &std::path::Path) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_adze-gen"))
+        .arg("info")
+        .arg(grammar)
+        .arg("--node-types")
+        .output()
+        .expect("Failed to run CLI")
+}
+
+/// `info --node-types` prints what the generator would write, and writes nothing
+#[test]
+fn test_info_node_types_prints_generated_json_without_writing() {
+    let temp_dir = TempDir::new().unwrap();
+    let grammar = temp_dir.path().join("grammar.js");
+    fs::write(
+        &grammar,
+        r#"module.exports = grammar({
+  name: 'pairs',
+  rules: {
+    source: $ => $.pair,
+    pair: $ => seq(field('key', $.word), ':', field('value', $.word)),
+    word: $ => /[a-z]+/
+  }
+});
+"#,
+    )
+    .unwrap();
+
+    let output = adze_gen_info(&grammar);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let (_, json) = stdout.split_once("Node types:\n").expect("node types");
+    let types: serde_json::Value = serde_json::from_str(json).unwrap();
+    let pair = types
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["type"] == "pair")
+        .expect("pair node");
+    assert!(pair["fields"]["key"].is_object(), "{pair}");
+    assert!(pair["fields"]["value"].is_object(), "{pair}");
+    assert_eq!(fs::read_dir(temp_dir.path()).unwrap().count(), 1);
+}
+
+/// `info` names the file it cannot read as a grammar
+#[test]
+fn test_info_rejects_other_files() {
+    let temp_dir = TempDir::new().unwrap();
+    let library = temp_dir.path().join("parser.so");
+    fs::write(&library, "").unwrap();
+
+    let output = adze_gen_info(&library);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(stderr.contains("parser.so is not one"), "{stderr}");
+}

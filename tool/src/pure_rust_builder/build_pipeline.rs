@@ -39,6 +39,10 @@ pub(super) struct GeneratedParser {
 }
 
 impl GeneratedParser {
+    pub(super) fn into_node_types_json(self) -> String {
+        self.result.node_types_json
+    }
+
     pub(super) fn write(self) -> Result<BuildResult> {
         fs::create_dir_all(&self.directory).with_context(|| {
             format!("Failed to create grammar directory at {:?}", self.directory)

@@ -89,7 +89,7 @@ pub enum Commands {
 
     /// Show information about a grammar
     Info {
-        /// Path to grammar.js or compiled parser
+        /// Path to grammar.js
         #[arg(default_value = "grammar.js")]
         path: PathBuf,
 
@@ -203,8 +203,9 @@ pub fn run_init(_name: &str, _in_place: bool) -> Result<()> {
 
 /// Print the grammar name, rule count and optionally rule names from a `.js` file.
 ///
-/// The `node_types` flag reports that a compiled parser is required.
-/// This command currently rejects compiled parser inputs.
+/// The `node_types` flag also prints the JSON that `generate --debug` writes
+/// to `NODE_TYPES.json`. It runs the generator but writes no files.
+/// This command rejects compiled parser inputs.
 pub fn run_info(path: &PathBuf, node_types: bool, rules: bool) -> Result<()> {
     use crate::grammar_js::parse_grammar_js_v2;
     use std::fs;
@@ -225,10 +226,15 @@ pub fn run_info(path: &PathBuf, node_types: bool, rules: bool) -> Result<()> {
         }
 
         if node_types {
-            println!("\nNode types information requires a compiled parser.");
+            let json = crate::pure_rust_builder::node_types_from_grammar_js(path)?;
+            println!("\nNode types:\n{json}");
         }
     } else {
-        anyhow::bail!("Info command for compiled parsers not yet implemented.");
+        anyhow::bail!(
+            "adze-gen info reads grammar.js files, and {} is not one. \
+             Use `adze stats` for a Rust grammar.",
+            path.display()
+        );
     }
 
     Ok(())

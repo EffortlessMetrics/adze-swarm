@@ -1025,19 +1025,18 @@ fn test_34_find_conflicts_for_symbol() {
     assert!(!conflicts.is_empty());
 }
 
-/// ConflictAnalyzer can analyze a table and return stats (may be zero for
-/// simple synthetic tables that lack full grammar context).
+/// ConflictAnalyzer counts the conflicted cell and caches the result.
 #[test]
-fn test_35_conflict_analyzer_runs() {
+fn test_35_conflict_analyzer_counts_conflicts() {
     let table = make_table(vec![vec![vec![
         Action::Shift(StateId(1)),
         Action::Reduce(RuleId(0)),
     ]]]);
     let mut analyzer = ConflictAnalyzer::new();
     let stats = analyzer.analyze_table(&table);
-    // ConflictAnalyzer works on full tables; synthetic tables have zero counts.
-    assert_eq!(stats.shift_reduce_conflicts, 0);
+    assert_eq!(stats.shift_reduce_conflicts, 1);
     assert_eq!(stats.reduce_reduce_conflicts, 0);
+    assert_eq!(stats.explicit_glr, 1);
     // get_stats returns the same data.
     let cached = analyzer.get_stats();
     assert_eq!(cached.shift_reduce_conflicts, stats.shift_reduce_conflicts);

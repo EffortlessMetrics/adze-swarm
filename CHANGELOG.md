@@ -67,6 +67,19 @@ for publication and install verification.
 - **CLI project handling**: `adze init` refuses a non-empty destination and validates the project name; `adze test` uses the requested project path (#997, #1023, #1024, #1073, #1092)
 
 ### Fixed
+- `glr_query` predicates compare source text. They used to compare symbol
+  IDs, so `#eq?` held for any two nodes of the same kind. Call
+  `QueryCursor::matches_with_source`. `matches` has no source and now finds
+  nothing for a pattern with a predicate. The parser also accepts `#not-eq?`,
+  `#not-match?` and `#any-of?`, and refuses an invalid regex (#897).
+- `GLRNode::parent`, `GLRNode::field_name` and `GLRTreeCursor::field_name`
+  return the parent and field instead of always `None` (#897).
+- `ConflictAnalyzer::analyze_table` counts the conflicts in the table instead
+  of always reporting zero (#897).
+- `adze_tablegen::LanguageBuilder::generate_language_code` emits the language
+  module instead of a function that returns a null pointer. A grammar or table
+  it cannot use becomes a `compile_error!` with the reason (#897).
+- `adze-gen info --node-types` prints the generated node types (#897).
 - `adze init` accounts for `--output` in its next steps and handles
   mixed-case and hyphenated project names. [`adze doctor`](./cli/README.md#inspecting-a-project)
   explains what to do when a new project has no lockfile (#1532, #1544).

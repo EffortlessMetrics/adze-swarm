@@ -79,8 +79,11 @@ pub enum Quantifier {
 }
 
 /// Predicates for additional matching constraints
+///
+/// Each one compares the source text of its captures, so it needs
+/// [`QueryCursor::matches_with_source`]. A capture with no text fails the
+/// constraint, and a repeated capture must satisfy it every time.
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub enum Predicate {
     /// #eq? predicate - captures must be equal
     Equal(Vec<u32>),
@@ -324,7 +327,7 @@ impl<'a> QueryParser<'a> {
         self.skip_whitespace();
 
         let predicate = match predicate_name.as_str() {
-            "eq" => {
+            "eq" | "not-eq" => {
                 let mut captures = Vec::new();
                 while self.peek_char() == Some('@') {
                     self.advance();
@@ -336,23 +339,41 @@ impl<'a> QueryParser<'a> {
                     self.skip_whitespace();
                 }
                 if captures.len() < 2 {
-                    return Err(QueryError::InvalidPredicate(
-                        "eq? requires at least 2 captures".into(),
-                    ));
+                    return Err(QueryError::InvalidPredicate(format!(
+                        "{predicate_name}? requires at least 2 captures"
+                    )));
                 }
-                Predicate::Equal(captures)
+                if predicate_name == "eq" {
+                    Predicate::Equal(captures)
+                } else {
+                    Predicate::NotEqual(captures)
+                }
             }
-            "match" => {
-                if !self.consume_char('@') {
-                    return Err(QueryError::ExpectedAt(self.position));
-                }
-                let capture_name = self.parse_identifier()?;
-                let capture_id = capture_names
-                    .get(&capture_name)
-                    .ok_or(QueryError::UnknownCapture(capture_name))?;
-                self.skip_whitespace();
+            "match" | "not-match" => {
+                let capture_id = self.parse_predicate_capture(capture_names)?;
                 let pattern = self.parse_string()?;
-                Predicate::Match(*capture_id, pattern)
+                if let Err(error) = regex::Regex::new(&pattern) {
+                    return Err(QueryError::InvalidPredicate(format!(
+                        "{predicate_name}? has an invalid regex: {error}"
+                    )));
+                }
+                if predicate_name == "match" {
+                    Predicate::Match(capture_id, pattern)
+                } else {
+                    Predicate::NotMatch(capture_id, pattern)
+                }
+            }
+            "any-of" => {
+                let capture_id = self.parse_predicate_capture(capture_names)?;
+                let mut values = Vec::new();
+                while self.peek_char() == Some('"') {
+                    values.push(self.parse_string()?);
+                    self.skip_whitespace();
+                }
+                if values.is_empty() {
+                    return Err(QueryError::ExpectedString(self.position));
+                }
+                Predicate::AnyOf(capture_id, values)
             }
             _ => return Err(QueryError::UnknownPredicate(predicate_name)),
         };
@@ -363,6 +384,23 @@ impl<'a> QueryParser<'a> {
         }
 
         Ok(predicate)
+    }
+
+    /// Parse the capture a predicate applies to and the space after it
+    fn parse_predicate_capture(
+        &mut self,
+        capture_names: &HashMap<String, u32>,
+    ) -> Result<u32, QueryError> {
+        if !self.consume_char('@') {
+            return Err(QueryError::ExpectedAt(self.position));
+        }
+        let name = self.parse_identifier()?;
+        let id = capture_names
+            .get(&name)
+            .copied()
+            .ok_or(QueryError::UnknownCapture(name))?;
+        self.skip_whitespace();
+        Ok(id)
     }
 
     /// Find a symbol by name in the grammar
@@ -516,15 +554,39 @@ impl QueryCursor {
         self.max_depth = Some(depth);
     }
 
-    /// Execute a query on a subtree
+    /// Execute a query on a subtree.
+    ///
+    /// Without the source, a pattern that has a predicate matches nothing.
+    /// Use [`Self::matches_with_source`] for those.
     pub fn matches<'a>(
         &self,
         query: &'a Query,
         root: &'a Subtree,
     ) -> impl Iterator<Item = QueryMatch> + 'a {
+        self.query_matches(query, root, None)
+    }
+
+    /// Execute a query on a subtree of `source`, comparing captured text in
+    /// predicates.
+    pub fn matches_with_source<'a>(
+        &self,
+        query: &'a Query,
+        root: &'a Subtree,
+        source: &'a str,
+    ) -> impl Iterator<Item = QueryMatch> + 'a {
+        self.query_matches(query, root, Some(source))
+    }
+
+    fn query_matches<'a>(
+        &self,
+        query: &'a Query,
+        root: &'a Subtree,
+        source: Option<&'a str>,
+    ) -> QueryMatches<'a> {
         QueryMatches {
             query,
             root,
+            source,
             pattern_index: 0,
             node_stack: vec![(root, 0)],
             max_depth: self.max_depth,
@@ -537,6 +599,7 @@ impl QueryCursor {
 struct QueryMatches<'a> {
     query: &'a Query,
     root: &'a Subtree,
+    source: Option<&'a str>,
     pattern_index: usize,
     node_stack: Vec<(&'a Subtree, usize)>,
     max_depth: Option<usize>,
@@ -777,60 +840,56 @@ impl<'a> QueryMatches<'a> {
     fn check_predicate(&self, predicate: &Predicate) -> bool {
         match predicate {
             Predicate::Equal(capture_ids) => {
-                if capture_ids.len() < 2 {
-                    return true;
-                }
-
-                let first_text = self.get_capture_text(capture_ids[0]);
-                for &id in &capture_ids[1..] {
-                    if self.get_capture_text(id) != first_text {
-                        return false;
-                    }
-                }
-                true
+                self.capture_groups(capture_ids).is_some_and(|groups| {
+                    let mut texts = groups.iter().flatten();
+                    let first = texts.next();
+                    texts.all(|text| Some(text) == first)
+                })
             }
             Predicate::NotEqual(capture_ids) => {
-                if capture_ids.len() < 2 {
-                    return true;
-                }
-
-                let first_text = self.get_capture_text(capture_ids[0]);
-                for &id in &capture_ids[1..] {
-                    if self.get_capture_text(id) == first_text {
-                        return false;
-                    }
-                }
-                true
+                self.capture_groups(capture_ids).is_some_and(|groups| {
+                    groups.split_first().is_some_and(|(first, rest)| {
+                        !rest.iter().flatten().any(|text| first.contains(text))
+                    })
+                })
             }
-            Predicate::Match(capture_id, pattern) => {
-                let text = self.get_capture_text(*capture_id);
-                if let Ok(regex) = regex::Regex::new(pattern) {
-                    regex.is_match(&text)
-                } else {
-                    false
-                }
-            }
+            Predicate::Match(capture_id, pattern) => self.matches_regex(*capture_id, pattern, true),
             Predicate::NotMatch(capture_id, pattern) => {
-                let text = self.get_capture_text(*capture_id);
-                if let Ok(regex) = regex::Regex::new(pattern) {
-                    !regex.is_match(&text)
-                } else {
-                    true
-                }
+                self.matches_regex(*capture_id, pattern, false)
             }
-            Predicate::AnyOf(capture_id, values) => {
-                let text = self.get_capture_text(*capture_id);
-                values.iter().any(|v| v == &text)
-            }
+            Predicate::AnyOf(capture_id, values) => self
+                .capture_texts(*capture_id)
+                .is_some_and(|texts| texts.iter().all(|text| values.iter().any(|v| v == text))),
         }
     }
 
-    fn get_capture_text(&self, capture_id: u32) -> String {
-        self.captures
+    fn matches_regex(&self, capture_id: u32, pattern: &str, expected: bool) -> bool {
+        // The parser refuses an invalid pattern. A hand-built one never holds.
+        let (Some(texts), Ok(regex)) = (self.capture_texts(capture_id), regex::Regex::new(pattern))
+        else {
+            return false;
+        };
+        texts.iter().all(|text| regex.is_match(text) == expected)
+    }
+
+    fn capture_groups(&self, capture_ids: &[u32]) -> Option<Vec<Vec<&'a str>>> {
+        capture_ids
             .iter()
-            .find(|c| c.index == capture_id)
-            .map(|c| format!("{:?}", c.subtree.symbol)) // Simplified - would need source text
-            .unwrap_or_default()
+            .map(|&id| self.capture_texts(id))
+            .collect()
+    }
+
+    /// Text of every node captured under `capture_id`, or `None` when nothing
+    /// was captured or any of it is unavailable.
+    fn capture_texts(&self, capture_id: u32) -> Option<Vec<&'a str>> {
+        let source = self.source?;
+        let texts: Vec<_> = self
+            .captures
+            .iter()
+            .filter(|capture| capture.index == capture_id)
+            .map(|capture| source.get(capture.subtree.start_byte..capture.subtree.end_byte))
+            .collect::<Option<_>>()?;
+        (!texts.is_empty()).then_some(texts)
     }
 
     fn add_children_to_stack(&mut self, node: &'a Subtree, depth: usize) {
@@ -953,5 +1012,110 @@ mod tests {
         let pattern = &query.patterns[0];
         assert_eq!(pattern.root.children.len(), 1);
         assert_eq!(pattern.root.children[0].quantifier, Quantifier::ZeroOrMore);
+    }
+
+    /// `pair(word, word)` over `source`, whose words are separated by a space.
+    fn word_pair(source: &str) -> (Grammar, Subtree) {
+        let mut grammar = Grammar::new("words".to_string());
+        grammar.rule_names.insert(SymbolId(1), "pair".to_string());
+        grammar.rule_names.insert(SymbolId(2), "word".to_string());
+        let node = |symbol, start_byte, end_byte, children| Subtree {
+            symbol: SymbolId(symbol),
+            children,
+            start_byte,
+            end_byte,
+        };
+        let space = source.find(' ').unwrap();
+        let words = vec![
+            node(2, 0, space, vec![]),
+            node(2, space + 1, source.len(), vec![]),
+        ];
+        (grammar, node(1, 0, source.len(), words))
+    }
+
+    #[test]
+    fn predicates_compare_captured_source_text() {
+        let holds = |predicate: &str, source: &str| {
+            let (grammar, root) = word_pair(source);
+            let text = format!("(pair (word) @a (word) @b) ({predicate})");
+            let query = QueryParser::new(&grammar, &text).parse().unwrap();
+            QueryCursor::new()
+                .matches_with_source(&query, &root, source)
+                .count()
+                == 1
+        };
+
+        // Both words have the same symbol, so only the text can differ.
+        for (predicate, source, expected) in [
+            ("#eq? @a @b", "one one", true),
+            ("#eq? @a @b", "one two", false),
+            ("#not-eq? @a @b", "one two", true),
+            ("#not-eq? @a @b", "one one", false),
+            ("#match? @b \"^t\"", "one two", true),
+            ("#match? @b \"^t\"", "one one", false),
+            ("#not-match? @b \"^t\"", "one one", true),
+            ("#not-match? @b \"^t\"", "one two", false),
+            ("#any-of? @b \"one\" \"two\"", "é two", true),
+            ("#any-of? @b \"one\" \"two\"", "two é", false),
+        ] {
+            assert_eq!(
+                holds(predicate, source),
+                expected,
+                "{predicate} on {source}"
+            );
+        }
+    }
+
+    #[test]
+    fn repeated_capture_must_satisfy_a_predicate_every_time() {
+        let count = |source: &str| {
+            let (grammar, root) = word_pair(source);
+            let query =
+                QueryParser::new(&grammar, "(pair (word) @w (word) @w) (#match? @w \"^t\")")
+                    .parse()
+                    .unwrap();
+            QueryCursor::new()
+                .matches_with_source(&query, &root, source)
+                .count()
+        };
+        assert_eq!(count("two ten"), 1);
+        assert_eq!(count("two one"), 0);
+        assert_eq!(count("one two"), 0);
+    }
+
+    #[test]
+    fn predicates_without_source_text_fail_closed() {
+        let (grammar, root) = word_pair("one two");
+        for predicate in ["#eq? @a @a", "#not-eq? @a @b", "#not-match? @a \"x\""] {
+            let text = format!("(pair (word) @a (word) @b) ({predicate})");
+            let query = QueryParser::new(&grammar, &text).parse().unwrap();
+            let cursor = QueryCursor::new();
+            assert_eq!(cursor.matches(&query, &root).count(), 0, "{predicate}");
+            // The captured ranges lie outside this source.
+            let short = cursor.matches_with_source(&query, &root, "o");
+            assert_eq!(short.count(), 0, "{predicate}");
+        }
+    }
+
+    #[test]
+    fn malformed_text_predicates_are_refused() {
+        let (grammar, _) = word_pair("one two");
+        let parse = |predicate: &str| {
+            QueryParser::new(&grammar, &format!("(word) @a ({predicate})"))
+                .parse()
+                .unwrap_err()
+        };
+        assert!(matches!(
+            parse("#not-match? @a \"(\""),
+            QueryError::InvalidPredicate(_)
+        ));
+        assert!(matches!(
+            parse("#any-of? @a"),
+            QueryError::ExpectedString(_)
+        ));
+        assert!(matches!(
+            parse("#not-eq? @a"),
+            QueryError::InvalidPredicate(_)
+        ));
     }
 }
