@@ -33,6 +33,28 @@ mod empty_rule_tests {
 }
 "#;
 
+/// The lifecycle sample parses `1 - 2` with the reader's own `grammar` module.
+const DIFFERENCE_GRAMMAR: &str = r#"
+#[adze::grammar("difference")]
+pub mod difference {
+    #[adze::language]
+    pub struct Difference {
+        #[adze::leaf(pattern = r"[0-9]+", transform = |text| text.parse().unwrap())]
+        pub left: u32,
+        #[adze::leaf(text = "-")]
+        pub minus: (),
+        #[adze::leaf(pattern = r"[0-9]+", transform = |text| text.parse().unwrap())]
+        pub right: u32,
+    }
+
+    #[adze::extra]
+    struct Whitespace {
+        #[adze::leaf(pattern = r"\s")]
+        _space: (),
+    }
+}
+"#;
+
 const EXPECTED_TESTS: &[&str] = &[
     "arena_sample_0",
     "arena_sample_1",
@@ -144,12 +166,13 @@ fn guide_samples_build_and_pass() {
     }
     let lifecycle = rust_blocks(
         LIFECYCLE,
-        &["use adze::document::IncrementalFallbackReason;"],
+        &["use adze::document::{ParseOptions, SourceEdit};"],
     )
     .remove(0);
+    library.push(DIFFERENCE_GRAMMAR.to_owned());
     library.push(format!(
         "#[cfg(test)]\n#[test]\nfn lifecycle_sample() -> Result<(), Vec<adze::errors::ParseError>> {{\n\
-         use crate::module_file as grammar;\nlet (old_source, new_source) = (\"a b\", \"a c\");\n\
+         use crate::difference as grammar;\n\
          {lifecycle}\nassert_eq!(changed.len(), 1);\nOk(())\n}}"
     ));
 

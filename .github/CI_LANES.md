@@ -96,7 +96,7 @@ In `adze-swarm`, the legacy `ci.yml` jobs run on schedule or via `workflow_dispa
 | `ci.yml` | `Code Coverage` | Schedule + dispatch | Scheduled/manual | `cargo llvm-cov` with threshold check |
 | `ci.yml` | `Advisory / Unsafe Audit` | Schedule + dispatch | Advisory | `cargo geiger` report; `continue-on-error` |
 | `ci.yml` | `Advisory / Cross Compilation (${{ matrix.target }})` | Schedule + dispatch | Advisory | 32-bit / ARM64 / WASM cross builds; `continue-on-error` |
-| `ci.yml` | `Cross-platform` | Schedule + dispatch | Scheduled/manual | macOS + Windows cargo check + lib tests |
+| `ci.yml` | `Cross-platform` | Schedule + dispatch | Scheduled/manual | Linux only: cargo check + lib tests |
 | `ci.yml` | `Advisory / WASM Build` | Schedule + dispatch | Advisory | WASM target check; `continue-on-error` |
 | `ci.yml` | `Benches (unstable, opt-in)` | Dispatch only | Advisory | `unstable-benches` feature; only with `run_full_ci` |
 | `pure-rust-ci.yml` | `Test Pure Rust Implementation` | Code-path PR + dispatch | PR-only/manual | Skips docs/policy-only PRs; Ubuntu/stable on code-path PRs; full matrix on labels or dispatch |
@@ -112,6 +112,7 @@ In `adze-swarm`, the legacy `ci.yml` jobs run on schedule or via `workflow_dispa
 | `product-proof.yml` | `Detect Product Proof Paths` | PR + scheduled + dispatch | PR-only/manual | Cheap detector that decides whether Stable product canaries are selected |
 | `product-proof.yml` | `ci-product stable canaries` | Selected PR + scheduled + dispatch | PR-only/manual | Bounded Stable README/support-tier and claim-boundary docs proof lane; manual dispatch defaults to this lane |
 | `core-tests.yml` | `core` | Scheduled (nightly) + dispatch | Scheduled | Full nightly canary: clippy, doc, all-features |
+| `windows.yml` | `Tests (...)`, `Release scripts`, `New user journey` | Scheduled (nightly) + dispatch | Scheduled | Every workspace test, the installed-package checks and a new user's first commands on Windows. Merge groups run only the Windows selection in `product-proof.yml` |
 | `generated-replay.yml` | `Generated Replay (bounded)` | Scheduled (nightly) + dispatch | Scheduled/manual | Five #1071 generated-route suites and a seeded mutation campaign of at most 2048 cases; retains the seed and logs. Never a PR or merge-group lane |
 | `microcrate-ci.yml` | `Formatting` through `Strict Docs` | Path-routed PR + dispatch | PR-only/manual | Receipt jobs and crate-group tests route by affected Rust/package surface |
 | `golden-tests.yml` | `Golden Tests` | Manual dispatch | Advisory | Check saved Adze references and run Python and JavaScript tests on hosted Ubuntu. The summary lists parse failures separately. |

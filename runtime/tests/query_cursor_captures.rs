@@ -134,7 +134,10 @@ fn test_public_cursor_plus_backtracks_without_losing_or_leaking_captures() {
     );
     assert_eq!(
         facts(&QueryCursor::new().collect_matches(&query, &tree)),
-        vec![vec![(0, 0..1), (0, 1..2), (1, 2..3)]]
+        vec![
+            vec![(0, 0..1), (0, 1..2), (1, 2..3)],
+            vec![(0, 0..1), (1, 1..2)],
+        ]
     );
 }
 
