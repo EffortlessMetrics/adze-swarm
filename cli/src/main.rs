@@ -1372,11 +1372,7 @@ fn run_static_parse_runner_uncached(
         // These Cargo diagnostics are parsed, never streamed to a terminal.
         ("CARGO_TERM_COLOR".into(), "never".into()),
     ];
-    // Resolver 1 would also accept releases that need a newer compiler.
-    const RUST_VERSIONS: &str = "CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS";
-    if std::env::var_os(RUST_VERSIONS).is_none() {
-        environment.push((RUST_VERSIONS.into(), "fallback".into()));
-    }
+    environment.extend(runner_build_dir::rust_version_policy());
     if let Some(build_dir) = &build_dir {
         environment.extend(build_dir.environment());
     }
