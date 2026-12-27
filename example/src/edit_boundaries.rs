@@ -11,6 +11,7 @@ pub mod optional_sign {
         /// The keyword alone.
         Do(#[adze::leaf(text = "do")] ()),
         /// Single letters. After a sign, `do` is two of them.
+        #[adze::no_inline]
         Letters(Option<Sign>, #[adze::repeat(non_empty = true)] Vec<Letter>),
     }
 
