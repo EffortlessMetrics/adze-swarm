@@ -51,7 +51,11 @@ fn run(go: bool) -> anyhow::Result<()> {
     } else {
         ""
     };
-    let go_feature = if go { "go = [\"dep:tree-sitter-go\"]" } else { "" };
+    let go_feature = if go {
+        "go = [\"dep:tree-sitter-go\"]"
+    } else {
+        ""
+    };
     std::fs::write(
         path.join("Cargo.toml"),
         format!(

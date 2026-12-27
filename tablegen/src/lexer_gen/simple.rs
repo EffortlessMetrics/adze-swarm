@@ -27,9 +27,7 @@ impl SimplePattern {
                 // imported token instead takes the longest branch.
                 let mut choices: Vec<&Hir> = choices.iter().collect();
                 if pattern.starts_with(super::LONGEST_MATCH_PREFIX) {
-                    choices.sort_by_key(|item| {
-                        std::cmp::Reverse(item.properties().maximum_len())
-                    });
+                    choices.sort_by_key(|item| std::cmp::Reverse(item.properties().maximum_len()));
                 }
                 let options = choices
                     .iter()

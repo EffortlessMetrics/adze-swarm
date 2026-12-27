@@ -23,7 +23,11 @@ pub fn lexical_interference(grammar: &Grammar) -> BTreeSet<(SymbolId, SymbolId)>
                 TokenPattern::Regex(pattern) => pattern.clone(),
             };
             let automaton = DfaPattern::lower(&pattern);
-            (id, automaton, grammar.lexical_metadata_for(id).lexical_priority)
+            (
+                id,
+                automaton,
+                grammar.lexical_metadata_for(id).lexical_priority,
+            )
         })
         .collect();
     let mut pairs = BTreeSet::new();
@@ -43,12 +47,7 @@ pub fn lexical_interference(grammar: &Grammar) -> BTreeSet<(SymbolId, SymbolId)>
 }
 
 /// Whether some input matches both patterns and prefers `added`.
-fn can_win(
-    added: &DfaPattern,
-    added_rank: i16,
-    present: &DfaPattern,
-    present_rank: i16,
-) -> bool {
+fn can_win(added: &DfaPattern, added_rank: i16, present: &DfaPattern, present_rank: i16) -> bool {
     // Rounded as in the generated lexer, so a small tie-breaking priority
     // never reaches the next level.
     let band = |rank: i16| {
@@ -85,7 +84,10 @@ fn can_win(
                 left_matched,
                 right_matched || right_ends,
             );
-            let (left_dead, right_dead) = (DfaPattern::is_dead(next_left), DfaPattern::is_dead(next_right));
+            let (left_dead, right_dead) = (
+                DfaPattern::is_dead(next_left),
+                DfaPattern::is_dead(next_right),
+            );
             if (left_dead && !next.2)
                 || (right_dead && !next.3)
                 || (left_dead && added_band == present_band)

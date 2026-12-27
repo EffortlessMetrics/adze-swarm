@@ -69,13 +69,11 @@ impl DfaPattern {
             .configure(
                 dense::Config::new()
                     .start_kind(StartKind::Anchored)
-                    .match_kind(
-                        if pattern.starts_with(super::LONGEST_MATCH_PREFIX) {
-                            MatchKind::All
-                        } else {
-                            MatchKind::LeftmostFirst
-                        },
-                    )
+                    .match_kind(if pattern.starts_with(super::LONGEST_MATCH_PREFIX) {
+                        MatchKind::All
+                    } else {
+                        MatchKind::LeftmostFirst
+                    })
                     .accelerate(false)
                     .minimize(false)
                     .dfa_size_limit(Some(DFA_SIZE_LIMIT))

@@ -69,7 +69,8 @@ pub mod conflict_inspection;
 
 mod automaton;
 pub use automaton::{
-    LexicalInterference, Level, ProductionPrecedence, RankedEntry, StepPrecedences, build_lr1_automaton, build_lr1_automaton_with_steps,
+    Level, LexicalInterference, ProductionPrecedence, RankedEntry, StepPrecedences,
+    build_lr1_automaton, build_lr1_automaton_with_steps,
 };
 
 // Re-export key types from adze-ir for API consumers

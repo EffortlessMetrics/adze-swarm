@@ -33,10 +33,7 @@ pub(super) fn token_expression(rule: &JsRule) -> Option<(LexicalLeaf, LexicalMet
 
 /// Read the wrappers around a token expression. A plain `token(...)` adds
 /// `wrapper_priority`, which only breaks ties between equal lengths.
-fn unwrap_token(
-    mut rule: &JsRule,
-    wrapper_priority: i16,
-) -> Option<(&JsRule, LexicalMetadata)> {
+fn unwrap_token(mut rule: &JsRule, wrapper_priority: i16) -> Option<(&JsRule, LexicalMetadata)> {
     let mut metadata = LexicalMetadata::default();
     let mut precedence = 0i32;
     let mut wrapped = false;

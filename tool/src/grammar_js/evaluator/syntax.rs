@@ -128,8 +128,26 @@ const END: Token = Token {
 
 // Words that would otherwise parse as an ordinary name and change meaning.
 const UNSUPPORTED_WORDS: &[&str] = &[
-    "async", "await", "class", "delete", "do", "import", "export", "in", "instanceof", "super",
-    "switch", "this", "try", "typeof", "void", "while", "with", "yield", "break", "continue",
+    "async",
+    "await",
+    "class",
+    "delete",
+    "do",
+    "import",
+    "export",
+    "in",
+    "instanceof",
+    "super",
+    "switch",
+    "this",
+    "try",
+    "typeof",
+    "void",
+    "while",
+    "with",
+    "yield",
+    "break",
+    "continue",
 ];
 
 const KEYWORDS: &[&str] = &[
@@ -295,7 +313,11 @@ impl<'a> Parser<'a> {
                     || self.is("}")
                     || self.token().after_newline
                     || matches!(self.kind(), TokenKind::End);
-                let value = if empty { None } else { Some(self.expression()?) };
+                let value = if empty {
+                    None
+                } else {
+                    Some(self.expression()?)
+                };
                 out.push(Statement::Return(value));
                 self.end_statement()
             }

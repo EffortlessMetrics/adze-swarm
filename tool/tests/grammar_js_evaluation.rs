@@ -59,7 +59,10 @@ fn rule_functions_produce_grammar_json() {
 fn helpers_constants_and_array_methods_run() {
     let choice = json!({"type": "CHOICE", "members": [string("+="), string("-=")]});
     assert_eq!(
-        rule("const ops = ['+', '-'];", "choice(...ops.map(op => op + '='))"),
+        rule(
+            "const ops = ['+', '-'];",
+            "choice(...ops.map(op => op + '='))"
+        ),
         choice
     );
     assert_eq!(
@@ -77,9 +80,18 @@ fn helpers_constants_and_array_methods_run() {
         choice
     );
     // A function declaration is visible above its own text.
-    assert_eq!(rule("const text = late();\nfunction late() { return 'z'; }", "text"), string("z"));
     assert_eq!(
-        rule("const LEVEL = { add: -1 };", "prec.right(LEVEL.add + 3, 'a')"),
+        rule(
+            "const text = late();\nfunction late() { return 'z'; }",
+            "text"
+        ),
+        string("z")
+    );
+    assert_eq!(
+        rule(
+            "const LEVEL = { add: -1 };",
+            "prec.right(LEVEL.add + 3, 'a')"
+        ),
         json!({"type": "PREC_RIGHT", "value": 2, "content": string("a")})
     );
 }
@@ -107,12 +119,18 @@ fn grammar_members_keep_their_grammar_json_form() {
     .unwrap();
     let symbol = |name: &str| json!({"type": "SYMBOL", "name": name});
     assert_eq!(document["word"], "word");
-    assert_eq!(document["externals"], json!([symbol("outside"), string(";")]));
+    assert_eq!(
+        document["externals"],
+        json!([symbol("outside"), string(";")])
+    );
     assert_eq!(document["extras"][1], symbol("note"));
     assert_eq!(document["inline"], json!(["_inner"]));
     assert_eq!(document["supertypes"], json!(["start"]));
     assert_eq!(document["conflicts"], json!([["start", "_inner"]]));
-    assert_eq!(document["precedences"], json!([[string("high"), symbol("start")]]));
+    assert_eq!(
+        document["precedences"],
+        json!([[string("high"), symbol("start")]])
+    );
     let names: Vec<_> = document["rules"].as_object().unwrap().keys().collect();
     assert_eq!(names.first().unwrap().as_str(), "start");
 }
@@ -152,14 +170,24 @@ fn work_and_nesting_are_bounded() {
     let export = "module.exports = grammar({ name: 't', rules: { a: $ => 'a' } });";
     let sources = [
         format!("function f(x) {{ return f(x); }}\nf(1);\n{export}"),
-        format!("const a = {}1{};\n{export}", "(".repeat(50_000), ")".repeat(50_000)),
-        format!("const a = {}1{};\n{export}", "[".repeat(50_000), "]".repeat(50_000)),
+        format!(
+            "const a = {}1{};\n{export}",
+            "(".repeat(50_000),
+            ")".repeat(50_000)
+        ),
+        format!(
+            "const a = {}1{};\n{export}",
+            "[".repeat(50_000),
+            "]".repeat(50_000)
+        ),
         format!("const a = {}1;\n{export}", "!".repeat(50_000)),
         format!("const a = 1{};\n{export}", " + 1".repeat(50_000)),
-        format!("const a = {}'x'{};\n{export}", "`${".repeat(5_000), "}`".repeat(5_000)),
         format!(
-            "function f(n) {{ return n < 1 ? 1 : f(n - 1) + f(n - 1); }}\nf(60);\n{export}"
+            "const a = {}'x'{};\n{export}",
+            "`${".repeat(5_000),
+            "}`".repeat(5_000)
         ),
+        format!("function f(n) {{ return n < 1 ? 1 : f(n - 1) + f(n - 1); }}\nf(60);\n{export}"),
         // Twenty doublings of a million characters.
         format!(
             "let s = 'xxxxxxxxxxxxxxxx';\n{}{export}",
@@ -177,7 +205,9 @@ fn work_and_nesting_are_bounded() {
             for source in sources {
                 let error = refusal(&source);
                 assert!(
-                    error.contains("more than") || error.contains("longer than") || error.contains("too long"),
+                    error.contains("more than")
+                        || error.contains("longer than")
+                        || error.contains("too long"),
                     "{error}"
                 );
             }
@@ -205,13 +235,23 @@ fn import(source: &str) -> anyhow::Result<String> {
 #[test]
 fn an_import_reports_what_it_cannot_represent() {
     let grammar = |members: &str, rules: &str| {
-        format!("const same = x => x;\nmodule.exports = grammar({{ name: 't', {members} rules: {{ {rules} }} }});")
+        format!(
+            "const same = x => x;\nmodule.exports = grammar({{ name: 't', {members} rules: {{ {rules} }} }});"
+        )
     };
     import(&grammar("", "a: $ => repeat(same('a'))")).unwrap();
     for (members, rules, expected) in [
         ("", "a: $ => repeat(optional(same('x')))", "can be empty"),
-        ("inline: $ => [$.b],", "a: $ => same($.b), b: $ => seq('(', optional($.b), ')')", "inline"),
-        ("extras: $ => [$.b],", "a: $ => same('a'), b: $ => seq('x', $.a)", "extra 'b' must be a token"),
+        (
+            "inline: $ => [$.b],",
+            "a: $ => same($.b), b: $ => seq('(', optional($.b), ')')",
+            "inline",
+        ),
+        (
+            "extras: $ => [$.b],",
+            "a: $ => same('a'), b: $ => seq('x', $.a)",
+            "extra 'b' must be a token",
+        ),
         ("", r"a: $ => same(/a\b/)", "word boundaries"),
         ("", "a: $ => prec(70000, same('a'))", "out of range"),
     ] {

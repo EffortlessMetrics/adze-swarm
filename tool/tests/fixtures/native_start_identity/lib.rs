@@ -376,10 +376,7 @@ mod candidate_fault {
                 let root_start = if lexed { 0 } else { start };
                 assert_eq!(doc.tree().root().byte_range(), root_start..source.len());
                 assert_eq!(children[0].byte_range(), start..start + 1);
-                assert_eq!(
-                    children[2].byte_range(),
-                    source.len() - 2..source.len()
-                );
+                assert_eq!(children[2].byte_range(), source.len() - 2..source.len());
             }
         }
     }

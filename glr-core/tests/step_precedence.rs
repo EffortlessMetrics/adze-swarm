@@ -1,11 +1,9 @@
 //! Resolve conflicts from step precedence, then merge equivalent states.
 use adze_glr_core::{
-    Action, FirstFollowSets, Level, ParseTable, ProductionPrecedence, RankedEntry,
-    StepPrecedences, build_lr1_automaton, build_lr1_automaton_with_steps,
+    Action, FirstFollowSets, Level, ParseTable, ProductionPrecedence, RankedEntry, StepPrecedences,
+    build_lr1_automaton, build_lr1_automaton_with_steps,
 };
-use adze_ir::{
-    Associativity, Grammar, ProductionId, Rule, Symbol, SymbolId, Token, TokenPattern,
-};
+use adze_ir::{Associativity, Grammar, ProductionId, Rule, Symbol, SymbolId, Token, TokenPattern};
 use std::collections::BTreeSet;
 
 const N: SymbolId = SymbolId(1);
@@ -19,7 +17,13 @@ const EXPR: SymbolId = SymbolId(11);
 /// `start -> expr`, `expr -> n | expr + expr | expr * expr | ( expr )`.
 fn grammar() -> Grammar {
     let mut grammar = Grammar::new("steps".into());
-    for (id, text) in [(N, "n"), (PLUS, "+"), (STAR, "*"), (OPEN, "("), (CLOSE, ")")] {
+    for (id, text) in [
+        (N, "n"),
+        (PLUS, "+"),
+        (STAR, "*"),
+        (OPEN, "("),
+        (CLOSE, ")"),
+    ] {
         grammar.tokens.insert(
             id,
             Token {
@@ -36,7 +40,14 @@ fn grammar() -> Grammar {
         (EXPR, vec![Symbol::Terminal(N)]),
         (EXPR, sides(PLUS)),
         (EXPR, sides(STAR)),
-        (EXPR, vec![Symbol::Terminal(OPEN), expr.clone(), Symbol::Terminal(CLOSE)]),
+        (
+            EXPR,
+            vec![
+                Symbol::Terminal(OPEN),
+                expr.clone(),
+                Symbol::Terminal(CLOSE),
+            ],
+        ),
     ]
     .into_iter()
     .enumerate()

@@ -102,7 +102,14 @@ fn selection_entries(node: &Subtree) -> impl Iterator<Item = SelectionEntry> + '
 }
 
 /// Compare the same keys as [`subtree_selection_key`] without storing them.
-pub(crate) fn compare_subtrees(left: &Subtree, right: &Subtree) -> std::cmp::Ordering {
+/// `aliases_follow` compares them as parts of a larger tree's key, which goes
+/// on with an alias from a later edge.
+#[cfg(all(feature = "glr", feature = "pure-rust"))]
+pub(crate) fn compare_subtrees(
+    left: &Subtree,
+    right: &Subtree,
+    aliases_follow: bool,
+) -> std::cmp::Ordering {
     // Derivations of one node usually part at their first child. Settle those
     // from the same leading entries without the traversal's allocations.
     let shape = |tree: &Subtree| {
@@ -121,9 +128,12 @@ pub(crate) fn compare_subtrees(left: &Subtree, right: &Subtree) -> std::cmp::Ord
             first.map(|edge| (edge.field_id, shape(&edge.subtree))),
         )
     };
-    prefix(left)
-        .cmp(&prefix(right))
-        .then_with(|| selection_entries(left).cmp(selection_entries(right)))
+    // A later edge has a higher position than every edge of these trees.
+    let later = aliases_follow.then_some((usize::MAX, usize::MAX, 0, 2, 0));
+    prefix(left).cmp(&prefix(right)).then_with(|| {
+        let left = selection_entries(left).chain(later);
+        left.cmp(selection_entries(right).chain(later))
+    })
 }
 
 pub(super) fn precedes(left: &Subtree, right: &Subtree) -> bool {

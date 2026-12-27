@@ -95,7 +95,9 @@ impl Eq for Alias {}
 
 /// Convert an evaluated grammar to the generator's representation.
 pub(crate) fn lower(source: &GrammarJs, ranks: &NamedPrecedences) -> Result<FlatGrammar> {
-    source.validate().context("grammar.js source validation failed")?;
+    source
+        .validate()
+        .context("grammar.js source validation failed")?;
     let start = source
         .rules
         .keys()
@@ -227,11 +229,7 @@ impl Lowering<'_> {
         }
         self.declare_alias_kinds()?;
         self.roles()?;
-        self.grammar.fields = self
-            .fields
-            .drain(..)
-            .map(|(name, id)| (id, name))
-            .collect();
+        self.grammar.fields = self.fields.drain(..).map(|(name, id)| (id, name)).collect();
         self.grammar.refresh_production_ids()?;
         Ok(())
     }
@@ -292,9 +290,10 @@ impl Lowering<'_> {
                 (format!("\"{text}\""), TokenPattern::String(text))
             }
             (None, TokenPattern::String(text)) => (text.clone(), TokenPattern::String(text)),
-            (None, TokenPattern::Regex(text)) => {
-                (super::hidden_pattern_token_name(&text), TokenPattern::Regex(text))
-            }
+            (None, TokenPattern::Regex(text)) => (
+                super::hidden_pattern_token_name(&text),
+                TokenPattern::Regex(text),
+            ),
         };
         if let Some(mut source) =
             adze_tablegen::lexer_gen::unsupported_pattern(name.unwrap_or("token"), &pattern)
@@ -337,15 +336,14 @@ impl Lowering<'_> {
             return pattern;
         };
         let expression = text.strip_prefix(LONGEST_MATCH_PREFIX).unwrap_or(text);
-        let one_blank = regex::Regex::new(&format!(r"^(?:{expression})$"))
-            .is_ok_and(|token| {
-                let blanks = ['\n', '\r', '\t', ' '];
-                let mut matches = (0..=127u8)
-                    .map(char::from)
-                    .filter(|c| token.is_match(c.encode_utf8(&mut [0; 4])));
-                matches.next().is_some_and(|c| blanks.contains(&c))
-                    && matches.all(|c| blanks.contains(&c))
-            });
+        let one_blank = regex::Regex::new(&format!(r"^(?:{expression})$")).is_ok_and(|token| {
+            let blanks = ['\n', '\r', '\t', ' '];
+            let mut matches = (0..=127u8)
+                .map(char::from)
+                .filter(|c| token.is_match(c.encode_utf8(&mut [0; 4])));
+            matches.next().is_some_and(|c| blanks.contains(&c))
+                && matches.all(|c| blanks.contains(&c))
+        });
         let skips_whitespace = self
             .source
             .extras
@@ -469,7 +467,9 @@ impl Lowering<'_> {
             let fields = steps
                 .iter()
                 .enumerate()
-                .flat_map(|(position, step)| step.fields.iter().map(move |field| (*field, position)))
+                .flat_map(|(position, step)| {
+                    step.fields.iter().map(move |field| (*field, position))
+                })
                 .collect();
             self.grammar.add_rule(Rule {
                 lhs: id,
@@ -710,8 +710,16 @@ impl Lowering<'_> {
     /// table still needs a symbol for it, so give it an unreachable rule.
     fn declare_alias_kinds(&mut self) -> Result<()> {
         for (alias, symbol) in std::mem::take(&mut self.aliases) {
-            let declared = self.grammar.tokens.values().any(|token| token.name == alias.name)
-                || self.grammar.rule_names.values().any(|name| *name == alias.name)
+            let declared = self
+                .grammar
+                .tokens
+                .values()
+                .any(|token| token.name == alias.name)
+                || self
+                    .grammar
+                    .rule_names
+                    .values()
+                    .any(|name| *name == alias.name)
                 || self.externals.contains_key(&alias.name);
             if declared {
                 continue;
@@ -977,9 +985,8 @@ fn children(rule: &JsRule) -> &[JsRule] {
         | JsRule::Field { content, .. }
         | JsRule::Token { content }
         | JsRule::ImmediateToken { content } => std::slice::from_ref(content),
-        JsRule::String { .. }
-        | JsRule::Pattern { .. }
-        | JsRule::Symbol { .. }
-        | JsRule::Blank => &[],
+        JsRule::String { .. } | JsRule::Pattern { .. } | JsRule::Symbol { .. } | JsRule::Blank => {
+            &[]
+        }
     }
 }

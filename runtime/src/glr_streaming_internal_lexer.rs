@@ -93,8 +93,15 @@ pub fn lex_generated_internal_at(
     pos: usize,
     mode: LexMode,
 ) -> Result<Option<NextToken>, StreamingInternalLexError> {
-    checked_internal_at(language, input, pos, mode, LexContext::SingleStep, |_, _| {})
-        .map_err(CandidateError::public_error)
+    checked_internal_at(
+        language,
+        input,
+        pos,
+        mode,
+        LexContext::SingleStep,
+        |_, _| {},
+    )
+    .map_err(CandidateError::public_error)
 }
 
 fn checked_internal_at(
@@ -194,7 +201,11 @@ pub fn make_generated_internal_streaming_lexer(
     let failure_pos = std::rc::Rc::new(std::cell::Cell::new(None));
     let recorded = std::rc::Rc::clone(&failure_pos);
     let lexer = move |input: &str, pos: usize, mode: LexMode| match driver_candidate(
-        language, input, pos, mode, |_, _| {},
+        language,
+        input,
+        pos,
+        mode,
+        |_, _| {},
     ) {
         Ok(token) => {
             recorded.set(None);
