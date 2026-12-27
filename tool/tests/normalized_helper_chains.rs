@@ -148,7 +148,7 @@ fn public_builder_accepts_normalized_deep_choice_with_and_without_a_field() {
     });
 }
 
-// Two equivalent alternatives at each layer describe 2^36 derivations.
+// Two equivalent alternatives in 35 layers describe 2^35 derivations.
 // A path tree walk would re-expand the same acyclic suffix for every one.
 #[test]
 fn shared_suffix_expands_once_without_multiplying_occurrences() {
