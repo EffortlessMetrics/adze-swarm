@@ -178,8 +178,7 @@ The main user-facing crate. Re-exports `adze-macro` proc-macros at the top level
 > The previous document path presented this as an input error covering
 > the entire source. See [engine ownership](../reference/parser-engine-ownership.md).
 > The driver keeps its existing `GlrError` variants. It exposes its
-> bounds as `Driver::MAX_ACTIVE_STACKS` and `Driver::MAX_SHARED_LINKS`.
-> `GlrStackLimit` carries the one that was reached. The new
+> bound as `Driver::MAX_ACTIVE_STACKS`. The new
 > `active_stack_limit_failure()` query returns the byte and bound for
 > the latest attempt. The next attempt clears this record.
 >
@@ -191,13 +190,6 @@ The main user-facing crate. Re-exports `adze-macro` proc-macros at the top level
 > no document or typed value is constructed. The underlying
 > `adze_glr_core::Driver::input_checkpoint()` returns the last committed
 > input boundary and resets on each parse.
-
-> **Shared streaming forests in 0.10.0 (#858)**
-> The streaming driver shares equal stacks. `ForestView::roots()` can now
-> return one root where it returned one root per parse. Ambiguity between
-> parses with the same span is on the forest node where they differ.
-> `AdzeDocument::ambiguities()` still reports whole-tree alternatives, up
-> to 1,024. See [ADZE-SPEC-0007](../specs/ADZE-SPEC-0007-glr-ambiguity-summary.md).
 
 > **Streaming field and alias identity in 0.10.0 (#1060)**
 > The already non-exhaustive `subtree::ChildEdge` retains the display

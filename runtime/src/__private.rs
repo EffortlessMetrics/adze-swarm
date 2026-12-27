@@ -824,27 +824,32 @@ pub(crate) fn parse_document_with_decoded_table(
     let indexed = IndexedSource::new(input);
     let diagnostics =
         document_diagnostics_for_parse_errors(&indexed, lang, &parser_errors, &token_ends);
-    let root = root
-        .as_ref()
-        .map(|root_node| {
-            wrap_root_in_start_symbol(
-                convert_parsed_node_to_document_node(root_node, lang),
-                document_start_symbol(lang, &parse_table),
-                input.len(),
-            )
-        })
-        .unwrap_or_else(|| {
-            synthetic_document_root_for_errors(
-                input,
-                document_start_symbol(lang, &parse_table),
-                &diagnostics,
-            )
-        });
+    let start = document_start_symbol(lang, &parse_table);
+    let synthetic;
+    let nodes = match root {
+        Some(root) => {
+            let mut nodes = document_nodes_from_parsed(&root, lang);
+            // See `wrap_root_in_start_symbol`, which does this for GLR trees.
+            let top = nodes.node(nodes.root());
+            if top.is_none_or(|top| top.is_error || top.symbol_id != start.id) {
+                nodes.wrap_root(crate::document::SourceNode::new(
+                    start.id,
+                    0..input.len(),
+                    document_tag(start.id, start.error_id).0 == 0,
+                ));
+            }
+            nodes
+        }
+        None => {
+            synthetic = synthetic_document_root_for_errors(input, start, &diagnostics);
+            crate::document::SourceNodes::from_parse_node(&synthetic)
+        }
+    };
 
     Ok(
         crate::document::AdzeDocument::from_parse_result_with_diagnostics(
             &indexed,
-            root,
+            nodes,
             error_count,
             crate::document::DocumentRuntime {
                 language_name: grammar_name,
@@ -1100,7 +1105,7 @@ fn adze_document_from_streaming_parse_with_schema(
 
     crate::document::AdzeDocument::from_parse_result_with_diagnostics_and_ambiguities(
         &indexed,
-        root,
+        crate::document::SourceNodes::from_parse_node(&root),
         error_count,
         crate::document::DocumentRuntime {
             language_name: grammar_name,
@@ -1676,7 +1681,7 @@ fn glr_failure_document(
 
     crate::document::AdzeDocument::from_parse_result_with_diagnostics_and_ambiguities(
         indexed,
-        root,
+        crate::document::SourceNodes::from_parse_node(&root),
         error_count,
         crate::document::DocumentRuntime {
             language_name: grammar_name,
@@ -2301,7 +2306,7 @@ fn convert_subtree_to_document_node(
     grammar: &adze_ir::Grammar,
 ) -> crate::parser_v4::ParseNode {
     // Bottom-up iterative conversion, matching the deterministic
-    // owner's `convert_parsed_node_to_document_node` bound.
+    // owner's `document_nodes_from_parsed` bound.
     let mut frames: Vec<(&crate::subtree::Subtree, Vec<crate::parser_v4::ParseNode>)> =
         vec![(subtree, Vec::with_capacity(subtree.children.len()))];
     loop {
@@ -2395,6 +2400,7 @@ fn field_name_for_child_edge(
     field_id: u16,
 ) -> Option<String> {
     field_name_by_id(language, field_id)
+        .map(str::to_string)
         .or_else(|| parse_table.field_names.get(field_id as usize).cloned())
 }
 
@@ -2499,55 +2505,33 @@ fn convert_parse_node_v4_to_pure(
 }
 
 #[cfg(feature = "pure-rust")]
-fn convert_parsed_node_to_document_node(
-    node: &crate::pure_parser::ParsedNode,
-    lang: &crate::pure_parser::TSLanguage,
-) -> crate::parser_v4::ParseNode {
-    let mut frames = vec![(node, Vec::with_capacity(node.children.len()))];
-    loop {
-        let (node, child_index) = {
-            let (node, children) = frames.last().expect("root frame exists");
-            (*node, children.len())
-        };
-        if let Some(child) = node.children.get(child_index) {
-            frames.push((child, Vec::with_capacity(child.children.len())));
-            continue;
-        }
-        let (node, children) = frames.pop().expect("completed frame exists");
-        let converted = parsed_node_with_document_children(node, lang, children);
-        if let Some((_, siblings)) = frames.last_mut() {
-            siblings.push(converted);
-        } else {
-            return converted;
-        }
-    }
-}
-
-#[cfg(feature = "pure-rust")]
-fn parsed_node_with_document_children(
-    node: &crate::pure_parser::ParsedNode,
-    lang: &crate::pure_parser::TSLanguage,
-    children: Vec<crate::parser_v4::ParseNode>,
-) -> crate::parser_v4::ParseNode {
-    // Preserve error/missing facts (#875): encode them as symbol-0 nodes,
-    // the document layer's error-node identity, instead of keeping only
-    // the recognised grammar symbol and dropping the flag.
-    let (symbol, symbol_id) =
-        document_node_ids(lang, node.symbol, node.is_error || node.is_missing);
-    crate::parser_v4::ParseNode {
-        symbol,
-        symbol_id,
-        start_byte: node.start_byte,
-        end_byte: node.end_byte,
-        field_name: node
+fn document_nodes_from_parsed<'a>(
+    root: &crate::pure_parser::ParsedNode,
+    lang: &'a crate::pure_parser::TSLanguage,
+) -> crate::document::SourceNodes<'a> {
+    // Keep the table's own numbering. A field without a readable name has
+    // no field name on its nodes either.
+    let names: Vec<_> = (0..lang.field_count as u16)
+        .map(|id| field_name_by_id(lang, id))
+        .collect();
+    let field_names = names.iter().map(|name| name.unwrap_or_default()).collect();
+    crate::document::SourceNodes::collect(root, field_names, |node| {
+        // Preserve error/missing facts (#875) instead of keeping only the
+        // recognised grammar symbol and dropping the flag.
+        let is_error = node.is_error || node.is_missing;
+        let (tag, symbol_id) = document_node_ids(lang, node.symbol, is_error);
+        let mut row =
+            crate::document::SourceNode::new(symbol_id, node.start_byte..node.end_byte, tag.0 == 0);
+        row.field = node
             .field_id
-            .and_then(|field_id| field_name_by_id(lang, field_id)),
-        alias_symbol_id: node
+            .map(usize::from)
+            .filter(|&id| names.get(id).is_some_and(Option::is_some));
+        row.alias_symbol_id = node
             .display_alias
-            .filter(|_| !node.is_error && !node.is_missing)
-            .map(|alias| public_symbol_id_for_index(lang, alias.get())),
-        children,
-    }
+            .filter(|_| !is_error)
+            .map(|alias| public_symbol_id_for_index(lang, alias.get()));
+        (row, &node.children)
+    })
 }
 
 #[cfg(feature = "pure-rust")]
@@ -2588,7 +2572,7 @@ fn document_diagnostics_for_parse_errors(
 /// the canonical start symbol. Wrap it so generated documents expose the
 /// start symbol (`source_file`) as their root, matching the document
 /// contract typed extraction already expects to unwrap.
-#[cfg(feature = "pure-rust")]
+#[cfg(all(feature = "glr", feature = "pure-rust"))]
 fn wrap_root_in_start_symbol(
     root: crate::parser_v4::ParseNode,
     start: DocumentStart,
@@ -2658,7 +2642,7 @@ fn public_symbol_id_for_index(
 }
 
 #[cfg(feature = "pure-rust")]
-fn field_name_by_id(lang: &crate::pure_parser::TSLanguage, field_id: u16) -> Option<String> {
+fn field_name_by_id(lang: &crate::pure_parser::TSLanguage, field_id: u16) -> Option<&str> {
     if field_id >= lang.field_count as u16 || lang.field_names.is_null() {
         return None;
     }
@@ -2677,7 +2661,6 @@ fn field_name_by_id(lang: &crate::pure_parser::TSLanguage, field_id: u16) -> Opt
     unsafe { CStr::from_ptr(name_ptr as *const c_char) }
         .to_str()
         .ok()
-        .map(str::to_string)
 }
 
 // One point costs a scan from the start of the source, so parsers must use
@@ -2892,7 +2875,7 @@ mod tests {
     fn test_shared_production_alias_rules_resolve_by_rule_identity() {
         use crate::glr_streaming_runtime::match_rule_id as match_production_rule_id;
         use adze_glr_core::{ParseRule, ParseTable};
-        use adze_ir::{Grammar, ProductionId, Rule, RuleId, Symbol, SymbolId};
+        use adze_ir::{Grammar, ProductionId, Rule, Symbol, SymbolId};
 
         let s = SymbolId(10);
         let a = SymbolId(11);
@@ -2923,12 +2906,14 @@ mod tests {
             fields: vec![],
             production_id: ProductionId(0),
         });
-        let mut parse_table = ParseTable::default();
-        parse_table.rules = vec![
-            ParseRule { lhs: s, rhs_len: 1 },
-            ParseRule { lhs: a, rhs_len: 1 },
-            ParseRule { lhs: a, rhs_len: 1 },
-        ];
+        let parse_table = ParseTable {
+            rules: vec![
+                ParseRule { lhs: s, rhs_len: 1 },
+                ParseRule { lhs: a, rhs_len: 1 },
+                ParseRule { lhs: a, rhs_len: 1 },
+            ],
+            ..Default::default()
+        };
 
         assert_eq!(
             match_production_rule_id(&parse_table, &grammar, a, [t_a].into_iter()),
@@ -3267,13 +3252,23 @@ mod tests {
         let root = node(1, 0, 3, Some(1), vec![child]);
 
         // When
-        let converted = convert_parsed_node_to_document_node(&root, &language);
+        let converted = document_nodes_from_parsed(&root, &language);
 
         // Then
-        assert_eq!(converted.symbol, adze_ir::SymbolId(42));
-        assert_eq!(converted.symbol_id, adze_ir::SymbolId(42));
-        assert_eq!(converted.field_name.as_deref(), Some("name"));
-        assert_eq!(converted.children[0].symbol_id, adze_ir::SymbolId(7));
+        let top = converted.root();
+        assert!(!converted.node(top).unwrap().is_error);
+        assert_eq!(
+            converted.node(top).unwrap().symbol_id,
+            adze_ir::SymbolId(42)
+        );
+        assert_eq!(converted.field_name(top), Some("name"));
+        let [child] = converted.children(top) else {
+            panic!("the root has one child");
+        };
+        assert_eq!(
+            converted.node(*child).unwrap().symbol_id,
+            adze_ir::SymbolId(7)
+        );
     }
 
     #[test]
@@ -3538,7 +3533,7 @@ mod tests {
         );
         let document = crate::document::AdzeDocument::from_parse_result_with_diagnostics(
             &indexed,
-            root,
+            crate::document::SourceNodes::from_parse_node(&root),
             diagnostics.len(),
             crate::document::DocumentRuntime {
                 language_name: "legacy_eof_name",

@@ -15,6 +15,7 @@ mod diagnostics;
 mod json_projection;
 mod node_diagnostics;
 mod runtime_metadata;
+mod source_nodes;
 mod source_position;
 mod syntax_tree;
 mod tree_builder;
@@ -31,6 +32,7 @@ use json_projection::{
 use node_diagnostics::NodeDiagnostics;
 pub(crate) use runtime_metadata::{DocumentFieldSchema, DocumentRuntime};
 pub use runtime_metadata::{IncrementalFallbackReason, ParseMetadata};
+pub(crate) use source_nodes::{SourceNode, SourceNodes};
 #[cfg(any(test, all(feature = "runtime-e2e", feature = "pure-rust")))]
 pub(crate) use source_position::index_build_stats;
 pub use source_position::{DocumentPoint, PointRange};
@@ -115,7 +117,7 @@ struct DocumentSnapshot {
     source: String,
     syntax: SyntaxTree,
     language: LanguageMetadata,
-    projection: field_projection::ProjectionIndex,
+    projection: field_projection::Projection,
     diagnostics: Vec<ParseDiagnostic>,
     node_diagnostics: NodeDiagnostics,
     #[cfg(all(feature = "pure-rust", feature = "glr"))]
@@ -160,7 +162,7 @@ impl AdzeDocument {
 
     pub(crate) fn from_parse_result_with_diagnostics(
         source: &IndexedSource<'_>,
-        root: ParseNode,
+        root: SourceNodes<'_>,
         error_count: usize,
         runtime: DocumentRuntime<'_>,
         diagnostics: Vec<ParseDiagnostic>,
@@ -177,7 +179,7 @@ impl AdzeDocument {
 
     pub(crate) fn from_parse_result_with_diagnostics_and_ambiguities(
         source: &IndexedSource<'_>,
-        mut root: ParseNode,
+        mut root: SourceNodes<'_>,
         error_count: usize,
         runtime: DocumentRuntime<'_>,
         diagnostics: Vec<ParseDiagnostic>,
@@ -238,7 +240,7 @@ impl AdzeDocument {
         let mut document = Self {
             snapshot: Arc::new(DocumentSnapshot {
                 source: source.to_owned(),
-                projection: field_projection::ProjectionIndex::default(),
+                projection: field_projection::Projection::default(),
                 syntax,
                 language,
                 diagnostics,
@@ -1487,11 +1489,17 @@ impl LanguageMetadata {
 
     /// Return metadata for a symbol id.
     pub fn symbol(&self, symbol_id: SymbolId) -> Option<&NodeKind> {
-        let index = self
-            .symbols
-            .binary_search_by_key(&symbol_id, NodeKind::symbol_id)
-            .ok()?;
-        self.symbols.get(index)
+        // Most languages number their symbols without gaps from zero.
+        self.symbols
+            .get(usize::from(symbol_id.0))
+            .filter(|kind| kind.symbol_id() == symbol_id)
+            .or_else(|| {
+                let index = self
+                    .symbols
+                    .binary_search_by_key(&symbol_id, NodeKind::symbol_id)
+                    .ok()?;
+                self.symbols.get(index)
+            })
     }
 
     /// An unknown alias still has its own ID, but inherits presentation
@@ -1925,12 +1933,12 @@ impl ParseDiagnostic {
         }
         #[cfg(all(feature = "pure-rust", feature = "glr"))]
         if self.found.is_none() && self.expected.is_empty() && self.start_byte == self.end_byte {
-            use adze_glr_core::Driver;
-            for limit in [Driver::MAX_ACTIVE_STACKS, Driver::MAX_SHARED_LINKS] {
-                let refusal = crate::errors::ParseError::glr_stack_limit(self.start_byte, limit);
-                if self.message == refusal.to_string() {
-                    return Some(refusal);
-                }
+            let refusal = crate::errors::ParseError::glr_stack_limit(
+                self.start_byte,
+                adze_glr_core::Driver::MAX_ACTIVE_STACKS,
+            );
+            if self.message == refusal.to_string() {
+                return Some(refusal);
             }
         }
         self.native_error()
@@ -2914,7 +2922,7 @@ mod tests {
         // non-Complete, with empty diagnostics and no error/missing nodes.
         let document = AdzeDocument::from_parse_result_with_diagnostics(
             &IndexedSource::new(source),
-            root,
+            SourceNodes::from_parse_node(&root),
             2,
             DocumentRuntime {
                 language_name: "fielded",

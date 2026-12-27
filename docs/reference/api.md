@@ -169,6 +169,9 @@ helper values. The parser accepts at most 1,024 nested lists and returns an
 error for deeper text, which the writers can still produce. `Display for SExpr` remains the historical raw/debug formatter,
 so use the canonical methods when a roundtrip string is required.
 
+`tree_to_json()`, `node_to_json()` and the JSON tree serializers return an error
+for a tree nested deeper than 1,024 levels.
+
 This is a helper surface, not a Stable README product claim. Core parse-table
 serialization is the Stable serialization row; document JSON and runtime
 tree/S-expression projections remain non-Stable until promoted with

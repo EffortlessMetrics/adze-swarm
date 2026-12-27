@@ -223,7 +223,7 @@ pub fn make_generated_internal_streaming_lexer(
 mod tests {
     use super::*;
     use crate::lex::TsLexer;
-    use crate::pure_parser::{ExternalScanner, SyncPtr, TSParseAction, TSRule};
+    use crate::pure_parser::{ExternalScanner, TSParseAction, TSRule};
     use core::ffi::c_void;
     use core::ptr;
 

@@ -726,6 +726,8 @@ mod tests {
         assert!(!overlap.can_displace(column("word"), scanned("newline")));
         assert!(overlap.can_displace(scanned("newline"), column("word")));
         assert!(overlap.can_displace(scanned("indent"), scanned("newline")));
+        // An unknown column has no known pattern.
+        assert!(overlap.can_displace(table.symbol_count, column("minus")));
     }
 
     /// Parse `input` with the streaming driver. In each mode the lexer offers

@@ -2,13 +2,13 @@
 
 struct Point {
     x: f64,
-    y: f64,
+    y: f64
 }
 
 struct Rectangle {
     top_left: Point,
     width: f64,
-    height: f64,
+    height: f64
 }
 
 fn distance(p1: Point, p2: Point) -> f64 {
@@ -27,7 +27,7 @@ fn main() {
     
     let dist = distance(p1, p2);
     
-    if dist > 5.0 {
+    if (dist > 5.0) {
         print("Points are far apart");
     } else {
         print("Points are close");

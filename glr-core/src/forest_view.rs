@@ -53,9 +53,6 @@ pub struct Forest {
     // The driver creates one node per reduction. Terminals have no rule.
     // Constructed forests predate this information and leave the vector empty.
     pub(crate) reductions: Vec<Option<adze_ir::RuleId>>,
-    // Later derivations of nodes that have more than one, with the rule of
-    // each. Empty for unambiguous and constructed forests.
-    pub(crate) packed: std::collections::HashMap<u32, Vec<(Vec<u32>, adze_ir::RuleId)>>,
     // None for constructed forests. Generated streaming tables have
     // identity columns, so their map is empty and needs no allocation.
     pub(crate) columns: Option<std::collections::BTreeMap<adze_ir::SymbolId, usize>>,
@@ -84,21 +81,6 @@ impl Forest {
     #[doc(hidden)]
     pub fn reduction_rule(&self, id: u32) -> Option<adze_ir::RuleId> {
         self.reductions.get(id as usize).copied().flatten()
-    }
-
-    /// Whether any node has more than one derivation. Distinct parses can
-    /// also appear as separate roots.
-    #[doc(hidden)]
-    pub fn is_packed(&self) -> bool {
-        !self.packed.is_empty()
-    }
-
-    /// Children and rule of each derivation after the one reported by
-    /// [`ForestView::best_children`] and [`Self::reduction_rule`]. Every
-    /// derivation of a node covers the same span.
-    #[doc(hidden)]
-    pub fn later_derivations(&self, id: u32) -> &[(Vec<u32>, adze_ir::RuleId)] {
-        self.packed.get(&id).map_or(&[], Vec::as_slice)
     }
 
     /// Returns a read-only view of the parse forest.

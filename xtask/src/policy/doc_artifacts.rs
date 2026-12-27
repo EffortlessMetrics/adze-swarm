@@ -12,6 +12,7 @@
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use super::{SimpleCheckMode, workspace_root};
 
@@ -168,21 +169,13 @@ pub fn run(mode: &str) -> Result<()> {
             }
         }
 
-        // Link resolution
+        // Links name another artifact or a path in the repository.
         for link in &art.links_to {
-            if !all_ids.contains(link.as_str()) {
-                // Links can also be paths or external refs (not artifact IDs)
-                let link_path = root.join(link);
-                if !link_path.exists()
-                    && !link.starts_with("docs/")
-                    && !link.starts_with("policy/")
-                    && !link.starts_with("scripts/")
-                {
-                    warnings.push(format!(
-                        "artifact {} links_to '{}' which is not a known artifact ID or existing path",
-                        art.id, link
-                    ));
-                }
+            if !link_resolves(&root, &all_ids, link) {
+                errors.push(format!(
+                    "artifact {} links_to '{link}' which is not an artifact ID or existing path",
+                    art.id
+                ));
             }
         }
     }
@@ -219,5 +212,36 @@ pub fn run(mode: &str) -> Result<()> {
             errors.len(),
             POLICY_PATH
         )
+    }
+}
+
+fn link_resolves(root: &Path, ids: &BTreeSet<&str>, link: &str) -> bool {
+    ids.contains(link) || (!link.is_empty() && root.join(link).exists())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn broken_repository_links_do_not_resolve() {
+        let root = tempfile::tempdir().unwrap();
+        for path in ["docs", "policy", "scripts"] {
+            std::fs::create_dir(root.path().join(path)).unwrap();
+        }
+        std::fs::write(root.path().join("docs/real.md"), "").unwrap();
+        let ids = BTreeSet::from(["ADZE-SPEC-0001"]);
+
+        assert!(link_resolves(root.path(), &ids, "ADZE-SPEC-0001"));
+        assert!(link_resolves(root.path(), &ids, "docs/real.md"));
+        for broken in [
+            "docs/gone.md",
+            "policy/gone.toml",
+            "scripts/gone.sh",
+            "ADZE-SPEC-9999",
+            "",
+        ] {
+            assert!(!link_resolves(root.path(), &ids, broken), "{broken:?}");
+        }
     }
 }

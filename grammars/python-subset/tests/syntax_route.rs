@@ -151,7 +151,15 @@ fn raw_syntax_keeps_the_selected_engines_extra_policy() {
     let raw = selected(|| parse(source)).unwrap();
     let mut pending = vec![&raw];
     let mut spaces = Vec::new();
+    let mut assignment = None;
+    let mut empty = Vec::new();
     while let Some(node) = pending.pop() {
+        if node.kind() == "Assignment" {
+            assignment = Some(node.start_byte()..node.end_byte());
+        }
+        if node.start_byte() == node.end_byte() {
+            empty.push(node.start_byte());
+        }
         if node.is_extra() {
             spaces.push(node.start_byte()..node.end_byte());
         }
@@ -162,10 +170,14 @@ fn raw_syntax_keeps_the_selected_engines_extra_policy() {
         assert_eq!(span, 0..9);
         assert_eq!(spaces, [0..1, 1..2, 3..4, 5..6, 7..8, 8..9]);
     } else {
-        // The absent newline is empty and sits at the end of the input.
-        assert_eq!(span, 2..9);
+        // Streaming records no extra nodes. The absent statement terminator is
+        // an empty production, located at EOF after the skipped spaces, so it
+        // carries the enclosing span past the assignment.
+        assert_eq!(empty, [source.len()]);
+        assert_eq!(span, 2..source.len());
         assert!(spaces.is_empty());
     }
+    assert_eq!(assignment, Some(2..7));
     let document = selected(|| py::parse_document(source)).unwrap();
     assert_eq!(document.outcome(), ParseOutcome::Complete);
     assert_eq!(document.source_bytes(), source.as_bytes());

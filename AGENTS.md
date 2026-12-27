@@ -378,9 +378,9 @@ proof whose source, dependencies, configuration or integration composition chang
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `RUST_TEST_THREADS` | `2` | Test thread concurrency |
+| `RUST_TEST_THREADS` | `2` (Supported Proof: `4`) | Test thread concurrency |
 | `RAYON_NUM_THREADS` | `4` | Rayon thread pool size |
-| `CARGO_BUILD_JOBS` | `4` (CI: `2`) | Parallel build jobs |
+| `CARGO_BUILD_JOBS` | `4` (most CI: `2`; Supported Proof: `4`) | Parallel build jobs |
 | `TOKIO_WORKER_THREADS` | `2` | Tokio worker threads |
 | `ADZE_EMIT_ARTIFACTS` | unset | Set `true` to output generated grammar files |
 | `ADZE_LOG_PERFORMANCE` | unset | Enables GLR performance logging |

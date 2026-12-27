@@ -35,6 +35,20 @@ includes the cause. This matters when a dependency enables
 and rebuild to regenerate the modules. C-only consumers can continue
 using the compiled C parser.
 
+## Build only Rust parsers
+
+A build script that always generates Rust parsers can leave out the C
+generator, the C compiler driver and the command-line parser:
+
+```toml
+[build-dependencies]
+adze-tool = { version = "0.10.0", default-features = false, features = ["pure_rust_parsers"] }
+```
+
+Select Rust generation as described above. A build that asks for a C parser
+fails and names the missing `build_parsers` feature. C and C++ scanners need
+that feature too. The `adze-gen` command needs the `cli` feature.
+
 ## Inspect a build
 
 Run `ADZE_DEBUG_FILE=1 cargo build -vv` in a project that calls

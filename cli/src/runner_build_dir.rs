@@ -38,7 +38,7 @@ pub(crate) struct RunnerBuildDir {
     target: PathBuf,
     package: String,
     /// Shared while in use. Emptying the directory needs an exclusive lock.
-    _lock: File,
+    lock: File,
 }
 
 impl RunnerBuildDir {
@@ -126,7 +126,7 @@ impl RunnerBuildDir {
         Some(Self {
             target,
             package: format!("{package}-{:x}-{nanos:x}", std::process::id()),
-            _lock: lock,
+            lock,
         })
     }
 
@@ -187,6 +187,11 @@ impl Drop for RunnerBuildDir {
                 }
             }
         }
+        // Closing the file is not enough: a process another thread is starting
+        // can briefly hold a copy of it, and the lock with it.
+        if let Err(error) = self.lock.unlock() {
+            log::debug!("cannot unlock {}: {error}", self.target.display());
+        }
     }
 }
 
@@ -208,20 +213,39 @@ fn cargo_config_files() -> Vec<PathBuf> {
         .collect()
 }
 
-/// A file we cannot interpret, or one that includes other files, counts as
-/// setting the directory. Cargo then builds exactly where the user's own
-/// configuration says.
+/// Whether a file sets a key, or `None` for a file we cannot interpret or one
+/// that includes other files.
+fn config_sets(config: &Path, table: &str, key: &str) -> Option<bool> {
+    let config: toml::Table = std::fs::read_to_string(config).ok()?.parse().ok()?;
+    if config
+        .get(table)
+        .is_some_and(|table| table.get(key).is_some())
+    {
+        return Some(true);
+    }
+    (!config.contains_key("include")).then_some(false)
+}
+
+/// When in doubt the directory counts as set. Cargo then builds exactly where
+/// the user's own configuration says.
 fn may_set_target_dir(config: &Path) -> bool {
-    let Some(config) = std::fs::read_to_string(config)
-        .ok()
-        .and_then(|text| text.parse::<toml::Table>().ok())
-    else {
-        return true;
-    };
-    config.contains_key("include")
-        || config
-            .get("build")
-            .is_some_and(|build| build.get("target-dir").is_some())
+    config_sets(config, "build", "target-dir").unwrap_or(true)
+}
+
+/// Resolver 1 would also accept releases that need a newer compiler. Prefer
+/// ones that support the installed compiler, like the default for edition 2024,
+/// unless the user has chosen. That is only a preference, so apply it in doubt.
+pub(crate) fn rust_version_policy() -> Option<(OsString, OsString)> {
+    const VARIABLE: &str = "CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS";
+    let chosen = std::env::var_os(VARIABLE).is_some()
+        || cargo_config_files()
+            .iter()
+            .any(|path| sets_rust_version_policy(path));
+    (!chosen).then(|| (VARIABLE.into(), "fallback".into()))
+}
+
+fn sets_rust_version_policy(config: &Path) -> bool {
+    config_sets(config, "resolver", "incompatible-rust-versions").unwrap_or(false)
 }
 
 #[cfg(target_os = "linux")]
@@ -364,6 +388,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn test_only_an_explicit_rust_version_policy_counts_as_chosen() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = temp.path().join("config.toml");
+        for (text, expected) in [
+            ("", false),
+            ("[resolver]\n", false),
+            ("[resolver]\nincompatible-rust-versions = \"allow\"\n", true),
+            ("resolver.incompatible-rust-versions = \"fallback\"\n", true),
+            ("include = [\"other.toml\"]\n", false),
+            ("not toml", false),
+        ] {
+            std::fs::write(&config, text).unwrap();
+            assert_eq!(
+                super::sets_rust_version_policy(&config),
+                expected,
+                "{text:?}"
+            );
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn test_noexec_mount_is_refused() {
@@ -446,6 +491,17 @@ mod tests {
         drop(claim(root.path(), 1 << 20).unwrap());
         assert_eq!(super::tree_bytes(&target), 1);
         assert!(super::accepts_files(&target.join("absent")).is_err());
+    }
+
+    #[test]
+    fn test_finished_run_unlocks_even_if_another_process_inherited_the_file() {
+        let root = tempfile::tempdir().unwrap();
+        let claimed = claim(root.path(), 10).unwrap();
+        let home = claimed.target.parent().unwrap().to_owned();
+        let _inherited = claimed.lock.try_clone().unwrap();
+        drop(claimed);
+        let next = std::fs::File::open(home.join("lock")).unwrap();
+        next.try_lock().unwrap();
     }
 
     #[test]

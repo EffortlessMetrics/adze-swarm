@@ -40,7 +40,11 @@ impl ExternalScanner for Indentation {
         while let Some(b' ' | b'\n') = lexer.lookahead() {
             lexer.advance(1);
         }
-        let column = if lexer.is_eof() { 0 } else { lexer.column() as u8 };
+        let column = if lexer.is_eof() {
+            0
+        } else {
+            lexer.column() as u8
+        };
         let current = self.columns.last().copied().unwrap_or(0);
         if valid[INDENT] && column > current {
             self.columns.push(column);
@@ -196,7 +200,10 @@ fn outline(statements: &[forked::Statement]) -> String {
 fn each_glr_branch_keeps_its_scanner_state() {
     for (source, expected) in [
         ("a", "a"),
-        ("@a+b+c\n  d+e+f\n  @g\n    h\ni+j+k\n", "a+b+c(d+e+f g(h)) i+j+k"),
+        (
+            "@a+b+c\n  d+e+f\n  @g\n    h\ni+j+k\n",
+            "a+b+c(d+e+f g(h)) i+j+k",
+        ),
         ("@a+b # one\n  c+d+e# two\nf # end", "a+b(c+d+e) f"),
         ("@a\n  @b+c+d\n    e+f+g", "a(b+c+d(e+f+g))"),
     ] {

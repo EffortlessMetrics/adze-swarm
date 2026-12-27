@@ -1,10 +1,6 @@
 //! Cross-check LR(1) conflict reporting against the parses that survive EOF.
 //! Left recursion alone does not make a grammar ambiguous.
 
-#[path = "support/trees.rs"]
-mod trees;
-use trees::trees;
-
 use adze_glr_core::{
     Driver, FirstFollowSets, Forest, ParseTable, build_lr1_automaton,
     conflict_inspection::{ConflictType, count_conflicts},
@@ -78,11 +74,11 @@ fn test_ambiguous_expr_lr1_construction() -> TestResult {
     let forest = parse(&table, &["NUMBER", "OP", "NUMBER", "OP", "NUMBER"])?;
     let view = forest.view();
     let mut split_points = Vec::new();
-    for tree in trees(&forest) {
-        let [binary] = tree.children(tree.root) else {
+    for &root in view.roots() {
+        let [binary] = view.best_children(root) else {
             return Err("expected an expression wrapping a binary operation".into());
         };
-        let [left, operator, right] = tree.children(*binary) else {
+        let [left, operator, right] = view.best_children(*binary) else {
             return Err("expected both operands around an operator".into());
         };
         assert_eq!(view.kind(*operator), u32::from(op.0));

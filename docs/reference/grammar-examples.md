@@ -77,6 +77,8 @@ cargo test --locked --manifest-path examples/cookbook/Cargo.toml --lib arithmeti
 
 ## Complex grammars
 
+- For a language with functions, statements and a full set of operators, run
+  the [mini-language example](../../examples/comprehensive/README.md).
 - For lists nested in a record, follow the [configuration recipe](parser-cookbook.md#object-like-records).
 - For an editable application, start with the [configuration sample](../../samples/config-dsl/README.md).
 - For syntax and source ranges even when typed conversion fails, use

@@ -84,11 +84,10 @@ Low-level byte parsing accepts binary input without checking UTF-8.
 
 For a configuration error, check that the language and mode table came
 from the same build. A capacity refusal can occur on valid input. In the
-200-operand example the LR-only profile accepts a right-nested expression.
-Streaming GLR refuses at byte 369 without running a converter.
+twelve-operand example the LR-only profile accepts a right-nested expression.
+Streaming GLR refuses at byte 15 without running a converter.
 `Driver::active_stack_limit_failure()` returns the checkpoint and bound
-until the next parse starts on that driver. See
-[how the driver shares stacks](#shared-stacks-and-capacity). The raw driver keeps its
+until the next parse starts on that driver. The raw driver keeps its
 existing `GlrError` variants.
 
 If the driver reports an inconsistent reduction, verify that the rules
@@ -115,29 +114,6 @@ parsing in separate Cargo invocations, plus streaming depth and native
 failure tests. To rerun those checks alone, use
 `bash scripts/check-generated-views.sh`. Each suite requires its named
 passes, including the LR-only control and serialized GLR diagnostics.
-
-### Shared stacks and capacity
-
-The streaming driver keeps its live parses in one graph. Two parses in the
-same parser state at the same input position share a stack top, unless their
-external scanner states differ. Later actions depend on nothing else, so
-sharing drops no parse and adds none. Different derivations between the same
-two graph vertices with the same symbol and span become alternatives of one
-forest node. `ForestView::best_children` reports the first of them and
-`Forest::later_derivations` the rest. The streaming adapter compares them all.
-
-A grammar such as `Expr + Expr` with no precedence has one tree per way to
-bracket the operands. The driver keeps them in space that grows with the
-cube of the operand count, instead of one stack for each. Two bounds remain:
-
-- `Driver::MAX_ACTIVE_STACKS` (1,024) limits the different parser states
-  live at one position. It depends on the grammar more than on input length.
-- `Driver::MAX_SHARED_LINKS` (1,048,576) limits the extra links and
-  derivations that one parse retains. Unambiguous input uses none. The
-  `Expr + Expr` example reaches it at the 185th operand.
-
-`GlrStackLimit { limit }` carries whichever bound was reached. Declaring
-precedence and associativity removes the ambiguity and the cost.
 
 ### Streaming rule identity and selected roots
 
@@ -487,8 +463,9 @@ run the single-package commands below separately.
 
 The raw syntax tree keeps the selected engine's whitespace policy. For
 `"  x = 1  "` the LR root spans bytes `0..9` and includes six extras.
-Streaming GLR skips the extras and returns `2..9`. The absent newline at the
-end is an empty reduction, which sits at the end of the input.
+Streaming GLR skips the extras. The assignment spans `2..7`. The absent
+statement terminator is an empty production at EOF, so the root spans
+`2..9`.
 Use `document.source_bytes()` to retain the full input in both profiles.
 
 The advisory grammar allows a missing final newline. The syntax adapter
