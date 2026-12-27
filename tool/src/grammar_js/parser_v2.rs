@@ -31,6 +31,7 @@ pub fn parse_grammar_js_v2(content: &str) -> Result<GrammarJs> {
 }
 
 pub(super) struct GrammarSource<'a> {
+    exported: bool,
     pub(super) body: std::borrow::Cow<'a, str>,
     preamble: std::borrow::Cow<'a, str>,
     constants: Vec<usize>,
@@ -49,7 +50,145 @@ impl GrammarSource<'_> {
 /// The file builder may try either importer. Share lexical boundaries and
 /// scanner ordinals so a retry cannot change the meaning of a declaration.
 pub(super) fn grammar_source(content: &str) -> Result<GrammarSource<'_>> {
-    let declaration = Regex::new(r"^module\.exports\s*=\s*grammar\s*\(\s*")?;
+    grammar_declaration(content, false)
+}
+
+pub(super) fn legacy_inline_grammar(content: &str) -> Result<Option<GrammarJs>> {
+    if !content.contains("inline") {
+        return Ok(None);
+    }
+    // Strip comments at token boundaries before matching the legacy
+    // header. A comment around the dot or assignment must not turn an
+    // export into an unrelated fragment. Keep original byte positions.
+    let mut comments = Vec::new();
+    ImprovedGrammarJsParser::scan_until(content, true, |_, _| false, |span| comments.push(span))?;
+    let clean = blank_comments(content, comments)?;
+    let source = grammar_declaration(&clean, true)?;
+    let (sole, mut selected) = legacy_inline_object(&source.body)?;
+    let argument = source.body.trim();
+    let exported = ungroup(argument.strip_suffix(',').unwrap_or(argument));
+    if source.exported && selected.is_some_and(|candidate| candidate != exported) {
+        bail!("computed inline grammar, pass a single object literal directly to grammar(...)");
+    }
+    // Select the direct argument or its exact binding first. Properties
+    // of unrelated preamble objects belong to those objects. The legacy
+    // regex reader must never mine their names, rules or role lists.
+    if selected.is_none() && source.preamble.contains("inline") {
+        if sole == Some(exported) {
+            selected = sole;
+        } else if let Some(value) = legacy_binding(&source, exported)? {
+            let (sole, declared) = legacy_inline_object(value)?;
+            if sole == Some(value) {
+                selected = sole;
+            } else if declared.is_some() || legacy_inline_object(&source.preamble)?.1.is_some() {
+                bail!("expected one direct inline grammar object for const {exported}");
+            }
+        } else if legacy_inline_object(&source.preamble)?.1.is_some() {
+            bail!("indirect inline grammar requires the name of a single const object");
+        }
+    }
+    let Some(body) = selected else {
+        return Ok(None);
+    };
+    ImprovedGrammarJsParser::new(body)?
+        .parse_grammar_object(body)
+        .map(Some)
+}
+
+// A legacy constant reference is static only when the exported
+// identifier exactly names one top-level direct initializer.
+fn legacy_binding<'a>(source: &'a GrammarSource<'_>, exported: &str) -> Result<Option<&'a str>> {
+    let binding = Regex::new(&format!(r"^const\s+({IDENTIFIER})\s*=\s*"))?;
+    let mut result = None;
+    for start in source.constants() {
+        let Some(captures) = binding.captures(start) else {
+            continue;
+        };
+        if captures.get(1).is_none_or(|m| m.as_str() != exported) {
+            continue;
+        }
+        let value = start
+            .get(captures.get(0).context("missing inline binding")?.end()..)
+            .context("invalid inline binding boundary")?;
+        let (initializer, _) = next_statement(value)?;
+        if result.replace(ungroup(initializer)).is_some() {
+            bail!("expected one direct inline grammar object for const {exported}");
+        }
+    }
+    Ok(result)
+}
+
+// Grouping may surround a whole identifier or literal, never a call.
+// The surrounding delimiter scan has already verified balance. Compare
+// the entire remainder with the selected binding or object below.
+fn ungroup(mut text: &str) -> &str {
+    text = text.trim();
+    while let Some(inner) = text.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+        text = inner.trim();
+    }
+    text
+}
+
+fn legacy_inline_object(body: &str) -> Result<(Option<&str>, Option<&str>)> {
+    // The corpus reader accepts grammar objects inside different wrappers,
+    // including parentheses and named calls. Locate complete objects rather
+    // than treating an occurrence in a literal, comment or nested rule as
+    // an outer declaration. The scanner skips quotes and regex classes.
+    let mut ranges = Vec::new();
+    let mut braces = Vec::new();
+    ImprovedGrammarJsParser::scan_tokens(
+        body,
+        true,
+        |_, _| false,
+        |_| {},
+        |byte, ch| match ch {
+            '{' => braces.push(byte),
+            '}' => {
+                if let Some(start) = braces.pop()
+                    && braces.is_empty()
+                {
+                    ranges.push(start..=byte);
+                }
+            }
+            _ => {}
+        },
+    )?;
+    let mut objects = 0usize;
+    let mut sole = None;
+    let mut object = None;
+    for range in ranges {
+        let candidate = body.get(range).context("invalid legacy object boundary")?;
+        if !candidate.contains("name") && !candidate.contains("rules") {
+            continue;
+        }
+        let named = property(candidate, "name")?.is_some();
+        let rules = property(candidate, "rules")?.is_some();
+        if named && rules {
+            objects += 1;
+            sole = Some(candidate);
+        }
+        if (named || rules) && property(candidate, "inline")?.is_some() {
+            let declarations = inline_rules(candidate)?;
+            if !named || !rules {
+                bail!("inline requires a grammar name and rules object");
+            }
+            if !declarations.is_empty() {
+                object = Some(candidate);
+            }
+        }
+    }
+    if object.is_some() && objects != 1 {
+        bail!("ambiguous legacy inline declaration, use a single module.exports = grammar(...)");
+    }
+    Ok((sole.filter(|_| objects == 1), object))
+}
+
+fn grammar_declaration(content: &str, fragment: bool) -> Result<GrammarSource<'_>> {
+    let declaration = Regex::new(if fragment {
+        r"^module\s*\.\s*exports\s*=\s*grammar\s*\(\s*"
+    } else {
+        r"^module\.exports\s*=\s*grammar\s*\(\s*"
+    })?;
     let mut start = None;
     let mut constants = Vec::new();
     let mut comments = Vec::new();
@@ -76,6 +215,14 @@ pub(super) fn grammar_source(content: &str) -> Result<GrammarSource<'_>> {
         },
         |span| comments.push(span),
     )?;
+    if start.is_none() && fragment {
+        return Ok(GrammarSource {
+            exported: false,
+            body: blank_comments(content, comments)?,
+            preamble: std::borrow::Cow::Borrowed(""),
+            constants: vec![],
+        });
+    }
     let start = start.context("Could not find module.exports = grammar(...) pattern")?;
     let preamble = blank_comments(
         content
@@ -90,6 +237,7 @@ pub(super) fn grammar_source(content: &str) -> Result<GrammarSource<'_>> {
     let end = ImprovedGrammarJsParser::scan_boundary(body, ')', |span| comments.push(span))?;
     let body = body.get(..end).context("Invalid grammar end")?;
     Ok(GrammarSource {
+        exported: true,
         body: blank_comments(body, comments)?,
         preamble,
         constants,
@@ -192,6 +340,91 @@ pub(super) fn grammar_name(body: &str) -> Result<String> {
         bail!("Expected a nonempty grammar name")
     }
     Ok(name)
+}
+
+fn declaration_rows<'a>(body: &'a str, role: &str) -> Result<&'a str> {
+    let Some(value) = property(body, role)? else {
+        return Ok("");
+    };
+    value
+        .strip_prefix('$')
+        .map(str::trim_start)
+        .and_then(|s| s.strip_prefix("=>"))
+        .map(str::trim_start)
+        .and_then(|s| s.strip_prefix('['))
+        .and_then(|s| s.strip_suffix(']'))
+        .with_context(|| format!("{role} must be a $ => [...] declaration"))
+}
+
+fn row_items<'a>(mut rows: &'a str, role: &str) -> Result<Vec<&'a str>> {
+    let mut items = Vec::new();
+    while !rows.trim_start().is_empty() {
+        let index = items.len();
+        let (entry, tail) = next_entry(rows).with_context(|| format!("invalid {role}[{index}]"))?;
+        if entry.is_empty() {
+            bail!("missing {role}[{index}]")
+        }
+        items.push(entry);
+        rows = tail;
+    }
+    Ok(items)
+}
+
+fn references(rows: &str, role: &str) -> Result<Vec<String>> {
+    let reference = reference_matcher()?;
+    row_items(rows, role)?
+        .into_iter()
+        .enumerate()
+        .map(|(i, entry)| {
+            let name = reference
+                .captures(entry)
+                .and_then(|c| c.get(1))
+                .with_context(|| format!("{role}[{i}] must name a rule ($.rule)"))?;
+            Ok(name.as_str().to_owned())
+        })
+        .collect()
+}
+
+/// The file builder may retry with V2. Both readers must consume the
+/// entire outer declaration or report the same unrepresentable member.
+pub(super) fn inline_rules(body: &str) -> Result<Vec<String>> {
+    references(declaration_rows(body, "inline")?, "inline")
+}
+
+/// A nested string can look like a role declaration. Resolve every role
+/// that could reserve an inline rule from the same outer object. Keep
+/// the older importers unchanged when no substitution was requested.
+pub(super) fn inline_roles(
+    body: &str,
+    grammar: &mut GrammarJs,
+    parse_extras: impl FnOnce(&str) -> Result<Vec<Rule>>,
+) -> Result<()> {
+    grammar.supertypes = references(declaration_rows(body, "supertypes")?, "supertypes")?;
+    grammar.extras = parse_extras(declaration_rows(body, "extras")?)?;
+    for role in ["conflicts", "precedences"] {
+        for group in row_items(declaration_rows(body, role)?, role)? {
+            let rows = group
+                .strip_prefix('[')
+                .and_then(|g| g.strip_suffix(']'))
+                .with_context(|| format!("expected an array inside {role}"))?;
+            if role == "conflicts" {
+                grammar.conflicts.push(references(rows, role)?);
+            } else {
+                for entry in row_items(rows, role)? {
+                    // The named-precedence reader understands literal names
+                    // and levels. A $.rule is a different, positional role.
+                    if entry.starts_with(['\'', '"']) {
+                        quoted_value(entry)?;
+                    } else if entry.parse::<i32>().is_err() {
+                        bail!(
+                            "cannot combine inline declarations with precedence reference {entry}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn word_token(body: &str) -> Result<Option<String>> {
@@ -348,41 +581,25 @@ impl<'a> ImprovedGrammarJsParser<'a> {
         grammar.word = word_token(content)?;
 
         // Extract inline rules
-        grammar.inline = self.extract_inline_rules(content);
+        grammar.inline = inline_rules(content)?;
 
-        // Extract conflicts
-        grammar.conflicts = self.extract_conflicts(content);
-
-        // Extract extras
-        grammar.extras = self.extract_extras(content)?;
-
-        // Extract externals
+        if grammar.inline.is_empty() {
+            grammar.conflicts = self.extract_conflicts(content);
+            grammar.extras = self.extract_extras(content)?;
+            grammar.precedences = self.extract_precedences(content);
+            grammar.supertypes = self.extract_supertypes(content);
+        } else {
+            inline_roles(content, &mut grammar, |rows| self.parse_rule_array(rows))?;
+            grammar.precedences =
+                self.parse_precedences_array(declaration_rows(content, "precedences")?);
+        }
         grammar.externals = externals(content)?;
-
-        // Extract precedences
-        grammar.precedences = self.extract_precedences(content);
-
-        // Extract supertypes
-        grammar.supertypes = self.extract_supertypes(content);
 
         // Extract rules
         grammar.rules = rules(content, |body| self.parse_rule(body))?;
         super::infer_imported_compiler_identity(&mut grammar);
 
         Ok(grammar)
-    }
-
-    fn extract_inline_rules(&self, content: &str) -> Vec<String> {
-        // Match inline: $ => [$.rule1, $.rule2, ...]
-        if let Ok(inline_regex) = Regex::new(r#"inline:\s*\$\s*=>\s*\[([^\]]+)\]"#) {
-            if let Some(caps) = inline_regex.captures(content) {
-                self.parse_symbol_array(&caps[1])
-            } else {
-                Vec::new()
-            }
-        } else {
-            Vec::new()
-        }
     }
 
     fn extract_conflicts(&self, content: &str) -> Vec<Vec<String>> {
@@ -972,13 +1189,24 @@ impl<'a> ImprovedGrammarJsParser<'a> {
     fn scan_until(
         content: &str,
         preamble: bool,
+        found: impl FnMut(usize, char) -> bool,
+        comment: impl FnMut(std::ops::Range<usize>),
+    ) -> Result<usize> {
+        Self::scan_tokens(content, preamble, found, comment, |_, _| {})
+    }
+
+    fn scan_tokens(
+        content: &str,
+        preamble: bool,
         mut found: impl FnMut(usize, char) -> bool,
         mut comment: impl FnMut(std::ops::Range<usize>),
+        mut observe: impl FnMut(usize, char),
     ) -> Result<usize> {
         let mut expected = Vec::new();
         let mut position = Position::Statement;
         let mut chars = content.char_indices().peekable();
         while let Some((byte, ch)) = chars.next() {
+            observe(byte, ch);
             if expected.is_empty() && position != Position::Property && found(byte, ch) {
                 return Ok(byte);
             }

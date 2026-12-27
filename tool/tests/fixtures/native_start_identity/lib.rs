@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod inline_rules;
 #[cfg(all(test, feature = "selected-trees"))]
 mod selected;
 #[cfg(all(test, feature = "glr"))]

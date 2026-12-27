@@ -199,6 +199,51 @@ impl GrammarJsConverter {
         self.grammar_js
             .validate()
             .context("grammar.js source validation failed")?;
+        if !self.grammar_js.inline.is_empty() {
+            let declared: HashSet<_> = self.grammar_js.inline.iter().collect();
+            // A conversion may lower a rank into a helper or discard a
+            // nested dynamic rank. Refuse it while the source still
+            // identifies the declaration that would have disappeared.
+            for (name, rule) in &self.grammar_js.rules {
+                if !declared.contains(name) {
+                    continue;
+                }
+                let mut pending = vec![rule];
+                while let Some(item) = pending.pop() {
+                    match item {
+                        JsRule::Prec { .. }
+                        | JsRule::PrecLeft { .. }
+                        | JsRule::PrecRight { .. }
+                        | JsRule::PrecDynamic { .. } => {
+                            anyhow::bail!(
+                                "cannot inline '{name}' without losing its precedence or associativity"
+                            );
+                        }
+                        JsRule::Choice { members } | JsRule::Seq { members } => {
+                            pending.extend(members)
+                        }
+                        JsRule::Field { content, .. }
+                        | JsRule::Alias { content, .. }
+                        | JsRule::Repeat { content }
+                        | JsRule::Repeat1 { content }
+                        | JsRule::Optional { value: content }
+                        | JsRule::ImmediateToken { content }
+                        | JsRule::Token { content } => pending.push(content),
+                        JsRule::Pattern { .. }
+                        | JsRule::String { .. }
+                        | JsRule::Symbol { .. }
+                        | JsRule::Blank => {}
+                    }
+                }
+            }
+            for extra in &self.grammar_js.extras {
+                if let JsRule::Symbol { name } = extra
+                    && declared.contains(name)
+                {
+                    anyhow::bail!("cannot inline '{name}' because it is an extra");
+                }
+            }
+        }
         eprintln!(
             "DEBUG converter.convert: Starting conversion for grammar '{}'",
             self.grammar_js.name
@@ -255,9 +300,11 @@ impl GrammarJsConverter {
 
         // Handle inline rules
         for inline in &self.grammar_js.inline {
-            if let Some(&symbol_id) = self.symbol_names.get(inline) {
-                grammar.inline_rules.push(symbol_id);
-            }
+            let symbol_id = self
+                .symbol_names
+                .get(inline)
+                .with_context(|| format!("inline rule '{inline}' has no syntax identity"))?;
+            grammar.inline_rules.push(*symbol_id);
         }
 
         // Handle conflicts
