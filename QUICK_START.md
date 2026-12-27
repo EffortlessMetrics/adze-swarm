@@ -51,11 +51,12 @@ The generated `build.rs` generates the parser at build time:
 ```rust
 use std::path::PathBuf;
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo::rustc-check-cfg=cfg(adze_unsafe_attrs)");
     println!("cargo:rerun-if-changed=src/lib.rs");
     println!("cargo:rerun-if-changed=src/grammar.rs");
-    adze_tool::build_parsers(&PathBuf::from("src/lib.rs"));
+    adze_tool::try_build_parsers(&PathBuf::from("src/lib.rs"))?;
+    Ok(())
 }
 ```
 

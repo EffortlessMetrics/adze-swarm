@@ -75,64 +75,96 @@ fn alias_inline_patterns(decl: &syn::ItemEnum, grammar: &mut Value) -> crate::To
     Ok(())
 }
 
-pub(crate) fn compile_grammar(grammar: Value, options: &BuildParserOptions) {
-    let grammar_str = serde_json::to_string(&grammar).unwrap();
-    emit_grammar_json_if_requested(&grammar, options.emit_artifacts);
+pub(super) fn compile_or_panic(
+    root_file: &std::path::Path,
+    build: super::CBuild,
+    options: &BuildParserOptions,
+) {
+    if let Err(error) = compile_all(root_file, build, options) {
+        panic!("{error:#}");
+    }
+}
 
+pub(super) fn compile_all(
+    root_file: &std::path::Path,
+    build: super::CBuild,
+    options: &BuildParserOptions,
+) -> anyhow::Result<()> {
+    use anyhow::Context;
+    for grammar in &build.grammars {
+        compile_grammar(grammar, options).with_context(|| {
+            let name = grammar
+                .get("name")
+                .and_then(|name| name.as_str())
+                .unwrap_or("<unnamed>");
+            format!(
+                "adze: failed to build C parser for {name} from {}",
+                root_file.display()
+            )
+        })?;
+    }
+    if let Some(reason) = build.rust_failure {
+        for grammar in &build.grammars {
+            let name = grammar
+                .get("name")
+                .and_then(Value::as_str)
+                .context("missing grammar name after C generation")?;
+            super::pure_rust::invalidate_stale_module(&options.out_dir, name, &reason)
+                .with_context(|| {
+                    format!(
+                        "invalidating Rust output for {name} from {} after {reason}",
+                        root_file.display()
+                    )
+                })?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn compile_grammar(grammar: &Value, options: &BuildParserOptions) -> anyhow::Result<()> {
+    use anyhow::Context;
+
+    let grammar_str = serde_json::to_string(grammar).context("encoding C grammar")?;
+    if options.emit_artifacts {
+        eprintln!(
+            "Generated grammar JSON:\n{}",
+            serde_json::to_string_pretty(grammar)?
+        );
+    }
+
+    // Diagnostic copies are best effort. Never report that a failed dump
+    // contains this invocation's grammar.
     let dump_path = artifacts::dump_path(options);
-    let _ = std::fs::write(&dump_path, &grammar_str);
-
+    let dump = std::fs::write(&dump_path, &grammar_str);
     let (grammar_name, grammar_c) =
-        generate_c_parser(&grammar_str, options.emit_artifacts, &dump_path);
+        generate_parser_for_grammar(&grammar_str, GENERATED_SEMANTIC_VERSION).with_context(
+            || {
+                let location = match dump {
+                    Ok(()) => format!("grammar JSON at {}", dump_path.display()),
+                    Err(error) => format!("could not write {}: {error}", dump_path.display()),
+                };
+                format!("Tree-sitter C generation failed ({location})")
+            },
+        )?;
+    let named_path = dump_path.with_file_name(format!("grammar_{grammar_name}.json"));
+    let _ = std::fs::write(named_path, grammar_str);
+
     let artifacts =
-        artifacts::GrammarArtifacts::create(&grammar_name, &grammar, &grammar_c, options);
-    let sysroot_dir = sysroot::write_wasm_sysroot_if_needed(&artifacts.dir);
+        artifacts::GrammarArtifacts::create(&grammar_name, grammar, &grammar_c, options)?;
+    let sysroot_dir = sysroot::write_wasm_sysroot_if_needed(&artifacts.dir)?;
 
     let mut c_config = cc::Build::new();
     configure_c_compiler(&mut c_config, &artifacts.dir, &sysroot_dir);
     scanner::add_first_available_scanner(&mut c_config, &artifacts.dir);
 
-    c_config.compile(&library_name(&grammar_name));
+    c_config
+        .try_compile(&library_name(&grammar_name))
+        .context("compiling generated parser.c")?;
     // Only our grammar has the generated source_file wrapper. Other
     // Tree-sitter languages in this crate may own that node themselves.
     let key = adze_common::generated_c_wrapper_key(&grammar_name);
     println!("cargo:rustc-env={key}=1");
-}
-
-fn emit_grammar_json_if_requested(grammar: &Value, emit_artifacts: bool) {
-    if emit_artifacts {
-        eprintln!(
-            "Generated grammar JSON:\n{}",
-            serde_json::to_string_pretty(grammar).unwrap()
-        );
-    }
-}
-
-fn generate_c_parser(
-    grammar_str: &str,
-    emit_artifacts: bool,
-    dump_path: &std::path::Path,
-) -> (String, String) {
-    match generate_parser_for_grammar(grammar_str, GENERATED_SEMANTIC_VERSION) {
-        Ok(result) => {
-            let named_path = dump_path.with_file_name(format!("grammar_{}.json", result.0));
-            let _ = std::fs::write(named_path, grammar_str);
-            result
-        }
-        Err(e) => {
-            eprintln!("ERROR: Tree-sitter C generation failed for grammar");
-            eprintln!("  Error: {}", e);
-            eprintln!(
-                "  Hint: Ensure tree-sitter CLI >= 0.22 is on PATH (run `tree-sitter --version`)"
-            );
-            eprintln!("  Hint: Check that the grammar JSON is valid");
-            if emit_artifacts {
-                eprintln!("  Debug: See generated grammar JSON above");
-            }
-            eprintln!("  Debug: Wrote grammar JSON to {}", dump_path.display());
-            panic!("C backend parser generation failed: {}", e);
-        }
-    }
+    Ok(())
 }
 
 fn configure_c_compiler(
@@ -157,4 +189,42 @@ fn library_name(grammar_name: &str) -> String {
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_generation_never_claims_an_unwritten_diagnostic_dump() {
+        let root = tempfile::tempdir().unwrap();
+        let options = BuildParserOptions {
+            out_dir: root.path().display().to_string(),
+            emit_artifacts: false,
+            use_pure_rust: false,
+        };
+        let dump = artifacts::dump_path(&options);
+        let grammar = serde_json::json!({
+            "name": "broken",
+            "rules": {"source_file": {"type":"SYMBOL","name":"missing_rule"}}
+        });
+        std::fs::create_dir(&dump).unwrap();
+        let failed = compile_grammar(&grammar, &options).unwrap_err();
+        let message = format!("{failed:#}");
+        assert!(
+            message.contains("Tree-sitter C generation failed"),
+            "{message}"
+        );
+        assert!(message.contains("missing_rule"), "{message}");
+        assert!(
+            message.contains(&format!("could not write {}", dump.display())),
+            "{message}"
+        );
+        assert!(!message.contains("grammar JSON at"), "{message}");
+
+        std::fs::remove_dir(&dump).unwrap();
+        let saved = compile_grammar(&grammar, &options).unwrap_err();
+        assert!(format!("{saved:#}").contains(&format!("grammar JSON at {}", dump.display())));
+        assert_eq!(std::fs::read_to_string(dump).unwrap(), grammar.to_string());
+    }
 }

@@ -68,11 +68,26 @@ Expect one pass from each command. The first checks the
 checks native byte ranges and text. For example, `日本語` occupies bytes
 `30..39` and `True` is a `TrueLiteral` at `25..29`.
 
-These checks use [the harness](src/lib.rs). As with JavaScript and Go,
-a parse error fails the strict comparisons for `tests::python_empty_golden`,
-`tests::python_simple_golden` and `tests::python_unicode_golden`.
-The remaining Python fixtures (`deeply_nested.py`, `long_expression.py`
-and `syntax_error.py`) can report `GOLDEN SKIP [parse-failed]` and still
+### Check nested Python lists
+
+```sh
+cargo test --locked -p adze-golden-tests --lib --features python-grammar tests::python_deeply_nested_golden -- --exact --nocapture
+cargo test --locked -p adze-golden-tests --lib --features python-grammar tests::python_nested_list_native_ranges -- --exact
+cargo test --locked -p adze-python --test syntax_route delimited:: -- --nocapture
+```
+
+The first command compares [the saved tree](python/expected/deeply_nested.sexp).
+It quotes the anonymous contents of the outer list. The second checks all
+five list ranges and the `+` at bytes `343..344` in the native tree. Expect
+one test from each. The last command runs four checks on the Python subset,
+including the typed values of `i + j` and `return x` in the original
+[fixture](python/fixtures/deeply_nested.py). This example does not establish
+general Python indentation support.
+
+The [harness](src/lib.rs) fails on parse errors for the empty, simple,
+Unicode and deeply nested Python comparisons. The remaining Python
+fixtures (`long_expression.py` and `syntax_error.py`) can report
+`GOLDEN SKIP [parse-failed]` and still
 return success. Record those as skips. After a successful parse, a missing
 or different hash fails the comparison in either mode.
 

@@ -126,13 +126,14 @@ Add the external scanner library to your `build.rs`:
 
 ```rust
 // build.rs
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Link to Tree-sitter external scanner
     println!("cargo:rustc-link-lib=tree-sitter-python");
     println!("cargo:rustc-link-search=native=/path/to/tree-sitter-python/lib");
     
     // Build adze parser
-    adze_tool::build_parsers(&["src/grammar.rs"]).expect("Failed to build parser");
+    adze_tool::try_build_parsers(std::path::Path::new("src/grammar.rs"))?;
+    Ok(())
 }
 ```
 

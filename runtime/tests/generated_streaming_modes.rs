@@ -380,13 +380,8 @@ fn incomplete_parameters_report_physical_eof_without_an_ast() {
     // invented identifier at 9..9 as a "recovered" module. Check content.
     let name = r"/[\p{XID_Start}_][\p{XID_Continue}_]*/";
     for (source, at, outcome, expected, missing) in [
-        (
-            "def foo(\n",
-            9,
-            ParseOutcome::Failed,
-            vec![")", name, "whitespace"],
-            1,
-        ),
+        // Grammar extras cannot satisfy a missing parameter or close token.
+        ("def foo(\n", 9, ParseOutcome::Failed, vec![")", name], 1),
         ("def foo(\n)", 10, ParseOutcome::Recovered, vec![":"], 3),
         ("def foo(\n):", 11, ParseOutcome::Recovered, vec![name], 2),
         (
