@@ -60,7 +60,14 @@ pub(super) fn legacy_inline_grammar(content: &str) -> Result<Option<GrammarJs>> 
         return Ok(None);
     }
     let source = grammar_declaration(content, true)?;
-    let body = source.body.trim_end().trim_end_matches(';').trim_end();
+    let mut body = source.body.trim().trim_end_matches(';').trim_end();
+    // A legacy object can be wrapped as an expression. The declaration
+    // scanner has already checked delimiters and blanked actual comments.
+    // Use the same object for preflight and parsing, including when only
+    // the name, a rule or a comment contains the word "inline".
+    while let Some(inner) = body.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+        body = inner.trim();
+    }
     if inline_rules(body)?.is_empty() {
         return Ok(None);
     }

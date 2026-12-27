@@ -377,6 +377,46 @@ fn an_unrelated_word_in_a_legacy_fragment_does_not_require_an_export() {
 }
 
 #[test]
+fn parenthesized_legacy_objects_keep_inline_independent_of_incidental_text() {
+    let base = r#"({
+        name: 'inline_example',
+        rules: {
+            source_file: $ => 'x'
+        }
+    });"#;
+    for (text, expected) in [
+        (base.to_owned(), "inline_example"),
+        (base.replace("inline_example", "example"), "example"),
+        (
+            base.replace("inline_example", "example")
+                .replace("'x'", "'inline'"),
+            "example",
+        ),
+        (
+            format!("/* ) */ ( {} ); // inline", base.trim_end_matches(';')),
+            "inline_example",
+        ),
+    ] {
+        let parsed = adze_tool::parse_grammar_js(&text).unwrap();
+        assert_eq!(parsed.name, expected);
+        assert!(parsed.rules.contains_key("source_file"));
+        assert!(parsed.inline.is_empty());
+    }
+}
+
+#[test]
+fn parenthesized_legacy_inline_is_checked_before_fallback() {
+    let declaration = r#"((/* grammar */ {name:'example',inline:$=>[$.letter],rules:{source_file:$=>$.letter,letter:$=>')'}} )); // footer"#;
+    let parsed = adze_tool::parse_grammar_js(declaration).unwrap();
+    assert_eq!(parsed.inline, ["letter"]);
+    for wrong in ["$.letter, 42", "'letter'", "$.letter,, $.letter"] {
+        let input = declaration.replace("$.letter]", &format!("{wrong}]"));
+        let err = adze_tool::parse_grammar_js(&input).expect_err("malformed inline list");
+        assert!(format!("{err:#}").contains("inline"), "{err:#}");
+    }
+}
+
+#[test]
 fn an_unused_declaration_does_not_erase_an_invalid_reference() {
     use adze_ir::{Symbol, SymbolId};
     let old_dir = tempfile::tempdir().unwrap();
