@@ -5,7 +5,7 @@ source_issue = "issue:928"
 design_reference = "ADZE-SPEC-0012#streaming-glr"
 change_class = "behavior_change"
 claim_boundary = "Let a stack of the streaming driver read a shorter operator than the others at one position, such as `>` in `>>`. All other stacks share one token. Join stacks again when they reach one position in one state. Recover from all stacks when none can use its token."
-non_goals = ["No change to longest match or lexical priority within one lex mode, zero-width scanner tokens, recovery policy, generated tables, the legacy GLR parser, incremental parsing or support tiers."]
+non_goals = ["No change to longest match or lexical priority within one lex mode, zero-width scanner tokens, recovery policy, tables of grammars without tokens that end in a shorter operator, the legacy GLR parser, incremental parsing or support tiers."]
 return_conditions = ["Repeat the comparison with separate stacks and the generated nested generics test after changing token selection, lex modes or the order in which stacks advance."]
 owned_seams = [
     "glr-core/tests/lexical_branching.rs",
@@ -16,8 +16,10 @@ owned_seams = [
 shared_seams = [
     "example/src/lib.rs",
     "glr-core/src/automaton/merge.rs",
+    "glr-core/src/automaton/mod.rs",
     "glr-core/src/driver.rs",
     "glr-core/src/lexical_commitment.rs",
+    "glr-core/tests/external_scanner_branch.rs",
     "glr-core/tests/merge_shared_tokens.rs",
     "docs/reference/parser-engine-ownership.md",
     "docs/status/api-snapshot/release-index.json",
