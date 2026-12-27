@@ -86,6 +86,8 @@ pub fn validate_token_pattern(
 fn unsupported_construct(pattern: &str) -> Option<&'static str> {
     let mut chars = pattern.chars();
     let mut brackets = 0usize;
+    // Whether a `-` in the class would continue the last member as a range.
+    let mut starts_range = false;
     // Whether `(?x)` applies here, and in each group that is still open.
     let mut verbose = false;
     let mut outer = Vec::new();
@@ -98,6 +100,7 @@ fn unsupported_construct(pattern: &str) -> Option<&'static str> {
                 if matches!(escaped, '1'..='9') {
                     return Some("backreferences");
                 }
+                starts_range = true;
             }
             '#' if verbose => rest = rest.split_once('\n').map_or("", |(_, next)| next),
             '[' => {
@@ -107,9 +110,34 @@ fn unsupported_construct(pattern: &str) -> Option<&'static str> {
                 if let Some(negated) = rest.strip_prefix('^') {
                     rest = skip_ignored(negated, verbose);
                 }
-                rest = rest.strip_prefix(']').unwrap_or(rest);
+                // So are the `-` that come first.
+                rest = match rest.strip_prefix(']') {
+                    Some(members) => members,
+                    None => skip_dashes(rest, verbose),
+                };
+                starts_range = false;
             }
-            ']' => brackets = brackets.saturating_sub(1),
+            ']' => {
+                brackets = brackets.saturating_sub(1);
+                starts_range = false;
+            }
+            // The set operators `&&`, `--` and `~~` are no members.
+            '&' | '-' | '~' if brackets > 0 && rest.starts_with(ch) => {
+                rest = rest.strip_prefix(ch).unwrap_or(rest);
+                starts_range = false;
+            }
+            '-' if brackets > 0 && starts_range => {
+                starts_range = false;
+                let end = skip_ignored(rest, verbose);
+                if !end.starts_with([']', '-']) {
+                    // The end of a range is one member, even if it is `[`.
+                    let mut member = end.chars();
+                    if member.next() == Some('\\') && matches!(member.next()?, '1'..='9') {
+                        return Some("backreferences");
+                    }
+                    rest = member.as_str();
+                }
+            }
             '(' if brackets == 0 => {
                 rest = skip_ignored(rest, verbose);
                 for (group, construct) in [
@@ -134,7 +162,8 @@ fn unsupported_construct(pattern: &str) -> Option<&'static str> {
                 }
             }
             ')' if brackets == 0 => verbose = outer.pop().unwrap_or(verbose),
-            _ => {}
+            _ if verbose && ch.is_whitespace() => {}
+            _ => starts_range = true,
         }
         chars = rest.chars();
     }
@@ -153,6 +182,14 @@ fn skip_ignored(mut rest: &str, verbose: bool) -> &str {
             None => return rest,
         }
     }
+}
+
+/// Skip the `-` members at the start of a class.
+fn skip_dashes(mut rest: &str, verbose: bool) -> &str {
+    while let Some(next) = rest.strip_prefix('-') {
+        rest = skip_ignored(next, verbose);
+    }
+    rest
 }
 
 /// Read flags such as `?x:` or `?i-x)` after a `(`: what they set `x` to, if
