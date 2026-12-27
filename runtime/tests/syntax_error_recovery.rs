@@ -3,7 +3,10 @@
 #![cfg(feature = "pure-rust")]
 
 use adze::document::{AdzeDocument, AdzeNode, ParseOutcome};
-use adze_example::statements::grammar::{self, Statement, Value};
+use adze_example::statements::{
+    far_reading,
+    grammar::{self, Statement, Value},
+};
 use std::ops::Range;
 
 /// What one mistake must report: where, the source text there and the choices.
@@ -179,4 +182,29 @@ fn long_broken_input_stays_within_the_repair_allowance() {
     mixed.push_str(&"@ ) ".repeat(20_000));
     let document = grammar::parse_document(&mixed).expect("document");
     assert_eq!(document.outcome(), ParseOutcome::Recovered);
+}
+
+/// A failed read of `a+b` covers the rest of the input. Starting one at every
+/// byte took minutes in total.
+#[test]
+fn unreadable_text_is_not_read_again_from_every_byte() {
+    assert_eq!(far_reading::parse("x aab").expect("valid").tail, "aab");
+    let started = std::time::Instant::now();
+    let word = "a".repeat(100_000);
+    let document = far_reading::parse_document(&word).expect("document");
+    assert_eq!(document.outcome(), ParseOutcome::Failed);
+    assert_eq!(document.diagnostics()[0].byte_span(), 0..word.len());
+    let words = "a ".repeat(30_000);
+    let document = far_reading::parse_document(&words).expect("document");
+    assert_eq!(document.diagnostics()[0].byte_span(), 0..1);
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+}
+
+#[test]
+fn a_number_outside_its_type_is_a_conversion_error() {
+    let errors = grammar::parse("print 4294967296;").expect_err("too large");
+    assert!(matches!(
+        errors[0].reason,
+        adze::errors::ParseErrorReason::ConversionFailed(_)
+    ));
 }

@@ -17,6 +17,12 @@ const PROOF: usize = 3;
 /// Table and lexer steps one parse may spend looking for repairs. Input that
 /// uses it up still parses, but skips each bad token as it meets it.
 const SEARCH_STEPS: usize = 1 << 19;
+/// Bytes that a lexer reads for the price of one step. A pattern such as
+/// `a+b` can read the whole input before it fails.
+const BYTES_PER_STEP: usize = 64;
+/// Bytes that naming whole tokens may read. Afterwards an unusable token is
+/// all the text up to the next whitespace.
+const SCANNED_BYTES: usize = 1 << 25;
 /// Steps one error may take from that allowance.
 const STEPS_PER_ERROR: usize = 1 << 14;
 /// How far one error may discard input or finished stack entries.
@@ -56,6 +62,8 @@ pub(super) enum Repair {
 #[derive(Debug, Default)]
 pub(super) struct Recovery {
     spent: usize,
+    /// Bytes read while naming whole tokens.
+    scanned: usize,
     /// Every distinct way this language reads text, found at the first error.
     lex_modes: Option<Vec<TSStateId>>,
 }
@@ -63,6 +71,10 @@ pub(super) struct Recovery {
 impl Recovery {
     fn exhausted(&self) -> bool {
         self.spent >= SEARCH_STEPS
+    }
+
+    fn may_scan(&self) -> bool {
+        self.scanned < SCANNED_BYTES
     }
 }
 
@@ -133,6 +145,7 @@ impl Parser {
             && self.is_space(position + length) == spaces
             // Without any allowance left, the whole word is one mistake.
             && (recovery.exhausted()
+                || !recovery.may_scan()
                 || matches!(
                     self.longest_token(language, recovery, position + length, point),
                     Ok(None)
@@ -168,8 +181,8 @@ impl Parser {
     }
 
     /// The longest token any state reads here, extras included. This runs
-    /// even after the allowance is spent, because an error must name whole
-    /// tokens.
+    /// even after the step allowance is spent, because an error must name
+    /// whole tokens. Only [`SCANNED_BYTES`] stops it.
     fn longest_token(
         &mut self,
         language: &TSLanguage,
@@ -183,8 +196,15 @@ impl Parser {
             .unwrap_or_else(|| distinct_lex_modes(language));
         let mut best: Result<Option<Token>, BrokenLexer> = Ok(None);
         for &state in &modes {
-            recovery.spent += 1;
-            match (self.try_lex(language, state, position, point), &best) {
+            if !recovery.may_scan() {
+                break;
+            }
+            let mut unread = usize::MAX;
+            let found = self.try_lex(language, state, position, point, &mut unread);
+            let steps = usize::MAX - unread;
+            recovery.spent += 1 + steps;
+            recovery.scanned += (1 + steps) * BYTES_PER_STEP;
+            match (found, &best) {
                 (Ok(Some(found)), Ok(longest))
                     if longest.is_none_or(|longest| found.length > longest.length) =>
                 {
@@ -202,14 +222,21 @@ impl Parser {
     }
 
     /// Read one token without letting a broken lexer result end the parse yet.
+    /// The caller pays for the call itself, and this charges a long read.
     fn try_lex(
         &mut self,
         language: &TSLanguage,
         state: TSStateId,
         position: usize,
         mut point: Point,
+        steps: &mut usize,
     ) -> Result<Option<Token>, BrokenLexer> {
         let token = self.lex_token(language, state, position, &mut point);
+        let furthest = match crate::lex::lookahead::settled(position, self.source_len()) {
+            usize::MAX => position + token.length,
+            furthest => furthest,
+        };
+        *steps = steps.saturating_sub(furthest.saturating_sub(position) / BYTES_PER_STEP);
         if self.invalid_lexer_result.take().is_some() {
             return Err(BrokenLexer);
         }
@@ -327,7 +354,7 @@ impl Parser {
                 end
             } else {
                 *steps = steps.saturating_sub(1);
-                match self.next_token_end(language, resume, resume_point) {
+                match self.next_token_end(language, resume, resume_point, steps) {
                     Ok(next) => next,
                     Err(BrokenLexer) => break,
                 }
@@ -369,7 +396,7 @@ impl Parser {
                 return false;
             }
             *steps -= 1;
-            match self.try_lex(language, state, position, point) {
+            match self.try_lex(language, state, position, point, steps) {
                 Ok(Some(token)) if token.is_extra => {
                     let end = position + token.length;
                     point = self.point_after(point, position, end);
@@ -387,10 +414,11 @@ impl Parser {
         language: &TSLanguage,
         position: usize,
         point: Point,
+        steps: &mut usize,
     ) -> Result<usize, BrokenLexer> {
         let state = self.stack.last().map_or(0, |entry| entry.state);
         let length = self
-            .try_lex(language, state, position, point)?
+            .try_lex(language, state, position, point, steps)?
             .map_or_else(|| self.unreadable_width(position), |token| token.length);
         Ok(position + length.max(1))
     }
@@ -583,7 +611,7 @@ impl Parser {
             let (symbol, length) = if position >= self.source_len() {
                 (language.eof_symbol, 0)
             } else {
-                match self.try_lex(language, state, position, point) {
+                match self.try_lex(language, state, position, point, steps) {
                     Ok(Some(token)) if token.is_extra => {
                         let end = position + token.length;
                         point = self.point_after(point, position, end);

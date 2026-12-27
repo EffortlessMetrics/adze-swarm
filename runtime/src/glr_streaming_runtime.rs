@@ -995,7 +995,7 @@ mod tests {
         let lang = Box::leak(Box::new(raw));
         let table = crate::decoder::decode_parse_table(lang);
         let failure = project_failure(
-            "foo; expected bar",
+            "baz; expected qux",
             GlrError::UnexpectedToken(Box::new(GlrUnexpectedToken {
                 byte_start: 0,
                 byte_end: 17,
@@ -1011,7 +1011,7 @@ mod tests {
             failure.error.reason,
             ParseErrorReason::UnexpectedToken(_)
         ));
-        assert_eq!(failure.found.as_deref(), Some("foo; expected bar"));
+        assert_eq!(failure.found.as_deref(), Some("baz; expected qux"));
         assert_eq!(failure.error.expected, ["end of input"]);
         assert_eq!(failure.error.byte_span(), 0..17);
     }

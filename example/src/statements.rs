@@ -36,7 +36,7 @@ pub mod grammar {
     #[derive(Debug, PartialEq, Eq)]
     pub enum Value {
         /// Decimal digits.
-        Number(#[adze::leaf(pattern = r"\d+", transform = |v| v.parse().unwrap())] u32),
+        Number(#[adze::leaf(pattern = r"\d+", try_transform = |v| v.parse::<u32>())] u32),
         /// `left + right`
         #[adze::prec_left(1)]
         Add(Box<Value>, #[adze::leaf(text = "+")] (), Box<Value>),
@@ -44,7 +44,31 @@ pub mod grammar {
 
     /// Whitespace between tokens.
     #[adze::extra]
-    struct Whitespace {
+    pub struct Whitespace {
+        #[adze::leaf(pattern = r"\s")]
+        _whitespace: (),
+    }
+}
+
+/// One token after `x` that can read far ahead: `aaa…` is a token only once a
+/// `b` follows. Tests use it to bound the work that a broken input causes.
+#[adze::grammar("far_reading")]
+pub mod far_reading {
+    /// `x aab`
+    #[adze::language]
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Tail {
+        /// The literal `x`.
+        #[adze::leaf(text = "x")]
+        pub start: (),
+        /// The token after `x`.
+        #[adze::leaf(pattern = r"a+b", transform = |v| v.to_string())]
+        pub tail: String,
+    }
+
+    /// Whitespace between tokens.
+    #[adze::extra]
+    pub struct Whitespace {
         #[adze::leaf(pattern = r"\s")]
         _whitespace: (),
     }
