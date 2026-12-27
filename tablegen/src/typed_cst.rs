@@ -127,6 +127,9 @@ impl<'a> TypedCstGenerator<'a> {
                         .get(&target_ident.to_string())
                         .is_some_and(|fields| !fields.is_empty())
                         .then(|| quote! { projection: target.view(), });
+                    // The name comes from the grammar, not from a constructor.
+                    let lint = (method_ident == "new")
+                        .then(|| quote! { #[allow(clippy::new_ret_no_self)] });
                     let targets = quote! {
                         self.projection.nodes(#field_name)
                             .filter(|target| target.grammar_id().map(|id| id.0) == Some(#target_id))
@@ -136,12 +139,14 @@ impl<'a> TypedCstGenerator<'a> {
                     };
                     if accessor.multiple {
                         quote! {
+                            #lint
                             pub fn #method_ident(&self) -> Vec<#target_ident<'doc>> {
                                 #targets.collect()
                             }
                         }
                     } else {
                         quote! {
+                            #lint
                             pub fn #method_ident(&self) -> Option<#target_ident<'doc>> {
                                 #targets.next()
                             }
@@ -449,11 +454,12 @@ impl<'a> TypedCstGenerator<'a> {
                         } else {
                             &qualified
                         };
-                        let method = unique_method_name(
-                            &owner_name,
-                            &snake_case_ident(name, "field"),
-                            &mut used_method_names,
-                        );
+                        let base = snake_case_ident(name, "field");
+                        // This name was never valid Rust, so no caller uses it.
+                        if is_unsanitized_keyword(&base) {
+                            used_method_names.insert((owner_name.clone(), base.clone()));
+                        }
+                        let method = unique_method_name(&owner_name, &base, &mut used_method_names);
                         by_wrapper
                             .entry(owner_name.clone())
                             .or_default()
@@ -540,10 +546,30 @@ fn reserved_for_new_accessor(name: &str) -> bool {
         | "text" | "child" | "child_edge" | "edge_by_field_name" | "child_by_field_name"
         | "parent_id" | "parent" | "child_count" | "child_index" | "next_sibling"
         | "prev_sibling" | "is_error" | "is_missing" | "has_error" | "ast"
-        // Strict and reserved Rust 2024 keywords beyond the legacy sanitizer.
-        | "abstract" | "async" | "await" | "become" | "box" | "do" | "dyn" | "final"
-        | "gen" | "macro" | "override" | "priv" | "try" | "typeof" | "unsized"
-        | "virtual" | "yield"
+    ) || is_unsanitized_keyword(name)
+}
+
+/// Strict and reserved Rust 2024 keywords beyond the legacy sanitizer.
+fn is_unsanitized_keyword(name: &str) -> bool {
+    matches!(
+        name,
+        "abstract"
+            | "async"
+            | "await"
+            | "become"
+            | "box"
+            | "do"
+            | "dyn"
+            | "final"
+            | "gen"
+            | "macro"
+            | "override"
+            | "priv"
+            | "try"
+            | "typeof"
+            | "unsized"
+            | "virtual"
+            | "yield"
     )
 }
 
@@ -983,6 +1009,19 @@ mod tests {
             generated.contains("nodes (\"items\")"),
             "repeated accessor must consume the shared checked projection"
         );
+    }
+
+    #[test]
+    fn test_field_named_after_a_keyword_generates_a_valid_accessor() {
+        for keyword in ["do", "try", "async", "yield", "while"] {
+            let mut grammar = repeat_grammar();
+            for name in grammar.fields.values_mut() {
+                *name = keyword.into();
+            }
+            let generated = TypedCstGenerator::new(&grammar).generate();
+            syn::parse2::<syn::File>(generated)
+                .unwrap_or_else(|error| panic!("field `{keyword}`: {error}"));
+        }
     }
 
     #[test]

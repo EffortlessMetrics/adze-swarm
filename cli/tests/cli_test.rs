@@ -2111,3 +2111,54 @@ fn test_cli_build_without_out_dir_errors_without_panic() {
         "unwritable-output failure must leave the blocking file untouched"
     );
 }
+
+#[test]
+fn test_static_parse_builds_a_c_scanner_beside_the_grammar() {
+    let temp = tempfile::tempdir().unwrap();
+    let grammar = temp.path().join("grammar.rs");
+    std::fs::write(
+        &grammar,
+        r#"#[adze::grammar("lines")]
+pub mod grammar {
+    #[adze::language]
+    pub struct Lines {
+        #[adze::repeat(non_empty = true)]
+        pub lines: Vec<Line>,
+    }
+    pub struct Line {
+        #[adze::leaf(pattern = r"[a-z]+")]
+        _word: (),
+        pub end: LineEnd,
+    }
+    #[adze::external]
+    pub struct LineEnd;
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        temp.path().join("scanner.c"),
+        r#"#include "tree_sitter/parser.h"
+void *tree_sitter_lines_external_scanner_create(void) { return NULL; }
+void tree_sitter_lines_external_scanner_destroy(void *payload) {}
+unsigned tree_sitter_lines_external_scanner_serialize(void *payload, char *buffer) { return 0; }
+void tree_sitter_lines_external_scanner_deserialize(void *payload, const char *buffer, unsigned length) {}
+bool tree_sitter_lines_external_scanner_scan(void *payload, TSLexer *lexer, const bool *valid) {
+  if (lexer->lookahead == '\n') lexer->advance(lexer, false);
+  else if (!lexer->eof(lexer)) return false;
+  lexer->result_symbol = 0;
+  return true;
+}
+"#,
+    )
+    .unwrap();
+    let input = temp.path().join("input.txt");
+    std::fs::write(&input, "one\ntwo").unwrap();
+    cargo_bin_cmd!("adze")
+        .arg("parse")
+        .arg(&grammar)
+        .arg(&input)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("LineEnd"));
+}

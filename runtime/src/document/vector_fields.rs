@@ -4,6 +4,7 @@
 //! only the listed helper identities. Element subtrees and aliases are opaque.
 //! Positions are assigned in the same preorder as the flat tree builder.
 
+use super::source_nodes::{SourceNode, SourceNodes};
 use super::*;
 use crate::generated_schema::{
     GeneratedFieldOccurrence, GeneratedFieldProjectionV1, GeneratedOwnerProjection, GeneratedVector,
@@ -75,18 +76,19 @@ impl Selection {
     }
 }
 
-fn extra(language: &LanguageMetadata, node: &ParseNode) -> bool {
+fn extra(language: &LanguageMetadata, node: &SourceNode) -> bool {
     language
         .display_kind(node.symbol_id, node.alias_symbol_id)
         .is_some_and(NodeKind::is_extra)
 }
 
+/// Return the checked groups and the number of nodes left in the tree.
 pub(super) fn prepare(
-    root: &mut ParseNode,
+    nodes: &mut SourceNodes<'_>,
     program: &GeneratedFieldProjectionV1,
     language: &LanguageMetadata,
     positions: &SourceLineIndex,
-) -> Bindings {
+) -> (Bindings, usize) {
     let programs: BTreeMap<_, _> = program.owners.iter().map(|p| (p.owner, p)).collect();
     let vectors: BTreeMap<_, _> = programs
         .iter()
@@ -99,17 +101,20 @@ pub(super) fn prepare(
         })
         .collect();
     let mut bindings = Bindings::new();
-    let mut pending = vec![root];
+    let mut pending = vec![nodes.root()];
     let mut index = 0;
-    while let Some(node) = pending.pop() {
-        if let Some(owner) = vectors.get(&node.symbol_id.0) {
-            let selected = promote(node, owner, &programs, language, positions);
+    while let Some(row) = pending.pop() {
+        if let Some(owner) = nodes
+            .node(row)
+            .and_then(|node| vectors.get(&node.symbol_id.0))
+        {
+            let selected = promote(nodes, row, owner, &programs, language, positions);
             bindings.insert(NodeId::new(index), selected);
         }
         index += 1;
-        pending.extend(node.children.iter_mut().rev());
+        pending.extend(nodes.children(row).iter().rev());
     }
-    bindings
+    (bindings, index)
 }
 
 /// Match the same producer-declared unary elisions as ordinary fields.
@@ -137,31 +142,32 @@ fn elided_child(
 }
 
 fn promote(
-    node: &mut ParseNode,
+    nodes: &mut SourceNodes<'_>,
+    row: usize,
     owner: &GeneratedOwnerProjection,
     programs: &BTreeMap<u16, &GeneratedOwnerProjection>,
     language: &LanguageMetadata,
     positions: &SourceLineIndex,
 ) -> Option<Selection> {
-    let children: Vec<_> = node
-        .children
+    let children: Vec<_> = nodes
+        .children(row)
         .iter()
         .enumerate()
-        .filter(|(_, child)| !extra(language, child))
+        .filter_map(|(index, &child)| Some((index, child, nodes.node(child)?)))
+        .filter(|(_, _, child)| !extra(language, child))
         .collect();
-    let mut matches =
-        owner.alternatives.iter().enumerate().filter(|(_, rule)| {
-            rule.rhs.len() == children.len()
-                && rule.rhs.iter().zip(&children).enumerate().all(
-                    |(slot, (expected, (_, child)))| {
-                        child.symbol_id.0 == *expected
-                            || rule.fields.iter().any(|field| {
-                                field.position == slot
-                                    && elided_child(field, *expected, child.symbol_id.0, programs)
-                            })
-                    },
-                )
-        });
+    let mut matches = owner.alternatives.iter().enumerate().filter(|(_, rule)| {
+        rule.rhs.len() == children.len()
+            && rule.rhs.iter().zip(&children).enumerate().all(
+                |(slot, (expected, (_, _, child)))| {
+                    child.symbol_id.0 == *expected
+                        || rule.fields.iter().any(|field| {
+                            field.position == slot
+                                && elided_child(field, *expected, child.symbol_id.0, programs)
+                        })
+                },
+            )
+    });
     let (ordinal, rule) = matches.next()?;
     if matches.next().is_some() {
         return None;
@@ -173,33 +179,35 @@ fn promote(
         .filter(|f| f.repeat.is_some() && f.transparent.is_some())
     {
         let vector = GeneratedVector::checked(owner.owner, field, programs)?;
-        let (index, child) = *children.get(field.position)?;
-        let steps = steps(child, field, vector, language)?;
+        let (index, child, _) = *children.get(field.position)?;
+        let steps = steps(nodes, child, field, vector, language)?;
         plans.insert(index, (field, vector, steps));
     }
     let mut groups = Vec::new();
-    for (index, child) in std::mem::take(&mut node.children).into_iter().enumerate() {
+    let old = nodes.children(row).to_vec();
+    let mut new = Vec::with_capacity(old.len());
+    for (index, child) in old.into_iter().enumerate() {
         let Some((field, vector, steps)) = plans.remove(&index) else {
-            node.children.push(child);
+            new.push(child);
             continue;
         };
-        let start = node.children.len();
-        let symbol = child.symbol_id;
-        let bytes = child.start_byte..child.end_byte;
+        let start = new.len();
+        let carrier = nodes.node(child)?;
+        let symbol = carrier.symbol_id;
+        let bytes = carrier.bytes.clone();
+        let name = nodes.field(field.name);
         let mut pending = vec![child];
         let mut count = 0;
         // The checked preorder has one step per visited node. Move each
         // child exactly once, preserving extras and delimiters in place.
         for step in steps {
-            let mut child = pending.pop()?;
+            let child = pending.pop()?;
             match step {
-                Step::Expand => {
-                    pending.extend(std::mem::take(&mut child.children).into_iter().rev())
-                }
-                Step::Preserve => node.children.push(child),
+                Step::Expand => pending.extend(nodes.children(child).iter().rev()),
+                Step::Preserve => new.push(child),
                 Step::Element => {
-                    child.field_name = Some(field.name.to_owned());
-                    node.children.push(child);
+                    nodes.set_field(child, name);
+                    new.push(child);
                     count += 1;
                 }
             }
@@ -208,7 +216,7 @@ fn promote(
             position: field.position,
             count,
             separator: vector.separator.map(|(_, id)| SymbolId(id)),
-            children: start..node.children.len(),
+            children: start..new.len(),
             // Reconstructed nonempty groups contain elements directly.
             // Retain the optional helper only when absence was selected.
             symbol: if count == 0 {
@@ -222,6 +230,7 @@ fn promote(
             bytes,
         });
     }
+    nodes.replace_children(row, new);
     Some(Selection { ordinal, groups })
 }
 
@@ -242,7 +251,8 @@ enum Step {
 }
 
 fn steps(
-    root: &ParseNode,
+    nodes: &SourceNodes<'_>,
+    root: usize,
     field: &GeneratedFieldOccurrence,
     vector: GeneratedVector,
     language: &LanguageMetadata,
@@ -251,7 +261,7 @@ fn steps(
     let helper = vector.repeat.helper;
     let first = (field.target, Some(vector.element), Role::Element);
     let start = if let Some(optional) = field.optional
-        && root.symbol_id.0 == optional.helper
+        && nodes.node(root)?.symbol_id.0 == optional.helper
     {
         (optional.helper, Some(field.name), Role::Optional)
     } else {
@@ -259,8 +269,9 @@ fn steps(
     };
     let mut pending = vec![(root, start)];
     let mut steps = Vec::new();
-    while let Some((node, (expected, tag, role))) = pending.pop() {
-        if node.symbol_id.0 != expected || node.field_name.as_deref() != tag {
+    while let Some((row, (expected, tag, role))) = pending.pop() {
+        let node = nodes.node(row)?;
+        if node.symbol_id.0 != expected || nodes.field_name(row) != tag {
             return None;
         }
         match role {
@@ -275,9 +286,10 @@ fn steps(
             _ if node.alias_symbol_id.is_some() => return None,
             _ => {}
         }
-        let width = node
-            .children
+        let children = nodes.children(row);
+        let width = children
             .iter()
+            .filter_map(|&child| nodes.node(child))
             .filter(|child| !extra(language, child))
             .count();
         let expected: &[_] = match (role, vector.separator, width) {
@@ -297,9 +309,10 @@ fn steps(
         };
         // Push children in reverse, pairing only non-extras with RHS slots.
         let mut slots = expected.iter().rev().copied();
-        for child in node.children.iter().rev() {
-            let step = if extra(language, child) {
-                (child.symbol_id.0, None, Role::Preserve)
+        for &child in children.iter().rev() {
+            let node = nodes.node(child)?;
+            let step = if extra(language, node) {
+                (node.symbol_id.0, None, Role::Preserve)
             } else {
                 slots.next()?
             };
