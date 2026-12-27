@@ -12,6 +12,7 @@ owned_seams = [
     "tool/tests/fixtures/native_dense_actions/alternatives.rs",
 ]
 shared_seams = [
+    "docs/status/api-snapshot/release-index.json",
     "runtime/src/__private/extraction.rs",
     "macro/src/expansion.rs",
     "tool/tests/fixtures/native_dense_actions/build.rs",
