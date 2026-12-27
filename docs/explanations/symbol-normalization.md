@@ -199,7 +199,13 @@ of an actual rule. A key in `Grammar::rules` alone does not count.
   consume EOF. This returns `GrammarError::ConflictError`.
 - An extra must resolve to a token, scanner or rule for `Grammar::validate`
   to succeed. A missing definition returns `GrammarError::ConflictError`.
-  A lexical wrapper with its own rule can serve as an extra.
+  A lexical wrapper can have its own rule or an explicit
+  `set_wrapper_token_relation` to a registered token. With a missing or
+  empty rule list, the native builder materializes that wrapper rule
+  before analysis. This also works for wrapper ID zero. A missing backing
+  token cannot supply the definition. A relation alone does not make the
+  wrapper a terminal. For direct FIRST/FOLLOW analysis supply the actual
+  rule first.
 
 The [category tests](../../ir/tests/normalize_reference_category_1059.rs)
 exercise the public entry points and check that a refusal preserves fields,

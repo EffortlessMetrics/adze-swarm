@@ -192,6 +192,52 @@ fn input_role_conflict_rejects_undeclared_eof_as_an_extra() {
 }
 
 #[test]
+fn declared_extra_can_precede_its_wrapper_production() {
+    for wrapper in [SymbolId(0), SymbolId(11)] {
+        for empty_bucket in [false, true] {
+            let mut g = base(vec![Symbol::Optional(Box::new(Symbol::Terminal(
+                SymbolId(2),
+            )))]);
+            g.extras.push(wrapper);
+            g.set_wrapper_token_relation(wrapper, SymbolId(2));
+            if empty_bucket {
+                g.rules.entry(wrapper).or_default();
+            }
+            g.validate()
+                .expect("the compiler can materialize the wrapper rule");
+            let mut recorded = g.clone();
+            g.try_normalize().unwrap();
+            recorded.try_normalize_with_repeat_field_origins().unwrap();
+            assert_eq!(g, recorded);
+            g.validate().unwrap();
+            assert_eq!(g.wrapper_token_for(wrapper), Some(SymbolId(2)));
+            assert_eq!(
+                g.rules.get(&wrapper).map(Vec::len),
+                empty_bucket.then_some(0)
+            );
+        }
+    }
+}
+
+#[test]
+fn extra_relation_requires_a_token_and_does_not_register_an_input() {
+    for backing in [SymbolId(3), SymbolId(4), SymbolId(17)] {
+        let mut g = base(vec![Symbol::Terminal(SymbolId(2))]);
+        g.extras.push(SymbolId(11));
+        g.set_wrapper_token_relation(SymbolId(11), backing);
+        let error = g.validate().expect_err("rule, scanner or missing token");
+        assert!(error.to_string().contains("extra symbol 11"), "{error}");
+        g.extras = vec![SymbolId(0)];
+        g.set_wrapper_token_relation(SymbolId(0), backing);
+        reject_conflict_before_rewrite(g, "EOF");
+    }
+    let mut consumed = base(vec![Symbol::Terminal(SymbolId(0))]);
+    consumed.extras.push(SymbolId(0));
+    consumed.set_wrapper_token_relation(SymbolId(0), SymbolId(2));
+    reject_conflict_before_rewrite(consumed, "unregistered symbol 0");
+}
+
+#[test]
 fn extras_may_reserve_an_id_but_need_a_definition_to_validate() {
     let missing = SymbolId(11);
     let mut g = base(vec![Symbol::Optional(Box::new(Symbol::Terminal(

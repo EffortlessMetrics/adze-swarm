@@ -79,6 +79,7 @@ fn doc_states_exact_signatures_and_error_behavior() {
         "`GrammarError::UnresolvedExternalSymbolInRule`",
         "Undeclared zero used as a terminal, external token or extra",
         "An extra must resolve to a token, scanner or rule",
+        "set_wrapper_token_relation",
         "Assign separate IDs when generating a native parser",
         "compute(&Grammar)",
         "compute_normalized(&mut Grammar)",

@@ -977,8 +977,19 @@ impl Grammar {
             }
         }
         let is_input = |id| self.tokens.contains_key(&id) || scanners.contains(&id);
+        // The compiler can materialize a missing lexical wrapper rule
+        // from its declared backing token. This defines an extra without
+        // making the wrapper ID itself a consumable terminal.
+        let is_declared_extra = |id| {
+            is_input(id)
+                || owners.contains(&id)
+                || (self.rules.get(&id).is_none_or(Vec::is_empty)
+                    && self
+                        .wrapper_token_for(id)
+                        .is_some_and(|token| self.tokens.contains_key(&token)))
+        };
         let zero = SymbolId(0);
-        if self.extras.contains(&zero) && !is_input(zero) && !owners.contains(&zero) {
+        if self.extras.contains(&zero) && !is_declared_extra(zero) {
             return Err(GrammarError::ConflictError(format!(
                 "grammar '{}', extra symbol 0 denotes EOF. Declare the extra with a distinct symbol ID",
                 self.name
@@ -1043,10 +1054,10 @@ impl Grammar {
                 .extras
                 .iter()
                 .copied()
-                .find(|id| !is_input(*id) && !owners.contains(id))
+                .find(|id| !is_declared_extra(*id))
         {
             return Err(GrammarError::ConflictError(format!(
-                "grammar '{}', extra symbol {} has no definition. Declare a token, scanner or rule for it",
+                "grammar '{}', extra symbol {} has no definition. Declare a token, scanner, rule or token-backed wrapper for it",
                 self.name, id.0
             )));
         }
