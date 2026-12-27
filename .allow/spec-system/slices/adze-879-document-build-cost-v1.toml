@@ -9,9 +9,9 @@ non_goals = ["No parser engine, stored tree layout, incremental reuse, public AP
 return_conditions = ["Repeat the tree builder, vector field, projection and position tests when parser output conversion, stored tree construction or projection timing changes."]
 owned_seams = [
     ".allow/spec-system/slices/adze-879-document-build-cost-v1.toml",
-    "runtime/src/document/source_nodes.rs",
 ]
 shared_seams = [
+    "runtime/src/document/source_nodes.rs",
     "runtime/src/__private.rs",
     "runtime/src/document.rs",
     "runtime/src/document/diagnostics",

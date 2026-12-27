@@ -19,6 +19,7 @@ shared_seams = [
     "runtime/src/__private.rs",
     "runtime/src/diagnostic_format.rs",
     "runtime/src/document.rs",
+    "runtime/src/document/source_nodes.rs",
     "runtime/src/document/tree_builder.rs",
     "runtime/src/glr_streaming_runtime.rs",
     "runtime/src/pure_parser/mod.rs",
