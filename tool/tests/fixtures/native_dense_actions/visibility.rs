@@ -353,24 +353,72 @@ fn compound_declaration_keeps_its_nominal_edge_and_sibling() {
 #[cfg(not(feature = "glr"))]
 #[test]
 fn direct_tag_selects_the_ordinary_alternative() {
-    assert_eq!(
-        engine_dispatch_for_language(overlap::START_IDENTITY.language),
-        EngineDispatch::DeterministicLr
+    macro_rules! check {
+        ($module:ident) => {{
+            assert_eq!(
+                engine_dispatch_for_language($module::START_IDENTITY.language),
+                EngineDispatch::DeterministicLr
+            );
+            let doc = $module::parse_document("123!").unwrap();
+            let root = doc.tree().root();
+            let selected = root.child(0).unwrap();
+            assert_eq!(selected.kind_name(), Some("number"));
+            assert_eq!(selected.field_name(), Some("special"));
+            let owner = $module::syntax::source_file(&doc).unwrap();
+            assert_eq!(owner.special().unwrap().node_id(), selected.node_id());
+            assert!(owner.part_number().is_none() && owner.part_name().is_none());
+            let doc = $module::parse_document("abc!").unwrap();
+            let selected = doc.tree().root().child(0).unwrap();
+            assert_eq!(selected.field_name(), Some("part"));
+            let owner = $module::syntax::source_file(&doc).unwrap();
+            assert!(owner.special().is_none() && owner.part_number().is_none());
+            assert_eq!(owner.part_name().unwrap().node_id(), selected.node_id());
+        }};
+    }
+    check!(overlap);
+    check!(wrapped_overlap);
+}
+
+#[test]
+fn omitted_field_with_an_opaque_alternative_keeps_its_sibling() {
+    macro_rules! check {
+        ($module:ident,$engine:expr,$inputs:expr) => {{
+            assert_eq!(
+                engine_dispatch_for_language($module::START_IDENTITY.language),
+                $engine
+            );
+            for input in $inputs {
+                let doc = $module::parse_document(input).unwrap();
+                assert_eq!(doc.outcome(), ParseOutcome::Complete);
+                let owner = $module::syntax::source_file(&doc).unwrap();
+                let tail = owner.tail().unwrap();
+                assert_eq!(tail.text(), Some("!"));
+                assert_eq!(tail.byte_range(), Some(input.len() - 1..input.len()));
+                let view = doc
+                    .field_projection_view(owner.node_id(), &["part", "tail"])
+                    .unwrap();
+                let selected: Vec<_> = view.nodes("part").map(|n| n.node_id()).collect();
+                if input == "!" {
+                    assert!(selected.is_empty());
+                } else {
+                    let part = doc.tree().root().child(1).unwrap();
+                    assert_eq!(part.kind_name(), Some("_value"));
+                    assert_eq!(selected, [part.node_id()]);
+                }
+            }
+        }};
+    }
+    check!(
+        dense_optional_direct,
+        EngineDispatch::DeterministicLr,
+        ["!"]
     );
-    let doc = overlap::parse_document("123!").unwrap();
-    let root = doc.tree().root();
-    let selected = root.child(0).unwrap();
-    assert_eq!(selected.kind_name(), Some("number"));
-    assert_eq!(selected.field_name(), Some("special"));
-    let owner = overlap::syntax::source_file(&doc).unwrap();
-    assert_eq!(owner.special().unwrap().node_id(), selected.node_id());
-    assert!(owner.part_number().is_none() && owner.part_name().is_none());
-    let doc = overlap::parse_document("abc!").unwrap();
-    let selected = doc.tree().root().child(0).unwrap();
-    assert_eq!(selected.field_name(), Some("part"));
-    let owner = overlap::syntax::source_file(&doc).unwrap();
-    assert!(owner.special().is_none() && owner.part_number().is_none());
-    assert_eq!(owner.part_name().unwrap().node_id(), selected.node_id());
+    #[cfg(feature = "glr")]
+    check!(
+        paired_optional_direct,
+        EngineDispatch::StreamingGlr,
+        ["!", "(1!", "(a!", "(!"]
+    );
 }
 
 #[cfg(feature = "glr")]

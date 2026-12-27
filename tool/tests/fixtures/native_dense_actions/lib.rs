@@ -52,6 +52,11 @@ generated!(dense_optional_pair);
 generated!(paired_optional_pair);
 #[cfg(not(feature = "glr"))]
 generated!(overlap);
+#[cfg(not(feature = "glr"))]
+generated!(wrapped_overlap);
+generated!(dense_optional_direct);
+#[cfg(feature = "glr")]
+generated!(paired_optional_direct);
 #[cfg(feature = "glr")]
 generated!(paired_anonymous);
 #[cfg(feature = "glr")]

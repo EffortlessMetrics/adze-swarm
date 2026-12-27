@@ -617,19 +617,14 @@ impl<'a> Programs<'a> {
                     .symbol(*child)
                     .is_some_and(|kind| kind.is_visible() && !kind.is_supertype())
             });
-            // A declared helper expands in subtype facts. Keep its
-            // nominal edge separate from proven direct substitutions.
-            if (direct && children == targets && owner.alternatives.len() != children.len())
-                || (!direct && programs.nested_agrees(language, id, &children, &targets))
-            {
-                programs.nominal.insert(id, children);
-                continue;
-            }
             // LR elides a hidden unary production. Streaming GLR keeps
-            // its node. Both must agree with the complete direct set.
-            let admitted = programs.hidden.entry(id).or_default();
+            // its node. Only a complete direct declaration can substitute.
             if direct && owner.alternatives.len() == children.len() && children == targets {
-                *admitted = children;
+                programs.hidden.insert(id, children);
+            } else if programs.nested_agrees(language, id, &children, &targets) {
+                programs.nominal.insert(id, children);
+            } else {
+                programs.hidden.entry(id).or_default();
             }
         }
         programs
@@ -679,7 +674,7 @@ impl<'a> Programs<'a> {
                         (!fielded.contains(&index)).then_some((id, *child))
                     }));
                 }
-            } else if parent != owner && !self.owners.contains_key(&id) {
+            } else if !self.owners.contains_key(&id) && language.child_semantics(id).is_none() {
                 // A normalized optional can be deliberately absent from
                 // projection owners. Its containing rule still supplies
                 // canonical named children. Preserve the existing nominal
@@ -807,27 +802,54 @@ fn alternative_for<'projection, 'doc>(
     let Some(second) = matching.next() else {
         return Some(first);
     };
-    // A concrete child can match a direct slot and an elided supertype.
-    // Only a complete set of independently observed labels can separate
-    // these direct alternatives. Keep the old ambiguity boundary for
-    // positional, carrier, recovery and exact duplicate programs.
-    if !source.requires_tags() || programs.hidden.is_empty() {
+    // A concrete child can also match a declared, elided supertype.
+    // Discard only alternatives contradicted by certified physical labels.
+    // Carriers may have no outer label. A surviving program still has to
+    // pass all ordinary per-slot and carrier checks in project_owner.
+    if !source.requires_tags()
+        || programs.hidden.is_empty()
+        || children.iter().all(|child| child.field_name().is_none())
+    {
         return None;
     }
     let mut expanded = false;
     let mut selected = None;
     for rule in [first, second].into_iter().chain(matching) {
-        if rule.fields.iter().any(|field| {
-            field.optional.is_some() || field.repeat.is_some() || field.transparent.is_some()
-        }) {
-            return None;
-        }
         expanded |= rule
             .rhs
             .iter()
             .zip(children)
-            .any(|(id, child)| *id != child.grammar_id());
-        if direct_bindings_match(rule, children, programs) && selected.replace(rule).is_some() {
+            .enumerate()
+            .any(|(position, (id, child))| {
+                let actual = child.grammar_id();
+                let substituted = |id: &adze_ir::SymbolId| {
+                    programs
+                        .hidden
+                        .get(id)
+                        .is_some_and(|allowed| allowed.contains(&actual))
+                };
+                substituted(id)
+                    || rule
+                        .fields
+                        .iter()
+                        .any(|field| field.position == position && substituted(&field.target))
+            });
+        let consistent = children.iter().enumerate().all(|(position, child)| {
+            let mut here = rule
+                .fields
+                .iter()
+                .filter(|field| field.position == position);
+            if let Some(label) = child.field_name() {
+                here.any(|field| field.name == label)
+            } else {
+                here.all(|field| {
+                    field.optional.is_some()
+                        || field.repeat.is_some()
+                        || field.transparent.is_some()
+                })
+            }
+        });
+        if consistent && selected.replace(rule).is_some() {
             return None;
         }
     }

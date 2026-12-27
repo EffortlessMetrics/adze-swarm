@@ -658,48 +658,97 @@ fn compound_supertypes() {
             },
         )
         .unwrap();
-        assert_eq!(
-            generated.build_stats.conflict_cells,
-            usize::from(conflict),
-            "{name}"
-        );
+        // The optional suffix permits both a name and the terminator
+        // after the deliberately duplicated number reduction.
+        let expected = if name == "paired_optional_pair" {
+            2
+        } else {
+            usize::from(conflict)
+        };
+        assert_eq!(generated.build_stats.conflict_cells, expected, "{name}");
         assert!(!generated.parser_code.contains("fn part_number"));
         assert!(!generated.parser_code.contains("fn part_name"));
     }
 }
 
 fn tagged_overlap() {
-    let mut g = adze_ir::builder::GrammarBuilder::new("overlap")
+    for (name, kind) in [("overlap", "_value"), ("wrapped_overlap", "_wrapped")] {
+        let mut builder = adze_ir::builder::GrammarBuilder::new(name)
+            .token("digits", "/[0-9]+/")
+            .token("letters", "/[a-z]+/")
+            .token("bang", "!")
+            .rule("source_file", vec!["number", "bang"])
+            .rule("source_file", vec![kind, "bang"])
+            .rule("_value", vec!["number"])
+            .rule("_value", vec!["name"])
+            .rule("number", vec!["digits"])
+            .rule("name", vec!["letters"])
+            .supertype("_value")
+            .start("source_file");
+        if kind == "_wrapped" {
+            builder = builder.rule("_wrapped", vec!["_value"]);
+        }
+        let mut g = builder.build();
+        g.fields.insert(adze_ir::FieldId(1), "part".into());
+        g.fields.insert(adze_ir::FieldId(2), "special".into());
+        let root = g.start_symbol().unwrap();
+        g.rules.get_mut(&root).unwrap()[0]
+            .fields
+            .push((adze_ir::FieldId(2), 0));
+        g.rules.get_mut(&root).unwrap()[1]
+            .fields
+            .push((adze_ir::FieldId(1), 0));
+        let result = build_parser(
+            g,
+            BuildOptions {
+                compress_tables: false,
+                ..BuildOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(result.build_stats.conflict_cells, 1);
+    }
+    for (name, conflict) in [
+        ("dense_optional_direct", false),
+        ("paired_optional_direct", true),
+    ] {
+        let generated =
+            build_parser(optional_direct(name, conflict), BuildOptions::default()).unwrap();
+        assert_eq!(generated.build_stats.conflict_cells, usize::from(conflict));
+    }
+}
+
+fn optional_direct(label: &str, conflict: bool) -> adze_ir::Grammar {
+    let mut builder = adze_ir::builder::GrammarBuilder::new(label)
         .token("digits", "/[0-9]+/")
         .token("letters", "/[a-z]+/")
         .token("bang", "!")
-        .rule("source_file", vec!["number", "bang"])
-        .rule("source_file", vec!["_value", "bang"])
+        .token("open", "(")
+        .rule("source_file", vec!["open", "_value", "bang"])
+        .rule("source_file", vec!["bang"])
         .rule("_value", vec!["number"])
         .rule("_value", vec!["name"])
         .rule("number", vec!["digits"])
         .rule("name", vec!["letters"])
         .supertype("_value")
-        .start("source_file")
-        .build();
+        .start("source_file");
+    if conflict {
+        builder = builder.rule("number", vec!["digits"]);
+    }
+    let mut g = builder.build();
     g.fields.insert(adze_ir::FieldId(1), "part".into());
-    g.fields.insert(adze_ir::FieldId(2), "special".into());
+    g.fields.insert(adze_ir::FieldId(2), "tail".into());
     let root = g.start_symbol().unwrap();
-    g.rules.get_mut(&root).unwrap()[0]
+    let rules = g.rules.get_mut(&root).unwrap();
+    rules[0]
         .fields
-        .push((adze_ir::FieldId(2), 0));
-    g.rules.get_mut(&root).unwrap()[1]
-        .fields
-        .push((adze_ir::FieldId(1), 0));
-    let result = build_parser(
-        g,
-        BuildOptions {
-            compress_tables: false,
-            ..BuildOptions::default()
-        },
-    )
-    .unwrap();
-    assert_eq!(result.build_stats.conflict_cells, 1);
+        .extend([(adze_ir::FieldId(1), 1), (adze_ir::FieldId(2), 2)]);
+    rules[1].fields.push((adze_ir::FieldId(2), 0));
+    let value = g.find_symbol_by_name("_value").unwrap();
+    let slot = &mut g.rules.get_mut(&value).unwrap()[1].rhs[0];
+    *slot = adze_ir::Symbol::Optional(Box::new(slot.clone()));
+    g.try_normalize().unwrap();
+    g
 }
 
 fn main() {
