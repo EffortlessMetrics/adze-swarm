@@ -111,6 +111,28 @@ pub fn run<'tree, T: Extract<T>>(
     }
 }
 
+/// An inline alternative can only interpret terminal columns from its own
+/// grammar. A different language may use both the same enum name and the
+/// same token spellings. Do not let it select a converter.
+#[cfg(feature = "pure-rust")]
+#[inline]
+pub fn inline_children<'tree>(
+    node: Node<'tree>,
+    language: &'static crate::pure_parser::TSLanguage,
+) -> impl Iterator<Item = Node<'tree>> {
+    let valid = |child: Node<'_>| {
+        child.language == Some(std::ptr::from_ref(language)) && !child.is_error && !child.is_missing
+    };
+    let paired = valid(node)
+        && node
+            .children
+            .iter()
+            .all(|child| child.is_extra || valid(child));
+    node.children
+        .iter()
+        .filter(move |child| paired && !child.is_extra)
+}
+
 /// Strip syntax-only wrappers without recursion or per-level allocation.
 #[inline]
 pub fn variant_node<'tree>(mut node: Node<'tree>, name: &str) -> (Node<'tree>, &'tree str, usize) {
