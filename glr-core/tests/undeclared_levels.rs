@@ -25,3 +25,51 @@ fn a_rule_without_a_level_keeps_valid_input() {
         assert_eq!(parsed.is_ok(), valid, "{length} tokens");
     }
 }
+
+/// `s: x c p | y c q`, where `x` and `y` both read `a`.
+#[test]
+fn a_rule_without_a_level_ends_at_level_zero() {
+    // The level says which rule to end with. An unrelated rule that uses `a`
+    // at another level must not change that.
+    for (level, unrelated, accepted) in [
+        (2, None, "acp"),
+        (2, Some(2), "acp"),
+        (-1, Some(-1), "acq"),
+        (0, Some(5), "acp acq"),
+    ] {
+        let mut grammar = GrammarBuilder::new("ending");
+        for token in ["a", "c", "p", "q", "z"] {
+            grammar = grammar.token(token, token);
+        }
+        grammar = grammar
+            .rule("s", vec!["x", "c", "p"])
+            .rule("s", vec!["y", "c", "q"])
+            .rule_with_precedence("x", vec!["a"], level, Associativity::None)
+            .rule("y", vec!["a"]);
+        if let Some(level) = unrelated {
+            grammar = grammar.rule_with_precedence("s", vec!["z", "a"], level, Associativity::None);
+        }
+        let grammar = grammar.start("s").build();
+        let sets = FirstFollowSets::compute(&grammar).unwrap();
+        let table = build_lr1_automaton(&grammar, &sets).unwrap();
+        let symbol = |name: char| {
+            let mut tokens = grammar.tokens.iter();
+            let (id, _) = tokens
+                .find(|(_, token)| token.name == name.to_string())
+                .unwrap();
+            u32::from(id.0)
+        };
+        for input in ["acp", "acq"] {
+            let tokens = input
+                .chars()
+                .zip(0..)
+                .map(|(c, at)| (symbol(c), at, at + 1));
+            let parsed = Driver::new(&table).parse_tokens(tokens);
+            assert_eq!(
+                parsed.is_ok(),
+                accepted.contains(input),
+                "{level} {unrelated:?} {input}"
+            );
+        }
+    }
+}

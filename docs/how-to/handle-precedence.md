@@ -41,8 +41,10 @@ bind before `+`, give it its own variant, such as `Product`, with a higher
 level.
 
 A rule without a level has none, even when another rule ranks the same
-token. Give a level to both rules that compete. A level on one of them alone
-leaves the choice open.
+token. When one rule can end and the other can go on, give a level to both. A
+level on one of them alone leaves the choice open. When both rules can end at
+the same token, a rule without a level counts as level 0, so a positive level
+on the other rule chooses it.
 
 `build.rs` prints a Cargo warning when two rules can claim the same operand
 and no level decides between them. Without the `glr` feature the later
