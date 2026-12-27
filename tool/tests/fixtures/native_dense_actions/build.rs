@@ -1003,4 +1003,49 @@ fn main() {
     )
     .unwrap();
     assert_eq!(emitted.len(), 2);
+    let mixed = adze_tool::build_parser_for_crate(
+        std::path::Path::new("src/mixed.rs"),
+        BuildOptions {
+            compress_tables: std::env::var_os("CARGO_FEATURE_GLR").is_some(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(mixed.len(), 5);
+    let data = mixed
+        .iter()
+        .find(|it| it.grammar_name == "mixed_fields")
+        .unwrap();
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&data.node_types_json).unwrap();
+    for (owner, field, required, multiple, targets) in [
+        (
+            "Row",
+            "value",
+            true,
+            true,
+            &[("Entry", true), ("_/[0-9]+/", false), ("_/[a-z]+/", false)][..],
+        ),
+        (
+            "Entry",
+            "part",
+            false,
+            false,
+            &[("_/[0-9]+/", false), ("_/[a-z]+/", false)][..],
+        ),
+    ] {
+        let nodes = rows
+            .iter()
+            .filter(|row| row["type"] == owner)
+            .collect::<Vec<_>>();
+        assert_eq!(nodes.len(), 1);
+        let expected = targets
+            .iter()
+            .map(|(kind, named)| serde_json::json!({"type":kind,"named":named}))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            nodes[0]["fields"][field],
+            serde_json::json!({"multiple":multiple,"required":required,"types":expected}),
+            "{owner}.{field}"
+        );
+    }
 }

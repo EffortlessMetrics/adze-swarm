@@ -204,6 +204,109 @@ fn named_leaf_binding(variant: &Variant) -> Option<(String, String)> {
     Some((named_label(field)?, leaf_token_kind(&field.attrs, true)?))
 }
 
+// A reference to a lexical tuple struct can lower to the same single
+// token as a direct leaf. The converter belongs to the referenced type.
+fn lexical_newtype(item: &Item) -> Option<(String, String)> {
+    let Item::Struct(item) = item else {
+        return None;
+    };
+    let Fields::Unnamed(fields) = &item.fields else {
+        return None;
+    };
+    let field = fields.unnamed.first()?;
+    if fields.unnamed.len() != 1 || is_skipped_field(field) || vector_field(field) {
+        return None;
+    }
+    let kind =
+        leaf_token_kind(&field.attrs, true).or_else(|| leaf_token_kind(&item.attrs, true))?;
+    Some((item.ident.to_string(), kind))
+}
+
+struct LexicalReference<'a> {
+    label: String,
+    token: &'a str,
+    ty: &'a Ident,
+    member: &'a Ident,
+}
+
+impl<'a> LexicalReference<'a> {
+    fn for_variant(variant: &'a Variant, lexical: &'a HashMap<String, String>) -> Option<Self> {
+        if variant_has_explicit_wrapper(&variant.attrs) {
+            return None;
+        }
+        let field = single_named_field(&variant.fields)?;
+        if field
+            .attrs
+            .iter()
+            .any(|a| a.path() == &syn::parse_quote!(adze::leaf))
+        {
+            return None;
+        }
+        let Type::Path(path) = &field.ty else {
+            return None;
+        };
+        let ty = path.path.get_ident()?;
+        Some(Self {
+            label: named_label(field)?,
+            token: lexical.get(&ty.to_string())?,
+            ty,
+            member: field.ident.as_ref()?,
+        })
+    }
+
+    fn token_key(&self) -> (String, String) {
+        (self.label.clone(), self.token.to_owned())
+    }
+
+    fn wrapper_key(&self) -> (String, String) {
+        (self.label.clone(), self.ty.to_string())
+    }
+
+    // Use only the identities that distinguish this alternative. In particular,
+    // a shared regex cannot substitute for a selected named wrapper.
+    fn selection(
+        &self,
+        enum_name: &Ident,
+        variant: &Ident,
+        kind: &Ident,
+        unique_token: bool,
+        unique_wrapper: bool,
+    ) -> Option<proc_macro2::TokenStream> {
+        let Self {
+            label,
+            token,
+            ty,
+            member,
+        } = self;
+        let mut choices = Vec::new();
+        if unique_token {
+            choices.push(quote! { (child_count == 0 && #kind == #token) });
+        }
+        if unique_wrapper {
+            let name = ty.to_string();
+            choices.push(quote! {
+                (#kind == #name && child_count == 1
+                    && node.children.iter().find(|child| !child.is_extra)
+                        .is_some_and(|child| child.kind() == #token))
+            });
+        }
+        if choices.is_empty() {
+            return None;
+        }
+        Some(quote! {
+            if node.field_name() == ::core::option::Option::Some(#label)
+                && (#(#choices)||*)
+            {
+                let value = <#ty as ::adze::Extract<_>>::__adze_extract(
+                    &__adze_stack, ::core::option::Option::Some(node),
+                    source, 0, ::core::option::Option::None
+                ).await?;
+                return ::core::result::Result::Ok(#enum_name::#variant { #member: value });
+            }
+        })
+    }
+}
+
 fn declares_matcher(attrs: &[Attribute]) -> bool {
     leaf_params(attrs).ok().flatten().is_some_and(|params| {
         params
@@ -537,9 +640,9 @@ fn gen_struct_or_variant(
         let is_leaf = leaf_attr_source
             .iter()
             .any(|attr| attr.path() == &syn::parse_quote!(adze::leaf));
-        let direct_struct = !cfg!(feature = "pure-rust")
-            && variant_ident.is_none()
+        let direct_struct = variant_ident.is_none()
             && field.ident.is_none()
+            && (!cfg!(feature = "pure-rust") || (!is_skipped_field(field) && !vector_field(field)))
             && declares_matcher(leaf_attr_source);
         if direct_struct
             || (variant_ident.is_some()
@@ -606,11 +709,23 @@ fn gen_struct_or_variant(
             if !direct_struct {
                 return Ok(direct);
             }
-            // An independent newtype still binds its numeric child slot.
-            let provider = c_provider_ident();
-            lexical_struct = Some(quote! {
-                if #provider { return #direct; }
-            });
+            // A lexical newtype may have been inlined into its parent. In
+            // that case the current node is the declared terminal itself.
+            // An actual wrapper still binds its own child slot.
+            lexical_struct = if cfg!(feature = "pure-rust") {
+                leaf_token_kind(leaf_attr_source, true).map(|kind| {
+                    quote! {
+                        if node.children.is_empty() && node.kind() == #kind {
+                            return #direct;
+                        }
+                    }
+                })
+            } else {
+                let provider = c_provider_ident();
+                Some(quote! {
+                    if #provider { return #direct; }
+                })
+            };
         }
     }
 
@@ -913,6 +1028,7 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
     };
 
     validate_leaf_attrs(&new_contents)?;
+    let lexical: HashMap<_, _> = new_contents.iter().filter_map(lexical_newtype).collect();
     let mut transformed: Vec<Item> = new_contents
         .iter()
         .cloned()
@@ -922,8 +1038,14 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                     let kind = Ident::new("__adze_kind", Span::mixed_site());
                     let mut variant_arity_counts = HashMap::<usize, usize>::new();
                     let mut named_bindings = HashMap::new();
-                    for binding in e.variants.iter().filter_map(named_leaf_binding) {
-                        *named_bindings.entry(binding).or_insert(0usize) += 1;
+                    let mut references = HashMap::new();
+                    for variant in &e.variants {
+                        if let Some(reference) = LexicalReference::for_variant(variant, &lexical) {
+                            *references.entry(reference.wrapper_key()).or_insert(0usize) += 1;
+                            *named_bindings.entry(reference.token_key()).or_insert(0usize) += 1;
+                        } else if let Some(key) = named_leaf_binding(variant) {
+                            *named_bindings.entry(key).or_insert(0usize) += 1;
+                        }
                     }
                     let colliding_binding = |v: &Variant| {
                         named_leaf_binding(v).filter(|key| named_bindings.get(key).copied().unwrap_or_default() > 1)
@@ -978,7 +1100,13 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                         // The producer retains a declared wrapper when multiple
                         // transforms share the same token spelling and label.
                         // Do not guess from declaration order or replay a regex.
-                        let selected_field = if let Some((label, token)) = colliding_binding(v) {
+                        let selected_field = if let Some(reference) = LexicalReference::for_variant(v, &lexical) {
+                            reference.selection(
+                                enum_name, &v.ident, &kind,
+                                named_bindings.get(&reference.token_key()) == Some(&1),
+                                references.get(&reference.wrapper_key()) == Some(&1),
+                            )
+                        } else if let Some((label, token)) = colliding_binding(v) {
                             let wrapper = format!("{expected_symbol}_{label}");
                             Some(quote! {
                                 if #kind == #wrapper && child_count == 1

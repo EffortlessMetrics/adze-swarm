@@ -1,0 +1,31 @@
+schema_version = "2.0"
+id = "adze.slice.1165.mixed-field-bindings.v1"
+generation = 1
+source_issue = "issue:1165"
+design_reference = "ADZE-SPEC-0010#shared-language-schema"
+change_class = "spec_or_policy_change"
+claim_boundary = "Follow one generated field through required, optional and repeated occurrences and through alternatives. Verify schema, projection, selected token conversions and checked query facts in the annotated Rust consumer."
+non_goals = ["No new syntax, alias annotation, language ABI, recovery policy or support tier. No change to the Tree-sitter provider."]
+return_conditions = ["Rerun the native dense consumer in LR, GLR and query profiles plus the extraction backend tests on changes to field projection, lexical wrappers or variant dispatch."]
+owned_seams = ["tool/tests/fixtures/native_dense_actions/mixed.rs"]
+shared_seams = [
+    "docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md",
+    "macro/src/expansion.rs",
+    "tool/tests/fixtures/native_dense_actions/build.rs",
+    "tool/tests/fixtures/native_dense_actions/lib.rs",
+    "tool/tests/native_dense_actions.rs",
+]
+forbidden_seams = ["ir/src", "runtime/src", "tablegen/src", "tool/src", ".github/workflows"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#shared-language-schema"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
