@@ -2183,7 +2183,7 @@ mod tests {
                 "eof column {eof_symbol}: whole four-byte scalar"
             );
 
-            let physical_eof = parser.lex_token(language, 0, source.len(), &mut point);
+            let physical_eof = parser.lex_token(language, 0, source.len());
             assert!(
                 !physical_eof.is_invalid,
                 "eof column {eof_symbol}: physical EOF is not an invalid token"

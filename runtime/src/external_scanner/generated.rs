@@ -452,8 +452,8 @@ pub mod hooks {
         }
     }
 
-    /// Run a Rust scanner. Its result names a scanner slot, and
-    /// its length covers everything from the scan position, padding included.
+    /// Run a Rust scanner. Its result names a scanner slot, and its length
+    /// covers everything from the scan position, padding included.
     ///
     /// # Safety
     /// `payload` must come from [`create`] or [`create_registered`]. `lexer` and `valid`
@@ -529,5 +529,165 @@ pub mod hooks {
             };
             registered.scanner.deserialize(state);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::external_scanner::{ExternalScanner, Lexer, ScanResult};
+    use crate::pure_parser::ExternalScanner as Callbacks;
+    use core::ffi::c_char;
+
+    type Scan = unsafe extern "C" fn(*mut c_void, *mut c_void, *const bool) -> bool;
+
+    fn language(callbacks: impl FnOnce(&mut Callbacks)) -> TSLanguage {
+        // SAFETY: the fields are integers, nullable pointers and optional
+        // functions, for which zero is a valid value.
+        let mut language: TSLanguage = unsafe { core::mem::zeroed() };
+        language.external_token_count = 2;
+        callbacks(&mut language.external_scanner);
+        language
+    }
+
+    fn scan(scan: Scan, input: &[u8], position: usize) -> Option<ScannedToken> {
+        let language = language(|hooks| hooks.scan = Some(scan));
+        LanguageScanner::new(&language).scan(input, position, &[false, true])
+    }
+
+    unsafe extern "C" fn log(_: *const hooks::CLexer, _: *const c_char) {}
+
+    // Every C callback, seen from "é\n→ x" at the arrow.
+    unsafe extern "C" fn read_line(
+        payload: *mut c_void,
+        lexer: *mut c_void,
+        valid: *const bool,
+    ) -> bool {
+        #[repr(C)]
+        struct TSLexer {
+            lookahead: i32,
+            result_symbol: u16,
+            advance: unsafe extern "C" fn(*mut TSLexer, bool),
+            mark_end: unsafe extern "C" fn(*mut TSLexer),
+            get_column: unsafe extern "C" fn(*mut TSLexer) -> u32,
+            is_at_included_range_start: unsafe extern "C" fn(*const TSLexer) -> bool,
+            eof: unsafe extern "C" fn(*const TSLexer) -> bool,
+        }
+        unsafe extern "C" fn inner(
+            _: *mut c_void,
+            lexer: *mut hooks::CLexer,
+            valid: *const bool,
+        ) -> bool {
+            let lexer = lexer.cast::<TSLexer>();
+            // SAFETY: `scan_c` passes a Tree-sitter lexer and two slots.
+            unsafe {
+                assert_eq!([*valid, *valid.add(1)], [false, true]);
+                assert!(!((*lexer).is_at_included_range_start)(lexer));
+                assert_eq!(((*lexer).get_column)(lexer), 0);
+                assert_eq!((*lexer).lookahead, '→' as i32);
+                ((*lexer).advance)(lexer, true);
+                assert_eq!(((*lexer).get_column)(lexer), 1);
+                ((*lexer).advance)(lexer, true);
+                ((*lexer).advance)(lexer, false);
+                ((*lexer).mark_end)(lexer);
+                assert_eq!((*lexer).lookahead, 0);
+                assert!(((*lexer).eof)(lexer));
+                ((*lexer).advance)(lexer, false);
+                (*lexer).result_symbol = 1;
+            }
+            true
+        }
+        // SAFETY: a non-variadic function accepts a call with no variadic
+        // arguments on every supported target, and `inner` never calls it.
+        let log = unsafe {
+            core::mem::transmute::<
+                unsafe extern "C" fn(*const hooks::CLexer, *const c_char),
+                hooks::CLog,
+            >(log)
+        };
+        // SAFETY: these are the arguments of a native scan callback.
+        unsafe { hooks::scan_c(inner, log, payload, lexer, valid) }
+    }
+
+    #[test]
+    fn c_lexer_reads_characters_and_columns() {
+        let source = "é\n→ x".as_bytes();
+        let expected = ScannedToken {
+            slot: 1,
+            start: 7,
+            end: 8,
+        };
+        assert_eq!(scan(read_line, source, 3), Some(expected));
+    }
+
+    unsafe extern "C" fn mark_then_skip(
+        _: *mut c_void,
+        lexer: *mut c_void,
+        _: *const bool,
+    ) -> bool {
+        let lexer = lexer.cast::<TsLexer>();
+        // SAFETY: `lexer` is the live lexer of this scan.
+        unsafe {
+            ((*lexer).mark_end)(lexer);
+            ((*lexer).advance)(lexer, true);
+            (*lexer).result_symbol = 2;
+        }
+        true
+    }
+
+    #[test]
+    fn padding_after_the_marked_end_is_not_part_of_the_token() {
+        let token = scan(mark_then_skip, b"a\nb", 1).unwrap();
+        assert_eq!((token.start, token.end), (1, 1));
+    }
+
+    #[derive(Default)]
+    struct Grows(Vec<u8>);
+    impl ExternalScanner for Grows {
+        fn scan(&mut self, lexer: &mut dyn Lexer, valid: &[bool]) -> Option<ScanResult> {
+            assert_eq!(valid, [false, true]);
+            assert_eq!(lexer.column(), 1);
+            self.0.resize(self.0.len() + 600, 7);
+            lexer.skip_bytes(1);
+            Some(ScanResult {
+                symbol: 1,
+                length: 2,
+            })
+        }
+        fn serialize(&self, buffer: &mut Vec<u8>) {
+            buffer.extend(&self.0);
+        }
+        fn deserialize(&mut self, buffer: &[u8]) {
+            self.0 = buffer.to_vec();
+        }
+    }
+
+    #[test]
+    fn rust_scanner_state_round_trips_and_is_bounded() {
+        unsafe extern "C" fn create() -> *mut c_void {
+            hooks::create::<Grows>(2)
+        }
+        let language = language(|callbacks| {
+            callbacks.scan = Some(hooks::scan_rust);
+            callbacks.create = Some(create);
+            callbacks.destroy = Some(hooks::destroy_rust);
+            callbacks.serialize = Some(hooks::serialize_rust);
+            callbacks.deserialize = Some(hooks::deserialize_rust);
+        });
+        let mut scanner = LanguageScanner::new(&language);
+        let expected = ScannedToken {
+            slot: 1,
+            start: 2,
+            end: 3,
+        };
+        assert_eq!(scanner.scan(b"a bc", 1, &[false, true]), Some(expected));
+        let saved = scanner.save().unwrap();
+        assert_eq!(saved, [7; 600]);
+        scanner.scan(b"a bc", 1, &[false, true]);
+        assert_eq!(scanner.save(), Err(StateError::TooLarge(1200)));
+        scanner.restore(&saved).unwrap();
+        assert_eq!(scanner.save().unwrap(), saved);
+        scanner.restore(&[]).unwrap();
+        assert!(scanner.save().unwrap().is_empty());
     }
 }
