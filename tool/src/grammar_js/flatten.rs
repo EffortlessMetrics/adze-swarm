@@ -633,7 +633,8 @@ impl Lowering<'_> {
                 }
                 let mut all = self.flatten(content, &inner, at_end, owner, inlined)?;
                 for production in &mut all {
-                    if own.dynamic.unsigned_abs() > production.dynamic_precedence.unsigned_abs() {
+                    // The outer of two equal magnitudes counts.
+                    if own.dynamic.unsigned_abs() >= production.dynamic_precedence.unsigned_abs() {
                         production.dynamic_precedence = own.dynamic;
                     }
                     // The level of a production is that of its last child. A
@@ -1127,6 +1128,29 @@ fn children(rule: &JsRule) -> &[JsRule] {
         | JsRule::ImmediateToken { content } => std::slice::from_ref(content),
         JsRule::String { .. } | JsRule::Pattern { .. } | JsRule::Symbol { .. } | JsRule::Blank => {
             &[]
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::grammar_js::{Imported, import_grammar_js};
+
+    #[test]
+    fn test_the_outer_of_two_equal_dynamic_levels_counts() {
+        let dynamic = |body: &str| {
+            let source = format!(
+                "module.exports = grammar({{ name: 't', rules: {{ a: $ => ['x'].map(_ => {body})[0] }} }});"
+            );
+            let Imported::Flat(flat) = import_grammar_js(&source).unwrap() else {
+                panic!("an evaluated grammar");
+            };
+            let mut levels = flat.steps.productions.values().map(|entry| entry.dynamic);
+            levels.find(|level| *level != 0).unwrap_or(0)
+        };
+        for (outer, inner, expected) in [(-1, 1, -1), (1, -1, 1), (1, 2, 2), (0, 1, 1)] {
+            let body = format!("prec.dynamic({outer}, seq(prec.dynamic({inner}, 'a'), 'b'))");
+            assert_eq!(dynamic(&body), expected, "{body}");
         }
     }
 }

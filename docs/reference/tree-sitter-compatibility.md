@@ -217,13 +217,16 @@ comparison for JSON and for a grammar that combines the features below. Add
   and levels below the production. A conflict that remains is kept for the
   GLR driver even if `conflicts` does not list it. Tree-sitter reports it.
 - Enable the `glr` feature for a grammar with remaining conflicts.
-- A C scanner in `src/scanner.c` beside `grammar.js` is compiled and called.
-  JavaScript and Python need theirs. External scanners remain
+- A C scanner in `src/scanner.c` beside `grammar.js` is called. A Cargo build
+  script that uses the `build_parsers` feature also compiles and links it. After
+  `adze-gen generate`, compile and link the scanner yourself. JavaScript and Python
+  need theirs. External scanners remain
   [Experimental](https://github.com/EffortlessMetrics/adze-swarm/issues/931).
 - `token.immediate` keeps its lexical precedence. The generated lexer does not
   yet refuse whitespace before it. `reserved` word sets are ignored.
 - A newline written as the string `'\n'` ends at the first line break. The
-  pattern `/\n/` also takes the empty lines after it, as in Tree-sitter.
+  pattern `/\n/` also takes the empty lines after it when `extras` contains
+  `/\s/` and the token is not immediate, as in Tree-sitter.
 - Rules that nothing refers to are left out, as in Tree-sitter.
 - Large grammars build much faster when Cargo optimizes the build script:
   set `opt-level = 2` under `[profile.dev.build-override]`.
