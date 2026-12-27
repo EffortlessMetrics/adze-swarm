@@ -131,12 +131,14 @@ python3 -B scripts/run-required-test.py --label "Checkout first hour" -- \
   checkout_first_hour_journey_init_build_test_parse_query_diagnostics -- --exact --nocapture
 ```
 
-### Tests that the merge queue does not run
+### Tests that need optional features or an explicit start
 
-The merge queue builds `adze` mostly with its default features. Test files
-that need `glr`, `query`, `serialization` or `ts-compat` report
-`running 0 tests` there, and a few suites are opt-in. A green merge group
-is therefore no evidence for them. Run these at `$C` on Linux.
+The merge queue runs the test files listed in
+[feature-gated-tests.txt](../../scripts/lib/feature-gated-tests.txt) with
+their features, and every example test with and without `glr`. It still skips
+single feature-gated tests inside other files, the example tests that
+[ci-supported.sh](../../scripts/ci-supported.sh) skips by name with `glr`,
+and the opt-in checks below. Run these at `$C` on Linux.
 
 ```bash
 set -euo pipefail
