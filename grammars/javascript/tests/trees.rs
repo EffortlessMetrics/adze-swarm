@@ -1,6 +1,6 @@
 //! Checks the typed tree, not only acceptance. The expected trees were printed
-//! by an independent JavaScript parser (acorn 8.19.2 with acorn-jsx 5.3.2) in the format of
-//! `support::render`.
+//! by an independent JavaScript parser (acorn 8.19.2 with acorn-jsx 5.3.2) in
+//! the format of `support::render`.
 
 mod support;
 
@@ -509,7 +509,10 @@ fn test_malformed_programs_are_rejected() {
 #[test]
 fn test_documented_unsupported_forms_are_rejected() {
     for source in [
-        "async = 1;",
+        "async(a);",
+        "async => 1;",
+        "x = { async };",
+        "a = b || 'c' in {};",
         "x = {} + 1;",
         "a = class {} || b;",
         "a = b?.5:0;",
@@ -633,4 +636,71 @@ fn test_missing_semicolons_without_a_line_break_are_rejected() {
     ] {
         assert!(parse(source).is_err(), "accepted {source:?}");
     }
+}
+
+/// `async` is an ordinary name unless a function follows it.
+#[test]
+fn test_async_as_a_name_matches_the_expected_tree() {
+    assert_trees(&[
+        (
+            "async.series(tasks, async)",
+            "(call (. async series) tasks async)",
+        ),
+        (
+            "async = async ? 1 : async in b",
+            "(= async (? async 1 (in async b)))",
+        ),
+        (
+            "async\nfunction f() {}",
+            "async\n(function f (params) (block))",
+        ),
+        ("async\n(a)", "(call async a)"),
+        (
+            "for (const async of a) f(async)",
+            "(for-of (const async) a (call f async))",
+        ),
+        ("asynchronous.x", "(. asynchronous x)"),
+        ("x = async a => async", "(= x (async=> (params a) async))"),
+        (
+            "x = async /* c */ function () {}",
+            "(= x (async-function _ (params) (block)))",
+        ),
+    ]);
+}
+
+#[test]
+fn test_literals_on_the_right_of_an_operator_match_the_expected_tree() {
+    assert_trees(&[
+        ("a = 'b' in {}", "(= a (in 'b' (object)))"),
+        ("a = b + 1 in {}", "(= a (in (+ b 1) (object)))"),
+        (
+            "a = b instanceof class {}",
+            "(= a (instanceof b (class _ _)))",
+        ),
+        (
+            "a = '' + function () {}",
+            "(= a (+ '' (function _ (params) (block))))",
+        ),
+        ("a = b === {}", "(= a (=== b (object)))"),
+        ("for (a in {}) b", "(for-in a (object) b)"),
+    ]);
+}
+
+/// Text between tags keeps its line breaks and never gets a semicolon.
+#[test]
+fn test_line_breaks_around_jsx_match_the_expected_tree() {
+    let cases = [
+        "const a = <b>\n  c // d\n  {e}\n  f\n</b>\ng()",
+        "const f = () => {\n  return <b />\n}\nf()",
+        "x = <a\n  b\n  c={d}\n/>\ny",
+    ];
+    let with_semicolons = [
+        "const a = <b>\n  c // d\n  {e}\n  f\n</b>;\ng();",
+        "const f = () => {\n  return <b />;\n};\nf();",
+        "x = <a\n  b\n  c={d}\n/>;\ny;",
+    ];
+    for (source, reference) in cases.iter().zip(with_semicolons) {
+        assert_trees(&[(source, &support::render(&parse(reference).unwrap()))]);
+    }
+    assert_trees(&[("a\n<b", "(< a b)")]);
 }

@@ -24,7 +24,7 @@ and [the support matrix](../../docs/status/SUPPORT_TIERS.md).
   base, and line and block comments. Names can use letters outside ASCII.
 
 A missing semicolon is added at a line break, before a closing brace and at the
-end of the file. The [scanner](src/scanner.rs) that does this uses the external
+end of the file. The [scanner](src/scanner.rs) that finds it uses the external
 scanner support, which is **Experimental**.
 
 `cargo test --locked -p adze-javascript` checks the typed tree. It parses the
@@ -46,15 +46,16 @@ return a recovered root beside its errors.
   `do a(); while (b) c()` on one line is also refused. After `yield`, a line that
   starts with such a token is read as its value.
 - These forms are rejected: a class or object literal as the left operand
-  of a binary operator, `async` used as an ordinary name, `\u` escapes in names,
-  and `a?.5:b` without a space after `?`.
+  of a binary operator, or as the right one after a looser operator as in
+  `a || b in {}`; `\u` escapes in names; and `a?.5:b` without a space after `?`.
+- `async` is an ordinary name except in `async(a)`, `async => a` and the
+  shorthand `{ async }`, which are rejected.
 - JSX needs `</` without a space between its two characters. The names of an
   opening and closing tag are not compared. Entities such as `&nbsp;` stay as
   written in the text.
 - Some invalid programs are accepted. The `Identifier` token does not exclude
   every reserved word. Patterns such as `(a + b) => 1` and targets such as `a?.b
-  = 1` are not checked after parsing. A line break
-  after `throw` is allowed. There are no scope or binding
-  checks, such as requiring a `const` initializer.
+  = 1` are not checked after parsing. A line break after `throw` is allowed.
+  There are no scope or binding checks, such as requiring a `const` initializer.
 - Typed extraction stops at 1,024 nested values. A long chain such as `exports.a =
   exports.b = ...` can reach that limit.

@@ -490,11 +490,14 @@ fn expression(value: &StatementExpression) -> String {
                 assigned(&c.alternate),
             ],
         ),
-        StatementExpression::LiteralDefault(d) => node(
-            match d.operator {
-                LogicalOperator::Or(_) => "||",
-                LogicalOperator::And(_) => "&&",
-                LogicalOperator::Coalesce(_) => "??",
+        StatementExpression::LiteralOperand(d) => node(
+            match &d.operator {
+                LiteralOperator::Or(_) => "||",
+                LiteralOperator::And(_) => "&&",
+                LiteralOperator::Coalesce(_) => "??",
+                LiteralOperator::Equality(o) => equality(o),
+                LiteralOperator::Relational(o) => relational(o),
+                LiteralOperator::Additive(o) => additive(o),
             },
             [operand(&d.left), literal_head(&d.right)],
         ),
@@ -511,6 +514,7 @@ fn expression(value: &StatementExpression) -> String {
 fn target(value: &AssignmentTarget) -> String {
     match value {
         AssignmentTarget::Identifier(i) => i.name.clone(),
+        AssignmentTarget::Async(_) => "async".into(),
         AssignmentTarget::Member(m) => member(postfix(&m.object), &m.property),
         AssignmentTarget::Array(a) => array(a),
     }
@@ -605,16 +609,7 @@ fn binary(value: &BinaryExpression) -> String {
             left,
             operator,
             right,
-        } => (
-            match operator {
-                EqualityOperator::Equal(_) => "==",
-                EqualityOperator::NotEqual(_) => "!=",
-                EqualityOperator::StrictEqual(_) => "===",
-                EqualityOperator::StrictNotEqual(_) => "!==",
-            },
-            left,
-            right,
-        ),
+        } => (equality(operator), left, right),
         BinaryExpression::PrivateIn { left, right, .. } => {
             return node("in", [left.name.clone(), operand(right)]);
         }
@@ -622,18 +617,7 @@ fn binary(value: &BinaryExpression) -> String {
             left,
             operator,
             right,
-        } => (
-            match operator {
-                RelationalOperator::Less(_) => "<",
-                RelationalOperator::Greater(_) => ">",
-                RelationalOperator::LessEqual(_) => "<=",
-                RelationalOperator::GreaterEqual(_) => ">=",
-                RelationalOperator::InstanceOf(_) => "instanceof",
-                RelationalOperator::In(_) => "in",
-            },
-            left,
-            right,
-        ),
+        } => (relational(operator), left, right),
         BinaryExpression::Shift {
             left,
             operator,
@@ -651,14 +635,7 @@ fn binary(value: &BinaryExpression) -> String {
             left,
             operator,
             right,
-        } => (
-            match operator {
-                AdditiveOperator::Add(_) => "+",
-                AdditiveOperator::Subtract(_) => "-",
-            },
-            left,
-            right,
-        ),
+        } => (additive(operator), left, right),
         BinaryExpression::Multiplicative {
             left,
             operator,
@@ -874,6 +851,7 @@ fn jsx(element: &JsxElement) -> String {
 fn primary(value: &PrimaryExpression) -> String {
     match value {
         PrimaryExpression::Identifier(i) => i.name.clone(),
+        PrimaryExpression::Async(_) => "async".into(),
         PrimaryExpression::Literal(Literal::String(s)) => string(s),
         PrimaryExpression::Literal(Literal::Number(n)) => number(n),
         PrimaryExpression::Literal(Literal::Boolean(BooleanLiteral::True(_))) => "true".into(),
@@ -964,4 +942,31 @@ fn regex(value: &RegexLiteral) -> String {
         out.push_str(&flags.name);
     }
     out
+}
+
+fn equality(operator: &EqualityOperator) -> &'static str {
+    match operator {
+        EqualityOperator::Equal(_) => "==",
+        EqualityOperator::NotEqual(_) => "!=",
+        EqualityOperator::StrictEqual(_) => "===",
+        EqualityOperator::StrictNotEqual(_) => "!==",
+    }
+}
+
+fn relational(operator: &RelationalOperator) -> &'static str {
+    match operator {
+        RelationalOperator::Less(_) => "<",
+        RelationalOperator::Greater(_) => ">",
+        RelationalOperator::LessEqual(_) => "<=",
+        RelationalOperator::GreaterEqual(_) => ">=",
+        RelationalOperator::InstanceOf(_) => "instanceof",
+        RelationalOperator::In(_) => "in",
+    }
+}
+
+fn additive(operator: &AdditiveOperator) -> &'static str {
+    match operator {
+        AdditiveOperator::Add(_) => "+",
+        AdditiveOperator::Subtract(_) => "-",
+    }
 }

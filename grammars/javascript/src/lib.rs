@@ -47,6 +47,11 @@ pub mod grammar {
     #[adze::external]
     pub struct LineBreak;
 
+    /// `async` used as an ordinary name, as in `async.series(tasks)`. The
+    /// scanner looks at what follows to tell it from the keyword.
+    #[adze::external]
+    pub struct AsyncName;
+
     // ---- Statements ----
 
     pub enum Statement {
@@ -897,7 +902,7 @@ pub mod grammar {
         Operand(Expression),
         Assignment(Box<AssignmentExpression>),
         Conditional(Box<ConditionalExpression>),
-        LiteralDefault(Box<LiteralDefault>),
+        LiteralOperand(Box<LiteralOperand>),
         LiteralUnary(Box<LiteralUnary>),
         Arrow(Box<ArrowFunction>),
         AsyncArrow(Box<AsyncArrowFunction>),
@@ -916,6 +921,8 @@ pub mod grammar {
         // a target and not the left operand of the `in` operator.
         #[adze::prec(1)]
         Identifier(Identifier),
+        #[adze::prec(1)]
+        Async(AsyncName),
         #[adze::prec(1)]
         Member(Box<MemberExpression>),
         #[adze::prec(1)]
@@ -940,11 +947,11 @@ pub mod grammar {
         pub alternate: AssignmentValue,
     }
 
-    /// A logical operator with an object, function or class on its right,
-    /// such as `options || {}`.
-    pub struct LiteralDefault {
+    /// A binary operator with an object, function or class on its right, such as
+    /// `options || {}` or `'key' in {}`.
+    pub struct LiteralOperand {
         pub left: Expression,
-        pub operator: LogicalOperator,
+        pub operator: LiteralOperator,
         pub right: BraceLiteral,
     }
 
@@ -955,10 +962,13 @@ pub mod grammar {
         pub operand: LiteralChain,
     }
 
-    pub enum LogicalOperator {
+    pub enum LiteralOperator {
         Or(OrOp),
         And(AndOp),
         Coalesce(CoalesceOp),
+        Equality(EqualityOperator),
+        Relational(RelationalOperator),
+        Additive(AdditiveOperator),
     }
 
     pub enum BraceLiteral {
@@ -1656,6 +1666,7 @@ pub mod grammar {
 
     pub enum PrimaryExpression {
         Identifier(Identifier),
+        Async(AsyncName),
         Literal(Literal),
         Parenthesized(Box<ParenthesizedExpression>),
         Array(Box<ArrayExpression>),
