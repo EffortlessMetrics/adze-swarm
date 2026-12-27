@@ -1818,3 +1818,41 @@ fn test_duplicate_derivations_do_not_hide_a_different_parse() {
         SelectionReason::StableStructuralTieBreak
     );
 }
+
+#[test]
+fn test_summary_size_is_bounded_when_losing_trees_are_larger() {
+    const CHAIN: usize = 100;
+    let names: Vec<String> = (0..CHAIN).map(|level| format!("c{level}")).collect();
+    let mut long = vec!["c0"; 118];
+    long.extend(["x"; 10]);
+    let mut builder = GrammarBuilder::new("large_losers")
+        .token("a", "a")
+        .token("b", "b")
+        .rule("s", vec!["a"; 128])
+        .rule("s", long)
+        .rule("x", vec!["a"])
+        .rule("x", vec!["a"])
+        .start("s");
+    for pair in names.windows(2) {
+        builder = builder.rule(&pair[0], vec![pair[1].as_str()]);
+    }
+    let mut table = table_for(builder.rule(&names[CHAIN - 1], vec!["a"]).build());
+    let x = symbol_by_name(&table, "x");
+    let aliased = table.rules.iter().position(|rule| rule.lhs == x).unwrap();
+    table.alias_sequences = vec![vec![None; 128]; table.rules.len()];
+    table.alias_sequences[aliased][0] = Some(symbol_by_name(&table, "b"));
+    // Prefer the small tree.
+    let s = symbol_by_name(&table, "s");
+    let flat = |rule: &adze_glr_core::ParseRule| rule.lhs == s && rule.rhs_len == 128;
+    let small = table.rules.iter().position(flat).unwrap();
+    table.dynamic_prec_by_rule = vec![0; table.rules.len()];
+    table.dynamic_prec_by_rule[small] = 1;
+
+    let forest = parse_letters(&table, &"a".repeat(128));
+    let parsed =
+        materialize_streaming_forest(&forest, &TEST_LANGUAGE, &table, &table.grammar).unwrap();
+    let summary = parsed.ambiguities.unwrap();
+    let nodes: usize = summary.alternatives.iter().map(|at| at.node_count).sum();
+    assert!(summary.alternatives.len() > 1);
+    assert!(nodes <= 1 << 20, "summary visited {nodes} nodes");
+}
