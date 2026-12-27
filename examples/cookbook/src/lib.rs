@@ -449,7 +449,7 @@ mod config_tests {
     fn cookbook_config_bad_value_fails() {
         let source = "{ host: web, port: eighty, tags: [] }";
         let errors = config::parse(source).expect_err("a port must be numeric");
-        assert_eq!(errors[0].byte_span(), 19..20);
+        assert_eq!(errors[0].byte_span(), 19..25);
         assert_eq!(errors[0].expected, ["number"]);
     }
 
@@ -457,7 +457,7 @@ mod config_tests {
     fn cookbook_config_omission_cannot_hide_a_missing_value() {
         for (source, span, expected) in [
             ("{ host: web, port: 80, debug: , tags: [] }", 30..31, "true"),
-            ("{ host: web, port: 80, debug: true tags: [] }", 35..36, ","),
+            ("{ host: web, port: 80, debug: true tags: [] }", 35..39, ","),
             ("{ host: web, port: 80, tags: [,x] }", 30..31, "identifier"),
             (
                 "{ host: web, port: 80, tags: [x,,y] }",

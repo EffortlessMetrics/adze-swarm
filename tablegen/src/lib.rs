@@ -60,7 +60,8 @@ pub mod lexer_gen;
 pub(crate) mod lexical_abi;
 /// NODE_TYPES JSON metadata generation.
 pub mod node_types;
-/// Parser template and parse table code generation.
+/// Unfinished parser that nothing uses; deprecated (#897).
+#[doc(hidden)]
 #[allow(unsafe_code)]
 pub mod parser;
 /// .parsetable binary file format writer

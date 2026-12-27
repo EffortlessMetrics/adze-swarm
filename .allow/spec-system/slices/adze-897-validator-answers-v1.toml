@@ -1,0 +1,40 @@
+schema_version = "2.0"
+id = "adze.slice.897.validator-answers.v1"
+generation = 1
+source_issue = "issue:897"
+design_reference = "ADZE-SPEC-0010#shared-language-schema"
+change_class = "behavior_change"
+claim_boundary = "Grammar checks report what the grammar holds: a regex adze cannot read is an error, an unreachable rule is named as one, only rules that derive nothing but themselves are cyclic, LL(1) and LR(1) come from FIRST/FOLLOW sets and the canonical automaton, and symbol metadata keeps the fragile mark."
+non_goals = ["No change to generated parsers, table construction or the checks that a build runs. No support tier change."]
+return_conditions = ["Recheck when grammar validation joins the build pipeline or #897 retires adze::glr_validation or adze::field_tree."]
+owned_seams = [
+    "ir/src/validation.rs",
+    "ir/src/validation",
+    "ir/tests/validator_answers.rs",
+    "runtime/src/glr_validation.rs",
+    "runtime/src/glr_validation",
+    "runtime/src/field_tree/reduction.rs",
+]
+shared_seams = [
+    "ir/Cargo.toml",
+    "ir/tests",
+    "glr-core/src/automaton/metadata.rs",
+    "glr-core/src/parse_table.rs",
+    "glr-core/src/precedence_compare.rs",
+    "docs/how-to/upgrade-a-parser.md",
+    "docs/status/api-snapshot/release-index.json",
+]
+forbidden_seams = ["tool/src", "tablegen/src", "macro/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#shared-language-schema"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

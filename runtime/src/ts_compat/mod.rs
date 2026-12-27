@@ -6,7 +6,7 @@
 //! This module provides a compatibility layer that mimics the Tree-sitter API,
 //! allowing existing Tree-sitter code to work with adze with minimal changes.
 
-use crate::document::{AdzeDocument, DocumentPoint, NodeId};
+use crate::document::{AdzeDocument, DocumentPoint, NodeId, SyntaxTree};
 use crate::generated_identity::NativeLanguageIdentityV1;
 use crate::generated_schema::GeneratedLanguageDescriptorV2;
 use crate::parser_v4::Parser as CoreParser;
@@ -365,6 +365,12 @@ impl Tree {
     ///
     /// The adapter shares the immutable document snapshot, including byte and
     /// point ranges. It remains usable after the original handle is dropped.
+    ///
+    /// Rules that Tree-sitter hides, such as repetition helpers, supertypes and
+    /// names with a leading underscore, do not appear. Their children take their
+    /// place and their field. The document keeps every node. Hidden tokens and
+    /// skipped whitespace stay as anonymous children, unlike in Tree-sitter.
+    /// The first look at a node prepares this for all views of the document.
     pub fn from_document(language: Arc<Language>, document: &AdzeDocument) -> Self {
         Self {
             document: document.clone(),
@@ -373,22 +379,26 @@ impl Tree {
         }
     }
 
+    fn syntax(&self) -> &SyntaxTree {
+        self.document.shown_syntax()
+    }
+
     /// Get the language that was used to parse this tree.
     pub fn language(&self) -> &Language {
         self.language.as_ref()
     }
 
-    /// Apply an edit to this tree.
+    /// Record an edit.
+    ///
+    /// Nodes keep their positions, and [`Parser::parse`] reads the whole
+    /// source again.
     pub fn edit(&mut self, edit: &InputEdit) {
-        let core_edit = CoreEdit::from(edit.clone());
-        // Store the edit for later incremental parsing
-        // Note: parser_v4::Tree doesn't have apply_edit, edits are tracked separately
-        self.last_edit = Some(core_edit);
+        self.last_edit = Some(CoreEdit::from(edit.clone()));
     }
 
     /// Get the root node of this tree.
     pub fn root_node(&self) -> Node<'_> {
-        Node::new(self, self.document.syntax().root_id())
+        Node::new(self, self.syntax().root_id())
     }
 
     /// Get the root kind as a string.
@@ -449,20 +459,19 @@ impl<'a> Node<'a> {
     }
 
     fn record(&self) -> Option<&'a crate::document::NodeRecord> {
-        self.tree.document.syntax().node_record(self.id)
+        self.tree.syntax().node_record(self.id)
     }
 
     fn child_id(&self, index: usize) -> Option<NodeId> {
-        self.tree.document.syntax().child_id(self.id, index)
+        self.tree.syntax().child_id(self.id, index)
     }
 
     fn parent_id(&self) -> Option<NodeId> {
-        self.tree.document.syntax().parent_id(self.id)
+        self.tree.syntax().parent_id(self.id)
     }
 
     fn edge_child_index(&self) -> Option<usize> {
         self.tree
-            .document
             .syntax()
             .parent_edge_record(self.id)
             .map(|edge| edge.child_index())
@@ -576,7 +585,6 @@ impl<'a> Node<'a> {
     /// Get this node's descendant count, including the node itself.
     pub fn descendant_count(&self) -> usize {
         self.tree
-            .document
             .syntax()
             .subtree_range(self.id)
             .map_or(0, |range| range.len())
@@ -589,7 +597,7 @@ impl<'a> Node<'a> {
 
     /// Get this node's first child that contains or starts after the given byte.
     pub fn first_child_for_byte(&self, byte: usize) -> Option<Node<'a>> {
-        let syntax = self.tree.document.syntax();
+        let syntax = self.tree.syntax();
         (0..self.child_count()).find_map(|index| {
             let child_id = syntax.child_id(self.id, index)?;
             let record = syntax.node_record(child_id)?;
@@ -599,7 +607,7 @@ impl<'a> Node<'a> {
 
     /// Get this node's first named child that contains or starts after the given byte.
     pub fn first_named_child_for_byte(&self, byte: usize) -> Option<Node<'a>> {
-        let syntax = self.tree.document.syntax();
+        let syntax = self.tree.syntax();
         (0..self.child_count()).find_map(|index| {
             let child_id = syntax.child_id(self.id, index)?;
             let child = Node::new(self.tree, child_id);
@@ -615,13 +623,13 @@ impl<'a> Node<'a> {
 
     /// Get this node's next sibling, if any.
     pub fn next_sibling(&self) -> Option<Node<'a>> {
-        let id = self.tree.document.syntax().next_sibling_id(self.id)?;
+        let id = self.tree.syntax().next_sibling_id(self.id)?;
         Some(Node::new(self.tree, id))
     }
 
     /// Get this node's previous sibling, if any.
     pub fn prev_sibling(&self) -> Option<Node<'a>> {
-        let id = self.tree.document.syntax().prev_sibling_id(self.id)?;
+        let id = self.tree.syntax().prev_sibling_id(self.id)?;
         Some(Node::new(self.tree, id))
     }
 
@@ -762,7 +770,7 @@ impl<'a> Node<'a> {
     pub fn to_sexp(&self) -> String {
         let mut result = String::new();
         self.write_sexp_head(&mut result);
-        let syntax = self.tree.document.syntax();
+        let syntax = self.tree.syntax();
         let mut stack = vec![(self.id, 0)];
         while let Some((parent, index)) = stack.last_mut() {
             let Some(edge) = syntax.child_edge_record(*parent, *index) else {
@@ -805,7 +813,6 @@ impl<'a> Node<'a> {
     /// Get the field name attached to this node's edge from its parent.
     pub fn field_name(&self) -> Option<&str> {
         self.tree
-            .document
             .syntax()
             .parent_edge_record(self.id)
             .and_then(|edge| edge.field_id())
@@ -814,11 +821,7 @@ impl<'a> Node<'a> {
 
     /// Get the field name for a child edge by child index.
     pub fn field_name_for_child(&self, index: usize) -> Option<&str> {
-        let edge = self
-            .tree
-            .document
-            .syntax()
-            .child_edge_record(self.id, index)?;
+        let edge = self.tree.syntax().child_edge_record(self.id, index)?;
         self.field_name_for_id(edge.field_id()?)
     }
 
@@ -830,7 +833,7 @@ impl<'a> Node<'a> {
 
     /// Get the first child attached through the given field name.
     pub fn child_by_field_name(&self, field_name: &str) -> Option<Node<'a>> {
-        let syntax = self.tree.document.syntax();
+        let syntax = self.tree.syntax();
         (0..self.child_count()).find_map(|index| {
             let edge = syntax.child_edge_record(self.id, index)?;
             (self.field_name_for_id(edge.field_id()?) == Some(field_name))
@@ -909,7 +912,7 @@ impl<'a> TreeCursor<'a> {
     }
 
     fn syntax(&self) -> &'a crate::document::SyntaxTree {
-        self.tree.document.syntax()
+        self.tree.syntax()
     }
 
     /// Get the cursor's current node.
@@ -1071,7 +1074,7 @@ impl<'a> TreeCursor<'a> {
         }
 
         let document = &self.tree.document;
-        document
+        self.tree
             .syntax()
             .parent_edge_record(self.current)
             .and_then(|edge| edge.field_id())

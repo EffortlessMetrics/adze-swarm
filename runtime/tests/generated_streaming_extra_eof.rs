@@ -140,7 +140,10 @@ fn test_unknown_suffix_utf8_and_real_nul_are_not_eof() {
             ),
             "{source:?}: {errors:?}"
         );
-        assert_eq!(errors[0].expected, vec![",".to_string(), "end".to_string()]);
+        assert_eq!(
+            errors[0].expected,
+            vec![",".to_string(), "end of input".to_string()]
+        );
         let doc = grammar::parse_document(source).unwrap();
         assert_eq!(doc.outcome(), ParseOutcome::Failed);
         assert_eq!(doc.diagnostics().len(), 1);
@@ -283,12 +286,12 @@ fn test_streaming_missing_item_after_trailing_extras_uses_physical_eof() {
         let typed = grammar::parse(source).expect_err("missing item cannot extract a valid CSV");
         assert_eq!(typed.len(), 1);
         assert_eq!(typed[0].byte_span(), 5..6);
-        assert_eq!(typed[0].expected, ["end"]);
+        assert_eq!(typed[0].expected, ["end of input"]);
         let doc = grammar::parse_document(source).unwrap();
         assert_eq!(doc.outcome(), ParseOutcome::Recovered);
         assert_eq!(doc.diagnostics().len(), 1);
         assert_eq!(doc.diagnostics()[0].byte_span(), 5..6);
         assert_eq!(doc.diagnostics()[0].found.as_deref(), Some(","));
-        assert_eq!(doc.diagnostics()[0].expected, ["end"]);
+        assert_eq!(doc.diagnostics()[0].expected, ["end of input"]);
     }
 }

@@ -7,6 +7,7 @@ use std::time::SystemTime;
 
 const UNTRUSTED_ROOT: &str = "cache root is not private and trusted";
 const USER_TARGET: &str = "left to the user's Cargo settings";
+const TOO_LONG: &str = "too long for the linker";
 
 /// Never written: the CLI must keep intermediate files in its own directory.
 fn external_build_dir(cache: &Path) -> PathBuf {
@@ -14,11 +15,15 @@ fn external_build_dir(cache: &Path) -> PathBuf {
 }
 
 fn parse(grammar: &Path, input: &Path, cache: &Path) -> assert_cmd::assert::Assert {
+    parse_from(cache.parent().unwrap(), grammar, input, cache).assert()
+}
+
+fn parse_from(dir: &Path, grammar: &Path, input: &Path, cache: &Path) -> assert_cmd::Command {
     let mut command = cargo_bin_cmd!("adze");
     command
         // Cargo reads configuration above the working directory. Do not inherit
         // the checkout's.
-        .current_dir(cache.parent().unwrap())
+        .current_dir(dir)
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("CARGO_BUILD_TARGET_DIR")
         .env_remove("ADZE_RUNNER_CACHE")
@@ -30,8 +35,8 @@ fn parse(grammar: &Path, input: &Path, cache: &Path) -> assert_cmd::assert::Asse
         .env("CARGO_BUILD_BUILD_DIR", external_build_dir(cache))
         .arg("parse")
         .arg(grammar)
-        .arg(input)
-        .assert()
+        .arg(input);
+    command
 }
 
 /// Replace a file and restore its timestamp, as `cp -p` or an archive would.
@@ -98,11 +103,18 @@ fn has_trusted_ancestors(cache: &Path) -> bool {
     })
 }
 
+/// The temporary directory is inside the user's profile, which Windows keeps
+/// private. A refusal there would leave every user without kept dependencies.
+#[cfg(windows)]
+fn has_trusted_ancestors(_cache: &Path) -> bool {
+    true
+}
+
 /// A plain text search: a false positive fails the test instead of passing it.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn cargo_configuration_names_a_target(cache: &Path) -> bool {
     let home = std::env::var_os("CARGO_HOME").map_or_else(
-        || Path::new(&std::env::var_os("HOME").unwrap()).join(".cargo"),
+        || std::env::home_dir().unwrap().join(".cargo"),
         PathBuf::from,
     );
     cache
@@ -115,7 +127,17 @@ fn cargo_configuration_names_a_target(cache: &Path) -> bool {
         .any(|text| text.contains("target-dir") || text.contains("include"))
 }
 
-#[cfg(unix)] // Other platforms refuse the directory until its ACL is checked.
+/// The Microsoft linker opens paths of at most 259 characters, and a build adds
+/// up to 160 to its target directory.
+#[cfg(any(unix, windows))]
+fn is_too_long_for_the_linker(cache: &Path) -> bool {
+    let target = cache
+        .join(concat!("runner-deps-", env!("CARGO_PKG_VERSION")))
+        .join("target");
+    cfg!(windows) && target.to_string_lossy().encode_utf16().count() + 160 > 259
+}
+
+#[cfg(any(unix, windows))] // Other platforms refuse the directory.
 #[test]
 fn test_repeated_parse_keeps_dependencies_and_follows_every_grammar_edit() {
     let temp = tempfile::tempdir().unwrap();
@@ -142,14 +164,16 @@ fn test_repeated_parse_keeps_dependencies_and_follows_every_grammar_edit() {
     let first = parse(&grammar, &input, &cache)
         .success()
         .stdout(predicate::str::contains("Expr_Add"));
-    // Two properties of a host rule out reuse here: a container can map `/` to
-    // an owner other than root, and Cargo home can set a target directory. The
-    // tests below cover both fallbacks; reuse itself needs an eligible host.
+    // Three properties of a host rule out reuse here: a container can map `/` to
+    // an owner other than root, Cargo home can set a target directory, and a
+    // long Windows user name makes the temporary directory's path too long. The
+    // tests below cover the fallbacks; reuse itself needs an eligible host.
     let log = String::from_utf8_lossy(&first.get_output().stderr);
     for (reason, expected) in [
         // The CLI looks at the root only if the target is left to it.
         (USER_TARGET, cargo_configuration_names_a_target(&cache)),
         (UNTRUSTED_ROOT, !has_trusted_ancestors(&cache)),
+        (TOO_LONG, is_too_long_for_the_linker(&cache)),
     ] {
         // Decided here independently, so a CLI that always opts out fails.
         assert_eq!(log.contains(reason), expected, "{reason}: {log}");
@@ -279,4 +303,37 @@ fn test_unusable_directory_falls_back_to_a_temporary_build() {
     files.retain(|path| *path != home.join("lock"));
     assert_eq!(files, [blocker.as_path()]);
     assert_eq!(std::fs::read(&blocker).unwrap(), b"mine");
+}
+
+/// The Microsoft linker cannot open paths over 259 characters. The CLI must
+/// measure the full path, not the relative one it was given.
+#[cfg(windows)]
+#[test]
+fn test_path_the_linker_cannot_open_falls_back_to_a_temporary_build() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("long".repeat(20));
+    std::fs::create_dir(&project).unwrap();
+    cargo_bin_cmd!("adze")
+        .args(["init", "calc", "--output"])
+        .arg(temp.path())
+        .assert()
+        .success();
+    let input = temp.path().join("input.txt");
+    std::fs::write(&input, "1 + 2").unwrap();
+    let grammar = temp.path().join("calc/src/grammar.rs");
+    // The CLI measures the path only if the target directory is left to it.
+    let reason = if cargo_configuration_names_a_target(&project.join("cache")) {
+        eprintln!("NOT TESTED: the user's Cargo configuration names a target directory");
+        USER_TARGET
+    } else {
+        TOO_LONG
+    };
+    parse_from(&project, &grammar, &input, Path::new("cache"))
+        // The fallback leaves this to the user, and it is too deep here too.
+        .env_remove("CARGO_BUILD_BUILD_DIR")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Expr_Add"))
+        .stderr(predicate::str::contains(reason));
+    assert!(files_below(&project).is_empty());
 }

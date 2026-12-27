@@ -127,8 +127,13 @@ fn documents() -> Vec<(&'static str, ParseOutcome, AdzeDocument, Language0)> {
             deterministic(" x"),
             lr,
         ),
-        // A trailing operator leaves no usable tree.
-        ("lr failed", ParseOutcome::Failed, deterministic("+"), lr),
+        // No token at all leaves no usable tree.
+        (
+            "lr failed",
+            ParseOutcome::Failed,
+            adze_example::typed_ast_contract::grammar::parse_document("@").unwrap(),
+            lr,
+        ),
         (
             "glr complete",
             ParseOutcome::Complete,

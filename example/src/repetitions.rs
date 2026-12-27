@@ -287,11 +287,8 @@ mod tests {
         use std::collections::BTreeSet;
 
         // Zero-or-more permits an empty source, not ignored leading or
-        // trailing bytes. Every rejected scalar retains its actual range.
-        for (input, spans) in [
-            ("abc", &[(0, 1), (1, 2), (2, 3)][..]),
-            ("1, 2", &[(1, 2)][..]),
-        ] {
+        // trailing bytes. Every rejected run of text retains its actual range.
+        for (input, spans) in [("abc", &[(0, 3)][..]), ("1, 2", &[(1, 2)][..])] {
             let errors =
                 grammar2::parse(input).expect_err("invalid input cannot become a prefix AST");
             assert_eq!(errors.len(), spans.len(), "{input:?}");
@@ -302,7 +299,7 @@ mod tests {
                 );
                 assert_eq!(error.byte_span(), start..end, "{input:?}");
                 let expected: BTreeSet<_> = error.expected.iter().map(String::as_str).collect();
-                assert_eq!(expected, BTreeSet::from(["end", "number"]));
+                assert_eq!(expected, BTreeSet::from(["end of input", "number"]));
             }
         }
     }

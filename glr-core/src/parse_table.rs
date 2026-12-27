@@ -571,7 +571,7 @@ pub struct SymbolMetadata {
     pub is_terminal: bool,
     /// Whether the symbol is an extra (e.g., whitespace, comments).
     pub is_extra: bool,
-    /// Whether the symbol is fragile (invalidated by edits).
+    /// Whether the grammar marks this token as fragile. Always false for a rule.
     pub is_fragile: bool,
     /// Unique identifier for this symbol.
     pub symbol_id: SymbolId,
