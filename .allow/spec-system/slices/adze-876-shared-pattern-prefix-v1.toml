@@ -1,0 +1,48 @@
+schema_version = "2.0"
+id = "adze.slice.876.shared-pattern-prefix.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0010#lexical-wrapper-identity"
+change_class = "behavior_change"
+claim_boundary = "Share a generated shift in annotated inline sequences with the same lexical prefix containing at least one pattern and disjoint final literals. Retain each lexical declaration, wrapper token relation, field and converter. Select the private mandatory suffix in generated C. Bind an optional private matcher by identity when a later field has the same label. Preserve disjoint matcher and vector helpers. Refuse duplicate generated rule names before writing output."
+non_goals = ["No interning of declared rules or imported patterns. No word, scanner, priority, ambiguity, provider, field layout, table ABI or support tier change. Equal prefix text without a distinct final literal is insufficient."]
+return_conditions = ["Rerun same-pattern identity, lexical metadata, generated C, dense native consumers and the grammar matrix after changing the private wrapper boundary, lexer, lowering or inline field dispatch."]
+owned_seams = [
+    "tool/src/expansion/shared_patterns.rs",
+    "tool/tests/shared_pattern_prefix.rs",
+    "tool/tests/fixtures/native_dense_actions/shared_patterns.rs",
+    "tool/tests/fixtures/shared_field_cases.rs",
+]
+shared_seams = [
+    "docs/status/api-snapshot/release-index.json",
+    "macro/src/snapshots/adze_macro__tests__enum_recursive.snap",
+    "macro/src/snapshots/adze_macro__tests__enum_with_named_field.snap",
+    "common/src/lib.rs",
+    ".allow/spec-system/slices/adze-876-tree-sitter-transforms-v1.toml",
+    "tool/src/expansion.rs",
+    "macro/src/expansion.rs",
+    "tool/tests/generated_tree_sitter_transforms.rs",
+    "tool/tests/fixtures/tree_sitter_transforms/lib.rs",
+    "tool/tests/fixtures/native_dense_actions/build.rs",
+    "tool/tests/fixtures/native_dense_actions/lib.rs",
+    "tool/tests/native_dense_actions.rs",
+    "docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md",
+]
+forbidden_seams = ["tool/src/grammar_js", "runtime/src", "ir/src", "tablegen/src", "glr-core/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#lexical-wrapper-identity"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0004#fallible-typed-extraction"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

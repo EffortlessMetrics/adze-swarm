@@ -451,7 +451,10 @@ fn declares_matcher(attrs: &[Attribute]) -> bool {
 // matcher. Test both the emitted field label and its grammar identity
 // before variant_node unwraps a single child. A user-supplied transform
 // on a reference does not itself introduce a matcher.
-fn tree_sitter_variant_field(variant: &Variant, path: &str) -> Option<(String, String)> {
+fn tree_sitter_variant_field(
+    variant: &Variant,
+    path: &str,
+) -> Option<(String, String, Option<usize>)> {
     if cfg!(feature = "pure-rust")
         || variant_has_explicit_wrapper(&variant.attrs)
         || (variant.fields.len() > 1 && parsed_field_count(&variant.fields) == 1)
@@ -480,31 +483,34 @@ fn tree_sitter_variant_field(variant: &Variant, path: &str) -> Option<(String, S
         return Some((
             named_label(field).unwrap_or_else(|| format!("{path}_0")),
             symbol,
+            Some(1),
         ));
     }
-    let mut repeated = HashMap::new();
-    for f in variant.fields.iter().filter(|f| !is_skipped_field(f)) {
-        if let Some(label) = declared_field_name(&f.attrs).ok()? {
-            *repeated.entry(label).or_insert(0usize) += 1;
-        }
-    }
+    let helpers = generated_field_helpers(path, &variant.fields, false).ok()?;
+    let mut first = None;
+    let mut last = None;
+    let mut width = Some(0);
     for (i, field) in variant.fields.iter().enumerate() {
-        if is_skipped_field(field)
-            || vector_field(field)
-            || try_extract_inner_type(&field.ty, "Option", &HashSet::from(["Spanned", "Box"])).1
-            || !declares_matcher(&field.attrs)
-        {
+        if is_skipped_field(field) {
             continue;
         }
         let label = named_label(field).unwrap_or_else(|| format!("{path}_{i}"));
-        let symbol = if repeated.get(&label).is_some_and(|count| *count > 1) {
-            format!("{path}_{label}_{i}")
-        } else {
-            format!("{path}_{label}")
-        };
-        return Some((label, symbol));
+        if vector_field(field)
+            || try_extract_inner_type(&field.ty, "Option", &HashSet::from(["Spanned", "Box"])).1
+            || !declares_matcher(&field.attrs)
+        {
+            width = None;
+            continue;
+        }
+        width = width.map(|n| n + 1);
+        first.get_or_insert_with(|| (i, label.clone()));
+        last = Some((i, label));
     }
-    None
+    // In fixed lexical sequences the last matcher is private even when
+    // the first was shared. Other shapes keep their first mandatory match.
+    let (i, label) = if width.is_some() { last } else { first }?;
+    let symbol = format!("{path}_{}", helpers.get(&i).unwrap_or(&label));
+    Some((label, symbol, width))
 }
 
 /// Only an inline alternative can be selected from the parent enum's
@@ -806,6 +812,79 @@ fn direct_leaf(
     Ok(syn::parse_quote!(::core::result::Result::Ok(#construct)))
 }
 
+// Tree-sitter may put the same field label on more than one slot. When
+// the earlier matcher is optional and absent, its cursor already points
+// at the later slot. A label alone must never select the earlier converter.
+fn optional_c_matchers(
+    fields: &Fields,
+    variant: Option<&Ident>,
+    containing_type: &Ident,
+    inline_operators: bool,
+) -> Result<HashMap<usize, String>> {
+    let mut identities = HashMap::new();
+    if cfg!(feature = "pure-rust") || fields.len() < 2 {
+        return Ok(identities);
+    }
+    let path = variant.map_or_else(
+        || containing_type.to_string(),
+        |v| format!("{containing_type}_{v}"),
+    );
+    let mut later = HashSet::new();
+    let mut helpers = None;
+    for (i, field) in fields.iter().enumerate().rev() {
+        if is_skipped_field(field) {
+            continue;
+        }
+        let label = named_label(field).unwrap_or_else(|| format!("{path}_{i}"));
+        if later.insert(label.clone())
+            || !declares_matcher(&field.attrs)
+            || !try_extract_inner_type(&field.ty, "Option", &HashSet::from(["Spanned", "Box"])).1
+            || try_extract_inner_type(
+                &field.ty,
+                "Vec",
+                &HashSet::from(["Spanned", "Box", "Option"]),
+            )
+            .1
+            || (inline_operators
+                && leaf_token_kind(&field.attrs, true).is_some_and(|text| text.len() <= 2))
+        {
+            continue;
+        }
+        let helpers = match &helpers {
+            Some(names) => names,
+            None => helpers.insert(generated_field_helpers(&path, fields, inline_operators)?),
+        };
+        identities.insert(i, format!("{path}_{}", helpers.get(&i).unwrap_or(&label)));
+    }
+    Ok(identities)
+}
+
+fn bind_optional_c_matcher(label: &str, symbol: &str, extract: Expr) -> Expr {
+    let provider = c_provider_ident();
+    let missing = Ident::new("__adze_missing", Span::mixed_site());
+    let probe = Ident::new("__adze_probe", Span::mixed_site());
+    let child = Ident::new("__adze_child", Span::mixed_site());
+    syn::parse_quote!({
+        let mut #missing = ::core::option::Option::None;
+        let cursor = if #provider && cursor.as_ref().cloned().is_some_and(|mut #probe| {
+            loop {
+                let #child = #probe.node();
+                if !#child.is_extra() && (#probe.field_name().is_some() || #child.kind() == #label) {
+                    break #child.kind() != #symbol || #child.kind_id() != #child.grammar_id();
+                }
+                if !#probe.goto_next_sibling() {
+                    break false;
+                }
+            }
+        }) {
+            &mut #missing
+        } else {
+            &mut *cursor
+        };
+        #extract
+    })
+}
+
 fn gen_struct_or_variant(
     fields: Fields,
     variant_ident: Option<Ident>,
@@ -894,6 +973,12 @@ fn gen_struct_or_variant(
                     || a.path() == &syn::parse_quote!(adze::prec_left)
                     || a.path() == &syn::parse_quote!(adze::prec_right)
             });
+        let identities = optional_c_matchers(
+            &fields,
+            variant_ident.as_ref(),
+            &containing_type,
+            inline_operators,
+        )?;
         let mut skipped = 0;
         fields
             .iter()
@@ -958,7 +1043,12 @@ fn gen_struct_or_variant(
                                 .cloned(),
                         );
                     }
-                    gen_field(ident_str, native_label, slot)?
+                    if let Some(symbol) = identities.get(&i) {
+                        let extract = gen_field(ident_str.clone(), native_label, slot)?;
+                        bind_optional_c_matcher(&ident_str, symbol, extract)
+                    } else {
+                        gen_field(ident_str, native_label, slot)?
+                    }
                 };
 
                 let field = if let Some(field_name) = &field.ident {
@@ -1213,21 +1303,23 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                         let enum_name_str = e.ident.to_string();
                         let variant_name = v.ident.to_string();
                         let expected_symbol = format!("{}_{}", enum_name_str, variant_name);
-                        if let Some((label, symbol)) = tree_sitter_variant_field(v, &expected_symbol) {
+                        if let Some((label, symbol, width)) = tree_sitter_variant_field(v, &expected_symbol) {
                             let matched = Ident::new("__adze_field", Span::mixed_site());
                             let single_reference = matches!(&v.fields, Fields::Unnamed(f) if f.unnamed.len() == 1);
                             let take_child = single_reference.then(|| quote! { let node = #matched; });
-                            // A reference can be the shared prefix of a longer arm.
-                            // Never run its transform on a partial match.
-                            let complete = single_reference.then(|| quote! {
-                                && node.children(&mut node.walk()).filter(|n| !n.is_extra()).nth(1).is_none()
+                            // A shorter arm can alias a longer one's suffix, or
+                            // share its prefix. Check the whole lexical sequence
+                            // before a transform or unit field can accept it.
+                            let complete = width.map(|n| quote! {
+                                && node.children(&mut node.walk()).filter(|n| !n.is_extra()).count() == #n
                             });
-                            // A repeated label can belong to several children. Only
-                            // the one with this alternative's matcher identifies it.
+                            // A sibling's alias may have the same visible kind and
+                            // field label, even at the same width. A private matcher
+                            // is the actual grammar symbol, never that alias.
                             c_field_variants.push(quote! {
                                 if let ::core::option::Option::Some(#matched) = node
                                     .children_by_field_name(#label, &mut node.walk())
-                                    .find(|child| node.kind() == #enum_name_str && !child.is_extra() && child.is_named() && child.kind() == #symbol #complete)
+                                    .find(|child| node.kind() == #enum_name_str && !child.is_extra() && child.is_named() && child.kind() == #symbol && child.kind_id() == child.grammar_id() #complete)
                                 {
                                     #take_child
                                     return #extract_expr;

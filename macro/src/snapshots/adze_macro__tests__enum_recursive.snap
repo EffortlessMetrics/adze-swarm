@@ -56,6 +56,7 @@ mod grammar {
                                 && !child.is_extra()
                                 && child.is_named()
                                 && child.kind() == "Expression_Neg_Expression_Neg_0"
+                                && child.kind_id() == child.grammar_id()
                         })
                     {
                         return {

@@ -50,6 +50,15 @@ serde_json = "1"
     )
     .unwrap();
     std::fs::write(
+        dir.join("src/shared_patterns.rs"),
+        concat!(
+            include_str!("fixtures/native_dense_actions/shared_patterns.rs"),
+            "\n",
+            include_str!("fixtures/shared_field_cases.rs"),
+        ),
+    )
+    .unwrap();
+    std::fs::write(
         dir.join("src/alternatives.rs"),
         include_str!("fixtures/native_dense_actions/alternatives.rs"),
     )
@@ -96,6 +105,12 @@ serde_json = "1"
             String::from_utf8_lossy(&output.stderr)
         );
         let mut cases = vec![
+            "shared_patterns::digit_prefix_plus_first",
+            "shared_patterns::digit_prefix_minus_first",
+            "shared_patterns::prefix_fields_follow_the_selected_rule",
+            "shared_patterns::explicit_label_can_repeat_a_rust_identifier",
+            "shared_patterns::shared_field_tests::vector_retains_its_disjoint_helper",
+            "shared_patterns::shared_field_tests::absent_optional_does_not_convert_the_later_field",
             "alternatives::selected_operators_and_conversions",
             "alternatives::literal_and_pattern_slots_are_jointly_discriminating",
             "alternatives::indistinguishable_constructors_do_not_run_converters",

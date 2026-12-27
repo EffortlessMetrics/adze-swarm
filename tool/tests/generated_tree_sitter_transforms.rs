@@ -75,6 +75,8 @@ cc = "1"
         dir.path().join("src/lib.rs"),
         concat!(
             include_str!("fixtures/tree_sitter_transforms/lib.rs"),
+            "\n",
+            include_str!("fixtures/shared_field_cases.rs"),
             "\ninclude!(\"native.rs\");\n"
         ),
     )?;
@@ -120,7 +122,7 @@ cc = "1"
         assert!(output.status.success(), "{backend}: {stdout}\n{stderr}");
         assert!(
             stdout.contains(
-                "test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
+                "test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
             ),
             "{backend}: {stdout}"
         );
@@ -128,6 +130,13 @@ cc = "1"
             "exact_value",
             "conversion_refusal",
             "syntax_refusal",
+            "same_label_prefix_uses_the_suffix",
+            "tuple_prefix_uses_the_suffix",
+            "suffix_alias_requires_the_whole_arm",
+            "explicit_label_can_repeat_a_rust_identifier",
+            "repeated_matchers_have_positional_helpers_in_both_orders",
+            "alias_cannot_supply_a_mandatory_field_before_an_optional_reference",
+            "reference_does_not_occupy_a_helper_name",
             "enum_and_hidden_roots",
             "root_contract",
             "tuple_labels_and_skips",
@@ -142,8 +151,14 @@ cc = "1"
             "native_regex_enum",
             "native_indistinguishable_arms",
             "native_named_wrapper",
-        ] {
-            let line = format!("test tests::{case} ... ok");
+        ]
+        .into_iter()
+        .map(|case| format!("tests::{case}"))
+        .chain([
+            "shared_field_tests::vector_retains_its_disjoint_helper".into(),
+            "shared_field_tests::absent_optional_does_not_convert_the_later_field".into(),
+        ]) {
+            let line = format!("test {case} ... ok");
             assert_eq!(
                 stdout.lines().filter(|l| *l == line).count(),
                 1,

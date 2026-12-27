@@ -42,7 +42,7 @@ stability claims; rows below link to that file instead of restating tiers.
 | `parse()` / `parse_document().ast()` agreement | `example/src/fielded_precedence_typed_cst_contract.rs` | Document-extracted AST equals the typed `parse()` value for `1 + 2 * 3` | pure-rust | Proved (`test_parse_and_document_when_clean_input_ast_agrees`) |
 | Fallible leaf transforms (`try_transform`, #864) | `example/src/typed_ast_contract.rs`, `example/src/fallible_transforms.rs` | Valid values keep exact typed shape; overflowing digits return `ConversionFailed` over the token byte range from `parse()`, `parse_document().ast()`, and node-targeted extraction | pure-rust | Proved (`test_fallible_transform_overflow_structured_error`; sibling harness `runtime/tests/fallible_transforms.rs`) |
 | Inline operators and same-arity token alternatives | [Generated consumer](../../tool/tests/fixtures/native_dense_actions/alternatives.rs) | Exact values for `1+2`, `1 × 2` and selected mixed operators. The literal `_/[0-9]+/` stays distinct from a digit pattern with that display name. A tie runs no conversions. | pure-rust, GLR | Proved by [three downstream tests](#inline-rust-constructors-with-the-same-number-of-children) in `native_dense_actions` |
-| Generated C parser with fallible leaves | [Downstream consumer](../../tool/tests/fixtures/tree_sitter_transforms/lib.rs) | `λ 255 mm` yields a measure with count 255 and unit Mm. `λ 256 mm` fails conversion at bytes 3..6. Lexical newtypes, named and tuple fields, referenced types, enum variants and nested arithmetic preserve their typed values. | `tree-sitter-standard` and `tree-sitter-c2rust` separately | Checked by `cargo test --locked -p adze-tool --test generated_tree_sitter_transforms -- --nocapture` (1 harness, 17 tests on each backend, no ignored or filtered cases). See [C parser details](#generated-c-parser-extraction). |
+| Generated C parser with fallible leaves | [Downstream consumer](../../tool/tests/fixtures/tree_sitter_transforms/lib.rs) | `λ 255 mm` yields a measure with count 255 and unit Mm. `λ 256 mm` fails conversion at bytes 3..6. Lexical newtypes, named and tuple fields, referenced types, enum variants and nested arithmetic preserve their typed values. | `tree-sitter-standard` and `tree-sitter-c2rust` separately | Checked by `cargo test --locked -p adze-tool --test generated_tree_sitter_transforms -- --nocapture` (1 harness, 26 tests on each backend, no ignored or filtered cases). See [C parser details](#generated-c-parser-extraction). |
 | `Option<T>` and optional fields | `example/src/optionals.rs` | Present/absent combinations of `Option<i32>`, `Spanned<Option<Number>>`, and `Option<()>` return exact values; nested span is the value range or zero-width when absent; optional-leaf overflow is `ConversionFailed` over the token range | pure-rust | Proved (`test_optional_fields_exact_values_and_overflow`) |
 | Delimited non-empty repetition (`Spanned<Vec<Spanned<String>>>`, comma) | `example/src/csv_list.rs` | `alpha, beta` yields exact `[("alpha",(0,5)),("beta",(7,11))]`, container `(0,11)`; empty/leading/trailing delimiters rejected | pure-rust | Proved (`test_delimited_nonempty_repetition_exact_values`) |
 | Undelimited `Vec<T>` repetition | `example/src/repetitions.rs` (`grammar2`) | `""` yields `[]` at `(0,0)`; `"1 2"` yields `[(1,(0,1)),(2,(2,3))]`, container `(0,3)`; `parse()` agrees with `parse_document().ast()`; `"abc"` and `"1, 2"` rejected with bounded diagnostics | pure-rust | Proved (`test_undelimited_repetition_exact_values`; siblings `repetitions_undelimited_exact_1062`, `repetitions_undelimited_matches_document_ast_1062`, `test_repetitions_undelimited_rejects_invalid_input_1174`) |
@@ -52,7 +52,7 @@ stability claims; rows below link to that file instead of restating tiers.
 | Field on an explicit IR `Sequence(a, b)` followed by an aliased token | `tool/tests/fixtures/native_dense_actions/sequence.rs` and its sibling `build.rs` | For `abc`, required `pair` contains `a` and `b` in order. `pair_a()` and `pair_b()` each return one typed token. `chosen` is required and singular. Its `Option<TailToken>` accessor returns `Some` for child three at bytes `2..3` with display alias `c`. The checked query captures both `pair` children and rejects `chosen: (a)`. | Generated Rust, dense and compressed tables | Proved for this public IR shape by `cargo test --locked -p adze-tool --test native_dense_actions -- --nocapture`. One outer test requires both origin and typed-accessor cases under each LR and GLR feature profile, plus one exact query case. No new annotation or grammar.js alias syntax is implied. |
 | One field with required, optional and repeated values | [Annotated mixed fields](../../tool/tests/fixtures/native_dense_actions/mixed.rs) | In `(12ok:4,abc,_,4)` the `value` field contains six nodes in source order. The `part` field selects a number or a word and is absent for `_`. The query selects the named entries. Direct and document extraction convert each selected spelling once. [Literal and regex identities](../../tool/tests/fixtures/native_dense_actions/mixed_terminals.rs) follow the selected terminal even when a separate rule interns a literal. Regenerate native parsers when adopting the updated macro. The literal `/[0-9]+/` and digits have distinct native terminal identities despite their shared display name. A shared token needs a distinct field or wrapper to choose a converter. | Generated Rust, dense and compressed tables | Proved by `cargo test --locked -p adze-tool --test native_dense_actions -- --nocapture`. One outer test requires ten named cases in both LR and GLR profiles, plus the mixed-field and IR sequence queries selected by exact name. |
 | Nullable list and missing tail entries | [`repetitions::grammar3`](../../example/src/repetitions.rs) | Empty input yields `[]` at `0..0` with metadata 123. In `1,, 2,`, absent slots at `2..2` and `6..6` preserve their order between and after the numbers. A leading blank is rejected. Overflow after a gap reports `ConversionFailed` at `4..14` through typed parse and document extraction. | pure-rust | Proved (`test_nullable_list_empty_and_missing_entries`). |
-| Hidden wrapper and hidden supertype on a field | [Generated native consumer](../../tool/tests/fixtures/native_dense_actions/visibility.rs) | `123!` selects `part_number()` and `abc!` selects `part_name()` at bytes 0..3. The same named IDs reach checked query captures. `ab!3` preserves both field positions. A field on the inner wrapper, an optional field and a nonempty list keep the selected values. A scanner-only alternative preserves the number accessor. The `special` tag distinguishes a direct alternative even beside a transparent wrapper. The omitted field on `!` preserves `tail()` when another arm uses an optional, repetition, choice or sequence. The compressed GLR fixtures also check the whole nominal field when present. Both profiles reject stale unary alternatives or subtype facts on a nested cast. A direct compound declaration keeps its whole field. With a hidden helper for a named, literal or optional pair, `!` still yields `tail()` and LR explicitly refuses the elided compound on `1a!`. | Native deterministic LR and streaming GLR | Proved by `cargo test --locked -p adze-tool --test native_dense_actions -- --nocapture`. One harness, 43 LR and 45 GLR cases, then three query cases and one query case with GLR enabled. Zero ignored. See the [projection contract](../reference/generated-field-schema-transport.md#fields-declared-through-hidden-supertypes). |
+| Hidden wrapper and hidden supertype on a field | [Generated native consumer](../../tool/tests/fixtures/native_dense_actions/visibility.rs) | `123!` selects `part_number()` and `abc!` selects `part_name()` at bytes 0..3. The same named IDs reach checked query captures. `ab!3` preserves both field positions. A field on the inner wrapper, an optional field and a nonempty list keep the selected values. A scanner-only alternative preserves the number accessor. The `special` tag distinguishes a direct alternative even beside a transparent wrapper. The omitted field on `!` preserves `tail()` when another arm uses an optional, repetition, choice or sequence. The compressed GLR fixtures also check the whole nominal field when present. Both profiles reject stale unary alternatives or subtype facts on a nested cast. A direct compound declaration keeps its whole field. With a hidden helper for a named, literal or optional pair, `!` still yields `tail()` and LR explicitly refuses the elided compound on `1a!`. | Native deterministic LR and streaming GLR | Proved by `cargo test --locked -p adze-tool --test native_dense_actions -- --nocapture`. One harness, 49 default-profile and 51 GLR-enabled cases, then three query cases and one query case with GLR enabled. Zero ignored. See the [projection contract](../reference/generated-field-schema-transport.md#fields-declared-through-hidden-supertypes). |
 
 ## Inline Rust constructors with the same number of children
 
@@ -85,9 +85,34 @@ instrumentation. Each direct or document call must record one engine
 selection followed by one input event on the calling thread. The default
 profile runs LR and the GLR profile runs the streaming driver, including
 when the input ends in a NUL, an emoji or an incomplete expression.
-The discriminator does not cover optional or repeated slots. Separately,
-lexical selection can make a later suffix unreachable when alternatives
-begin with identical regex leaves. Track that producer case in #876.
+The discriminator does not cover optional or repeated slots.
+
+### A common pattern followed by different operators
+
+In [these annotated grammars](../../tool/tests/fixtures/native_dense_actions/shared_patterns.rs),
+both constructors read `[0-9]+`. The final literal selects the constructor.
+In either declaration order, `2+` yields `Plus(2, ())` and `2-` yields
+`Minus(-2, ())`. Only the minus converter rejects 13, over bytes 0..2.
+The named forms `[21+` and `[21-` retain `number` and `amount` respectively
+at bytes 1..3. A fourth test checks that both children of `##` keep
+the field label `value` when one comes from the Rust identifier and one
+from `#[adze::field("value")]`. Two more tests use [the same field
+grammars](../../tool/tests/fixtures/shared_field_cases.rs) as both C
+consumers. The six `shared_patterns::` tests run in both native profiles.
+These counts describe feature selections. A GLR-enabled parser can still
+select LR for a conflict-free table.
+
+This applies to mandatory inline leaf sequences with an identical prefix
+containing a pattern. All prefix matchers must agree in type and spelling.
+The final literals must begin with distinct characters. The generator
+shares the prefix at the choice and preserves each private declaration.
+It excludes word tokens, references to other types and overlapping suffixes.
+Other pattern intersections and ambiguous spellings remain unproved.
+Run `cargo test --locked -p adze-tool --test shared_pattern_prefix` for
+wrapper identity, negative controls and C source generation.
+If two declarations generate the same helper name, for example
+`Pick::A.number` and `Pick_A.number`, generation refuses the duplicate
+before replacing parser output. Rename one of the conflicting items.
 
 ## Generated C parser extraction
 
@@ -98,6 +123,22 @@ Each run disables the runtime's default features and selects one Tree-sitter
 implementation. The tests check the generated language directly and then
 call the generated `parse()`. Syntax errors prevent conversion. A failed
 conversion reports the selected leaf once and stops before later transforms.
+
+Both C consumers check the common digit prefix with identical named labels
+and with reversed tuple variants. The final mandatory operator identifies
+the arm. Each accepts `13+`, returns the signed value −2 for `2-`, and
+refuses `13-` once at bytes 0..2. Syntax failure on `13?` runs no converter.
+The consumers also check repeated labels in both orders. For `#+` and
+`x`, Tree-sitter exposes a `sign` field with the same visible kind.
+The child count distinguishes the two-field arm from the single token.
+When an optional reference allows either arm to have one child, the
+underlying grammar ID distinguishes the matcher from a sibling's alias.
+A reference using a field label consumes no private matcher name. In
+`#!+` and `#!!+`, the list of references shares the first token's field
+label and keeps its own list rule. If an optional `x` matcher and a
+required `!` share a label, `!` returns `None` for the optional field
+without running its converter. The same field converts once on `x!`.
+Neither consumer converts the malformed `x?`.
 
 The reference fixture shares a field named `part` between two alternatives.
 `42` yields the single number, `42mm` keeps both fields and `42kg` fails at

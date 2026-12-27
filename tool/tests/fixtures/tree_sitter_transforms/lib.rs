@@ -223,11 +223,288 @@ pub mod mixed {
     }
 }
 
+fn signed(text: &str, minus: bool) -> Result<i32, &'static str> {
+    let (plus_calls, minus_calls) = CALLS.get();
+    if minus {
+        CALLS.set((plus_calls, minus_calls + 1));
+        if text == "13" {
+            return Err("minus refuses 13");
+        }
+    } else {
+        CALLS.set((plus_calls + 1, minus_calls));
+    }
+    let value = text.parse::<i32>().map_err(|_| "out of range")?;
+    Ok(if minus { -value } else { value })
+}
+
+#[adze::grammar("shared_named_c")]
+pub mod shared_named {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub enum Pick {
+        Plus {
+            #[adze::leaf(pattern = "[0-9]+", try_transform = |v| super::signed(v, false))]
+            number: i32,
+            #[adze::leaf(text = "+")]
+            sign: (),
+        },
+        Minus {
+            #[adze::leaf(pattern = "[0-9]+", try_transform = |v| super::signed(v, true))]
+            number: i32,
+            #[adze::leaf(text = "-")]
+            sign: (),
+        },
+    }
+}
+
+#[adze::grammar("shared_tuple_c")]
+pub mod shared_tuple {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub enum Pick {
+        Minus(
+            #[adze::leaf(pattern = "[0-9]+", try_transform = |v| super::signed(v, true))] i32,
+            #[adze::leaf(text = "-")] (),
+        ),
+        Plus(
+            #[adze::leaf(pattern = "[0-9]+", try_transform = |v| super::signed(v, false))] i32,
+            #[adze::leaf(text = "+")] (),
+        ),
+    }
+}
+
+// The alias emitted for the single token is also the helper name for
+// the second field of A. Only A has two mandatory children.
+#[adze::grammar("alias_case")]
+mod alias_case {
+    #[adze::language]
+    #[allow(non_camel_case_types)]
+    #[derive(Debug, PartialEq)]
+    pub enum Pick {
+        A {
+            #[adze::leaf(text = "#")]
+            head: (),
+            #[adze::leaf(text = "+")]
+            sign: (),
+        },
+        A_sign(
+            #[adze::field("sign")]
+            #[adze::leaf(pattern = "[a-z]+", transform = |v| v.to_string())]
+            String,
+        ),
+    }
+}
+
+#[adze::grammar("mixed_labels")]
+mod mixed_labels {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub struct Pair {
+        #[adze::leaf(text = "#")]
+        pub value: (),
+        #[adze::field("value")]
+        #[adze::leaf(text = "#")]
+        pub second: (),
+    }
+}
+
+#[adze::grammar("mixed_choice")]
+mod mixed_choice {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub enum Pick {
+        Left {
+            #[adze::leaf(text = "#")]
+            value: (),
+            #[adze::field("value")]
+            #[adze::leaf(text = "+")]
+            plus: (),
+        },
+        Right {
+            #[adze::field("value")]
+            #[adze::leaf(text = "@")]
+            at: (),
+            #[adze::leaf(text = "-")]
+            value: (),
+        },
+    }
+}
+
+// Even at the same width, the visible kind can be a sibling's alias.
+// The two spellings guard against spurious numbering of a reference.
+#[adze::grammar("optional_alias")]
+mod optional_alias {
+    #[derive(Debug, PartialEq)]
+    pub struct Tail(#[adze::leaf(text = "!")] pub ());
+
+    #[adze::language]
+    #[allow(non_camel_case_types)]
+    #[derive(Debug, PartialEq)]
+    pub enum Pick {
+        A {
+            #[adze::leaf(text = "#")]
+            value: (),
+            #[adze::field("value")]
+            tail: Option<Tail>,
+        },
+        A_value(
+            #[adze::field("value")]
+            #[adze::leaf(pattern = "[a-z]+", transform = |s| s.to_string())]
+            String,
+        ),
+        A_value_0(
+            #[adze::field("value")]
+            #[adze::leaf(pattern = "[0-9]+", transform = |s| s.to_string())]
+            String,
+        ),
+    }
+}
+
+#[adze::grammar("mixed_reference")]
+mod mixed_reference {
+    #[derive(Debug, PartialEq)]
+    pub struct Tail(#[adze::leaf(text = "!")] pub ());
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub struct Row {
+        #[adze::leaf(text = "#")]
+        pub value: (),
+        #[adze::field("value")]
+        pub second: Tail,
+        #[adze::leaf(text = "+")]
+        pub value_0: (),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{CALLS, Unit, grammar};
     use adze::errors::{ParseError, ParseErrorReason};
     use adze::tree_sitter::{Language, Parser};
+
+    #[test]
+    fn alias_cannot_supply_a_mandatory_field_before_an_optional_reference() {
+        use super::optional_alias::{Pick, Tail, parse};
+        assert_eq!(
+            parse("#").unwrap(),
+            Pick::A {
+                value: (),
+                tail: None
+            }
+        );
+        assert_eq!(
+            parse("#!").unwrap(),
+            Pick::A {
+                value: (),
+                tail: Some(Tail(()))
+            }
+        );
+        assert_eq!(parse("x").unwrap(), Pick::A_value("x".into()));
+        assert_eq!(parse("30").unwrap(), Pick::A_value_0("30".into()));
+    }
+
+    #[test]
+    fn reference_does_not_occupy_a_helper_name() {
+        use super::mixed_reference::{Row, Tail, parse};
+        assert_eq!(
+            parse("#!+").unwrap(),
+            Row {
+                value: (),
+                second: Tail(()),
+                value_0: ()
+            }
+        );
+    }
+
+    #[test]
+    fn suffix_alias_requires_the_whole_arm() {
+        use super::alias_case::{Pick, parse};
+        assert_eq!(parse("#+").unwrap(), Pick::A { head: (), sign: () });
+        assert_eq!(parse("x").unwrap(), Pick::A_sign("x".into()));
+    }
+
+    #[test]
+    fn explicit_label_can_repeat_a_rust_identifier() {
+        use super::mixed_labels::{Pair, parse};
+        assert_eq!(
+            parse("##").unwrap(),
+            Pair {
+                value: (),
+                second: ()
+            }
+        );
+    }
+
+    #[test]
+    fn repeated_matchers_have_positional_helpers_in_both_orders() {
+        use super::mixed_choice::{Pick, parse};
+        assert_eq!(
+            parse("#+").unwrap(),
+            Pick::Left {
+                value: (),
+                plus: ()
+            }
+        );
+        assert_eq!(parse("@-").unwrap(), Pick::Right { at: (), value: () });
+    }
+
+    fn shared_prefix<T: std::fmt::Debug + PartialEq>(
+        language: Language,
+        parse: fn(&str) -> Result<T, Vec<ParseError>>,
+        plus: T,
+        minus: T,
+    ) {
+        // The syntax is complete even when the selected converter refuses 13.
+        let mut parser = Parser::new();
+        parser.set_language(&language).unwrap();
+        for (text, expected, calls) in [
+            ("13+", Some(plus), (1, 0)),
+            ("2-", Some(minus), (0, 1)),
+            ("13-", None, (0, 1)),
+        ] {
+            let tree = parser.parse(text, None).unwrap();
+            assert!(!tree.root_node().has_error(), "{text}");
+            CALLS.set((0, 0));
+            let result = parse(text);
+            assert_eq!(CALLS.get(), calls, "{text} {result:?}");
+            if let Some(value) = expected {
+                assert_eq!(result.unwrap(), value);
+            } else {
+                let errors = result.unwrap_err();
+                assert_eq!(errors.len(), 1);
+                assert_eq!(errors[0].byte_span(), 0..2);
+                assert!(
+                    matches!(&errors[0].reason, ParseErrorReason::ConversionFailed(message) if message == "minus refuses 13")
+                );
+            }
+        }
+        CALLS.set((0, 0));
+        assert!(parse("13?").is_err());
+        assert_eq!(CALLS.get(), (0, 0));
+    }
+
+    #[test]
+    fn same_label_prefix_uses_the_suffix() {
+        use super::shared_named::{Pick::*, language, parse};
+        shared_prefix(
+            language(),
+            parse,
+            Plus {
+                number: 13,
+                sign: (),
+            },
+            Minus {
+                number: -2,
+                sign: (),
+            },
+        );
+    }
+
+    #[test]
+    fn tuple_prefix_uses_the_suffix() {
+        use super::shared_tuple::{Pick::*, language, parse};
+        shared_prefix(language(), parse, Plus(13, ()), Minus(-2, ()));
+    }
 
     fn parse(
         source: &str,
