@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Run everything unless SUPPORTED_PROOF_PART names one part. The merge queue runs the three parts in
-# parallel jobs: `checks` holds everything except the main test command,
-# which `tests-tool` and `tests-core` share by package.
+# SUPPORTED_PROOF_PART names one part. Without it, this runs all but
+# `tests-features`, which `just ci-supported` then starts by itself. The merge
+# queue runs the four parts in parallel jobs: `tests-tool` and `tests-core`
+# share the main test command by package, `tests-features` runs tests which that
+# command leaves out, mostly because they need other features, and `checks`
+# holds everything else.
 part="${SUPPORTED_PROOF_PART:-all}"
 unset SUPPORTED_PROOF_PART # tests that run this script choose their own part
 case "$part" in
-  all | checks | tests-tool | tests-core) ;;
+  all | checks | tests-tool | tests-core | tests-features) ;;
   *) printf 'Unknown SUPPORTED_PROOF_PART: %s\n' "$part" >&2; exit 2 ;;
 esac
 
@@ -87,8 +90,88 @@ run_doctests() {
   required_test_output "$doctest_output" "supported doctests"
 }
 
+# Run one group from feature-gated-tests.txt. The arguments select the features,
+# packages and any further targets.
+run_listed_tests() {
+  local run="$1" name status output
+  shift
+  local targets=()
+  while read -r name; do
+    targets+=(--test "$name")
+  done < <(awk -v run="$run" '!/^#/ && $3 == run { print $2 }' scripts/lib/feature-gated-tests.txt | sort -u)
+  if [[ ${#targets[@]} -eq 0 ]]; then
+    printf 'No test files are listed for %s.\n' "$run" >&2
+    exit 1
+  fi
+  set +e
+  output="$(ADZE_TEST_RUN="$run" cargo test --locked "$@" "${targets[@]}" -- "${test_args[@]}" 2>&1)"
+  status=$?
+  set -e
+  printf '%s\n' "$output"
+  if [[ $status -ne 0 ]]; then
+    exit "$status"
+  fi
+  required_test_output "$output" "tests with $run"
+}
+
+run_macro_reference_test() {
+  # The grammars in the macro reference. Only the nightly built them before.
+  local output status
+  set +e
+  output="$(cargo test --locked -p adze-cli --test readme_quickstart macro_reference_grammars_build_and_parse -- "${test_args[@]}" 2>&1)"
+  status=$?
+  set -e
+  printf '%s\n' "$output"
+  if [[ $status -ne 0 ]]; then
+    exit "$status"
+  fi
+  required_test_output "$output" "macro reference grammars"
+}
+
+run_feature_tests() {
+  run_listed_tests all-features --all-features "${supported_crates[@]}" --lib
+  run_listed_tests without-strict-invariants -p adze-glr-core --features test-api
+  run_listed_tests pure-rust-parsers -p adze-tool --no-default-features --features pure_rust_parsers
+}
+
+# The generated grammar matrix claims these fixtures with and without `glr`.
+run_example_tests() {
+  local output status features
+  for features in pure-rust adze/glr; do
+    local skipped=()
+    if [[ "$features" == adze/glr ]]; then
+      # Known differences with `glr` on, which no check ran before. The first
+      # three are error reports (#875). The last two are the documented choice
+      # between readings when a grammar declares no level (`let ... in f y`).
+      skipped=(
+        --skip external_word_example::tests::external_newline_tokens_keep_raw_bytes_and_one_visible_heading
+        --skip external_word_example::tests::generated_external_grammar_bad_input_matrix_returns_diagnostic_document
+        --skip lambda_calculus::error_empty
+        --skip lambda_calculus::tests::lambda_let_binding
+        --skip lambda_calculus::let_binding
+      )
+    fi
+    # adze also builds as a cdylib, whose file name is the same for all
+    # features. Cargo would otherwise link the copy from another run.
+    cargo clean --quiet --locked --manifest-path example/Cargo.toml --target-dir example/target -p adze
+    set +e
+    output="$(cargo test --locked --manifest-path example/Cargo.toml --target-dir example/target --features "$features" -- "${test_args[@]}" "${skipped[@]}" 2>&1)"
+    status=$?
+    set -e
+    printf '%s\n' "$output"
+    if [[ $status -ne 0 ]]; then
+      exit "$status"
+    fi
+    required_test_output "$output" "example tests ($features)"
+  done
+}
+
 if [[ "$part" == all || "$part" == checks ]]; then
   run_checks
+fi
+if [[ "$part" == tests-features ]]; then
+  run_example_tests
+  run_macro_reference_test
 fi
 if [[ "$part" == tests-* ]]; then
   host="$(rustc -vV | sed -n 's/^host: //p')"
@@ -96,8 +179,11 @@ if [[ "$part" == tests-* ]]; then
   export ADZE_TEST_SHARD="$part"
   export "$runner=$PWD/scripts/lib/run-test-shard.sh"
 fi
-if [[ "$part" != checks ]]; then
+if [[ "$part" == all || "$part" == tests-tool || "$part" == tests-core ]]; then
   run_tests
+fi
+if [[ "$part" == tests-features ]]; then
+  run_feature_tests
 fi
 if [[ "$part" == all || "$part" == checks ]]; then
   run_doctests

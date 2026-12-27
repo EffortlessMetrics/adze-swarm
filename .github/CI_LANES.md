@@ -42,7 +42,7 @@ Required branch protection contexts: `Rust Small Result`, `Product Proof Result`
 
 On merge-group qualification, `Rust Small Result` also requires the existing
 `Supported Proof (fmt + clippy + tests)` job, which runs `just ci-supported` in
-three parallel parts: `checks`, `tests-tool` and `tests-core`.
+four parallel parts: `checks`, `tests-tool`, `tests-core` and `tests-features`.
 The former duplicate in `pr-gate.yml` is retired under #1027. That workflow
 now reports optional planning and selected docs-only formatting only.
 
