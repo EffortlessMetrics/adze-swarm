@@ -1,5 +1,6 @@
-//! Explicit postorder folds over transparent helper graphs. A cached
-//! result is reusable only when no edge in its traversal closed a cycle.
+//! Explicit postorder folds over transparent helper graphs. Helpers that
+//! refer to each other are solved together first, so a fold never meets an
+//! open cycle and every helper's result can be reused.
 use super::targets::TargetPool;
 use super::{Shape, TargetSet, is_anonymous_target, shape};
 use adze_ir::{Grammar, Rule, Symbol, SymbolId};
@@ -76,8 +77,7 @@ impl<K: Copy + Eq + std::hash::Hash, V> Memo<K, V> {
         self.entries.get(key)
     }
 
-    // Only a completed, context-independent traversal can introduce
-    // a key. On a hit the traversal returns without calling record.
+    // On a hit the traversal returns without calling record.
     fn record(&mut self, key: K, weight: usize, value: impl FnOnce() -> V) {
         #[cfg(test)]
         {
@@ -86,13 +86,17 @@ impl<K: Copy + Eq + std::hash::Hash, V> Memo<K, V> {
         if self.seen.insert(key) {
             return;
         }
+        self.insert(key, weight, value());
+    }
+
+    fn insert(&mut self, key: K, weight: usize, value: V) {
         self.order.push_back((key, weight));
         self.retained += weight as u64;
-        self.entries.insert(key, value());
+        self.entries.insert(key, value);
     }
 
     // During one root walk each acyclic helper can complete at most
-    // twice. Do not evict between siblings: a wide intermediate branch
+    // twice, and each group of recursive helpers is solved once. Do not evict between siblings: a wide intermediate branch
     // could otherwise force exponential re-expansion of a shared suffix.
     // The budget applies to later roots. Keep at most one oversized entry.
     fn finish_root(&mut self) {
@@ -106,10 +110,99 @@ impl<K: Copy + Eq + std::hash::Hash, V> Memo<K, V> {
     }
 }
 
+/// Groups of helpers below `root` that can reach themselves, each after the
+/// groups that it uses. `edges` lists the helpers that one helper expands.
+/// This is Tarjan's algorithm on an explicit stack.
+fn recursive_groups(
+    root: Vec<SymbolId>,
+    mut edges: impl FnMut(SymbolId) -> Vec<SymbolId>,
+) -> Vec<Vec<SymbolId>> {
+    struct Open {
+        id: SymbolId,
+        number: usize,
+        low: usize,
+        next: Vec<SymbolId>,
+        to_itself: bool,
+    }
+    let mut numbers = HashMap::new();
+    let mut grouped = HashSet::new();
+    let mut waiting = Vec::new();
+    let mut groups = Vec::new();
+    let mut path: Vec<Open> = Vec::new();
+    for start in root {
+        let mut enter = Some(start);
+        loop {
+            if let Some(id) = enter.take() {
+                if let Some(&number) = numbers.get(&id) {
+                    if let Some(top) = path.last_mut()
+                        && !grouped.contains(&id)
+                    {
+                        top.low = top.low.min(number);
+                        top.to_itself |= top.id == id;
+                    }
+                } else {
+                    let number = numbers.len();
+                    numbers.insert(id, number);
+                    waiting.push(id);
+                    path.push(Open {
+                        id,
+                        number,
+                        low: number,
+                        next: edges(id),
+                        to_itself: false,
+                    });
+                }
+            }
+            let Some(top) = path.last_mut() else { break };
+            enter = top.next.pop();
+            if enter.is_some() {
+                continue;
+            }
+            let Some(done) = path.pop() else { break };
+            if let Some(parent) = path.last_mut() {
+                parent.low = parent.low.min(done.low);
+            }
+            if done.low == done.number {
+                let first = waiting.iter().rposition(|id| *id == done.id);
+                let group = waiting.split_off(first.unwrap_or(waiting.len()));
+                grouped.extend(group.iter().copied());
+                if group.len() > 1 || done.to_itself {
+                    groups.push(group);
+                }
+            }
+        }
+    }
+    groups
+}
+
+// Every nonterminal in a raw symbol, composites included.
+fn nonterminals<'a>(symbols: impl IntoIterator<Item = &'a Symbol>, found: &mut Vec<SymbolId>) {
+    let mut work: Vec<_> = symbols.into_iter().collect();
+    while let Some(symbol) = work.pop() {
+        match symbol {
+            Symbol::NonTerminal(id) => found.push(*id),
+            Symbol::Optional(inner) | Symbol::Repeat(inner) | Symbol::RepeatOne(inner) => {
+                work.push(inner);
+            }
+            Symbol::Sequence(items) | Symbol::Choice(items) => work.extend(items),
+            Symbol::Terminal(_) | Symbol::External(_) | Symbol::Epsilon => {}
+        }
+    }
+}
+
+fn weight(fields: &Fields) -> usize {
+    fields
+        .values()
+        .fold(1usize, |sum, f| sum.saturating_add(1 + f.targets.len()))
+}
+
 #[derive(Default)]
 pub(super) struct Resolver<'g> {
     symbols: Memo<(SymbolId, bool), TargetSet>,
     hoists: Memo<SymbolId, Rc<Fields<'g>>>,
+    // Facts so far about the recursive group that is being solved.
+    open_symbols: HashMap<SymbolId, TargetSet>,
+    open_hoists: HashMap<SymbolId, Fields<'g>>,
     #[cfg(test)]
     peak_fields: usize,
     #[cfg(test)]
@@ -130,18 +223,89 @@ pub(super) fn merge_sequence(combined: &mut TargetSet, mut card: TargetSet) {
 }
 
 enum Read<'a> {
+    Start(TargetSet),
     Visit(&'a Symbol),
     Alternative(&'a Rule),
     MergeSequence,
     MergeAlternatives,
     Optional,
     Repeat { optional: bool, multiple: bool },
-    Leave(SymbolId, usize),
+    Leave(SymbolId),
+}
+
+/// The tasks that compute a helper, last one first, or the value of a symbol
+/// that is a child itself or contributes none.
+fn helper_tasks(
+    grammar: &Grammar,
+    id: SymbolId,
+    exclude_anonymous: bool,
+) -> Result<Vec<Read<'_>>, TargetSet> {
+    use Read::*;
+    let leaf = || TargetSet::leaf(&Symbol::NonTerminal(id));
+    if let Some(origin) = grammar.optional_origins.get(&id) {
+        if exclude_anonymous
+            && let Some(rule) = grammar
+                .rules
+                .get(&id)
+                .and_then(|rules| rules.get(origin.present_alternative))
+            && rule.fields.iter().any(|(_, slot)| *slot == 0)
+            && matches!(rule.rhs.as_slice(), [item] if same_symbol(item, &origin.present))
+        {
+            return Err(TargetSet::empty_optional());
+        }
+        return Ok(vec![Optional, Visit(&origin.present)]);
+    }
+    if !transparent(grammar, id) {
+        return Err(leaf());
+    }
+    let Some(rules) = grammar.rules.get(&id).filter(|rules| !rules.is_empty()) else {
+        return Err(leaf());
+    };
+    if let Shape::Repeat { inner, .. } = shape(grammar, id) {
+        // Ownership of the base, step item and recursive
+        // edge are independent after field binding.
+        let (mut base, mut step, mut recurs) = (false, false, false);
+        for rule in rules {
+            let unbound = |pos| !rule.fields.iter().any(|(_, slot)| *slot == pos);
+            match rule.rhs.as_slice() {
+                [item] => base = *item != Symbol::Epsilon && unbound(0),
+                [first, _] => {
+                    let item = usize::from(*first == Symbol::NonTerminal(id));
+                    step = unbound(item);
+                    recurs = unbound(1 - item);
+                }
+                _ => {}
+            }
+        }
+        if !base && !step {
+            return Err(TargetSet::empty_optional());
+        }
+        return Ok(vec![
+            Repeat {
+                optional: !base || (!recurs && !step),
+                multiple: recurs && step,
+            },
+            Visit(inner),
+        ]);
+    }
+    // Each unbound alternative contributes once. A
+    // fully fielded arm is an empty sequence here.
+    let mut tasks = Vec::with_capacity(1 + 2 * rules.len());
+    for rule in rules.iter().rev() {
+        tasks.extend([MergeAlternatives, Alternative(rule)]);
+    }
+    tasks.push(Start(TargetSet::default()));
+    Ok(tasks)
+}
+
+fn unbound_children(rule: &Rule) -> impl DoubleEndedIterator<Item = &Symbol> {
+    let bound = |pos| rule.fields.iter().any(|(_, slot)| *slot == pos);
+    let children = rule.rhs.iter().enumerate();
+    children.filter_map(move |(pos, child)| (!bound(pos)).then_some(child))
 }
 
 // Every Visit produces one result. A fold merges this value into the preceding
-// accumulator immediately. Leave publishes that result only if the cycle
-// counter did not advance between entering and finishing the symbol.
+// accumulator immediately. Leave publishes the result of a helper.
 impl Resolver<'_> {
     pub(super) fn resolve<'a>(
         &mut self,
@@ -149,14 +313,80 @@ impl Resolver<'_> {
         root: &'a Symbol,
         exclude_anonymous: bool,
     ) -> TargetSet {
+        let mut start = Vec::new();
+        nonterminals([root], &mut start);
+        let groups = recursive_groups(start, |id| {
+            let mut found = Vec::new();
+            if self.symbols.get(&(id, exclude_anonymous)).is_none() {
+                for task in helper_tasks(grammar, id, exclude_anonymous).unwrap_or_default() {
+                    match task {
+                        Read::Visit(symbol) => nonterminals([symbol], &mut found),
+                        Read::Alternative(rule) => nonterminals(unbound_children(rule), &mut found),
+                        _ => {}
+                    }
+                }
+            }
+            found
+        });
+        for group in &groups {
+            self.solve_targets(grammar, group, exclude_anonymous);
+        }
+        let value = self.fold_targets(grammar, vec![Read::Visit(root)], exclude_anonymous);
+        self.symbols.finish_root();
+        value
+    }
+
+    /// Settle helpers that all reach each other. They share one set of
+    /// targets, and another pass through the group can repeat any of them.
+    /// Whether one can be left out starts as no and is raised until it holds.
+    fn solve_targets(&mut self, grammar: &Grammar, group: &[SymbolId], exclude_anonymous: bool) {
+        let fold = |resolver: &mut Self, id| {
+            helper_tasks(grammar, id, exclude_anonymous)
+                .map(|tasks| resolver.fold_targets(grammar, tasks, exclude_anonymous))
+                .unwrap_or_else(|value| value)
+        };
+        let mut shared = TargetSet {
+            multiple: true,
+            ..Default::default()
+        };
+        self.open_symbols = group.iter().map(|id| (*id, shared.clone())).collect();
+        for id in group {
+            shared.targets.extend(fold(self, *id).targets);
+        }
+        for value in self.open_symbols.values_mut() {
+            value.targets = shared.targets.clone();
+        }
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for id in group {
+                if fold(self, *id).optional
+                    && let Some(known) = self.open_symbols.get_mut(id)
+                    && !known.optional
+                {
+                    known.optional = true;
+                    changed = true;
+                }
+            }
+        }
+        for (id, value) in std::mem::take(&mut self.open_symbols) {
+            let weight = 1 + value.targets.len();
+            self.symbols.insert((id, exclude_anonymous), weight, value);
+        }
+    }
+
+    fn fold_targets<'a>(
+        &mut self,
+        grammar: &'a Grammar,
+        mut tasks: Vec<Read<'a>>,
+        exclude_anonymous: bool,
+    ) -> TargetSet {
         use Read::*;
         let mut targets = TargetPool::default();
-        let mut active = HashSet::new();
-        let mut cycles = 0;
-        let mut tasks = vec![Visit(root)];
         let mut results: Vec<TargetSet> = Vec::new();
         while let Some(task) = tasks.pop() {
             match task {
+                Start(value) => results.push(value),
                 Visit(symbol) => match symbol {
                     Symbol::Epsilon => results.push(TargetSet::empty_optional()),
                     Symbol::Terminal(_) | Symbol::External(_) => {
@@ -194,92 +424,26 @@ impl Resolver<'_> {
                         }
                     }
                     Symbol::NonTerminal(id) => {
-                        let origin = grammar.optional_origins.get(id);
-                        if let Some(origin) = origin {
-                            if exclude_anonymous
-                                && let Some(rule) = grammar
-                                    .rules
-                                    .get(id)
-                                    .and_then(|rules| rules.get(origin.present_alternative))
-                                && rule.fields.iter().any(|(_, slot)| *slot == 0)
-                                && matches!(rule.rhs.as_slice(),[item] if same_symbol(item,&origin.present))
-                            {
-                                results.push(TargetSet::empty_optional());
-                                continue;
-                            }
-                        } else if !transparent(grammar, *id) {
-                            results.push(TargetSet::leaf(symbol));
-                            continue;
-                        }
-                        if active.contains(id) {
-                            cycles += 1;
-                            // Another pass through a recursive helper can
-                            // repeat its leaves, without introducing a target.
-                            results.push(TargetSet {
-                                multiple: true,
-                                ..Default::default()
-                            });
-                            continue;
-                        }
-                        if let Some(known) = self.symbols.get(&(*id, exclude_anonymous)) {
+                        let known = self.open_symbols.get(id);
+                        if let Some(known) =
+                            known.or_else(|| self.symbols.get(&(*id, exclude_anonymous)))
+                        {
                             results.push(known.clone());
                             continue;
                         }
-                        active.insert(*id);
-                        tasks.push(Leave(*id, cycles));
-                        if let Some(origin) = origin {
-                            tasks.extend([Optional, Visit(&origin.present)]);
-                            continue;
-                        }
-                        let Some(rules) = grammar.rules.get(id).filter(|rules| !rules.is_empty())
-                        else {
-                            results.push(TargetSet::leaf(symbol));
-                            continue;
-                        };
-                        if let Shape::Repeat { inner, .. } = shape(grammar, *id) {
-                            // Ownership of the base, step item and recursive
-                            // edge are independent after field binding.
-                            let (mut base, mut step, mut recurs) = (false, false, false);
-                            for rule in rules {
-                                let unbound =
-                                    |pos| !rule.fields.iter().any(|(_, slot)| *slot == pos);
-                                match rule.rhs.as_slice() {
-                                    [item] => base = *item != Symbol::Epsilon && unbound(0),
-                                    [first, _] => {
-                                        let item = usize::from(*first == Symbol::NonTerminal(*id));
-                                        step = unbound(item);
-                                        recurs = unbound(1 - item);
-                                    }
-                                    _ => {}
-                                }
+                        match helper_tasks(grammar, *id, exclude_anonymous) {
+                            Ok(helper) => {
+                                tasks.push(Leave(*id));
+                                tasks.extend(helper);
                             }
-                            if !base && !step {
-                                results.push(TargetSet::empty_optional());
-                            } else {
-                                tasks.extend([
-                                    Repeat {
-                                        optional: !base || (!recurs && !step),
-                                        multiple: recurs && step,
-                                    },
-                                    Visit(inner),
-                                ]);
-                            }
-                        } else {
-                            // Each unbound alternative contributes once. A
-                            // fully fielded arm is an empty sequence here.
-                            results.push(TargetSet::default());
-                            for rule in rules.iter().rev() {
-                                tasks.extend([MergeAlternatives, Alternative(rule)]);
-                            }
+                            Err(value) => results.push(value),
                         }
                     }
                 },
                 Alternative(rule) => {
                     results.push(TargetSet::empty_optional());
-                    for (pos, child) in rule.rhs.iter().enumerate().rev() {
-                        if !rule.fields.iter().any(|(_, slot)| *slot == pos) {
-                            tasks.extend([MergeSequence, Visit(child)]);
-                        }
+                    for child in unbound_children(rule).rev() {
+                        tasks.extend([MergeSequence, Visit(child)]);
                     }
                 }
                 MergeSequence | MergeAlternatives => {
@@ -308,11 +472,8 @@ impl Resolver<'_> {
                         }
                     }
                 }
-                Leave(id, prior) => {
-                    active.remove(&id);
-                    if cycles == prior
-                        && let Some(value) = results.last()
-                    {
+                Leave(id) => {
+                    if let Some(value) = results.last() {
                         self.symbols.record(
                             (id, exclude_anonymous),
                             1 + value.targets.len(),
@@ -327,7 +488,6 @@ impl Resolver<'_> {
             }
         }
         debug_assert_eq!(results.len(), 1);
-        self.symbols.finish_root();
         results.pop().unwrap_or_else(TargetSet::empty_optional)
     }
 }
@@ -364,13 +524,71 @@ pub(super) fn add_binding<'g>(acc: &mut Fields<'g>, name: &'g str, mut value: Ta
 // Hoisting follows transparent owners even when resolving that edge as
 // a child would have excluded the field. It has its own path and cache.
 enum Lift<'a> {
+    Start,
     Visit(&'a Symbol),
     Alternative(SymbolId, &'a Rule),
     MergeMember,
     MergeArm(bool),
     Recursive,
     Adjust { optional: bool, multiple: bool },
-    Leave(SymbolId, usize),
+    Leave(SymbolId),
+}
+
+/// Rules of a helper whose fields its owner shows.
+fn helper_rules(grammar: &Grammar, id: SymbolId) -> Option<&[Rule]> {
+    let rules = grammar.rules.get(&id)?;
+    transparent(grammar, id).then_some(rules.as_slice())
+}
+
+/// The tasks that compute a helper's fields, last one first.
+fn field_tasks(id: SymbolId, rules: &[Rule]) -> Vec<Lift<'_>> {
+    let mut tasks = Vec::with_capacity(1 + 2 * rules.len());
+    for (i, rule) in rules.iter().enumerate().rev() {
+        tasks.extend([Lift::MergeArm(i == 0), Lift::Alternative(id, rule)]);
+    }
+    tasks.push(Lift::Start);
+    tasks
+}
+
+/// Completed field maps of one root, shared where they are equal.
+struct Workspace<'s, 'g> {
+    selected: &'s [&'s str],
+    limit: usize,
+    maps: HashSet<Rc<Fields<'g>>>,
+    targets: TargetPool,
+    // Map entries and target slots that are not shared.
+    used: usize,
+    #[cfg(test)]
+    entries: usize,
+}
+
+impl<'g> Workspace<'_, 'g> {
+    fn share(&mut self, fields: &Fields<'g>) -> Rc<Fields<'g>> {
+        if let Some(shared) = self.maps.get(fields) {
+            return Rc::clone(shared);
+        }
+        // Hoisted alternatives may append the same token
+        // to every field. Account for their distinct target sets,
+        // sharing equal trees even across distinct maps.
+        let mut shared = fields.clone();
+        for field in shared.values_mut() {
+            let slots = self.targets.share(&mut field.targets);
+            self.used = self.used.saturating_add(slots);
+        }
+        let shared = Rc::new(shared);
+        self.maps.insert(Rc::clone(&shared));
+        self.used = self.used.saturating_add(fields.len());
+        #[cfg(test)]
+        {
+            self.entries += fields.len();
+        }
+        shared
+    }
+
+    /// A range with a single name cannot be split further.
+    fn is_full(&self) -> bool {
+        self.used > self.limit && self.selected.len() != 1
+    }
 }
 
 impl<'g> Resolver<'g> {
@@ -385,6 +603,7 @@ impl<'g> Resolver<'g> {
     // changes neither the target order nor the cycle cuts for that name.
     fn hoist_bounded(&mut self, grammar: &'g Grammar, root: &Symbol, limit: usize) -> Fields<'g> {
         let whole = self.hoist_part(grammar, root, &[], limit);
+        self.open_hoists.clear();
         self.hoists.finish_root();
         if let Some(fields) = whole {
             return fields;
@@ -411,8 +630,7 @@ impl<'g> Resolver<'g> {
     }
 
     // Empty selection means all names. Reserve the per-root workspace for
-    // distinct completed maps only. Repeated references across a recursion
-    // boundary still benefit from memoized, cycle-free descendants.
+    // distinct completed maps only.
     fn hoist_part(
         &mut self,
         grammar: &'g Grammar,
@@ -420,14 +638,91 @@ impl<'g> Resolver<'g> {
         selected: &[&str],
         limit: usize,
     ) -> Option<Fields<'g>> {
+        let mut start = Vec::new();
+        nonterminals([root], &mut start);
+        let groups = recursive_groups(start, |id| {
+            let mut found = Vec::new();
+            if self.hoists.get(&id).is_none() {
+                for rule in helper_rules(grammar, id).into_iter().flatten() {
+                    nonterminals(&rule.rhs, &mut found);
+                }
+            }
+            found
+        });
+        let mut space = Workspace {
+            selected,
+            limit,
+            maps: HashSet::new(),
+            targets: TargetPool::default(),
+            used: 0,
+            #[cfg(test)]
+            entries: 0,
+        };
+        for group in &groups {
+            self.solve_fields(grammar, group, &mut space)?;
+        }
+        self.fold_fields(grammar, vec![Lift::Visit(root)], &mut space)
+    }
+
+    /// Settle helpers that all reach each other. They hoist the same names
+    /// with the same targets. A field starts as optional and single, and
+    /// changes until every helper agrees with the ones it uses. So a field
+    /// that is present only because another pass has it stays optional.
+    fn solve_fields(
+        &mut self,
+        grammar: &'g Grammar,
+        group: &[SymbolId],
+        space: &mut Workspace<'_, 'g>,
+    ) -> Option<()> {
+        self.open_hoists = group.iter().map(|id| (*id, Fields::new())).collect();
+        let mut shared = Fields::new();
+        for id in group {
+            let tasks = field_tasks(*id, helper_rules(grammar, *id)?);
+            for (name, found) in self.fold_fields(grammar, tasks, space)? {
+                let known = shared.entry(name).or_insert_with(|| TargetSet {
+                    optional: true,
+                    ..Default::default()
+                });
+                known.targets.extend(found.targets);
+            }
+        }
+        for fields in self.open_hoists.values_mut() {
+            fields.clone_from(&shared);
+        }
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for id in group {
+                let tasks = field_tasks(*id, helper_rules(grammar, *id)?);
+                let fields = self.fold_fields(grammar, tasks, space)?;
+                if let Some(known) = self.open_hoists.get_mut(id)
+                    && *known != fields
+                {
+                    *known = fields;
+                    changed = true;
+                }
+            }
+        }
+        for (id, fields) in std::mem::take(&mut self.open_hoists) {
+            let weight = weight(&fields);
+            self.hoists.insert(id, weight, space.share(&fields));
+            if space.is_full() {
+                return None;
+            }
+        }
+        Some(())
+    }
+
+    fn fold_fields<'a>(
+        &mut self,
+        grammar: &'g Grammar,
+        mut tasks: Vec<Lift<'a>>,
+        space: &mut Workspace<'_, 'g>,
+    ) -> Option<Fields<'g>>
+    where
+        'g: 'a,
+    {
         use Lift::*;
-        let mut maps = HashSet::<Rc<Fields>>::new();
-        let mut entries = 0usize;
-        let mut slots = 0usize;
-        let mut targets = TargetPool::default();
-        let mut active = HashSet::new();
-        let mut cycles = 0;
-        let mut tasks = vec![Visit(root)];
         let mut results: Vec<Fields<'g>> = Vec::new();
         while let Some(task) = tasks.pop() {
             match task {
@@ -459,40 +754,30 @@ impl<'g> Resolver<'g> {
                         }
                     }
                     Symbol::NonTerminal(id) => {
-                        let Some(rules) =
-                            grammar.rules.get(id).filter(|_| transparent(grammar, *id))
-                        else {
-                            results.push(Fields::new());
-                            continue;
-                        };
-                        if active.contains(id) {
-                            cycles += 1;
-                            results.push(Fields::new());
-                            continue;
-                        }
-                        if let Some(known) = self.hoists.get(id) {
+                        if let Some(open) = self.open_hoists.get(id) {
+                            results.push(open.clone());
+                        } else if let Some(known) = self.hoists.get(id) {
                             results.push(known.as_ref().clone());
-                            continue;
-                        }
-                        active.insert(*id);
-                        tasks.push(Leave(*id, cycles));
-                        #[cfg(test)]
-                        {
-                            self.visits += 1;
-                        }
-                        results.push(Fields::new());
-                        for (i, rule) in rules.iter().enumerate().rev() {
-                            tasks.extend([MergeArm(i == 0), Alternative(*id, rule)]);
+                        } else if let Some(rules) = helper_rules(grammar, *id) {
+                            #[cfg(test)]
+                            {
+                                self.visits += 1;
+                            }
+                            tasks.push(Leave(*id));
+                            tasks.extend(field_tasks(*id, rules));
+                        } else {
+                            results.push(Fields::new());
                         }
                     }
                 },
+                Start => results.push(Fields::new()),
                 Alternative(id, rule) => {
                     let mut direct = Fields::new();
                     for (field, position) in &rule.fields {
                         if let (Some(name), Some(member)) =
                             (grammar.fields.get(field), rule.rhs.get(*position))
-                            && (selected.is_empty()
-                                || selected.binary_search(&name.as_str()).is_ok())
+                            && (space.selected.is_empty()
+                                || space.selected.binary_search(&name.as_str()).is_ok())
                         {
                             let value = self.resolve(grammar, member, false);
                             add_binding(&mut direct, name, value);
@@ -534,35 +819,15 @@ impl<'g> Resolver<'g> {
                         }
                     }
                 }
-                Leave(id, prior) => {
-                    active.remove(&id);
-                    if prior == cycles
-                        && let Some(fields) = results.last()
-                    {
-                        let weight = fields
-                            .values()
-                            .fold(1usize, |sum, f| sum.saturating_add(1 + f.targets.len()));
-                        self.hoists.record(id, weight, || {
-                            if let Some(shared) = maps.get(fields) {
-                                return Rc::clone(shared);
-                            }
-                            // Hoisted alternatives may append the same token
-                            // to every field. Account for their distinct target sets,
-                            // sharing equal trees even across distinct maps.
-                            let mut shared = fields.clone();
-                            for field in shared.values_mut() {
-                                slots = slots.saturating_add(targets.share(&mut field.targets));
-                            }
-                            let shared = Rc::new(shared);
-                            maps.insert(Rc::clone(&shared));
-                            entries = entries.saturating_add(fields.len());
-                            shared
-                        });
+                Leave(id) => {
+                    if let Some(fields) = results.last() {
+                        let weight = weight(fields);
+                        self.hoists.record(id, weight, || space.share(fields));
                         #[cfg(test)]
                         {
-                            self.peak_fields = self.peak_fields.max(entries);
+                            self.peak_fields = self.peak_fields.max(space.entries);
                         }
-                        if entries.saturating_add(slots) > limit && selected.len() != 1 {
+                        if space.is_full() {
                             return None;
                         }
                     }
@@ -1015,6 +1280,130 @@ mod tests {
                 "retained {slots} target slots in one field"
             );
             assert_eq!(Resolver::default().hoist(&g, &root), facts);
+        }
+    }
+
+    type PlainRule = (u16, Vec<Symbol>, Vec<(FieldId, usize)>);
+    fn grammar_of(fields: u16, rules: Vec<PlainRule>) -> Grammar {
+        let mut g = Grammar::new("recursive".into());
+        for i in 0..fields {
+            g.fields.insert(FieldId(i), format!("f{i}"));
+        }
+        for (lhs, rhs, fields) in rules {
+            g.add_rule(Rule {
+                lhs: SymbolId(lhs),
+                rhs,
+                fields,
+                precedence: None,
+                associativity: None,
+                production_id: ProductionId(0),
+            });
+        }
+        g.refresh_production_ids().unwrap();
+        g
+    }
+
+    // Hidden operator levels around a parenthesized first level. Following
+    // every path through them doubles the work at each level.
+    #[test]
+    fn recursive_operator_levels_are_solved_once() {
+        use Symbol::{NonTerminal, Terminal};
+        const LEVELS: u16 = 60;
+        let helper = |level| NonTerminal(SymbolId(100 + level));
+        let token = |id| Terminal(SymbolId(id));
+        let mut rules = vec![
+            (100 + LEVELS, vec![token(1)], vec![]),
+            (
+                100 + LEVELS,
+                vec![token(2), helper(0), token(3)],
+                vec![(FieldId(LEVELS), 1)],
+            ),
+        ];
+        for i in 0..LEVELS {
+            let next = helper(i + 1);
+            let pair = vec![helper(i), token(4), next.clone()];
+            rules.push((100 + i, pair, vec![(FieldId(i), 0)]));
+            rules.push((100 + i, vec![next], vec![]));
+        }
+        let g = grammar_of(LEVELS + 1, rules);
+        let mut resolver = Resolver::default();
+        let facts = resolver.hoist(&g, &helper(0));
+        assert_eq!(facts.len(), usize::from(LEVELS) + 1);
+        for fact in facts.values() {
+            assert!(fact.optional && fact.multiple);
+            assert_eq!(
+                fact.targets.to_vec(),
+                [1, 2, 3, 4].map(token),
+                "operands of every level"
+            );
+        }
+    }
+
+    // Every helper uses every other one, so the number of paths is factorial.
+    #[test]
+    fn helpers_that_all_refer_to_each_other_are_solved_once() {
+        use Symbol::{NonTerminal, Terminal};
+        let ids = 100..130;
+        let mut rules = vec![];
+        for id in ids.clone() {
+            rules.push((id, vec![Terminal(SymbolId(id - 99))], vec![(FieldId(0), 0)]));
+            for other in ids.clone().filter(|other| *other != id) {
+                rules.push((id, vec![NonTerminal(SymbolId(other))], vec![]));
+            }
+        }
+        let g = grammar_of(1, rules);
+        let mut resolver = Resolver::default();
+        for id in ids {
+            let facts = resolver.hoist(&g, &NonTerminal(SymbolId(id)));
+            assert_eq!(facts["f0"].targets.len(), 30);
+            assert!(facts["f0"].optional && !facts["f0"].multiple);
+        }
+    }
+
+    // `_a: 'x' | '(' _a+ ')'` and a pair `_b: 'x' | '[' _c ']'`, `_c: _b _b`.
+    // Only the inner pass shows that a second child or binding is possible.
+    #[test]
+    fn a_nested_pass_counts_toward_repetition() {
+        use Symbol::{NonTerminal, Terminal};
+        use adze_ir::{Token, TokenPattern};
+        let helper = |id| NonTerminal(SymbolId(id));
+        let token = |id| Terminal(SymbolId(id));
+        let field = |slot| vec![(FieldId(0), slot)];
+        let mut g = grammar_of(
+            1,
+            vec![
+                (10, vec![token(1)], vec![]),
+                (10, vec![token(2), helper(11), token(2)], vec![]),
+                (11, vec![helper(10)], vec![]),
+                (11, vec![helper(11), helper(10)], vec![]),
+                (20, vec![token(1)], field(0)),
+                (20, vec![token(2), helper(21), token(2)], vec![]),
+                (21, vec![helper(20), helper(20)], vec![]),
+            ],
+        );
+        for (id, pattern) in [
+            (1, TokenPattern::Regex("x".into())),
+            (2, TokenPattern::String("(".into())),
+        ] {
+            let name = format!("t{id}");
+            let fragile = false;
+            let token = Token {
+                name,
+                pattern,
+                fragile,
+            };
+            g.tokens.insert(SymbolId(id), token);
+        }
+        let mut resolver = Resolver::default();
+        for id in [10, 11] {
+            let facts = resolver.resolve(&g, &helper(id), true);
+            assert_eq!(facts.targets.to_vec(), [token(1)]);
+            assert!(!facts.optional && facts.multiple, "{id}: {facts:?}");
+        }
+        for id in [20, 21] {
+            let facts = resolver.hoist(&g, &helper(id));
+            assert_eq!(facts["f0"].targets.to_vec(), [token(1)]);
+            assert!(facts["f0"].multiple, "{id}");
         }
     }
 }
