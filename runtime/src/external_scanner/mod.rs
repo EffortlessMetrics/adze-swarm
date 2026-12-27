@@ -8,6 +8,7 @@ pub mod adapter;
 #[cfg(feature = "external_scanners")]
 pub mod lifecycle;
 
+pub(crate) mod generated;
 mod scanners;
 mod types;
 

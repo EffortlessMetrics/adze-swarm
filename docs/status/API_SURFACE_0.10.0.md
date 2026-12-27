@@ -359,9 +359,10 @@ This settles three open points in section 3.
 The facade check resolves `crate::` spellings and reports bare names, so an
 intended signature that names a hidden type still fails.
 
-Still documented, to revisit with their owners: `parser_v4`, its `parser`
-alias and `node` (named by the external scanner guide), `pure_parser` (node
-and point types), and `pure_incremental` and `glr_incremental` (the
+Some internals stay documented in 0.10.0 as experimental API, because a guide
+or another public signature names them. These are `parser_v4`, its `parser`
+alias and `node` (the external scanner guide and `query`), `pure_parser`
+(node and point types), and `pure_incremental` and `glr_incremental` (the
 incremental parsing guide).
 
 ### Optimization helper visibility

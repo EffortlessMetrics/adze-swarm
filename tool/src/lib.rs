@@ -1179,6 +1179,7 @@ mod traced_failure_tests {
         let error = pure_rust_builder::build_parser_for_crate_with_inputs(
             &root,
             BuildOptions::default(),
+            pure_rust_builder::ScannerBuild::Scanner,
             |inputs| {
                 assert!(!inputs.incomplete);
                 assert!(inputs.files.contains(&root));

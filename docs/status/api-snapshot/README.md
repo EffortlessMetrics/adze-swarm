@@ -306,10 +306,10 @@ The Rust paths still compile and stay in the release inventory with a
 
 | Profile | Before | After |
 | --- | ---: | ---: |
-| `default` | 2,079 | 1,225 |
-| `native-glr` | 2,132 | 1,230 |
-| `serialization` | 2,163 | 1,309 |
-| `ts-compat` | 2,186 | 1,332 |
+| `default` | 2,098 | 1,243 |
+| `native-glr` | 2,175 | 1,248 |
+| `serialization` | 2,182 | 1,327 |
+| `ts-compat` | 2,205 | 1,350 |
 | `tree-sitter-c2rust` | 1,228 | 457 |
 | `tree-sitter-standard` | 1,228 | 457 |
 

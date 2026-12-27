@@ -212,7 +212,7 @@ pub mod glr_parser;
 /// Query support for GLR parse forests.
 #[doc(hidden)]
 pub mod glr_query;
-#[cfg(all(feature = "glr", feature = "pure-rust", feature = "external_scanners"))]
+#[cfg(all(feature = "glr", feature = "pure-rust"))]
 #[doc(hidden)]
 pub mod glr_streaming_external_scanner;
 #[cfg(all(feature = "glr", feature = "pure-rust"))]
@@ -1525,7 +1525,7 @@ fn repeat_inputs(
         let c = cursor.as_mut()?;
         while more {
             let child = c.node();
-            let keep = c.field_name().is_some() || child.is_named();
+            let keep = !child.is_extra() && (c.field_name().is_some() || child.is_named());
             let at = last_idx;
             last_idx = child.end_byte();
             more = c.goto_next_sibling();
@@ -1975,11 +1975,13 @@ pub mod errors {
         /// or byte range. The zero-width checkpoint marks the invocation.
         #[cfg(feature = "pure-rust")]
         InvalidLexerResult(&'static str),
-        /// Streaming GLR refused to grow its active stack set. The span
-        /// is a zero-width byte checkpoint. The input may be valid.
+        /// Streaming GLR refused to retain more ambiguity. The span is a
+        /// zero-width byte checkpoint. The input may be valid.
         #[cfg(all(feature = "pure-rust", feature = "glr"))]
         GlrStackLimit {
-            /// Maximum number of active stacks allowed by the driver.
+            /// The driver bound that was reached, either
+            /// `Driver::MAX_ACTIVE_STACKS` or `Driver::MAX_SHARED_LINKS`.
+            /// The second one grows with input over 1,024 tokens.
             limit: usize,
         },
         /// The conflicted language has a lexer but no compatible streaming

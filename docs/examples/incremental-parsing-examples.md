@@ -36,11 +36,10 @@ The target lifecycle is document-centered:
 
 ```text
 old_source -> grammar::parse_document(old_source) -> old AdzeDocument
-edit list + new_source -> reparse request -> new AdzeDocument
+edit list + new_source -> old.reparse(...) -> new AdzeDocument
 ```
 
-The reparse request isn't a function yet. Until it exists, parse the new source
-and record the fallback yourself. See the
+`reparse` parses the whole new source today and records the fallback. See the
 [working example](../explanations/incremental-parsing-theory.md#document-snapshots).
 
 The important behavior is not that this reuses nodes. The important behavior is

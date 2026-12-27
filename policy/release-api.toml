@@ -385,6 +385,13 @@ owner = "#897"
 note = "Parser-engine prototype. Engine retirement and convergence belong to #897 and #858."
 
 [[surface]]
+path = "adze::glr_streaming_external_scanner"
+class = "accidental"
+desired = "not-public"
+owner = "#897"
+note = "Parser-engine implementation module with no user contract."
+
+[[surface]]
 path = "adze::glr_streaming_internal_lexer"
 class = "accidental"
 desired = "not-public"

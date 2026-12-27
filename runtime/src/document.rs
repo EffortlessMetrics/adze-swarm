@@ -15,6 +15,7 @@ mod diagnostics;
 #[cfg(feature = "serialization")]
 mod json_projection;
 mod node_diagnostics;
+mod reparse;
 mod runtime_metadata;
 mod source_nodes;
 mod source_position;
@@ -31,7 +32,9 @@ use json_projection::{
     ambiguity_to_json, diagnostic_to_json, document_to_json_string, node_to_document_json,
 };
 use node_diagnostics::NodeDiagnostics;
-pub(crate) use runtime_metadata::{DocumentFieldSchema, DocumentRuntime};
+pub(crate) use reparse::DocumentParser;
+pub use reparse::{ParseOptions, SourceEdit};
+pub(crate) use runtime_metadata::{DocumentFieldSchema, DocumentRuntime, SharedLanguageMetadata};
 pub use runtime_metadata::{IncrementalFallbackReason, ParseMetadata};
 pub(crate) use source_nodes::{SourceNode, SourceNodes};
 #[cfg(any(test, all(feature = "runtime-e2e", feature = "pure-rust")))]
@@ -100,6 +103,7 @@ pub struct AdzeDocument {
     snapshot: Arc<DocumentSnapshot>,
     metadata: ParseMetadata,
     pure_language: Option<&'static crate::pure_parser::TSLanguage>,
+    parser: Option<DocumentParser>,
 }
 
 /// A failed streaming invocation has exactly one native diagnostic. Its
@@ -117,7 +121,7 @@ pub(crate) enum StreamingRejection {
 struct DocumentSnapshot {
     source: String,
     syntax: SyntaxTree,
-    language: LanguageMetadata,
+    language: Arc<LanguageMetadata>,
     projection: field_projection::Projection,
     diagnostics: Vec<ParseDiagnostic>,
     node_diagnostics: NodeDiagnostics,
@@ -141,12 +145,13 @@ impl AdzeDocument {
             parse_table,
             field_schema: DocumentFieldSchema::CompleteIr,
             pure_language: None,
+            shared_metadata: None,
         };
-        let language = LanguageMetadata::from_runtime(
+        let language = Arc::new(LanguageMetadata::from_runtime(
             runtime.language_name,
             runtime.grammar,
             runtime.parse_table,
-        );
+        ));
         let syntax = build_flat_tree(&root, source, &language, error_count);
         drop(root);
         let diagnostics = build_diagnostics(&syntax, error_count, source);
@@ -186,23 +191,29 @@ impl AdzeDocument {
         diagnostics: Vec<ParseDiagnostic>,
         ambiguities: Vec<crate::glr_parser::AmbiguitySummary>,
     ) -> Self {
-        let language = LanguageMetadata::from_runtime_with_schema(
-            runtime.language_name,
-            runtime.grammar,
-            runtime.parse_table,
-            runtime.field_schema,
-            |id| {
-                #[cfg(feature = "pure-rust")]
-                if let Some(language) = runtime.pure_language {
-                    return crate::__private::public_table_symbol_id(
-                        language,
-                        runtime.parse_table,
-                        id,
-                    );
-                }
-                id
-            },
-        );
+        let build = || {
+            LanguageMetadata::from_runtime_with_schema(
+                runtime.language_name,
+                runtime.grammar,
+                runtime.parse_table,
+                runtime.field_schema,
+                |id| {
+                    #[cfg(feature = "pure-rust")]
+                    if let Some(language) = runtime.pure_language {
+                        return crate::__private::public_table_symbol_id(
+                            language,
+                            runtime.parse_table,
+                            id,
+                        );
+                    }
+                    id
+                },
+            )
+        };
+        let language = match runtime.shared_metadata {
+            Some(shared) => shared.get_or_build(runtime.language_name, runtime.field_schema, build),
+            None => Arc::new(build()),
+        };
         let syntax = match runtime.field_schema {
             DocumentFieldSchema::Generated(_, Some(program))
                 if program.projection_revision
@@ -230,7 +241,7 @@ impl AdzeDocument {
         source: &str,
         error_count: usize,
         runtime: DocumentRuntime<'_>,
-        language: LanguageMetadata,
+        language: Arc<LanguageMetadata>,
         syntax: SyntaxTree,
         diagnostics: Vec<ParseDiagnostic>,
         ambiguities: Vec<crate::glr_parser::AmbiguitySummary>,
@@ -252,6 +263,7 @@ impl AdzeDocument {
             }),
             metadata: ParseMetadata::new(error_count),
             pure_language: runtime.pure_language,
+            parser: None,
         };
         if matches!(runtime.field_schema, DocumentFieldSchema::CompleteIr) {
             document.bind_complete_ir_projection(runtime.grammar, runtime.parse_table);
@@ -1934,12 +1946,13 @@ impl ParseDiagnostic {
         }
         #[cfg(all(feature = "pure-rust", feature = "glr"))]
         if self.found.is_none() && self.expected.is_empty() && self.start_byte == self.end_byte {
-            let refusal = crate::errors::ParseError::glr_stack_limit(
-                self.start_byte,
-                adze_glr_core::Driver::MAX_ACTIVE_STACKS,
-            );
-            if self.message == refusal.to_string() {
-                return Some(refusal);
+            // The link bound grows with long input, so read the number back.
+            let numbers = self.message.split(|c: char| !c.is_ascii_digit());
+            for limit in numbers.filter_map(|number| number.parse().ok()) {
+                let refusal = crate::errors::ParseError::glr_stack_limit(self.start_byte, limit);
+                if self.message == refusal.to_string() {
+                    return Some(refusal);
+                }
             }
         }
         self.native_error()
@@ -2931,6 +2944,7 @@ mod tests {
                 parse_table: &table,
                 field_schema: DocumentFieldSchema::CompleteIr,
                 pure_language: None,
+                shared_metadata: None,
             },
             Vec::new(),
         );
@@ -3137,6 +3151,35 @@ mod tests {
             "EOF diagnostic should convert to the explicit EOF reason, got: {:?}",
             parse_error.reason
         );
+    }
+
+    #[cfg(all(feature = "pure-rust", feature = "glr"))]
+    #[test]
+    fn test_capacity_diagnostic_keeps_its_reason_for_every_limit() {
+        use crate::errors::{ParseError, ParseErrorReason};
+        for bound in [1_024, 1_048_576, 2_000_896] {
+            let message = ParseError::glr_stack_limit(7, bound).to_string();
+            let mut diagnostic = ParseDiagnostic {
+                message,
+                start_byte: 7,
+                end_byte: 7,
+                point_range: PointRange::default(),
+                found: None,
+                expected: Vec::new(),
+                related_nodes: Vec::new(),
+            };
+            assert!(matches!(
+                diagnostic.display_error().map(|error| error.reason),
+                Some(ParseErrorReason::GlrStackLimit { limit }) if limit == bound
+            ));
+            // The text alone is not enough: it must name this position.
+            diagnostic.start_byte = 8;
+            diagnostic.end_byte = 8;
+            assert!(!matches!(
+                diagnostic.display_error().map(|error| error.reason),
+                Some(ParseErrorReason::GlrStackLimit { .. })
+            ));
+        }
     }
 
     #[test]

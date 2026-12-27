@@ -11,7 +11,7 @@
     "assoc_const adze::Extract::HAS_CONFLICTS {\"assoc_const\":{\"type\":{\"primitive\":\"bool\"},\"value\":\"false\",\"default_unstable\":null}}",
     "assoc_type adze::Extract::LeafFn {\"assoc_type\":{\"generics\":{\"params\":[],\"where_predicates\":[]},\"bounds\":[{\"trait_bound\":{\"trait\":{\"path\":\"core::marker::Sized\",\"args\":null},\"generic_params\":[],\"modifier\":\"maybe\"}}],\"type\":null,\"default_unstable\":null}}",
     "assoc_type adze::visitor::transform::TransformVisitor::Output {\"assoc_type\":{\"generics\":{\"params\":[],\"where_predicates\":[]},\"bounds\":[],\"type\":null,\"default_unstable\":null}}",
-    "constant adze::extract_budget::TYPED_EXTRACTION_DEPTH_LIMIT {\"constant\":{\"type\":{\"primitive\":\"usize\"},\"const\":{\"expr\":\"256\",\"value\":\"256usize\",\"is_literal\":true}}}",
+    "constant adze::extract_budget::TYPED_EXTRACTION_DEPTH_LIMIT {\"constant\":{\"type\":{\"primitive\":\"usize\"},\"const\":{\"expr\":\"1024\",\"value\":\"1_024usize\",\"is_literal\":true}}}",
     "constant adze::pure_parser::TREE_SITTER_LANGUAGE_VERSION {\"constant\":{\"type\":{\"primitive\":\"u32\"},\"const\":{\"expr\":\"15\",\"value\":\"15u32\",\"is_literal\":true}}}",
     "constant adze::pure_parser::TREE_SITTER_MIN_COMPATIBLE_LANGUAGE_VERSION {\"constant\":{\"type\":{\"primitive\":\"u32\"},\"const\":{\"expr\":\"13\",\"value\":\"13u32\",\"is_literal\":true}}}",
     "enum adze::SpanErrorReason {\"enum\":{\"generics\":{\"params\":[],\"where_predicates\":[]},\"has_stripped_variants\":false,\"variants\":[\"StartGreaterThanEnd\",\"StartOutOfBounds\",\"EndOutOfBounds\"]}}",

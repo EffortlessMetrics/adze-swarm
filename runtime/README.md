@@ -51,7 +51,7 @@ Use `parse` when you need a typed value. Use `parse_document` followed by
 A complete document can still contain a number outside your Rust type's
 range or describe a value too deeply nested to construct.
 
-Generated values may have 256 levels below the root. A deeper value returns
+Generated values may have 1,024 levels below the root. A deeper value returns
 `ParseErrorReason::RecursionLimit { depth, limit }` with a zero-width byte
 range at the first refused conversion. Lists can have more than 256 siblings.
 For syntax-only processing, walk the document directly. For fallible leaf
