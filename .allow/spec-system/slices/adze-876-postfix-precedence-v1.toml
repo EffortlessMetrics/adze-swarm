@@ -1,0 +1,30 @@
+schema_version = "2.0"
+id = "adze.slice.876.postfix-precedence.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0012#shared-operator-precedence"
+change_class = "behavior_change"
+claim_boundary = "Compare a shift at the declared level of the rule that shifts the terminal, wherever the terminal sits in that rule. Prove indexing, call and conditional grouping in generated pure-Rust parsers with and without GLR."
+non_goals = ["No changes to dynamic precedence, level inheritance by unranked rules, operators nested in a separate rule, lexer selection, ABI or support tiers."]
+return_conditions = ["Rerun the generated postfix tests and the action table tests when rule numbering, LR item construction or conflict resolution changes."]
+owned_seams = [
+    "example/src/postfix_precedence.rs",
+]
+shared_seams = [
+    "glr-core/src/automaton/precedence.rs",
+    "docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md",
+]
+forbidden_seams = ["ir/src", "runtime/src", "macro/src", "tablegen/src", "tool/src", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#shared-operator-precedence"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

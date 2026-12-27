@@ -11,6 +11,7 @@ use adze_tablegen::field_projection::{
     TransparentCarrier,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 /// A checked selected field path is unavailable or incomplete.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
@@ -58,9 +59,41 @@ pub enum FieldProjectionError {
         targets: Vec<NodeId>,
     },
 }
+
+/// What a document needs to project its fields, and the result once a query,
+/// typed view or validation has asked for it. Parsing alone never does.
 #[derive(Clone, Debug, Default)]
-pub(super) struct ProjectionIndex {
-    available: bool,
+pub(super) struct Projection {
+    plan: Option<ProjectionPlan>,
+    index: OnceLock<ProjectionIndex>,
+}
+
+#[derive(Clone, Debug)]
+struct ProjectionPlan {
+    owners: ProjectionOwners,
+    source: FieldSource,
+    incomplete_owners: BTreeSet<adze_ir::SymbolId>,
+}
+
+#[derive(Clone)]
+enum ProjectionOwners {
+    Generated(&'static GeneratedFieldProjectionV1),
+    Prepared(Vec<OwnerProjection>),
+}
+
+// The generated program has no `Debug` of its own.
+impl std::fmt::Debug for ProjectionOwners {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (name, owners) = match self {
+            Self::Generated(program) => ("Generated", program.owners.len()),
+            Self::Prepared(owners) => ("Prepared", owners.len()),
+        };
+        f.debug_tuple(name).field(&owners).finish()
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct ProjectionIndex {
     fields: BTreeMap<NodeId, Result<BTreeMap<String, Vec<NodeId>>, FieldProjectionError>>,
     // Store only substitutions the physical field-ID edges cannot express.
     // The target IDs themselves already live in fields above.
@@ -85,7 +118,7 @@ struct CarrierSlot {
 /// The producer determines both field authority and the meaning of an
 /// extra flag. In a complete analysis reduction every child consumes a
 /// grammar slot, even if its display symbol is marked as an extra.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum FieldSource {
     /// Revision four and later retain alternative identities.
     GeneratedAlternatives,
@@ -179,10 +212,8 @@ impl<'doc> FieldProjectionView<'doc> {
     pub fn nodes(&self, field: &str) -> impl Iterator<Item = ProjectedTarget<'doc>> + 'doc {
         let document = self.document;
         document
-            .snapshot
-            .projection
-            .fields
-            .get(&self.id)
+            .projection_index()
+            .and_then(|index| index.fields.get(&self.id))
             .and_then(|result| result.as_ref().ok())
             .and_then(|fields| fields.get(field))
             .into_iter()
@@ -224,7 +255,24 @@ impl AdzeDocument {
         let Some(program) = program else {
             return;
         };
-        let owners: Vec<_> = program
+        // Generated programs omit unsupported nested owners, which therefore
+        // stay Unavailable. Only complete IR can identify unadmitted repeats.
+        let source = if program.projection_revision >= 4 {
+            FieldSource::GeneratedAlternatives
+        } else {
+            FieldSource::Generated {
+                tagged: program.projection_revision >= 2,
+            }
+        };
+        self.bind_projection_plan(ProjectionPlan {
+            owners: ProjectionOwners::Generated(program),
+            source,
+            incomplete_owners: BTreeSet::new(),
+        });
+    }
+
+    fn generated_owners(program: &GeneratedFieldProjectionV1) -> Vec<OwnerProjection> {
+        program
             .owners
             .iter()
             .map(|owner| OwnerProjection {
@@ -266,17 +314,7 @@ impl AdzeDocument {
                     })
                     .collect(),
             })
-            .collect();
-        // Generated programs omit unsupported nested owners, which therefore
-        // stay Unavailable. Only complete IR can identify unadmitted repeats.
-        let source = if program.projection_revision >= 4 {
-            FieldSource::GeneratedAlternatives
-        } else {
-            FieldSource::Generated {
-                tagged: program.projection_revision >= 2,
-            }
-        };
-        self.bind_projection_owners(owners, source, &BTreeSet::new());
+            .collect()
     }
 
     pub(crate) fn bind_complete_ir_projection(
@@ -300,15 +338,47 @@ impl AdzeDocument {
         let source = FieldSource::CompleteIr {
             tagged: !positional,
         };
-        self.bind_projection_owners(owners, source, &incomplete);
+        self.bind_projection_plan(ProjectionPlan {
+            owners: ProjectionOwners::Prepared(owners),
+            source,
+            incomplete_owners: incomplete,
+        });
     }
 
+    #[cfg(test)]
     fn bind_projection_owners(
         &mut self,
-        mut owners: Vec<OwnerProjection>,
+        owners: Vec<OwnerProjection>,
         source: FieldSource,
         incomplete_owners: &BTreeSet<adze_ir::SymbolId>,
     ) {
+        self.bind_projection_plan(ProjectionPlan {
+            owners: ProjectionOwners::Prepared(owners),
+            source,
+            incomplete_owners: incomplete_owners.clone(),
+        });
+    }
+
+    fn bind_projection_plan(&mut self, plan: ProjectionPlan) {
+        std::sync::Arc::make_mut(&mut self.snapshot).projection = Projection {
+            plan: Some(plan),
+            index: OnceLock::new(),
+        };
+    }
+
+    /// The projection of every node, or `None` for a facts-only document.
+    fn projection_index(&self) -> Option<&ProjectionIndex> {
+        let projection = &self.snapshot.projection;
+        let plan = projection.plan.as_ref()?;
+        Some(projection.index.get_or_init(|| self.project_all(plan)))
+    }
+
+    fn project_all(&self, plan: &ProjectionPlan) -> ProjectionIndex {
+        let source = plan.source;
+        let mut owners = match &plan.owners {
+            ProjectionOwners::Generated(program) => Self::generated_owners(program),
+            ProjectionOwners::Prepared(owners) => owners.clone(),
+        };
         // Legacy descriptors may present valid slots out of order. Normalize
         // once for typed and query consumers. Stable ordering preserves the
         // declared inner positions of newer transparent helpers.
@@ -320,7 +390,6 @@ impl AdzeDocument {
         let complete = self.outcome() == ParseOutcome::Complete;
         let programs = Programs::new(&owners, self, source);
         let mut index = ProjectionIndex {
-            available: true,
             #[cfg(feature = "query")]
             positional: !source.requires_tags(),
             ..ProjectionIndex::default()
@@ -351,7 +420,7 @@ impl AdzeDocument {
                 .owners
                 .get(&record.grammar_id())
                 .ok_or_else(|| {
-                    if incomplete_owners.contains(&record.grammar_id()) {
+                    if plan.incomplete_owners.contains(&record.grammar_id()) {
                         FieldProjectionError::Incomplete { node }
                     } else {
                         FieldProjectionError::Unavailable { node }
@@ -378,7 +447,7 @@ impl AdzeDocument {
                 });
             index.fields.insert(node, result);
         }
-        std::sync::Arc::make_mut(&mut self.snapshot).projection = index;
+        index
     }
 
     /// Substitute just the requested fields in a checked sibling pattern.
@@ -391,7 +460,9 @@ impl AdzeDocument {
         fields_requested: impl Iterator<Item = (&'p str, adze_ir::SymbolId)> + Clone,
         mut view: impl FnMut(NodeId, Option<&'a str>) -> V,
     ) -> Result<Option<Vec<V>>, ()> {
-        let projection = &self.snapshot.projection;
+        let Some(projection) = self.projection_index() else {
+            return Ok(None);
+        };
         if let Some(grants) = projection.recovered.get(&owner) {
             let mut mixed = false;
             for (name, target) in fields_requested {
@@ -480,11 +551,8 @@ impl AdzeDocument {
     /// This is node-scoped: target nodes retain their own separate validation
     /// obligation. Legacy `validate_fields` continues grant-only validation.
     pub fn validate_fields_strict_at(&self, node: NodeId) -> Result<(), FieldProjectionError> {
-        if !self.snapshot.projection.available {
-            return Err(FieldProjectionError::Unavailable { node });
-        }
-        self.snapshot
-            .projection
+        self.projection_index()
+            .ok_or(FieldProjectionError::Unavailable { node })?
             .fields
             .get(&node)
             .ok_or(FieldProjectionError::Unavailable { node })?
@@ -540,12 +608,9 @@ fn check_node(
             complete.insert(id);
             continue;
         }
-        if !document.snapshot.projection.available {
-            return Err(FieldProjectionError::Unavailable { node: id });
-        }
         let fields = document
-            .snapshot
-            .projection
+            .projection_index()
+            .ok_or(FieldProjectionError::Unavailable { node: id })?
             .fields
             .get(&id)
             .ok_or(FieldProjectionError::Unavailable { node: id })?
@@ -1714,6 +1779,28 @@ mod tests {
             .into_iter()
             .find(|plan| plan.owner == owner)
             .expect("owner is admitted")
+    }
+
+    #[test]
+    fn test_fields_are_projected_once_on_first_use_and_shared_by_clones() {
+        let document = document_with_table(
+            &direct_grammar(),
+            "7",
+            vec![leaf(SymbolId(1), 0, 1, Some("value"))],
+            &table(),
+        );
+        let index = &document.snapshot.projection.index;
+        assert!(
+            index.get().is_none(),
+            "building a document projects nothing"
+        );
+
+        let copy = document.clone();
+        let owner = node_with_id(&copy, SymbolId(11));
+        copy.validate_fields_strict_at(owner).unwrap();
+        let first = index.get().expect("a clone's first use fills the index");
+        document.validate_fields_strict_at(owner).unwrap();
+        assert!(std::ptr::eq(first, index.get().unwrap()));
     }
 
     #[test]

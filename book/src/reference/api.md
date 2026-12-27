@@ -56,6 +56,7 @@ or read [Error Recovery](../guide/error-recovery.md).
 | `try_transform` in a leaf | Return a `Result` when conversion can fail. |
 | `#[adze::extra]` | Declare whitespace or comments the grammar can skip. |
 | `#[adze::prec_left(1)]` and `#[adze::prec_right(1)]` | Give a rule a precedence level and associativity. |
+| `#[adze::prec_dynamic(1)]` | Score a rule for choosing between complete GLR readings. |
 
 See [grammar definition](../guide/grammar-definition.md) for examples.
 

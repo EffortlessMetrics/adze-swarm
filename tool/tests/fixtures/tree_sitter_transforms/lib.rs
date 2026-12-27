@@ -241,6 +241,59 @@ pub mod mixed {
     }
 }
 
+#[adze::grammar("foreign_optional_tokens")]
+pub mod optional_tokens {
+    #[derive(Debug, PartialEq, Eq)]
+    #[adze::language]
+    pub enum Item {
+        #[adze::prec(1)]
+        Mark(
+            #[adze::leaf(text = "a")] (),
+            #[adze::leaf(text = "+")] Option<()>,
+            #[adze::leaf(text = ";")] (),
+        ),
+        #[adze::prec(1)]
+        Marks {
+            #[adze::leaf(text = "b")]
+            start: (),
+            #[adze::leaf(text = "+")]
+            marks: Vec<()>,
+            #[adze::leaf(text = "-")]
+            minus: Option<()>,
+            #[adze::leaf(text = ";")]
+            end: (),
+        },
+        #[adze::prec(1)]
+        Last(
+            #[adze::leaf(text = "c")] (),
+            #[adze::leaf(text = "+")] Option<()>,
+        ),
+    }
+}
+
+#[adze::grammar("foreign_named_rule")]
+pub mod named_rule {
+    #[derive(Debug, PartialEq, Eq)]
+    #[adze::language]
+    pub enum Item {
+        Pair { inner: Pair },
+        Nested { inner: Box<Inner> },
+    }
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Pair {
+        #[adze::leaf(text = "a")]
+        pub left: (),
+        #[adze::leaf(text = "b")]
+        pub right: (),
+    }
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Inner {
+        #[adze::leaf(text = "x")]
+        X,
+        Y(#[adze::leaf(text = "y")] (), #[adze::leaf(text = "z")] ()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{CALLS, Unit, grammar};
@@ -393,6 +446,55 @@ mod tests {
             &errors[0].reason, ParseErrorReason::ConversionFailed(reason) if reason == "unsupported: -"
         ));
         assert_eq!(CALLS.get(), (7, 0));
+    }
+
+    #[test]
+    fn optional_and_repeated_precedence_tokens() {
+        use super::optional_tokens::{self, Item};
+        let marks = |count, minus| Item::Marks {
+            start: (),
+            marks: vec![(); count],
+            minus,
+            end: (),
+        };
+        for (source, expected) in [
+            ("a;", Item::Mark((), None, ())),
+            ("a+;", Item::Mark((), Some(()), ())),
+            ("b;", marks(0, None)),
+            ("b+;", marks(1, None)),
+            ("b+++-;", marks(3, Some(()))),
+            ("b-;", marks(0, Some(()))),
+            ("c", Item::Last((), None)),
+            ("c+", Item::Last((), Some(()))),
+        ] {
+            assert_eq!(
+                optional_tokens::parse(source).unwrap(),
+                expected,
+                "{source}"
+            );
+        }
+        assert!(optional_tokens::parse("a++;").is_err());
+    }
+
+    #[test]
+    fn one_named_rule_field_keeps_its_variant() {
+        use super::named_rule::{self, Inner, Item, Pair};
+        let (left, right) = ((), ());
+        let nested = |inner| Item::Nested {
+            inner: Box::new(inner),
+        };
+        for (source, expected) in [
+            (
+                "ab",
+                Item::Pair {
+                    inner: Pair { left, right },
+                },
+            ),
+            ("x", nested(Inner::X)),
+            ("yz", nested(Inner::Y((), ()))),
+        ] {
+            assert_eq!(named_rule::parse(source).unwrap(), expected, "{source}");
+        }
     }
 
     #[test]

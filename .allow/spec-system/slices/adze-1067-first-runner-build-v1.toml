@@ -1,0 +1,49 @@
+schema_version = "2.0"
+id = "adze.slice.1067.first-runner-build.v1"
+generation = 1
+source_issue = "issue:1067"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "The parser that adze parse builds compiles neither the C parser backend, the adze-gen command nor a second copy of a package its build script and program share. adze-tool offers the same Rust-only build through the pure_rust_parsers feature and refuses a C parser there with an error that names the missing feature. Default features still build C parsers."
+non_goals = ["No reuse of a compiled parser, no change to generated parsers, table generation, cache admission, output formats, CI selection, support tiers or performance guarantees."]
+return_conditions = ["Recheck the runner dependency list, the Rust-only feature tests and a first parse after changing adze-tool features, the runner manifest or dependencies shared by the runtime and the tool."]
+owned_seams = ["tool/src/build_parsers/no_c_backend.rs", "cli/src/runner_manifest_tests.rs", "tool/tests/pure_rust_parsers_feature.rs"]
+shared_seams = [
+    "cli/src/main.rs",
+    "CHANGELOG.md",
+    "tool/README.md",
+    "tool/Cargo.toml",
+    "tool/src/lib.rs",
+    "tool/src/pure_rust_builder.rs",
+    "tool/src/build_parsers/mod.rs",
+    "tool/src/build_parsers/pure_rust.rs",
+    "tablegen/Cargo.toml",
+    "runtime/Cargo.toml",
+    "runtime/src/optimizations.rs",
+    ".allow/spec-system/slices/adze-1072-release-api-inventory-v1.toml",
+    ".allow/spec-system/slices/adze-985-fallible-build-scripts-v1.toml",
+    ".allow/spec-system/slices/adze-880-package-metadata-v1.toml",
+    "Cargo.lock",
+    "example/Cargo.lock",
+    "examples/cookbook/Cargo.lock",
+    "fuzz/Cargo.lock",
+    "repro-issue-74/Cargo.lock",
+    "runtime/fuzz/Cargo.lock",
+    "samples/config-dsl/Cargo.lock",
+    "test-example/Cargo.lock",
+    "tool/tests/fixtures/build_invalidation/Cargo.lock",
+]
+forbidden_seams = ["cli/src/runner_cache_store.rs", "cli/src/runner_warden.rs", "glr-core", "ir", "macro", "tablegen/src", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

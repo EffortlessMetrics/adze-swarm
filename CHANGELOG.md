@@ -36,16 +36,39 @@ for publication and install verification.
 - If you still call `compressor.compress(&table)` in `adze-tablegen`, see the
   [compression example](./tablegen/MIGRATING.md) to supply token columns
   and the nullable start flag.
+- **Breaking change for direct callers of `pure_parser`.**
+  `set_cancellation_flag` takes `Option<Arc<AtomicBool>>` rather than a raw
+  pointer. Pass `Some(Arc::clone(&flag))` and keep `flag` to cancel.
 - **Breaking change for direct readers of parsed query patterns.** An entry in
   `query::ast::PatternNode::fields` no longer lists the fields nested inside
   it, so `root.fields["left"].fields["name"]` is absent. Follow
   `PatternChild::Field` in `children`, which holds the complete pattern.
+- **Breaking change for callers of the JSON tree helpers.** In
+  `adze::serialization`, `tree_to_json`, `node_to_json` and
+  `TreeSerializer::serialize_node` return `Result<_, serde_json::Error>`. Add
+  `?` or handle the error, which reports a tree nested deeper than 1,024
+  levels. Dropping such a value could overflow the stack. For deep trees, use
+  `ParseDocument::to_json_string` or `SExpressionSerializer` (#1745).
 
 ### Added
+- The [JavaScript example grammar](./grammars/javascript/README.md) parses
+  everyday code: member assignment, arrow functions, classes, templates,
+  regular expressions, modules and comments. It still needs a semicolon between
+  statements. Its typed nodes changed shape, for example
+  `Program.statements` is now `Program.body`.
+- Parser tables with more than 65,535 action or goto entries are reduced by
+  merging compatible states before the build reports them as too large.
 - On Linux and macOS, `adze parse` keeps its compiled dependencies between
   runs. It still rebuilds the parser from the current grammar each time. See
   [static runner builds](./cli/README.md#static-runner-builds-and-cache-admission)
   for the location, the size limit and how to turn it off (#1067).
+- The `pure_rust_parsers` feature of `adze-tool` provides `build_parsers` and
+  `try_build_parsers` for Rust parsers without compiling the C generator, `cc`
+  or the Tree-sitter C library. The first `adze parse` uses it and compiles
+  about a third fewer packages (#1067).
+- **Changed for `adze-tool` users without default features.** The `cli` module
+  and the `adze-gen` command now need the `cli` feature, which is on by
+  default (#1067).
 - `GrammarLexer::try_next_token` distinguishes end of input from a byte that
   matches no token. Use `LexError.position` to locate the error (#1511).
 - The [configuration sample](./samples/config-dsl/README.md) walks through a
@@ -53,6 +76,11 @@ for publication and install verification.
   shows when to use a typed value or a syntax document. Run the recipes with
   `just cookbook` from the checkout (#1581, #1588).
 - **Streaming GLR runtime**: generated internal lexers and external scanners adapted to the streaming driver, conflicted parses routed through it, and the fixed pretokenization bridge removed from the supported path (#889–#892, #921, #922, #932, #954–#962)
+- `#[adze::prec_dynamic(n)]` scores a rule so the GLR parser can choose
+  between complete readings of ambiguous input. See
+  [Set and test operator precedence](./docs/how-to/handle-precedence.md#prefer-one-reading-of-ambiguous-input)
+  (#876). Where the importer keeps `prec.dynamic`, it now scores the rule. It no longer
+  resolves a conflict during generation, so such a grammar can need `glr`.
 - **Explicit document outcome**: generated `parse_document` reports Complete/Recovered/Failed, with direct flat-record traversal, sibling access, and construction validation (#1036, #1094)
 - **Fallible leaf transforms**: `try_transform` extraction with structured conversion diagnostics and invalid-leaf failures that never call the converter (#864, #1045, #1082, #1085)
 - **Release graph authority**: explicit Cargo publish metadata, a package-policy checker, and the generated ledger-selected release crate graph consumed by release tooling (#855, #904–#908)
@@ -84,11 +112,21 @@ for publication and install verification.
   `try_extract` and document projections (#1474, #1480). Use the existing
   syntax document for deeper inputs. The legacy `Extract::extract` method
   still panics when conversion fails.
+- A variant with one named field that refers to another rule, such as
+  `Pair { inner: Pair }`, now has its own node in the document tree and
+  `NODE_TYPES.json`. In an enum `Item` it is `Item_Pair`, and the
+  `inner` field belongs to it. Typed conversion of such a variant used to
+  fail. Regenerate parsers together with the updated macro, and update queries
+  that expected the field directly on the enum (#864).
 - **Diagnostics**: true EOF named as end of input, GLR cannot-lex errors point at the offending byte, and expected tokens use friendly names (#1007–#1021)
 - **IR normalization**: total `RuleId`-to-`ProductionId` map, full-symbol-domain helper allocation, and field origins preserved when sequences flatten (#978–#981, #1044–#1054)
 - **CLI project handling**: `adze init` refuses a non-empty destination and validates the project name; `adze test` uses the requested project path (#997, #1023, #1024, #1073, #1092)
 
 ### Fixed
+- Precedence attributes now apply to rules whose operator is not their last
+  token, such as `a[i]`, `f(x)` and `a ? b : c`. Regenerated parsers can
+  group these differently. Check grammars that worked around the old
+  grouping (#876).
 - A list separated by a grammar type, such as `#[adze::delimited(Comma)]`, no
   longer returns each separator as an extra element. `a,b` used to give three
   elements, or run the element's converter on the comma.
@@ -106,6 +144,8 @@ for publication and install verification.
   sibling modules. After the first successful build, a grammar error leaves
   the previous parser in place and the watcher running. `adze doc` follows
   Rust modules from the crate root (#1535, #1580).
+- A precedence level above 32767 is now an error in the native generator. It
+  used to wrap to a negative level and could reverse the grouping (#876).
 - `adze parse` shows the cause of grammar and offline dependency errors
   when Cargo reports them. The
   [`--verbose` flag](./cli/README.md#command-reference) sends debug logs to
@@ -126,9 +166,18 @@ for publication and install verification.
 - **Parse-error diagnostics**: GLR CSV parse errors report expected tokens and distinct multi-error diagnostics, and a trailing list delimiter is reported at the delimiter itself (#1097)
 - **CLI build/init**: `adze build` works outside a Cargo build script (no undocumented `OUT_DIR` requirement), `adze-gen init` is retired and points users to `adze init`, and `adze parse` failures surface the runner's root cause instead of an opaque exit code (#1079, #1080, #1099)
 - **Release tooling**: the xtask release-install dry run no longer overflows the Windows main-thread stack (#1098), and the QUICK_START guide's examples compile and are compile-tested (#1100)
+- A grammar field typed `Vec<>`, or another container without an inner type,
+  is reported with its location. Builds and `adze check` used to panic.
+- Generated lexers no longer contain constant conditions. One made
+  `cargo clippy` fail in crates with a token such as `//[^\r\n]*`.
+- When C parser generation fails in a crate without a `pure-rust` feature
+  and the pure-Rust parser was generated successfully, the build error shows
+  the `Cargo.toml` lines that select it.
+- The [mini-language example](./examples/comprehensive/README.md) builds
+  from the checkout and parses its sample program.
 
 ### Known limitations
-- Nested grammar support is bounded: `ALIAS` is rejected rather than implemented, and dynamic precedence (`PREC_DYNAMIC`) is approximated (#1076).
+- Nested grammar support is bounded: `ALIAS` is rejected rather than implemented, and dynamic precedence (`PREC_DYNAMIC`) is kept on a whole rule and on members of a nested choice, and dropped elsewhere (#1076).
 - Unit leaf variants (for example a keyword-only enum variant) still have no token-root extraction; variant-level leaves with fields are supported (#1107).
 - Check the [Linux and Windows installation results](https://github.com/EffortlessMetrics/adze-swarm/issues/880)
   for the exact candidate. A local registry rehearsal only covers the tested revision.

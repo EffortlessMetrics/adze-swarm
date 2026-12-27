@@ -15,7 +15,7 @@ fixtures. Choose one for the behavior you want to study.
 | --- | --- | --- |
 | Indentation | [Python](https://github.com/EffortlessMetrics/adze-swarm/tree/main/grammars/python) | How a scanner handles state between tokens |
 | A smaller language | [Python subset](https://github.com/EffortlessMetrics/adze-swarm/tree/main/grammars/python-simple) | Which rules the subset actually defines |
-| Declarators and assignments | [JavaScript](https://github.com/EffortlessMetrics/adze-swarm/blob/main/grammars/javascript/README.md#tested-syntax) | How `let a=10,b,c=30;` preserves initializers and `a = b = 2;` groups to the right |
+| JavaScript statements and expressions | [JavaScript](https://github.com/EffortlessMetrics/adze-swarm/blob/main/grammars/javascript/README.md#tested-syntax) | How `let a=10,b,c=30;` preserves initializers and `a = b = 2;` groups to the right |
 | Ambiguity | [GLR example](../advanced/visualization.md#which-interpretation-did-this-input-get) | Which interpretation the parser selects for `1 + 2 + 3` |
 | A grammar package | [Go](https://github.com/EffortlessMetrics/adze-swarm/tree/main/grammars/go) | The [tested package and declaration cases](https://github.com/EffortlessMetrics/adze-swarm/blob/main/grammars/go/STATUS.md) |
 | Grammar initialization | [Vector wrapper](https://github.com/EffortlessMetrics/adze-swarm/tree/main/grammars/test-vec-wrapper) | The [limits of the construction check](https://github.com/EffortlessMetrics/adze-swarm/blob/main/grammars/test-vec-wrapper/SMOKE_STATUS.md) |

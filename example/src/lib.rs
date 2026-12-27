@@ -15,6 +15,7 @@ pub mod arithmetic;
 pub mod boolean_expr;
 pub mod csv_list;
 pub mod dangling_else;
+pub mod dynamic_precedence;
 pub mod external_word_example;
 pub mod fallible_transforms;
 #[cfg(all(test, feature = "pure-rust"))]
@@ -32,6 +33,7 @@ pub mod native_failure_facts_1030;
 pub mod object_like_contract;
 pub mod optionals;
 pub mod performance_test;
+pub mod postfix_precedence;
 pub mod reduce_reduce;
 pub mod regex_grammar;
 pub mod repetitions;

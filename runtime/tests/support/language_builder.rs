@@ -414,8 +414,8 @@ pub fn build_ts_language(grammar: &Grammar, parse_table: &ParseTable) -> TSLangu
             .unwrap_or_else(|| format!("symbol_{}", sym_id.0));
 
         let c_string = CString::new(name).unwrap();
-        symbol_names_ptrs.push(c_string.as_ptr() as *const u8);
         symbol_names_c.push(c_string);
+        symbol_names_ptrs.push(symbol_names_c.last().unwrap().as_ptr() as *const u8);
     }
 
     // Leak the data to get static references
@@ -428,16 +428,16 @@ pub fn build_ts_language(grammar: &Grammar, parse_table: &ParseTable) -> TSLangu
 
     // First entry is always empty
     let empty = CString::new("").unwrap();
-    field_names_ptrs.push(empty.as_ptr() as *const u8);
     field_names_c.push(empty);
+    field_names_ptrs.push(field_names_c.last().unwrap().as_ptr() as *const u8);
 
     // Add field names in sorted order
     let mut field_ids: Vec<_> = grammar.fields.keys().cloned().collect();
     field_ids.sort_by_key(|f| f.0);
     for field_id in field_ids {
         let c_string = CString::new(grammar.fields[&field_id].clone()).unwrap();
-        field_names_ptrs.push(c_string.as_ptr() as *const u8);
         field_names_c.push(c_string);
+        field_names_ptrs.push(field_names_c.last().unwrap().as_ptr() as *const u8);
     }
 
     let _field_names_c = Box::leak(Box::new(field_names_c));

@@ -94,7 +94,8 @@ pub struct GrammarJs {
 ///
 /// Check representative inputs with the generated parser. Preserving
 /// metadata alone does not establish how each engine handles extras.
-/// Dynamic precedence can become static or disappear during conversion.
+/// Dynamic precedence scores a whole rule or a member of a nested choice.
+/// Conversion drops it anywhere else.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum Rule {
