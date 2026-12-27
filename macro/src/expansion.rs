@@ -533,19 +533,21 @@ struct ShapePart {
 
 /// The kind of the node that a present field has in a Tree-sitter tree.
 /// `symbol` is the name of the rule that the generator adds for the field.
+/// Tree-sitter shows the children of a hidden rule instead of the rule, so a
+/// name with a leading underscore says nothing about the kind.
 fn tree_sitter_field_kind(field: &Field, symbol: String) -> Option<String> {
     let wrappers = HashSet::from(["Spanned", "Box"]);
     let (inner, _) = try_extract_inner_type(&field.ty, "Option", &wrappers);
-    if try_extract_inner_type(&inner, "Vec", &wrappers).1 {
-        return Some(format!("{symbol}_vec_contents"));
-    }
-    if declares_matcher(&field.attrs) {
-        return Some(symbol);
-    }
-    match filter_inner_type(&inner, &wrappers) {
-        Type::Path(ty) => ty.path.get_ident().map(ToString::to_string),
-        _ => None,
-    }
+    let kind = if try_extract_inner_type(&inner, "Vec", &wrappers).1 {
+        format!("{symbol}_vec_contents")
+    } else if declares_matcher(&field.attrs) {
+        symbol
+    } else if let Type::Path(ty) = filter_inner_type(&inner, &wrappers) {
+        ty.path.get_ident()?.to_string()
+    } else {
+        return None;
+    };
+    (!kind.starts_with('_')).then_some(kind)
 }
 
 /// Whether a field may have no node of its own.

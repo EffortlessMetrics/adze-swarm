@@ -128,7 +128,7 @@ cc = "1"
         assert!(output.status.success(), "{backend}: {stdout}\n{stderr}");
         assert!(
             stdout.contains(
-                "test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
+                "test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
             ),
             "{backend}: {stdout}"
         );
@@ -161,6 +161,8 @@ cc = "1"
         .chain(
             [
                 "absent_references_leave_the_later_field_alone",
+                "optional_operators_keep_their_own_matchers",
+                "a_present_hidden_part_keeps_its_value",
                 "reference_does_not_occupy_a_helper_name",
                 "suffix_alias_requires_the_whole_arm",
                 "explicit_label_can_repeat_a_rust_identifier",

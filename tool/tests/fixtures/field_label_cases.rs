@@ -160,6 +160,48 @@ mod absent_parts {
     }
 }
 
+// Optional tokens in a rule with precedence are not written into the rule.
+#[adze::grammar("optional_operators")]
+mod optional_operators {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub enum Item {
+        #[adze::prec_left(1)]
+        Signed(
+            #[adze::field("sign")]
+            #[adze::leaf(text = "+")]
+            Option<()>,
+            #[adze::field("sign")]
+            #[adze::leaf(text = "-")]
+            Option<()>,
+            #[adze::leaf(text = ";")] (),
+        ),
+    }
+}
+
+// A hidden type shows its visible child instead of itself.
+#[adze::grammar("hidden_part")]
+mod hidden_part {
+    #[derive(Debug, PartialEq)]
+    pub struct Mark(#[adze::leaf(text = "x")] pub ());
+
+    #[allow(non_camel_case_types)]
+    #[derive(Debug, PartialEq)]
+    pub struct _Tail {
+        pub value: Mark,
+    }
+
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub struct Row {
+        #[adze::leaf(transform = |_| _Tail { value: Mark(()) })]
+        pub value: Option<_Tail>,
+        #[adze::field("value")]
+        #[adze::leaf(text = "!")]
+        pub end: (),
+    }
+}
+
 #[cfg(test)]
 mod label_tests {
     #[test]
@@ -267,5 +309,30 @@ mod label_tests {
             };
             assert_eq!(parse(source).unwrap(), expected, "{source}");
         }
+    }
+
+    #[test]
+    fn optional_operators_keep_their_own_matchers() {
+        use super::optional_operators::{Item, parse};
+        for (source, plus, minus) in [
+            (";", None, None),
+            ("+;", Some(()), None),
+            ("-;", None, Some(())),
+            ("+-;", Some(()), Some(())),
+        ] {
+            assert_eq!(
+                parse(source).unwrap(),
+                Item::Signed(plus, minus, ()),
+                "{source}"
+            );
+        }
+        assert!(parse("-+;").is_err());
+    }
+
+    #[test]
+    fn a_present_hidden_part_keeps_its_value() {
+        use super::hidden_part::{_Tail, Mark, parse};
+        let row = parse("x!").unwrap();
+        assert_eq!(row.value, Some(_Tail { value: Mark(()) }));
     }
 }

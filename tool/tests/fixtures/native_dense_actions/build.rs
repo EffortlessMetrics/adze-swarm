@@ -1369,7 +1369,7 @@ fn main() {
         },
     )
     .unwrap();
-    assert_eq!(labels.len(), 8);
+    assert_eq!(labels.len(), 10);
     let alternatives = adze_tool::build_parser_for_crate(
         std::path::Path::new("src/alternatives.rs"),
         BuildOptions {

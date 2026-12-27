@@ -84,6 +84,12 @@ fn field_rule_suffixes(field: &syn::Field, inline_operators: bool) -> Vec<String
     let mut prefix = String::new();
     let mut current = field;
     let mut delimiter;
+    // Only a mandatory token is written into a precedence rule directly.
+    // Optional and repeated ones keep a rule of their own.
+    let transparent = HashSet::from(["Spanned", "Box"]);
+    let optional = try_extract_inner_type(&field.ty, "Option", &transparent).1;
+    let repeated = try_extract_inner_type(&field.ty, "Vec", &wrappers).1;
+    let inline_operators = inline_operators && !optional && !repeated;
     loop {
         if let Some(params) = current
             .attrs
@@ -209,6 +215,22 @@ mod tests {
             }
         };
         assert!(generated_field_helpers("Row", &row.fields, false)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn optional_precedence_tokens_need_rules_of_their_own() -> syn::Result<()> {
+        let row: syn::ItemStruct = syn::parse_quote! {
+            struct Row {
+                #[adze::field("sign")] #[adze::leaf(text = "+")] plus: Option<()>,
+                #[adze::field("sign")] #[adze::leaf(text = "-")] minus: Spanned<Option<()>>,
+                #[adze::field("sign")] #[adze::leaf(text = "*")] times: (),
+            }
+        };
+        assert_eq!(
+            generated_field_helpers("Row", &row.fields, true)?,
+            HashMap::from([(0, "sign_0".to_string()), (1, "sign_1".to_string())])
+        );
         Ok(())
     }
 }

@@ -112,6 +112,8 @@ serde_json = "1"
         );
         let mut cases = vec![
             "field_labels::label_tests::absent_references_leave_the_later_field_alone",
+            "field_labels::label_tests::optional_operators_keep_their_own_matchers",
+            "field_labels::label_tests::a_present_hidden_part_keeps_its_value",
             "field_labels::label_tests::reference_does_not_occupy_a_helper_name",
             "field_labels::label_tests::suffix_alias_requires_the_whole_arm",
             "field_labels::label_tests::explicit_label_can_repeat_a_rust_identifier",
