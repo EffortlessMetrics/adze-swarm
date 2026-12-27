@@ -144,6 +144,40 @@ fn asking_the_wrong_node_for_a_string_is_an_error() {
 }
 
 #[test]
+fn only_a_whole_string_token_converts_to_a_string() {
+    for (literals, expected) in [
+        (r#""a"+"b""#, vec!["a", "b"]),
+        (r#"""+"\"""#, vec!["", r#"\""#]),
+        (r#""\\"+"c""#, vec![r"\\", "c"]),
+    ] {
+        let source = format!("fn f(){{{literals};}}");
+        let document = grammar::parse_document(&source).expect("document");
+        assert!(document.diagnostics().is_empty(), "{source}");
+
+        let mut found = Vec::new();
+        let mut refused = 0;
+        let mut pending = vec![document.tree().root()];
+        while let Some(node) = pending.pop() {
+            pending.extend((0..node.child_count()).filter_map(|i| node.child(i)));
+            let string = document.ast_from_node::<StringLiteral>(node.node_id());
+            match node.kind_name().unwrap_or_default() {
+                "StringLiteral" => found.push(string.expect("a string node").into_value().value),
+                kind @ ("ExprStatement" | "Expr_Add") => {
+                    assert!(string.is_err(), "{kind} in {source}");
+                    refused += 1;
+                }
+                _ => {}
+            }
+        }
+        found.sort();
+        let mut expected = expected;
+        expected.sort();
+        assert_eq!(found, expected, "{source}");
+        assert_eq!(refused, 2, "{source}");
+    }
+}
+
+#[test]
 fn optional_parts_can_be_absent() {
     assert!(program("").items.is_empty());
     let source = "fn f() { return; if (a) {} else { b(); } while (c) {} } struct Empty {}";

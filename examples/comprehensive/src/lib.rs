@@ -10,13 +10,31 @@
 
 /// Remove the quotes around a string token.
 ///
-/// A document can be asked for a `StringLiteral` at any node, so the text
-/// might not be a string token at all.
+/// A document can be asked for a `StringLiteral` at any node. Accept only
+/// text that the token pattern matches as a whole, so that an expression
+/// such as `"a" + "b"` is not read as one string.
 fn unquote(text: &str) -> Result<String, String> {
     text.strip_prefix('"')
         .and_then(|rest| rest.strip_suffix('"'))
+        .filter(|inner| is_string_content(inner))
         .map(str::to_owned)
         .ok_or_else(|| format!("expected a quoted string, found {text:?}"))
+}
+
+/// Every quote is escaped, and every backslash escapes a character on its line.
+fn is_string_content(inner: &str) -> bool {
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        let valid = match c {
+            '"' => false,
+            '\\' => chars.next().is_some_and(|escaped| escaped != '\n'),
+            _ => true,
+        };
+        if !valid {
+            return false;
+        }
+    }
+    true
 }
 
 /// The grammar for the mini language in `examples/sample.mini`.
