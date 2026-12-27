@@ -515,8 +515,9 @@ mod tests {
             #[adze::language]
             pub struct Root(Choice);
             pub enum Choice {
+                // Another length, so that both variants stay inline.
                 Marked(Option<Mark>, End),
-                Double(End, End),
+                Triple(End, End, End),
             }
             pub struct Mark(#[adze::leaf(text = "+")] ());
             pub struct End(#[adze::leaf(text = ";")] ());
@@ -524,7 +525,9 @@ mod tests {
         );
         assert_eq!(
             list,
-            ["empty `\"+\"?` in `Choice` can end, or `Choice: \";\" \";\"` can go on, at `;`"]
+            [
+                "empty `\"+\"?` in `Choice` can end, or `Choice: \";\" \";\" \";\"` can go on, at `;`"
+            ]
         );
     }
 

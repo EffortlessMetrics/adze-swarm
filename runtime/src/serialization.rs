@@ -860,6 +860,21 @@ pub enum BinaryDecodeError {
 /// while staying far above depths the recursive encoder can produce.
 const MAX_BINARY_TREE_DEPTH: usize = 4096;
 
+/// A 16-bit child count with this value is followed by the actual count in 32
+/// bits. Shorter lists keep the compact layout.
+const LONG_CHILD_COUNT: u16 = u16::MAX;
+
+fn write_child_count(count: usize, output: &mut Vec<u8>) {
+    match u16::try_from(count) {
+        Ok(short) if short != LONG_CHILD_COUNT => output.extend_from_slice(&short.to_le_bytes()),
+        _ => {
+            output.extend_from_slice(&LONG_CHILD_COUNT.to_le_bytes());
+            // Byte offsets in this layout are 32 bits too.
+            output.extend_from_slice(&(count as u32).to_le_bytes());
+        }
+    }
+}
+
 impl BinaryFormat {
     /// Decode this binary format back into a [`SerializedNode`] tree.
     ///
@@ -955,7 +970,10 @@ impl BinaryFormat {
                 end: end_byte,
             });
         }
-        let child_count = usize::from(reader.read_u16()?);
+        let child_count = match reader.read_u16()? {
+            LONG_CHILD_COUNT => usize::try_from(reader.read_u32()?).unwrap_or(usize::MAX),
+            short => usize::from(short),
+        };
         let node = SerializedNode {
             kind,
             is_named: flags & 0x01 != 0,
@@ -1128,13 +1146,9 @@ impl BinarySerializer {
             output.extend_from_slice(&(node.start_byte as u32).to_le_bytes());
             output.extend_from_slice(&(node.end_byte as u32).to_le_bytes());
 
-            // Write child count (2 bytes)
-            let child_count = node.child_count() as u16;
-            output.extend_from_slice(&child_count.to_le_bytes());
-
-            if child_count > 0 {
-                pending.extend(node.children().iter().rev());
-            }
+            // Write child count (2 bytes, or 6 for a long list)
+            write_child_count(node.child_count(), output);
+            pending.extend(node.children().iter().rev());
         }
     }
 
@@ -1170,9 +1184,9 @@ impl BinarySerializer {
         output.extend_from_slice(&(node.start_byte() as u32).to_le_bytes());
         output.extend_from_slice(&(node.end_byte() as u32).to_le_bytes());
 
-        // Write child count (2 bytes)
-        let child_count = node.child_count() as u16;
-        output.extend_from_slice(&child_count.to_le_bytes());
+        // Write child count (2 bytes, or 6 for a long list)
+        let child_count = node.child_count();
+        write_child_count(child_count, output);
 
         // Serialize children
         if child_count > 0 {

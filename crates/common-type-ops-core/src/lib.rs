@@ -179,4 +179,22 @@ mod tests {
             "adze :: WithLeaf < Result < u8 , Error > >"
         );
     }
+
+    #[test]
+    fn raw_container_names_match_plain_ones() {
+        let boxes = skip_set(&["Box"]);
+        let item: Type = parse_quote!(Item);
+        let raw: Type = parse_quote!(r#Box<r#Vec<Item>>);
+        assert_eq!(try_extract_inner_type(&raw, "Vec", &boxes), (item, true));
+
+        let list: Type = parse_quote!(r#Vec<Item>);
+        assert_eq!(filter_inner_type(&raw, &boxes), list);
+
+        let wrapped: Type = parse_quote!(r#Box<adze::WithLeaf<r#Vec<Item>>>);
+        assert_eq!(wrap_leaf_type(&raw, &boxes), wrapped);
+
+        // Only the container is unescaped. A user's own type keeps its name.
+        let own: Type = parse_quote!(r#type<Item>);
+        assert_eq!(filter_inner_type(&own, &boxes), own);
+    }
 }

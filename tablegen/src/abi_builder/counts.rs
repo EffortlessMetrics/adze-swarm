@@ -17,7 +17,7 @@ impl<'a> AbiLanguageBuilder<'a> {
         // Use the parse table's symbol count which is the correct count after processing
         self.parse_table.symbol_count
     }
-    pub(super) fn calculate_production_count(&self) -> usize {
+    pub(crate) fn calculate_production_count(&self) -> usize {
         let max_id = self
             .grammar
             .rules

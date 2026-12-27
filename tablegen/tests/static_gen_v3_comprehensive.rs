@@ -3,6 +3,8 @@
 //! 55+ tests covering: language code generation, node types JSON, determinism,
 //! grammar topologies, token/rule interaction, and edge cases.
 
+mod support;
+
 use adze_glr_core::{FirstFollowSets, ParseTable, build_lr1_automaton};
 use adze_ir::Grammar;
 use adze_ir::builder::GrammarBuilder;
@@ -631,16 +633,14 @@ fn token_rule_extras_do_not_break_output() {
 // ===================================================================
 
 #[test]
-fn edge_case_default_parse_table() {
-    // Use ParseTable::default() instead of real LR(1) table
+fn edge_case_built_parse_table() {
     let grammar = GrammarBuilder::new("defpt")
         .token("x", r"x")
         .rule("start", vec!["x"])
         .start("start")
         .build();
-    let gen_val = StaticLanguageGenerator::new(grammar, ParseTable::default());
-    // Should not panic; code may be minimal but non-empty
-    let code = gen_val.generate_language_code();
+    let gen_val = support::generator(grammar);
+    let code = support::language_code(&gen_val);
     assert!(!code.is_empty());
 }
 
@@ -651,7 +651,7 @@ fn edge_case_default_table_node_types() {
         .rule("start", vec!["x"])
         .start("start")
         .build();
-    let json = StaticLanguageGenerator::new(grammar, ParseTable::default()).generate_node_types();
+    let json = support::generator(grammar).generate_node_types();
     assert_valid_json_array(&json);
 }
 

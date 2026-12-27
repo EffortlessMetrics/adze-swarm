@@ -5,6 +5,8 @@
 //!
 //! Eight test categories, eight tests each (64 total).
 
+mod support;
+
 use adze_glr_core::{FirstFollowSets, ParseTable, build_lr1_automaton};
 use adze_ir::builder::GrammarBuilder;
 use adze_ir::{Associativity, Grammar};
@@ -280,22 +282,34 @@ fn node_types_nonempty_array() {
 fn code_contains_symbol_name_tok() {
     let (g, pt) = pipeline(minimal_grammar("sn1"));
     let code = AbiLanguageBuilder::new(&g, &pt).generate().to_string();
-    assert!(code.contains("tok"), "code should contain token name 'tok'");
+    assert!(
+        support::has_name(&code, "tok"),
+        "code should contain token name 'tok'"
+    );
 }
 
 #[test]
 fn code_contains_symbol_name_a_b() {
     let (g, pt) = pipeline(seq2_grammar("sn2"));
     let code = AbiLanguageBuilder::new(&g, &pt).generate().to_string();
-    assert!(code.contains('a'), "code should contain token 'a'");
-    assert!(code.contains('b'), "code should contain token 'b'");
+    assert!(
+        support::has_name(&code, "a"),
+        "code should contain token 'a'"
+    );
+    assert!(
+        support::has_name(&code, "b"),
+        "code should contain token 'b'"
+    );
 }
 
 #[test]
 fn code_contains_end_symbol() {
     let (g, pt) = pipeline(minimal_grammar("sn3"));
     let code = AbiLanguageBuilder::new(&g, &pt).generate().to_string();
-    assert!(code.contains("end"), "code should contain EOF symbol 'end'");
+    assert!(
+        support::has_name(&code, "end"),
+        "code should contain EOF symbol 'end'"
+    );
 }
 
 #[test]
@@ -306,7 +320,7 @@ fn code_contains_num_token() {
         .generate_language_code()
         .to_string();
     assert!(
-        slg.contains("num"),
+        support::has_name(&slg, "num"),
         "static code should contain 'num' token"
     );
 }
@@ -319,7 +333,7 @@ fn code_contains_plus_token() {
         .generate_language_code()
         .to_string();
     assert!(
-        slg.contains("plus"),
+        support::has_name(&slg, "plus"),
         "static code should contain 'plus' token"
     );
 }
@@ -332,7 +346,7 @@ fn code_contains_star_token() {
         .generate_language_code()
         .to_string();
     assert!(
-        slg.contains("star"),
+        support::has_name(&slg, "star"),
         "static code should contain 'star' token"
     );
 }
@@ -344,7 +358,7 @@ fn static_gen_contains_start_symbol() {
         .generate_language_code()
         .to_string();
     assert!(
-        code.contains("start") || code.contains("rule_"),
+        support::has_name(&code, "start"),
         "code should reference start rule"
     );
 }

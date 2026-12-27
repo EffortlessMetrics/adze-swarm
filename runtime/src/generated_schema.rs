@@ -299,6 +299,10 @@ pub struct GeneratedTransparentCarrier {
 #[derive(Clone, Copy)]
 pub(crate) struct GeneratedVector {
     pub(crate) repeat: GeneratedRepeatCarrier,
+    #[cfg_attr(
+        not(feature = "pure-rust"),
+        expect(dead_code, reason = "only document conversion reads it")
+    )]
     pub(crate) element: &'static str,
     /// Sequence helper and separator grammar identity for a delimited tail.
     pub(crate) separator: Option<(u16, u16)>,

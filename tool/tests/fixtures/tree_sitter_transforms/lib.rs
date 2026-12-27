@@ -337,6 +337,38 @@ pub mod named_rule {
     }
 }
 
+// No token tells these variants apart, so each keeps a named node.
+#[adze::grammar("foreign_same_length")]
+pub mod same_length {
+    #[derive(Debug, PartialEq, Eq)]
+    #[adze::language]
+    pub enum Call {
+        Pair(Name, Pair),
+        Other { name: Name, other: Other },
+        Mark(Name, #[adze::leaf(text = "!")] ()),
+        // One without a token beside one that has its own.
+        Long(Pair, Name, Name),
+        End(Pair, Name, #[adze::leaf(text = "!")] ()),
+    }
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Name {
+        #[adze::leaf(text = "f")]
+        pub name: (),
+    }
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Pair {
+        #[adze::leaf(text = "{")]
+        pub open: (),
+        #[adze::leaf(text = "}")]
+        pub close: (),
+    }
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Other {
+        #[adze::leaf(text = "x")]
+        pub x: (),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{CALLS, Unit, grammar};
@@ -544,6 +576,29 @@ mod tests {
         ] {
             assert_eq!(named_rule::parse(source).unwrap(), expected, "{source}");
         }
+    }
+
+    #[test]
+    fn variants_of_one_length_need_no_token_of_their_own() {
+        use super::same_length::{self, Call, Name, Other, Pair};
+        let name = || Name { name: () };
+        let (open, close, x) = ((), (), ());
+        for (source, expected) in [
+            ("f{}", Call::Pair(name(), Pair { open, close })),
+            (
+                "fx",
+                Call::Other {
+                    name: name(),
+                    other: Other { x },
+                },
+            ),
+            ("f!", Call::Mark(name(), ())),
+            ("{}ff", Call::Long(Pair { open, close }, name(), name())),
+            ("{}f!", Call::End(Pair { open, close }, name(), ())),
+        ] {
+            assert_eq!(same_length::parse(source).unwrap(), expected, "{source}");
+        }
+        assert!(same_length::parse("f").is_err());
     }
 
     #[test]
