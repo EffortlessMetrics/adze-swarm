@@ -485,6 +485,25 @@ fn legacy_inline_cannot_disappear_on_an_indirect_object() {
     module.exports = grammar(desc);"#;
     let parsed = adze_tool::parse_grammar_js(indirect).unwrap();
     assert_eq!(parsed.inline, ["letter"]);
+    for extra in [
+        "desc, {name:'noise', rules:{}}",
+        "make(desc, {name:'noise', rules:{}})",
+        "{name:'noise', rules:{}}, desc",
+    ] {
+        let wrong = indirect
+            .replace("$.letter]", "$.missing]")
+            .replace("grammar(desc)", &format!("grammar({extra})"));
+        let err = adze_tool::parse_grammar_js(&wrong).expect_err("unrelated candidate object");
+        assert!(format!("{err:#}").contains("inline"), "{err:#}");
+    }
+    let direct = indirect.replace(
+        "grammar(desc)",
+        "grammar(({name:'actual',rules:{root:$=>'b'}}),)",
+    );
+    let parsed = adze_tool::parse_grammar_js(&direct).unwrap();
+    assert_eq!(parsed.name, "actual");
+    assert!(parsed.rules.contains_key("root") && !parsed.rules.contains_key("letter"));
+    assert!(parsed.inline.is_empty());
     for (declaration, call) in [
         ("module.exports = /* header */ grammar", "desc"),
         ("module /* header */ . exports = grammar", "(desc),"),

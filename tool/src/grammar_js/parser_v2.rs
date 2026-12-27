@@ -64,41 +64,48 @@ pub(super) fn legacy_inline_grammar(content: &str) -> Result<Option<GrammarJs>> 
     ImprovedGrammarJsParser::scan_until(content, true, |_, _| false, |span| comments.push(span))?;
     let clean = blank_comments(content, comments)?;
     let source = grammar_declaration(&clean, true)?;
-    let (has_object, mut selected) = legacy_inline_object(&source.body)?;
+    let (sole, mut selected) = legacy_inline_object(&source.body)?;
     let argument = source.body.trim();
     let exported = ungroup(argument.strip_suffix(',').unwrap_or(argument));
     if source.exported && selected.is_some_and(|candidate| candidate != exported) {
         bail!("computed inline grammar, pass a single object literal directly to grammar(...)");
     }
-    if !has_object
+    if selected.is_none()
         && source.preamble.contains("inline")
         && let (_, Some(candidate)) = legacy_inline_object(&source.preamble)?
     {
-        // grammar(desc) is unambiguous only when this very object is the
-        // direct initializer of the exported top-level constant. A marker
-        // in another declaration cannot authorize an arbitrary expression.
-        let binding = Regex::new(&format!(r"^const\s+({IDENTIFIER})\s*=\s*"))?;
-        let mut found = false;
-        for start in source.constants() {
-            let Some(captures) = binding.captures(start) else {
-                continue;
-            };
-            if captures.get(1).is_none_or(|m| m.as_str() != exported) {
-                continue;
+        // An object nested inside another argument cannot hide a real
+        // declaration. Conversely, a directly exported ordinary object
+        // must not acquire the name and rules of a preamble example.
+        if sole == Some(exported) {
+            selected = sole;
+        } else {
+            // grammar(desc) is unambiguous only when this very object is the
+            // direct initializer of the exported top-level constant. A marker
+            // in another declaration cannot authorize an arbitrary expression.
+            let binding = Regex::new(&format!(r"^const\s+({IDENTIFIER})\s*=\s*"))?;
+            let mut found = false;
+            for start in source.constants() {
+                let Some(captures) = binding.captures(start) else {
+                    continue;
+                };
+                if captures.get(1).is_none_or(|m| m.as_str() != exported) {
+                    continue;
+                }
+                let value = start
+                    .get(captures.get(0).context("missing inline binding")?.end()..)
+                    .context("invalid inline binding boundary")?;
+                let (initializer, _) = next_statement(value)?;
+                if found || ungroup(initializer) != candidate {
+                    bail!("expected one direct inline grammar object for const {exported}");
+                }
+                found = true;
             }
-            let value = start
-                .get(captures.get(0).context("missing inline binding")?.end()..)
-                .context("invalid inline binding boundary")?;
-            let (initializer, _) = next_statement(value)?;
-            if found || ungroup(initializer) != candidate {
-                bail!("expected one direct inline grammar object for const {exported}");
+            if !found {
+                bail!("indirect inline grammar requires the name of a single const object");
             }
-            found = true;
+            selected = Some(candidate);
         }
-        if !found {
-            bail!("indirect inline grammar requires the name of a single const object");
-        }
-        selected = Some(candidate);
     }
     let Some(body) = selected else {
         return Ok(None);
@@ -119,7 +126,7 @@ fn ungroup(mut text: &str) -> &str {
     text
 }
 
-fn legacy_inline_object(body: &str) -> Result<(bool, Option<&str>)> {
+fn legacy_inline_object(body: &str) -> Result<(Option<&str>, Option<&str>)> {
     // The corpus reader accepts grammar objects inside different wrappers,
     // including parentheses and named calls. Locate complete objects rather
     // than treating an occurrence in a literal, comment or nested rule as
@@ -144,6 +151,7 @@ fn legacy_inline_object(body: &str) -> Result<(bool, Option<&str>)> {
         },
     )?;
     let mut objects = 0usize;
+    let mut sole = None;
     let mut object = None;
     for range in ranges {
         let candidate = body.get(range).context("invalid legacy object boundary")?;
@@ -154,6 +162,7 @@ fn legacy_inline_object(body: &str) -> Result<(bool, Option<&str>)> {
         let rules = property(candidate, "rules")?.is_some();
         if named && rules {
             objects += 1;
+            sole = Some(candidate);
         }
         if (named || rules) && property(candidate, "inline")?.is_some() {
             let declarations = inline_rules(candidate)?;
@@ -168,7 +177,7 @@ fn legacy_inline_object(body: &str) -> Result<(bool, Option<&str>)> {
     if object.is_some() && objects != 1 {
         bail!("ambiguous legacy inline declaration, use a single module.exports = grammar(...)");
     }
-    Ok((objects != 0, object))
+    Ok((sole.filter(|_| objects == 1), object))
 }
 
 fn grammar_declaration(content: &str, fragment: bool) -> Result<GrammarSource<'_>> {
