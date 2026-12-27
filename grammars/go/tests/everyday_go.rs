@@ -67,6 +67,63 @@ fn line_ends_separate_statements_only_where_one_can_end() {
 }
 
 #[test]
+fn a_line_end_closes_a_part_of_a_header() {
+    for (split, joined) in [
+        ("if a()\nb { }", "if a(); b { }"),
+        ("switch a()\n{ case b: }", "switch a(); { case b: }"),
+        ("switch a := b\na { }", "switch a := b; a { }"),
+        ("for i := 0\ni < 3\ni++ { }", "for i := 0; i < 3; i++ { }"),
+        ("for i := 0;\ni < 3;\ni++ { }", "for i := 0; i < 3; i++ { }"),
+        ("for i := 0;\n; i++ { }", "for i := 0; ; i++ { }"),
+        ("for ;\ni < 3\n{ }", "for ; i < 3; { }"),
+        ("for ;; { }", "for { }"),
+    ] {
+        assert_eq!(
+            declarations(&format!("func f() {{ {split} }}")),
+            declarations(&format!("func f() {{ {joined} }}")),
+            "{split:?}"
+        );
+    }
+    assert_eq!(
+        declarations("func f() { switch a()\n{ case b: } }"),
+        "(func _ f _ (fields) _ (block (switch (expr (call a)) _ (clause (b)))))"
+    );
+    assert!(refused("func f() { if a\n{ } }"));
+    assert!(refused("func f() { for a\n{ } }"));
+}
+
+#[test]
+fn a_number_has_the_kind_that_its_prefix_gives() {
+    fn has(node: &adze::pure_parser::ParsedNode, kind: &str) -> bool {
+        node.kind() == kind || node.children().iter().any(|child| has(child, kind))
+    }
+    for (number, kind) in [
+        ("0", "DecimalInteger"),
+        ("90", "DecimalInteger"),
+        ("0755", "OctalInteger"),
+        ("0_7", "OctalInteger"),
+        ("0o7", "OctalInteger"),
+        ("0x7", "HexadecimalInteger"),
+        ("0b1", "BinaryInteger"),
+        ("089.5", "DecimalFloat"),
+        ("1e3", "DecimalFloat"),
+        ("089i", "ImaginaryLiteral"),
+    ] {
+        let root = adze_go::parse(&format!("package p\nvar x = {number}\n")).unwrap();
+        assert!(has(&root, kind), "{number} is not a {kind}");
+    }
+    assert!(refused("var x = 089"));
+}
+
+#[test]
+fn a_raw_string_drops_carriage_returns() {
+    assert_eq!(
+        declarations("var x = `a\r\nb`"),
+        "(var (spec (x) _ (`a\nb`)))"
+    );
+}
+
+#[test]
 fn a_brace_after_a_header_starts_the_body() {
     assert_eq!(
         declarations("func f() { if x == y { z() } }"),

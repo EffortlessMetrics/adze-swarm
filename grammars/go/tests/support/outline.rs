@@ -437,11 +437,14 @@ fn for_statement(node: &ForStatement) -> String {
             plain("_".into(), expression(condition), "_".into())
         }
         Some(ForHeader::Clause(clause)) => plain(
-            clause
-                .initializer
-                .as_ref()
-                .map_or("_".into(), simple_statement),
-            clause.condition.as_ref().map_or("_".into(), expression),
+            match &clause.initializer {
+                ForInitializer::Missing => "_".into(),
+                ForInitializer::Present(initializer) => simple_statement(&initializer.statement),
+            },
+            match &clause.condition {
+                ForCondition::Missing => "_".into(),
+                ForCondition::Present(present) => expression(&present.condition),
+            },
             clause.post.as_ref().map_or("_".into(), simple_statement),
         ),
         Some(ForHeader::Range(range)) => {

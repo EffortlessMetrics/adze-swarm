@@ -702,8 +702,7 @@ pub mod grammar {
 
     pub struct StatementInitializer {
         pub statement: SimpleStatement,
-        #[adze::leaf(text = ";")]
-        _semicolon: (),
+        pub terminator: Terminator,
     }
 
     pub struct IfStatement {
@@ -749,13 +748,27 @@ pub mod grammar {
     }
 
     pub struct ForClause {
-        pub initializer: Option<SimpleStatement>,
-        #[adze::leaf(text = ";")]
-        _first: (),
-        pub condition: Option<Expression>,
-        #[adze::leaf(text = ";")]
-        _second: (),
+        pub initializer: ForInitializer,
+        pub condition: ForCondition,
         pub post: Option<SimpleStatement>,
+    }
+
+    // A line end closes a part that is present. A missing part needs its `;`.
+    pub enum ForInitializer {
+        #[adze::leaf(text = ";")]
+        Missing,
+        Present(StatementInitializer),
+    }
+
+    pub enum ForCondition {
+        #[adze::leaf(text = ";")]
+        Missing,
+        Present(TerminatedCondition),
+    }
+
+    pub struct TerminatedCondition {
+        pub condition: Expression,
+        pub terminator: Terminator,
     }
 
     pub struct RangeClause {
@@ -1285,9 +1298,8 @@ pub mod grammar {
         Binary(BinaryInteger),
     }
 
-    // Declared before DecimalFloat, so digits alone are an integer.
     pub struct DecimalInteger {
-        #[adze::leaf(pattern = r"[0-9][0-9_]*")]
+        #[adze::leaf(pattern = r"0|[1-9][0-9_]*")]
         pub value: String,
     }
 
@@ -1297,7 +1309,7 @@ pub mod grammar {
     }
 
     pub struct OctalInteger {
-        #[adze::leaf(pattern = r"0[oO][0-7_]+")]
+        #[adze::leaf(pattern = r"0[oO]?[0-7_]+")]
         pub value: String,
     }
 
@@ -1312,7 +1324,9 @@ pub mod grammar {
     }
 
     pub struct DecimalFloat {
-        #[adze::leaf(pattern = r"([0-9][0-9_]*(\.[0-9_]*)?|\.[0-9][0-9_]*)([eE][+-]?[0-9_]+)?")]
+        #[adze::leaf(
+            pattern = r"([0-9][0-9_]*\.[0-9_]*|\.[0-9][0-9_]*)([eE][+-]?[0-9_]+)?|[0-9][0-9_]*[eE][+-]?[0-9_]+"
+        )]
         pub value: String,
     }
 
@@ -1339,7 +1353,8 @@ pub mod grammar {
     }
 
     pub struct RawString {
-        #[adze::leaf(pattern = r"`[^`]*`")]
+        // Go leaves carriage returns out of a raw string's value.
+        #[adze::leaf(pattern = r"`[^`]*`", transform = |text| text.replace('\r', ""))]
         pub value: String,
     }
 
