@@ -204,9 +204,20 @@ every node kind, field, byte range and anonymous token agrees.
 | Go | yes | 43 of 147 files | The others need more parse stacks than the GLR driver allows ([#858](https://github.com/EffortlessMetrics/adze-swarm/issues/858)). They return an error, never another tree. |
 | JavaScript | yes | 41 of 120 files | `? :`, omitted semicolons, templates and regular expressions need the external scanner. |
 | Python | yes | none | Every line needs the external scanner. |
+| Java | yes | 116 of 120 files | Two need more parse stacks than allowed. Two read `>>` at the end of nested generics as a shift ([#928](https://github.com/EffortlessMetrics/adze-swarm/issues/928)). |
+| C | yes | 36 of 47 valid files | Seven need more parse stacks. Two choose a cast over a call in `(a)(b)`. Two end a preprocessor line before the empty line after it. |
+| CSS | yes | 64 of 107 files | Descendant selectors and the colon of a pseudo-class need the external scanner. |
+| HTML, TOML | yes | none | Tag names and line ends need the external scanner. |
+| Lua, Rust, C#, PHP | no | | A comment in `extras` consists of several tokens. |
+| Ruby | no | | `extras` as above, and a token that can match nothing. |
+| Bash, YAML | no | | They declare more than 16 external tokens. Ruby, C# and PHP do too. |
+| TypeScript | no | | It needs more than 65,534 parser states before equal states merge. |
+
+The generated Java and C parsers are large, and `rustc` needs more than four
+minutes for each.
 
 `cargo test --locked -p adze-tool --test upstream_grammar_import` repeats the
-comparison for JSON and for a grammar that combines the features below. Add
+comparison for JSON and for two grammars that combine the features below. Add
 `-- --ignored` to compare Go, which downloads the published grammar.
 
 - The evaluator covers the subset of JavaScript that grammars use: constants,
@@ -226,8 +237,14 @@ comparison for JSON and for a grammar that combines the features below. Add
 - External scanners are not called
   ([#931](https://github.com/EffortlessMetrics/adze-swarm/issues/931)). A
   token that the scanner shares with the grammar still comes from the lexer.
-- `token.immediate` keeps its lexical precedence. The generated lexer does not
-  yet refuse whitespace before it. `reserved` word sets are ignored.
+- `token.immediate` allows no whitespace and no line continuation in front.
+  Tree-sitter ignores it for a pattern that matches exactly what the `word`
+  token matches. Adze does not. `reserved` word sets are ignored.
+- Of two tokens that match the same text, the one with the higher precedence
+  wins, then a string, then an immediate token, then the token that the grammar
+  uses first. Whitespace yields to tokens, except those below precedence zero.
+- `build_parser_from_grammar_json` builds the same parser from the
+  `grammar.json` that `tree-sitter generate` writes.
 - A newline written as the string `'\n'` ends at the first line break. The
   pattern `/\n/` also takes the empty lines after it, as in Tree-sitter.
 - Rules that nothing refers to are left out, as in Tree-sitter.

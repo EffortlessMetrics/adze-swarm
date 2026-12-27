@@ -14,15 +14,18 @@ macro_rules! imported {
 }
 
 imported!(features, "/grammar_features/parser_features.rs");
+imported!(tokens, "/grammar_tokens/parser_tokens.rs");
 imported!(json, "/grammar_json/parser_json.rs");
 #[cfg(feature = "go")]
 imported!(go, "/grammar_go/parser_go.rs");
 
 unsafe extern "C" {
     fn tree_sitter_features() -> *const ();
+    fn tree_sitter_tokens() -> *const ();
 }
 
 const FEATURES: LanguageFn = unsafe { LanguageFn::from_raw(tree_sitter_features) };
+const TOKENS: LanguageFn = unsafe { LanguageFn::from_raw(tree_sitter_tokens) };
 
 fn describe(
     depth: usize,
@@ -192,7 +195,8 @@ fn string_parts_are_immediate() {
         FEATURES,
         r#""""#,
         r#""a \n \x4f // b" + "c""#,
-        r#"f("  spaced  ")"#
+        r#"f("  spaced  ")"#,
+        r#"" // text" "#,
     );
 }
 
@@ -213,6 +217,42 @@ fn blank_characters_belong_to_the_newline_before_them_only() {
         "a\n  \n b\n",
         "a \n\t\nb\n\n",
         "a ~ + ~b\n~\n"
+    );
+}
+
+#[test]
+fn the_first_of_two_equal_patterns_wins() {
+    same!(tokens, TOKENS, "#include a", "# include a", "#includes;", "#other;");
+}
+
+#[test]
+fn immediate_tokens_allow_no_whitespace_in_front() {
+    same!(
+        tokens,
+        TOKENS,
+        "f(x)",
+        "f (x)",
+        "f()",
+        "f\\\n(x)",
+        "10px 10 px 10% 10\npx",
+        r#"" a b" "$ $" "${x}$" "$ {""#,
+        "#define f(x) (x)\n",
+        "#define f (x)\n",
+        "#define f\n",
+        "#define f()\n f (x)",
+    );
+}
+
+#[test]
+fn low_precedence_text_yields_to_other_tokens_and_separators() {
+    same!(
+        tokens,
+        TOKENS,
+        "#define a 1 + (2)\n",
+        "#define a \\\n  first \\\n  second\n",
+        "#define a \\\r\n  b\r\n",
+        "#define a #include\n",
+        "#define a a\n#include b",
     );
 }
 

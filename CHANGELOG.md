@@ -12,11 +12,15 @@ All notable changes to this project will be documented in this file.
 - **Upstream `grammar.js` files**: `build_parser_from_grammar_js` and
   `adze-gen generate` evaluate the JavaScript in the file, including
   constants, helper functions and array methods. A grammar can require other
-  `.js` files and extend a base grammar, as TypeScript and PHP do. The JSON, Go, JavaScript and
-  Python grammars published by the Tree-sitter project now generate parsers.
+  `.js` files and extend a base grammar, as TypeScript and PHP do. The JSON,
+  Go, JavaScript, Python, Java, C, CSS, HTML and TOML grammars published for
+  Tree-sitter now generate parsers. `build_parser_from_grammar_json` accepts
+  the `grammar.json` that `tree-sitter generate` writes. Tokens that match the
+  same text follow Tree-sitter's order, and `token.immediate` allows no
+  whitespace in front.
   Named precedences, `conflicts`, `prec.dynamic`, `inline` and supertypes
-  follow Tree-sitter. External scanners are not called, so Python and much
-  everyday JavaScript generate a parser that cannot read them yet. See
+  follow Tree-sitter. External scanners are not called, so Python, HTML, TOML
+  and much everyday JavaScript generate a parser that cannot read them yet. See
   [importing grammars](./docs/reference/tree-sitter-compatibility.md#importing-grammarjs).
 - GLR parsers keep visible extras, such as comments, in the tree, and apply
   dynamic precedence when they choose between complete parses.

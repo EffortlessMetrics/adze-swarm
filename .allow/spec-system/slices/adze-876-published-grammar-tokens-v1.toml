@@ -1,0 +1,58 @@
+schema_version = "2.0"
+id = "adze.slice.876.published-grammar-tokens.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0010#shared-language-schema"
+change_class = "behavior_change"
+claim_boundary = "Evaluate a grammar.js file that requires other files or extends a base grammar, and accept the grammar.json document that Tree-sitter writes. Tokens of an imported grammar that match the same text are settled in Tree-sitter's order, whitespace yields to tokens as it does there, and an immediate token is refused after whitespace in both engines."
+non_goals = ["No external scanner callbacks, extras built from several tokens, reserved word sets, larger state spaces or support tier changes. Whitespace is also refused before an immediate pattern that Tree-sitter treats as a keyword."]
+return_conditions = ["Rerun the upstream comparison when changing lexical selection, extras, the generated lexer call or the evaluator's module lookup."]
+owned_seams = [
+    "tool/src/grammar_js/evaluator/modules.rs",
+    "tool/tests/fixtures/grammar_extension/base.js",
+    "tool/tests/fixtures/grammar_extension/dialect.js",
+    "tool/tests/fixtures/grammar_extension/dialect.json",
+    "tool/tests/fixtures/upstream_grammar_import/tokens.js",
+    "tool/tests/fixtures/upstream_grammar_import/tokens.json",
+]
+shared_seams = [
+    ".allow/spec-system/slices/adze-876-upstream-grammar-import-v1.toml",
+    "CHANGELOG.md",
+    "docs/reference/tree-sitter-compatibility.md",
+    "ir/src/lexical.rs",
+    "ir/src/lib.rs",
+    "runtime/src/glr_streaming_internal_lexer.rs",
+    "runtime/src/glr_streaming_runtime.rs",
+    "runtime/src/lex/native_callback.rs",
+    "runtime/src/pure_parser/mod.rs",
+    "runtime/src/pure_parser/types.rs",
+    "tablegen/src/lexer_gen.rs",
+    "tool/src/cli.rs",
+    "tool/src/grammar_js/evaluator.rs",
+    "tool/src/grammar_js/evaluator/syntax.rs",
+    "tool/src/grammar_js/flatten.rs",
+    "tool/src/grammar_js/mod.rs",
+    "tool/src/pure_rust_builder.rs",
+    "tool/tests/fixtures/upstream_grammar_import/build.rs",
+    "tool/tests/fixtures/upstream_grammar_import/lib.rs",
+    "tool/tests/grammar_js_evaluation.rs",
+    "tool/tests/upstream_grammar_import.rs",
+]
+forbidden_seams = ["macro/src", "glr-core", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#shared-language-schema"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#generated-lexer-selection"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
