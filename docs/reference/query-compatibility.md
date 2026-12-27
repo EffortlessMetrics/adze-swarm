@@ -65,6 +65,15 @@ the second. Use `(Expr_Add right: (Expr) @side)` to select the right operand
 whatever its text is. The two operands are separate fields, so checked
 compilation rejects `(Expr_Add (Expr)+ @side)`.
 
+### Helper rules are looked through
+
+A generated parser nests helper rules for repetitions, and a rule can be hidden
+by a leading underscore or by being a supertype. As in Tree-sitter, a pattern
+does not see such a rule. Its children count as children of the nearest shown
+ancestor and take over its field. So `(array (number) @n)` on `[1, 2, 3]` gives
+three matches, although the document nests the last two. A captured node keeps
+its own place in the document.
+
 ### How many matches a pattern gives
 
 Each set of children that fits a pattern gives a separate match. Predicates
@@ -305,9 +314,9 @@ For example, when two fields are hoisted from one hidden helper, a
 pattern that requests both sees their targets in inner slot order. A
 pattern that requests one sees only that field from the helper. A
 verified absent occurrence contributes no child.
-The physical parent of each capture stays unchanged. Unchecked matching,
-ordinary traversal and patterns that name no fields on that parent keep
-the physical structure. A query for `(letter @item)` still visits each letter once.
+The physical parent of each capture stays unchanged. Unchecked matching
+and patterns that name no fields on that parent only
+[look through hidden rules](#helper-rules-are-looked-through). A query for `(letter @item)` still visits each letter once.
 On a complete document a failed projection cannot authorize a field
 match, even with `?` or `*`. A recovered document still exposes its
 direct physical fields. A repeated, optional or hidden-helper transition

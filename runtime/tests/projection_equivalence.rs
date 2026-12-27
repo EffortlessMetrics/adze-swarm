@@ -31,6 +31,10 @@ use adze::{
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+#[path = "support/shown_children.rs"]
+mod shown_children;
+use shown_children::shown_children;
+
 #[path = "projection_equivalence/facts.rs"]
 mod facts;
 
@@ -756,38 +760,25 @@ fn assert_ts_node_matches_document(
     assert_eq!(ts_node.is_error(), document_node.is_error());
     assert_eq!(ts_node.is_missing(), document_node.is_missing());
     assert_eq!(ts_node.has_error(), document_node.has_error());
-    assert_eq!(ts_node.child_count(), document_node.child_count());
+    let shown = shown_children(&document_node);
+    assert_eq!(ts_node.child_count(), shown.len());
     assert_eq!(
         ts_node.named_child_count(),
-        (0..document_node.child_count())
-            .filter_map(|index| document_node.child(index))
-            .filter(AdzeNode::is_named)
-            .count()
+        shown.iter().filter(|(child, _)| child.is_named()).count()
     );
 
-    for child_index in 0..document_node.child_count() {
-        assert_eq!(
-            ts_node.field_name_for_child(child_index),
-            document_node.field_name_for_child(child_index)
-        );
+    for (child_index, (document_child, edge)) in shown.into_iter().enumerate() {
+        assert_eq!(ts_node.field_name_for_child(child_index), edge.field_name());
         assert_eq!(
             ts_node
                 .field_id_for_child(child_index)
                 .map(|field_id| field_id.get()),
-            document_node
-                .field_id_for_child(child_index)
-                .map(|field_id| field_id.get())
+            edge.field_id().map(|field_id| field_id.get())
         );
-        let document_child = document_node
-            .child(child_index)
-            .expect("document child should resolve");
         let ts_child = ts_node
             .child(child_index)
             .expect("Tree-sitter projection child should resolve");
-        assert_eq!(
-            ts_child.field_name(),
-            document_node.field_name_for_child(child_index)
-        );
+        assert_eq!(ts_child.field_name(), edge.field_name());
         assert_ts_node_matches_document(document_child, ts_child, source);
     }
 }

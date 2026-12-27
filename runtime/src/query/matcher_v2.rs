@@ -98,6 +98,10 @@ trait ViewNode<'s>: Clone + Copy {
     fn field_sequence(self, _pattern: &PatternNode) -> Result<Option<Vec<Self>>, ()> {
         Ok(None)
     }
+    /// Whether the children of this node stand in its place among its siblings.
+    fn is_hidden(self) -> bool;
+    /// The same node under another field name.
+    fn with_field(self, field: Option<&'s str>) -> Self;
     /// Test a kind pattern against the same grammar symbol as `symbol`.
     fn grammar_named(self) -> Option<bool>;
     /// Anchors consider the selected tree's visible siblings, including aliases.
@@ -145,6 +149,34 @@ impl<V: Copy> Siblings<'_, V> {
     }
 }
 
+/// Put the children of each hidden rule in its place, as Tree-sitter does. They
+/// take over its field unless they have their own. `None` means that no sibling
+/// is hidden.
+fn without_hidden<'s, V: ViewNode<'s>>(siblings: Siblings<'_, V>) -> Option<Vec<V>> {
+    // A repetition can nest one helper per element, so keep them on the heap.
+    let mut pending: Vec<V> = (0..siblings.child_count())
+        .rev()
+        .filter_map(|index| siblings.child(index))
+        .collect();
+    if !pending.iter().any(|child| child.is_hidden()) {
+        return None;
+    }
+    let mut shown = Vec::new();
+    while let Some(child) = pending.pop() {
+        if !child.is_hidden() {
+            shown.push(child);
+            continue;
+        }
+        pending.extend(
+            (0..child.child_count())
+                .rev()
+                .filter_map(|index| child.child(index))
+                .map(|inner| inner.with_field(inner.field_name().or(child.field_name()))),
+        );
+    }
+    Some(shown)
+}
+
 // A generated automaton may list tokens, rules and externals in declaration
 // order, with gaps between public IDs. Preserve the dense fast path while
 // resolving sparse and permuted metadata once per matcher.
@@ -178,6 +210,7 @@ impl<'a> SymbolLookup<'a> {
 #[derive(Clone, Copy)]
 struct ParsedView<'s> {
     node: &'s ParseNode,
+    field: Option<&'s str>,
     source: Option<&'s str>,
     symbol_metadata: &'s SymbolLookup<'s>,
 }
@@ -201,7 +234,7 @@ impl<'s> ViewNode<'s> for ParsedView<'s> {
     }
 
     fn field_name(self) -> Option<&'s str> {
-        self.node.field_name.as_deref()
+        self.field
     }
 
     fn child_count(self) -> usize {
@@ -211,9 +244,18 @@ impl<'s> ViewNode<'s> for ParsedView<'s> {
     fn child(self, index: usize) -> Option<Self> {
         self.node.children.get(index).map(|node| ParsedView {
             node,
-            source: self.source,
-            symbol_metadata: self.symbol_metadata,
+            field: node.field_name.as_deref(),
+            ..self
         })
+    }
+
+    fn is_hidden(self) -> bool {
+        self.visible()
+            .is_some_and(|metadata| !metadata.is_visible && !metadata.is_terminal)
+    }
+
+    fn with_field(self, field: Option<&'s str>) -> Self {
+        Self { field, ..self }
     }
 
     fn grammar_named(self) -> Option<bool> {
@@ -312,6 +354,15 @@ impl<'s> ViewNode<'s> for FlatView<'s> {
             id: edge.child_id(),
             ..self
         })
+    }
+
+    fn is_hidden(self) -> bool {
+        self.record()
+            .is_some_and(|record| self.document.language().hides(record))
+    }
+
+    fn with_field(self, field: Option<&'s str>) -> Self {
+        Self { field, ..self }
     }
 
     fn field_sequence(self, pattern: &PatternNode) -> Result<Option<Vec<Self>>, ()> {
@@ -896,6 +947,7 @@ impl<'a> QueryMatcher<'a> {
     ) -> Vec<QueryMatch> {
         let view = ParsedView {
             node: root,
+            field: root.field_name.as_deref(),
             source: self.source,
             symbol_metadata: &self.symbol_metadata,
         };
@@ -1166,14 +1218,18 @@ impl<'a> QueryMatcher<'a> {
             {
                 continue;
             }
-            self.match_pattern_at_node(
-                pattern_index,
-                pattern,
-                node,
-                options.byte_range,
-                matches,
-                limit,
-            );
+            // A hidden rule is not part of the tree that a query sees. The
+            // root always is.
+            if node.identity() == root.identity() || !node.is_hidden() {
+                self.match_pattern_at_node(
+                    pattern_index,
+                    pattern,
+                    node,
+                    options.byte_range,
+                    matches,
+                    limit,
+                );
+            }
             if !options.root_only {
                 pending.extend((0..node.child_count()).rev().filter_map(|i| node.child(i)));
             }
@@ -1315,6 +1371,9 @@ impl<'a> QueryMatcher<'a> {
     where
         V: ViewNode<'s>,
     {
+        if pattern.fields.is_empty() && pattern.children.is_empty() {
+            return vec![MatchState::empty()];
+        }
         let fields = if !pattern.fields.is_empty()
             || pattern
                 .children
@@ -1331,6 +1390,11 @@ impl<'a> QueryMatcher<'a> {
         let node = Siblings {
             owner: node,
             sequence: fields.as_deref(),
+        };
+        let shown = without_hidden(node);
+        let node = Siblings {
+            sequence: shown.as_deref().or(node.sequence),
+            ..node
         };
         // Check field assertions. A field-matched child is consumed: the
         // positional child sequence below must not reuse it for a second

@@ -53,6 +53,12 @@ fn nodes(document: &AdzeDocument) -> Vec<AdzeNode<'_>> {
         .collect()
 }
 
+#[cfg(feature = "ts-compat")]
+#[path = "support/shown_children.rs"]
+mod shown_children;
+#[cfg(feature = "ts-compat")]
+use shown_children::shown_children;
+
 fn children<'doc>(node: &AdzeNode<'doc>) -> Vec<AdzeNode<'doc>> {
     node.child_edges().filter_map(|edge| edge.child()).collect()
 }
@@ -278,6 +284,7 @@ fn check_ts_compat(
         vec![(document.tree().root(), tree.root_node())];
     while let Some((native, compat)) = pending.pop() {
         let points = native.point_range();
+        let shown = shown_children(&native);
         let same = compat.kind() == native.kind_name().unwrap_or("")
             && compat.byte_range() == native.byte_range()
             && compat.start_position().row == points.start.row
@@ -289,20 +296,18 @@ fn check_ts_compat(
             && compat.is_error() == native.is_error()
             && compat.is_missing() == native.is_missing()
             && compat.has_error() == native.has_error()
-            && compat.child_count() == native.child_count();
+            && compat.child_count() == shown.len();
         if !same {
             found.push("a ts-compat node must report the document node's facts");
             continue;
         }
-        for index in 0..native.child_count() {
-            if compat.field_name_for_child(index) != native.field_name_for_child(index) {
+        for (index, (native_child, edge)) in shown.into_iter().enumerate() {
+            if compat.field_name_for_child(index) != edge.field_name() {
                 found.push("a ts-compat child must keep its field name");
             }
-            match (native.child(index), compat.child(index)) {
-                (Some(native_child), Some(compat_child)) => {
-                    pending.push((native_child, compat_child));
-                }
-                _ => found.push("a ts-compat child must resolve"),
+            match compat.child(index) {
+                Some(compat_child) => pending.push((native_child, compat_child)),
+                None => found.push("a ts-compat child must resolve"),
             }
         }
     }
