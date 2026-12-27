@@ -41,7 +41,8 @@ ordinary LR step. Two or more actions, or a `Fork`, are a conflict.
 
 Most operator conflicts never reach the parser. When a cell has a shift and
 one reduction, the table builder compares the precedence of the token with
-the precedence of the rule:
+the precedence of the rule. The token gets its level from the rule that would
+shift it:
 
 | Comparison | Action kept |
 | --- | --- |
