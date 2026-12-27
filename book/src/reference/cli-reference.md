@@ -285,7 +285,8 @@ adze doc src/lib.rs --output docs/grammar.md
 
 Without `--output` the command writes Markdown alone to standard output.
 For a project with several grammars, each gets a heading. Use `///` above
-the grammar module, types, variants and fields. Blank lines and Markdown
+the grammar module, types, variants and fields. Each documented type gets a
+heading with its name and a list of its documented members. Blank lines and Markdown
 indentation are preserved. Literal `#[doc = "..."]` attributes also work.
 Module lookup follows the parser generator. It handles the starter's
 `#[path = "grammar.rs"]` in `src/lib.rs`. Some nested `#[path]` declarations

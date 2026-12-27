@@ -4,39 +4,105 @@ use crate::{grammar_analysis, grammar_source};
 use anyhow::{Context, Result, ensure};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use syn::visit::{self, Visit};
+use syn::ext::IdentExt;
 
-#[derive(Default)]
-struct Comments(String);
-
-impl<'ast> Visit<'ast> for Comments {
-    // Child modules are visited separately below. Neither their docs nor
-    // docs in surrounding application code belong to this grammar.
-    fn visit_item_mod(&mut self, _: &'ast syn::ItemMod) {}
-
-    fn visit_attribute(&mut self, attr: &'ast syn::Attribute) {
+/// The text of the doc comments on one declaration.
+fn comments(attrs: &[syn::Attribute]) -> String {
+    let mut text = String::new();
+    for attr in attrs {
         if attr.path().is_ident("doc")
             && let syn::Meta::NameValue(value) = &attr.meta
             && let syn::Expr::Lit(value) = &value.value
-            && let syn::Lit::Str(text) = &value.lit
+            && let syn::Lit::Str(comment) = &value.lit
         {
             // syn turns Rust doc comments into literal doc attributes.
             // Only remove the conventional space after ///. Additional
             // spaces and empty lines carry meaning in Markdown.
-            let line = text.value();
+            let line = comment.value();
             let is_comment = attr
                 .pound_token
                 .span
                 .source_text()
                 .is_some_and(|source| source.starts_with("//"));
-            self.0.push_str(if is_comment {
+            text.push_str(if is_comment {
                 line.strip_prefix(' ').unwrap_or(&line)
             } else {
                 &line
             });
-            self.0.push('\n');
+            text.push('\n');
         }
     }
+    text
+}
+
+fn is_blank(text: &str) -> bool {
+    text.trim().is_empty()
+}
+
+/// List each documented field. Its later lines stay inside the list item.
+fn fields(prefix: &str, fields: &syn::Fields, out: &mut String) {
+    for (index, field) in fields.iter().enumerate() {
+        let name = field
+            .ident
+            .as_ref()
+            .map_or_else(|| index.to_string(), |name| name.unraw().to_string());
+        entry(&format!("{prefix}{name}"), &comments(&field.attrs), out);
+    }
+}
+
+fn entry(name: &str, text: &str, out: &mut String) {
+    if is_blank(text) {
+        return;
+    }
+    out.push_str(&format!("- `{name}`: "));
+    for (index, line) in text.trim_matches('\n').lines().enumerate() {
+        if index != 0 {
+            out.push('\n');
+            if !line.is_empty() {
+                out.push_str("  ");
+            }
+        }
+        out.push_str(line);
+    }
+    out.push('\n');
+}
+
+/// Markdown for one grammar module. Child modules have their own sections.
+fn document(module: &syn::ItemMod) -> String {
+    let mut docs = comments(&module.attrs);
+    for item in module.content.iter().flat_map(|(_, items)| items) {
+        let mut members = String::new();
+        let (name, attrs) = match item {
+            syn::Item::Struct(item) => {
+                fields("", &item.fields, &mut members);
+                (&item.ident, &item.attrs)
+            }
+            syn::Item::Enum(item) => {
+                for variant in &item.variants {
+                    let name = variant.ident.unraw().to_string();
+                    entry(&name, &comments(&variant.attrs), &mut members);
+                    fields(&format!("{name}."), &variant.fields, &mut members);
+                }
+                (&item.ident, &item.attrs)
+            }
+            _ => continue,
+        };
+        let about = comments(attrs);
+        if is_blank(&about) && members.is_empty() {
+            continue;
+        }
+        if !docs.is_empty() {
+            docs.push('\n');
+        }
+        docs.push_str(&format!("### `{}`\n", name.unraw()));
+        for part in [about, members] {
+            if !is_blank(&part) {
+                docs.push('\n');
+                docs.push_str(&part);
+            }
+        }
+    }
+    docs
 }
 
 fn collect(items: &[syn::Item], sections: &mut Vec<(String, String)>) -> Result<()> {
@@ -54,9 +120,7 @@ fn collect(items: &[syn::Item], sections: &mut Vec<(String, String)>) -> Result<
             .find(|a| a.path() == &syn::parse_quote!(adze::grammar))
         {
             let name = attr.parse_args::<syn::LitStr>()?.value();
-            let mut comments = Comments::default();
-            visit::visit_item_mod(&mut comments, module);
-            sections.push((name, comments.0));
+            sections.push((name, document(module)));
         }
     }
     Ok(())

@@ -109,7 +109,7 @@ pub mod grammar {
     let docs = std::fs::read_to_string(&output).expect("read docs");
     assert_eq!(
         docs,
-        "# Grammar Documentation\n\nParcel grammar.\nA parcel identifier.\nPrinted tracking number.\n"
+        "# Grammar Documentation\n\nParcel grammar.\n\n### `Parcel`\n\nA parcel identifier.\n\n- `number`: Printed tracking number.\n"
     );
 }
 
@@ -173,8 +173,53 @@ fn test_doc_walks_only_grammar_docs_and_preserves_indentation() {
         "/// Unrelated\npub fn helper() {{}}\nconst RAW: &str = \"\n/// Plain text\n\";\nmod api {{\n{DOC_GRAMMAR}\n}}\n"
     )).unwrap();
     cargo_bin_cmd!("adze").arg("doc").arg(root).assert().success().stdout(
-        "# Grammar Documentation\n\nProduct IDs.\nThe order number.\nKeep zeros.\n\n    00017\n    12345\n"
+        "# Grammar Documentation\n\nProduct IDs.\n\n### `Id`\n\nThe order number.\n\n- `number`: Keep zeros.\n\n      00017\n      12345\n"
     );
+}
+
+#[test]
+fn test_doc_names_each_type_variant_and_field() {
+    let temp = tempfile::tempdir().unwrap();
+    let grammar = temp.path().join("grammar.rs");
+    let source = r#"#[adze::grammar("shapes")]
+pub mod grammar {
+    #[adze::language]
+    pub enum Shape {
+        /// A square.
+        Square(
+            #[adze::leaf(text = "square")] (),
+            /// The side in millimetres.
+            #[adze::leaf(pattern = "[0-9]+")] String,
+        ),
+        Line {
+            /// Never negative.
+            #[adze::leaf(pattern = "l[0-9]+")]
+            r#type: String,
+        },
+    }
+
+    pub struct Undocumented {
+        #[adze::leaf(text = "u")]
+        _u: (),
+    }
+
+    /// Skipped between tokens.
+    #[adze::extra]
+    struct Space {
+        #[adze::leaf(pattern = " ")]
+        _space: (),
+    }
+}
+"#;
+    std::fs::write(&grammar, source).unwrap();
+    cargo_bin_cmd!("adze")
+        .arg("doc")
+        .arg(&grammar)
+        .assert()
+        .success()
+        .stdout(
+            "# Grammar Documentation\n\n### `Shape`\n\n- `Square`: A square.\n- `Square.1`: The side in millimetres.\n- `Line.type`: Never negative.\n\n### `Space`\n\nSkipped between tokens.\n",
+        );
 }
 
 #[test]
