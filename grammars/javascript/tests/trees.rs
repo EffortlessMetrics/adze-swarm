@@ -721,3 +721,67 @@ fn test_line_breaks_around_jsx_match_the_expected_tree() {
         ("a = b < <c /> + 1", "(= a (< b (+ (jsx c) 1)))"),
     ]);
 }
+
+/// `static`, `get` and `set` modify a member on a later line. They are names
+/// where no such member follows.
+#[test]
+fn test_class_modifiers_before_a_line_break_match_the_expected_tree() {
+    let empty = "(params) (block)";
+    for (members, expected) in [
+        ("static\nrun() {}", format!("(static-method run {empty})")),
+        ("static\nx\ny", "(static-field x) (field y)".into()),
+        ("static // c\n{ a }", "(static (block a))".into()),
+        ("static\n*x() {}", format!("(static-method* x {empty})")),
+        ("get\nx() {}", format!("(get x {empty})")),
+        ("static\nget\n#x() {}", format!("(static-get #x {empty})")),
+        (
+            "set\n[x](a) {}",
+            "(set (computed x) (params a) (block))".into(),
+        ),
+        (
+            "static static\nx() {}",
+            format!("(static-field static) (method x {empty})"),
+        ),
+        ("async\nx() {}", format!("(field async) (method x {empty})")),
+        ("get\n", "(field get)".into()),
+        ("get\n;set\n= 1", "(field get) (field set 1)".into()),
+        ("static\n() {}", format!("(method static {empty})")),
+        ("getter\nx", "(field getter) (field x)".into()),
+    ] {
+        let source = format!("class C {{ {members} }}");
+        assert_trees(&[(&source, &format!("(class C _ {expected})"))]);
+    }
+}
+
+/// A semicolon on the line after a jump keyword is not a statement of its own.
+#[test]
+fn test_semicolon_on_the_line_after_a_jump_ends_it() {
+    assert_trees(&[
+        (
+            "function f(x) { if (x) return\n; else work() }",
+            "(function f (params x) (block (if x (return) (call work))))",
+        ),
+        ("while (1) { break\n; }", "(while 1 (block (break)))"),
+        (
+            "while (1) { continue\n/* a */; a }",
+            "(while 1 (block (continue) a))",
+        ),
+    ]);
+}
+
+#[test]
+fn test_unicode_spaces_and_line_breaks_match_the_expected_tree() {
+    assert_trees(&[
+        ("a = 1\u{2028}b = 2", "(= a 1)\n(= b 2)"),
+        ("a // x\u{2028}b", "a\nb"),
+        ("a /* \u{2029} */ b", "a\nb"),
+        (
+            "function f() { return\u{2028}a }",
+            "(function f (params) (block (return) a))",
+        ),
+        ("a\n\u{a0}+ b", "(+ a b)"),
+        ("a\n\u{feff}\u{3000}b", "a\nb"),
+        ("a\nin\u{a0}b", "(in a b)"),
+        ("async\u{a0}.b", "(. async b)"),
+    ]);
+}

@@ -52,6 +52,16 @@ pub mod grammar {
     #[adze::external]
     pub struct AsyncName;
 
+    /// `static`, `get` or `set` with the class member that it modifies on a
+    /// later line. The scanner tells it from a field with that name, which a
+    /// line break would end.
+    #[adze::external]
+    pub struct StaticBeforeLineBreak;
+    #[adze::external]
+    pub struct GetBeforeLineBreak;
+    #[adze::external]
+    pub struct SetBeforeLineBreak;
+
     // ---- Statements ----
 
     pub enum Statement {
@@ -792,7 +802,7 @@ pub mod grammar {
     }
 
     pub struct StaticElement {
-        pub keyword: StaticKeyword,
+        pub modifier: StaticModifier,
         pub element: ClassElement,
     }
 
@@ -808,8 +818,13 @@ pub mod grammar {
     }
 
     pub struct StaticBlock {
-        pub keyword: StaticKeyword,
+        pub modifier: StaticModifier,
         pub body: BlockStatement,
+    }
+
+    pub enum StaticModifier {
+        SameLine(StaticKeyword),
+        BeforeLineBreak(StaticBeforeLineBreak),
     }
 
     pub struct StaticKeyword {
@@ -837,6 +852,8 @@ pub mod grammar {
     pub enum MethodModifier {
         Get(GetKeyword),
         Set(SetKeyword),
+        GetBeforeLineBreak(GetBeforeLineBreak),
+        SetBeforeLineBreak(SetBeforeLineBreak),
         Async(AsyncKeyword),
         Generator(GeneratorStar),
         AsyncGenerator(AsyncGeneratorModifier),
@@ -2274,7 +2291,7 @@ pub mod grammar {
     #[adze::extra]
     #[allow(dead_code)]
     struct LineComment {
-        #[adze::leaf(pattern = r"//[^\r\n]*")]
+        #[adze::leaf(pattern = r"//[^\r\n\u2028\u2029]*")]
         _text: (),
     }
 

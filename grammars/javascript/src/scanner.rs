@@ -1,4 +1,5 @@
-//! Finds missing semicolons, and `async` used as an ordinary name.
+//! Finds missing semicolons, and decides whether `async`, `static`, `get` and
+//! `set` are keywords or names where that depends on a line break.
 
 use adze::external_scanner::{ExternalScanner, Lexer, ScanResult};
 
@@ -6,6 +7,8 @@ use adze::external_scanner::{ExternalScanner, Lexer, ScanResult};
 const AUTOMATIC_SEMICOLON: usize = 0;
 const LINE_BREAK: usize = 1;
 const ASYNC_NAME: usize = 2;
+/// Class modifiers with the member that they modify on a later line.
+const SPLIT_MODIFIERS: [(usize, &str); 3] = [(3, "static"), (4, "get"), (5, "set")];
 
 /// The first two tokens have no length, so the text stays available to the lexer.
 ///
@@ -24,8 +27,18 @@ impl ExternalScanner for LineBreakScanner {
                 length: "async".len(),
             });
         }
+        for (token, word) in SPLIT_MODIFIERS {
+            if is_valid(token) && is_split_modifier(lexer, word) {
+                return Some(ScanResult {
+                    symbol: token as u16,
+                    length: word.len(),
+                });
+            }
+        }
         let next = Next::find(lexer, 0)?;
-        let token = if next.after_line_break && is_valid(LINE_BREAK) {
+        // A semicolon on the next line still belongs to the statement.
+        let written = lexer.lookahead_n(next.offset) == Some(b';');
+        let token = if next.after_line_break && !written && is_valid(LINE_BREAK) {
             LINE_BREAK
         } else if is_valid(AUTOMATIC_SEMICOLON) && next.needs_semicolon(lexer) {
             AUTOMATIC_SEMICOLON
@@ -52,10 +65,10 @@ fn starts_with(lexer: &dyn Lexer, offset: usize, text: &str) -> bool {
 
 /// Whether `word` is at `offset` and is not the start of a longer name.
 fn is_word(lexer: &dyn Lexer, offset: usize, word: &str) -> bool {
+    let end = offset + word.len();
     starts_with(lexer, offset, word)
-        && !lexer
-            .lookahead_n(offset + word.len())
-            .is_some_and(continues_name)
+        && (unicode_space(lexer, end).is_some()
+            || !lexer.lookahead_n(end).is_some_and(continues_name))
 }
 
 fn continues_name(byte: u8) -> bool {
@@ -85,6 +98,45 @@ fn is_async_name(lexer: &dyn Lexer) -> bool {
     }
 }
 
+/// Whether the input is at `word`, a line break and the start of a member that
+/// `word` can modify.
+fn is_split_modifier(lexer: &dyn Lexer, word: &str) -> bool {
+    if !is_word(lexer, 0, word) {
+        return false;
+    }
+    let Some(next) = Next::find(lexer, word.len()) else {
+        return false;
+    };
+    let byte = |ahead| lexer.lookahead_n(next.offset + ahead);
+    next.after_line_break
+        && match byte(0) {
+            Some(b'[' | b'#' | b'"' | b'\'') => true,
+            // `static { }` is a block and `static *name() {}` a generator.
+            Some(b'{' | b'*') => word == "static",
+            Some(b'.') => byte(1).is_some_and(|digit| digit.is_ascii_digit()),
+            Some(first) => continues_name(first),
+            None => false,
+        }
+}
+
+/// The length of the space at `offset` that is outside ASCII, and whether it is
+/// a line break. This is the `UnicodeWhitespace` token of the grammar.
+fn unicode_space(lexer: &dyn Lexer, offset: usize) -> Option<(usize, bool)> {
+    let byte = |ahead| lexer.lookahead_n(offset + ahead);
+    match (byte(0)?, byte(1)?) {
+        (0xc2, 0xa0) => Some((2, false)),
+        first_two => match (first_two, byte(2)?) {
+            ((0xe2, 0x80), 0xa8 | 0xa9) => Some((3, true)),
+            ((0xe2, 0x80), 0x80..=0x8a | 0xaf)
+            | ((0xe1, 0x9a), 0x80)
+            | ((0xe2, 0x81), 0x9f)
+            | ((0xe3, 0x80), 0x80)
+            | ((0xef, 0xbb), 0xbf) => Some((3, false)),
+            _ => None,
+        },
+    }
+}
+
 /// The position of the next token.
 struct Next {
     offset: usize,
@@ -106,7 +158,9 @@ impl Next {
                 Some(b' ' | b'\t' | 0x0b | 0x0c) => {}
                 Some(b'/') if byte(1) == Some(b'/') => {
                     next.offset += 2;
-                    while !matches!(lexer.lookahead_n(next.offset), None | Some(b'\n' | b'\r')) {
+                    while !matches!(lexer.lookahead_n(next.offset), None | Some(b'\n' | b'\r'))
+                        && !matches!(unicode_space(lexer, next.offset), Some((_, true)))
+                    {
                         next.offset += 1;
                     }
                     continue;
@@ -117,13 +171,24 @@ impl Next {
                         match lexer.lookahead_n(next.offset)? {
                             b'*' if lexer.lookahead_n(next.offset + 1) == Some(b'/') => break,
                             b'\n' | b'\r' => next.after_line_break = true,
-                            _ => {}
+                            _ => {
+                                if let Some((_, true)) = unicode_space(lexer, next.offset) {
+                                    next.after_line_break = true;
+                                }
+                            }
                         }
                         next.offset += 1;
                     }
                     next.offset += 1;
                 }
-                _ => return Some(next),
+                _ => {
+                    let Some((length, line_break)) = unicode_space(lexer, next.offset) else {
+                        return Some(next);
+                    };
+                    next.offset += length;
+                    next.after_line_break |= line_break;
+                    continue;
+                }
             }
             next.offset += 1;
         }

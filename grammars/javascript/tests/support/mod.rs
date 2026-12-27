@@ -413,8 +413,8 @@ fn method(prefix: &str, m: &MethodDefinition) -> String {
         MethodDefinition::Plain(m) => ("method", m),
         MethodDefinition::Modified(m) => (
             match &m.modifier {
-                MethodModifier::Get(_) => "get",
-                MethodModifier::Set(_) => "set",
+                MethodModifier::Get(_) | MethodModifier::GetBeforeLineBreak(_) => "get",
+                MethodModifier::Set(_) | MethodModifier::SetBeforeLineBreak(_) => "set",
                 MethodModifier::Async(_) => "async-method",
                 MethodModifier::Generator(_) => "method*",
                 MethodModifier::AsyncGenerator(_) => "async-method*",
