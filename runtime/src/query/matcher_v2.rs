@@ -387,7 +387,7 @@ impl<N> MatchState<N> {
 struct ChildSearch<'a> {
     consumed: &'a [usize],
     // A failed suffix at this cursor cannot succeed with different captures.
-    failed: HashSet<(usize, usize, bool)>,
+    failed: HashSet<Continuation>,
     // After backtracking past an occurrence, every nonempty continuation
     // from it in the same run has failed. This includes anchored runs that
     // cannot mark the entire remaining child sequence as exhausted.
@@ -398,9 +398,59 @@ struct ChildSearch<'a> {
 }
 
 impl ChildSearch<'_> {
-    fn candidate_range(&self, (pattern, cursor): (usize, usize)) -> Option<Range<usize>> {
-        Some(cursor..*self.exhausted_from.get(pattern)?)
+    fn record_failure(&mut self, at: Continuation) {
+        self.failed.insert(at);
+        if !at.anchored_next
+            && let Some(limit) = self.exhausted_from.get_mut(at.pattern_idx)
+        {
+            *limit = (*limit).min(at.node_idx);
+        }
     }
+}
+
+/// Where the rest of a child sequence is matched from.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+struct Continuation {
+    pattern_idx: usize,
+    node_idx: usize,
+    /// The next match must follow without skipping a named sibling.
+    anchored_next: bool,
+}
+
+/// One pattern child whose later siblings are still being matched.
+struct SequenceFrame<'p, V> {
+    at: Continuation,
+    choice: Choice<'p>,
+    /// Node children not yet tried as the match or the start of a run.
+    candidates: std::vec::IntoIter<usize>,
+    /// Starts before this one lie inside a run that was already tried.
+    next_start: usize,
+    /// End of the searched node children.
+    limit: usize,
+    /// The choice that consumes no node is still available.
+    may_skip: bool,
+    /// Accepted node children: the index after each, and its captures.
+    occurrences: Vec<(usize, MatchState<V>)>,
+}
+
+#[derive(Clone, Copy)]
+enum Choice<'p> {
+    Anchor,
+    Token(&'p str),
+    Node {
+        node: &'p PatternNode,
+        field: Option<&'p str>,
+    },
+}
+
+enum Opened<'p, V> {
+    Matched,
+    Failed,
+    Frame(SequenceFrame<'p, V>),
+}
+
+fn may_be_absent(node: &PatternNode) -> bool {
+    matches!(node.quantifier, Quantifier::Optional | Quantifier::Star)
 }
 
 /// One pattern's accepted captures in a backend-neutral shape.
@@ -792,6 +842,21 @@ impl<'a> QueryMatcher<'a> {
     where
         V: ViewNode<'s>,
     {
+        self.match_node_as(pattern, pattern.quantifier, node, state)
+    }
+
+    /// Match a node under `quantifier` rather than the pattern's own. A
+    /// sibling search applies repetition itself and matches one at a time.
+    fn match_node_as<'s, V>(
+        &self,
+        pattern: &PatternNode,
+        quantifier: Quantifier,
+        node: V,
+        state: &mut MatchState<V>,
+    ) -> bool
+    where
+        V: ViewNode<'s>,
+    {
         // Check symbol: exact kind, or a subtype of the pattern's
         // supertype kind (canonical node-types `subtypes`).
         if pattern.symbol != node.symbol()
@@ -821,7 +886,7 @@ impl<'a> QueryMatcher<'a> {
         // staged in `attempt` until the whole node is known to match; only
         // Optional may succeed vacuously, and then only a successful inner
         // attempt commits (otherwise the staged capture vanishes too).
-        let (matched, commit) = match pattern.quantifier {
+        let (matched, commit) = match quantifier {
             Quantifier::One => (self.match_children_one(pattern, node, &mut attempt), true),
             Quantifier::Optional => (true, self.match_children_one(pattern, node, &mut attempt)),
             Quantifier::Plus => (self.match_children_plus(pattern, node, &mut attempt), true),
@@ -910,7 +975,7 @@ impl<'a> QueryMatcher<'a> {
 
         // If pattern has explicit children, match them
         if !pattern.children.is_empty() {
-            return self.match_child_sequence(&pattern.children, node, 0, 0, state, &consumed);
+            return self.match_child_sequence(&pattern.children, node, state, &consumed);
         }
 
         true
@@ -959,13 +1024,15 @@ impl<'a> QueryMatcher<'a> {
         node.is_extra()
     }
 
-    /// Match a sequence of pattern children against node children
+    /// Match a sequence of pattern children against node children.
+    ///
+    /// Every open frame waits for the patterns after it, so a long row of
+    /// siblings takes heap space rather than call stack. A frame keeps only
+    /// its own captures, because the search never inspects earlier ones.
     fn match_child_sequence<'s, V>(
         &self,
         pattern_children: &[PatternChild],
         parent: Siblings<'_, V>,
-        pattern_idx: usize,
-        node_idx: usize,
         state: &mut MatchState<V>,
         consumed: &[usize],
     ) -> bool
@@ -978,137 +1045,212 @@ impl<'a> QueryMatcher<'a> {
             failed_occurrences: HashSet::new(),
             exhausted_from: vec![parent.child_count(); pattern_children.len()],
         };
-        if let Some(next_state) = self.match_child_sequence_from(
-            pattern_children,
-            parent,
-            pattern_idx,
-            node_idx,
-            state.clone(),
-            false,
-            &mut search,
-        ) {
-            *state = next_state;
-            true
-        } else {
-            false
+        let mut open: Vec<SequenceFrame<'_, V>> = Vec::new();
+        let mut next = Some(Continuation::default());
+        loop {
+            if let Some(at) = next {
+                match self.open_sequence(pattern_children, parent, at, &search) {
+                    Opened::Matched => break,
+                    Opened::Failed => {}
+                    Opened::Frame(frame) => open.push(frame),
+                }
+            }
+            let Some(frame) = open.last_mut() else {
+                return false;
+            };
+            next = self.next_choice(frame, pattern_children, parent, &mut search);
+            if next.is_none() {
+                search.record_failure(frame.at);
+                open.pop();
+            }
         }
+        for frame in open {
+            for (_, captures) in frame.occurrences {
+                state.append(captures);
+            }
+        }
+        true
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn match_child_sequence_from<'s, V>(
+    /// Start matching the pattern at `at`, or settle it without a search.
+    fn open_sequence<'p, 's, V>(
         &self,
-        pattern_children: &[PatternChild],
+        pattern_children: &'p [PatternChild],
         parent: Siblings<'_, V>,
-        pattern_idx: usize,
-        node_idx: usize,
-        state: MatchState<V>,
-        anchored_next: bool,
-        search: &mut ChildSearch<'_>,
-    ) -> Option<MatchState<V>>
+        mut at: Continuation,
+        search: &ChildSearch<'_>,
+    ) -> Opened<'p, V>
     where
         V: ViewNode<'s>,
     {
         // Base case: all patterns matched
-        let Some(pattern) = pattern_children.get(pattern_idx) else {
-            return Some(state);
+        let Some(pattern) = pattern_children.get(at.pattern_idx) else {
+            return Opened::Matched;
         };
 
-        let mut node_idx = node_idx;
         // Skip extra and field-consumed nodes before attempting to match
-        while node_idx < parent.child_count()
-            && (search.consumed.contains(&node_idx)
+        while at.node_idx < parent.child_count()
+            && (search.consumed.contains(&at.node_idx)
                 || parent
-                    .child(node_idx)
+                    .child(at.node_idx)
                     .is_some_and(|child| self.node_is_extra(child)))
         {
-            node_idx += 1;
+            at.node_idx += 1;
         }
 
         // Base case: no more nodes but patterns remain
-        if node_idx >= parent.child_count() {
+        if at.node_idx >= parent.child_count() {
             // Check if remaining patterns are all optional
-            return pattern_children
-                .iter()
-                .skip(pattern_idx)
-                .all(|p| {
-                    matches!(p, PatternChild::Anchor)
-                        || matches!(
-                            p,
-                            PatternChild::Node(n)
-                                if matches!(n.quantifier, Quantifier::Optional | Quantifier::Star)
-                        )
-                        || matches!(
-                            p,
-                            PatternChild::Field { node, .. }
-                                if matches!(node.quantifier, Quantifier::Optional | Quantifier::Star)
-                        )
-                })
-                .then_some(state);
+            let optional =
+                pattern_children
+                    .iter()
+                    .skip(at.pattern_idx)
+                    .all(|pattern| match pattern {
+                        PatternChild::Anchor => true,
+                        PatternChild::Token(_) => false,
+                        PatternChild::Node(node) => may_be_absent(node),
+                        PatternChild::Field { node, .. } => may_be_absent(node),
+                    });
+            return if optional {
+                Opened::Matched
+            } else {
+                Opened::Failed
+            };
         }
 
-        let key = (pattern_idx, node_idx, anchored_next);
-        if search.failed.contains(&key) {
-            return None;
+        if search.failed.contains(&at) {
+            return Opened::Failed;
         }
-        let matched = match pattern {
-            PatternChild::Anchor => self
-                .anchor_satisfied(
-                    pattern_children,
-                    pattern_idx,
-                    parent,
-                    node_idx,
-                    search.consumed,
-                )
-                .then(|| {
-                    self.match_child_sequence_from(
-                        pattern_children,
-                        parent,
-                        pattern_idx + 1,
-                        node_idx,
-                        state,
-                        true,
-                        search,
-                    )
-                })
-                .flatten(),
-            PatternChild::Node(pattern_node) => self.match_sequenced_child(
-                pattern_node,
-                None,
-                pattern_children,
-                parent,
-                (pattern_idx, node_idx),
-                state,
-                anchored_next,
-                search,
-            ),
-            PatternChild::Field { name, node } => self.match_sequenced_child(
-                node,
-                Some(name.as_str()),
-                pattern_children,
-                parent,
-                (pattern_idx, node_idx),
-                state,
-                anchored_next,
-                search,
-            ),
-            PatternChild::Token(token) => self.match_token_candidate(
-                token,
-                pattern_children,
-                parent,
-                (pattern_idx, node_idx),
-                state,
-                anchored_next,
-                search,
+        let (choice, may_skip) = match pattern {
+            PatternChild::Anchor => (Choice::Anchor, true),
+            PatternChild::Token(token) => (Choice::Token(token), false),
+            PatternChild::Node(node) => (Choice::Node { node, field: None }, may_be_absent(node)),
+            PatternChild::Field { name, node } => (
+                Choice::Node {
+                    node,
+                    field: Some(name),
+                },
+                may_be_absent(node),
             ),
         };
-        if matched.is_none() {
-            search.failed.insert(key);
-            if !anchored_next {
-                let limit = search.exhausted_from.get_mut(pattern_idx)?;
-                *limit = (*limit).min(node_idx);
+        let limit = search
+            .exhausted_from
+            .get(at.pattern_idx)
+            .copied()
+            .unwrap_or(at.node_idx);
+        let candidates = if matches!(choice, Choice::Anchor) {
+            Vec::new()
+        } else {
+            self.candidate_indices(
+                parent,
+                at.node_idx..limit,
+                at.anchored_next,
+                search.consumed,
+            )
+        };
+        Opened::Frame(SequenceFrame {
+            at,
+            choice,
+            candidates: candidates.into_iter(),
+            next_start: at.node_idx,
+            limit,
+            may_skip,
+            occurrences: Vec::new(),
+        })
+    }
+
+    /// Match the frame's pattern in the next way it allows. Returns where
+    /// the patterns after it continue, or `None` when no choice is left.
+    fn next_choice<'s, V>(
+        &self,
+        frame: &mut SequenceFrame<'_, V>,
+        pattern_children: &[PatternChild],
+        parent: Siblings<'_, V>,
+        search: &mut ChildSearch<'_>,
+    ) -> Option<Continuation>
+    where
+        V: ViewNode<'s>,
+    {
+        let after = |node_idx, anchored_next| Continuation {
+            pattern_idx: frame.at.pattern_idx + 1,
+            node_idx,
+            anchored_next,
+        };
+        match frame.choice {
+            Choice::Anchor => {
+                let satisfied = std::mem::take(&mut frame.may_skip)
+                    && self.anchor_satisfied(
+                        pattern_children,
+                        frame.at.pattern_idx,
+                        parent,
+                        frame.at.node_idx,
+                        search.consumed,
+                    );
+                return satisfied.then(|| after(frame.at.node_idx, true));
+            }
+            Choice::Token(token) => {
+                let index = frame.candidates.find(|&index| {
+                    parent
+                        .child(index)
+                        .is_some_and(|child| child.is_terminal() && child.text() == Some(token))
+                })?;
+                return Some(after(index + 1, false));
+            }
+            Choice::Node { node, field }
+                if matches!(node.quantifier, Quantifier::One | Quantifier::Optional) =>
+            {
+                frame.occurrences.clear();
+                for index in frame.candidates.by_ref() {
+                    let Some(child) = parent.child(index) else {
+                        continue;
+                    };
+                    let mut captures = MatchState::empty();
+                    if field.is_none_or(|name| child.field_name() == Some(name))
+                        && self.match_node_as(node, Quantifier::One, child, &mut captures)
+                    {
+                        frame.occurrences.push((index + 1, captures));
+                        return Some(after(index + 1, false));
+                    }
+                }
+            }
+            Choice::Node { node, field } => {
+                // The longest run failed. Give back its last occurrence.
+                if let Some((end, _)) = frame.occurrences.pop() {
+                    search
+                        .failed_occurrences
+                        .insert((frame.at.pattern_idx, end - 1));
+                }
+                while frame.occurrences.is_empty() {
+                    // Later starts inside the same contiguous run have a subset
+                    // of these endpoints. The tail does not inspect prior captures.
+                    // Likewise, an endpoint beyond the unanchored search limit was
+                    // already tried by starting at its final occurrence.
+                    let next_start = frame.next_start;
+                    let Some(start) = frame.candidates.find(|&start| start >= next_start) else {
+                        break;
+                    };
+                    frame.occurrences = self.repeated_run(
+                        node,
+                        field,
+                        parent,
+                        start..frame.limit,
+                        frame.at.pattern_idx,
+                        search,
+                    );
+                    if let Some(&(end, _)) = frame.occurrences.last() {
+                        frame.next_start = end;
+                    }
+                }
+                if let Some(&(end, _)) = frame.occurrences.last() {
+                    return Some(after(end, false));
+                }
             }
         }
-        matched
+        // Try every nonempty start before taking the empty branch at the
+        // original position. Otherwise a leading delimiter wins immediately
+        // and can even move an anchor past a sibling.
+        std::mem::take(&mut frame.may_skip)
+            .then(|| after(frame.at.node_idx, frame.at.anchored_next))
     }
 
     fn anchor_satisfied<'s, V>(
@@ -1166,248 +1308,6 @@ impl<'a> QueryMatcher<'a> {
         candidates
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn match_sequenced_child<'s, V>(
-        &self,
-        pattern_node: &PatternNode,
-        field_name: Option<&str>,
-        pattern_children: &[PatternChild],
-        parent: Siblings<'_, V>,
-        position: (usize, usize),
-        state: MatchState<V>,
-        anchored_next: bool,
-        search: &mut ChildSearch<'_>,
-    ) -> Option<MatchState<V>>
-    where
-        V: ViewNode<'s>,
-    {
-        let (pattern_idx, node_idx) = position;
-        match pattern_node.quantifier {
-            Quantifier::One => self.match_single_child_candidate(
-                pattern_node,
-                field_name,
-                pattern_children,
-                parent,
-                position,
-                state,
-                anchored_next,
-                search,
-            ),
-            Quantifier::Optional => self
-                .match_single_child_candidate(
-                    pattern_node,
-                    field_name,
-                    pattern_children,
-                    parent,
-                    position,
-                    state.clone(),
-                    anchored_next,
-                    search,
-                )
-                .or_else(|| {
-                    self.match_child_sequence_from(
-                        pattern_children,
-                        parent,
-                        pattern_idx + 1,
-                        node_idx,
-                        state,
-                        anchored_next,
-                        search,
-                    )
-                }),
-            Quantifier::Plus => self.match_repeated_child_candidates(
-                pattern_node,
-                field_name,
-                pattern_children,
-                parent,
-                position,
-                state,
-                anchored_next,
-                search,
-            ),
-            // Try every nonempty start before taking the empty branch at
-            // the original position. Otherwise a leading delimiter wins
-            // immediately and can even move an anchor past a sibling.
-            Quantifier::Star => self
-                .match_repeated_child_candidates(
-                    pattern_node,
-                    field_name,
-                    pattern_children,
-                    parent,
-                    position,
-                    state.clone(),
-                    anchored_next,
-                    search,
-                )
-                .or_else(|| {
-                    self.match_child_sequence_from(
-                        pattern_children,
-                        parent,
-                        pattern_idx + 1,
-                        node_idx,
-                        state,
-                        anchored_next,
-                        search,
-                    )
-                }),
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn match_single_child_candidate<'s, V>(
-        &self,
-        pattern_node: &PatternNode,
-        field_name: Option<&str>,
-        pattern_children: &[PatternChild],
-        parent: Siblings<'_, V>,
-        position: (usize, usize),
-        state: MatchState<V>,
-        anchored_next: bool,
-        search: &mut ChildSearch<'_>,
-    ) -> Option<MatchState<V>>
-    where
-        V: ViewNode<'s>,
-    {
-        let (pattern_idx, _) = position;
-
-        let range = search.candidate_range(position)?;
-        self.candidate_indices(parent, range, anchored_next, search.consumed)
-            .into_iter()
-            .filter_map(|candidate_idx| {
-                let child = parent.child(candidate_idx)?;
-                if field_name.is_some_and(|name| child.field_name() != Some(name)) {
-                    return None;
-                }
-                self.match_child_node_once(pattern_node, child, state.clone())
-                    .and_then(|next_state| {
-                        self.match_child_sequence_from(
-                            pattern_children,
-                            parent,
-                            pattern_idx + 1,
-                            candidate_idx + 1,
-                            next_state,
-                            false,
-                            search,
-                        )
-                    })
-            })
-            .next()
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn match_repeated_child_candidates<'s, V>(
-        &self,
-        pattern_node: &PatternNode,
-        field_name: Option<&str>,
-        pattern_children: &[PatternChild],
-        parent: Siblings<'_, V>,
-        position: (usize, usize),
-        state: MatchState<V>,
-        anchored_next: bool,
-        search: &mut ChildSearch<'_>,
-    ) -> Option<MatchState<V>>
-    where
-        V: ViewNode<'s>,
-    {
-        let (pattern_idx, mut next_start) = position;
-        let range = search.candidate_range(position)?;
-        let limit = range.end;
-        for start in self.candidate_indices(parent, range, anchored_next, search.consumed) {
-            if start < next_start {
-                continue;
-            }
-            // Later starts inside the same contiguous run have a subset
-            // of these endpoints. The tail does not inspect prior captures.
-            // Likewise, an endpoint beyond the unanchored search limit was
-            // already tried by starting at its final occurrence.
-            let mut run = self.repeated_run(
-                pattern_node,
-                field_name,
-                parent,
-                start..limit,
-                pattern_idx,
-                search,
-            );
-            if let Some(&(end, _)) = run.last() {
-                next_start = end;
-            }
-            while let Some(&(end, _)) = run.last() {
-                if let Some(suffix) = self.match_child_sequence_from(
-                    pattern_children,
-                    parent,
-                    pattern_idx + 1,
-                    end,
-                    MatchState::empty(),
-                    false,
-                    search,
-                ) {
-                    let mut accepted = state;
-                    for (_, occurrence) in run {
-                        accepted.append(occurrence);
-                    }
-                    accepted.append(suffix);
-                    return Some(accepted);
-                }
-                search.failed_occurrences.insert((pattern_idx, end - 1));
-                run.pop();
-            }
-        }
-        None
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn match_token_candidate<'s, V>(
-        &self,
-        token: &str,
-        pattern_children: &[PatternChild],
-        parent: Siblings<'_, V>,
-        position: (usize, usize),
-        state: MatchState<V>,
-        anchored_next: bool,
-        search: &mut ChildSearch<'_>,
-    ) -> Option<MatchState<V>>
-    where
-        V: ViewNode<'s>,
-    {
-        let (pattern_idx, _) = position;
-
-        let range = search.candidate_range(position)?;
-        self.candidate_indices(parent, range, anchored_next, search.consumed)
-            .into_iter()
-            .filter_map(|candidate_idx| {
-                let child = parent.child(candidate_idx)?;
-                (child.is_terminal() && child.text() == Some(token))
-                    .then(|| {
-                        self.match_child_sequence_from(
-                            pattern_children,
-                            parent,
-                            pattern_idx + 1,
-                            candidate_idx + 1,
-                            state.clone(),
-                            false,
-                            search,
-                        )
-                    })
-                    .flatten()
-            })
-            .next()
-    }
-
-    fn match_child_node_once<'s, V>(
-        &self,
-        pattern_node: &PatternNode,
-        node: V,
-        mut state: MatchState<V>,
-    ) -> Option<MatchState<V>>
-    where
-        V: ViewNode<'s>,
-    {
-        let mut single = pattern_node.clone();
-        single.quantifier = Quantifier::One;
-
-        self.match_node(&single, node, &mut state).then_some(state)
-    }
-
     fn repeated_run<'s, V>(
         &self,
         pattern: &PatternNode,
@@ -1422,8 +1322,6 @@ impl<'a> QueryMatcher<'a> {
     {
         // Keep one delta per occurrence, never a copy of the whole prefix.
         let mut run = Vec::new();
-        let mut single = pattern.clone();
-        single.quantifier = Quantifier::One;
         for index in range {
             if search.failed_occurrences.contains(&(pattern_idx, index)) {
                 break;
@@ -1436,7 +1334,7 @@ impl<'a> QueryMatcher<'a> {
             }
             let mut delta = MatchState::empty();
             if field_name.is_some_and(|name| child.field_name() != Some(name))
-                || !self.match_node(&single, child, &mut delta)
+                || !self.match_node_as(pattern, Quantifier::One, child, &mut delta)
             {
                 break;
             }

@@ -71,7 +71,8 @@ for publication and install verification.
   a previous tree stopped copying the subtree of every node, tree walkers no
   longer recurse, and documents with many errors relate them to nodes in one
   pass. Printing an error past column 65,535 no longer panics. Query patterns
-  nest at most 128 levels. `parse_sexpr` and the JSON tree serializers accept
+  nest at most 128 levels, match any number of siblings, and no longer double
+  in size for each nested field. `parse_sexpr` and the JSON tree serializers accept
   1,024 levels and return an error for deeper input.
 - `adze init` accounts for `--output` in its next steps and handles
   mixed-case and hyphenated project names. [`adze doctor`](./cli/README.md#inspecting-a-project)

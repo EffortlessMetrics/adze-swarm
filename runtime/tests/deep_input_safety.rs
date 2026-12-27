@@ -9,12 +9,13 @@
 use adze::glr_query;
 use adze::pure_incremental::{Edit, IncrementalParser, Tree};
 use adze::pure_parser::{ParsedNode, Parser, Point};
+use adze::query::ast::{PatternChild, PatternNode};
 use adze::query::{QueryError, compile_query};
 use adze::visitor::{
     StatsVisitor, TransformVisitor, TransformWalker, TreeWalker, Visitor, VisitorAction,
 };
 use adze_example::arithmetic::grammar;
-use adze_ir::{Grammar, SymbolId, Token, TokenPattern};
+use adze_ir::{FieldId, Grammar, SymbolId, Token, TokenPattern};
 
 const TERMS: usize = 20_000;
 
@@ -221,15 +222,7 @@ fn test_query_nesting_is_bounded_before_the_stack() {
 
         let mut tree = None;
         for _ in 0..128 {
-            tree = Some(adze::parser_v4::ParseNode {
-                symbol: SymbolId(1),
-                symbol_id: SymbolId(1),
-                start_byte: 0,
-                end_byte: 1,
-                field_name: None,
-                alias_symbol_id: None,
-                children: tree.into_iter().collect(),
-            });
+            tree = Some(query_node(1, tree.into_iter().collect()));
         }
         let matches = adze::query::matcher::QueryMatcher::new(&query).matches(&tree.unwrap());
         assert_eq!(matches.len(), 1);
@@ -307,6 +300,97 @@ fn test_forest_query_optional_children_do_not_multiply() {
     assert_eq!(cursor.matches(&query, &tree).count(), 0);
     tree.children.push(leaf(3));
     assert_eq!(cursor.matches(&query, &tree).count(), 1);
+}
+
+#[test]
+fn test_wide_queries_match_on_a_small_stack() {
+    with_stack(256, || {
+        let grammar = letters();
+        let optional = "(b)? ".repeat(TERMS);
+
+        let forest_leaf = glr_query::Subtree {
+            symbol: SymbolId(1),
+            children: vec![],
+            start_byte: 0,
+            end_byte: 0,
+        };
+        let query = glr_query::QueryParser::new(&grammar, &format!("(a {optional})"))
+            .parse()
+            .unwrap();
+        let cursor = glr_query::QueryCursor::new();
+        assert_eq!(cursor.matches(&query, &forest_leaf).count(), 1);
+
+        let query = compile_query(&format!("(a {optional} (c) @last)"), &grammar).unwrap();
+        let mut root = query_node(1, vec![]);
+        let matcher = adze::query::matcher::QueryMatcher::new(&query);
+        assert!(matcher.matches(&root).is_empty());
+        root.children.push(query_node(3, vec![]));
+        let matches = matcher.matches(&root);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].captures.len(), 1);
+    });
+}
+
+fn query_node(
+    symbol: u16,
+    children: Vec<adze::parser_v4::ParseNode>,
+) -> adze::parser_v4::ParseNode {
+    adze::parser_v4::ParseNode {
+        symbol: SymbolId(symbol),
+        symbol_id: SymbolId(symbol),
+        start_byte: 0,
+        end_byte: 1,
+        field_name: None,
+        alias_symbol_id: None,
+        children,
+    }
+}
+
+/// Pattern nodes owned through `children` and through `fields`.
+fn owned_pattern_nodes(node: &PatternNode) -> (usize, usize) {
+    let (mut sequenced, mut mirrored) = (1, 0);
+    let children = node.children.iter().filter_map(|child| match child {
+        PatternChild::Node(node) => Some(node),
+        PatternChild::Field { node, .. } => Some(node.as_ref()),
+        PatternChild::Token(_) | PatternChild::Anchor => None,
+    });
+    for child in children {
+        let (nodes, copies) = owned_pattern_nodes(child);
+        sequenced += nodes;
+        mirrored += copies;
+    }
+    for field in node.fields.values() {
+        let (nodes, copies) = owned_pattern_nodes(field);
+        mirrored += nodes + copies;
+    }
+    (sequenced, mirrored)
+}
+
+#[test]
+fn test_nested_field_patterns_do_not_double_per_level() {
+    with_stack(2048, || {
+        let mut grammar = letters();
+        grammar.fields.insert(FieldId(0), "f".to_string());
+        let nested = |fields: usize| {
+            let text = format!("{}(a){}", "(a f: ".repeat(fields), ")".repeat(fields));
+            compile_query(&text, &grammar).unwrap()
+        };
+        // Each field keeps one copy of its own subtree: 10 + 9 + ... + 1.
+        assert_eq!(owned_pattern_nodes(&nested(10).patterns[0].root), (11, 55));
+
+        let deepest = nested(127);
+        assert_eq!(
+            owned_pattern_nodes(&deepest.patterns[0].root),
+            (128, 127 * 128 / 2)
+        );
+        let mut tree = query_node(1, vec![]);
+        for _ in 0..127 {
+            tree.field_name = Some("f".to_string());
+            tree = query_node(1, vec![tree]);
+        }
+        let matcher = adze::query::matcher::QueryMatcher::new(&deepest);
+        assert_eq!(matcher.matches(&tree).len(), 1);
+    });
 }
 
 #[test]
