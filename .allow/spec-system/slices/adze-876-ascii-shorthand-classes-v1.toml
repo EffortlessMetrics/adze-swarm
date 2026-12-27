@@ -20,6 +20,7 @@ shared_seams = [
     "runtime/tests/grammar_lexer_contract.rs",
     "runtime/tests/simd_lexer_test.rs",
     "tablegen/README.md",
+    "tablegen/src/compress/state_merge.rs",
     "tablegen/src/lexer_gen.rs",
     "tool/tests/fixtures/tree_sitter_transforms/lib.rs",
     "tool/tests/generated_tree_sitter_transforms.rs",

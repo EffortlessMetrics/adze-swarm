@@ -480,7 +480,11 @@ impl TokenStart {
     fn new(pattern: &TokenPattern) -> Option<Self> {
         let hir = match pattern {
             TokenPattern::String(text) => Hir::literal(text.as_bytes()),
-            TokenPattern::Regex(regex) => regex_syntax::Parser::new().parse(regex).ok()?,
+            // Read the pattern as the generated lexer does.
+            TokenPattern::Regex(regex) => {
+                let regex = crate::lexer_gen::ascii_shorthand_classes(regex)?;
+                regex_syntax::Parser::new().parse(&regex).ok()?
+            }
         };
         let mut first = ClassUnicode::empty();
         if add_first_characters(&hir, &mut first)? {
@@ -644,6 +648,26 @@ mod tests {
         // After the sum one context reads `in`, the other any word. A shared
         // state would offer both, and `in` could no longer be a plain word.
         let mut grammar = two_contexts(("in", "in"), ("word", "[a-z]+"));
+        let before = table(&mut grammar);
+        let after = merge_compatible_states(&grammar, before.clone());
+        assert_eq!(after.state_count, before.state_count);
+    }
+
+    #[test]
+    fn test_merge_reads_shorthand_classes_as_the_lexer_does() {
+        // `\D` is every character except `0` to `9`, so `\D+` can take `٣`.
+        // The contexts share no operator, which `\D+` would also match.
+        let mut grammar = GrammarBuilder::new("contexts")
+            .token("p", "<")
+            .token("q", ">")
+            .token("x", "x")
+            .token("three", "٣")
+            .token("other", r"\D+")
+            .rule("s", vec!["p", "body", "three"])
+            .rule("s", vec!["q", "body", "other"])
+            .rule("body", vec!["x"])
+            .start("s")
+            .build();
         let before = table(&mut grammar);
         let after = merge_compatible_states(&grammar, before.clone());
         assert_eq!(after.state_count, before.state_count);
