@@ -9,7 +9,7 @@ use crate::glr_parser::{
     compare_subtrees, subtree_selection_key,
 };
 use crate::glr_streaming_internal_lexer::{
-    CandidateError, Extras, StreamingInternalLexError, Trivia, driver_candidate,
+    CandidateError, Extras, StreamingInternalLexError, Trivia, driver_candidate, driver_extra,
 };
 use crate::glr_streaming_lex_contract::{
     fixed_mode_bridge_uses_only_state_zero_lex_mode,
@@ -274,10 +274,12 @@ fn parse_streaming_inner(
         _ => Extras::Skip,
     };
     // Every lex mode reads the same position before the driver moves on, so
-    // an extra found there counts for later positions only.
+    // an extra found there counts for later positions only. It does not count
+    // where another mode's token ends: the driver took those bytes as syntax.
     let mut adjacency = Adjacency::new(language);
     let mut later = adjacency;
     let mut position = 0;
+    let mut token_ends = Vec::new();
     let internal_lexer = |source: &str, pos, mode| {
         // An ordinary no-match in one mode can be superseded by another
         // candidate. Invalid ABI output cannot establish trustworthy
@@ -287,6 +289,10 @@ fn parse_streaming_inner(
         }
         if pos != position {
             position = pos;
+            if token_ends.contains(&pos) {
+                later.restart(pos, false);
+            }
+            token_ends.clear();
             adjacency = later;
         }
         let trivia = Trivia::new(adjacency, policy);
@@ -297,6 +303,9 @@ fn parse_streaming_inner(
         }) {
             Ok(token) => {
                 lex_failure_pos = None;
+                if driver_extra(language, &token).is_none() {
+                    token_ends.push(token.end as usize);
+                }
                 Some(token)
             }
             Err(CandidateError::Lex(StreamingInternalLexError::NoProgress { pos })) => {

@@ -1,6 +1,8 @@
 //! Evaluate the JavaScript that real `grammar.js` files contain.
 use adze_tool::grammar_js::{evaluate_grammar_js, evaluate_grammar_js_file};
-use adze_tool::pure_rust_builder::{BuildOptions, build_parser_from_grammar_js};
+use adze_tool::pure_rust_builder::{
+    BuildOptions, build_parser_from_grammar_js, build_parser_from_grammar_json,
+};
 use serde_json::{Value, json};
 
 fn rules(source: &str) -> Value {
@@ -78,6 +80,14 @@ fn helpers_constants_and_array_methods_run() {
             "choice(...Object.keys(both).map((op) => { return op.concat('='); }))"
         ),
         choice
+    );
+    // `flatMap` copies the items before the callback runs again.
+    assert_eq!(
+        rule(
+            "const seen = [];",
+            "choice(...['+', '-'].flatMap(op => { seen.push(op); return seen; }))"
+        ),
+        json!({"type": "CHOICE", "members": [string("+"), string("+"), string("-")]})
     );
     // A function declaration is visible above its own text.
     assert_eq!(
@@ -892,6 +902,40 @@ fn module_loading_is_bounded() {
         .unwrap()
         .join()
         .unwrap();
+}
+
+#[test]
+fn a_grammar_document_with_a_malformed_member_is_refused() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("grammar.json");
+    let build = |document: &Value| {
+        std::fs::write(&path, document.to_string()).unwrap();
+        build_parser_from_grammar_json(
+            &path,
+            BuildOptions {
+                out_dir: directory.path().display().to_string(),
+                emit_artifacts: false,
+                compress_tables: true,
+            },
+        )
+    };
+    let mut valid = json!({"name": "t", "rules": {"start": string("a")}});
+    build(&valid).unwrap();
+    for (member, value) in [
+        ("extras", json!("\\s")),
+        ("externals", json!({})),
+        ("precedences", json!(["a"])),
+        ("conflicts", json!(["start"])),
+        ("inline", json!([1])),
+        ("supertypes", json!("start")),
+        ("rules", json!([])),
+    ] {
+        let kept = valid.clone();
+        valid[member] = value;
+        let error = format!("{:#}", build(&valid).unwrap_err());
+        assert!(error.contains(&format!("`{member}` must be")), "{error}");
+        valid = kept;
+    }
 }
 
 #[test]

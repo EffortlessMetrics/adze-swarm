@@ -54,6 +54,13 @@ fn is_extra_symbol(language: &TSLanguage, symbol: u16) -> bool {
     unsafe { (*language.symbol_metadata.add(symbol as usize) & 0x04) != 0 }
 }
 
+/// The symbol of `token` if it is an extra, which [`Extras::Return`] leaves to
+/// the driver.
+pub(crate) fn driver_extra(language: &TSLanguage, token: &NextToken) -> Option<u16> {
+    let symbol = u16::try_from(token.kind).ok()?;
+    is_extra_symbol(language, symbol).then_some(symbol)
+}
+
 /// The public single-step adapter predates invalid ABI output as a
 /// separate class. Keep that API, but let generated parsing retain the
 /// specific contract fault instead of inventing an offending token.
@@ -198,8 +205,7 @@ pub(crate) fn driver_candidate(
     let context = LexContext::GeneratedDriver;
     let token = checked_internal_at(language, input, pos, mode, context, trivia, &mut skipped)?;
     if let Some(token) = &token
-        && let Ok(symbol) = u16::try_from(token.kind)
-        && is_extra_symbol(language, symbol)
+        && let Some(symbol) = driver_extra(language, token)
     {
         skipped(symbol, token.start as usize..token.end as usize);
     }

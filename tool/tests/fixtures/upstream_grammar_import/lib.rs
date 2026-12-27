@@ -178,6 +178,7 @@ fn comments_stay_beside_an_external_scanner() {
         "< # before\n Text ># after",
         "<X>px px: <Y> px ( <Z># note\n ) <X># note\npx:",
         "a: # one\n b # two\n<X>px px: px: # three\n px ( )",
+        "a= !b=?",
     );
     for bad in ["<lower>", "< >", "a <X>"] {
         let document = scanned::parse_document(bad).unwrap();

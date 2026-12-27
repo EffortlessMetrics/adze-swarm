@@ -291,6 +291,8 @@ comparison for JSON and for two grammars that combine the features below. Add
 - Of two tokens that match the same text, the one with the higher precedence
   wins, then a string, then an immediate token, then the token that the grammar
   uses first. Whitespace yields to tokens, except those below precedence zero.
+  At `prec(-1)` the longer of a token and whitespace wins, as in Tree-sitter.
+  Below that, adze skips the whitespace first even if the token is longer.
 - `build_parser_from_grammar_json` builds the same parser from the
   `grammar.json` that `tree-sitter generate` writes.
 - A newline written as the string `'\n'` ends at the first line break. The

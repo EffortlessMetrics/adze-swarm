@@ -1448,7 +1448,15 @@ impl Machine {
                     let whole = Value::List(list.clone());
                     let result = self.call(callback, vec![item.clone(), index, whole])?;
                     match name {
-                        "map" | "flatMap" => results.push(result),
+                        "map" => results.push(result),
+                        // Copy the items now. The callback may still add to an
+                        // array that it returns.
+                        "flatMap" => {
+                            flatten_into(&mut results, &result);
+                            if results.len() > MAX_LENGTH {
+                                break;
+                            }
+                        }
                         "filter" if result.truthy() => results.push(item.clone()),
                         "some" if result.truthy() => return Ok(Value::Bool(true)),
                         "every" if !result.truthy() => return Ok(Value::Bool(false)),
@@ -1456,7 +1464,6 @@ impl Machine {
                     }
                 }
                 match name {
-                    "flatMap" => flatten(&results),
                     "some" => Ok(Value::Bool(false)),
                     "every" => Ok(Value::Bool(true)),
                     "forEach" => Ok(Value::Undefined),
@@ -1990,15 +1997,19 @@ fn elements(value: &Value) -> Result<Vec<Value>> {
 fn flatten(items: &[Value]) -> Result<Value> {
     let mut flat = Vec::new();
     for item in items {
-        match item {
-            Value::List(inner) => flat.extend(inner.items()),
-            single => flat.push(single.clone()),
-        }
+        flatten_into(&mut flat, item);
         if flat.len() > MAX_LENGTH {
             break;
         }
     }
     Value::list(flat)
+}
+
+fn flatten_into(flat: &mut Vec<Value>, item: &Value) {
+    match item {
+        Value::List(inner) => flat.extend(inner.items()),
+        single => flat.push(single.clone()),
+    }
 }
 
 fn slice_range(length: usize, arguments: &[Value]) -> Result<std::ops::Range<usize>> {

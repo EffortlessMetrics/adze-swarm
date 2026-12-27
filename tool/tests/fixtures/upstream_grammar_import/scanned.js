@@ -6,13 +6,16 @@ module.exports = grammar({
   externals: $ => [$.text],
   conflicts: $ => [[$.name, $.label]],
   rules: {
-    source: $ => repeat(choice($.tag, $.call, $.mark, $.pair)),
+    source: $ => repeat(choice($.tag, $.call, $.mark, $.pair, $.glued, $.loose)),
     tag: $ => seq('<', $.text, '>', optional($.suffix)),
     suffix: _ => token.immediate(/[a-z]+/),
     call: $ => seq($.name, '(', repeat($.tag), ')'),
     mark: $ => seq($.label, ':'),
     // Only the token after the second word tells a pair from a mark and a call.
     pair: $ => seq($.name, ':', $.name),
+    // One rule reads the space as a token that the other one skips.
+    glued: $ => seq($.name, '=', token.immediate(' '), token.immediate('!')),
+    loose: $ => seq($.label, '=', '?'),
     name: $ => $._word,
     label: $ => $._word,
     _word: _ => /[a-z]+/,
