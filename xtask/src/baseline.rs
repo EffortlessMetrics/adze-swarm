@@ -23,6 +23,8 @@
 ///   removes those of benchmarks that a later run leaves out.
 /// - Finds results and baselines from the workspace root, not the current
 ///   directory
+/// - When a run finishes, checks that every benchmark it measured has a complete
+///   result and writes them all to one file, which saving and comparing read
 /// - Parses each `base/estimates.json` file, named by the `full_id` that
 ///   Criterion records in `base/benchmark.json` beside it
 /// - Extracts mean and std dev in nanoseconds
@@ -34,7 +36,7 @@
 /// Related: docs/specs/BASELINE_MANAGEMENT_SPEC.md
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
@@ -42,8 +44,23 @@ use walkdir::WalkDir;
 /// under the workspace root. Only that command writes here.
 const RESULTS_DIR: &str = "target/xtask-criterion";
 
+/// All results of that run in one file, written once they are known to be
+/// complete. Criterion's own files can lose a benchmark without a trace.
+const RESULTS_FILE: &str = "results.json";
+
 fn results_dir(root: &Path) -> PathBuf {
     root.join(RESULTS_DIR)
+}
+
+fn read_results(root: &Path) -> Result<HashMap<String, BenchmarkResult>> {
+    let path = results_dir(root).join(RESULTS_FILE);
+    let json = std::fs::read_to_string(&path).with_context(|| {
+        format!(
+            "No complete benchmark results in {}\nRun benchmarks first: cargo xtask bench",
+            path.display()
+        )
+    })?;
+    serde_json::from_str(&json).with_context(|| format!("Failed to parse {}", path.display()))
 }
 
 fn baseline_path(root: &Path, version: &str) -> PathBuf {
@@ -72,12 +89,13 @@ pub fn record_results(root: &Path, run: impl FnOnce(&Path) -> Result<()>) -> Res
         .tempdir_in(&target)
         .context("Failed to create a directory for this run")?;
     run(running.path())?;
-    if discover_benchmarks(running.path())
-        .context("The run left incomplete results")?
-        .is_empty()
-    {
+    let benchmarks =
+        discover_benchmarks(running.path()).context("The run left incomplete results")?;
+    if benchmarks.is_empty() {
         bail!("The run left no benchmark results");
     }
+    let json = serde_json::to_string_pretty(&benchmarks).context("Failed to serialize results")?;
+    std::fs::write(running.path().join(RESULTS_FILE), json).context("Failed to write results")?;
     std::fs::rename(running.path(), &results)
         .with_context(|| format!("Failed to move the results to {}", results.display()))
 }
@@ -154,24 +172,7 @@ pub struct Comparison {
 pub fn save_baseline(root: &Path, version: &str) -> Result<()> {
     println!("Saving performance baseline for version {}...", version);
 
-    let criterion_dir = results_dir(root);
-    if !criterion_dir.exists() {
-        bail!(
-            "Criterion output directory not found: {}\nRun benchmarks first: cargo xtask bench",
-            criterion_dir.display()
-        );
-    }
-
-    let benchmarks =
-        discover_benchmarks(&criterion_dir).context("Failed to discover benchmarks")?;
-
-    if benchmarks.is_empty() {
-        bail!(
-            "No benchmarks found in {}\nRun benchmarks first: cargo xtask bench",
-            criterion_dir.display()
-        );
-    }
-
+    let benchmarks = read_results(root)?;
     println!("Discovered {} benchmarks", benchmarks.len());
 
     // Create baseline
@@ -214,31 +215,32 @@ pub fn save_baseline(root: &Path, version: &str) -> Result<()> {
 
 /// Discover all benchmarks in Criterion output directory
 ///
-/// Walks the directory recursively looking for base/estimates.json and
-/// base/benchmark.json, which Criterion writes as a pair.
-/// A result that lacks one of them or can't be read or named is an error: leaving it out would
-/// make the run look smaller than it was.
+/// Criterion writes a measurement to `new/`, then copies it to `base/`. A file
+/// in either one shows that the benchmark was measured, so its `base/` must
+/// hold both estimates.json and benchmark.json. Anything less is an error:
+/// leaving the benchmark out would make the run look smaller than it was.
 fn discover_benchmarks(criterion_dir: &Path) -> Result<HashMap<String, BenchmarkResult>> {
     let mut benchmarks = HashMap::new();
+    let mut seen = HashSet::new();
 
     for entry in WalkDir::new(criterion_dir).follow_links(false) {
         let entry = entry.context("Failed to read the results directory")?;
         let path = entry.path();
 
-        if path.ends_with("base/benchmark.json") {
-            let estimates = path.with_file_name("estimates.json");
-            if !estimates.is_file() {
-                bail!(
-                    "Benchmark without a measurement: missing {}",
-                    estimates.display()
-                );
-            }
-        } else if path.ends_with("base/estimates.json") {
-            let name = read_benchmark_id(&path.with_file_name("benchmark.json"))?;
-            let result = parse_criterion_estimates(path)?;
-            if benchmarks.insert(name.clone(), result).is_some() {
-                bail!("Two results have the benchmark name {name}");
-            }
+        let Some(measurement) = path.parent().filter(|dir| {
+            entry.file_type().is_file() && (dir.ends_with("new") || dir.ends_with("base"))
+        }) else {
+            continue;
+        };
+        let base = measurement.with_file_name("base");
+        if !seen.insert(base.clone()) {
+            continue;
+        }
+
+        let name = read_benchmark_id(&base.join("benchmark.json"))?;
+        let result = parse_criterion_estimates(&base.join("estimates.json"))?;
+        if benchmarks.insert(name.clone(), result).is_some() {
+            bail!("Two results have the benchmark name {name}");
         }
     }
 
@@ -281,7 +283,6 @@ pub fn compare_baseline(root: &Path, baseline_version: &str, threshold_percent: 
     );
 
     let baseline_path = baseline_path(root, baseline_version);
-    let criterion_dir = results_dir(root);
 
     // Load baseline
     if !baseline_path.exists() {
@@ -300,22 +301,7 @@ pub fn compare_baseline(root: &Path, baseline_version: &str, threshold_percent: 
     println!("Baseline: {} ({})", baseline.version, baseline.date);
     println!("Platform: {}", baseline.platform);
 
-    // Discover current benchmarks
-    if !criterion_dir.exists() {
-        bail!(
-            "Criterion output directory not found: {}\nRun benchmarks first: cargo xtask bench",
-            criterion_dir.display()
-        );
-    }
-
-    println!("\nDiscovering current benchmark results...");
-    let current_benchmarks =
-        discover_benchmarks(&criterion_dir).context("Failed to discover current benchmarks")?;
-
-    if current_benchmarks.is_empty() {
-        bail!("No current benchmarks found. Run: cargo xtask bench");
-    }
-
+    let current_benchmarks = read_results(root)?;
     println!("Found {} current benchmarks", current_benchmarks.len());
 
     // Compare results
@@ -650,29 +636,73 @@ mod tests {
     }
 
     #[test]
-    fn test_benchmark_without_estimates_fails_when_recorded_and_when_read() {
+    fn test_measured_benchmark_without_a_complete_base_is_refused() {
+        // Files that `large` has after the run. Criterion writes all of these
+        // to `new`, then copies them to `base`.
+        let cases: [&[&str]; 5] = [
+            &["base/benchmark.json"],
+            &["base/estimates.json"],
+            &["base/sample.json"],
+            &["new/estimates.json", "new/benchmark.json"],
+            &[
+                "new/estimates.json",
+                "new/benchmark.json",
+                "base/sample.json",
+            ],
+        ];
+        for kept in cases {
+            let root = tempfile::tempdir().unwrap();
+            let error = record_results(root.path(), |dir| {
+                write_results(dir, &[("small", 100.0), ("large", 1000.0)])?;
+                let large = dir.join("large");
+                std::fs::rename(large.join("base"), large.join("full")).unwrap();
+                for file in kept {
+                    let (to, name) = file.split_once('/').unwrap();
+                    std::fs::create_dir_all(large.join(to)).unwrap();
+                    let from = large.join("full").join(name);
+                    if from.exists() {
+                        std::fs::copy(from, large.join(file)).unwrap();
+                    } else {
+                        std::fs::write(large.join(file), "{}").unwrap();
+                    }
+                }
+                Ok(())
+            })
+            .unwrap_err();
+            assert!(
+                error.to_string().contains("incomplete results"),
+                "{kept:?}: {error}"
+            );
+            assert!(save_baseline(root.path(), "partial").is_err(), "{kept:?}");
+        }
+    }
+
+    #[test]
+    fn test_benchmarks_can_be_named_new_or_base() {
+        let names = [
+            ("parse/new", 1.0),
+            ("parse/base", 2.0),
+            ("new/base/new", 3.0),
+        ];
+        compare(&names, &names).unwrap();
+        let error = compare(&names, &names[..2]).unwrap_err();
+        assert!(error.to_string().contains("Compared 2 of 3"), "{error}");
+    }
+
+    #[test]
+    fn test_later_damage_to_criterion_files_cannot_hide_a_benchmark() {
         let root = tempfile::tempdir().unwrap();
         let both = [("small", 100.0), ("large", 1000.0)];
-        let missing = Path::new("large/base/estimates.json");
-        let error = record_results(root.path(), |dir| {
-            write_results(dir, &both)?;
-            Ok(std::fs::remove_file(dir.join(missing))?)
-        })
-        .unwrap_err();
-        assert!(format!("{error:#}").contains("without a measurement"));
-        assert!(!results_dir(root.path()).exists());
-
-        // Results can also lose a file after they were recorded.
         record_results(root.path(), |dir| write_results(dir, &both)).unwrap();
+        std::fs::remove_dir_all(results_dir(root.path()).join("large")).unwrap();
         save_baseline(root.path(), "saved").unwrap();
-        std::fs::remove_file(results_dir(root.path()).join(missing)).unwrap();
-        for error in [
-            save_baseline(root.path(), "partial").unwrap_err(),
-            compare_baseline(root.path(), "saved", 5.0).unwrap_err(),
-        ] {
-            assert!(format!("{error:#}").contains("without a measurement"));
-        }
-        assert!(!baseline_path(root.path(), "partial").exists());
+        record_results(root.path(), |dir| write_results(dir, &both[..1])).unwrap();
+        let error = compare_baseline(root.path(), "saved", 5.0).unwrap_err();
+        assert!(error.to_string().contains("Compared 1 of 2"), "{error}");
+
+        std::fs::remove_file(results_dir(root.path()).join(RESULTS_FILE)).unwrap();
+        assert!(save_baseline(root.path(), "partial").is_err());
+        assert!(compare_baseline(root.path(), "saved", 5.0).is_err());
     }
 
     #[test]
@@ -727,7 +757,7 @@ mod tests {
         for results in [&both[..], &both[..1]] {
             record_results(root.path(), |dir| write_results(dir, results)).unwrap();
         }
-        let current = discover_benchmarks(&results_dir(root.path())).unwrap();
+        let current = read_results(root.path()).unwrap();
         assert_eq!(current.keys().collect::<Vec<_>>(), ["parse/small"]);
     }
 }
