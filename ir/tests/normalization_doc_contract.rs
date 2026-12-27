@@ -53,6 +53,8 @@ fn doc_explains_helper_allocation_and_production_identity() {
         "every helper rule is created with `ProductionId(0)`",
         "with equivalent accepted language",
         "Generated parser behavior is identical",
+        "may be named either way",
+        "`SymbolId(0)` is not refused as input",
         "get generated rule names",
     ] {
         assert!(
@@ -70,6 +72,12 @@ fn doc_states_exact_signatures_and_error_behavior() {
         "`Grammar::normalize(&mut self) -> Vec<Rule>`",
         "panics if it returns an error",
         "`AliasOnExpandedSequence`",
+        "`GrammarError::SymbolCategoryMismatch`",
+        "A rule owner may have token metadata",
+        "Consuming that same ID as input returns `GrammarError::ConflictError`",
+        "Each scanner slot needs a distinct ID separate from rule owners",
+        "`GrammarError::UnresolvedExternalSymbolInRule`",
+        "Undeclared zero used as a terminal, external token or extra",
         "compute(&Grammar)",
         "compute_normalized(&mut Grammar)",
         "Equivalence of generated parsers requires separate evidence",
@@ -334,8 +342,10 @@ fn doc_states_known_limits() {
     let doc = normalization_doc();
     for claim in [
         "## Known limits",
-        "does not check that a referenced ID is defined",
-        "`SymbolId(0)` is not refused as input",
+        "A reference to an unassigned nonzero ID can pass `try_normalize`",
+        "A rule owner at zero can normalize",
+        "A registered token or scanner at zero can instead supply input",
+        "The v2 table adapter reserves zero for EOF",
         "`GLRError::ComplexSymbolsNotNormalized`",
         "issues/984",
     ] {

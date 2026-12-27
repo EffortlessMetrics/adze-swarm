@@ -1,5 +1,5 @@
-//! #1059: normalization admits a reference only through a category the
-//! grammar defines for the referenced symbol.
+//! #1059: rules and scanner slots need distinct columns. Normalization
+//! checks the role of each declared symbol before expanding helpers.
 //!
 //! Table construction dispatches on the reference variant. A rule owner
 //! named as a terminal becomes a token the lexer never produces; a token or
@@ -8,7 +8,8 @@
 
 use adze_glr_core::FirstFollowSets;
 use adze_ir::{
-    ExternalToken, Grammar, GrammarError, ProductionId, Rule, Symbol, SymbolId, Token, TokenPattern,
+    AliasSequence, ExternalToken, FieldId, Grammar, GrammarError, ProductionId, Rule, Symbol,
+    SymbolId, Token, TokenPattern,
 };
 
 fn token(name: &str) -> Token {
@@ -123,19 +124,200 @@ fn test_first_follow_reports_mismatch_instead_of_empty_first_set() {
     );
 }
 
+fn reject_conflict_before_rewrite(grammar: Grammar, reason: &str) {
+    let mut input = grammar.clone();
+    let saved = serde_json::to_vec(&input).unwrap();
+    let ordinary = input.try_normalize().expect_err("invalid input role");
+    assert_eq!(input, grammar);
+    let recording = input
+        .try_normalize_with_repeat_field_origins()
+        .expect_err("invalid repeat input role");
+    assert_eq!(input, grammar);
+    assert_eq!(serde_json::to_vec(&input).unwrap(), saved);
+    let direct = grammar
+        .validate()
+        .expect_err("validator accepts invalid roles");
+    for error in [ordinary, recording, direct] {
+        let GrammarError::ConflictError(message) = error else {
+            panic!("expected input-role conflict, got {error:?}")
+        };
+        assert!(
+            message.contains(reason)
+                && message.contains("category")
+                && message.contains("distinct"),
+            "{message}"
+        );
+    }
+    assert!(FirstFollowSets::compute(&grammar).is_err());
+    assert!(FirstFollowSets::compute_normalized(&mut input).is_err());
+    assert_eq!(input, grammar);
+}
+
 #[test]
-fn test_normalize_matching_and_dual_use_references_are_admitted() {
-    // Each category through its own variant, plus the admitted dual-use
-    // shape: one ID that is both a token and a rule owner may be named
-    // either way.
+fn input_role_conflict_rejects_consumed_rule_even_with_token_metadata() {
+    let mut grammar = base(vec![
+        Symbol::RepeatOne(Box::new(Symbol::Optional(Box::new(Symbol::Terminal(
+            SymbolId(5),
+        ))))),
+        Symbol::NonTerminal(SymbolId(5)),
+    ]);
+    grammar.tokens.insert(SymbolId(5), token("dual"));
+    grammar.add_rule(rule(5, vec![Symbol::Terminal(SymbolId(2))], 2));
+    grammar.fields.insert(FieldId(0), "body".into());
+    grammar.rules.get_mut(&SymbolId(1)).unwrap()[0].fields = vec![(FieldId(0), 0)];
+    grammar.alias_sequences.insert(
+        ProductionId(0),
+        AliasSequence {
+            aliases: vec![None, Some("value".into())],
+        },
+    );
+    reject_conflict_before_rewrite(grammar, "rule owner");
+}
+
+#[test]
+fn input_role_conflict_rejects_an_external_reference_on_a_rule() {
+    let grammar = base(vec![Symbol::Optional(Box::new(Symbol::External(
+        SymbolId(3),
+    )))]);
+    reject_conflict_before_rewrite(grammar, "rule owner");
+}
+
+#[test]
+fn input_role_conflict_rejects_undeclared_eof_as_an_extra() {
+    let mut grammar = base(vec![Symbol::Repeat(Box::new(Symbol::Terminal(SymbolId(
+        2,
+    ))))]);
+    grammar.extras.push(SymbolId(0));
+    reject_conflict_before_rewrite(grammar, "EOF");
+}
+
+#[test]
+fn token_metadata_alone_does_not_register_a_scanner() {
+    for id in [SymbolId(0), SymbolId(2)] {
+        let mut g = base(vec![Symbol::Optional(Box::new(Symbol::External(id)))]);
+        g.tokens.insert(id, token("declared"));
+        let before = g.clone();
+        for error in [
+            g.validate().unwrap_err(),
+            g.try_normalize().unwrap_err(),
+            g.try_normalize_with_repeat_field_origins().unwrap_err(),
+        ] {
+            assert!(
+                matches!(error, GrammarError::UnresolvedExternalSymbolInRule {
+                symbol, referencing_rule: SymbolId(1), ..
+            } if symbol == id),
+                "{error}"
+            );
+        }
+        assert_eq!(g, before);
+        assert!(FirstFollowSets::compute_normalized(&mut g).is_err());
+        assert_eq!(g, before);
+    }
+}
+
+#[test]
+fn registered_zero_is_a_real_input_with_a_separate_end_marker() {
+    let id = SymbolId(0);
+    for (scanner, metadata, input) in [
+        (false, true, Symbol::Terminal(id)),
+        (true, false, Symbol::Terminal(id)),
+        (true, false, Symbol::External(id)),
+        (true, true, Symbol::External(id)),
+    ] {
+        let mut g = base(vec![Symbol::RepeatOne(Box::new(input))]);
+        if scanner {
+            g.externals.push(ExternalToken {
+                name: "zero".into(),
+                symbol_id: id,
+            });
+        }
+        if metadata {
+            g.tokens.insert(id, token("zero"));
+        }
+        g.extras.push(id);
+        g.validate().expect("registered zero");
+        let mut tracked = g.clone();
+        g.try_normalize().unwrap();
+        tracked.try_normalize_with_repeat_field_origins().unwrap();
+        assert_eq!(g, tracked);
+        tracked.try_normalize().unwrap();
+        assert_eq!(g, tracked);
+        assert!(!g.rules.contains_key(&id));
+        g.validate().expect("normalized input");
+        let ff = FirstFollowSets::compute_normalized(&mut g).unwrap();
+        assert_eq!(
+            ff.first(SymbolId(1)).unwrap().ones().collect::<Vec<_>>(),
+            [0]
+        );
+        let follow = ff.follow(SymbolId(1)).unwrap();
+        assert_eq!(follow.ones().collect::<Vec<_>>(), [follow.len() - 1]);
+        assert!(follow.len() > 1);
+    }
+}
+
+#[test]
+fn unassigned_nonzero_references_preserve_the_forward_declaration_boundary() {
+    let id = SymbolId(11);
+    for input in [
+        Symbol::Terminal(id),
+        Symbol::NonTerminal(id),
+        Symbol::External(id),
+    ] {
+        let mut g = base(vec![Symbol::Optional(Box::new(input))]);
+        g.try_normalize().unwrap();
+        assert!(!g.rules.contains_key(&id));
+        assert!(matches!(g.validate(),
+            Err(GrammarError::UnresolvedSymbolInRule { symbol, .. }
+                | GrammarError::UnresolvedExternalSymbolInRule { symbol, .. }) if symbol == id
+        ));
+    }
+}
+
+#[test]
+fn input_role_conflict_rejects_undeclared_eof_inside_choices() {
+    for zero in [Symbol::Terminal(SymbolId(0)), Symbol::External(SymbolId(0))] {
+        let grammar = base(vec![Symbol::Choice(vec![
+            Symbol::Terminal(SymbolId(2)),
+            zero,
+        ])]);
+        reject_conflict_before_rewrite(grammar, "EOF");
+    }
+}
+
+#[test]
+fn input_role_conflict_rejects_a_scanner_slot_on_a_rule() {
+    let mut grammar = base(vec![Symbol::Optional(Box::new(Symbol::NonTerminal(
+        SymbolId(3),
+    )))]);
+    grammar.externals[0].symbol_id = SymbolId(3);
+    reject_conflict_before_rewrite(grammar, "scanner");
+}
+
+#[test]
+fn input_role_conflict_rejects_duplicate_scanner_slots() {
+    let mut grammar = base(vec![Symbol::Repeat(Box::new(Symbol::External(SymbolId(
+        4,
+    ))))]);
+    grammar.externals.push(ExternalToken {
+        name: "other".into(),
+        symbol_id: SymbolId(4),
+    });
+    reject_conflict_before_rewrite(grammar, "scanner");
+}
+
+#[test]
+fn test_normalize_matching_and_metadata_only_overlap_are_admitted() {
+    // A token entry can carry the rule's metadata. Its column is a
+    // GOTO, so the optional input uses a separate token instead.
     let mut grammar = base(vec![
         Symbol::Terminal(SymbolId(2)),
         Symbol::NonTerminal(SymbolId(3)),
         Symbol::External(SymbolId(4)),
-        Symbol::Optional(Box::new(Symbol::Terminal(SymbolId(5)))),
+        Symbol::Optional(Box::new(Symbol::Terminal(SymbolId(6)))),
         Symbol::NonTerminal(SymbolId(5)),
     ]);
     grammar.tokens.insert(SymbolId(5), token("dual"));
+    grammar.tokens.insert(SymbolId(6), token("input"));
     grammar.add_rule(rule(5, vec![Symbol::Terminal(SymbolId(2))], 2));
 
     grammar
