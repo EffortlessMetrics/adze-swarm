@@ -75,14 +75,19 @@ done
 if ! $DRY_RUN; then
   public='^(https://([^@/]+@)?github\.com/|(ssh://)?git@github\.com[:/])effortlessmetrics/adze(\.git)?/?$'
   # The tag is pushed to the push URLs, which can differ from the fetch URL.
-  destinations="$(git remote get-url --all origin; git remote get-url --push --all origin)"
+  destinations="$(git remote get-url --all origin && git remote get-url --push --all origin)"
   while IFS= read -r destination; do
     if [[ ! "${destination,,}" =~ $public ]]; then
       echo "Error: publish from EffortlessMetrics/adze, not ${destination}." >&2
       exit 1
     fi
   done <<<"$destinations"
-  if [[ -n "$(git status --porcelain)" ]]; then
+  # Assign first. A failure inside the test would read as a clean checkout.
+  changes="$(git status --porcelain)" || {
+    echo "Error: could not read the state of the checkout." >&2
+    exit 1
+  }
+  if [[ -n "$changes" ]]; then
     echo "Error: the checkout has uncommitted changes." >&2
     exit 1
   fi
@@ -107,8 +112,9 @@ PACKAGE_BOUNDARY_RELEASE_GATE="$PACKAGE_BOUNDARY_RELEASE_GATE" \
 echo
 
 # Check if tag already exists locally
-if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
-  echo "Tag ${tag} already exists locally. Aborting."
+local_tag="$(git tag --list "$tag")"
+if [[ -n "$local_tag" ]]; then
+  echo "Tag ${tag} already exists locally. Aborting." >&2
   exit 1
 fi
 
@@ -135,7 +141,8 @@ SLEEP_SECS="${SLEEP_SECS:-75}"
 # those archives came from this commit. Cargo records the commit in each one.
 # Check them all before uploading anything, so the tag matches every crate.
 #
-# Prints "yes" or "no". Fails when crates.io gives no definite answer.
+# Prints "yes", "no" or "yanked". Fails when crates.io gives no definite answer,
+# which includes a successful response without valid rows for this crate.
 is_published() {
   local crate="$1" body code
   body="$(mktemp)"
@@ -143,8 +150,13 @@ is_published() {
     "https://index.crates.io/${crate:0:2}/${crate:2:2}/${crate}")" || code="no response"
   case "$code" in
     200)
-      jq -rs --arg version "$release_version" \
-        'if any(.[]; .vers == $version) then "yes" else "no" end' "$body" || code="bad data"
+      jq -rs --arg crate "$crate" --arg version "$release_version" '
+        if length == 0 or any(.[]; type != "object" or .name != $crate
+          or (.vers | type) != "string" or (.yanked | type) != "boolean")
+        then error("invalid index rows") else . end
+        | map(select(.vers == $version))
+        | if length == 0 then "no" elif any(.[]; .yanked) then "yanked" else "yes" end
+      ' "$body" || code="invalid index data"
       ;;
     404) echo "no" ;;
   esac
@@ -162,6 +174,10 @@ if ! $DRY_RUN; then
     published="$(is_published "$crate")"
     if [[ "$published" == "no" ]]; then
       continue
+    fi
+    if [[ "$published" == "yanked" ]]; then
+      echo "Error: ${crate} ${release_version} was yanked from crates.io. Decide whether to restore it or release a new version." >&2
+      exit 1
     fi
     source_commit="$(curl -fsSL "https://static.crates.io/crates/${crate}/${crate}-${release_version}.crate" \
       | tar -xzOf - "${crate}-${release_version}/.cargo_vcs_info.json" \

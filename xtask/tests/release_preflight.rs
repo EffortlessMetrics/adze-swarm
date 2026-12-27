@@ -332,7 +332,12 @@ if [[ "$url" == https://index.crates.io/* ]]; then
   while [[ "$1" != -o ]]; do shift; done
   code="$(cat "$CONTROL/index-status" 2>/dev/null || echo 404)"
   if [[ "$name" == "$(cat "$CONTROL/published" 2>/dev/null)" ]]; then
-    printf '{"vers":"1.2.2"}\n{"vers":"1.2.3"}\n' > "$2"; code=200
+    yanked="$(cat "$CONTROL/yanked" 2>/dev/null || echo false)"
+    printf '{"name":"%s","vers":"%s","yanked":%s}\n' \
+      "$name" 1.2.2 false "$name" 1.2.3 "$yanked" > "$2"
+    code=200
+  elif [[ -f "$CONTROL/index-body" ]]; then
+    cp "$CONTROL/index-body" "$2"
   fi
   printf '%s' "$code"
   exit
@@ -347,6 +352,7 @@ tar -czf - -C "$dir" "$name"; rm -rf "$dir""#,
             r#"case "$*" in
   "ls-remote "*refs/heads/main) printf '%s\trefs/heads/main\n' "$(cat "$CONTROL/main")"; exit ;;
   "ls-remote "*) exit "$(cat "$CONTROL/tag-status" 2>/dev/null || echo 2)" ;;
+  "status "*) [[ ! -f "$CONTROL/status-fails" ]] || exit 128 ;;
   "push "*) echo "git|$*" >> "$CONTROL/log"; exit ;;
 esac
 PATH="${PATH#*:}" exec git "$@""#,
@@ -523,6 +529,28 @@ fn test_release_stops_when_a_remote_gives_no_definite_answer() {
         public.refuses(&["1.2.3"], expected);
         fs::remove_file(public.control.path().join(name)).unwrap();
     }
+    public.set("status-fails", "");
+    public.refuses(&["1.2.3"], "could not read the state of the checkout");
+    fs::remove_file(public.control.path().join("status-fails")).unwrap();
+
+    // A successful response must still hold rows for the requested crate.
+    public.set("index-status", "200");
+    for body in [
+        "",
+        "{}",
+        "[]",
+        "<html>",
+        r#"{"name":"other","vers":"1.2.2","yanked":false}"#,
+        r#"{"name":"leaf","yanked":false}"#,
+        r#"{"name":"leaf","vers":"1.2.2"}"#,
+    ] {
+        public.set("index-body", body);
+        public.refuses(&["1.2.3"], "could not look up leaf");
+    }
+    for name in ["index-status", "index-body"] {
+        fs::remove_file(public.control.path().join(name)).unwrap();
+    }
+
     let (success, text, log) = public.run("release.sh", &["1.2.3"]);
     assert!(success, "{text}");
     assert_eq!(log.matches("|publish").count(), 2, "{log}");
@@ -540,6 +568,9 @@ fn test_release_resumes_only_from_the_published_commit() {
     // Public main may have moved on since the first attempt.
     public.set("main", "0123456789");
     public.set("archive-commit", &public.head());
+    public.set("yanked", "true");
+    public.refuses(&["1.2.3"], "leaf 1.2.3 was yanked");
+    public.set("yanked", "false");
     let (success, text, log) = public.run("release.sh", &["1.2.3"]);
     assert!(success, "{text}");
     assert!(text.contains("Skipping leaf 1.2.3"), "{text}");
