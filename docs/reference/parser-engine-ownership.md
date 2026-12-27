@@ -84,10 +84,11 @@ Low-level byte parsing accepts binary input without checking UTF-8.
 
 For a configuration error, check that the language and mode table came
 from the same build. A capacity refusal can occur on valid input. In the
-twelve-operand example the LR-only profile accepts a right-nested expression.
-Streaming GLR refuses at byte 15 without running a converter.
+200-operand example the LR-only profile accepts a right-nested expression.
+Streaming GLR refuses at byte 369 without running a converter.
 `Driver::active_stack_limit_failure()` returns the checkpoint and bound
-until the next parse starts on that driver. The raw driver keeps its
+until the next parse starts on that driver. See
+[how the driver shares stacks](#shared-stacks-and-capacity). The raw driver keeps its
 existing `GlrError` variants.
 
 If the driver reports an inconsistent reduction, verify that the rules
@@ -114,6 +115,30 @@ parsing in separate Cargo invocations, plus streaming depth and native
 failure tests. To rerun those checks alone, use
 `bash scripts/check-generated-views.sh`. Each suite requires its named
 passes, including the LR-only control and serialized GLR diagnostics.
+
+### Shared stacks and capacity
+
+The streaming driver keeps its live parses in one graph. Two parses in the
+same parser state at the same input position share a stack top, unless their
+external scanner states differ. Later actions depend on nothing else, so
+sharing drops no parse and adds none. Different derivations between the same
+two graph vertices with the same symbol and span become alternatives of one
+forest node. `ForestView::best_children` reports the first of them and
+`Forest::later_derivations` the rest. The streaming adapter compares them all.
+
+A grammar such as `Expr + Expr` with no precedence has one tree per way to
+bracket the operands. The driver keeps them in space that grows with the
+cube of the operand count, instead of one stack for each. Two bounds remain:
+
+- `Driver::MAX_ACTIVE_STACKS` (1,024) limits the different parser states
+  live at one position. It depends on the grammar more than on input length.
+- `Driver::MAX_SHARED_LINKS` (1,048,576) limits the extra links and
+  derivations that one parse of up to 1,024 tokens retains. A longer parse may
+  retain 1,024 for each token. A single live stack uses none. The
+  `Expr + Expr` example reaches the bound at the 185th operand.
+
+`GlrStackLimit { limit }` carries whichever bound was reached. Declaring
+precedence and associativity removes the ambiguity and the cost.
 
 ### Streaming rule identity and selected roots
 
@@ -324,7 +349,7 @@ structure and shared storage. Its timings are advisory.
 | `grammar::parse` | canonical production | Checked typed entry. The fast path can construct the value without allocating a document. |
 | `grammar::parse_document` | canonical production | Checked descriptor and start identity. Projects the selected tree and diagnostics into `AdzeDocument`. |
 | Raw `__private::parse` and `__private::parse_document` | compatibility adapters | Older callers can supply a raw language without the checked start identity. |
-| `ts_compat::Parser::parse` | compatibility adapter | A native language uses raw document dispatch. A grammar/table pair uses `parser_v4`. The optional old tree does not imply reuse. |
+| `ts_compat::Parser::parse` | compatibility adapter | A language from `Language::from_generated` uses the checked descriptor and start identity. One from `from_ts_language` uses raw document dispatch. A grammar/table pair uses `parser_v4`. The optional old tree does not imply reuse. |
 | `adze_python::parse` and Python in `golden-tests` | advisory syntax adapter | Uses generated start identity and dispatch. Returns the selected raw node and checks statement boundaries. The boxed error carries the first native diagnostic on parser failure. |
 | JavaScript and Go in `golden-tests` | advisory LR callers | These fixture readers still call the raw LR parser. |
 | `pure_parser::Parser::parse_string` | canonical deterministic LR engine | The `DeterministicLr` engine; also the tree-sitter-shaped `Parser`/`Language` compat surface in `tree_sitter` module aliases. |
@@ -482,8 +507,10 @@ generated documents. Each document is a fresh parse. The separate
 experimental `IncrementalGLRParser` checks the whole token stream and can
 reuse its own forest when kinds and ranges stay fixed. An empty reduction
 at the lookahead consumes no token. An implicit zero-width terminal still
-consumes one. Changing a token kind or moving its range requires a full
-parse. The tests compare edited results, including all alternatives,
+consumes one. After a token changes kind or range, the parser resumes from
+the nearest state it saved before that token. A change before the first saved
+state requires a full parse.
+The tests compare edited results, including all alternatives,
 with a fresh fixed-token parser.
 
 ```bash

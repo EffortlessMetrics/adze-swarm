@@ -244,6 +244,12 @@ Pass the file that declares a single top-level `#[adze::grammar(...)]` module.
 For the starter this is `src/grammar.rs`. The crate entry point `src/lib.rs`
 imports that module and works for `check`, `stats`, `doc` and `build`.
 
+`adze parse` compiles that file as a crate of its own. If it is `src/lib.rs`
+with a `pub` grammar module, the crate's other modules can use `crate::` paths
+as usual. The temporary crate depends only on `adze`, so a file that uses
+another package does not compile there. Call the grammar's `parse()` from a
+test or an example in your project instead.
+
 Static `adze parse` output is still advisory. The default `tree`, `json`,
 `sexp`, `dot`, and document projection modes compile a temporary
 single-grammar runner, call the generated `parse_document()` helper, and

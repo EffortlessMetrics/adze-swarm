@@ -419,6 +419,14 @@ RUST_LOG=debug adze parse grammar.rs input.txt
 RUST_LOG=warn adze build
 ```
 
+### `ADZE_RUNNER_CACHE` and `ADZE_RUNNER_CACHE_DIR`
+
+These control the compiled dependencies that `adze parse` keeps on Linux and
+macOS. Set `ADZE_RUNNER_CACHE=off` to compile everything on each parse. Set
+`ADZE_RUNNER_CACHE_DIR` to a private directory to move them. The
+[CLI README](https://github.com/EffortlessMetrics/adze-swarm/blob/main/cli/README.md#static-runner-builds-and-cache-admission)
+has the default location, the size limit and what turns this off.
+
 ### `ADZE_EMIT_ARTIFACTS`
 
 Set `ADZE_EMIT_ARTIFACTS=true` when building a pure-Rust grammar with
@@ -529,10 +537,12 @@ is not a general cure for a renderer-depth or process-resource failure.
 adze --verbose parse grammar.rs input.txt
 ```
 
-Each static parse currently creates a temporary runner and invokes Cargo.
-Executable reuse is unfinished under
-[#1067](https://github.com/EffortlessMetrics/adze-swarm/issues/1067); a second
-invocation is not a promised zero-Cargo cache hit. Applications that repeatedly
+Each static parse creates a temporary runner and invokes Cargo. The first
+one also compiles Adze and its dependencies. On Linux and macOS the CLI
+[keeps those](https://github.com/EffortlessMetrics/adze-swarm/blob/main/cli/README.md#static-runner-builds-and-cache-admission)
+for later parses. It always generates and compiles the parser from the
+current grammar. Reusing the finished runner is still open under
+[#1067](https://github.com/EffortlessMetrics/adze-swarm/issues/1067). Applications that repeatedly
 parse with an already compiled grammar can call `grammar::parse` or
 `grammar::parse_document` directly. No relative speed or GLR performance claim
 follows from this advice.

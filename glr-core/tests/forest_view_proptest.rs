@@ -12,6 +12,10 @@
     reason = "property and comprehensive tests use index-based loops to exercise table positions and boundary cases"
 )]
 
+#[path = "support/trees.rs"]
+mod trees;
+use trees::trees;
+
 use adze_glr_core::driver::GlrError;
 use adze_glr_core::forest_view::{ForestView, Span};
 use adze_glr_core::{
@@ -860,7 +864,7 @@ proptest! {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(16))]
 
-    /// Ambiguous grammar `S -> a | a` retains both complete roots for materialization.
+    /// Ambiguous grammar `S -> a | a` retains both derivations for materialization.
     #[test]
     fn ambiguity_same_rhs_parses(_seed in 0u32..20) {
         let mut grammar = GrammarBuilder::new("ambig")
@@ -871,8 +875,7 @@ proptest! {
             .build();
         let a = sym_id(&grammar, "a");
         let forest = pipeline_parse(&mut grammar, &[(a, 0, 1)]).expect("parse");
-        let view = forest.view();
-        prop_assert_eq!(view.roots().len(), 2);
+        prop_assert_eq!(trees(&forest).len(), 2);
     }
 
     /// Ambiguous grammar root has correct span.

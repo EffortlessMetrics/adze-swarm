@@ -33,16 +33,16 @@ CASES = {
     ],
     "incremental_simple": [
         f"runtime_letters/{edit}/{size}" for size in (10, 50, 100)
-        for edit in ("initial", "replace_reuse", "delete_fallback")
+        for edit in ("initial", "replace_reuse", "delete")
     ],
     "incremental_parsing": [
         f"runtime_spaced_letters/{edit}/{size}" for size in (10, 50, 100, 500)
-        for edit in ("initial_parse", "delete_fallback")
-    ] + [f"runtime_delete_location/delete_fallback/{pos}" for pos in ("start", "middle", "end")],
+        for edit in ("initial_parse", "delete")
+    ] + [f"runtime_delete_location/delete/{pos}" for pos in ("start", "middle", "end")],
     "incremental_benchmark": [
         f"runtime_arithmetic/{edit}/{size}" for size in (10, 50, 100)
-        for edit in ("initial_parse", "widen_fallback")
-    ] + [f"runtime_arithmetic_location/widen_fallback/{pos}" for pos in ("start", "middle", "end")],
+        for edit in ("initial_parse", "widen")
+    ] + [f"runtime_arithmetic_location/widen/{pos}" for pos in ("start", "middle", "end")],
 }
 
 
@@ -149,7 +149,7 @@ exit "${STATUS:-0}"
                                    FAIL_TARGET="incremental_parsing")
         self.assertEqual(23, result.returncode, result)
         self.assert_smoke_calls(script, args, list(CASES)[:-1])
-        self.assertIn("Testing runtime_delete_location/delete_fallback/end\nSuccess", result.stdout)
+        self.assertIn("Testing runtime_delete_location/delete/end\nSuccess", result.stdout)
 
     def test_last_target_rejects_a_case_from_another_target(self):
         script = self.checkout("project")
