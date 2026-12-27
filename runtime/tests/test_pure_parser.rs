@@ -237,8 +237,8 @@ fn test_cancellation() {
     parser.set_language(language).unwrap();
 
     // Create cancellation flag
-    let cancel_flag = AtomicBool::new(false);
-    parser.set_cancellation_flag(Some(&cancel_flag as *const AtomicBool));
+    let cancel_flag = std::sync::Arc::new(AtomicBool::new(false));
+    parser.set_cancellation_flag(Some(std::sync::Arc::clone(&cancel_flag)));
 
     // Set flag to cancel
     cancel_flag.store(true, Ordering::Relaxed);
