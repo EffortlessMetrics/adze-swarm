@@ -467,11 +467,16 @@ fn hidden_supertypes() {
             Two => vec!["_wrapped", "bang", "_value"],
             Maybe | NonEmpty => vec!["_value", "bang"],
         };
+        let entry = if matches!(shape, Siblings) {
+            "entry"
+        } else {
+            "source_file"
+        };
         let mut builder = adze_ir::builder::GrammarBuilder::new(name)
             .token("digits", "/[0-9]+/")
             .token("letters", "/[a-z]+/")
             .token("bang", "!")
-            .rule("source_file", rhs);
+            .rule(entry, rhs);
         if matches!(shape, Wrapped | Siblings | Two) {
             builder = builder.rule("_wrapped", vec!["_value"]);
         } else if matches!(shape, Hoisted) {
@@ -483,13 +488,15 @@ fn hidden_supertypes() {
             .rule("number", vec!["digits"])
             .rule("name", vec!["letters"])
             .supertype("_value")
-            .start("source_file");
+            .start(entry);
         if matches!(shape, Siblings) {
             builder = builder
-                .rule("source_file", vec!["bang", "_also_number", "bang"])
-                .rule("source_file", vec!["bang", "_also_name", "bang"])
+                .rule(entry, vec!["bang", "_also_number", "bang"])
+                .rule(entry, vec!["bang", "_also_name", "bang"])
                 .rule("_also_number", vec!["number"])
-                .rule("_also_name", vec!["name"]);
+                .rule("_also_name", vec!["name"])
+                .rule("source_file", vec![entry])
+                .start("source_file");
         }
         if conflicts > 0 {
             // A real reduce/reduce conflict keeps the streaming route active.
@@ -497,7 +504,14 @@ fn hidden_supertypes() {
         }
         let mut grammar = builder.build();
         grammar.fields.insert(FieldId(1), "part".into());
-        let root = grammar.start_symbol().unwrap();
+        if matches!(shape, Siblings) {
+            let root = grammar.start_symbol().unwrap();
+            grammar.fields.insert(FieldId(2), "item".into());
+            grammar.rules.get_mut(&root).unwrap()[0]
+                .fields
+                .push((FieldId(2), 0));
+        }
+        let root = grammar.find_symbol_by_name(entry).unwrap();
         assert_eq!(root, SymbolId(4));
         let field_owner = if matches!(shape, Hoisted) {
             SymbolId(5)
@@ -546,7 +560,7 @@ fn hidden_supertypes() {
         let many = matches!(shape, Two | NonEmpty);
         let required = !matches!(shape, Maybe | Siblings);
         assert_eq!(
-            row("source_file")["fields"],
+            row(entry)["fields"],
             serde_json::json!({
                 "part":{"multiple":many, "required":required, "types":[{"type":"_value","named":true}]}
             })
@@ -590,6 +604,8 @@ fn compound_supertypes() {
         ("paired_nested", true, true, false),
         ("dense_anonymous", false, true, true),
         ("paired_anonymous", true, true, true),
+        ("dense_optional_pair", false, true, false),
+        ("paired_optional_pair", true, true, false),
     ] {
         let mut builder = adze_ir::builder::GrammarBuilder::new(name)
             .token("digits", if literal { "1" } else { "/[0-9]+/" })
@@ -628,6 +644,12 @@ fn compound_supertypes() {
         let owners = grammar.rules.get_mut(&root).unwrap();
         owners[0].fields.extend([(FieldId(1), 0), (FieldId(2), 1)]);
         owners[1].fields.push((FieldId(2), 0));
+        if name.ends_with("_optional_pair") {
+            let inner = grammar.find_symbol_by_name("_inner").unwrap();
+            let slot = &mut grammar.rules.get_mut(&inner).unwrap()[0].rhs[1];
+            *slot = Symbol::Optional(Box::new(slot.clone()));
+            grammar.try_normalize().unwrap();
+        }
         let generated = build_parser(
             grammar,
             BuildOptions {
@@ -646,10 +668,45 @@ fn compound_supertypes() {
     }
 }
 
+fn tagged_overlap() {
+    let mut g = adze_ir::builder::GrammarBuilder::new("overlap")
+        .token("digits", "/[0-9]+/")
+        .token("letters", "/[a-z]+/")
+        .token("bang", "!")
+        .rule("source_file", vec!["number", "bang"])
+        .rule("source_file", vec!["_value", "bang"])
+        .rule("_value", vec!["number"])
+        .rule("_value", vec!["name"])
+        .rule("number", vec!["digits"])
+        .rule("name", vec!["letters"])
+        .supertype("_value")
+        .start("source_file")
+        .build();
+    g.fields.insert(adze_ir::FieldId(1), "part".into());
+    g.fields.insert(adze_ir::FieldId(2), "special".into());
+    let root = g.start_symbol().unwrap();
+    g.rules.get_mut(&root).unwrap()[0]
+        .fields
+        .push((adze_ir::FieldId(2), 0));
+    g.rules.get_mut(&root).unwrap()[1]
+        .fields
+        .push((adze_ir::FieldId(1), 0));
+    let result = build_parser(
+        g,
+        BuildOptions {
+            compress_tables: false,
+            ..BuildOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(result.build_stats.conflict_cells, 1);
+}
+
 fn main() {
     hidden_supertypes();
     external_supertype();
     compound_supertypes();
+    tagged_overlap();
     enum RankSite {
         Whole,
         Nested,

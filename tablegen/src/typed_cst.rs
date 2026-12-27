@@ -50,25 +50,47 @@ impl<'a> TypedCstGenerator<'a> {
         let accessors = self.field_accessors(&specs, &schema, &subtypes);
         let root_fn = self.root_constructor(&specs);
 
-        let wrappers = specs.iter().map(|(symbol_id, spec)| {
-            // The document also accepts nominal compound declarations.
-            // A producer with concrete getters cannot use such an edge:
-            // even a different helper with the same leaves would make
-            // every generated getter miss the selected field.
-            let concrete_fields = schema.get(symbol_id).into_iter().flatten().filter_map(|(name, field)| {
-                let nominal: Vec<_> = field.targets.iter().filter_map(|target| match target {
-                    Symbol::NonTerminal(id) if subtypes.contains_key(id) => Some(id.0),
-                    _ => None,
-                }).collect();
-                (!nominal.is_empty()).then(|| quote! {
-                    if projection.nodes(#name).any(|value|
-                        matches!(value.grammar_id().map(|kind| kind.0), #(Some(#nominal))|*)
-                    ) {
-                        return Err(FieldProjectionError::Incomplete { node: id });
-                    }
-                })
+        // A getter constructs a handle directly from a projected target.
+        // Check the producer's concrete requirements transitively on the
+        // initial cast, including descendants whose getters never call cast.
+        let concrete_guard = (!subtypes.is_empty() && !accessors.is_empty()).then(|| {
+            let nominal = subtypes.keys().map(|symbol|symbol.0);
+            let owners = schema.iter().map(|(id, fields)| {
+                let id = id.0;
+                let names = fields.keys();
+                quote! { #id => &[#(#names),*], }
             });
+            quote! {
+                fn check_concrete_targets(root: NodeId, kind: u16, view: ::adze::document::FieldProjectionView<'_>) -> Result<(),FieldProjectionError> {
+                    let mut checked = ::std::collections::BTreeSet::new();
+                    let mut pending = vec![(root,kind,view)];
+                    while let Some((node, kind, view)) = pending.pop() {
+                        if !checked.insert(node) { continue; }
+                        let fields: &[&str] = match kind {
+                            #(#owners)*
+                            _ => continue,
+                        };
+                        for name in fields {
+                            for target in view.nodes(name) {
+                                let kind = target.grammar_id()
+                                    .ok_or(FieldProjectionError::Incomplete { node })?.0;
+                                if matches!(kind, #(#nominal)|*) {
+                                    return Err(FieldProjectionError::Incomplete { node });
+                                }
+                                pending.push((target.node_id(), kind, target.view()));
+                            }
+                        }
+                    }
+                    Ok(())
+                }
+            }
+        });
+
+        let wrappers = specs.iter().map(|(symbol_id, spec)| {
             let symbol_id = symbol_id.0;
+            let check_targets = concrete_guard.as_ref().map(|_| quote! {
+                check_concrete_targets(id, #symbol_id, projection)?;
+            });
             let ident = &spec.ident;
             let required_fields: BTreeSet<_> = accessors.get(&spec.ident.to_string())
                 .into_iter().flatten().map(|accessor| accessor.field_name.as_str()).collect();
@@ -81,7 +103,7 @@ impl<'a> TypedCstGenerator<'a> {
             let checked_projection = if retains_projection {
                 quote! {
                     let projection = document.field_projection_view(id, &[#(#required_fields),*])?;
-                    #(#concrete_fields)*
+                    #check_targets
                 }
             } else {
                 quote! { let _ = document.field_projection_view(id, &[])?; }
@@ -166,6 +188,7 @@ impl<'a> TypedCstGenerator<'a> {
                 use ::adze::document::{AdzeDocument, NodeId, SyntaxNode, FieldProjectionError};
 
                 #root_fn
+                #concrete_guard
 
                 #(#wrappers)*
 

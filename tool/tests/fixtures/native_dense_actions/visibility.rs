@@ -304,8 +304,16 @@ fn compound_declaration_keeps_its_nominal_edge_and_sibling() {
                         body.child(0).unwrap().kind_name(),
                         Some(if $literal { "digits" } else { "number" })
                     );
+                    let second = body.child(1).unwrap();
+                    let leaf = if stringify!($module).ends_with("_optional_pair") {
+                        assert_eq!(second.child_count(), 1);
+                        assert_eq!(second.byte_range(), 1..2);
+                        second.child(0).unwrap()
+                    } else {
+                        second
+                    };
                     assert_eq!(
-                        body.child(1).unwrap().kind_name(),
+                        leaf.kind_name(),
                         Some(if $literal { "letters" } else { "name" })
                     );
                     assert_eq!(projected.next().unwrap().node_id(), part.node_id());
@@ -321,13 +329,48 @@ fn compound_declaration_keeps_its_nominal_edge_and_sibling() {
         false
     );
     check!(dense_nested, EngineDispatch::DeterministicLr, true, false);
+    check!(
+        dense_optional_pair,
+        EngineDispatch::DeterministicLr,
+        true,
+        false
+    );
     check!(dense_anonymous, EngineDispatch::DeterministicLr, true, true);
     #[cfg(feature = "glr")]
     {
         check!(paired_compound, EngineDispatch::StreamingGlr, false, false);
         check!(paired_nested, EngineDispatch::StreamingGlr, true, false);
+        check!(
+            paired_optional_pair,
+            EngineDispatch::StreamingGlr,
+            true,
+            false
+        );
         check!(paired_anonymous, EngineDispatch::StreamingGlr, true, true);
     }
+}
+
+#[cfg(not(feature = "glr"))]
+#[test]
+fn direct_tag_selects_the_ordinary_alternative() {
+    assert_eq!(
+        engine_dispatch_for_language(overlap::START_IDENTITY.language),
+        EngineDispatch::DeterministicLr
+    );
+    let doc = overlap::parse_document("123!").unwrap();
+    let root = doc.tree().root();
+    let selected = root.child(0).unwrap();
+    assert_eq!(selected.kind_name(), Some("number"));
+    assert_eq!(selected.field_name(), Some("special"));
+    let owner = overlap::syntax::source_file(&doc).unwrap();
+    assert_eq!(owner.special().unwrap().node_id(), selected.node_id());
+    assert!(owner.part_number().is_none() && owner.part_name().is_none());
+    let doc = overlap::parse_document("abc!").unwrap();
+    let selected = doc.tree().root().child(0).unwrap();
+    assert_eq!(selected.field_name(), Some("part"));
+    let owner = overlap::syntax::source_file(&doc).unwrap();
+    assert!(owner.special().is_none() && owner.part_number().is_none());
+    assert_eq!(owner.part_name().unwrap().node_id(), selected.node_id());
 }
 
 #[cfg(feature = "glr")]
@@ -338,6 +381,13 @@ fn stale_subtype_facts_and_alternatives_do_not_select_nominal_fields() {
     // back to the owner, an unrelated helper that loses the name
     // arm, and an unrelated helper with the same visible leaf each
     // have the correct width.
+    let clean = paired_siblings::parse_document("123!").unwrap();
+    let item = paired_siblings::syntax::source_file(&clean)
+        .unwrap()
+        .item()
+        .unwrap();
+    assert_eq!(item.part_number().unwrap().text(), Some("123"));
+    assert!(item.part_name().is_none());
     for (input, change_targets, replacement) in [
         ("123!", true, 5u16),
         ("123!", false, 5),
@@ -371,15 +421,27 @@ fn stale_subtype_facts_and_alternatives_do_not_select_nominal_fields() {
         .unwrap();
         assert_eq!(doc.outcome(), adze::document::ParseOutcome::Complete);
         let root = doc.tree().root_id();
-        let err = adze::document::FieldProjectionError::Incomplete { node: root };
+        let item = doc.tree().root().child(0).unwrap();
+        assert_eq!(item.kind_name(), Some("entry"));
+        assert_eq!(item.field_name(), Some("item"));
+        let err = adze::document::FieldProjectionError::Incomplete {
+            node: item.node_id(),
+        };
         // For a different arm with the same leaves and the same
         // observed number edge, the document facts are coherent.
         // The generated binding still promises a concrete getter.
         if replacement == 10 && input == "123!" {
-            doc.validate_fields_strict_at(root).unwrap();
+            doc.validate_fields_strict_at(item.node_id()).unwrap();
         } else {
-            assert_eq!(doc.validate_fields_strict_at(root), Err(err.clone()));
+            assert_eq!(
+                doc.validate_fields_strict_at(item.node_id()),
+                Err(err.clone())
+            );
         }
+        assert_eq!(
+            paired_siblings::syntax::Entry::try_cast(&doc, item.node_id()).unwrap_err(),
+            err
+        );
         assert_eq!(
             paired_siblings::syntax::SourceFile::try_cast(&doc, root).unwrap_err(),
             err

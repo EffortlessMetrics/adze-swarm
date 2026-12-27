@@ -124,7 +124,7 @@ fn recovery_fields(
     let children = rhs_children(record, source);
     let selected = children
         .as_ref()
-        .and_then(|children| alternative_for(owner, children, programs));
+        .and_then(|children| alternative_for(owner, children, programs, source));
     let direct = |field: &FieldOccurrence| {
         field.optional.is_none() && field.repeat.is_none() && field.transparent.is_none()
     };
@@ -618,10 +618,9 @@ impl<'a> Programs<'a> {
                     .is_some_and(|kind| kind.is_visible() && !kind.is_supertype())
             });
             // A declared helper expands in subtype facts. Keep its
-            // nominal edge only when *all* leaves agree, including literals.
+            // nominal edge separate from proven direct substitutions.
             if (direct && children == targets && owner.alternatives.len() != children.len())
-                || (!direct
-                    && programs.nested_targets(language, id, &children).as_ref() == Some(&targets))
+                || (!direct && programs.nested_agrees(language, id, &children, &targets))
             {
                 programs.nominal.insert(id, children);
                 continue;
@@ -636,26 +635,29 @@ impl<'a> Programs<'a> {
         programs
     }
 
-    /// Check declarations, never search the selected tree for a matching
-    /// descendant. Named-only children metadata omits anonymous literals.
-    /// Visit each helper once, even for shared or recursive productions.
-    fn nested_targets(
+    /// Check declarations, never search a selected tree for a matching
+    /// descendant. Visit each helper once, including shared productions.
+    fn nested_agrees(
         &self,
         language: &super::LanguageMetadata,
         owner: adze_ir::SymbolId,
         children: &BTreeSet<adze_ir::SymbolId>,
-    ) -> Option<BTreeSet<adze_ir::SymbolId>> {
+        targets: &BTreeSet<adze_ir::SymbolId>,
+    ) -> bool {
         let mut leaves = BTreeSet::new();
-        let mut pending: Vec<_> = children.iter().copied().collect();
+        let mut pending: Vec<_> = children.iter().map(|&id| (owner, id)).collect();
         let mut visited = BTreeSet::new();
-        while let Some(id) = pending.pop() {
+        let mut opaque = false;
+        while let Some((parent, id)) = pending.pop() {
             if !visited.insert(id) {
                 continue;
             }
-            let kind = language.symbol(id)?;
+            let Some(kind) = language.symbol(id) else {
+                return false;
+            };
             if kind.is_supertype() {
                 if id == owner {
-                    return None;
+                    return false;
                 }
                 leaves.insert(id);
                 leaves.extend(
@@ -665,19 +667,39 @@ impl<'a> Programs<'a> {
                         .copied()
                         .filter(|target| *target != owner),
                 );
-            } else if kind.is_visible() || kind.is_terminal() {
+            } else if kind.is_terminal() || (kind.is_visible() && targets.contains(&id)) {
                 leaves.insert(id);
-            } else {
-                for rule in &self.owners.get(&id)?.alternatives {
+            } else if !kind.is_visible()
+                && let Some(helper) = self.owners.get(&id)
+            {
+                for rule in &helper.alternatives {
                     let fielded: BTreeSet<_> =
                         rule.fields.iter().map(|field| field.position).collect();
                     pending.extend(rule.rhs.iter().enumerate().filter_map(|(index, child)| {
-                        (!fielded.contains(&index)).then_some(*child)
+                        (!fielded.contains(&index)).then_some((id, *child))
                     }));
                 }
+            } else if parent != owner && !self.owners.contains_key(&id) {
+                // A normalized optional can be deliberately absent from
+                // projection owners. Its containing rule still supplies
+                // canonical named children. Preserve the existing nominal
+                // edge without granting any concrete substitution.
+                opaque = true;
+                if let Some(facts) = language.child_semantics(parent) {
+                    leaves.extend(facts.target_kinds.iter().copied());
+                }
+            } else {
+                return false;
             }
         }
-        Some(leaves)
+        leaves == *targets
+            || (opaque
+                && leaves.is_subset(targets)
+                && targets.difference(&leaves).all(|id| {
+                    language
+                        .symbol(*id)
+                        .is_some_and(|kind| kind.is_terminal() && !kind.is_named())
+                }))
     }
 
     fn matches(&self, expected: adze_ir::SymbolId, actual: adze_ir::SymbolId) -> bool {
@@ -775,18 +797,41 @@ fn alternative_for<'projection, 'doc>(
     owner: &'projection OwnerProjection,
     children: &[AdzeNode<'doc>],
     programs: &Programs<'_>,
+    source: FieldSource,
 ) -> Option<&'projection OwnerAlternative> {
-    let mut found = None;
-    for alternative in &owner.alternatives {
-        if !alternative_matches(alternative, children, programs) {
-            continue;
-        }
-        if found.is_some() {
+    let mut matching = owner
+        .alternatives
+        .iter()
+        .filter(|rule| alternative_matches(rule, children, programs));
+    let first = matching.next()?;
+    let Some(second) = matching.next() else {
+        return Some(first);
+    };
+    // A concrete child can match a direct slot and an elided supertype.
+    // Only a complete set of independently observed labels can separate
+    // these direct alternatives. Keep the old ambiguity boundary for
+    // positional, carrier, recovery and exact duplicate programs.
+    if !source.requires_tags() || programs.hidden.is_empty() {
+        return None;
+    }
+    let mut expanded = false;
+    let mut selected = None;
+    for rule in [first, second].into_iter().chain(matching) {
+        if rule.fields.iter().any(|field| {
+            field.optional.is_some() || field.repeat.is_some() || field.transparent.is_some()
+        }) {
             return None;
         }
-        found = Some(alternative);
+        expanded |= rule
+            .rhs
+            .iter()
+            .zip(children)
+            .any(|(id, child)| *id != child.grammar_id());
+        if direct_bindings_match(rule, children, programs) && selected.replace(rule).is_some() {
+            return None;
+        }
     }
-    found
+    if expanded { selected } else { None }
 }
 
 fn project_owner(
@@ -821,7 +866,7 @@ fn project_owner(
     } else if owner.alternatives.len() == 1 {
         &owner.alternatives[0]
     } else {
-        alternative_for(owner, &children, programs).ok_or_else(incomplete)?
+        alternative_for(owner, &children, programs, source).ok_or_else(incomplete)?
     };
     // A declared field omitted by this alternative is empty. Use the complete
     // admitted program for the keys so a facts-only field still fails closed.

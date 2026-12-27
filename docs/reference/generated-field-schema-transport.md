@@ -174,7 +174,10 @@ An unrelated hidden helper can have the same leaves as the original
 alternative. If the selected edge and all document facts agree, a
 document can retain its nominal projection. A generated cast that
 promises concrete accessors also checks that the projection delivered
-concrete nodes. Regenerate the descriptor and bindings together.
+concrete nodes, including fields reached through other handles. When
+direct and elided alternatives overlap in LR, complete field labels
+can distinguish them. Ambiguous unlabelled choices remain incomplete.
+Regenerate the descriptor and bindings together.
 
 ## Reading generated list and enum fields
 

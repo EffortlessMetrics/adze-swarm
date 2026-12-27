@@ -135,6 +135,8 @@ serde_json = "1"
             cases.push("test_empty_list_reduction_is_needed_for_the_required_tail");
             cases.push("test_streaming_preserves_public_zero_in_both_layouts");
             cases.push("test_uncompressed_conflict_keeps_every_branch");
+        } else {
+            cases.push("visibility::direct_tag_selects_the_ordinary_alternative");
         }
         let count = cases.len();
         for case in cases {
