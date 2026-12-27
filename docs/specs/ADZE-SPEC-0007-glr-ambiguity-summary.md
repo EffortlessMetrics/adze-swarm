@@ -71,15 +71,6 @@ in runtime retention order (implemented by #1021, closing #1017):
 - When deduplication leaves fewer than two distinct alternatives, no
   ambiguity summary is reported for that site.
 
-A summary lists a bounded number of alternatives. The number of trees can
-grow exponentially with the input, while the parser shares their common
-parts. The streaming builder lists at most 1,024 alternatives and visits
-about a million tree nodes to build them. Two alternatives are always
-allowed. When there are more trees than that, the list is a deterministic
-part of them that includes the selected one. Selection still considers every
-tree, and `selection_reason` describes that full comparison. A list that
-reaches the bound does not state how many trees exist.
-
 Two root conventions exist today and both are accepted: the streaming
 builder reports the bare grammar root (wrapper excluded from `node_count`),
 while the legacy builder reports the augmented start root (wrapper

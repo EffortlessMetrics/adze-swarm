@@ -100,12 +100,6 @@ for publication and install verification.
 - **CLI project handling**: `adze init` refuses a non-empty destination and validates the project name; `adze test` uses the requested project path (#997, #1023, #1024, #1073, #1092)
 
 ### Fixed
-- Conflicted grammars parse much longer ambiguous input. The streaming GLR
-  driver kept a separate stack for every parse and refused at 1,024, so a sum
-  of nine operands without precedence failed. Equal stacks are now shared, and
-  that sum parses up to about 180 operands. A document lists at most 1,024
-  alternatives. Direct users of `Forest` can see fewer roots; see
-  [API stability](./docs/status/API_STABILITY.md) (#858).
 - Long lines no longer exhaust memory, time or the call stack. Reparsing with
   a previous tree stopped copying the subtree of every node, tree walkers for
   the pure-Rust runtime no longer recurse, and documents with many errors relate them to nodes in one

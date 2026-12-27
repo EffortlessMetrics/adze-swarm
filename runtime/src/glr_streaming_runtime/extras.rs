@@ -70,8 +70,9 @@ impl SkippedExtras {
             end = Some(span.end);
             result.push(child);
         }
-        if let (Some(end), Some(first)) = (end, empty.first()) {
-            result.extend(self.within(end..first.subtree.node.byte_range.start));
+        if let (Some(end), Some(last)) = (end, empty.last()) {
+            // The parent goes on from the last child, so take all of them here.
+            result.extend(self.within(end..last.subtree.node.byte_range.start));
         }
         result.append(&mut empty);
         result
@@ -140,6 +141,10 @@ mod tests {
                 (7, 3..4),
                 (1, 4..4)
             ]
+        );
+        assert_eq!(
+            spans(vec![child(0..1), child(1..1), child(3..3)]),
+            [(1, 0..1), (7, 1..2), (1, 1..1), (1, 3..3)]
         );
         // The parent restores an extra after an empty child.
         assert_eq!(
