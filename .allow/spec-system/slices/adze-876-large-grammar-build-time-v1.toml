@@ -1,0 +1,36 @@
+schema_version = "2.0"
+id = "adze.slice.876.large-grammar-build-time.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "A build script generates the same parser source for a large grammar in less time. State numbering, actions, gotos, merged states and the layout of the generated file are unchanged."
+non_goals = ["No change to generated source, table format, lexer selection, public API or support tier. The time that rustc spends on the generated source is a separate change."]
+return_conditions = ["Replay the LR(1) reference tests when state construction changes, and compare generated sources byte for byte when the state merge or table layout changes."]
+owned_seams = ["glr-core/src/canonical.rs", "tool/src/pure_rust_builder/format.rs"]
+shared_seams = [
+    "CHANGELOG.md",
+    "glr-core/src/automaton/mod.rs",
+    "glr-core/src/first_follow.rs",
+    "glr-core/src/lib.rs",
+    "glr-core/src/lr_items.rs",
+    "glr-core/tests/lr1_fixed_point.rs",
+    "tablegen/src/abi_builder/parse_tables.rs",
+    "tablegen/src/compress/state_merge.rs",
+    "tool/src/pure_rust_builder.rs",
+    "tool/src/pure_rust_builder/build_pipeline.rs",
+]
+forbidden_seams = ["runtime/src", "ir/src", "grammars", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

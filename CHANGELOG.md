@@ -55,6 +55,8 @@ for publication and install verification.
 - **Friendly ABI aliases** for TS-prefixed runtime types and node-types field cardinality derived from grammar structure (#871, #1055, #1032)
 
 ### Changed
+- Build scripts generate parsers for large grammars in about half the time.
+  The generated source is the same (#876).
 - Build scripts now write [diagnostic logs](./tool/README.md#inspect-a-build)
   only when `ADZE_DEBUG_FILE` is `1` or `true`. Look for `adze-debug-*.log`
   in Cargo's `OUT_DIR`. Scripts that read `adze_debug.txt` in the project

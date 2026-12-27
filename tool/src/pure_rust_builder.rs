@@ -70,6 +70,7 @@ macro_rules! debug_file_writeln {
 
 mod build_pipeline;
 mod declared_inline;
+mod format;
 mod vector_fields;
 
 pub(crate) fn parser_file_name(grammar: &str) -> String {
