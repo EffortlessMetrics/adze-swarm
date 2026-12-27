@@ -18,8 +18,8 @@
 ///
 /// ## Implementation
 ///
-/// - Reads only the results of the latest `cargo xtask bench`, and only if that
-///   whole command succeeded. Criterion writes results as it goes and never
+/// - Reads only the results of the latest `cargo xtask bench`, and only if all
+///   its benchmarks finished. Criterion writes results as it goes and never
 ///   removes those of benchmarks that a later run leaves out.
 /// - Finds results and baselines from the workspace root, not the current
 ///   directory
@@ -38,8 +38,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
-/// Results of the latest successful `cargo xtask bench`, under the workspace
-/// root. Only that command writes here.
+/// Results of the latest `cargo xtask bench` whose benchmarks all finished,
+/// under the workspace root. Only that command writes here.
 const RESULTS_DIR: &str = "target/xtask-criterion";
 
 fn results_dir(root: &Path) -> PathBuf {
@@ -661,6 +661,15 @@ mod tests {
         assert!(!baseline_path(root.path(), "partial").exists());
         let left = std::fs::read_dir(root.path().join("target")).unwrap();
         assert_eq!(left.count(), 0, "the failed run's directory is removed");
+    }
+
+    #[test]
+    fn test_complete_results_survive_a_failed_baseline_write() {
+        let root = tempfile::tempdir().unwrap();
+        record_results(root.path(), |dir| write_results(dir, &[("parse", 100.0)])).unwrap();
+        assert!(save_baseline(root.path(), "no-such-directory/saved").is_err());
+        save_baseline(root.path(), "saved").unwrap();
+        compare_baseline(root.path(), "saved", 5.0).unwrap();
     }
 
     #[test]
