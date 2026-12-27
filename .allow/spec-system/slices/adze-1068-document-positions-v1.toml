@@ -8,10 +8,11 @@ claim_boundary = "Share one temporary source line index across native document d
 non_goals = ["No new position units, retained index, incremental identity, API, parser selection, performance threshold or support tier."]
 return_conditions = ["Repeat generated LR, streaming GLR, position and flat construction tests when diagnostic conversion, document assembly, indexing or storage changes."]
 owned_seams = [
-    "runtime/src/document/source_position.rs",
-    "runtime/src/document/tree_builder/tests/phases.rs",
+    ".allow/spec-system/slices/adze-1068-document-positions-v1.toml",
 ]
 shared_seams = [
+    "runtime/src/document/source_position.rs",
+    "runtime/src/document/tree_builder/tests/phases.rs",
     ".allow/spec-system/slices/adze-896-native-dispatch-v1.toml",
     ".allow/spec-system/slices/adze-1467-vector-fields-v1.toml",
     "docs/reference/parser-engine-ownership.md",

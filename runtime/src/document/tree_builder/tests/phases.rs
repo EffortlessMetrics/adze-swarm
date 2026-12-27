@@ -40,7 +40,14 @@ fn flat_document_phases_preserve_one_index_and_shared_clone_storage() {
         for _ in 0..SAMPLES {
             let language = test_language();
             let (positions, index) = elapsed(|| SourceLineIndex::new(&source));
-            let (syntax, records) = elapsed(|| build_from_index(&root, &positions, &language, 0));
+            let (syntax, records) = elapsed(|| {
+                build_from_index(
+                    &SourceNodes::from_parse_node(&root),
+                    &positions,
+                    &language,
+                    0,
+                )
+            });
             assert_eq!(syntax.node_count(), EDGES + 1);
             assert_eq!(syntax.edge_count(), EDGES);
             let document = AdzeDocument::from_parse_result_with_built_parts(

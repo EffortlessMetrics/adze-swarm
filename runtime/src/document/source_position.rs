@@ -124,7 +124,27 @@ impl SourceLineIndex {
 
     pub(crate) fn point(&self, byte: usize) -> DocumentPoint {
         let end = byte.min(self.source_len);
-        let row = self.line_starts.partition_point(|&start| start <= end);
+        self.point_in_row(end, self.row(end))
+    }
+
+    fn row(&self, end: usize) -> usize {
+        self.line_starts.partition_point(|&start| start <= end)
+    }
+
+    /// The same as `row`, but first tries the row in `near` and the next one.
+    fn row_near(&self, end: usize, near: usize) -> usize {
+        let holds = |row: usize| {
+            row.checked_sub(1)
+                .is_none_or(|previous| self.line_starts.get(previous).is_some_and(|s| *s <= end))
+                && self.line_starts.get(row).is_none_or(|next| *next > end)
+        };
+        [near, near.saturating_add(1)]
+            .into_iter()
+            .find(|&row| holds(row))
+            .unwrap_or_else(|| self.row(end))
+    }
+
+    fn point_in_row(&self, end: usize, row: usize) -> DocumentPoint {
         let line_start = row
             .checked_sub(1)
             .and_then(|previous| self.line_starts.get(previous))
@@ -133,6 +153,18 @@ impl SourceLineIndex {
         DocumentPoint {
             row: saturating_position(row),
             column: saturating_position(end - line_start),
+        }
+    }
+
+    /// The same as `point_range`, for ranges visited roughly in source order.
+    /// `near` is any row to try first and becomes the row of the range's start.
+    pub(crate) fn point_range_near(&self, range: Range<usize>, near: &mut usize) -> PointRange {
+        let start = range.start.min(self.source_len);
+        let end = range.end.min(self.source_len);
+        *near = self.row_near(start, *near);
+        PointRange {
+            start: self.point_in_row(start, *near),
+            end: self.point_in_row(end, self.row_near(end, *near)),
         }
     }
 
@@ -151,6 +183,27 @@ fn saturating_position(value: usize) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_nearby_row_never_changes_a_point() {
+        for source in ["", "a", "\n", "ab\n\n\ncd\ne", "a\r\n\u{e9}\n\n"] {
+            let index = SourceLineIndex::new(source);
+            let bytes = 0..source.len() + 3;
+            for start in bytes.clone() {
+                for end in bytes.clone() {
+                    for near in [0, 1, 2, 3, 4, 5, 6, 7, usize::MAX] {
+                        let mut row = near;
+                        assert_eq!(
+                            index.point_range_near(start..end, &mut row),
+                            index.point_range(start..end),
+                            "{source:?} {start}..{end} near {near}"
+                        );
+                        assert_eq!(row, index.point(start).row as usize);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn test_line_index_literal_offsets_preserve_byte_column_contract() {
