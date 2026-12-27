@@ -1,0 +1,271 @@
+// Compiled verbatim in the native and both Tree-sitter consumers. One field
+// has a label that is also the Rust name of another field.
+
+// The alias emitted for the single token is also the helper name for
+// the second field of A. Only A has two mandatory children.
+#[adze::grammar("alias_case")]
+mod alias_case {
+    #[adze::language]
+    #[allow(non_camel_case_types)]
+    #[derive(Debug, PartialEq)]
+    pub enum Pick {
+        A {
+            #[adze::leaf(text = "#")]
+            head: (),
+            #[adze::leaf(text = "+")]
+            sign: (),
+        },
+        A_sign(
+            #[adze::field("sign")]
+            #[adze::leaf(pattern = "[a-z]+", transform = |v| v.to_string())]
+            String,
+        ),
+    }
+}
+
+#[adze::grammar("mixed_labels")]
+mod mixed_labels {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub struct Pair {
+        #[adze::leaf(text = "#")]
+        pub value: (),
+        #[adze::field("value")]
+        #[adze::leaf(text = "#")]
+        pub second: (),
+    }
+}
+
+#[adze::grammar("mixed_choice")]
+mod mixed_choice {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub enum Pick {
+        Left {
+            #[adze::leaf(text = "#")]
+            value: (),
+            #[adze::field("value")]
+            #[adze::leaf(text = "+")]
+            plus: (),
+        },
+        Right {
+            #[adze::field("value")]
+            #[adze::leaf(text = "@")]
+            at: (),
+            #[adze::leaf(text = "-")]
+            value: (),
+        },
+    }
+}
+
+#[adze::grammar("mixed_reference")]
+mod mixed_reference {
+    #[derive(Debug, PartialEq)]
+    pub struct Tail(#[adze::leaf(text = "!")] pub ());
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub struct Row {
+        #[adze::leaf(text = "#")]
+        pub value: (),
+        #[adze::field("value")]
+        pub second: Tail,
+        #[adze::leaf(text = "+")]
+        pub value_0: (),
+    }
+}
+
+#[adze::grammar("span_opt")]
+mod span_opt {
+    use adze::Spanned;
+    #[adze::language]
+    #[derive(Debug)]
+    pub struct Row {
+        #[adze::leaf(text = "#")]
+        pub start: (),
+        #[adze::field("v")]
+        #[adze::leaf(text="x",transform=|s| s.to_string())]
+        pub opt: Spanned<Option<String>>,
+        #[adze::leaf(text = "@")]
+        pub middle: Option<()>,
+        #[adze::field("v")]
+        #[adze::leaf(text = "!")]
+        pub end: (),
+    }
+    #[adze::extra]
+    pub struct Note(#[adze::leaf(text = "~")] ());
+}
+
+// A reference creates only its Vec container, not a token named "value".
+#[adze::grammar("vec_reference")]
+mod vec_reference {
+    #[derive(Debug, PartialEq)]
+    pub struct Tail(#[adze::leaf(text = "!")] pub ());
+
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub struct Row {
+        #[adze::leaf(text = "#")]
+        pub value: (),
+        #[adze::field("value")]
+        #[adze::repeat(non_empty = true)]
+        pub many: Vec<Tail>,
+        #[adze::leaf(text = "+")]
+        pub value_1_vec_contents: (),
+    }
+}
+
+thread_local! {
+    static OPTIONAL_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn optional_text(s: &str) -> String {
+    OPTIONAL_CALLS.set(OPTIONAL_CALLS.get() + 1);
+    s.to_string()
+}
+
+#[adze::grammar("absent_matcher")]
+mod absent_matcher {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub enum Pick {
+        A {
+            #[adze::leaf(text = "x", transform = |s| super::optional_text(s))]
+            value: Option<String>,
+            #[adze::field("value")]
+            #[adze::leaf(text = "!")]
+            end: (),
+        },
+        B(#[adze::leaf(text = "~")] ()),
+    }
+}
+
+// Two parts that can be absent refer to declared types.
+#[adze::grammar("absent_parts")]
+mod absent_parts {
+    #[derive(Debug, PartialEq)]
+    pub struct Tail(#[adze::leaf(text = "!")] pub ());
+
+    #[derive(Debug, PartialEq)]
+    pub struct Step(#[adze::leaf(text = "x")] pub ());
+
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub struct Row {
+        #[adze::field("value")]
+        pub tail: Option<Tail>,
+        #[adze::field("value")]
+        pub steps: Vec<Step>,
+        #[adze::leaf(pattern = "[0-9]+", transform = |s| s.parse().unwrap())]
+        pub value: u8,
+    }
+}
+
+#[cfg(test)]
+mod label_tests {
+    #[test]
+    fn reference_does_not_occupy_a_helper_name() {
+        use super::mixed_reference::{Row, Tail, parse};
+        assert_eq!(
+            parse("#!+").unwrap(),
+            Row {
+                value: (),
+                second: Tail(()),
+                value_0: ()
+            }
+        );
+    }
+
+    #[test]
+    fn suffix_alias_requires_the_whole_arm() {
+        use super::alias_case::{Pick, parse};
+        assert_eq!(parse("#+").unwrap(), Pick::A { head: (), sign: () });
+        assert_eq!(parse("x").unwrap(), Pick::A_sign("x".into()));
+    }
+
+    #[test]
+    fn explicit_label_can_repeat_a_rust_identifier() {
+        use super::mixed_labels::{Pair, parse};
+        assert_eq!(
+            parse("##").unwrap(),
+            Pair {
+                value: (),
+                second: ()
+            }
+        );
+    }
+
+    #[test]
+    fn repeated_matchers_have_positional_helpers_in_both_orders() {
+        use super::mixed_choice::{Pick, parse};
+        assert_eq!(
+            parse("#+").unwrap(),
+            Pick::Left {
+                value: (),
+                plus: ()
+            }
+        );
+        assert_eq!(parse("@-").unwrap(), Pick::Right { at: (), value: () });
+    }
+
+    #[test]
+    fn absent_optional_spans_start_after_the_last_extra() {
+        use super::span_opt::parse;
+        for (source, start, value) in [
+            ("#@!", 1, None),
+            ("#~x@!", 2, Some("x")),
+            ("#~@!", 2, None),
+            ("#~~@!", 3, None),
+            ("#~!", 2, None),
+            ("#~~!", 3, None),
+            ("#~x!", 2, Some("x")),
+        ] {
+            let row = parse(source).unwrap();
+            assert_eq!(row.opt.value.as_deref(), value, "{source}");
+            let end = start + usize::from(value.is_some());
+            assert_eq!(row.opt.span, (start, end), "{source}");
+        }
+    }
+
+    #[test]
+    fn vector_retains_its_disjoint_helper() {
+        use super::vec_reference::{Row, Tail, parse};
+        for (source, many) in [("#!+", vec![Tail(())]), ("#!!+", vec![Tail(()), Tail(())])] {
+            assert_eq!(
+                parse(source).unwrap(),
+                Row {
+                    value: (),
+                    many,
+                    value_1_vec_contents: (),
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn absent_optional_does_not_convert_the_later_field() {
+        use super::OPTIONAL_CALLS;
+        use super::absent_matcher::{Pick, parse};
+        for (source, value) in [("!", None), ("x!", Some("x".to_string()))] {
+            OPTIONAL_CALLS.set(0);
+            let actual = parse(source).unwrap();
+            assert_eq!(OPTIONAL_CALLS.get(), usize::from(value.is_some()));
+            assert_eq!(actual, Pick::A { value, end: () });
+        }
+        OPTIONAL_CALLS.set(0);
+        assert!(parse("x?").is_err());
+        assert_eq!(OPTIONAL_CALLS.get(), 0);
+    }
+
+    #[test]
+    fn absent_references_leave_the_later_field_alone() {
+        use super::absent_parts::{Row, Step, Tail, parse};
+        for (source, tail, steps) in [("7", 0, 0), ("!7", 1, 0), ("xx7", 0, 2), ("!x7", 1, 1)] {
+            let expected = Row {
+                tail: (tail == 1).then_some(Tail(())),
+                steps: (0..steps).map(|_| Step(())).collect(),
+                value: 7,
+            };
+            assert_eq!(parse(source).unwrap(), expected, "{source}");
+        }
+    }
+}

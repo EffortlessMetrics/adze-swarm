@@ -27,6 +27,25 @@ struct LexicalExpansion {
     trailing_elements: Vec<(Value, Type)>,
 }
 
+/// Add a generated rule. Two declarations can produce the same name, and the
+/// second would then silently change what the first one parses. A root type
+/// named `source_file` takes the place of the entry that refers to it.
+fn insert_rule(rules: &mut Map<String, Value>, name: String, body: Value) -> ToolResult<()> {
+    let entry = json!({ "type": "SYMBOL", "name": name });
+    if rules
+        .get(&name)
+        .is_some_and(|existing| *existing != body && *existing != entry)
+    {
+        return Err(ToolError::GrammarValidation {
+            reason: format!(
+                "two declarations need a rule named '{name}'. Rename the type, variant, field or label that leads to it"
+            ),
+        });
+    }
+    rules.insert(name, body);
+    Ok(())
+}
+
 fn record_wrapper_token_relation(lexical: &mut LexicalExpansion, wrapper: &str, token: &str) {
     lexical
         .wrappers
@@ -399,13 +418,14 @@ fn gen_field(
                     return Err(syn::Error::new(s.span(), "empty pattern in #[adze::leaf]").into());
                 }
 
-                out.insert(
+                insert_rule(
+                    out,
                     path.clone(),
                     json!({
                         "type": "PATTERN",
                         "value": s.value(),
                     }),
-                );
+                )?;
                 record_wrapper_token_relation(
                     lexical,
                     &path,
@@ -430,13 +450,14 @@ fn gen_field(
                 // Allow empty strings for now - they may be used in some grammars
                 // to avoid the EmptyString error
 
-                out.insert(
+                insert_rule(
+                    out,
                     path.clone(),
                     json!({
                         "type": "STRING",
                         "value": s.value(),
                     }),
-                );
+                )?;
                 record_wrapper_token_relation(lexical, &path, &s.value());
 
                 Ok((
@@ -709,7 +730,7 @@ fn gen_field(
                     })?;
             contents.insert("adze_vector".to_owned(), origin);
         }
-        out.insert(contents_ident.clone(), vec_contents);
+        insert_rule(out, contents_ident.clone(), vec_contents)?;
 
         // Return a reference to the named rule
         // If the Vec can be empty, wrap in CHOICE to make it optional
@@ -1055,24 +1076,6 @@ fn type_name(ty: &Type) -> Option<String> {
     }
 }
 
-/// Declared field labels bound more than once by one constructor.
-///
-/// Each occurrence still binds its own child, so a shared helper symbol would
-/// let the later definition overwrite the earlier one in the generated rule
-/// map and leave every `FIELD` pointing at the survivor (#1467).
-fn repeated_field_labels(fields: &Fields) -> Vec<String> {
-    let mut counts: HashMap<String, usize> = HashMap::new();
-    for field in fields.iter().filter(|field| !is_skipped_field(field)) {
-        if let Ok(Some(label)) = declared_field_name(&field.attrs) {
-            *counts.entry(label).or_default() += 1;
-        }
-    }
-    counts
-        .into_iter()
-        .filter_map(|(label, count)| (count > 1).then_some(label))
-        .collect()
-}
-
 /// Refuse a container that names no inner type, such as `Vec<>` or `Box<'a>`.
 ///
 /// Rust parses these. The type helpers return them unchanged, so a field with
@@ -1229,7 +1232,7 @@ fn gen_struct_or_variant(
                         return inline_leaf(pattern_rule);
                     } else {
                         // Not inline: create named rule
-                        out.insert(path.clone(), named_leaf(pattern_rule));
+                        insert_rule(out, path.clone(), named_leaf(pattern_rule))?;
                         record_wrapper_token_relation(
                             lexical,
                             &path,
@@ -1255,7 +1258,7 @@ fn gen_struct_or_variant(
                     return inline_leaf(string_rule);
                 } else {
                     // Not inline: create named rule
-                    out.insert(path.clone(), named_leaf(string_rule));
+                    insert_rule(out, path.clone(), named_leaf(string_rule))?;
                     record_wrapper_token_relation(lexical, &path, &s.value());
                     return Ok(None);
                 }
@@ -1306,7 +1309,7 @@ fn gen_struct_or_variant(
         })
     }
 
-    let repeated_labels = repeated_field_labels(&fields);
+    let helpers = generated_field_helpers(&path, &fields, has_precedence)?;
     let children = fields
         .iter()
         .enumerate()
@@ -1368,15 +1371,11 @@ fn gen_struct_or_variant(
                             })
                     });
 
-                    // A repeated declared label keeps its FIELD name on every
+                    // A repeated label keeps its FIELD name on every
                     // occurrence but needs its own helper symbol, selected by
                     // the constructor position so neither definition replaces
                     // the other in `out`.
-                    let symbol_ident = if repeated_labels.contains(&ident_str) {
-                        format!("{ident_str}_{i}")
-                    } else {
-                        ident_str.clone()
-                    };
+                    let symbol_ident = helpers.get(&i).unwrap_or(&ident_str).clone();
 
                     // Only #[adze::skip] removes a field. Dropping an error
                     // here would generate a different, shorter production.
@@ -1477,7 +1476,7 @@ fn gen_struct_or_variant(
     if inline {
         Ok(Some(rule))
     } else {
-        out.insert(path, rule);
+        insert_rule(out, path, rule)?;
         Ok(None) // Return None for non-single-leaf variants
     }
 }
@@ -1864,7 +1863,7 @@ fn expand_module(
                 });
 
                 // Insert the CHOICE rule directly (no hidden indirection)
-                rules_map.insert(e.ident.to_string(), rule);
+                insert_rule(&mut rules_map, e.ident.to_string(), rule)?;
 
                 (e.ident.to_string(), e.attrs.clone())
             }
