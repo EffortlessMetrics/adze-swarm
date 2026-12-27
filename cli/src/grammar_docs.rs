@@ -54,9 +54,14 @@ fn entry(name: &str, text: &str, out: &mut String) {
     if is_blank(text) {
         return;
     }
-    out.push_str(&format!("- `{name}`: "));
-    for (index, line) in text.trim_matches('\n').lines().enumerate() {
-        if index != 0 {
+    let text = text.trim_matches('\n');
+    // Code fences, headings and other blocks have to start their own line.
+    let inline = text.starts_with(|c: char| c.is_alphanumeric() || "`*_\"'([".contains(c))
+        && !text.starts_with("```")
+        && !text.starts_with("* ");
+    out.push_str(&format!("- `{name}`:{}", if inline { " " } else { "\n" }));
+    for (index, line) in text.lines().enumerate() {
+        if index != 0 || !inline {
             out.push('\n');
             if !line.is_empty() {
                 out.push_str("  ");
@@ -85,6 +90,11 @@ fn document(module: &syn::ItemMod) -> String {
                 }
                 (&item.ident, &item.attrs)
             }
+            // Helpers inside the module can explain what a leaf converts to.
+            syn::Item::Fn(item) => (&item.sig.ident, &item.attrs),
+            syn::Item::Const(item) => (&item.ident, &item.attrs),
+            syn::Item::Static(item) => (&item.ident, &item.attrs),
+            syn::Item::Type(item) => (&item.ident, &item.attrs),
             _ => continue,
         };
         let about = comments(attrs);

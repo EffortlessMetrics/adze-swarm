@@ -199,7 +199,7 @@ adze doc src/grammar.rs
 adze doc src/lib.rs --output docs/grammar.md
 ```
 
-Each documented struct or enum gets a heading with its name, followed by a
+Each documented item gets a heading with its name, followed by a
 list of its documented variants and fields. The first command prints
 Markdown to stdout. The second follows the
 modules in `src/lib.rs` and creates the `docs` directory if needed. Use a

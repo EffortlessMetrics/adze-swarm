@@ -192,6 +192,9 @@ pub mod grammar {
             #[adze::leaf(pattern = "[0-9]+")] String,
         ),
         Line {
+            /// ```text
+            /// l12
+            /// ```
             /// Never negative.
             #[adze::leaf(pattern = "l[0-9]+")]
             r#type: String,
@@ -202,6 +205,9 @@ pub mod grammar {
         #[adze::leaf(text = "u")]
         _u: (),
     }
+
+    /// The longest side.
+    pub const LIMIT: u32 = 99;
 
     /// Skipped between tokens.
     #[adze::extra]
@@ -218,7 +224,7 @@ pub mod grammar {
         .assert()
         .success()
         .stdout(
-            "# Grammar Documentation\n\n### `Shape`\n\n- `Square`: A square.\n- `Square.1`: The side in millimetres.\n- `Line.type`: Never negative.\n\n### `Space`\n\nSkipped between tokens.\n",
+            "# Grammar Documentation\n\n### `Shape`\n\n- `Square`: A square.\n- `Square.1`: The side in millimetres.\n- `Line.type`:\n\n  ```text\n  l12\n  ```\n  Never negative.\n\n### `LIMIT`\n\nThe longest side.\n\n### `Space`\n\nSkipped between tokens.\n",
         );
 }
 
