@@ -428,7 +428,7 @@ fn check_roles(document: &Value) -> Result<()> {
         bail!("`rules` must be an object");
     }
     let rows = |role: &str| match document.get(role) {
-        None => Ok(&[][..]),
+        None => Ok(Default::default()),
         Some(Value::Array(rows)) => Ok(rows.as_slice()),
         Some(_) => bail!("`{role}` must be an array"),
     };
