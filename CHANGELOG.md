@@ -76,6 +76,11 @@ for publication and install verification.
   shows when to use a typed value or a syntax document. Run the recipes with
   `just cookbook` from the checkout (#1581, #1588).
 - **Streaming GLR runtime**: generated internal lexers and external scanners adapted to the streaming driver, conflicted parses routed through it, and the fixed pretokenization bridge removed from the supported path (#889–#892, #921, #922, #932, #954–#962)
+- `#[adze::prec_dynamic(n)]` scores a rule so the GLR parser can choose
+  between complete readings of ambiguous input. See
+  [Set and test operator precedence](./docs/how-to/handle-precedence.md#prefer-one-reading-of-ambiguous-input)
+  (#876). Where the importer keeps `prec.dynamic`, it now scores the rule. It no longer
+  resolves a conflict during generation, so such a grammar can need `glr`.
 - **Explicit document outcome**: generated `parse_document` reports Complete/Recovered/Failed, with direct flat-record traversal, sibling access, and construction validation (#1036, #1094)
 - **Fallible leaf transforms**: `try_transform` extraction with structured conversion diagnostics and invalid-leaf failures that never call the converter (#864, #1045, #1082, #1085)
 - **Release graph authority**: explicit Cargo publish metadata, a package-policy checker, and the generated ledger-selected release crate graph consumed by release tooling (#855, #904–#908)
@@ -122,6 +127,12 @@ for publication and install verification.
   token, such as `a[i]`, `f(x)` and `a ? b : c`. Regenerated parsers can
   group these differently. Check grammars that worked around the old
   grouping (#876).
+- A declared level also applies when the operator is inside its own struct or
+  enum. `Binary(Expr, Operator, Expr)` with `prec_left` used to group
+  `a - b - c` from the right (#876).
+- Generated builds warn when no level decides which operator takes a shared
+  operand, and when a level is on a rule that is only one token. See
+  [Choose a grouping](./docs/how-to/handle-precedence.md#choose-a-grouping) (#876).
 - Long lines no longer exhaust memory, time or the call stack. Reparsing with
   a previous tree stopped copying the subtree of every node, tree walkers for
   the pure-Rust runtime no longer recurse, and documents with many errors relate them to nodes in one
@@ -146,6 +157,8 @@ for publication and install verification.
   sibling modules. After the first successful build, a grammar error leaves
   the previous parser in place and the watcher running. `adze doc` follows
   Rust modules from the crate root (#1535, #1580).
+- A precedence level above 32767 is now an error in the native generator. It
+  used to wrap to a negative level and could reverse the grouping (#876).
 - `adze parse` shows the cause of grammar and offline dependency errors
   when Cargo reports them. The
   [`--verbose` flag](./cli/README.md#command-reference) sends debug logs to
@@ -162,6 +175,23 @@ for publication and install verification.
 - **Delimited repetitions**: multi-element separator lists (for example `alpha, beta, gamma`) generate tables and extract exact items instead of being rejected at the first delimiter (#1095)
 - **Nested grammar semantics**: nested grammar.js constructs keep their admitted semantics in conversion, and unsupported constructs such as `ALIAS` are rejected explicitly instead of being silently dropped (#1076)
 - **ABI safety**: generated ABI construction rejects right-hand sides longer than the child-count limit instead of silently truncating them (#1077)
+- `glr_query` predicates compare source text. They used to compare symbol
+  IDs, so `#eq?` held for any two nodes of the same kind. Call
+  `QueryCursor::matches_with_source`. `matches` has no source and now finds
+  nothing for a pattern with a predicate. The parser also accepts `#not-eq?`,
+  `#not-match?` and `#any-of?`, and refuses an invalid regex. Regexes must
+  match the whole text, as in document queries (#897).
+- The `glr_query` parser accepts non-ASCII text. Error positions are byte offsets.
+- A `glr_query` match no longer includes captures from branches the matcher tried
+  and gave up on (#897).
+- `GLRNode::parent`, `GLRNode::field_name` and `GLRTreeCursor::field_name`
+  return the parent and field instead of always `None` (#897).
+- `ConflictAnalyzer::analyze_table` counts the conflicts in the table instead
+  of always reporting zero (#897).
+- `adze_tablegen::LanguageBuilder::generate_language_code` emits a
+  `language()` that returns the language instead of a null pointer. A grammar or table
+  it cannot use becomes a `compile_error!` with the reason (#897).
+- `adze-gen info --node-types` prints the generated node types (#897).
 - **Bool leaf variants**: variant-level `#[adze::leaf(text = "true")]` variants extract by token kind instead of panicking during enum-variant determination (#1107)
 - **Parse-error diagnostics**: GLR CSV parse errors report expected tokens and distinct multi-error diagnostics, and a trailing list delimiter is reported at the delimiter itself (#1097)
 - **CLI build/init**: `adze build` works outside a Cargo build script (no undocumented `OUT_DIR` requirement), `adze-gen init` is retired and points users to `adze init`, and `adze parse` failures surface the runner's root cause instead of an opaque exit code (#1079, #1080, #1099)
@@ -177,7 +207,7 @@ for publication and install verification.
   from the checkout and parses its sample program.
 
 ### Known limitations
-- Nested grammar support is bounded: `ALIAS` is rejected rather than implemented, and dynamic precedence (`PREC_DYNAMIC`) is approximated (#1076).
+- Nested grammar support is bounded: `ALIAS` is rejected rather than implemented, and dynamic precedence (`PREC_DYNAMIC`) is kept on a whole rule and on members of a nested choice, and dropped elsewhere (#1076).
 - Unit leaf variants (for example a keyword-only enum variant) still have no token-root extraction; variant-level leaves with fields are supported (#1107).
 - Check the [Linux and Windows installation results](https://github.com/EffortlessMetrics/adze-swarm/issues/880)
   for the exact candidate. A local registry rehearsal only covers the tested revision.

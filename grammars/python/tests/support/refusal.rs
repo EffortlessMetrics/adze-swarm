@@ -128,8 +128,8 @@ fn long_expression_never_returns_a_complete_prefix_or_typed_value() {
     let error = syntax.downcast_ref::<ParseError>().unwrap();
     let document = selected(|| py::parse_document(source)).unwrap();
     assert_eq!(document.source_bytes(), source.as_bytes());
-    // Both engines finish the 50-operand sum on the first line. They stop at
-    // the comprehension, which the grammar still lacks.
+    // Both engines group the long chain and stop at the first comprehension,
+    // which the grammar still lacks.
     let outcome = match engine_dispatch_for_language(get_language()) {
         EngineDispatch::StreamingGlr => ParseOutcome::Failed,
         _ => ParseOutcome::Recovered,
