@@ -351,6 +351,7 @@ fn queries_return_every_match_that_upstream_does() {
         "(row (p) @x (q)? @y)",
         "(row (p)? @x . (q) @y)",
         "(row (q (p)? @inner) @outer)",
+        "(row (p)? @head (p)+ @x (q) @y)",
         // A run holds neighbours only, and the first run that fits wins.
         "(row (p)+ @x)",
         "(row (p)+ @x (q) @y)",
@@ -360,6 +361,7 @@ fn queries_return_every_match_that_upstream_does() {
         // A predicate checks every match, not only the first.
         "((row (p) @x (q) @y) (#eq? @y \"b\"))",
         "((row (q) @y) (#eq? @y \"b\"))",
+        "((row (q))) @row",
         "((row (p) @x . (q) @y) (#match? @y \"^.a+.$\"))",
         // Ambiguous input on which both parsers choose the same tree.
         "(expr (expr) @x)",
@@ -394,11 +396,11 @@ fn queries_return_every_match_that_upstream_does() {
     assert!(unused.is_empty(), "never matched: {unused:?}");
 }
 
-/// Anchored patterns that upstream answers differently. Adze returns what
-/// the pattern says. `docs/reference/query-compatibility.md` lists them.
+/// Patterns that upstream answers differently. Adze returns what the pattern
+/// says. `docs/reference/query-compatibility.md` lists them.
 #[test]
-fn anchor_differences_are_the_recorded_ones() {
-    let expected: [(&str, &str, &[usize], &[usize]); 3] = [
+fn query_differences_are_the_recorded_ones() {
+    let expected: [(&str, &str, &[usize], &[usize]); 5] = [
         // Without the optional child, the leading anchor holds the next one.
         // Upstream drops the anchor with the child.
         ("aaa", "(row . (q)? (p) @y)", &[0], &[0, 1, 2]),
@@ -406,6 +408,10 @@ fn anchor_differences_are_the_recorded_ones() {
         ("a,a,b", "(row (p) . (q) @y)", &[4], &[]),
         // A run before an anchor. Upstream tries only the first run.
         ("a,a,b", "(row (p)+ . (q) @y)", &[4], &[]),
+        // The second `q` has no `p`, so its match only repeats `@row`.
+        // Upstream drops that one if it comes before the longer matches.
+        ("a[aa]ab", "(row (q (p)? @inner)) @row", &[2, 3], &[2, 3, 0]),
+        ("b[aa]", "(row (q (p)? @inner)) @row", &[2, 3], &[2, 3]),
     ];
     let mut checked = 0;
     each_input(|case| {

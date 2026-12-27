@@ -512,6 +512,8 @@ fn every_child_that_fits_gives_a_match() {
 fn a_group_holds_one_pattern_and_its_predicates() {
     let grouped = "((Expr_Add (Expr) @side) @sum (#eq? @side \"2\"))";
     assert_eq!(matched_texts("1+2", grouped), [["2", "1+2"]]);
+    // A capture after the group names the pattern in it.
+    assert_eq!(matched_texts("1+2", "((Expr_Add)) @sum"), [["1+2"]]);
     // Two groups are two patterns.
     let both = "((Expr_Add) @sum (#eq? @sum \"3\")) ( (Expr_Add) @sum ; note\n )";
     assert_eq!(matched_texts("1+2", both), [["1+2"]]);
@@ -522,6 +524,7 @@ fn a_group_holds_one_pattern_and_its_predicates() {
         ("((Expr) @a", 10),
         ("(((Expr) @a))", 2),
         ("((#eq? @a \"1\"))", 1),
+        ("((Expr) @a) @b", 12),
     ] {
         match compile_query_for_document(pattern, &document) {
             Err(DocumentQueryError::Query(QueryError::SyntaxError { position, .. })) => {
@@ -530,4 +533,35 @@ fn a_group_holds_one_pattern_and_its_predicates() {
             other => panic!("{pattern}: {other:?}"),
         }
     }
+}
+
+#[test]
+fn every_pair_of_a_long_row_is_refused_but_neighbours_are_not() {
+    let count = 2_100;
+    let source = format!("{{{}}}", vec![r#""k":1"#; count].join(","));
+    let document = adze_example::json_like::grammar::parse_document(&source).unwrap();
+    let run = |pattern| {
+        let query = compile_query_for_document(pattern, &document).unwrap();
+        query.matches_document(&document)
+    };
+    let pairs = run("(Object entries: (Entry) @a entries: (Entry) @b)").unwrap_err();
+    assert_eq!(pairs, QuerySchemaError::TooManyMatches { limit: 4_194_304 });
+    let neighbours = run("(Object entries: (Entry) @a . entries: (Entry) @b)").unwrap();
+    assert_eq!(neighbours.len(), count - 1);
+}
+
+#[test]
+fn neighbours_without_captures_do_not_multiply_the_list() {
+    // One entry for each pair of neighbours and later entry would pass the
+    // limit, while only the last capture tells matches apart.
+    let count = 3_000;
+    let source = format!("{{{}}}", vec![r#""k":1"#; count].join(","));
+    let document = adze_example::json_like::grammar::parse_document(&source).unwrap();
+    let query = compile_query_for_document(
+        "(Object entries: (Entry) . entries: (Entry) entries: (Entry) @hit)",
+        &document,
+    )
+    .unwrap();
+    let matches = query.matches_document(&document).unwrap();
+    assert_eq!(matches.len(), count - 2);
 }

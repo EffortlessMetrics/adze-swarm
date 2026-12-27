@@ -72,13 +72,20 @@ then test each match on its own.
 
 - `(row (p) @x)` gives one match for each `p` child.
 - `(row (p) @x (p) @y)` gives one match for each pair in source order, so
-  1,000 children give 499,500 matches. `matches_document` returns them all in
-  one list. On long rows, write an anchor (`(p) @x . (p) @y`), use fields, or
-  capture one child and compare in your own code.
+  1,000 children give 499,500 matches.
+- One run lists at most 4,194,304 captured nodes beyond the first match of each
+  pattern and node. That is every pair of about 2,000 children. Past the limit,
+  the checked calls return `QuerySchemaError::TooManyMatches`. The unchecked
+  calls and the `ParseNode` matchers cannot return an error. They log a warning
+  and return the matches found so far. On long rows, write an anchor
+  (`(p) @x . (p) @y`), use fields, or capture one child and compare in your own
+  code. A predicate does not help, because it runs on the listed matches.
 - Children without a capture do not add matches.
 - An optional or repeated child can be left out. A match whose captures all
   appear in another match of the same node is dropped, so the longest one
-  remains.
+  remains. Tree-sitter does the same, but can keep a shorter match that it
+  finds after a longer one. For `(row (q (p)? @inner)) @row`, a second `q`
+  without a `p` gives it an extra match with only `@row`.
 - When a repeated child has captures below it that fit in several ways, each
   repetition keeps the first way.
 
@@ -213,6 +220,7 @@ caller can tell a refusal from "nothing matched".
 | `SchemaMismatch` | same language name, different canonical field/child/subtype facts |
 | `UnknownKind` | a pattern symbol the document's language does not declare |
 | `KindMismatch` | the symbol id denotes another kind in the document |
+| `TooManyMatches` | the schema fits, but the pattern matches in [too many ways](#how-many-matches-a-pattern-gives) to list |
 
 Verification runs from the most specific check to the broadest: the language
 name, then each pattern's id-to-kind binding, then the canonical-facts digest.

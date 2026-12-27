@@ -7,7 +7,7 @@ const TESTS: [&str; 5] = [
     "compatibility_trees_repeat_the_selected_tree",
     "ties_differ_only_where_recorded",
     "queries_return_every_match_that_upstream_does",
-    "anchor_differences_are_the_recorded_ones",
+    "query_differences_are_the_recorded_ones",
 ];
 
 #[test]

@@ -207,7 +207,8 @@ On every input:
 - the projected and the direct compatibility trees equal the document's tree;
 - operators with declared levels give the same tree in both parsers;
 - where the trees are equal, both query engines return the same matches,
-  apart from the [listed anchor cases](query-compatibility.md#field-constraints-and-anchors).
+  apart from the [listed anchor cases](query-compatibility.md#field-constraints-and-anchors)
+  and [one kind of shorter match](query-compatibility.md#how-many-matches-a-pattern-gives).
 
 A tie is broken differently, on purpose. Adze compares the trees and takes the
 one with the smallest structure in source order, so the choice depends only on

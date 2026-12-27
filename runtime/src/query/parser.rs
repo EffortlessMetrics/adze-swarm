@@ -152,10 +152,13 @@ impl<'a> QueryParser<'a> {
                 self.skip_whitespace();
             }
 
-            if grouped && !self.consume_char(')') {
-                return Err(self.syntax_error(
-                    "Expected ')' to close group. A group holds one pattern and its predicates",
-                ));
+            if grouped {
+                if !self.consume_char(')') {
+                    return Err(self.syntax_error(
+                        "Expected ')' to close group. A group holds one pattern and its predicates",
+                    ));
+                }
+                self.parse_postfix_modifiers(&mut root, true)?;
             }
 
             patterns.push(Pattern {
