@@ -33,6 +33,13 @@ The change also applies to the `parser` re-export. It affects the default,
 native GLR, serialization and TS compatibility profiles. Generated
 `grammar::parse` and `grammar::parse_document` callers need no changes.
 
+## 0.10.0 change for `glr_query` predicates
+
+All six runtime profiles gain the experimental
+`glr_query::QueryCursor::matches_with_source` (#897). Predicates such as
+`#eq?` compare source text, so pass the parsed text to it. `matches` has no
+text, and a pattern with a predicate now matches nothing there.
+
 ## Stability Levels
 
 | Level | Meaning |
@@ -322,6 +329,7 @@ Proc-macro crate providing grammar definition attributes. All macros are pass-th
 | `#[adze::prec(n)]` | **Stable** | ✅ | ✅ |
 | `#[adze::prec_left(n)]` | **Stable** | ✅ | ✅ |
 | `#[adze::prec_right(n)]` | **Stable** | ✅ | ✅ |
+| `#[adze::prec_dynamic(n)]` | Unstable | ✅ | ✅ |
 | `#[adze::delimited(...)]` | **Stable** | ✅ | ✅ |
 | `#[adze::repeat(...)]` | **Stable** | ✅ | ✅ |
 | `#[adze::skip(value)]` | **Stable** | ✅ | ✅ |

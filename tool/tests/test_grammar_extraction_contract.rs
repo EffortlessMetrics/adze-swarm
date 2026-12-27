@@ -474,7 +474,6 @@ fn test_contract_precedence_handling() {
 // ==============================================================================
 
 #[test]
-#[ignore] // Will pass once inlining is implemented
 fn test_inlined_enum_matches_manual_grammar() {
     eprintln!("\n=== TDD TEST: Inlined Enum Matches Manual Grammar ===\n");
 
@@ -566,28 +565,41 @@ fn test_inlined_enum_matches_manual_grammar() {
 }
 
 #[test]
-#[ignore] // Will pass once no_inline attribute is implemented
 fn test_no_inline_attribute_preserves_intermediates() {
-    eprintln!("\n=== TDD TEST: no_inline Attribute Preserves Intermediates ===\n");
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("grammar.rs");
+    std::fs::write(
+        &source,
+        r##"
+#[adze::grammar("no_inline")]
+mod grammar {
+    #[adze::language]
+    pub enum Expr {
+        #[adze::no_inline]
+        Binary(
+            Box<Expr>,
+            #[adze::leaf(pattern = r"[-+*/]")] String,
+            Box<Expr>,
+        ),
+        Number(#[adze::leaf(pattern = r"\d+", transform = |v| v.parse().unwrap())] i32),
+    }
+}
+"##,
+    )
+    .unwrap();
 
-    // This test will use a grammar with #[adze::no_inline]
-    // For now, we document the expected behavior
+    let grammars = adze_tool::generate_grammars(&source).expect("Failed to extract grammar");
+    let rules = grammars[0]["rules"].as_object().unwrap();
 
-    eprintln!("Expected behavior:");
-    eprintln!("  enum Expr {{");
-    eprintln!("      #[adze::no_inline]");
-    eprintln!("      Binary(Box<Expr>, String, Box<Expr>),");
-    eprintln!("      Number(i32),");
-    eprintln!("  }}");
-    eprintln!();
-    eprintln!("Should generate:");
-    eprintln!("  Expr → Expr_Binary  (intermediate preserved)");
-    eprintln!("  Expr → NUMBER       (Number inlined - no no_inline)");
-    eprintln!("  Expr_Binary → Expr OP Expr");
-    eprintln!();
+    // The marked variant keeps its own node, the other one does not.
+    assert_eq!(rules["Expr_Binary"]["type"], "SEQ");
+    assert_eq!(rules["Expr_Binary"]["members"].as_array().unwrap().len(), 3);
+    assert!(!rules.contains_key("Expr_Number"));
 
-    // TODO: Create test grammar with no_inline once attribute is implemented
-    // For now, this documents the contract
+    let members = rules["Expr"]["members"].as_array().unwrap();
+    assert_eq!(members.len(), 2);
+    assert_eq!(members[0]["type"], "SYMBOL");
+    assert_eq!(members[0]["name"], "Expr_Binary");
 }
 
 #[test]
@@ -636,7 +648,6 @@ fn test_precedence_prevents_inlining() {
 }
 
 #[test]
-#[ignore] // Will pass once inlining logic handles this correctly
 fn test_inlining_preserves_field_structure() {
     eprintln!("\n=== TDD TEST: Inlining Preserves Field Structure ===\n");
 

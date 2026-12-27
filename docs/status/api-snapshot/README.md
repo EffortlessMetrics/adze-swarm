@@ -306,12 +306,12 @@ The Rust paths still compile and stay in the release inventory with a
 
 | Profile | Before | After |
 | --- | ---: | ---: |
-| `default` | 2,078 | 1,225 |
-| `native-glr` | 2,131 | 1,230 |
-| `serialization` | 2,162 | 1,309 |
-| `ts-compat` | 2,185 | 1,332 |
-| `tree-sitter-c2rust` | 1,227 | 457 |
-| `tree-sitter-standard` | 1,227 | 457 |
+| `default` | 2,079 | 1,225 |
+| `native-glr` | 2,132 | 1,230 |
+| `serialization` | 2,163 | 1,309 |
+| `ts-compat` | 2,186 | 1,332 |
+| `tree-sitter-c2rust` | 1,228 | 457 |
+| `tree-sitter-standard` | 1,228 | 457 |
 
 Two re-exports are new in the pure-Rust profiles, `adze::errors::NativeIdentityError`
 and `adze::document::AmbiguitySummary`. Rustdoc keeps no canonical path for a

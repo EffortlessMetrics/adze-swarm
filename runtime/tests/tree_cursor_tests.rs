@@ -398,7 +398,7 @@ fn cursor_on_wide_tree() {
 // ===========================================================================
 
 #[test]
-fn cursor_field_name_returns_none() {
+fn cursor_field_name_follows_navigation() {
     let left = leaf(2, 0, 5);
     let right = leaf(3, 5, 10);
     let root = branch_with_fields(
@@ -413,10 +413,11 @@ fn cursor_field_name_returns_none() {
     let tree = make_tree(root, b"0123456789", grammar);
 
     let mut cursor = tree.root_node().walk();
-    // Cursor-level field_name is not implemented
     assert!(cursor.field_name().is_none());
     assert!(cursor.goto_first_child());
-    assert!(cursor.field_name().is_none());
+    assert_eq!(cursor.field_name(), Some("lhs"));
+    assert!(cursor.goto_next_sibling());
+    assert_eq!(cursor.field_name(), Some("rhs"));
 }
 
 #[test]

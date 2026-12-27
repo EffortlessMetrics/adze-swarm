@@ -654,16 +654,52 @@ fn pure_node_leaf_span(node: &crate::pure_parser::ParsedNode) -> (usize, usize) 
 /// the trimmed leaf span. Containers keep their full range, matching the
 /// tree-sitter route: a node with no non-extra bytes of its own (a container
 /// holding only extras) keeps its full range instead of collapsing to empty.
+///
+/// An absent optional or empty list is recorded at the next token. A
+/// container ending in one stops at its last token instead, so the skipped
+/// whitespace before that next token is not part of the value.
 #[cfg(feature = "pure-rust")]
 fn pure_node_span(node: &crate::pure_parser::ParsedNode) -> (usize, usize) {
     if node.children.iter().any(|child| !child.is_extra) {
-        return (node.start_byte, node.end_byte);
+        let end = end_before_trailing_absence(node).unwrap_or(node.end_byte);
+        return (node.start_byte, end);
     }
     let (start, end) = pure_node_leaf_span(node);
     if end == start && node.end_byte > start {
         return (node.start_byte, node.end_byte);
     }
     (start, end.max(start))
+}
+
+/// Where the last token ends in a container whose final children are all
+/// empty. `None` means the container already ends with a token, or that it
+/// has no token at all and therefore no better position than its own.
+#[cfg(feature = "pure-rust")]
+fn end_before_trailing_absence(node: &crate::pure_parser::ParsedNode) -> Option<usize> {
+    let mut current = node;
+    let mut absent = false;
+    loop {
+        let mut last = None;
+        for child in current
+            .children
+            .iter()
+            .rev()
+            .filter(|child| !child.is_extra)
+        {
+            if child.end_byte > child.start_byte {
+                last = Some(child);
+                break;
+            }
+            absent = true;
+        }
+        match last {
+            Some(child) => current = child,
+            None if absent && !std::ptr::eq(current, node) => {
+                return Some(pure_node_leaf_span(current).1);
+            }
+            None => return None,
+        }
+    }
 }
 
 /// Helper struct for fallible leaf extraction logic.
@@ -1019,6 +1055,7 @@ mod tests {
             field_id: None,
             display_alias: None,
             language: None,
+            reuse: None,
         };
 
         let mut errors = vec![];
@@ -1050,6 +1087,7 @@ mod tests {
             field_id: None,
             display_alias: None,
             language: None,
+            reuse: None,
         };
 
         let mut errors = vec![];
@@ -1088,6 +1126,7 @@ mod tests {
             field_id: None,
             display_alias: None,
             language: None,
+            reuse: None,
         };
 
         // 'static counter: WithTryLeaf::LeafFn is `dyn Fn...` ('static).

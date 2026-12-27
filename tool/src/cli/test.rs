@@ -3,6 +3,10 @@ use glob::glob;
 use std::fs;
 use std::path::Path;
 
+/// Shown wherever this command stops without running a parser.
+const HOW_TO_TEST: &str = "To check parse results, write integration tests and run `adze test` \
+     from the adze-cli package in your grammar project.";
+
 /// Run parser tests on a corpus
 pub fn run_tests(
     corpus_path: Option<&Path>,
@@ -81,6 +85,7 @@ pub fn run_tests(
         eprintln!();
         eprintln!("Note: Full corpus testing is not yet implemented.");
         eprintln!("      Currently, only test file validation is performed.");
+        eprintln!("      {HOW_TO_TEST}");
 
         std::process::exit(1);
     }
@@ -112,7 +117,7 @@ pub fn run_tests(
         println!();
         println!("Actual parsing tests are not yet implemented.");
         println!("This command cannot report parser test success without an integrated parser.");
-        println!("Use integration tests in your parser crate instead.");
+        println!("{HOW_TO_TEST}");
         std::process::exit(64); // EX_USAGE
     }
 
@@ -147,7 +152,7 @@ pub fn run_tests(
     println!();
     println!("Note: This only validates the test file format.");
     println!("      Actual parsing tests are not yet implemented.");
-    println!("      Use integration tests in your parser crate instead.");
+    println!("      {HOW_TO_TEST}");
 
     std::process::exit(64) // EX_USAGE
 }

@@ -9,13 +9,13 @@ non_goals = ["No claim for every public path, no node reuse, no change to the GL
 return_conditions = ["Recheck the small-stack, sibling-memory and nested-field controls when tree traversal, serialization depth limits, query matching or PatternNode storage changes."]
 owned_seams = [
     "runtime/tests/query_search_memory.rs",
-    "runtime/src/glr_query.rs",
     "runtime/src/query/ast.rs",
     "runtime/src/query/parser.rs",
     "runtime/src/visitor/transform.rs",
     "runtime/src/visitor/walkers.rs",
 ]
 shared_seams = [
+    "runtime/src/glr_query.rs",
     "runtime/tests/deep_input_safety.rs",
     "runtime/src/serialization.rs",
     "runtime/src/diagnostic_format.rs",

@@ -136,7 +136,8 @@ public symbol IDs differ from dense execution columns.
 The streaming adapter prefers a complete root, then a clean tree, lower
 recovery cost and higher dynamic precedence. When the supplied table
 has `dynamic_prec_by_rule` scores, each reduction contributes its signed
-value once. Generated native tables currently decode with no scores.
+value once. Generated tables carry the scores declared with
+`#[adze::prec_dynamic]`.
 The final tie uses the structural key,
 including display aliases in edge order after syntax and fields.
 The summary records the selected alternative's canonical index. The
@@ -481,8 +482,10 @@ generated documents. Each document is a fresh parse. The separate
 experimental `IncrementalGLRParser` checks the whole token stream and can
 reuse its own forest when kinds and ranges stay fixed. An empty reduction
 at the lookahead consumes no token. An implicit zero-width terminal still
-consumes one. Changing a token kind or moving its range requires a full
-parse. The tests compare edited results, including all alternatives,
+consumes one. After a token changes kind or range, the parser resumes from
+the nearest state it saved before that token. A change before the first saved
+state requires a full parse.
+The tests compare edited results, including all alternatives,
 with a fresh fixed-token parser.
 
 ```bash
