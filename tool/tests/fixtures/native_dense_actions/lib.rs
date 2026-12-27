@@ -1160,6 +1160,10 @@ fn test_normalized_field_and_alias_select_the_original_tail() {
 }
 
 mod sequence;
+#[cfg(test)]
+mod accessor_fields {
+    include!("accessor_names.rs");
+}
 
 #[derive(Debug, PartialEq)]
 enum Selected {

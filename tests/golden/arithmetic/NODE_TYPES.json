@@ -8,6 +8,10 @@
     "named": false
   },
   {
+    "type": "/\\d+/",
+    "named": true
+  },
+  {
     "type": "Expression",
     "named": true,
     "children": {

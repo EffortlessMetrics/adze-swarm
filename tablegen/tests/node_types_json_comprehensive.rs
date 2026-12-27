@@ -1940,7 +1940,7 @@ fn multiple_internal_rules_excluded() {
 // ===========================================================================
 
 #[test]
-fn count_matches_rules_plus_anon_tokens() {
+fn count_matches_rules_plus_visible_tokens() {
     let mut g = Grammar::new("count".to_string());
     // 2 anonymous tokens
     g.tokens.insert(
@@ -1959,7 +1959,7 @@ fn count_matches_rules_plus_anon_tokens() {
             fragile: false,
         },
     );
-    // 1 regex token (not emitted as anonymous)
+    // 1 regex token (a named node)
     g.tokens.insert(
         SymbolId(2),
         Token {
@@ -1991,8 +1991,8 @@ fn count_matches_rules_plus_anon_tokens() {
     });
 
     let arr = gen_parsed(&g);
-    // 2 named + 2 anonymous = 4
-    assert_eq!(arr.len(), 4);
+    // 2 rules + 1 pattern token + 2 anonymous = 5
+    assert_eq!(arr.len(), 5);
 }
 
 // ===========================================================================

@@ -137,6 +137,9 @@ for publication and install verification.
   `try_extract` and document projections (#1474, #1480). Use the existing
   syntax document for deeper inputs. The legacy `Extract::extract` method
   still panics when conversion fails.
+- `NODE_TYPES.json` now lists visible pattern tokens and external tokens, such
+  as `number` or `indent`. Other rows already referred to them. Literals that
+  share a spelling have one row (#863).
 - A variant with one named field that refers to another rule, such as
   `Pair { inner: Pair }`, now has its own node in the document tree and
   `NODE_TYPES.json`. In an enum `Item` it is `Item_Pair`, and the
@@ -199,6 +202,11 @@ for publication and install verification.
 - **Repetition traversal**: exact aux-tail selection and atomic `try_normalize` accounting for nested `RepeatOne` (#1059, #1062, #1089, #1093)
 - **Macro hygiene**: scoped `WithLeaf` rewrite and hygienic fallible bindings (#1086, #1091)
 - **Delimited repetitions**: multi-element separator lists (for example `alpha, beta, gamma`) generate tables and extract exact items instead of being rejected at the first delimiter (#1095)
+- A field named like a typed handle's constructor (`cast` or `try_cast`) no
+  longer breaks the build. Its generated accessor has a numbered name, such as
+  `cast_1()`. The field name in trees and queries is unchanged. When two names
+  give the same typed handle name, the choice no longer depends on the order in
+  which a grammar was assembled (#1165).
 - **Nested grammar semantics**: nested grammar.js constructs keep their admitted semantics in conversion, and unsupported constructs such as `ALIAS` are rejected explicitly instead of being silently dropped (#1076)
 - **ABI safety**: generated ABI construction rejects right-hand sides longer than the child-count limit instead of silently truncating them (#1077)
 - `glr_query` predicates compare source text. They used to compare symbol
