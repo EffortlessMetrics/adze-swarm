@@ -46,7 +46,9 @@ impl<'tree> Node<'tree> {
     ///
     /// # Phase 3.3: Now uses Language.symbol_names for actual symbol resolution
     pub fn kind(&self) -> &str {
-        if let Some(language) = self.language {
+        if self.data.error {
+            "ERROR"
+        } else if let Some(language) = self.language {
             let symbol_id = self.data.symbol as usize;
             language
                 .symbol_names
@@ -107,27 +109,39 @@ impl<'tree> Node<'tree> {
 
     /// Check if this node is named (visible in the tree)
     ///
-    /// # Phase 1: Always returns true
-    /// # Phase 2: Will use symbol_metadata.visible
+    /// Uses `is_visible` from the language's symbol metadata. Returns `true`
+    /// when the tree has no metadata for this symbol.
     pub fn is_named(&self) -> bool {
-        true
+        self.language
+            .and_then(|language| language.symbol_metadata.get(self.data.symbol as usize))
+            .is_none_or(|metadata| metadata.is_visible)
     }
 
     /// Check if this node is missing (error recovery)
     ///
-    /// # Contract
-    ///
-    /// - Returns false (error recovery not implemented)
+    /// Error recovery inserts a zero-width token where the grammar needs one
+    /// that the input does not have. Only that token is missing: use
+    /// [`has_error`](Self::has_error) to find out if a tree was repaired.
     pub fn is_missing(&self) -> bool {
-        false
+        self.data.missing
     }
 
-    /// Check if this node is an error node
-    ///
-    /// # Contract
-    ///
-    /// - Returns false (error nodes not implemented)
+    /// Check if this node covers text that error recovery skipped
     pub fn is_error(&self) -> bool {
+        self.data.error
+    }
+
+    /// Check if this node or any node below it is missing or an error
+    ///
+    /// Visits the subtree until it finds one.
+    pub fn has_error(&self) -> bool {
+        let mut pending = vec![self.data];
+        while let Some(node) = pending.pop() {
+            if node.missing || node.error {
+                return true;
+            }
+            pending.extend(&node.children);
+        }
         false
     }
 
@@ -144,10 +158,15 @@ impl<'tree> Node<'tree> {
 
     /// Get the number of named children
     ///
-    /// # Phase 1: Returns child_count() (no filtering)
-    /// # Phase 2: Will filter by symbol_metadata.visible
+    /// Counts the children for which [`is_named`](Self::is_named) is true.
     pub fn named_child_count(&self) -> usize {
-        self.child_count()
+        self.named_children().count()
+    }
+
+    fn named_children(self) -> impl Iterator<Item = Node<'tree>> {
+        (0..self.child_count())
+            .filter_map(move |index| self.child(index))
+            .filter(Node::is_named)
     }
 
     /// Get a child by index
@@ -166,10 +185,9 @@ impl<'tree> Node<'tree> {
 
     /// Get a named child by index
     ///
-    /// # Phase 1: Same as child(index) (no filtering)
-    /// # Phase 2: Will skip unnamed children
+    /// Children that are not named do not count towards `index`.
     pub fn named_child(&self, index: usize) -> Option<Node<'tree>> {
-        self.child(index)
+        self.named_children().nth(index)
     }
 
     /// Get a child by field name

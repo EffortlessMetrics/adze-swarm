@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use adze_common::*;
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
-use syn::{parse::Parse, punctuated::Punctuated, spanned::Spanned, *};
+use syn::{ext::IdentExt, parse::Parse, punctuated::Punctuated, spanned::Spanned, *};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::error::{Result as ToolResult, ToolError};
@@ -20,6 +20,9 @@ struct LexicalExpansion {
     // Structs and enums declared in the grammar module. A field without a
     // leaf attribute can only refer to one of these.
     declared_types: Option<HashSet<String>>,
+    // Tuple structs that hold one matched token. A named field that refers
+    // to one is identified by its label and token, without a wrapper.
+    token_types: HashSet<String>,
 }
 
 fn record_wrapper_token_relation(lexical: &mut LexicalExpansion, wrapper: &str, token: &str) {
@@ -215,11 +218,27 @@ fn missing_matcher_error(attrs: &[Attribute]) -> Option<ToolError> {
     Some(syn::Error::new_spanned(attr, MISSING_MATCHER).into())
 }
 
-fn delimiter_field(attrs: &[Attribute]) -> Option<FieldThenParams> {
+fn delimiter_fields(attrs: &[Attribute]) -> impl Iterator<Item = syn::Result<FieldThenParams>> {
     attrs
         .iter()
-        .find(|attr| attr.path() == &syn::parse_quote!(adze::delimited))
-        .and_then(|attr| attr.parse_args_with(FieldThenParams::parse).ok())
+        .filter(|attr| attr.path() == &syn::parse_quote!(adze::delimited))
+        .map(|attr| {
+            attr.parse_args_with(FieldThenParams::parse)
+                .map_err(|error| {
+                    syn::Error::new(
+                        error.span(),
+                        format!(
+                            "invalid #[adze::delimited]: {error}. Write a matcher and a type, \
+                             such as `#[adze::delimited(#[adze::leaf(text = \",\")] ())]`"
+                        ),
+                    )
+                })
+        })
+}
+
+/// The delimiter that applies, which is the first one declared.
+fn delimiter_field(attrs: &[Attribute]) -> syn::Result<Option<FieldThenParams>> {
+    delimiter_fields(attrs).next().transpose()
 }
 
 fn gen_field(
@@ -416,7 +435,7 @@ fn gen_field(
             lexical,
         )?;
 
-        let delimited_params = delimiter_field(&leaf_attrs);
+        let delimited_params = delimiter_field(&leaf_attrs)?;
 
         // A named delimiter is a real grammar child. Promoting it would
         // require a corresponding unfielded child grant on the source owner.
@@ -428,7 +447,6 @@ fn gen_field(
                 .any(|attr| attr.path() == &syn::parse_quote!(adze::leaf))
         });
         let delimiter_json = if let Some(p) = delimited_params {
-            check_container_inner_type(&p.field.ty)?;
             Some(gen_field(
                 format!("{path}_vec_delimiter"),
                 p.field.ty,
@@ -595,13 +613,26 @@ fn gen_field(
 }
 
 /// One precedence annotation on a struct or enum variant. A plain `prec` sets
-/// the level without choosing left or right associativity.
+/// the level without choosing left or right associativity. `prec_dynamic`
+/// scores the rule at parse time and leaves the conflict in the table.
 struct Precedence {
     kind: &'static str,
-    value: u32,
+    value: i64,
 }
 
 impl Precedence {
+    fn is_dynamic(&self) -> bool {
+        self.kind == "PREC_DYNAMIC"
+    }
+
+    fn wrap(&self, content: Value) -> Value {
+        json!({
+            "type": self.kind,
+            "value": self.value,
+            "content": content
+        })
+    }
+
     fn from_attrs(attrs: &[Attribute]) -> syn::Result<Option<Self>> {
         // Visit every annotation in source order, including repeats of the
         // same kind. Point at the first attribute the author needs to remove.
@@ -612,6 +643,8 @@ impl Precedence {
                 ("prec_left", "PREC_LEFT", "left-associative precedence")
             } else if attr.path() == &syn::parse_quote!(adze::prec_right) {
                 ("prec_right", "PREC_RIGHT", "right-associative precedence")
+            } else if attr.path() == &syn::parse_quote!(adze::prec_dynamic) {
+                ("prec_dynamic", "PREC_DYNAMIC", "dynamic precedence")
             } else {
                 return None;
             };
@@ -621,15 +654,26 @@ impl Precedence {
             return Ok(None);
         };
         if let Some((extra, other, ..)) = annotations.next() {
+            let choices = if [name, other].contains(&"prec_dynamic") {
+                "prec, prec_left, prec_right, and prec_dynamic"
+            } else {
+                "prec, prec_left, and prec_right"
+            };
             return Err(syn::Error::new(
                 extra.span(),
                 format!(
-                    "only one of prec, prec_left, and prec_right can be specified, but found: {name}, {other}. Keep a single precedence attribute on this rule."
+                    "only one of {choices} can be specified, but found: {name}, {other}. Keep a single precedence attribute on this rule."
                 ),
             ));
         }
 
         let expr: Expr = attr.parse_args()?;
+        if kind == "PREC_DYNAMIC" {
+            return Ok(Some(Self {
+                kind,
+                value: dynamic_score(&expr)?,
+            }));
+        }
         let Expr::Lit(ExprLit {
             lit: Lit::Int(i), ..
         }) = expr
@@ -637,7 +681,7 @@ impl Precedence {
             return Err(syn::Error::new(
                 expr.span(),
                 format!(
-                    "Expected integer literal for {description}. Use #[adze::{name}(123)] with zero or a positive integer up to 4294967295."
+                    "Expected integer literal for {description}. Use #[adze::{name}(123)] with zero or a positive integer up to 32767."
                 ),
             ));
         };
@@ -647,8 +691,35 @@ impl Precedence {
                 format!("Invalid integer literal for {description}: {e} (must be a valid u32)"),
             )
         })?;
-        Ok(Some(Self { kind, value }))
+        Ok(Some(Self {
+            kind,
+            value: i64::from(value),
+        }))
     }
+}
+
+/// Read a signed score. The native action record stores it in eight bits.
+fn dynamic_score(expr: &Expr) -> syn::Result<i64> {
+    let (negative, literal) = match expr {
+        Expr::Unary(unary) if matches!(unary.op, syn::UnOp::Neg(_)) => (true, &*unary.expr),
+        other => (false, other),
+    };
+    let magnitude = match literal {
+        Expr::Lit(ExprLit {
+            lit: Lit::Int(value),
+            ..
+        }) => value.base10_parse::<i64>().ok(),
+        _ => None,
+    };
+    magnitude
+        .map(|value| if negative { -value } else { value })
+        .filter(|&value| i8::try_from(value).is_ok())
+        .ok_or_else(|| {
+            syn::Error::new(
+                expr.span(),
+                "Expected integer literal for dynamic precedence. Use #[adze::prec_dynamic(1)] with a score from -128 to 127.",
+            )
+        })
 }
 
 /// Determine if an enum variant should be inlined directly into the parent enum's CHOICE
@@ -657,12 +728,12 @@ impl Precedence {
 /// Inlining Rules (from ADR-0003):
 /// 1. Explicit opt-out: #[adze::no_inline] → do NOT inline
 /// 2. Unit variants: → do NOT inline (backward compatibility)
-/// 3. Precedence attributes: #[prec], #[prec_left], #[prec_right] → do NOT inline (backward compatibility)
+/// 3. Precedence attributes: #[prec], #[prec_left], #[prec_right], #[prec_dynamic] → do NOT inline (backward compatibility)
 /// 4. Single-field non-leaf wrapper variants: → do NOT inline (preserves
 ///    reduce/reduce variant identity)
 /// 5. A field plus skipped metadata still needs a named node for extraction.
 /// 6. Default: → inline (enables GLR conflict preservation)
-fn should_inline_variant(attrs: &[Attribute], fields: &Fields) -> bool {
+fn should_inline_variant(attrs: &[Attribute], fields: &Fields, delegated: Option<&Field>) -> bool {
     // Explicit no_inline and precedence share extraction's wrapper policy.
     if variant_has_explicit_wrapper(attrs) {
         return false;
@@ -677,7 +748,7 @@ fn should_inline_variant(attrs: &[Attribute], fields: &Fields) -> bool {
     // symbol identity. Inlining `Choice::FromA(FromA)` and
     // `Choice::FromB(FromB)` would collapse both alternatives to the same
     // terminal before table generation can preserve the reduce/reduce cell.
-    if is_single_field_non_leaf_variant(attrs, fields) {
+    if delegated.is_some() {
         return false;
     }
 
@@ -687,52 +758,86 @@ fn should_inline_variant(attrs: &[Attribute], fields: &Fields) -> bool {
     !(fields.len() > 1 && parsed_field_count(fields) == 1)
 }
 
-fn is_single_field_non_leaf_variant(attrs: &[Attribute], fields: &Fields) -> bool {
-    if let Fields::Unnamed(fields_unnamed) = fields
-        && fields_unnamed.unnamed.len() == 1
-    {
-        if attrs
-            .iter()
-            .any(|attr| attr.path() == &syn::parse_quote!(adze::leaf))
-        {
-            return false;
-        }
-
-        let field = &fields_unnamed.unnamed[0];
-        return !field
-            .attrs
-            .iter()
-            .any(|attr| attr.path() == &syn::parse_quote!(adze::leaf));
-    }
-
-    false
-}
-
-fn single_field_non_leaf_target_name(attrs: &[Attribute], fields: &Fields) -> Option<String> {
-    let Fields::Unnamed(fields_unnamed) = fields else {
+/// Match the macro's `lexical_newtype`.
+fn token_type(item: &Item) -> Option<String> {
+    let Item::Struct(ItemStruct {
+        ident,
+        attrs,
+        fields: Fields::Unnamed(tuple),
+        ..
+    }) = item
+    else {
         return None;
     };
-    if fields_unnamed.unnamed.len() != 1 {
-        return None;
-    }
+    let field = tuple.unnamed.first()?;
+    let declares_matcher = |attrs: &[Attribute]| {
+        leaf_parameters(attrs, &mut None)
+            .ok()
+            .flatten()
+            .is_some_and(|params| {
+                params
+                    .iter()
+                    .any(|param| param.path == "text" || param.path == "pattern")
+            })
+    };
+    (tuple.unnamed.len() == 1
+        && !is_skipped_field(field)
+        && field_shape(&field.ty) != FieldShape::Vector
+        && (declares_matcher(&field.attrs) || declares_matcher(attrs)))
+    .then(|| ident.to_string())
+}
 
-    let field = &fields_unnamed.unnamed[0];
-    if attrs
-        .iter()
-        .any(|attr| attr.path() == &syn::parse_quote!(adze::leaf))
-        || field
-            .attrs
+/// The sole field of a variant that delegates to another rule, with or
+/// without a field name. Extraction can already identify a named field by
+/// its repeat carrier or its token, so those keep their direct form.
+fn single_non_leaf_field<'a>(
+    attrs: &[Attribute],
+    fields: &'a Fields,
+    token_types: &HashSet<String>,
+) -> Option<&'a Field> {
+    let is_leaf = |attrs: &[Attribute]| {
+        attrs
             .iter()
             .any(|attr| attr.path() == &syn::parse_quote!(adze::leaf))
-    {
-        return None;
+    };
+    let field = match fields {
+        Fields::Unnamed(tuple) if tuple.unnamed.len() == 1 => &tuple.unnamed[0],
+        Fields::Named(named) if named.named.len() == 1 => {
+            let field = &named.named[0];
+            if field_shape(&field.ty) == FieldShape::Vector
+                || type_name(&field.ty).is_some_and(|name| token_types.contains(&name))
+            {
+                return None;
+            }
+            field
+        }
+        _ => return None,
+    };
+    (!is_leaf(attrs) && !is_leaf(&field.attrs)).then_some(field)
+}
+
+/// Whether a field always contributes one value, or may be absent or repeated.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FieldShape {
+    Single,
+    Optional,
+    Vector,
+}
+
+fn field_shape(ty: &Type) -> FieldShape {
+    let skip_over = HashSet::from(["Spanned", "Box"]);
+    if try_extract_inner_type(ty, "Vec", &skip_over).1 {
+        FieldShape::Vector
+    } else if try_extract_inner_type(ty, "Option", &skip_over).1 {
+        FieldShape::Optional
+    } else {
+        FieldShape::Single
     }
+}
 
-    let mut skip_over = HashSet::new();
-    skip_over.insert("Spanned");
-    skip_over.insert("Box");
-
-    match filter_inner_type(&field.ty, &skip_over) {
+/// The declared type a field refers to, inside any `Spanned` or `Box`.
+fn type_name(ty: &Type) -> Option<String> {
+    match filter_inner_type(ty, &HashSet::from(["Spanned", "Box"])) {
         Type::Path(p) if p.path.segments.len() == 1 => Some(p.path.segments[0].ident.to_string()),
         _ => None,
     }
@@ -761,24 +866,85 @@ fn repeated_field_labels(fields: &Fields) -> Vec<String> {
 /// Rust parses these. The type helpers return them unchanged, so a field with
 /// a matcher would otherwise be read as a plain token.
 fn check_container_inner_type(mut ty: &Type) -> ToolResult<()> {
-    while let Type::Path(path) = ty
-        && let Some(segment) = path.path.segments.last()
-        && let syn::PathArguments::AngleBracketed(arguments) = &segment.arguments
-        && ["Vec", "Option", "Box", "Spanned"]
+    loop {
+        let path = match ty {
+            Type::Paren(inner) => {
+                ty = &inner.elem;
+                continue;
+            }
+            Type::Group(inner) => {
+                ty = &inner.elem;
+                continue;
+            }
+            Type::Path(path) => path,
+            _ => return Ok(()),
+        };
+        let Some(segment) = path.path.segments.last() else {
+            return Ok(());
+        };
+        let syn::PathArguments::AngleBracketed(arguments) = &segment.arguments else {
+            return Ok(());
+        };
+        // `r#Vec` names the same type as `Vec`.
+        let name = segment.ident.unraw();
+        if !["Vec", "Option", "Box", "Spanned"]
             .iter()
-            .any(|container| segment.ident == container)
-    {
+            .any(|container| name == container)
+        {
+            return Ok(());
+        }
         let Some(syn::GenericArgument::Type(inner)) = arguments.args.first() else {
             return Err(syn::Error::new(
                 segment.ident.span(),
-                format!(
-                    "`{0}` needs an inner type here, such as `{0}<Expression>`",
-                    segment.ident
-                ),
+                format!("`{name}` needs an inner type here, such as `{name}<Expression>`"),
             )
             .into());
         };
         ty = inner;
+    }
+}
+
+/// Refuse `#[adze::r#leaf]`, `#[::adze::leaf]` and the like. Attributes are
+/// matched by their plain spelling, so the others would be ignored.
+fn check_attribute_spelling(attrs: &[Attribute]) -> ToolResult<()> {
+    for attr in attrs {
+        let segments = &attr.path().segments;
+        if segments.len() != 2
+            || segments
+                .first()
+                .is_none_or(|first| first.ident.unraw() != "adze")
+        {
+            continue;
+        }
+        if let Some(colons) = attr.path().leading_colon {
+            return Err(syn::Error::new_spanned(
+                colons,
+                "remove the leading `::`. Write this attribute as `#[adze::...]`",
+            )
+            .into());
+        }
+        if let Some(raw) = segments
+            .iter()
+            .find(|segment| segment.ident != segment.ident.unraw())
+        {
+            let plain = raw.ident.unraw();
+            return Err(syn::Error::new(
+                raw.ident.span(),
+                format!("write `{plain}` instead of `r#{plain}` in this attribute"),
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
+/// Check a field's attributes and containers, and those of a delimiter nested
+/// in its attributes.
+fn check_field(field: &syn::Field) -> ToolResult<()> {
+    check_attribute_spelling(&field.attrs)?;
+    check_container_inner_type(&field.ty)?;
+    for delimiter in delimiter_fields(&field.attrs) {
+        check_field(&delimiter?.field)?;
     }
     Ok(())
 }
@@ -794,13 +960,16 @@ fn gen_struct_or_variant(
 ) -> ToolResult<Option<Value>> {
     // Single-token rules return early below, so validate their annotations too.
     let precedence = Precedence::from_attrs(&attrs)?;
+    check_attribute_spelling(&attrs)?;
     for field in fields.iter().filter(|field| !is_skipped_field(field)) {
-        check_container_inner_type(&field.ty)?;
+        check_field(field)?;
     }
 
     // Check if this is a single-leaf variant (enum variant with a single leaf field)
+    // A skipped field consumes no token, even if a matcher is declared for it.
     if let Fields::Unnamed(fields_unnamed) = &mut fields
         && fields_unnamed.unnamed.len() == 1
+        && !fields_unnamed.unnamed.iter().any(is_skipped_field)
     {
         let field = &mut fields_unnamed.unnamed[0];
         // As in macro expansion the field annotation takes precedence.
@@ -812,6 +981,12 @@ fn gen_struct_or_variant(
         {
             field.attrs.push(outer.clone());
         }
+        // A level cannot group a single token, but a score still counts.
+        let score = precedence.as_ref().filter(|p| p.is_dynamic());
+        let named_leaf = |leaf: Value| match score {
+            Some(score) => score.wrap(leaf),
+            None => leaf,
+        };
         let inline_leaf = |leaf: Value| -> ToolResult<Option<Value>> {
             let label = declared_field_name(&field.attrs)?;
             Ok(Some(match label {
@@ -842,7 +1017,7 @@ fn gen_struct_or_variant(
                         return inline_leaf(pattern_rule);
                     } else {
                         // Not inline: create named rule
-                        out.insert(path.clone(), pattern_rule);
+                        out.insert(path.clone(), named_leaf(pattern_rule));
                         record_wrapper_token_relation(
                             lexical,
                             &path,
@@ -868,7 +1043,7 @@ fn gen_struct_or_variant(
                     return inline_leaf(string_rule);
                 } else {
                     // Not inline: create named rule
-                    out.insert(path.clone(), string_rule);
+                    out.insert(path.clone(), named_leaf(string_rule));
                     record_wrapper_token_relation(lexical, &path, &s.value());
                     return Ok(None);
                 }
@@ -876,7 +1051,9 @@ fn gen_struct_or_variant(
         }
     }
 
-    let has_precedence = precedence.is_some();
+    // A score never compares an operator token, so scored fields keep their
+    // usual optional, repeated and named forms.
+    let has_precedence = precedence.as_ref().is_some_and(|p| !p.is_dynamic());
 
     fn gen_field_optional(
         path: &str,
@@ -930,28 +1107,31 @@ fn gen_struct_or_variant(
                     Err(err) => return Some(Err(err.into())),
                 };
 
-                // Try to inline operator fields for precedence (only if this variant has precedence)
-                let inlined_operator = if has_precedence {
-                    let params = match leaf_parameters(&field.attrs, &mut lexical.validation) {
-                        Ok(params) => params,
-                        Err(err) => return Some(Err(err)),
-                    };
-                    params.and_then(|params| {
-                        let text = params.iter().find(|param| param.path == "text")?;
-                        if let Expr::Lit(ExprLit {
-                            lit: Lit::Str(s), ..
-                        }) = &text.expr
-                        {
-                            let value = s.value();
-                            if value.len() <= 2 {
-                                return Some(json!({ "type": "STRING", "value": value }));
+                // Try to inline operator fields for precedence (only if this variant has
+                // precedence). An optional or repeated token is not one mandatory
+                // terminal. It needs the carrier that records its absence or count.
+                let inlined_operator =
+                    if has_precedence && field_shape(&field.ty) == FieldShape::Single {
+                        let params = match leaf_parameters(&field.attrs, &mut lexical.validation) {
+                            Ok(params) => params,
+                            Err(err) => return Some(Err(err)),
+                        };
+                        params.and_then(|params| {
+                            let text = params.iter().find(|param| param.path == "text")?;
+                            if let Expr::Lit(ExprLit {
+                                lit: Lit::Str(s), ..
+                            }) = &text.expr
+                            {
+                                let value = s.value();
+                                if value.len() <= 2 {
+                                    return Some(json!({ "type": "STRING", "value": value }));
+                                }
                             }
-                        }
+                            None
+                        })
+                    } else {
                         None
-                    })
-                } else {
-                    None
-                };
+                    };
 
                 if let Some(operator) = inlined_operator {
                     if let Some(field_name) = field_name {
@@ -1077,11 +1257,7 @@ fn gen_struct_or_variant(
     }
 
     let rule = match precedence {
-        Some(prec) => json!({
-            "type": prec.kind,
-            "value": prec.value,
-            "content": base_rule
-        }),
+        Some(prec) => prec.wrap(base_rule),
         None => base_rule,
     };
 
@@ -1200,27 +1376,26 @@ pub(crate) fn pattern_location<'a>(
 ) -> Option<ToolError> {
     let (_, items) = module.content.as_ref()?;
     let mut site = None;
-    let mut visit = |declaration,
-                     attrs: &[Attribute],
-                     fields: &'a Fields,
-                     owner: std::fmt::Arguments<'_>| {
-        for attrs in std::iter::once(attrs).chain(fields.iter().map(|field| field.attrs.as_slice()))
-        {
-            // A delimiter can itself be a delimited vector. Include
-            // every nested leaf before deciding whether a match is unique.
-            let delimiters =
-                std::iter::successors(delimiter_field(attrs), |d| delimiter_field(&d.field.attrs));
-            for span in matching_literals(attrs, pattern)
-                .chain(delimiters.flat_map(|d| matching_literals(&d.field.attrs, pattern)))
+    let mut visit =
+        |declaration, attrs: &[Attribute], fields: &'a Fields, owner: std::fmt::Arguments<'_>| {
+            for attrs in
+                std::iter::once(attrs).chain(fields.iter().map(|field| field.attrs.as_slice()))
             {
-                if site.is_some() {
-                    return None;
+                // A delimiter can itself be a delimited vector. Include
+                // every nested leaf before deciding whether a match is unique.
+                let nested = |attrs: &[Attribute]| delimiter_field(attrs).ok().flatten();
+                let delimiters = std::iter::successors(nested(attrs), |d| nested(&d.field.attrs));
+                for span in matching_literals(attrs, pattern)
+                    .chain(delimiters.flat_map(|d| matching_literals(&d.field.attrs, pattern)))
+                {
+                    if site.is_some() {
+                        return None;
+                    }
+                    site = Some((span, declaration, fields, owner.to_string()));
                 }
-                site = Some((span, declaration, fields, owner.to_string()));
             }
-        }
-        Some(())
-    };
+            Some(())
+        };
     for item in items {
         match item {
             Item::Struct(s) => visit(s.span(), &s.attrs, &s.fields, format_args!("`{}`", s.ident))?,
@@ -1333,6 +1508,8 @@ fn expand_module(
             .collect(),
     );
 
+    lexical.token_types = contents.iter().filter_map(token_type).collect();
+
     let mut root = None;
     for item in contents {
         let (ident, attrs) = match item {
@@ -1393,12 +1570,22 @@ fn expand_module(
                     let variant_path = format!("{}_{}", e.ident, v.ident);
 
                     // Determine if this variant should be inlined (ADR-0003)
-                    let inline = should_inline_variant(&v.attrs, &v.fields);
-                    if !inline && is_single_field_non_leaf_variant(&v.attrs, &v.fields) {
-                        wrapper_conflict_set.push(
-                            single_field_non_leaf_target_name(&v.attrs, &v.fields)
-                                .unwrap_or_else(|| variant_path.clone()),
+                    let delegated =
+                        single_non_leaf_field(&v.attrs, &v.fields, &lexical.token_types).filter(
+                            |field| {
+                                // The wrapper of a named field must not replace a
+                                // declared type that has the same rule name.
+                                field.ident.is_none()
+                                    || !lexical
+                                        .declared_types
+                                        .as_ref()
+                                        .is_some_and(|declared| declared.contains(&variant_path))
+                            },
                         );
+                    let inline = should_inline_variant(&v.attrs, &v.fields, delegated);
+                    if !inline && let Some(field) = delegated {
+                        wrapper_conflict_set
+                            .push(type_name(&field.ty).unwrap_or_else(|| variant_path.clone()));
                     }
 
                     let first_new_wrapper = lexical.wrappers.len();
@@ -1686,6 +1873,54 @@ mod tests {
     }
 
     #[test]
+    fn test_named_field_wrapper_never_replaces_a_declared_type() {
+        let item: syn::Item = parse_quote! {
+            #[adze::language]
+            pub enum Item {
+                Pair { inner: Item_Pair },
+                X(#[adze::leaf(text = "x")] ()),
+            }
+        };
+        let pair: syn::Item = parse_quote! {
+            pub struct Item_Pair {
+                #[adze::leaf(text = "a")]
+                left: (),
+                #[adze::leaf(text = "b")]
+                right: (),
+            }
+        };
+        for (first, second) in [(&item, &pair), (&pair, &item)] {
+            let module: syn::ItemMod = parse_quote! {
+                #[adze::grammar("collision")]
+                mod grammar { #first #second }
+            };
+            let grammar = generate_grammar(&module).unwrap();
+            let rule = &grammar["rules"]["Item_Pair"];
+            assert_eq!(rule["members"].as_array().map(Vec::len), Some(2), "{rule}");
+        }
+        // Without the declared type the variant gets its own rule.
+        let module: syn::ItemMod = parse_quote! {
+            #[adze::grammar("wrapper")]
+            mod grammar {
+                #[adze::language]
+                pub enum Item {
+                    Pair { inner: Pair },
+                    X(#[adze::leaf(text = "x")] ()),
+                }
+                pub struct Pair {
+                    #[adze::leaf(text = "a")]
+                    left: (),
+                    #[adze::leaf(text = "b")]
+                    right: (),
+                }
+            }
+        };
+        let grammar = generate_grammar(&module).unwrap();
+        let wrapper = grammar["rules"]["Item_Pair"].to_string();
+        assert!(wrapper.contains(r#""name":"Pair""#), "{wrapper}");
+    }
+
+    #[test]
     fn test_transform_only_leaf_on_a_declared_type_still_expands() {
         // The matcher comes from the declared type, so the field needs
         // neither `text` nor `pattern`.
@@ -1820,6 +2055,8 @@ mod tests {
             ("Option<'static>", "Option"),
             ("std::vec::Vec<>", "Vec"),
             ("Option<Box<>>", "Box"),
+            ("(Vec<>)", "Vec"),
+            ("Option<(Box<>)>", "Box"),
         ] {
             // A matcher makes the field a token, so its type is not looked up.
             for matcher in ["", "#[adze::leaf(text = \"x\")]"] {
@@ -1827,6 +2064,10 @@ mod tests {
                     format!("pub struct Policy {{\n{matcher} pub unit:\n{ty}, }}"),
                     format!("pub enum Policy {{\nUnit({matcher}\n{ty}), }}"),
                     format!("pub enum Policy {{\nUnit {{ {matcher} unit:\n{ty} }}, }}"),
+                    format!(
+                        "pub struct Policy(#[adze::delimited({matcher}\n\n{ty})]
+                        #[adze::leaf(pattern = \"a\")] Vec<String>);"
+                    ),
                     format!(
                         "pub struct Policy {{ #[adze::delimited({matcher}\n\n{ty})]
                         #[adze::leaf(pattern = \"a\")] units: Vec<String>, }}"

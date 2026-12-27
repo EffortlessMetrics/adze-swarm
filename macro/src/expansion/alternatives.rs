@@ -1,11 +1,11 @@
 //! Resolve same-arity inline constructors from the selected syntax, before
 //! evaluating a transform. The C backend and named wrappers have their own
 //! discriminators.
-use super::{NativeTerminal, gen_struct_or_variant, shape_arity, vector_field};
-use adze_common::{is_skipped_field, try_extract_inner_type};
+use super::{NativeTerminal, gen_struct_or_variant, shape_arity, variable_field};
+use adze_common::is_skipped_field;
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use syn::{Ident, ItemEnum, Result, Variant};
 
 pub(super) fn inline_alternatives(item: &ItemEnum, kind: &Ident) -> Result<Vec<TokenStream>> {
@@ -34,19 +34,27 @@ fn select(
     arity: usize,
     arms: &[&Variant],
 ) -> Result<Option<TokenStream>> {
-    // Only compare a slot with a mandatory token in every alternative.
-    // A skipped Rust field consumes no semantic child. A list or optional
-    // field is outside this fixed-position contract.
+    // Test every mandatory token an alternative declares. These tests are
+    // necessary conditions: the constructor that was parsed always passes its
+    // own, so a sole winner is that constructor. Two winners are a tie.
+    // A list or optional field occupies one slot even when it is empty, but
+    // its content varies and cannot identify the constructor. A skipped Rust
+    // field consumes no semantic child.
     let mut signatures = Vec::new();
     for arm in arms {
-        let mut slots = Vec::new();
-        for field in arm.fields.iter().filter(|field| !is_skipped_field(field)) {
-            if vector_field(field)
-                || try_extract_inner_type(&field.ty, "Option", &HashSet::from(["Spanned", "Box"])).1
-            {
-                return Ok(None);
-            }
-            slots.push(NativeTerminal::from_leaf(&field.attrs, false));
+        let slots = arm
+            .fields
+            .iter()
+            .filter(|field| !is_skipped_field(field))
+            .map(|field| {
+                (!variable_field(field))
+                    .then(|| NativeTerminal::from_leaf(&field.attrs, false))
+                    .flatten()
+            })
+            .collect::<Vec<_>>();
+        // An alternative without any token would match every sibling.
+        if slots.iter().all(Option::is_none) {
+            return Ok(None);
         }
         signatures.push(slots);
     }
@@ -56,13 +64,13 @@ fn select(
     let mut predicates = vec![Vec::new(); arms.len()];
     let mut next = 0;
     for slot in 0..arity {
-        let Some(tokens) = signatures
+        let tokens = signatures
             .iter()
-            .map(|slots| slots.get(slot)?.as_ref())
-            .collect::<Option<Vec<_>>>()
-        else {
+            .map(|slots| slots.get(slot).and_then(Option::as_ref))
+            .collect::<Vec<_>>();
+        if tokens.iter().all(Option::is_none) {
             continue;
-        };
+        }
         let child = format_ident!("__adze_child_{slot}", span = Span::mixed_site());
         let skip = slot - next;
         next = slot + 1;
@@ -73,6 +81,7 @@ fn select(
         };
         bindings.push(quote! { let #child = #children.#advance; });
         for (checks, token) in predicates.iter_mut().zip(tokens) {
+            let Some(token) = token else { continue };
             let matches = token.matches(&token_kind, true);
             // A literal can share a hidden pattern's display spelling.
             // Check the selected terminal column without replaying a regex.
@@ -89,9 +98,6 @@ fn select(
                 })
             });
         }
-    }
-    if bindings.is_empty() {
-        return Ok(None);
     }
     let winner = Ident::new("__adze_winner", Span::mixed_site());
     let ambiguous = Ident::new("__adze_ambiguous", Span::mixed_site());

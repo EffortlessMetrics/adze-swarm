@@ -133,31 +133,17 @@ fn long_expression_never_returns_a_complete_prefix_or_typed_value() {
     let error = syntax.downcast_ref::<ParseError>().unwrap();
     let document = selected(|| py::parse_document(source)).unwrap();
     assert_eq!(document.source_bytes(), source.as_bytes());
-    // The grammar still lacks comprehensions. Streaming also exhausts its
-    // active stacks on the preceding chain. Keep those two facts distinct.
-    if engine_dispatch_for_language(get_language()) == EngineDispatch::StreamingGlr {
-        assert_eq!(document.outcome(), ParseOutcome::Failed);
-        // Reductions run at the pending token, so the refusal is located at
-        // the `+` that follows the skipped space.
-        assert_eq!(&source[33..35], " +");
-        assert_eq!(error.byte_span(), 34..34);
-        assert_eq!(
-            error.to_string(),
-            "GLR active stack limit (1024) exceeded at bytes 34..34"
-        );
-        #[cfg(feature = "glr")]
-        assert!(matches!(
-            error.reason,
-            ParseErrorReason::GlrStackLimit { limit: 1024 }
-        ));
-        assert!(error.expected.is_empty());
-    } else {
-        assert_eq!(document.outcome(), ParseOutcome::Recovered);
-        assert_eq!(error.byte_span(), 264..267);
-        assert_eq!(&source[264..267], "for");
-        assert!(matches!(error.reason, ParseErrorReason::UnexpectedToken(_)));
-        assert!(error.expected.iter().any(|name| name == ","));
-    }
+    // Both engines group the long chain and stop at the first comprehension,
+    // which the grammar still lacks.
+    let outcome = match engine_dispatch_for_language(get_language()) {
+        EngineDispatch::StreamingGlr => ParseOutcome::Failed,
+        _ => ParseOutcome::Recovered,
+    };
+    assert_eq!(document.outcome(), outcome);
+    assert_eq!(error.byte_span(), 264..267);
+    assert_eq!(&source[264..267], "for");
+    assert!(matches!(error.reason, ParseErrorReason::UnexpectedToken(_)));
+    assert!(error.expected.iter().any(|name| name == ","));
     let first = &document.diagnostics()[0];
     assert_eq!(first.byte_span(), error.byte_span());
     assert_eq!(first.expected, error.expected);

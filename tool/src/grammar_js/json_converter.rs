@@ -352,7 +352,8 @@ fn parse_rule(value: &Value) -> Result<Rule> {
                 .context("PREC rule missing 'value'")?;
             let content = obj.get("content").context("PREC rule missing 'content'")?;
             Ok(Rule::Prec {
-                value: value as i32,
+                value: i32::try_from(value)
+                    .with_context(|| format!("precedence {value} is out of range"))?,
                 content: Box::new(parse_rule(content)?),
             })
         }
@@ -366,7 +367,8 @@ fn parse_rule(value: &Value) -> Result<Rule> {
                 .get("content")
                 .context("PREC_LEFT rule missing 'content'")?;
             Ok(Rule::PrecLeft {
-                value: value as i32,
+                value: i32::try_from(value)
+                    .with_context(|| format!("precedence {value} is out of range"))?,
                 content: Box::new(parse_rule(content)?),
             })
         }
@@ -380,7 +382,8 @@ fn parse_rule(value: &Value) -> Result<Rule> {
                 .get("content")
                 .context("PREC_RIGHT rule missing 'content'")?;
             Ok(Rule::PrecRight {
-                value: value as i32,
+                value: i32::try_from(value)
+                    .with_context(|| format!("precedence {value} is out of range"))?,
                 content: Box::new(parse_rule(content)?),
             })
         }
@@ -394,7 +397,8 @@ fn parse_rule(value: &Value) -> Result<Rule> {
                 .get("content")
                 .context("PREC_DYNAMIC rule missing 'content'")?;
             Ok(Rule::PrecDynamic {
-                value: value as i32,
+                value: i32::try_from(value)
+                    .with_context(|| format!("precedence {value} is out of range"))?,
                 content: Box::new(parse_rule(content)?),
             })
         }

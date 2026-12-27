@@ -1,5 +1,5 @@
-// Debug parse table generation
-use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
+// Parse table generation for rules stored under helper symbols
+use adze_glr_core::{Action, FirstFollowSets, build_lr1_automaton};
 use adze_ir::{
     Associativity, Grammar, Precedence, PrecedenceKind, ProductionId, Rule, Symbol, SymbolId,
     Token, TokenPattern,
@@ -143,53 +143,32 @@ fn build_arithmetic_grammar() -> Grammar {
 }
 
 #[test]
-#[ignore = "KNOWN BUG: FixedBitSet sizing - size 12 too small for symbol ID 15"]
-fn test_parse_table_debug() {
+fn shifted_number_reduces_on_every_operator_and_end_of_input() {
+    // Symbol IDs run past the symbol count, which once overflowed a bit set.
     let grammar = build_arithmetic_grammar();
     let first_follow = FirstFollowSets::compute(&grammar).unwrap();
     let table = build_lr1_automaton(&grammar, &first_follow).unwrap();
 
-    println!("Symbol to index mapping:");
-    for (symbol, idx) in &table.symbol_to_index {
-        println!("  Symbol {} -> index {}", symbol.0, idx);
+    let actions = |state: usize, symbol: SymbolId| {
+        let column = table.symbol_to_index[&symbol];
+        table.action_table[state][column].as_slice()
+    };
+    let number = SymbolId(1);
+    let [Action::Shift(after_number)] = actions(usize::from(table.initial_state.0), number) else {
+        panic!("the initial state must shift a number");
+    };
+    let after_number = usize::from(after_number.0);
+    for lookahead in [
+        table.eof_symbol,
+        SymbolId(2),
+        SymbolId(3),
+        SymbolId(4),
+        SymbolId(5),
+    ] {
+        let [Action::Reduce(rule)] = actions(after_number, lookahead) else {
+            panic!("a number must reduce before symbol {}", lookahead.0);
+        };
+        let rule = &table.rules[usize::from(rule.0)];
+        assert_eq!((rule.lhs, rule.rhs_len), (SymbolId(10), 1));
     }
-
-    println!("\nState 0 actions:");
-    for (idx, actions) in table.action_table[0].iter().enumerate() {
-        if !actions.is_empty()
-            && !actions
-                .iter()
-                .all(|a| matches!(a, adze_glr_core::Action::Error))
-        {
-            println!("  Index {} -> {:?}", idx, actions);
-        }
-    }
-
-    println!("\nState 1 actions:");
-    for (idx, actions) in table.action_table[1].iter().enumerate() {
-        if !actions.is_empty()
-            && !actions
-                .iter()
-                .all(|a| matches!(a, adze_glr_core::Action::Error))
-        {
-            println!("  Index {} -> {:?}", idx, actions);
-        }
-    }
-
-    println!("\nState 2 actions:");
-    for (symbol, &idx) in &table.symbol_to_index {
-        let actions = &table.action_table[2][idx];
-        if !actions.is_empty()
-            && !actions
-                .iter()
-                .all(|a| matches!(a, adze_glr_core::Action::Error))
-        {
-            println!("  Symbol {} (idx {}) -> {:?}", symbol.0, idx, actions);
-        }
-    }
-
-    // Check if we need reductions after shifting a number
-    println!("\nChecking what should happen after shifting a number:");
-    println!("After state 0 shifts number (1), we're in state 2");
-    println!("State 2 should be able to reduce expr->number on both EOF and +");
 }

@@ -38,6 +38,10 @@ use std::time::Duration;
 #[derive(Debug)]
 pub struct Parser {
     language: Option<Language>,
+    /// Changes with each `set_language`. Tokenizers cannot be compared, so this
+    /// is how a tree shows that the current language produced it.
+    #[cfg(all(feature = "glr", feature = "incremental_glr"))]
+    language_id: Option<u64>,
     timeout: Option<Duration>,
     #[cfg(feature = "arenas")]
     arena: Option<bumpalo::Bump>,
@@ -54,6 +58,8 @@ impl Parser {
     pub fn new() -> Self {
         Self {
             language: None,
+            #[cfg(all(feature = "glr", feature = "incremental_glr"))]
+            language_id: None,
             timeout: None,
             #[cfg(feature = "arenas")]
             arena: None,
@@ -67,6 +73,8 @@ impl Parser {
     /// Set the language for parsing.
     ///
     /// In GLR mode, validates that the language provides a parse table and tokenizer.
+    /// A language with an external scanner is refused, because this parser never
+    /// calls the scanner.
     pub fn set_language(&mut self, language: Language) -> Result<(), ParseError> {
         #[cfg(feature = "glr")]
         {
@@ -80,8 +88,20 @@ impl Parser {
         if language.symbol_metadata.is_empty() {
             return Err(ParseError::with_msg("Language has no symbol metadata"));
         }
+        #[cfg(feature = "external_scanners")]
+        if language.external_scanner.is_some() {
+            return Err(ParseError::with_msg(
+                "Language has an external scanner, which this parser does not support",
+            ));
+        }
         // TODO: Validate language version compatibility
         self.language = Some(language);
+        #[cfg(all(feature = "glr", feature = "incremental_glr"))]
+        {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+            self.language_id = Some(NEXT_ID.fetch_add(1, Ordering::Relaxed));
+        }
         #[cfg(feature = "pure-rust")]
         {
             self.glr_state = None;
@@ -98,7 +118,14 @@ impl Parser {
         self.language.as_ref()
     }
 
-    /// Set a timeout for parsing operations.
+    /// Set a timeout for each later call to [`parse`](Self::parse).
+    ///
+    /// A parse that runs out of time returns [`ParseErrorKind::Timeout`]. The
+    /// clock is read between tokens and before a tree is returned, so the parser
+    /// can stop late but never returns a tree after the timeout. A zero
+    /// timeout has already expired and makes every parse time out.
+    ///
+    /// [`ParseErrorKind::Timeout`]: crate::ParseErrorKind::Timeout
     pub fn set_timeout(&mut self, timeout: Duration) {
         self.timeout = Some(timeout);
     }
@@ -110,7 +137,10 @@ impl Parser {
 
     /// Parse the given input text.
     ///
-    /// If `old_tree` is provided, performs incremental parsing.
+    /// `old_tree` never changes the result. With the `incremental_glr` feature,
+    /// language mode returns a copy of it if the text is the same, the tree was
+    /// not edited, and this parser's current language produced it. Every other
+    /// parse reads the whole input.
     ///
     /// # Mode Selection
     ///
@@ -125,7 +155,7 @@ impl Parser {
 
         #[cfg(feature = "pure-rust")]
         if self.glr_state.is_some() {
-            return self.parse_glr(input, old_tree);
+            return self.parse_glr(input);
         }
 
         self.parse_language(input, old_tree)

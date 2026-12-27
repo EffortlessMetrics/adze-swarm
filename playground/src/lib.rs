@@ -122,7 +122,10 @@ pub struct ParseTiming {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AnalysisResult {
     pub grammar_stats: GrammarStats,
+    /// Parse table cells with more than one action.
     pub conflicts: Vec<Conflict>,
+    /// Always empty. A conflict does not prove that an input is ambiguous,
+    /// and the analyzer does not search for one.
     pub ambiguities: Vec<Ambiguity>,
     pub suggestions: Vec<Suggestion>,
 }
