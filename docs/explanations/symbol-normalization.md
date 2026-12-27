@@ -186,7 +186,10 @@ of an actual rule. A key in `Grammar::rules` alone does not count.
   GOTO. Consuming that same ID as input returns
   `GrammarError::ConflictError`. For example, if rule 5 has token metadata,
   use `NonTerminal(5)` for the rule and give the input a distinct ID, such
-  as `Terminal(6)`.
+  as `Terminal(6)`. Metadata-only overlap can survive normalization and
+  LR analysis. The [native ABI check](../../tablegen/src/abi_builder/productions.rs)
+  can still reject the shared ID as a terminal partition conflict.
+  Assign separate IDs when generating a native parser.
 - Each scanner slot needs a distinct ID separate from rule owners.
   Duplicate or overlapping slots return `GrammarError::ConflictError`.
   A scanner may have token metadata and can be referenced as either
@@ -194,6 +197,9 @@ of an actual rule. A key in `Grammar::rules` alone does not count.
   without a scanner slot returns `GrammarError::UnresolvedExternalSymbolInRule`.
 - Undeclared zero used as a terminal, external token or extra would
   consume EOF. This returns `GrammarError::ConflictError`.
+- An extra must resolve to a token, scanner or rule for `Grammar::validate`
+  to succeed. A missing definition returns `GrammarError::ConflictError`.
+  A lexical wrapper with its own rule can serve as an extra.
 
 The [category tests](../../ir/tests/normalize_reference_category_1059.rs)
 exercise the public entry points and check that a refusal preserves fields,

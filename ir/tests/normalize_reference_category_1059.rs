@@ -192,6 +192,37 @@ fn input_role_conflict_rejects_undeclared_eof_as_an_extra() {
 }
 
 #[test]
+fn extras_may_reserve_an_id_but_need_a_definition_to_validate() {
+    let missing = SymbolId(11);
+    let mut g = base(vec![Symbol::Optional(Box::new(Symbol::Terminal(
+        SymbolId(2),
+    )))]);
+    g.extras = vec![SymbolId(2), SymbolId(3), SymbolId(4)];
+    g.validate().expect("token, wrapper and scanner extras");
+    g.extras.push(missing);
+    g.rules.entry(missing).or_default();
+    for _ in 0..2 {
+        let err = g.validate().expect_err("missing extra definition");
+        assert!(
+            matches!(err, GrammarError::ConflictError(ref message)
+            if message.contains("category") && message.contains("extra symbol 11")
+                && message.contains("Declare")),
+            "{err}"
+        );
+        g.try_normalize().expect("reserve a forward reference");
+        assert!(g.rules[&missing].is_empty());
+        assert!(g.all_rules().all(|rule| rule.lhs != missing));
+        let before = g.clone();
+        let err = FirstFollowSets::compute_normalized(&mut g).unwrap_err();
+        assert!(err.to_string().contains("extra symbol 11"), "{err}");
+        assert_eq!(g, before);
+    }
+    g.tokens.insert(missing, token("fixed"));
+    g.validate().unwrap();
+    FirstFollowSets::compute(&g).unwrap();
+}
+
+#[test]
 fn token_metadata_alone_does_not_register_a_scanner() {
     for id in [SymbolId(0), SymbolId(2)] {
         let mut g = base(vec![Symbol::Optional(Box::new(Symbol::External(id)))]);

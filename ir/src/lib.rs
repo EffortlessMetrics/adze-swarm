@@ -794,9 +794,10 @@ impl Grammar {
         }
     }
 
-    /// Validate grammar consistency and detect issues. This requires definitions
-    /// for forward references tolerated by [`Self::try_normalize`]. Both paths
-    /// check that input symbols and rule owners have distinct roles.
+    /// Check grammar consistency. Rule references and extras must resolve,
+    /// including forward references tolerated by [`Self::try_normalize`].
+    /// Both paths check that input symbols and rule owners have distinct roles.
+    /// Emission may impose additional layout restrictions.
     #[must_use = "validation result must be checked"]
     pub fn validate(&self) -> Result<(), GrammarError> {
         self.validate_declared_start()?;
@@ -1034,6 +1035,20 @@ impl Grammar {
                     self.name, rule.lhs.0, id.0
                 )));
             }
+        }
+        // A lexical wrapper may be a rule. During partial normalization,
+        // preserve reservations for extras whose definitions are still to come.
+        if require_definitions
+            && let Some(id) = self
+                .extras
+                .iter()
+                .copied()
+                .find(|id| !is_input(*id) && !owners.contains(id))
+        {
+            return Err(GrammarError::ConflictError(format!(
+                "grammar '{}', extra symbol {} has no definition. Declare a token, scanner or rule for it",
+                self.name, id.0
+            )));
         }
         Ok(())
     }

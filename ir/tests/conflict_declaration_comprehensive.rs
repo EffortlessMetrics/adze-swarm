@@ -320,7 +320,8 @@ fn grammar_with_token(name: &str, sym: SymbolId) -> Grammar {
         },
     );
     g.add_rule(Rule {
-        lhs: sym,
+        // The registered token at zero has a separate rule owner (#1059).
+        lhs: SymbolId(1),
         rhs: vec![Symbol::Terminal(sym)],
         precedence: None,
         associativity: None,
@@ -474,7 +475,7 @@ fn conflicts_preserved_after_normalize() {
         },
     );
     g.add_rule(Rule {
-        lhs: SymbolId(0),
+        lhs: SymbolId(1),
         rhs: vec![Symbol::Terminal(SymbolId(0))],
         precedence: None,
         associativity: None,

@@ -11,11 +11,15 @@ use adze_ir::{
 // Helpers
 // ---------------------------------------------------------------------------
 
+// Keep the conflict owners at 0 and 1. An input must have its own column.
+const FIRST_INPUT: SymbolId = SymbolId(10);
+const SECOND_INPUT: SymbolId = SymbolId(11);
+
 /// Build a minimal valid grammar with one token + one rule for the given symbol.
 fn minimal_grammar(name: &str, sym: SymbolId) -> Grammar {
     let mut g = Grammar::new(name.to_string());
     g.tokens.insert(
-        sym,
+        FIRST_INPUT,
         Token {
             name: "tok".to_string(),
             pattern: TokenPattern::String("x".to_string()),
@@ -24,7 +28,7 @@ fn minimal_grammar(name: &str, sym: SymbolId) -> Grammar {
     );
     g.add_rule(Rule {
         lhs: sym,
-        rhs: vec![Symbol::Terminal(sym)],
+        rhs: vec![Symbol::Terminal(FIRST_INPUT)],
         precedence: None,
         associativity: None,
         fields: vec![],
@@ -36,9 +40,9 @@ fn minimal_grammar(name: &str, sym: SymbolId) -> Grammar {
 /// Build a grammar with two tokens and two rules.
 fn two_symbol_grammar(name: &str, s0: SymbolId, s1: SymbolId) -> Grammar {
     let mut g = Grammar::new(name.to_string());
-    for (sym, tok_name, pat) in [(s0, "a", "a"), (s1, "b", "b")] {
+    for (sym, input, tok_name, pat) in [(s0, FIRST_INPUT, "a", "a"), (s1, SECOND_INPUT, "b", "b")] {
         g.tokens.insert(
-            sym,
+            input,
             Token {
                 name: tok_name.to_string(),
                 pattern: TokenPattern::String(pat.to_string()),
@@ -47,7 +51,7 @@ fn two_symbol_grammar(name: &str, s0: SymbolId, s1: SymbolId) -> Grammar {
         );
         g.add_rule(Rule {
             lhs: sym,
-            rhs: vec![Symbol::Terminal(sym)],
+            rhs: vec![Symbol::Terminal(input)],
             precedence: None,
             associativity: None,
             fields: vec![],
@@ -731,7 +735,7 @@ fn cd_v10_count_after_extend() {
 #[test]
 fn cd_v10_conflict_references_token_symbol() {
     let mut g = minimal_grammar("cd_v10_ref_tok", SymbolId(0));
-    g.conflicts.push(glr_conflict(vec![SymbolId(0)]));
+    g.conflicts.push(glr_conflict(vec![FIRST_INPUT]));
     assert!(g.tokens.contains_key(&g.conflicts[0].symbols[0]));
 }
 
@@ -753,7 +757,7 @@ fn cd_v10_conflict_with_nonexistent_symbol_still_stores() {
 fn cd_v10_conflict_symbols_subset_of_grammar_tokens() {
     let mut g = two_symbol_grammar("cd_v10_ref_sub", SymbolId(0), SymbolId(1));
     g.conflicts
-        .push(glr_conflict(vec![SymbolId(0), SymbolId(1)]));
+        .push(glr_conflict(vec![FIRST_INPUT, SECOND_INPUT]));
     for sym in &g.conflicts[0].symbols {
         assert!(g.tokens.contains_key(sym));
     }
@@ -836,8 +840,8 @@ fn cd_v10_conflict_with_choice_rule() {
     g.add_rule(Rule {
         lhs: SymbolId(0),
         rhs: vec![Symbol::Choice(vec![
-            Symbol::Terminal(SymbolId(0)),
-            Symbol::Terminal(SymbolId(1)),
+            Symbol::Terminal(FIRST_INPUT),
+            Symbol::Terminal(SECOND_INPUT),
         ])],
         precedence: None,
         associativity: None,
@@ -854,7 +858,7 @@ fn cd_v10_conflict_with_optional_symbol() {
     let mut g = minimal_grammar("cd_v10_opt_sym", SymbolId(0));
     g.add_rule(Rule {
         lhs: SymbolId(0),
-        rhs: vec![Symbol::Optional(Box::new(Symbol::Terminal(SymbolId(0))))],
+        rhs: vec![Symbol::Optional(Box::new(Symbol::Terminal(FIRST_INPUT)))],
         precedence: None,
         associativity: None,
         fields: vec![],
@@ -869,7 +873,7 @@ fn cd_v10_conflict_with_repeat_symbol() {
     let mut g = minimal_grammar("cd_v10_rep_sym", SymbolId(0));
     g.add_rule(Rule {
         lhs: SymbolId(0),
-        rhs: vec![Symbol::Repeat(Box::new(Symbol::Terminal(SymbolId(0))))],
+        rhs: vec![Symbol::Repeat(Box::new(Symbol::Terminal(FIRST_INPUT)))],
         precedence: None,
         associativity: None,
         fields: vec![],
@@ -984,8 +988,8 @@ fn cd_v10_conflict_with_sequence_rule() {
     g.add_rule(Rule {
         lhs: SymbolId(0),
         rhs: vec![Symbol::Sequence(vec![
-            Symbol::Terminal(SymbolId(0)),
-            Symbol::Terminal(SymbolId(1)),
+            Symbol::Terminal(FIRST_INPUT),
+            Symbol::Terminal(SECOND_INPUT),
         ])],
         precedence: None,
         associativity: None,
@@ -1181,7 +1185,7 @@ fn cd_v10_conflict_with_repeat_one_symbol() {
     let mut g = minimal_grammar("cd_v10_rep1", SymbolId(0));
     g.add_rule(Rule {
         lhs: SymbolId(0),
-        rhs: vec![Symbol::RepeatOne(Box::new(Symbol::Terminal(SymbolId(0))))],
+        rhs: vec![Symbol::RepeatOne(Box::new(Symbol::Terminal(FIRST_INPUT)))],
         precedence: None,
         associativity: None,
         fields: vec![],

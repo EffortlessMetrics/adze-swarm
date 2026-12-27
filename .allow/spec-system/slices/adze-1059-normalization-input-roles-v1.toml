@@ -11,7 +11,14 @@ owned_seams = ["ir/tests/normalize_reference_category_1059.rs"]
 shared_seams = [
     "docs/explanations/symbol-normalization.md",
     "ir/src/lib.rs",
+    "ir/tests/conflict_decl_v10.rs",
+    "ir/tests/conflict_declaration_comprehensive.rs",
+    "ir/tests/merge_rules_v6.rs",
     "ir/tests/normalization_doc_contract.rs",
+    "ir/tests/property_roundtrip.rs",
+    "ir/tests/property_tests.rs",
+    "ir/tests/proptest_symbol_v3.rs",
+    "ir/tests/transformation_tests.rs",
 ]
 forbidden_seams = ["glr-core/src", "runtime/src", "tablegen/src", "tool/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
 

@@ -78,6 +78,8 @@ fn doc_states_exact_signatures_and_error_behavior() {
         "Each scanner slot needs a distinct ID separate from rule owners",
         "`GrammarError::UnresolvedExternalSymbolInRule`",
         "Undeclared zero used as a terminal, external token or extra",
+        "An extra must resolve to a token, scanner or rule",
+        "Assign separate IDs when generating a native parser",
         "compute(&Grammar)",
         "compute_normalized(&mut Grammar)",
         "Equivalence of generated parsers requires separate evidence",
