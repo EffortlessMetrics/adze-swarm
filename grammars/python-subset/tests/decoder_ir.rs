@@ -9,10 +9,10 @@ use std::collections::BTreeMap;
 fn generated_python_metadata_preserves_rule_and_field_identities() {
     let source: Value = serde_json::from_str(include_str!(concat!(
         env!("OUT_DIR"),
-        "/grammar_python/grammar.ir.json"
+        "/grammar_python_subset/grammar.ir.json"
     )))
     .unwrap();
-    let language = adze_python::get_language();
+    let language = adze_python_subset::get_language();
     let grammar = decode_grammar(language);
     let table = decode_parse_table(language);
     let ids = source["production_ids"].as_object().unwrap();

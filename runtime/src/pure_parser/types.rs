@@ -116,6 +116,9 @@ pub(crate) struct Subtree {
     pub(crate) display_alias: Option<std::num::NonZeroU16>,
     /// Optional field identifier for this node within its parent
     pub(crate) field_id: Option<u16>,
+    /// The outermost hidden rule that this node replaced as its only child,
+    /// until a parent takes the node.
+    pub(crate) promoted_from: Option<TSSymbol>,
     /// What a later parse needs to keep this node. Recorded on request.
     pub(crate) reuse: Option<Box<NodeReuse>>,
 }

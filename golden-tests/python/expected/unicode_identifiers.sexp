@@ -6,32 +6,84 @@
           (Module_statements_vec_contents
             (Statement
               (Statement_Simple
-                (SimpleStatement
-                  (SimpleStmt
-                    (SimpleStmt_Assignment
-                      (Assignment
-                        (Expression
-                          (Expression_Primary
-                            (PrimaryExpression
-                              (PrimaryExpression_Identifier
-                                (Identifier
-                                  "café"
+                (SimpleLine
+                  (SimpleStatements
+                    (SimpleStatements_Only
+                      (SimpleStatement
+                        (SimpleStatement_Assignment
+                          (Assignment
+                            (Assignment_targets_vec_contents
+                              (AssignmentTarget
+                                (ExpressionList
+                                  (ExpressionList_One
+                                    (Element
+                                      (Element_Expression
+                                        (Expression
+                                          (Expression_Boolean
+                                            (Disjunction
+                                              (Disjunction_Operation
+                                                (Operation
+                                                  (Operation_Postfix
+                                                    (Postfix
+                                                      (Postfix_Atom
+                                                        (Atom
+                                                          (Atom_Name
+                                                            (Identifier
+                                                              "café"
+                                                            )
+                                                          )
+                                                        )
+                                                      )
+                                                    )
+                                                  )
+                                                )
+                                              )
+                                            )
+                                          )
+                                        )
+                                      )
+                                    )
+                                  )
                                 )
+                                "="
                               )
                             )
-                          )
-                        )
-                        "="
-                        (Expression
-                          (Expression_Primary
-                            (PrimaryExpression
-                              (PrimaryExpression_Literal
-                                (Literal
-                                  (Literal_String
-                                    (StringLiteral
-                                      (StringLiteral_DoubleQuoted
-                                        (DoubleQuotedString
-                                          "\"hello\""
+                            (ExpressionValue
+                              (ExpressionValue_List
+                                (ExpressionList
+                                  (ExpressionList_One
+                                    (Element
+                                      (Element_Expression
+                                        (Expression
+                                          (Expression_Boolean
+                                            (Disjunction
+                                              (Disjunction_Operation
+                                                (Operation
+                                                  (Operation_Postfix
+                                                    (Postfix
+                                                      (Postfix_Atom
+                                                        (Atom
+                                                          (Atom_Strings
+                                                            (StringLiterals
+                                                              (StringLiterals_parts_vec_contents
+                                                                (StringPart
+                                                                  (StringPart_Plain
+                                                                    (StringLiteral
+                                                                      "\"hello\""
+                                                                    )
+                                                                  )
+                                                                )
+                                                              )
+                                                            )
+                                                          )
+                                                        )
+                                                      )
+                                                    )
+                                                  )
+                                                )
+                                              )
+                                            )
+                                          )
                                         )
                                       )
                                     )
@@ -44,39 +96,85 @@
                       )
                     )
                   )
-                  "\n"
+                  (Newline "\n")
                 )
               )
             )
           )
           (Statement
             (Statement_Simple
-              (SimpleStatement
-                (SimpleStmt
-                  (SimpleStmt_Assignment
-                    (Assignment
-                      (Expression
-                        (Expression_Primary
-                          (PrimaryExpression
-                            (PrimaryExpression_Identifier
-                              (Identifier
-                                "naïve"
+              (SimpleLine
+                (SimpleStatements
+                  (SimpleStatements_Only
+                    (SimpleStatement
+                      (SimpleStatement_Assignment
+                        (Assignment
+                          (Assignment_targets_vec_contents
+                            (AssignmentTarget
+                              (ExpressionList
+                                (ExpressionList_One
+                                  (Element
+                                    (Element_Expression
+                                      (Expression
+                                        (Expression_Boolean
+                                          (Disjunction
+                                            (Disjunction_Operation
+                                              (Operation
+                                                (Operation_Postfix
+                                                  (Postfix
+                                                    (Postfix_Atom
+                                                      (Atom
+                                                        (Atom_Name
+                                                          (Identifier
+                                                            "naïve"
+                                                          )
+                                                        )
+                                                      )
+                                                    )
+                                                  )
+                                                )
+                                              )
+                                            )
+                                          )
+                                        )
+                                      )
+                                    )
+                                  )
+                                )
                               )
+                              "="
                             )
                           )
-                        )
-                      )
-                      "="
-                      (Expression
-                        (Expression_Primary
-                          (PrimaryExpression
-                            (PrimaryExpression_Literal
-                              (Literal
-                                (Literal_Boolean
-                                  (BooleanLiteral
-                                    (BooleanLiteral_True
-                                      (TrueLiteral
-                                        "True"
+                          (ExpressionValue
+                            (ExpressionValue_List
+                              (ExpressionList
+                                (ExpressionList_One
+                                  (Element
+                                    (Element_Expression
+                                      (Expression
+                                        (Expression_Boolean
+                                          (Disjunction
+                                            (Disjunction_Operation
+                                              (Operation
+                                                (Operation_Postfix
+                                                  (Postfix
+                                                    (Postfix_Atom
+                                                      (Atom
+                                                        (Atom_Constant
+                                                          (Constant
+                                                            (Constant_True
+                                                              "True"
+                                                            )
+                                                          )
+                                                        )
+                                                      )
+                                                    )
+                                                  )
+                                                )
+                                              )
+                                            )
+                                          )
+                                        )
                                       )
                                     )
                                   )
@@ -89,37 +187,85 @@
                     )
                   )
                 )
-                "\n"
+                (Newline "\n")
               )
             )
           )
         )
         (Statement
           (Statement_Simple
-            (SimpleStatement
-              (SimpleStmt
-                (SimpleStmt_Assignment
-                  (Assignment
-                    (Expression
-                      (Expression_Primary
-                        (PrimaryExpression
-                          (PrimaryExpression_Identifier
-                            (Identifier
-                              "日本語"
+            (SimpleLine
+              (SimpleStatements
+                (SimpleStatements_Only
+                  (SimpleStatement
+                    (SimpleStatement_Assignment
+                      (Assignment
+                        (Assignment_targets_vec_contents
+                          (AssignmentTarget
+                            (ExpressionList
+                              (ExpressionList_One
+                                (Element
+                                  (Element_Expression
+                                    (Expression
+                                      (Expression_Boolean
+                                        (Disjunction
+                                          (Disjunction_Operation
+                                            (Operation
+                                              (Operation_Postfix
+                                                (Postfix
+                                                  (Postfix_Atom
+                                                    (Atom
+                                                      (Atom_Name
+                                                        (Identifier
+                                                          "日本語"
+                                                        )
+                                                      )
+                                                    )
+                                                  )
+                                                )
+                                              )
+                                            )
+                                          )
+                                        )
+                                      )
+                                    )
+                                  )
+                                )
+                              )
                             )
+                            "="
                           )
                         )
-                      )
-                    )
-                    "="
-                    (Expression
-                      (Expression_Primary
-                        (PrimaryExpression
-                          (PrimaryExpression_Literal
-                            (Literal
-                              (Literal_Number
-                                (NumberLiteral
-                                  "42"
+                        (ExpressionValue
+                          (ExpressionValue_List
+                            (ExpressionList
+                              (ExpressionList_One
+                                (Element
+                                  (Element_Expression
+                                    (Expression
+                                      (Expression_Boolean
+                                        (Disjunction
+                                          (Disjunction_Operation
+                                            (Operation
+                                              (Operation_Postfix
+                                                (Postfix
+                                                  (Postfix_Atom
+                                                    (Atom
+                                                      (Atom_Number
+                                                        (NumberLiteral
+                                                          "42"
+                                                        )
+                                                      )
+                                                    )
+                                                  )
+                                                )
+                                              )
+                                            )
+                                          )
+                                        )
+                                      )
+                                    )
+                                  )
                                 )
                               )
                             )
@@ -130,39 +276,91 @@
                   )
                 )
               )
-              "\n"
+              (Newline "\n")
             )
           )
         )
       )
       (Statement
         (Statement_Simple
-          (SimpleStatement
-            (SimpleStmt
-              (SimpleStmt_Assignment
-                (Assignment
-                  (Expression
-                    (Expression_Primary
-                      (PrimaryExpression
-                        (PrimaryExpression_Identifier
-                          (Identifier
-                            "emoji_var"
+          (SimpleLine
+            (SimpleStatements
+              (SimpleStatements_Only
+                (SimpleStatement
+                  (SimpleStatement_Assignment
+                    (Assignment
+                      (Assignment_targets_vec_contents
+                        (AssignmentTarget
+                          (ExpressionList
+                            (ExpressionList_One
+                              (Element
+                                (Element_Expression
+                                  (Expression
+                                    (Expression_Boolean
+                                      (Disjunction
+                                        (Disjunction_Operation
+                                          (Operation
+                                            (Operation_Postfix
+                                              (Postfix
+                                                (Postfix_Atom
+                                                  (Atom
+                                                    (Atom_Name
+                                                      (Identifier
+                                                        "emoji_var"
+                                                      )
+                                                    )
+                                                  )
+                                                )
+                                              )
+                                            )
+                                          )
+                                        )
+                                      )
+                                    )
+                                  )
+                                )
+                              )
+                            )
                           )
+                          "="
                         )
                       )
-                    )
-                  )
-                  "="
-                  (Expression
-                    (Expression_Primary
-                      (PrimaryExpression
-                        (PrimaryExpression_Literal
-                          (Literal
-                            (Literal_String
-                              (StringLiteral
-                                (StringLiteral_DoubleQuoted
-                                  (DoubleQuotedString
-                                    "\"🎉\""
+                      (ExpressionValue
+                        (ExpressionValue_List
+                          (ExpressionList
+                            (ExpressionList_One
+                              (Element
+                                (Element_Expression
+                                  (Expression
+                                    (Expression_Boolean
+                                      (Disjunction
+                                        (Disjunction_Operation
+                                          (Operation
+                                            (Operation_Postfix
+                                              (Postfix
+                                                (Postfix_Atom
+                                                  (Atom
+                                                    (Atom_Strings
+                                                      (StringLiterals
+                                                        (StringLiterals_parts_vec_contents
+                                                          (StringPart
+                                                            (StringPart_Plain
+                                                              (StringLiteral
+                                                                "\"🎉\""
+                                                              )
+                                                            )
+                                                          )
+                                                        )
+                                                      )
+                                                    )
+                                                  )
+                                                )
+                                              )
+                                            )
+                                          )
+                                        )
+                                      )
+                                    )
                                   )
                                 )
                               )
@@ -175,60 +373,112 @@
                 )
               )
             )
-            "\n"
+            (Newline "\n")
           )
         )
       )
     )
     (Statement
       (Statement_Simple
-        (SimpleStatement
-          (SimpleStmt
-            (SimpleStmt_Assignment
-              (Assignment
-                (Expression
-                  (Expression_Primary
-                    (PrimaryExpression
-                      (PrimaryExpression_Identifier
-                        (Identifier
-                          "résumé"
-                        )
-                      )
-                    )
-                  )
-                )
-                "="
-                (Expression
-                  (Expression_Binary
-                    (BinaryExpression
-                      (Expression
-                        (Expression_Primary
-                          (PrimaryExpression
-                            (PrimaryExpression_Identifier
-                              (Identifier
-                                "café"
+        (SimpleLine
+          (SimpleStatements
+            (SimpleStatements_Only
+              (SimpleStatement
+                (SimpleStatement_Assignment
+                  (Assignment
+                    (Assignment_targets_vec_contents
+                      (AssignmentTarget
+                        (ExpressionList
+                          (ExpressionList_One
+                            (Element
+                              (Element_Expression
+                                (Expression
+                                  (Expression_Boolean
+                                    (Disjunction
+                                      (Disjunction_Operation
+                                        (Operation
+                                          (Operation_Postfix
+                                            (Postfix
+                                              (Postfix_Atom
+                                                (Atom
+                                                  (Atom_Name
+                                                    (Identifier
+                                                      "résumé"
+                                                    )
+                                                  )
+                                                )
+                                              )
+                                            )
+                                          )
+                                        )
+                                      )
+                                    )
+                                  )
+                                )
                               )
                             )
                           )
                         )
+                        "="
                       )
-                      (BinaryOperator
-                        (BinaryOperator_Add
-                          (AddOp
-                            "+"
-                          )
-                        )
-                      )
-                      (Expression
-                        (Expression_Primary
-                          (PrimaryExpression
-                            (PrimaryExpression_Literal
-                              (Literal
-                                (Literal_String
-                                  (StringLiteral
-                                    (StringLiteral_DoubleQuoted
-                                      (DoubleQuotedString
-                                        "\" world\""
+                    )
+                    (ExpressionValue
+                      (ExpressionValue_List
+                        (ExpressionList
+                          (ExpressionList_One
+                            (Element
+                              (Element_Expression
+                                (Expression
+                                  (Expression_Boolean
+                                    (Disjunction
+                                      (Disjunction_Operation
+                                        (Operation
+                                          (Operation_Binary
+                                            (BinaryExpression
+                                              (BinaryExpression_Add
+                                                (Operation
+                                                  (Operation_Postfix
+                                                    (Postfix
+                                                      (Postfix_Atom
+                                                        (Atom
+                                                          (Atom_Name
+                                                            (Identifier
+                                                              "café"
+                                                            )
+                                                          )
+                                                        )
+                                                      )
+                                                    )
+                                                  )
+                                                )
+                                                "+"
+                                                (Operation
+                                                  (Operation_Postfix
+                                                    (Postfix
+                                                      (Postfix_Atom
+                                                        (Atom
+                                                          (Atom_Strings
+                                                            (StringLiterals
+                                                              (StringLiterals_parts_vec_contents
+                                                                (StringPart
+                                                                  (StringPart_Plain
+                                                                    (StringLiteral
+                                                                      "\" world\""
+                                                                    )
+                                                                  )
+                                                                )
+                                                              )
+                                                            )
+                                                          )
+                                                        )
+                                                      )
+                                                    )
+                                                  )
+                                                )
+                                              )
+                                            )
+                                          )
+                                        )
                                       )
                                     )
                                   )
@@ -244,7 +494,7 @@
               )
             )
           )
-          "\n"
+          (Newline "\n")
         )
       )
     )

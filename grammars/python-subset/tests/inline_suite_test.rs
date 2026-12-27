@@ -6,7 +6,7 @@
 //! arbitrary indentation or external scanner state.
 
 fn symbol_names() -> Vec<String> {
-    let lang = adze_python::get_language();
+    let lang = adze_python_subset::get_language();
     // SAFETY: LANGUAGE is a generated static; symbol_names has symbol_count entries.
     unsafe {
         std::slice::from_raw_parts(lang.symbol_names, lang.symbol_count as usize)
@@ -63,10 +63,11 @@ fn test_inline_suite_represented_in_generated_language() {
 #[cfg(feature = "glr")]
 fn test_inline_suite_parses_end_to_end() {
     let trailing =
-        adze_python::parse("def hello(): pass;\n").expect("parse trailing-semicolon suite");
+        adze_python_subset::parse("def hello(): pass;\n").expect("parse trailing-semicolon suite");
     assert!(!trailing.has_error());
-    let node = adze_python::parse("def hello(): pass\n").expect("parse inline suite");
+    let node = adze_python_subset::parse("def hello(): pass\n").expect("parse inline suite");
     assert!(!node.has_error());
-    let indented = adze_python::parse("def hello():\n    pass\n").expect("parse indented suite");
+    let indented =
+        adze_python_subset::parse("def hello():\n    pass\n").expect("parse indented suite");
     assert!(!indented.has_error());
 }

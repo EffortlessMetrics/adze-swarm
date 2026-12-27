@@ -179,11 +179,14 @@ mod symbol_metadata {
                 .get(&id)
                 .cloned()
                 .unwrap_or_else(|| format!("rule_{}", id.0));
-            let visible = !name.starts_with('_');
-            let named = visible;
+            let named = !name.starts_with('_');
             let supertype = grammar.supertypes.contains(&id);
             metadata.push(create_symbol_metadata(
-                visible, named, false, false, supertype,
+                named && !supertype,
+                named,
+                false,
+                false,
+                supertype,
             ));
         }
     }

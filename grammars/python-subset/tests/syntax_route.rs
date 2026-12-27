@@ -3,7 +3,7 @@ use adze::__private::engine_observation::{Event, observe};
 use adze::__private::{EngineDispatch, engine_dispatch_for_language};
 use adze::document::ParseOutcome;
 use adze::errors::ParseError;
-use adze_python::{get_language, grammar as py, parse};
+use adze_python_subset::{get_language, grammar as py, parse};
 
 fn selected<T>(f: impl FnOnce() -> T) -> T {
     let route = engine_dispatch_for_language(get_language());

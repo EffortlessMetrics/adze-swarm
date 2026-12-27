@@ -29,6 +29,7 @@ pub mod fielded_typed_cst_contract;
 pub mod ini_file;
 pub mod json_like;
 pub mod lambda_calculus;
+pub mod named_separators;
 pub mod native_failure_facts_1030;
 pub mod nested_operator_precedence;
 pub mod object_like_contract;

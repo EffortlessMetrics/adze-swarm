@@ -11,10 +11,10 @@ owned_seams = [
     "runtime/tests/error_display_tests.rs",
 ]
 shared_seams = [
-    "grammars/python/tests/support/refusal.rs",
+    "grammars/python-subset/tests/support/refusal.rs",
     "golden-tests/README.md",
     "golden-tests/src/lib.rs",
-    "grammars/python/tests/syntax_route.rs",
+    "grammars/python-subset/tests/syntax_route.rs",
     "runtime/src/document.rs",
     "runtime/src/lib.rs",
 ]

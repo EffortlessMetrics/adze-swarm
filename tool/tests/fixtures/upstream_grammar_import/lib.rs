@@ -1,0 +1,316 @@
+//! Parse the same source with the imported parser and with Tree-sitter.
+#![cfg(test)]
+
+use adze::document::{AdzeDocument, AdzeNode};
+use tree_sitter_language::LanguageFn;
+
+macro_rules! imported {
+    ($module:ident, $path:literal) => {
+        #[allow(warnings, clippy::all)]
+        mod $module {
+            include!(concat!(env!("OUT_DIR"), $path));
+        }
+    };
+}
+
+imported!(features, "/grammar_features/parser_features.rs");
+imported!(json, "/grammar_json/parser_json.rs");
+imported!(scanned, "/grammar_scanned/parser_scanned.rs");
+imported!(trivia, "/grammar_trivia/parser_trivia.rs");
+imported!(wrapped, "/grammar_wrapped/parser_wrapped.rs");
+#[cfg(feature = "go")]
+imported!(go, "/grammar_go/parser_go.rs");
+
+unsafe extern "C" {
+    fn tree_sitter_features() -> *const ();
+    fn tree_sitter_scanned() -> *const ();
+    fn tree_sitter_trivia() -> *const ();
+}
+
+const FEATURES: LanguageFn = unsafe { LanguageFn::from_raw(tree_sitter_features) };
+
+fn describe(
+    depth: usize,
+    field: Option<&str>,
+    kind: &str,
+    named: bool,
+    range: std::ops::Range<usize>,
+) -> String {
+    let field = field.map(|name| format!("{name}: ")).unwrap_or_default();
+    let quote = if named { "" } else { "'" };
+    format!(
+        "{}{field}{quote}{kind}{quote} {range:?}",
+        "  ".repeat(depth)
+    )
+}
+
+fn reference(language: LanguageFn, source: &str) -> Vec<String> {
+    fn walk(cursor: &mut tree_sitter::TreeCursor<'_>, depth: usize, out: &mut Vec<String>) {
+        let node = cursor.node();
+        out.push(describe(
+            depth,
+            cursor.field_name(),
+            node.kind(),
+            node.is_named(),
+            node.byte_range(),
+        ));
+        if cursor.goto_first_child() {
+            loop {
+                walk(cursor, depth + 1, out);
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+            cursor.goto_parent();
+        }
+    }
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&language.into()).unwrap();
+    let tree = parser.parse(source, None).unwrap();
+    assert!(
+        !tree.root_node().has_error(),
+        "{source:?} is not valid input"
+    );
+    let mut out = Vec::new();
+    walk(&mut tree.walk(), 0, &mut out);
+    out
+}
+
+fn imported(document: &AdzeDocument) -> Vec<String> {
+    fn walk(node: AdzeNode<'_>, depth: usize, field: Option<&str>, out: &mut Vec<String>) {
+        let field = node.field_name().or(field);
+        let shown = depth == 0 || node.is_visible();
+        if shown {
+            out.push(describe(
+                depth,
+                field,
+                node.kind_name().unwrap(),
+                node.is_named(),
+                node.byte_range(),
+            ));
+        }
+        for index in 0..node.child_count() {
+            // A hidden node passes its field to the nodes it contains.
+            let (depth, field) = if shown {
+                (depth + 1, None)
+            } else {
+                (depth, field)
+            };
+            walk(node.child(index).unwrap(), depth, field, out);
+        }
+    }
+    assert!(
+        document.diagnostics().is_empty(),
+        "{:?}",
+        document.diagnostics()
+    );
+    let mut out = Vec::new();
+    walk(document.tree().root(), 0, None, &mut out);
+    out
+}
+
+macro_rules! same {
+    ($module:ident, $language:expr, $($source:expr),+ $(,)?) => {
+        $({
+            let source: &str = $source;
+            let expected = reference($language, source);
+            let document = $module::parse_document(source).unwrap();
+            assert_eq!(imported(&document), expected, "{source:?}");
+        })+
+    };
+}
+
+#[test]
+fn json_documents() {
+    let language = tree_sitter_json::LANGUAGE;
+    same!(
+        json,
+        language,
+        "",
+        "null",
+        "[]",
+        r#"{"a": [1, -2.5e10, 1E-3, 0.5], "b": {"c": true, "d": false}}"#,
+        r#"["", "plain", "\"\\\/\b\n\u00e9", "é 漢字 // not a comment"]"#,
+        "// first\n[1, /* two */ 2]\n// last\n",
+    );
+    let many = format!("[{}]", vec![r#"{"key": [1, 2, {}]}"#; 500].join(",\n"));
+    same!(json, language, &many);
+    for bad in ["[1,]", "{\"a\" 1}", "[01]", "\"open", "nul"] {
+        let document = json::parse_document(bad).unwrap();
+        assert!(!document.diagnostics().is_empty(), "{bad:?} must fail");
+    }
+}
+
+/// A rule can require a token that is skipped everywhere else.
+#[test]
+fn an_extra_can_also_be_required() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_trivia) };
+    same!(
+        trivia,
+        language,
+        "( )",
+        " (   )\n( )",
+        "(\n)a(\t)",
+        "a ~ b ^^ c~d",
+        "!# note\n",
+        "! # note\n# extra\na # last",
+        "( ) # one\n!#two\n#three\n( #four\n )",
+    );
+    for bad in ["()", "!", "! a # late", "^"] {
+        let document = trivia::parse_document(bad).unwrap();
+        assert!(!document.diagnostics().is_empty(), "{bad:?} must fail");
+    }
+}
+
+/// The driver sees each comment when a scanner could follow it.
+#[test]
+fn comments_stay_beside_an_external_scanner() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_scanned) };
+    same!(
+        scanned,
+        language,
+        "<Some text>",
+        "# one\na: # two\nb ( # three\n ) # four",
+        "a # one\n( <X> # two\n # three\n <Y # text> ) # four\n",
+        "< # before\n Text ># after",
+    );
+    for bad in ["<lower>", "< >", "a <X>"] {
+        let document = scanned::parse_document(bad).unwrap();
+        assert!(!document.diagnostics().is_empty(), "{bad:?} must fail");
+    }
+}
+
+/// Reusing a node must not lose the hidden rule that an alias brings back.
+#[test]
+fn an_edit_keeps_an_aliased_hidden_rule() {
+    use adze::pure_incremental::Tree;
+    use adze::pure_parser::{ParsedNode, Parser};
+
+    fn show(node: &ParsedNode, out: &mut Vec<String>, depth: usize) {
+        let (start, end) = (node.start_byte(), node.end_byte());
+        out.push(format!("{:depth$}{} {start}..{end}", "", node.kind()));
+        for child in node.children() {
+            show(child, out, depth + 1);
+        }
+    }
+    let language = &wrapped::LANGUAGE;
+    let mut parser = Parser::new();
+    parser.set_language(language).unwrap();
+    let old = "one = a (b c) d; two = e; three = f;";
+    let first = parser.parse_string_with_tree(old, None).root.unwrap();
+    // Before, inside and after each key and value.
+    for at in 0..=old.len() {
+        for typed in ["x", " ", "(z) "] {
+            let new = format!("{}{typed}{}", &old[..at], &old[at..]);
+            let tree = Tree::new(first.clone(), language, old.as_bytes());
+            let [edited, fresh] = [
+                parser.parse_string_with_tree(&new, Some(&tree)),
+                parser.parse_string(&new),
+            ]
+            .map(|result| {
+                let mut lines = vec![format!("{} errors", result.errors.len())];
+                if let Some(root) = &result.root {
+                    show(root, &mut lines, 0);
+                }
+                lines
+            });
+            assert_eq!(edited, fresh, "{new:?}");
+            if fresh[0] == "0 errors" {
+                assert_eq!(
+                    fresh
+                        .iter()
+                        .filter(|l| l.trim_start().starts_with("_key "))
+                        .count(),
+                    3,
+                    "{fresh:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn operators_follow_every_kind_of_precedence() {
+    same!(
+        features,
+        FEATURES,
+        "1 + 2 * 3 - 4 / 5 % 6",
+        "-a.b * c",
+        "-f(x)",
+        "!a.b(c).d == e < f",
+        "a.b.c(d, e)(f)",
+    );
+}
+
+#[test]
+fn statements_end_at_newlines() {
+    same!(
+        features,
+        FEATURES,
+        "let a = 1\nlet b, c: []T = a\n\n\n  a = b;b += 0x1F",
+        "\n// note\nlet a = 1 // trailing\n/* before */ a.b, c %= 1_000\n",
+        "if a == b { return } else if c { return c\n } else { let d; }\n",
+    );
+}
+
+#[test]
+fn keywords_win_only_on_whole_words() {
+    same!(
+        features,
+        FEATURES,
+        "letter",
+        "let lets = truest",
+        "true",
+        "returned\nreturn",
+        "éa = b"
+    );
+}
+
+#[test]
+fn ambiguous_input_uses_dynamic_precedence() {
+    same!(
+        features,
+        FEATURES,
+        "T(x)",
+        "f(T(x), g(y, z))",
+        "[]T(x)",
+        "new T{a: 1, b: new U{}}"
+    );
+}
+
+#[test]
+fn string_parts_are_immediate() {
+    same!(
+        features,
+        FEATURES,
+        r#""""#,
+        r#""a \n \x4f // b" + "c""#,
+        r#"f("  spaced  ")"#
+    );
+}
+
+#[test]
+fn aliases_keep_their_kind_and_whether_it_is_named() {
+    same!(
+        features, FEATURES, "@on", "@off", "@return", "@else", "true"
+    );
+    same!(features, FEATURES, "#1 true\n", "#1 true true\r\n\n\r\n");
+}
+
+#[test]
+fn blank_characters_belong_to_the_newline_before_them_only() {
+    same!(
+        features,
+        FEATURES,
+        "a\n\n\nb",
+        "a\n  \n b\n",
+        "a \n\t\nb\n\n",
+        "a ~ + ~b\n~\n"
+    );
+}
+
+#[cfg(feature = "go")]
+#[test]
+fn go_source() {
+    same!(go, tree_sitter_go::LANGUAGE, include_str!("sample.go"));
+}

@@ -38,6 +38,7 @@ pub enum VisitorAction {
     Continue,
     /// Skip this node's children but continue with its siblings.
     SkipChildren,
-    /// Stop the entire traversal immediately.
+    /// Stop the entire traversal immediately. No further visitor method is
+    /// called, including `leave_node` for the nodes already entered.
     Stop,
 }

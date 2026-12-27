@@ -362,9 +362,7 @@ impl GrammarVisualizer {
             let deps = dependencies.entry(*lhs).or_default();
             for rule in rules {
                 for symbol in &rule.rhs {
-                    if let Symbol::NonTerminal(id) = symbol {
-                        deps.insert(*id);
-                    }
+                    collect_nonterminals(symbol, deps);
                 }
             }
         }
@@ -396,6 +394,9 @@ impl GrammarVisualizer {
         }
 
         // Check if it's a rule
+        if let Some(name) = self.grammar.rule_names.get(&id) {
+            return name.clone();
+        }
         if self.grammar.rules.contains_key(&id) {
             return format!("rule_{}", id.0);
         }
@@ -453,6 +454,24 @@ impl GrammarVisualizer {
     }
 }
 
+/// Add every nonterminal used by `symbol`, at any nesting depth.
+fn collect_nonterminals(symbol: &Symbol, found: &mut BTreeSet<SymbolId>) {
+    match symbol {
+        Symbol::NonTerminal(id) => {
+            found.insert(*id);
+        }
+        Symbol::Optional(inner) | Symbol::Repeat(inner) | Symbol::RepeatOne(inner) => {
+            collect_nonterminals(inner, found);
+        }
+        Symbol::Choice(parts) | Symbol::Sequence(parts) => {
+            for part in parts {
+                collect_nonterminals(part, found);
+            }
+        }
+        Symbol::Terminal(_) | Symbol::External(_) | Symbol::Epsilon => {}
+    }
+}
+
 // Note: TreeVisualizer for parse trees should be implemented in the runtime crate
 // where tree_sitter types are available, not in the tool crate
 
@@ -505,6 +524,36 @@ mod tests {
 
         assert!(dot.contains("digraph Grammar"));
         assert!(dot.contains("rankdir=LR"));
+    }
+
+    #[test]
+    fn rule_names_and_nested_dependencies_are_shown() {
+        let (expr, args) = (SymbolId(2), SymbolId(3));
+        let mut grammar = Grammar::new("test".to_string());
+        grammar.rule_names.insert(expr, "expr".to_string());
+        grammar.rule_names.insert(args, "args".to_string());
+        let nested = Symbol::Optional(Box::new(Symbol::Repeat(Box::new(Symbol::Choice(vec![
+            Symbol::Epsilon,
+            Symbol::Sequence(vec![Symbol::NonTerminal(args)]),
+        ])))));
+        for (lhs, rhs) in [(expr, vec![nested]), (args, vec![])] {
+            grammar.rules.insert(
+                lhs,
+                vec![Rule {
+                    lhs,
+                    rhs,
+                    precedence: None,
+                    associativity: None,
+                    fields: vec![],
+                    production_id: ProductionId(0),
+                }],
+            );
+        }
+
+        let graph = GrammarVisualizer::new(grammar).dependency_graph();
+
+        assert!(graph.contains("expr depends on: args\n"), "{graph}");
+        assert!(graph.contains("args depends on: (none)\n"), "{graph}");
     }
 
     // --- Helpers ----------------------------------------------------------

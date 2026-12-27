@@ -1,0 +1,35 @@
+schema_version = "2.0"
+id = "adze.slice.897.compiler-answers.v1"
+generation = 1
+source_issue = "issue:897"
+design_reference = "ADZE-SPEC-0010#shared-language-schema"
+change_class = "behavior_change"
+claim_boundary = "Compiler inspection helpers report the grammar and table they were given: conflicts need two distinct actions, reduce/reduce resolution honors static precedence, table checks find repeated actions and missing rules, table files carry a whole-grammar hash and real feature flags, and diagrams use rule names."
+non_goals = ["No change to table construction, generated parsers, conflict resolution inside the build pipeline or support tiers."]
+return_conditions = ["Recheck the helpers when #897 retires a module."]
+owned_seams = [
+    "glr-core/src/conflict_inspection.rs",
+    "glr-core/src/conflict_visualizer.rs",
+    "glr-core/src/conflicts.rs",
+    "glr-core/tests/conflict_resolver_answers.rs",
+    "glr-core/tests/conflict_visualizer_tests.rs",
+    "glr-core/tests/snapshots",
+    "tablegen/src/parsetable_writer.rs",
+    "tablegen/tests/test_parsetable_writer.rs",
+    "tool/src/visualization.rs",
+]
+shared_seams = ["tablegen/src/schema.rs", "CHANGELOG.md"]
+forbidden_seams = ["docs/status/SUPPORT_TIERS.md", "glr-core/src/driver.rs", "glr-core/src/automaton", "tablegen/src/generate.rs", "tablegen/src/validation.rs"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#shared-language-schema"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

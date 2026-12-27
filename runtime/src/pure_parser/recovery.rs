@@ -898,6 +898,7 @@ pub(super) fn error_node(
         is_missing: bytes.is_empty(),
         display_alias: None,
         field_id: None,
+        promoted_from: None,
         reuse: None,
     }
 }
