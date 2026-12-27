@@ -445,24 +445,12 @@ fn test_unreachable_disconnected_rule_produces_warning() {
         .start("main_rule")
         .build();
     let r = validate(&g);
-    // Unreachable symbols show as UnusedToken warnings
-    let has_unused = r.warnings.iter().any(|w| {
-        if let ValidationWarning::UnusedToken { name, .. } = w {
-            name.contains("island") || name.contains("B") || name.contains("rule_")
-        } else {
-            false
-        }
-    });
-    // Or they might be unreachable non-productive errors
-    let has_unreachable = r.errors.iter().any(|e| {
-        matches!(e, ValidationError::UnreachableSymbol { .. })
-            || matches!(e, ValidationError::NonProductiveSymbol { .. })
-    });
     assert!(
-        has_unused || has_unreachable,
-        "expected warning/error for unreachable rule. warnings={:?}, errors={:?}",
-        r.warnings,
-        r.errors
+        r.warnings.iter().any(
+            |w| matches!(w, ValidationWarning::UnreachableRule { name, .. } if name == "island")
+        ),
+        "warnings={:?}",
+        r.warnings
     );
 }
 

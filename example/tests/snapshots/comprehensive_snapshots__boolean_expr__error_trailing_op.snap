@@ -9,8 +9,8 @@ Err(
             start: 7,
             end: 7,
             expected: [
-                "\"false\"",
-                "\"true\"",
+                "false",
+                "true",
             ],
         },
     ],

@@ -325,20 +325,20 @@ fn missing_and_unexpected_tokens_have_explicit_recovery_differences() {
             true,
             std::iter::once(6..6).collect(),
             r#"(document (object (pair key: (string (string_content)) value: (number)) (MISSING "}")))"#,
-            "(source_file (MISSING))",
+            "(source_file (Object entries: (Object_entries_vec_contents Object_entries_vec_element: (Entry)) _close: (MISSING)))",
         ),
         (
             r#"{"a":@}"#,
             false,
-            vec![5..6, 6..7, 7..7],
+            vec![5..6],
             "(document (object (ERROR (string (string_content)) (UNEXPECTED '@'))))",
-            "(source_file (ERROR))",
+            "(source_file (Object entries: (Object_entries_vec_contents Object_entries_vec_element: (Entry (ERROR) value: (MISSING)))))",
         ),
     ] {
         let ts = parse_upstream(source);
         let document = grammar::parse_document(source).unwrap();
         let tree = compare_paths(json_language(), &document, source, "{}");
-        assert_eq!(document.outcome(), ParseOutcome::Failed);
+        assert_eq!(document.outcome(), ParseOutcome::Recovered);
         assert_eq!(
             document
                 .diagnostics()
@@ -352,13 +352,21 @@ fn missing_and_unexpected_tokens_have_explicit_recovery_differences() {
         assert!(root.has_error() && ts.root_node().has_error());
         assert_eq!(root.to_sexp(), selected);
         assert_eq!(ts.root_node().to_sexp(), up);
-        let error = root.child(0).unwrap();
+        // The first error in source order. The first case has no other.
+        let mut error = root;
+        while !error.is_error() {
+            error = (0..error.child_count())
+                .filter_map(|index| error.child(index))
+                .find(|child| child.is_error() || child.has_error())
+                .unwrap();
+        }
         assert!(error.is_error());
         assert_eq!(error.is_missing(), missing);
         assert_eq!(error.byte_range(), spans[0]);
         let object = ts.root_node().named_child(0).unwrap();
-        // Upstream retains the pair or its error context. Adze's failed
-        // owner exposes only the first diagnostic as a selected child.
+        // Both retain the pair and the missing brace. For the unexpected
+        // token, upstream wraps the pair in an error, and Adze keeps the pair
+        // with a missing value.
         if missing {
             let close = object.child(object.child_count() - 1).unwrap();
             assert_eq!(close.kind(), "}");
@@ -396,7 +404,7 @@ fn comment_extra_is_an_upstream_only_grammar_capability() {
             .iter()
             .map(|e| e.byte_span())
             .collect::<Vec<_>>(),
-        (6..14).map(|i| i..i + 1).collect::<Vec<_>>()
+        [6..14]
     );
     assert!(tree.has_errors());
     assert!(grammar::parse(source).is_err());

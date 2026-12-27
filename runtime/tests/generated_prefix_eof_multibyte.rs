@@ -133,16 +133,15 @@ fn test_deterministic_multi_token_prefix_is_never_accepted() {
 #[test]
 fn test_deterministic_raw_invalid_utf8_suffix_has_bounded_facts() {
     // `parse_bytes` accepts arbitrary bytes, so the suffix need not be UTF-8.
-    // Complete-scalar failures consume exactly one scalar; a truncated
-    // sequence reports each raw invalid byte, never a prefix acceptance.
+    // Neighbouring unreadable bytes are one error, and never accept a prefix.
     for (source, positions) in [
         (&b"17\xff"[..], vec![2]),
         (&b"17\x80"[..], vec![2]),
         // Valid three- and four-byte scalars stay one invalid token each.
         (&b"17\xe2\x98\x83"[..], vec![2]),
         (&b"17\xf0\x9f\x98\x80"[..], vec![2]),
-        // Truncated three-byte sequence: two raw invalid bytes.
-        (&b"17\xe2\x98"[..], vec![2, 3]),
+        // Truncated three-byte sequence: one run of two raw invalid bytes.
+        (&b"17\xe2\x98"[..], vec![2]),
     ] {
         let mut parser = adze::pure_parser::Parser::new();
         parser.set_language(deterministic::language()).unwrap();

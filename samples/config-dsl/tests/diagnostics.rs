@@ -17,72 +17,70 @@ fn reject(source: &str) -> String {
     String::from_utf8(output.stderr).expect("UTF-8 diagnostics")
 }
 
-#[test]
-fn rejected_setting_gets_one_excerpt_and_its_full_range() {
-    let source = "retries=3;targets=[api];backoff=7;";
-    let stderr = reject(source);
-    assert_eq!(
-        stderr.lines().filter(|line| *line == source).count(),
-        1,
-        "{stderr}"
-    );
-    assert!(
-        stderr.contains("unexpected input \"backoff=7;\""),
-        "{stderr}"
-    );
-    assert!(stderr.contains("10 characters"), "{stderr}");
-    assert!(
-        stderr.contains("expected end of input or timeout"),
-        "{stderr}"
-    );
-    assert!(stderr.contains("1:25 (bytes 24..34)"), "{stderr}");
-    assert_eq!(
-        stderr.lines().last(),
-        Some("                        ^^^^^^^^^^")
-    );
-}
-
-#[test]
-fn adjacent_settings_and_later_syntax_errors_remain_separate() {
-    let source = "retries=3;targets=[api];backoff=7;delay=9;timeout=;";
-    let stderr = reject(source);
-    let mut headers = stderr.lines().filter(|line| line.contains("(bytes "));
-    let first = headers.next().expect("backoff diagnostic");
-    let second = headers.next().expect("delay diagnostic");
-    assert!(
-        first.contains("\"backoff=7;\"") && first.contains("24..34"),
-        "{stderr}"
-    );
-    assert!(
-        second.contains("\"delay=9;\"") && second.contains("34..42"),
-        "{stderr}"
-    );
-
-    let errors = grammar::parse(source).expect_err("invalid policy");
-    let tail: String = errors
+/// What the sample prints: the native text of each error, in order.
+fn native(source: &str) -> String {
+    grammar::parse(source)
+        .expect_err("invalid policy")
         .iter()
-        .filter(|error| error.start >= 42)
         .map(|error| format!("{}\n", error.display_with_source(source)))
-        .collect();
-    assert!(tail.contains("number"), "{tail}");
-    assert!(stderr.ends_with(&tail), "{stderr}");
+        .collect()
 }
 
 #[test]
-fn grouped_offsets_are_bytes_and_underline_counts_characters() {
-    let source = "# café λ\r\nretries=3;targets=[api];délai=5;";
-    let stderr = reject(source);
-    assert!(stderr.contains("\"délai=5;\""), "{stderr}");
-    assert!(stderr.contains("8 characters"), "{stderr}");
-    assert!(stderr.contains("2:25 (bytes 36..45)"), "{stderr}");
+fn rejected_setting_gets_one_error_on_its_name() {
+    let source = "retries=3;targets=[api];backoff=7;";
     assert_eq!(
-        stderr.lines().last(),
-        Some("                        ^^^^^^^^")
+        reject(source),
+        format!(
+            "unexpected token \"backoff\", expected one of: end of input, timeout at 1:25 (bytes 24..31)\n\
+             {source}\n                        ^^^^^^^\n"
+        )
     );
 }
 
 #[test]
-fn grouped_excerpts_keep_lone_cr_on_the_same_document_line() {
+fn adjacent_settings_are_reported_separately() {
+    let source = "retries=3;targets=[api];backoff=7;delay=9;";
+    let stderr = reject(source);
+    let headings: Vec<_> = stderr
+        .lines()
+        .filter(|line| line.contains("(bytes "))
+        .collect();
+    let [first, second] = headings.as_slice() else {
+        panic!("two settings are wrong: {stderr}");
+    };
+    assert!(
+        first.contains("\"backoff\"") && first.contains("24..31"),
+        "{stderr}"
+    );
+    assert!(
+        second.contains("\"delay\"") && second.contains("34..39"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn an_unknown_setting_does_not_take_the_place_of_a_known_one() {
+    for unknown in ["backoff=7;", "backoff=;", "backoff;", "=7;"] {
+        let source = format!("retries=3;targets=[api];{unknown}timeout=30;");
+        let stderr = reject(&source);
+        let headings = stderr.lines().filter(|line| line.contains("(bytes "));
+        assert_eq!(headings.count(), 1, "only {unknown:?} is wrong: {stderr}");
+        assert!(stderr.contains("(bytes 24.."), "{stderr}");
+    }
+}
+
+#[test]
+fn offsets_are_bytes_and_underlines_count_characters() {
+    let source = "# café λ\r\nretries=3;targets=[api];λλ=5;";
+    let stderr = reject(source);
+    assert!(stderr.contains("unexpected token \"λλ\""), "{stderr}");
+    assert!(stderr.contains("2:25 (bytes 36..40)"), "{stderr}");
+    assert_eq!(stderr.lines().last(), Some("                        ^^"));
+}
+
+#[test]
+fn excerpts_keep_lone_cr_on_the_same_document_line() {
     for (separator, context, position) in [
         ("\r", r"retries=3;\rtargets=[api];", "1:26"),
         ("\r\t", r"retries=3;\r\ttargets=[api];", "1:27"),
@@ -90,12 +88,11 @@ fn grouped_excerpts_keep_lone_cr_on_the_same_document_line() {
         ("\n", "targets=[api];", "2:15"),
     ] {
         let prefix = format!("retries=3;{separator}targets=[api];");
-        let source = format!("{prefix}backoff=7;\r\n");
-        let stderr = reject(&source);
+        let stderr = reject(&format!("{prefix}backoff=7;\r\n"));
         let mut lines = stderr.lines();
         let start = prefix.len();
-        let end = start + "backoff=7;".len();
-        let heading = lines.next().expect("grouped diagnostic");
+        let end = start + "backoff".len();
+        let heading = lines.next().expect("diagnostic");
         assert!(
             heading.ends_with(&format!("at {position} (bytes {start}..{end})")),
             "{stderr:?}"
@@ -106,7 +103,7 @@ fn grouped_excerpts_keep_lone_cr_on_the_same_document_line() {
         );
         assert_eq!(
             lines.next().expect("marker"),
-            format!("{}^^^^^^^^^^", " ".repeat(context.width()))
+            format!("{}^^^^^^^", " ".repeat(context.width()))
         );
         assert_eq!(lines.next(), None);
     }
@@ -176,12 +173,8 @@ fn unrelated_failures_keep_the_native_diagnostics_in_order() {
         "retries=3;targets=[api];timeout=77",
         "",
     ] {
-        let errors = grammar::parse(source).expect_err("invalid policy");
-        assert!(!errors.is_empty());
-        let native: String = errors
-            .iter()
-            .map(|error| format!("{}\n", error.display_with_source(source)))
-            .collect();
+        let native = native(source);
+        assert!(!native.is_empty());
         assert_eq!(reject(source), native, "{source:?}");
     }
 }
@@ -189,27 +182,23 @@ fn unrelated_failures_keep_the_native_diagnostics_in_order() {
 #[test]
 fn long_values_and_punctuation_get_bounded_context_and_the_next_setting() {
     let prefix = "retries=3;targets=[api];";
-    for bad in [
-        format!("backoff={};", "7".repeat(2048)),
-        format!("{};", "?".repeat(1024)),
-        format!("{};", "🤔".repeat(512)),
+    for (bad, end) in [
+        (format!("backoff={};", "7".repeat(2048)), 31),
+        (format!("{}=7;", "?".repeat(1024)), 1048),
+        (format!("{}=7;", "🤔".repeat(512)), 2072),
     ] {
         let next = prefix.len() + bad.len();
         let source = format!("{prefix}{bad}delay=9;");
-        let total = grammar::parse(&source).expect_err("bad settings").len();
         let stderr = reject(&source);
         assert!(stderr.len() < 1600, "{} bytes on stderr", stderr.len());
-        assert!(
-            stderr.contains(&format!("{total} parser diagnostics")),
-            "{stderr}"
-        );
+        assert!(stderr.contains("2 parser diagnostics"), "{stderr}");
         assert!(stderr.contains("rerun adze-config-dsl"), "{stderr}");
-        assert!(stderr.contains(&format!("(bytes 24..{next})")), "{stderr}");
+        assert!(stderr.contains(&format!("(bytes 24..{end})")), "{stderr}");
         assert!(
-            stderr.contains(&format!("(bytes {next}..{})", source.len())),
+            stderr.contains(&format!("(bytes {next}..{})", next + "delay".len())),
             "{stderr}"
         );
-        assert!(stderr.contains("\"delay=9;\""), "{stderr}");
+        assert!(stderr.contains("unexpected token \"delay\""), "{stderr}");
         assert!(stderr.contains("…"), "{stderr}");
         assert!(
             stderr.lines().all(|line| line.chars().count() < 160),
@@ -225,14 +214,16 @@ fn many_independent_errors_keep_first_last_and_the_omitted_count() {
     let stderr = reject(&source);
     assert!(stderr.len() < 2200, "{} bytes on stderr", stderr.len());
     assert!(stderr.contains("(bytes 24..25)"), "{stderr}");
-    assert!(stderr.contains("\"delay=9;\""), "{stderr}");
-    assert!(stderr.contains("(bytes 280..288)"), "{stderr}");
+    let last = errors.last().expect("last error").byte_span();
+    assert!(
+        stderr.contains(&format!("(bytes {}..{})", last.start, last.end)),
+        "{stderr}"
+    );
     let shown = stderr
         .lines()
         .filter(|line| line.contains("(bytes "))
         .count();
-    // The last excerpt accounts for all eight characters of delay=9;.
-    let omitted = errors.len() - (shown - 1) - 8;
+    let omitted = errors.len() - shown;
     assert!(omitted > 0);
     assert!(
         stderr.contains(&format!("{omitted} diagnostics omitted")),
@@ -270,31 +261,29 @@ fn a_long_single_conversion_or_eof_error_keeps_its_cause_and_range() {
 
 #[test]
 fn wide_and_combining_characters_align_with_the_following_setting() {
-    for part in ["日", "🤔", "a\u{301}"] {
+    for part in ["日", "🤔", "日\u{301}"] {
         for count in [8, 256] {
-            let bad = format!("{};", part.repeat(count));
+            let bad = format!("{}=7;", part.repeat(count));
             let source = format!("retries=3;targets=[api];{bad}delay=9;");
             let stderr = reject(&source);
             let lines: Vec<_> = stderr.lines().collect();
             let next = lines
                 .iter()
-                .position(|line| line.starts_with("unexpected input \"delay=9;\""))
+                .position(|line| line.starts_with("unexpected token \"delay\""))
                 .expect("following setting");
             let prefix = lines[next + 1]
                 .split_once("delay=9;")
                 .expect("setting visible")
                 .0;
             assert_eq!(lines[next + 2].find('^'), Some(prefix.width()), "{stderr}");
-            let count = bad.chars().count();
             assert!(
-                lines[0].contains(&format!(
-                    "({count} characters), expected end of input or timeout"
-                )),
+                lines[0].contains("expected one of: end of input, timeout"),
                 "{stderr}"
             );
             assert!(lines[1].contains(part), "{stderr}");
             if !lines[1].contains('…') {
-                assert_eq!(lines[2].trim().len(), bad.width(), "{stderr}");
+                let marked = part.repeat(count).width();
+                assert_eq!(lines[2].trim().len(), marked, "{stderr}");
             }
         }
     }
@@ -317,22 +306,25 @@ fn control_characters_are_visible_without_changing_the_terminal() {
 
 #[test]
 fn clipped_preview_keeps_whole_escapes_and_the_singleton_marker() {
-    let source = format!("retries=3;targets=[api];{};\t;", "\u{202e}".repeat(12));
+    let source = format!(
+        "retries=3;targets=[api];{}=7;\tdelay=9;",
+        "\u{202e}".repeat(12)
+    );
     let stderr = reject(&source);
     let mut lines = stderr.lines();
     let header = lines.next().expect("escaped preview");
     assert!(
         header.starts_with(&format!(
-            "unexpected input \"{}…\" (13 characters), expected end of input or timeout",
+            "unexpected token \"{}…\", expected one of: end of input, timeout",
             "\\u{202e}".repeat(4)
         )),
         "{stderr:?}"
     );
     let excerpt = lines.nth(3).expect("later singleton excerpt");
-    assert!(excerpt.ends_with(";\\t;"), "{stderr:?}");
+    assert!(excerpt.ends_with(";\\tdelay=9;"), "{stderr:?}");
     assert_eq!(
         lines.next().expect("marker").find('^'),
-        Some(excerpt.width() - 1),
+        Some(excerpt.width() - "delay=9;".len()),
         "{stderr:?}"
     );
 }

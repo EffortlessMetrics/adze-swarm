@@ -211,7 +211,7 @@ fn diagnostic_document_and_json_projection_agree_for_recovered_input() {
     assert_eq!(parse_errors.len(), 1);
     assert_eq!(parse_errors[0].byte_span(), 3..3);
     assert_eq!(parse_errors[0].expected, ["number"]);
-    facts::FAILED_EOF.check(source, &document, &json, grammar::language());
+    facts::UNFINISHED.check(source, &document, &json, grammar::language());
 }
 
 #[test]

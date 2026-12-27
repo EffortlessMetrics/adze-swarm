@@ -193,6 +193,38 @@ input classes:
 cargo test -p adze --features "pure-rust,glr,serialization,ts-compat" --test recovery_matrix -- --nocapture
 ```
 
+## One Mistake, One Error
+
+This section describes grammars without conflicts, with or without the `glr`
+feature. The parser reports a mistake once and continues with the text after
+it. `let b = ;` between two complete statements gives one error at the `;`,
+and both statements stay in the tree.
+
+- An unexpected token is reported whole. Text that no token matches is
+  read up to the next whitespace, so `@@@@` is one error.
+- The parser first tries to leave the token out, then to add one missing
+  token before it, then to put a missing token in its place. It accepts the
+  first repair after which it can read three more tokens or finish.
+- If none of these works, it gives up as little as possible around the
+  mistake. An error node holds the skipped text and the parts it had read.
+- Unfinished input is completed with missing tokens. `1 +` keeps the `1` and
+  gets a missing number at `3..3`.
+- The outcome is `Failed` if nothing before or after the mistakes was usable.
+  The end of the input is then reported as well, so `@` alone gives two
+  errors.
+
+A repair is a guess about the tree, not a suggested fix. Use the `expected`
+list for suggestions. The search has a fixed limit for each parse, so a long
+file full of mistakes can produce more errors per mistake near its end.
+
+An external scanner takes part in the search if it can save its state. For a
+scanner that cannot, the parser still reports whole words, but leaves out each
+unexpected token without trying another repair.
+
+With `glr`, a grammar with conflicts uses a different parser. It stops at the
+first unexpected token and keeps no tree. At the end of the input it adds one
+missing token.
+
 ## UTF-8 And Multiline Spans
 
 Diagnostic headings report one-based line numbers and byte columns.
@@ -256,7 +288,7 @@ adze parse src/grammar.rs incomplete.txt --format diagnostics-json
 
 The CLI can successfully print a document for invalid syntax. Inspect
 `metadata.outcome`, `metadata.error_count` and `diagnostics` before using
-the tree. For this input the starter reports `failed` with one diagnostic.
+the tree. For this input the starter reports `recovered` with one diagnostic.
 The expected number is missing at byte range `3..3`.
 
 The first command prints the selected tree on standard output and the
@@ -264,7 +296,7 @@ following diagnostic on standard error. A build progress message may
 precede it.
 
 ```text
-Parse failed, 1 error, 1 diagnostic
+Parse recovered, 1 error, 1 diagnostic
   bytes 3..3 (1:4 to 1:4)  found "end of input"  expected ["number"]
 ```
 

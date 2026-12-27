@@ -108,7 +108,7 @@ a complete document with successful extraction.
 | `2 * 2147483647` | `complete` | The second operand fits in `i32`. |
 | `2 * 2147483648` | `complete` | Typed extraction reports `ConversionFailed`. |
 | `1 + 2 3` | `recovered` | A partial tree is available. The extra `3` starts at byte 6. |
-| `1 +` | `failed` | The missing operand has an empty range at `3..3`. |
+| `1 +` | `recovered` | The missing operand has an empty range at `3..3`. |
 
 Use the [diagnostic guide](diagnostics-and-recovery.md) for source excerpts
 and the [cookbook](parser-cookbook.md#clean-versus-recovered-documents)
