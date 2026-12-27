@@ -20,6 +20,9 @@ struct LexicalExpansion {
     // Structs and enums declared in the grammar module. A field without a
     // leaf attribute can only refer to one of these.
     declared_types: Option<HashSet<String>>,
+    // Tuple structs that hold one matched token. A named field that refers
+    // to one is identified by its label and token, without a wrapper.
+    token_types: HashSet<String>,
 }
 
 fn record_wrapper_token_relation(lexical: &mut LexicalExpansion, wrapper: &str, token: &str) {
@@ -662,7 +665,7 @@ impl Precedence {
 ///    reduce/reduce variant identity)
 /// 5. A field plus skipped metadata still needs a named node for extraction.
 /// 6. Default: → inline (enables GLR conflict preservation)
-fn should_inline_variant(attrs: &[Attribute], fields: &Fields) -> bool {
+fn should_inline_variant(attrs: &[Attribute], fields: &Fields, delegated: Option<&Field>) -> bool {
     // Explicit no_inline and precedence share extraction's wrapper policy.
     if variant_has_explicit_wrapper(attrs) {
         return false;
@@ -677,7 +680,7 @@ fn should_inline_variant(attrs: &[Attribute], fields: &Fields) -> bool {
     // symbol identity. Inlining `Choice::FromA(FromA)` and
     // `Choice::FromB(FromB)` would collapse both alternatives to the same
     // terminal before table generation can preserve the reduce/reduce cell.
-    if is_single_field_non_leaf_variant(attrs, fields) {
+    if delegated.is_some() {
         return false;
     }
 
@@ -687,52 +690,86 @@ fn should_inline_variant(attrs: &[Attribute], fields: &Fields) -> bool {
     !(fields.len() > 1 && parsed_field_count(fields) == 1)
 }
 
-fn is_single_field_non_leaf_variant(attrs: &[Attribute], fields: &Fields) -> bool {
-    if let Fields::Unnamed(fields_unnamed) = fields
-        && fields_unnamed.unnamed.len() == 1
-    {
-        if attrs
-            .iter()
-            .any(|attr| attr.path() == &syn::parse_quote!(adze::leaf))
-        {
-            return false;
-        }
-
-        let field = &fields_unnamed.unnamed[0];
-        return !field
-            .attrs
-            .iter()
-            .any(|attr| attr.path() == &syn::parse_quote!(adze::leaf));
-    }
-
-    false
-}
-
-fn single_field_non_leaf_target_name(attrs: &[Attribute], fields: &Fields) -> Option<String> {
-    let Fields::Unnamed(fields_unnamed) = fields else {
+/// Match the macro's `lexical_newtype`.
+fn token_type(item: &Item) -> Option<String> {
+    let Item::Struct(ItemStruct {
+        ident,
+        attrs,
+        fields: Fields::Unnamed(tuple),
+        ..
+    }) = item
+    else {
         return None;
     };
-    if fields_unnamed.unnamed.len() != 1 {
-        return None;
-    }
+    let field = tuple.unnamed.first()?;
+    let declares_matcher = |attrs: &[Attribute]| {
+        leaf_parameters(attrs, &mut None)
+            .ok()
+            .flatten()
+            .is_some_and(|params| {
+                params
+                    .iter()
+                    .any(|param| param.path == "text" || param.path == "pattern")
+            })
+    };
+    (tuple.unnamed.len() == 1
+        && !is_skipped_field(field)
+        && field_shape(&field.ty) != FieldShape::Vector
+        && (declares_matcher(&field.attrs) || declares_matcher(attrs)))
+    .then(|| ident.to_string())
+}
 
-    let field = &fields_unnamed.unnamed[0];
-    if attrs
-        .iter()
-        .any(|attr| attr.path() == &syn::parse_quote!(adze::leaf))
-        || field
-            .attrs
+/// The sole field of a variant that delegates to another rule, with or
+/// without a field name. Extraction can already identify a named field by
+/// its repeat carrier or its token, so those keep their direct form.
+fn single_non_leaf_field<'a>(
+    attrs: &[Attribute],
+    fields: &'a Fields,
+    token_types: &HashSet<String>,
+) -> Option<&'a Field> {
+    let is_leaf = |attrs: &[Attribute]| {
+        attrs
             .iter()
             .any(|attr| attr.path() == &syn::parse_quote!(adze::leaf))
-    {
-        return None;
+    };
+    let field = match fields {
+        Fields::Unnamed(tuple) if tuple.unnamed.len() == 1 => &tuple.unnamed[0],
+        Fields::Named(named) if named.named.len() == 1 => {
+            let field = &named.named[0];
+            if field_shape(&field.ty) == FieldShape::Vector
+                || type_name(&field.ty).is_some_and(|name| token_types.contains(&name))
+            {
+                return None;
+            }
+            field
+        }
+        _ => return None,
+    };
+    (!is_leaf(attrs) && !is_leaf(&field.attrs)).then_some(field)
+}
+
+/// Whether a field always contributes one value, or may be absent or repeated.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FieldShape {
+    Single,
+    Optional,
+    Vector,
+}
+
+fn field_shape(ty: &Type) -> FieldShape {
+    let skip_over = HashSet::from(["Spanned", "Box"]);
+    if try_extract_inner_type(ty, "Vec", &skip_over).1 {
+        FieldShape::Vector
+    } else if try_extract_inner_type(ty, "Option", &skip_over).1 {
+        FieldShape::Optional
+    } else {
+        FieldShape::Single
     }
+}
 
-    let mut skip_over = HashSet::new();
-    skip_over.insert("Spanned");
-    skip_over.insert("Box");
-
-    match filter_inner_type(&field.ty, &skip_over) {
+/// The declared type a field refers to, inside any `Spanned` or `Box`.
+fn type_name(ty: &Type) -> Option<String> {
+    match filter_inner_type(ty, &HashSet::from(["Spanned", "Box"])) {
         Type::Path(p) if p.path.segments.len() == 1 => Some(p.path.segments[0].ident.to_string()),
         _ => None,
     }
@@ -930,28 +967,31 @@ fn gen_struct_or_variant(
                     Err(err) => return Some(Err(err.into())),
                 };
 
-                // Try to inline operator fields for precedence (only if this variant has precedence)
-                let inlined_operator = if has_precedence {
-                    let params = match leaf_parameters(&field.attrs, &mut lexical.validation) {
-                        Ok(params) => params,
-                        Err(err) => return Some(Err(err)),
-                    };
-                    params.and_then(|params| {
-                        let text = params.iter().find(|param| param.path == "text")?;
-                        if let Expr::Lit(ExprLit {
-                            lit: Lit::Str(s), ..
-                        }) = &text.expr
-                        {
-                            let value = s.value();
-                            if value.len() <= 2 {
-                                return Some(json!({ "type": "STRING", "value": value }));
+                // Try to inline operator fields for precedence (only if this variant has
+                // precedence). An optional or repeated token is not one mandatory
+                // terminal. It needs the carrier that records its absence or count.
+                let inlined_operator =
+                    if has_precedence && field_shape(&field.ty) == FieldShape::Single {
+                        let params = match leaf_parameters(&field.attrs, &mut lexical.validation) {
+                            Ok(params) => params,
+                            Err(err) => return Some(Err(err)),
+                        };
+                        params.and_then(|params| {
+                            let text = params.iter().find(|param| param.path == "text")?;
+                            if let Expr::Lit(ExprLit {
+                                lit: Lit::Str(s), ..
+                            }) = &text.expr
+                            {
+                                let value = s.value();
+                                if value.len() <= 2 {
+                                    return Some(json!({ "type": "STRING", "value": value }));
+                                }
                             }
-                        }
+                            None
+                        })
+                    } else {
                         None
-                    })
-                } else {
-                    None
-                };
+                    };
 
                 if let Some(operator) = inlined_operator {
                     if let Some(field_name) = field_name {
@@ -1333,6 +1373,8 @@ fn expand_module(
             .collect(),
     );
 
+    lexical.token_types = contents.iter().filter_map(token_type).collect();
+
     let mut root = None;
     for item in contents {
         let (ident, attrs) = match item {
@@ -1393,12 +1435,22 @@ fn expand_module(
                     let variant_path = format!("{}_{}", e.ident, v.ident);
 
                     // Determine if this variant should be inlined (ADR-0003)
-                    let inline = should_inline_variant(&v.attrs, &v.fields);
-                    if !inline && is_single_field_non_leaf_variant(&v.attrs, &v.fields) {
-                        wrapper_conflict_set.push(
-                            single_field_non_leaf_target_name(&v.attrs, &v.fields)
-                                .unwrap_or_else(|| variant_path.clone()),
+                    let delegated =
+                        single_non_leaf_field(&v.attrs, &v.fields, &lexical.token_types).filter(
+                            |field| {
+                                // The wrapper of a named field must not replace a
+                                // declared type that has the same rule name.
+                                field.ident.is_none()
+                                    || !lexical
+                                        .declared_types
+                                        .as_ref()
+                                        .is_some_and(|declared| declared.contains(&variant_path))
+                            },
                         );
+                    let inline = should_inline_variant(&v.attrs, &v.fields, delegated);
+                    if !inline && let Some(field) = delegated {
+                        wrapper_conflict_set
+                            .push(type_name(&field.ty).unwrap_or_else(|| variant_path.clone()));
                     }
 
                     let first_new_wrapper = lexical.wrappers.len();
@@ -1683,6 +1735,54 @@ mod tests {
             &module,
             "`Elsewhere` is not declared as a struct or enum in this grammar module",
         );
+    }
+
+    #[test]
+    fn test_named_field_wrapper_never_replaces_a_declared_type() {
+        let item: syn::Item = parse_quote! {
+            #[adze::language]
+            pub enum Item {
+                Pair { inner: Item_Pair },
+                X(#[adze::leaf(text = "x")] ()),
+            }
+        };
+        let pair: syn::Item = parse_quote! {
+            pub struct Item_Pair {
+                #[adze::leaf(text = "a")]
+                left: (),
+                #[adze::leaf(text = "b")]
+                right: (),
+            }
+        };
+        for (first, second) in [(&item, &pair), (&pair, &item)] {
+            let module: syn::ItemMod = parse_quote! {
+                #[adze::grammar("collision")]
+                mod grammar { #first #second }
+            };
+            let grammar = generate_grammar(&module).unwrap();
+            let rule = &grammar["rules"]["Item_Pair"];
+            assert_eq!(rule["members"].as_array().map(Vec::len), Some(2), "{rule}");
+        }
+        // Without the declared type the variant gets its own rule.
+        let module: syn::ItemMod = parse_quote! {
+            #[adze::grammar("wrapper")]
+            mod grammar {
+                #[adze::language]
+                pub enum Item {
+                    Pair { inner: Pair },
+                    X(#[adze::leaf(text = "x")] ()),
+                }
+                pub struct Pair {
+                    #[adze::leaf(text = "a")]
+                    left: (),
+                    #[adze::leaf(text = "b")]
+                    right: (),
+                }
+            }
+        };
+        let grammar = generate_grammar(&module).unwrap();
+        let wrapper = grammar["rules"]["Item_Pair"].to_string();
+        assert!(wrapper.contains(r#""name":"Pair""#), "{wrapper}");
     }
 
     #[test]
