@@ -1,3 +1,5 @@
+#![allow(deprecated)] // `LanguageBuilder::generate_language`
+
 use adze_glr_core::{Action, GotoIndexing, ParseTable};
 use adze_ir::{FieldId, Grammar, StateId, SymbolId, Token, TokenPattern};
 use adze_tablegen::validation::TSLanguage;
@@ -80,13 +82,14 @@ fn test_language_generation_and_validation() {
     assert_eq!(language.symbol_count, 2);
     assert_eq!(language.field_count, 1);
 
-    // Validate the generated language
+    // The names and counts are valid, but there is no table to parse with.
     let validator = LanguageValidator::new(&language, &compressed);
-    let validation_result = validator.validate();
-    if let Err(errors) = &validation_result {
-        eprintln!("Validation errors: {:?}", errors);
-    }
-    assert!(validation_result.is_ok());
+    assert_eq!(
+        validator.validate().unwrap_err(),
+        vec![ValidationError::NullPointer(
+            "parse_table or small_parse_table"
+        )]
+    );
 }
 
 #[test]

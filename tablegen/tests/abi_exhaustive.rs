@@ -12,6 +12,8 @@
 //! 9. Keyword extraction table correctness
 //! 10. Primary state lookup correctness
 
+#![allow(deprecated)] // `LanguageBuilder::generate_language`
+
 use adze_glr_core::{Action, GotoIndexing, LexMode, ParseTable, StateId};
 use adze_ir::{Grammar, RuleId, SymbolId};
 use adze_tablegen::abi::{

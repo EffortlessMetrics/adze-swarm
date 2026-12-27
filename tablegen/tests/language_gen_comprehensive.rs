@@ -5,6 +5,10 @@
 //! NodeTypesGenerator, ABI constants, validators, determinism, empty/minimal
 //! grammars, multi-rule grammars, start_can_be_empty, and cross-crate pipeline.
 
+#![allow(deprecated)] // `LanguageBuilder::generate_language`
+
+mod support;
+
 use adze_glr_core::{
     Action, FirstFollowSets, GotoIndexing, LexMode, ParseTable, SymbolMetadata, build_lr1_automaton,
 };
@@ -342,7 +346,7 @@ fn slg_code_contains_symbol_names() {
     assert!(
         slg.generate_language_code()
             .to_string()
-            .contains("SYMBOL_NAMES")
+            .contains("SYMBOL_NAME_PTRS")
     );
 }
 
@@ -364,7 +368,7 @@ fn slg_code_contains_field_names() {
     assert!(
         slg.generate_language_code()
             .to_string()
-            .contains("FIELD_NAMES")
+            .contains("FIELD_NAME_PTRS")
     );
 }
 
@@ -432,7 +436,7 @@ fn slg_code_contains_external_scanner() {
     assert!(
         slg.generate_language_code()
             .to_string()
-            .contains("EXTERNAL_SCANNER")
+            .contains("external_scanner : ExternalScanner")
     );
 }
 
@@ -788,7 +792,7 @@ fn gen_symbol_names_start_with_end() {
     let generator = LanguageGenerator::new(&grammar, &pt);
     let output = generator.generate().to_string();
     assert!(
-        output.contains("\"end\""),
+        support::has_name(&output, "end"),
         "generated code must include EOF sentinel name"
     );
 }
@@ -806,8 +810,8 @@ fn gen_symbol_names_include_tokens() {
     let pt = make_parse_table_for_gen(&grammar, 2, vec![vec![vec![]; 4]; 2]);
     let generator = LanguageGenerator::new(&grammar, &pt);
     let output = generator.generate().to_string();
-    assert!(output.contains("identifier"));
-    assert!(output.contains("plus"));
+    assert!(support::has_name(&output, "identifier"));
+    assert!(support::has_name(&output, "plus"));
 }
 
 #[test]
@@ -816,7 +820,7 @@ fn gen_field_names_empty_grammar() {
     let pt = make_parse_table_for_gen(&grammar, 1, vec![vec![vec![]; 1]; 1]);
     let generator = LanguageGenerator::new(&grammar, &pt);
     let output = generator.generate().to_string();
-    assert!(output.contains("FIELD_NAMES"));
+    assert!(output.contains("FIELD_NAME_PTRS"));
 }
 
 #[test]
@@ -827,8 +831,8 @@ fn gen_field_names_populated() {
     let pt = make_parse_table_for_gen(&grammar, 1, vec![vec![vec![]; 1]; 1]);
     let generator = LanguageGenerator::new(&grammar, &pt);
     let output = generator.generate().to_string();
-    assert!(output.contains("left"));
-    assert!(output.contains("right"));
+    assert!(support::has_name(&output, "left"));
+    assert!(support::has_name(&output, "right"));
 }
 
 #[test]
@@ -853,14 +857,19 @@ fn gen_symbol_metadata_length_matches_symbol_count() {
 }
 
 #[test]
-fn gen_symbol_metadata_all_visible_named() {
-    let grammar = make_grammar("t", vec![(SymbolId(1), regex_token("x", "."))], vec![]);
-    let pt = make_parse_table_for_gen(&grammar, 1, vec![vec![vec![]; 2]; 1]);
+fn gen_symbol_metadata_marks_visible_and_named_symbols() {
+    let (grammar, pt) = support::with_table(
+        GrammarBuilder::new("t")
+            .token("x", "[a-z]+")
+            .token("semi", ";")
+            .rule("root", vec!["x", "semi"])
+            .start("root")
+            .build(),
+    );
     let generator = LanguageGenerator::new(&grammar, &pt);
     let metadata = generator.generate_symbol_metadata_public();
-    for &byte in &metadata {
-        assert_eq!(byte & 0b11, 0b11, "each symbol should be visible+named");
-    }
+    // End of input, `x`, `;`, `root`: only the regex token and the rule are named.
+    assert_eq!(metadata, [0b01, 0b11, 0b01, 0b11]);
 }
 
 #[test]

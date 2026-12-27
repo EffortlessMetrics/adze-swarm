@@ -8,6 +8,8 @@
 //! Covers: construction, language code generation, node types generation,
 //! generated code structure, grammar sizes, feature combinations, and output determinism.
 
+mod support;
+
 use adze_glr_core::ParseTable;
 use adze_ir::builder::GrammarBuilder;
 use adze_ir::{FieldId, Grammar};
@@ -23,7 +25,7 @@ fn minimal_grammar_and_table() -> (Grammar, ParseTable) {
         .rule("expr", vec!["number"])
         .start("expr")
         .build();
-    (grammar, ParseTable::default())
+    support::with_table(grammar)
 }
 
 fn arithmetic_grammar_and_table() -> (Grammar, ParseTable) {
@@ -36,7 +38,7 @@ fn arithmetic_grammar_and_table() -> (Grammar, ParseTable) {
         .rule("expr", vec!["expr", "star", "expr"])
         .start("expr")
         .build();
-    (grammar, ParseTable::default())
+    support::with_table(grammar)
 }
 
 fn grammar_with_externals() -> (Grammar, ParseTable) {
@@ -49,7 +51,7 @@ fn grammar_with_externals() -> (Grammar, ParseTable) {
         .rule("block", vec!["id", "colon", "indent", "id", "dedent"])
         .start("block")
         .build();
-    (grammar, ParseTable::default())
+    support::with_table(grammar)
 }
 
 fn grammar_with_fields() -> (Grammar, ParseTable) {
@@ -62,7 +64,7 @@ fn grammar_with_fields() -> (Grammar, ParseTable) {
     grammar.fields.insert(FieldId(0), "left".to_string());
     grammar.fields.insert(FieldId(1), "operator".to_string());
     grammar.fields.insert(FieldId(2), "right".to_string());
-    (grammar, ParseTable::default())
+    support::with_table(grammar)
 }
 
 fn grammar_with_extras() -> (Grammar, ParseTable) {
@@ -73,7 +75,7 @@ fn grammar_with_extras() -> (Grammar, ParseTable) {
         .rule("start", vec!["id"])
         .start("start")
         .build();
-    (grammar, ParseTable::default())
+    support::with_table(grammar)
 }
 
 fn medium_grammar_and_table() -> (Grammar, ParseTable) {
@@ -100,7 +102,7 @@ fn medium_grammar_and_table() -> (Grammar, ParseTable) {
         .rule("expr", vec!["lparen", "expr", "rparen"])
         .start("program")
         .build();
-    (grammar, ParseTable::default())
+    support::with_table(grammar)
 }
 
 fn large_grammar_and_table() -> (Grammar, ParseTable) {
@@ -121,7 +123,7 @@ fn large_grammar_and_table() -> (Grammar, ParseTable) {
     builder = builder.rule("top", vec!["rule_2"]);
     builder = builder.start("top");
     let grammar = builder.build();
-    (grammar, ParseTable::default())
+    support::with_table(grammar)
 }
 
 // ===========================================================================
@@ -199,7 +201,7 @@ fn generate_language_code_embeds_grammar_name() {
         .rule("s", vec!["x"])
         .start("s")
         .build();
-    let generator = StaticLanguageGenerator::new(grammar, ParseTable::default());
+    let generator = support::generator(grammar);
     let code_str = generator.generate_language_code().to_string();
     assert!(
         code_str.contains("my_cool_lang"),
@@ -224,8 +226,8 @@ fn generate_language_code_contains_symbol_names() {
     let generator = StaticLanguageGenerator::new(grammar, table);
     let code_str = generator.generate_language_code().to_string();
     assert!(
-        code_str.contains("SYMBOL_NAMES"),
-        "code should include SYMBOL_NAMES"
+        code_str.contains("SYMBOL_NAME_PTRS"),
+        "code should include SYMBOL_NAME_PTRS"
     );
 }
 
@@ -261,7 +263,7 @@ fn generate_node_types_preserves_rule_names() {
         .rule("expression", vec!["number"])
         .start("source_file")
         .build();
-    let generator = StaticLanguageGenerator::new(grammar, ParseTable::default());
+    let generator = support::generator(grammar);
     let json_str = generator.generate_node_types();
     let parsed: serde_json::Value =
         serde_json::from_str(&json_str).expect("node types must be valid JSON");
@@ -316,7 +318,7 @@ fn generate_node_types_excludes_hidden_tokens() {
         .rule("visible", vec!["_internal"])
         .start("visible")
         .build();
-    let generator = StaticLanguageGenerator::new(grammar, ParseTable::default());
+    let generator = support::generator(grammar);
     let json_str = generator.generate_node_types();
     assert!(
         !json_str.contains("\"_internal\""),
@@ -346,7 +348,7 @@ fn generate_node_types_excludes_hidden_externals() {
         .rule("s", vec!["a"])
         .start("s")
         .build();
-    let generator = StaticLanguageGenerator::new(grammar, ParseTable::default());
+    let generator = support::generator(grammar);
     let json_str = generator.generate_node_types();
     assert!(
         !json_str.contains("\"_hidden_ext\""),
@@ -397,12 +399,8 @@ fn different_grammar_names_produce_different_function_names() {
         .start("s")
         .build();
 
-    let c1 = StaticLanguageGenerator::new(g1, ParseTable::default())
-        .generate_language_code()
-        .to_string();
-    let c2 = StaticLanguageGenerator::new(g2, ParseTable::default())
-        .generate_language_code()
-        .to_string();
+    let c1 = support::generator(g1).generate_language_code().to_string();
+    let c2 = support::generator(g2).generate_language_code().to_string();
 
     assert!(c1.contains("alpha"));
     assert!(c2.contains("beta"));
@@ -452,24 +450,16 @@ fn large_grammar_generates_successfully() {
 
 #[test]
 fn large_grammar_code_size_exceeds_small() {
-    let (sg, mut st) = minimal_grammar_and_table();
-    st.symbol_count = 3;
-    st.token_count = 1;
-    let (lg, mut lt) = large_grammar_and_table();
-    lt.symbol_count = 40;
-    lt.token_count = 20;
+    let (sg, st) = minimal_grammar_and_table();
+    let (lg, lt) = large_grammar_and_table();
+    let symbol_count = lt.symbol_count;
 
-    let small_code = StaticLanguageGenerator::new(sg, st)
-        .generate_language_code()
-        .to_string();
-    let large_code = StaticLanguageGenerator::new(lg, lt)
-        .generate_language_code()
-        .to_string();
+    let small_code = support::language_code(&StaticLanguageGenerator::new(sg, st));
+    let large_code = support::language_code(&StaticLanguageGenerator::new(lg, lt));
 
-    assert_ne!(large_code, small_code);
+    assert!(large_code.len() > small_code.len());
     assert!(
-        large_code.contains("symbol_count : 40usize")
-            || large_code.contains("symbol_count: 40usize"),
+        large_code.contains(&format!("symbol_count : {symbol_count}u32")),
         "large parse table dimensions should be reflected in generated code"
     );
 }
@@ -521,7 +511,7 @@ fn grammar_with_supertypes_marks_subtypes_in_node_types() {
         .unwrap();
     grammar.supertypes.push(expr_id);
 
-    let generator = StaticLanguageGenerator::new(grammar, ParseTable::default());
+    let generator = support::generator(grammar);
     let json_str = generator.generate_node_types();
     assert!(
         json_str.contains("subtypes"),
@@ -540,7 +530,7 @@ fn grammar_with_multiple_rules_per_symbol() {
         .rule("s", vec!["c"])
         .start("s")
         .build();
-    let generator = StaticLanguageGenerator::new(grammar, ParseTable::default());
+    let generator = support::generator(grammar);
     let code = generator.generate_language_code();
     assert!(!code.is_empty());
     let json = generator.generate_node_types();

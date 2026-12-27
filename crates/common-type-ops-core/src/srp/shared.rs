@@ -1,4 +1,10 @@
+use syn::ext::IdentExt;
 use syn::{GenericArgument, PathArguments, Type, TypePath};
+
+/// The container name to compare. `r#Vec` and `Vec` are the same type.
+pub(super) fn plain_name(segment: &syn::PathSegment) -> String {
+    segment.ident.unraw().to_string()
+}
 
 pub(super) fn last_segment(ty: &Type) -> Option<&syn::PathSegment> {
     match ty {

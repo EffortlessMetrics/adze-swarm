@@ -5,6 +5,8 @@
 //!
 //! 84 `#[test]` functions across 10 categories.
 
+mod support;
+
 use adze_glr_core::{FirstFollowSets, ParseTable, build_lr1_automaton};
 use adze_ir::builder::GrammarBuilder;
 use adze_ir::{Associativity, Grammar};
@@ -129,7 +131,7 @@ fn minimal_default_table(name: &str) -> (Grammar, ParseTable) {
         .rule("root", vec!["tok"])
         .start("root")
         .build();
-    (grammar, ParseTable::default())
+    support::with_table(grammar)
 }
 
 // =====================================================================
@@ -359,7 +361,7 @@ fn static_lang_contains_symbol_names_array() {
     let code = StaticLanguageGenerator::new(g, t)
         .generate_language_code()
         .to_string();
-    assert!(code.contains("SYMBOL_NAMES"));
+    assert!(code.contains("SYMBOL_NAME_PTRS"));
 }
 
 #[test]
