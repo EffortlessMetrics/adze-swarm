@@ -2176,6 +2176,9 @@ impl<'a> QueryMatcher<'a> {
                         return Some(after(end, false));
                     }
                 }
+                // The other ways to match this child are no longer needed. Drop
+                // them before the next child's are listed and counted.
+                frame.ways = Ways::none(search.limit);
                 while let Some((index, child)) = self.next_candidate(frame, parent, search) {
                     let passed = frame.searched_from..index + 1;
                     if field.is_some_and(|name| child.field_name() != Some(name)) {
@@ -3875,6 +3878,31 @@ mod tests {
         let limit = MatchLimit::new(4 * 44 - 1);
         run_with(&one, &source, &root, &limit);
         assert_eq!(limit.waiting.get(), 0);
+    }
+
+    #[test]
+    fn rejected_children_do_not_use_up_the_limit() {
+        let grammar = letter_grammar();
+        // Only the last group is next to the `b`. Each of the others waits
+        // with 44 pairs until the pattern fails behind it.
+        let source = "a".repeat(22) + "b";
+        let mut root = letter_row("cccb");
+        for (group, range) in root
+            .children
+            .iter_mut()
+            .zip([0..10, 10..20, 20..22, 22..23])
+        {
+            if group.symbol == SymbolId(3) {
+                let cells = range.clone().map(|at| make_node(1, at, at + 1));
+                group.children = cells.collect();
+            }
+            (group.start_byte, group.end_byte) = (range.start, range.end);
+        }
+        root.end_byte = source.len();
+        let query = compile_query("(r (c (a) @x (a) @y) . (b))", &grammar).unwrap();
+        let limit = MatchLimit::new(2 * 44);
+        assert_eq!(run_with(&query, &source, &root, &limit), 1);
+        assert_eq!(limit.exceeded.get(), None);
     }
 
     #[test]
