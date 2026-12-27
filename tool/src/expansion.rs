@@ -738,9 +738,8 @@ fn gen_field(
         }
         // A list directly in a list gets the same rule name, so its rule would
         // contain itself and never end.
-        if field_json == json!({ "type": "SYMBOL", "name": contents_ident })
-            || field_json["members"][1] == json!({ "type": "SYMBOL", "name": contents_ident })
-        {
+        let itself = json!({ "type": "SYMBOL", "name": contents_ident });
+        if field_json == itself || field_json.pointer("/members/1") == Some(&itself) {
             return Err(syn::Error::new_spanned(
                 &leaf_type,
                 "a list cannot hold another list directly. Give the inner list of a `Vec<Vec<...>>` its own struct",
