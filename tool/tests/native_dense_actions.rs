@@ -21,6 +21,7 @@ default = ["pure-rust"]
 pure-rust = ["adze/pure-rust"]
 glr = ["adze/glr"]
 query = ["adze/query"]
+observe = ["adze/runtime-e2e"]
 [dependencies]
 adze = {{ path = {:?}, default-features = false }}
 adze-ir = {{ path = {:?} }}
@@ -46,6 +47,11 @@ serde_json = "1"
     std::fs::write(
         dir.join("src/lib.rs"),
         include_str!("fixtures/native_dense_actions/lib.rs"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/alternatives.rs"),
+        include_str!("fixtures/native_dense_actions/alternatives.rs"),
     )
     .unwrap();
     std::fs::write(
@@ -90,6 +96,9 @@ serde_json = "1"
             String::from_utf8_lossy(&output.stderr)
         );
         let mut cases = vec![
+            "alternatives::selected_operators_and_conversions",
+            "alternatives::literal_and_pattern_slots_are_jointly_discriminating",
+            "alternatives::indistinguishable_constructors_do_not_run_converters",
             "test_ranked_single_fields_compete_at_the_completed_rule",
             "test_later_suffix_distinguishes_equal_wrappers_without_an_early_reduction",
             "test_list_starters_cannot_erase_an_unrelated_reduction",
@@ -216,4 +225,38 @@ serde_json = "1"
         "{log}\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
+
+    // The default, GLR and query consumers above keep their original
+    // features. Observe only this test in two additional opt-in runs.
+    let case = "alternatives::selected_operators_and_conversions";
+    for profile in ["observe", "observe,glr"] {
+        let output = std::process::Command::new(env!("CARGO"))
+            .current_dir(dir)
+            .env("CARGO_TARGET_DIR", &target)
+            .args([
+                "test",
+                "--offline",
+                "--lib",
+                "--features",
+                profile,
+                "--",
+                "--exact",
+                case,
+            ])
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&output.stdout);
+        println!("native indexed consumer, engine observation {profile}\n{log}");
+        assert!(
+            output.status.success()
+                && log
+                    .lines()
+                    .filter(|line| *line == format!("test {case} ... ok"))
+                    .count()
+                    == 1
+                && log.contains("test result: ok. 1 passed; 0 failed; 0 ignored;"),
+            "{log}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }

@@ -98,10 +98,6 @@ impl Closure {
         self.snapshots.get(index).cloned().flatten()
     }
 
-    pub(super) fn vertex_count(&self) -> usize {
-        self.vertices.len()
-    }
-
     pub(super) fn is_nested(&self) -> bool {
         self.nested
     }

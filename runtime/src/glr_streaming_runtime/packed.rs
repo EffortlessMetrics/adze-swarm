@@ -18,6 +18,11 @@ pub(super) struct ForestStats {
     pub(super) in_error: bool,
     pub(super) cost: usize,
     pub(super) node_count: usize,
+    /// Dynamic precedence before the tree saturates it. A saturated sum
+    /// could tie parents whose children do not tie.
+    score: i64,
+    /// Some edge below shows a display alias.
+    aliased: bool,
 }
 
 #[derive(Clone)]
@@ -31,6 +36,16 @@ impl Built {
     /// highest signed score, then the stable structural key. Also return
     /// which of these separated the trees, or `None` for equal trees.
     pub(super) fn contest(&self, other: &Self) -> (Ordering, Option<SelectionReason>) {
+        self.contest_in(other, false)
+    }
+
+    /// As [`Self::contest`], for trees inside a larger one. `aliases_follow`
+    /// says whether the larger tree has a display alias after this subtree.
+    fn contest_in(
+        &self,
+        other: &Self,
+        aliases_follow: bool,
+    ) -> (Ordering, Option<SelectionReason>) {
         let recovery = |built: &Self| {
             (
                 built.tree.node.is_error,
@@ -42,11 +57,11 @@ impl Built {
         if order.is_ne() {
             return (order, Some(SelectionReason::ErrorCost));
         }
-        let order = other.tree.dynamic_prec.cmp(&self.tree.dynamic_prec);
+        let order = other.stats.score.cmp(&self.stats.score);
         if order.is_ne() {
             return (order, Some(SelectionReason::DynamicPrecedence));
         }
-        let order = compare_subtrees(&self.tree, &other.tree);
+        let order = compare_subtrees(&self.tree, &other.tree, aliases_follow);
         let reason = order
             .is_ne()
             .then_some(SelectionReason::StableStructuralTieBreak);
@@ -80,17 +95,39 @@ fn skipped(forest: &Forest, id: u32) -> bool {
 /// Children and rule of one derivation.
 type Derivation<'a> = (&'a [u32], Option<RuleId>);
 
-/// Every tree below one forest node.
-pub(super) struct NodeTrees<'a> {
-    pub(super) best: Built,
-    /// Number of trees, saturating.
-    pub(super) count: usize,
+/// The best tree of a node in one context.
+struct Choice<'a> {
+    best: Built,
     /// The closest contest among the choices inside the best tree. Any tree
     /// that ties with it first differs at one of those choices, where the
     /// two derivations also tie.
-    pub(super) reason: Option<SelectionReason>,
-    /// The best derivation comes first.
+    reason: Option<SelectionReason>,
+    /// The best derivation comes first. No two project the same trees.
     derivations: SmallVec<[Derivation<'a>; 1]>,
+    /// For each child of the best derivation, whether an alias follows it.
+    /// Empty when no child's choice depends on that.
+    follows: SmallVec<[bool; 4]>,
+}
+
+/// Every tree below one forest node.
+struct NodeTrees<'a> {
+    /// Number of trees, saturating.
+    count: usize,
+    last: Choice<'a>,
+    /// The choice to use when a display alias follows this node, if it
+    /// differs. The structural key lists aliases after all syntax and ends
+    /// where they end, so an unaliased tree sorts before an aliased one only
+    /// when no later alias takes the missing entry's place.
+    followed: Option<Box<Choice<'a>>>,
+}
+
+impl<'a> NodeTrees<'a> {
+    fn choice(&self, aliases_follow: bool) -> &Choice<'a> {
+        match &self.followed {
+            Some(followed) if aliases_follow => followed,
+            _ => &self.last,
+        }
+    }
 }
 
 /// Every tree below one root, with the best tree at index zero.
@@ -142,9 +179,19 @@ impl<'a> RootTrees<'a> {
         Ok(trees)
     }
 
-    /// Selection over every tree below the root.
-    pub(super) fn top(&self) -> Result<&NodeTrees<'a>, GlrError> {
-        self.below(self.root)
+    /// The best tree below the root.
+    pub(super) fn best(&self) -> Result<&Built, GlrError> {
+        Ok(&self.below(self.root)?.last.best)
+    }
+
+    /// The closest contest that the best tree won.
+    pub(super) fn reason(&self) -> Result<Option<SelectionReason>, GlrError> {
+        Ok(self.below(self.root)?.last.reason)
+    }
+
+    /// Number of trees below the root, saturating.
+    pub(super) fn count(&self) -> Result<usize, GlrError> {
+        Ok(self.below(self.root)?.count)
     }
 
     fn below(&self, id: u32) -> Result<&NodeTrees<'a>, GlrError> {
@@ -184,49 +231,123 @@ impl<'a> RootTrees<'a> {
                 continue;
             }
 
-            let mut best: Option<(usize, Built)> = None;
-            let mut reason: Option<SelectionReason> = None;
-            let mut count = 0usize;
-            for (index, &(child_ids, rule)) in derivations.iter().enumerate() {
-                count = count.saturating_add(self.count_of(child_ids)?);
-                let children = child_ids
-                    .iter()
-                    .map(|&child| Ok(self.below(child)?.best.clone()))
-                    .collect::<Result<_, GlrError>>()?;
-                let built = self.node(id, child_ids, rule, children)?;
-                let Some((_, known)) = &best else {
-                    best = Some((index, built));
-                    continue;
-                };
-                let (order, against) = built.contest(known);
-                if order.is_lt() {
-                    // A new winner beats every older rival by at least as
-                    // wide a margin as it beats the previous winner.
-                    reason = against;
-                    best = Some((index, built));
-                } else {
-                    reason = closer_reason(reason, against);
-                }
-            }
-            let (chosen, best) =
-                best.ok_or_else(|| GlrError::Parse("forest node has no derivation".into()))?;
-            derivations.swap(0, chosen);
-            if let Some((children, _)) = derivations.first() {
-                for &child in *children {
-                    reason = closer_reason(reason, self.below(child)?.reason);
-                }
-            }
+            let last = self.choose(id, &mut derivations, false)?;
+            let depends = last.best.stats.aliased
+                || derivations.len() > 1
+                || self.any_followed(last.derivations.iter().flat_map(|(ids, _)| *ids))?;
+            let followed = if depends {
+                let choice = self.choose(id, &mut derivations, true)?;
+                let same = choice.derivations.first() == last.derivations.first()
+                    && choice.follows == last.follows;
+                (!same).then(|| Box::new(choice))
+            } else {
+                None
+            };
+            let count = derivations.iter().try_fold(0usize, |total, (ids, _)| {
+                Ok::<_, GlrError>(total.saturating_add(self.count_of(ids)?))
+            })?;
             self.nodes.insert(
                 id,
                 NodeTrees {
-                    best,
                     count,
-                    reason,
-                    derivations,
+                    last,
+                    followed,
                 },
             );
         }
         Ok(())
+    }
+
+    fn any_followed<'c>(&self, mut ids: impl Iterator<Item = &'c u32>) -> Result<bool, GlrError> {
+        ids.try_fold(false, |any, &id| {
+            Ok(any || self.below(id)?.followed.is_some())
+        })
+    }
+
+    /// Select among a node's derivations, whose children are already built.
+    /// Drop derivations that project the same trees as an earlier one.
+    fn choose(
+        &mut self,
+        id: u32,
+        derivations: &mut SmallVec<[Derivation<'a>; 1]>,
+        aliases_follow: bool,
+    ) -> Result<Choice<'a>, GlrError> {
+        let mut kept: SmallVec<[(Derivation<'a>, Built); 1]> = SmallVec::new();
+        let mut best: Option<(usize, SmallVec<[bool; 4]>)> = None;
+        let mut reason: Option<SelectionReason> = None;
+        for &(child_ids, rule) in derivations.iter() {
+            let (built, follows) = self.derive(id, child_ids, rule, aliases_follow)?;
+            // Over the same children, equal keys mean equal fields, aliases
+            // and score, whichever tree each child takes.
+            if kept.iter().any(|((known_ids, _), known)| {
+                *known_ids == child_ids && built.contest_in(known, aliases_follow).1.is_none()
+            }) {
+                continue;
+            }
+            let index = kept.len();
+            match best.as_ref().and_then(|(at, _)| kept.get(*at)) {
+                None => best = Some((index, follows)),
+                Some((_, known)) => {
+                    let (order, against) = built.contest_in(known, aliases_follow);
+                    if order.is_lt() {
+                        // A new winner beats every older rival by at least as
+                        // wide a margin as it beats the previous winner.
+                        reason = against;
+                        best = Some((index, follows));
+                    } else {
+                        reason = closer_reason(reason, against);
+                    }
+                }
+            }
+            kept.push(((child_ids, rule), built));
+        }
+        let missing = || GlrError::Parse("forest node has no derivation".into());
+        let (chosen, follows) = best.ok_or_else(missing)?;
+        kept.swap(0, chosen);
+        *derivations = kept.iter().map(|(derivation, _)| *derivation).collect();
+        let ((children, _), best) = kept.into_iter().next().ok_or_else(missing)?;
+        for (slot, &child) in children.iter().enumerate() {
+            let follows = follows.get(slot).copied().unwrap_or(false);
+            reason = closer_reason(reason, self.below(child)?.choice(follows).reason);
+        }
+        Ok(Choice {
+            best,
+            reason,
+            derivations: derivations.clone(),
+            follows,
+        })
+    }
+
+    /// Build the best tree of one derivation.
+    fn derive(
+        &mut self,
+        id: u32,
+        child_ids: &[u32],
+        rule: Option<RuleId>,
+        aliases_follow: bool,
+    ) -> Result<(Built, SmallVec<[bool; 4]>), GlrError> {
+        let children = child_ids
+            .iter()
+            .map(|&child| Ok(self.below(child)?.last.best.clone()))
+            .collect::<Result<Vec<_>, GlrError>>()?;
+        let built = self.node(id, child_ids, rule, children)?;
+        if !self.any_followed(child_ids.iter())? {
+            return Ok((built, SmallVec::new()));
+        }
+        // Choose from the right: a child needs to know whether an alias
+        // follows it. The rule, not the child's choice, sets the edge alias.
+        let mut later = aliases_follow;
+        let mut follows: SmallVec<[bool; 4]> = SmallVec::new();
+        let mut children = Vec::with_capacity(child_ids.len());
+        for (edge, &child) in built.tree.children.iter().zip(child_ids).rev() {
+            let best = &self.below(child)?.choice(later).best;
+            follows.push(later);
+            children.push(best.clone());
+            later |= best.stats.aliased || edge.display_alias().is_some();
+        }
+        follows.reverse();
+        children.reverse();
+        Ok((self.node(id, child_ids, rule, children)?, follows))
     }
 
     /// Build the tree at `index`, below the root's count. Index zero is the
@@ -235,11 +356,13 @@ impl<'a> RootTrees<'a> {
         struct Pending<'f> {
             id: u32,
             index: usize,
+            follows: bool,
             expanded: Option<(&'f [u32], Option<RuleId>)>,
         }
         let mut pending = vec![Pending {
             id: self.root,
             index,
+            follows: false,
             expanded: None,
         }];
         let mut built: Vec<Built> = Vec::new();
@@ -250,31 +373,39 @@ impl<'a> RootTrees<'a> {
                 continue;
             }
             let node = self.below(item.id)?;
+            let choice = node.choice(item.follows);
             if item.index == 0 {
-                built.push(node.best.clone());
+                built.push(choice.best.clone());
                 continue;
             }
             let mut chosen = None;
-            for &(children, rule) in &node.derivations {
-                chosen = Some((children, rule));
+            for (at, &(children, rule)) in choice.derivations.iter().enumerate() {
+                // Another derivation may order its children's trees freely.
+                let follows = if at == 0 {
+                    choice.follows.clone()
+                } else {
+                    SmallVec::new()
+                };
+                chosen = Some((children, rule, follows));
                 let count = self.count_of(children)?;
                 if item.index < count {
                     break;
                 }
                 item.index -= count;
             }
-            let Some(chosen) = chosen else {
+            let Some((children, rule, follows)) = chosen else {
                 return Err(GlrError::Parse("forest node has no derivation".into()));
             };
             // Read the remaining index as one digit per child.
             let mut rest = item.index;
-            item.expanded = Some(chosen);
+            item.expanded = Some((children, rule));
             pending.push(item);
-            for &child in chosen.0.iter().rev() {
+            for (slot, &child) in children.iter().enumerate().rev() {
                 let count = self.below(child)?.count;
                 pending.push(Pending {
                     id: child,
                     index: rest % count,
+                    follows: follows.get(slot).copied().unwrap_or(false),
                     expanded: None,
                 });
                 rest /= count;
@@ -323,6 +454,8 @@ impl<'a> RootTrees<'a> {
             stats.in_error |= child.stats.in_error;
             stats.cost = stats.cost.saturating_add(child.stats.cost);
             stats.node_count += child.stats.node_count;
+            stats.aliased |= child.stats.aliased;
+            stats.score = stats.score.saturating_add(child.stats.score);
             child_subtrees.push(child.tree);
         }
 
@@ -427,8 +560,10 @@ impl<'a> RootTrees<'a> {
                 .collect()
         };
 
+        stats.aliased |= children.iter().any(|edge| edge.display_alias().is_some());
         let is_error = skipped(forest, id) || error_meta.missing;
         stats.node_count += 1;
+        stats.score = stats.score.saturating_add(i64::from(dynamic_prec));
         stats.in_error |= is_error;
         stats.cost = stats.cost.saturating_add(error_meta.cost as usize);
         let byte_range = if error_meta.missing {
@@ -453,5 +588,36 @@ impl<'a> RootTrees<'a> {
             alternatives: Default::default(),
         });
         Ok(Built { tree, stats })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saturated_scores_do_not_hide_the_higher_precedence() {
+        let built = |score: i64| Built {
+            tree: Arc::new(Subtree {
+                node: SubtreeNode {
+                    symbol_id: SymbolId(1),
+                    is_error: false,
+                    byte_range: 0..1,
+                },
+                children: Vec::new(),
+                dynamic_prec: i32::try_from(score).unwrap_or(i32::MAX),
+                alternatives: Default::default(),
+            }),
+            stats: ForestStats {
+                score,
+                ..ForestStats::default()
+            },
+        };
+        let limit = i64::from(i32::MAX);
+        assert_eq!(
+            built(limit + 2).contest(&built(limit + 1)),
+            (Ordering::Less, Some(SelectionReason::DynamicPrecedence))
+        );
+        assert_eq!(built(limit).contest(&built(limit)), (Ordering::Equal, None));
     }
 }

@@ -9,6 +9,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::OnceLock;
 
 mod graph;
+#[cfg(test)]
+mod tests;
 use graph::{Arrival, Head, Mark, PathError, Reduced, Reductions, StackGraph};
 
 #[cfg(feature = "perf_counters")]
@@ -177,6 +179,8 @@ pub struct Driver<'t> {
     // Kept per invocation so the public GlrError::Parse(String) contract
     // can remain intact without making downstream adapters parse prose.
     stack_limit: Option<(usize, usize)>,
+    /// [`Self::MAX_SHARED_LINKS`], except in tests of the bound.
+    shared_link_limit: usize,
     /// Telemetry instance for performance monitoring
     #[cfg(feature = "glr_telemetry")]
     telemetry: Option<&'t Telemetry>,
@@ -391,6 +395,7 @@ impl<'t> Driver<'t> {
             required_extra_loops: OnceLock::new(),
             last_token_end: 0,
             stack_limit: None,
+            shared_link_limit: Self::MAX_SHARED_LINKS,
             #[cfg(feature = "glr_telemetry")]
             telemetry: None,
         }
@@ -1063,8 +1068,8 @@ impl<'t> Driver<'t> {
         context: &str,
     ) -> Result<(), GlrError> {
         state.shared_links += added;
-        if state.shared_links > Self::MAX_SHARED_LINKS {
-            return Err(self.refuse_stacks(checkpoint, Self::MAX_SHARED_LINKS, context));
+        if state.shared_links > self.shared_link_limit {
+            return Err(self.refuse_stacks(checkpoint, self.shared_link_limit, context));
         }
         Ok(())
     }
@@ -1286,6 +1291,7 @@ impl<'t> Driver<'t> {
         lookahead: SymbolId,
         lookahead_start: usize,
     ) -> Result<Vec<Head>, GlrError> {
+        const CONTEXT: &str = "expanding reduction branches";
         enum Work {
             /// Follow all paths from a vertex.
             Vertex(usize, usize),
@@ -1298,6 +1304,8 @@ impl<'t> Driver<'t> {
         let mut work = VecDeque::new();
         // Vertices whose links at the time have all been followed.
         let mut followed: Vec<(usize, usize)> = Vec::new();
+        // Vertices added while another parse was live.
+        let mut competing = 0;
         for head in heads {
             let snapshot = closure.snapshot_index(&head.snapshot);
             work.push_back(Work::Vertex(head.vertex(), snapshot));
@@ -1324,6 +1332,10 @@ impl<'t> Driver<'t> {
                     (sources, Some((vertex, link)))
                 }
             };
+            // Find every path before adding links. A link added below has its
+            // own work item, so following it here would repeat a parse.
+            let mut results = 0;
+            let mut reductions: SmallVec<[_; 2]> = SmallVec::new();
             for (source, snapshot) in sources {
                 let top = state.graph.state(source)?;
                 let mut rules: SmallVec<[RuleId; 2]> = SmallVec::new();
@@ -1333,9 +1345,6 @@ impl<'t> Driver<'t> {
                         rules.push(rule);
                     }
                 }
-                // Find every path before adding links. A link added below has
-                // its own work item, so following it here would repeat a parse.
-                let mut reductions: SmallVec<[_; 2]> = SmallVec::new();
                 for rule in rules {
                     let Some((lhs, rhs_len)) = self.tables.try_rule(rule) else {
                         return Err(GlrError::Parse(format!(
@@ -1343,98 +1352,98 @@ impl<'t> Driver<'t> {
                             rule.0
                         )));
                     };
-                    let allowance = Self::MAX_SHARED_LINKS - state.shared_links;
+                    // All rules draw on one allowance. At least one result
+                    // may be free.
+                    let allowance =
+                        (self.shared_link_limit + 1).saturating_sub(state.shared_links + results);
                     let paths = state
                         .graph
-                        .paths(
-                            &closure,
-                            source,
-                            usize::from(rhs_len),
-                            required,
-                            allowance + usize::from(required.is_none()),
-                        )
+                        .paths(&closure, source, usize::from(rhs_len), required, allowance)
                         .map_err(|error| match error {
                             PathError::Graph(error) => error,
                             PathError::Underflow { available } => {
                                 graph::underflow(rule, usize::from(rhs_len), available)
                             }
-                            PathError::TooMany => self.refuse_stacks(
-                                lookahead_start,
-                                Self::MAX_SHARED_LINKS,
-                                "expanding reduction branches",
-                            ),
+                            PathError::TooMany => {
+                                self.refuse_stacks(lookahead_start, self.shared_link_limit, CONTEXT)
+                            }
                         })?;
-                    // The first path from a vertex is its ordinary parse.
-                    // Every other one retains a further link or derivation.
-                    state.shared_links += match required {
-                        None => paths.len().saturating_sub(1),
-                        Some(_) => paths.len(),
-                    };
-                    reductions.push((rule, lhs, paths));
+                    results += paths.len();
+                    reductions.push((rule, lhs, snapshot, paths));
                 }
-                for (rule, lhs, paths) in reductions {
-                    for path in paths {
-                        #[cfg(feature = "perf_counters")]
-                        perf::inc_reductions(1);
-                        #[cfg(feature = "glr_telemetry")]
-                        if let Some(t) = self.telemetry {
-                            t.inc_reduce();
+            }
+            // With nothing else live, one result replaces the only parse. It
+            // shortens that stack or follows a unit rule, so neither a long
+            // unwind nor a long unit chain counts as ambiguity.
+            let alone = work.is_empty() && ready.is_empty() && results == 1;
+            for (rule, lhs, snapshot, paths) in reductions {
+                for path in paths {
+                    #[cfg(feature = "perf_counters")]
+                    perf::inc_reductions(1);
+                    #[cfg(feature = "glr_telemetry")]
+                    if let Some(t) = self.telemetry {
+                        t.inc_reduce();
+                    }
+                    let below = state.graph.state(path.to)?;
+                    let Some(target) = self.tables.goto(below, lhs) else {
+                        return Err(GlrError::Parse(format!(
+                            "missing goto: no transition from state {} on symbol {}",
+                            below.0, lhs.0
+                        )));
+                    };
+                    // An empty production sits at the lookahead. Any
+                    // other span comes from the first and last child.
+                    let edge = |id: Option<&usize>| match id {
+                        None => Ok((lookahead_start, lookahead_start)),
+                        Some(id) => state
+                            .forest
+                            .nodes
+                            .get(id)
+                            .map(|node| node.span)
+                            .ok_or_else(|| GlrError::Parse(format!("missing forest node {id}"))),
+                    };
+                    let span = (
+                        edge(path.children.first())?.0,
+                        edge(path.children.last())?.1,
+                    );
+                    match state.graph.reduce(
+                        &mut closure,
+                        &mut state.forest,
+                        &mut state.reductions,
+                        (path.to, target, snapshot),
+                        (rule, lhs),
+                        span,
+                        path.children,
+                    )? {
+                        Reduced::NewVertex(vertex) => {
+                            competing += usize::from(!alone);
+                            if competing > Self::MAX_ACTIVE_STACKS {
+                                return Err(self.refuse_stacks(
+                                    lookahead_start,
+                                    Self::MAX_ACTIVE_STACKS,
+                                    CONTEXT,
+                                ));
+                            }
+                            work.push_back(Work::Vertex(vertex, snapshot));
                         }
-                        let below = state.graph.state(path.to)?;
-                        let Some(target) = self.tables.goto(below, lhs) else {
+                        Reduced::NewLink(vertex, link) => {
+                            if !alone {
+                                self.retain_links(state, 1, lookahead_start, CONTEXT)?;
+                            }
+                            // A vertex still in the queue will follow
+                            // this link with its others.
+                            if closure.is_nested() || followed.contains(&(vertex, snapshot)) {
+                                work.push_back(Work::Link(vertex, link, snapshot));
+                            }
+                        }
+                        Reduced::SameStacks => {
+                            self.retain_links(state, 1, lookahead_start, CONTEXT)?;
+                        }
+                        Reduced::Cycle => {
                             return Err(GlrError::Parse(format!(
-                                "missing goto: no transition from state {} on symbol {}",
-                                below.0, lhs.0
+                                "parse aborted: reduction cycle in state {} on lookahead {} at byte {}",
+                                target.0, lookahead.0, lookahead_start
                             )));
-                        };
-                        // An empty production sits at the lookahead. Any
-                        // other span comes from the first and last child.
-                        let edge =
-                            |id: Option<&usize>| match id {
-                                None => Ok((lookahead_start, lookahead_start)),
-                                Some(id) => {
-                                    state.forest.nodes.get(id).map(|node| node.span).ok_or_else(
-                                        || GlrError::Parse(format!("missing forest node {id}")),
-                                    )
-                                }
-                            };
-                        let span = (
-                            edge(path.children.first())?.0,
-                            edge(path.children.last())?.1,
-                        );
-                        match state.graph.reduce(
-                            &mut closure,
-                            &mut state.forest,
-                            &mut state.reductions,
-                            (path.to, target, snapshot),
-                            (rule, lhs),
-                            span,
-                            path.children,
-                        )? {
-                            Reduced::NewVertex(vertex) => {
-                                if closure.vertex_count() > Self::MAX_ACTIVE_STACKS {
-                                    return Err(self.refuse_stacks(
-                                        lookahead_start,
-                                        Self::MAX_ACTIVE_STACKS,
-                                        "expanding reduction branches",
-                                    ));
-                                }
-                                work.push_back(Work::Vertex(vertex, snapshot));
-                            }
-                            Reduced::NewLink(vertex, link) => {
-                                // A vertex still in the queue will follow
-                                // this link with its others.
-                                if closure.is_nested() || followed.contains(&(vertex, snapshot)) {
-                                    work.push_back(Work::Link(vertex, link, snapshot));
-                                }
-                            }
-                            Reduced::SameStacks => {}
-                            Reduced::Cycle => {
-                                return Err(GlrError::Parse(format!(
-                                    "parse aborted: reduction cycle in state {} on lookahead {} at byte {}",
-                                    target.0, lookahead.0, lookahead_start
-                                )));
-                            }
                         }
                     }
                 }

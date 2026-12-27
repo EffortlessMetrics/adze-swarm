@@ -1511,3 +1511,24 @@ fn reduction_long_productive_eof_unwind_is_not_a_cycle() {
     assert_eq!(view.span(root).start, 0);
     assert_eq!(view.span(root).end, n);
 }
+
+#[test]
+fn long_unit_chain_is_one_live_stack() {
+    use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
+    use adze_ir::builder::GrammarBuilder;
+
+    let depth = Driver::MAX_ACTIVE_STACKS + 10;
+    let names: Vec<String> = (0..=depth).map(|level| format!("S{level}")).collect();
+    let mut builder = GrammarBuilder::new("unit_chain")
+        .token("z", "z")
+        .start("S0");
+    for pair in names.windows(2) {
+        builder = builder.rule(&pair[0], vec![pair[1].as_str()]);
+    }
+    let mut grammar = builder.rule(&names[depth], vec!["z"]).build();
+    let z = grammar.find_symbol_by_name("z").unwrap().0 as u32;
+    let ff = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+    let table = build_lr1_automaton(&grammar, &ff).unwrap();
+    let forest = Driver::new(&table).parse_tokens([(z, 0, 1)]).unwrap();
+    assert_eq!(trees(&forest).len(), 1);
+}
