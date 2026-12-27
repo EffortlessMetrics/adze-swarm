@@ -11,6 +11,7 @@ owned_seams = ["tablegen/src/lexer_gen/shorthand.rs"]
 shared_seams = [
     "CHANGELOG.md",
     "docs/reference/diagnostics-and-recovery.md",
+    "docs/status/api-snapshot/release-index.json",
     "ir/src/lexical.rs",
     "ir/tests/lexical_metadata_v1.rs",
     "runtime/src/glr_lexer.rs",
