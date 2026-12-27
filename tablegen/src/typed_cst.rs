@@ -295,7 +295,18 @@ impl<'a> TypedCstGenerator<'a> {
         subtypes: &BTreeMap<SymbolId, Vec<SymbolId>>,
     ) -> BTreeMap<SymbolId, WrapperSpec> {
         let mut specs = BTreeMap::new();
-        let mut used_idents = BTreeSet::new();
+        // The module imports these names or takes them from the prelude.
+        let mut used_idents: BTreeSet<String> = [
+            "AdzeDocument",
+            "FieldProjectionError",
+            "NodeId",
+            "Option",
+            "Result",
+            "SyntaxNode",
+            "Vec",
+        ]
+        .map(str::to_owned)
+        .into();
         let field_target_terminals = schema_field_terminals(schema);
 
         let scanner_kinds: BTreeMap<_, _> = self

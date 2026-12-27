@@ -3,7 +3,7 @@
 
 // This module replaces the old Tree-sitter C generation with pure Rust code
 
-use crate::grammar_js::{GrammarJsConverter, parse_grammar_js_v2};
+use crate::grammar_js::GrammarJsConverter;
 use adze_glr_core::Action;
 use adze_ir::{Grammar, ProductionId, Rule, Symbol};
 use anyhow::{Context, Result};
@@ -267,27 +267,15 @@ pub fn build_parser_from_grammar_js(
     let grammar_js_content = fs::read_to_string(grammar_js_path)
         .with_context(|| format!("Failed to read grammar.js file at {:?}", grammar_js_path))?;
 
-    // Try v3 parser first, fall back to v2 if needed
-    let grammar_js = {
-        let mut parser_v3 = crate::grammar_js::GrammarJsParserV3::new(grammar_js_content.clone());
-        match parser_v3.parse() {
-            Ok(g) => g,
-            // V2 may recognize another supported declaration. If neither
-            // does, retain the specific V3 error for block-local helpers.
-            Err(first) => parse_grammar_js_v2(&grammar_js_content)
-                .with_context(|| format!("Failed to parse grammar.js (V3 reported {first:#})"))?,
+    let context = || format!("building grammar from {}", grammar_js_path.display());
+    let grammar = match crate::grammar_js::import_grammar_js(&grammar_js_content)? {
+        crate::grammar_js::Imported::Flat(flat) => {
+            return build_pipeline::BuildPipeline::from_flat(flat, options)
+                .and_then(build_pipeline::BuildPipeline::run)
+                .with_context(context);
         }
+        crate::grammar_js::Imported::Declarations(grammar) => grammar,
     };
-
-    // Parse grammar.js successfully
-
-    // Convert to IR
-    let converter = GrammarJsConverter::new(grammar_js);
-    let grammar = converter
-        .convert()
-        .context("Failed to convert grammar.js to IR")?;
-
-    // Grammar converted successfully
 
     // TODO: Re-enable optimization after fixing unit rule elimination.
     //
@@ -299,8 +287,7 @@ pub fn build_parser_from_grammar_js(
     // behavior is fixed.
 
     // Build the parser
-    build_parser(grammar, options)
-        .with_context(|| format!("building grammar from {}", grammar_js_path.display()))
+    build_parser(grammar, options).with_context(context)
 }
 
 /// Build a parser for all grammars in a crate.

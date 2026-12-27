@@ -26,9 +26,11 @@ use adze_ir::{Grammar, SymbolId};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
+mod extras;
 mod fixed_tokens;
 mod forest_symbols;
 mod packed;
+use extras::SkippedExtras;
 pub(crate) use forest_symbols::forest_rule_id;
 #[cfg(test)]
 pub(crate) use forest_symbols::match_rule_id;
@@ -259,6 +261,7 @@ fn parse_streaming_inner(
     let mut driver = Driver::new(&parse_table);
     let mut lex_failure_pos = None;
     let mut invalid_candidate = None;
+    let mut extras = SkippedExtras::default();
     let internal_lexer = |source: &str, pos, mode| {
         // An ordinary no-match in one mode can be superseded by another
         // candidate. Invalid ABI output cannot establish trustworthy
@@ -266,7 +269,9 @@ fn parse_streaming_inner(
         if invalid_candidate.is_some() {
             return None;
         }
-        match driver_candidate(language, source, pos, mode) {
+        match driver_candidate(language, source, pos, mode, |symbol, span| {
+            extras.record(language, symbol, span)
+        }) {
             Ok(token) => {
                 lex_failure_pos = None;
                 Some(token)
@@ -316,7 +321,16 @@ fn parse_streaming_inner(
         }
     };
 
-    materialize_streaming_forest(&forest, language, &parse_table, &parse_table.grammar)
+    let mut parsed = materialize_roots(
+        &forest,
+        forest.view().roots(),
+        language,
+        &parse_table,
+        &parse_table.grammar,
+        &extras,
+    )?;
+    parsed.root = extras.around(parsed.root, input.len());
+    Ok(parsed)
 }
 
 /// Select a complete alternative from an already-produced streaming
@@ -341,6 +355,7 @@ pub fn materialize_streaming_forest(
         language,
         parse_table,
         grammar,
+        &SkippedExtras::default(),
     )
 }
 
@@ -356,6 +371,7 @@ fn materialize_roots(
     language: &'static TSLanguage,
     parse_table: &ParseTable,
     grammar: &Grammar,
+    extras: &SkippedExtras,
 ) -> Result<StreamingGlrParseResult, GlrError> {
     let view = forest.view();
     if roots.is_empty() {
@@ -367,7 +383,7 @@ fn materialize_roots(
     let mut forests = roots
         .iter()
         .map(|&root| {
-            let trees = RootTrees::new(forest, root, language, parse_table, grammar)?;
+            let trees = RootTrees::new(forest, root, language, parse_table, grammar, extras)?;
             let best = trees.top()?.best.clone();
             Ok((root, best, trees))
         })

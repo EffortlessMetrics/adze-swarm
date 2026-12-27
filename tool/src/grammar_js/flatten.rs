@@ -1,0 +1,940 @@
+//! Lower an evaluated Tree-sitter grammar to flat productions.
+//!
+//! This follows the preparation steps of `tree-sitter generate`: extract
+//! tokens, give repetitions their own hidden rules, substitute inline rules
+//! and expand every choice into separate productions. The parser generator
+//! then sees the alternatives, precedence levels, fields and aliases that
+//! Tree-sitter would see. Helper rules for options or nested sequences would
+//! instead add decisions, and so conflicts, that the author never declared.
+
+use super::converter::imported_token;
+use super::{GrammarJs, NAMED_LEVELS, NamedEntry, NamedPrecedences, Rule as JsRule};
+use adze_glr_core::{Level, ProductionPrecedence, RankedEntry, StepPrecedences};
+use adze_ir::{
+    AliasSequence, Associativity, ConflictDeclaration, ConflictResolution, ExternalToken, FieldId,
+    Grammar, LexicalMetadata, PrecedenceKind, ProductionId, Rule, Symbol, SymbolId, Token,
+    TokenPattern,
+};
+use adze_tablegen::lexer_gen::{LEXICAL_PRECEDENCE_STEP, LONGEST_MATCH_PREFIX};
+use anyhow::{Context, Result, bail, ensure};
+use indexmap::{IndexMap, IndexSet};
+use regex_syntax::hir::{Hir, HirKind};
+use std::collections::HashMap;
+
+/// Alternatives of one rule after expanding its choices.
+const MAX_PRODUCTIONS: usize = 4096;
+/// Inline rules may refer to each other, but only to this depth.
+const MAX_INLINE_DEPTH: usize = 32;
+/// Whitespace yields to every token that matches at the same position.
+const SEPARATOR_PRECEDENCE: i16 = -100;
+
+/// One child of a production.
+#[derive(Debug, Clone, PartialEq)]
+struct Step {
+    symbol: Symbol,
+    fields: Vec<FieldId>,
+    alias: Option<Alias>,
+    precedence: Option<i32>,
+    associativity: Option<Associativity>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Alias {
+    name: String,
+    named: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Production {
+    steps: Vec<Step>,
+    dynamic_precedence: i32,
+}
+
+/// Annotations that enclose the expression being expanded.
+#[derive(Clone, Default)]
+struct Annotations {
+    precedence: Option<i32>,
+    associativity: Option<Associativity>,
+    alias: Option<Alias>,
+    fields: Vec<FieldId>,
+}
+
+/// Flat productions with the precedence of each step.
+pub(crate) struct FlatGrammar {
+    pub(crate) grammar: Grammar,
+    pub(crate) steps: StepPrecedences,
+}
+
+struct Lowering<'a> {
+    source: &'a GrammarJs,
+    grammar: Grammar,
+    steps: StepPrecedences,
+    /// Rules that own productions, including rules added for repetitions.
+    rules: HashMap<String, SymbolId>,
+    externals: HashMap<String, SymbolId>,
+    /// Rules whose whole body is a token used nowhere else.
+    lexical: HashMap<String, SymbolId>,
+    tokens: HashMap<String, SymbolId>,
+    /// Tokens whose declared pattern also matches nothing at all.
+    nullable: IndexSet<SymbolId>,
+    fields: IndexMap<String, FieldId>,
+    repeats: HashMap<String, SymbolId>,
+    pending: Vec<(SymbolId, JsRule)>,
+    aliases: IndexMap<Alias, Symbol>,
+    inline: IndexSet<String>,
+    next_symbol: u16,
+}
+
+impl std::hash::Hash for Alias {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.name.hash(state);
+        self.named.hash(state);
+    }
+}
+impl Eq for Alias {}
+
+/// Convert an evaluated grammar to the generator's representation.
+pub(crate) fn lower(source: &GrammarJs, ranks: &NamedPrecedences) -> Result<FlatGrammar> {
+    source.validate().context("grammar.js source validation failed")?;
+    let start = source
+        .rules
+        .keys()
+        .next()
+        .context("a grammar needs at least one rule")?
+        .clone();
+    let mut lowering = Lowering {
+        source,
+        grammar: Grammar::new(source.name.clone()),
+        steps: StepPrecedences::default(),
+        rules: HashMap::new(),
+        externals: HashMap::new(),
+        lexical: HashMap::new(),
+        tokens: HashMap::new(),
+        nullable: IndexSet::new(),
+        fields: IndexMap::new(),
+        repeats: HashMap::new(),
+        pending: Vec::new(),
+        aliases: IndexMap::new(),
+        inline: source.inline.iter().cloned().collect(),
+        next_symbol: 1,
+    };
+    lowering.run(&start)?;
+    lowering.steps.orderings = ranks
+        .lists()
+        .iter()
+        .map(|list| {
+            list.iter()
+                .filter_map(|entry| match entry {
+                    NamedEntry::Level(name) => Some(RankedEntry::Named(*name)),
+                    // An inline rule or a token has no production of its own.
+                    NamedEntry::Rule(name) => {
+                        lowering.rules.get(name).copied().map(RankedEntry::Rule)
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    Ok(FlatGrammar {
+        grammar: lowering.grammar,
+        steps: lowering.steps,
+    })
+}
+
+impl Lowering<'_> {
+    fn run(&mut self, start: &str) -> Result<()> {
+        let mut uses = HashMap::new();
+        for body in self.source.rules.values() {
+            count_tokens(body, &mut uses)?;
+        }
+        for (name, body) in &self.source.rules {
+            let sole_token = name != start && is_token(body) && {
+                uses.get(&token_key(body)?).copied() == Some(1)
+            };
+            if sole_token {
+                ensure!(
+                    !self.inline.contains(name),
+                    "cannot inline '{name}' because it is a token"
+                );
+                continue;
+            }
+            if self.inline.contains(name) {
+                ensure!(name != start, "cannot inline start rule '{name}'");
+                continue;
+            }
+            let id = self.symbol()?;
+            self.rules.insert(name.clone(), id);
+            self.grammar.rule_names.insert(id, name.clone());
+        }
+        // The parser prefers the lower symbol when two parse stacks lex the
+        // same text differently. Literals therefore come first, so that a
+        // keyword is not read as an identifier. Declaration order follows.
+        for literal in [true, false] {
+            for (name, body) in &self.source.rules {
+                if self.rules.contains_key(name) || self.inline.contains(name) {
+                    if literal {
+                        self.literals(body)?;
+                    }
+                } else if literal == is_literal(body) {
+                    let id = self.token(body, Some(name))?;
+                    self.lexical.insert(name.clone(), id);
+                }
+            }
+        }
+
+        for external in &self.source.externals {
+            let name = &external.name;
+            ensure!(
+                !self.rules.contains_key(name) && !self.inline.contains(name),
+                "external token '{name}' is also a rule with parts. Only a token rule can stand in for it"
+            );
+            // The scanner and the lexer can offer the same token. The scanner
+            // goes first, and the lexer covers what it declines.
+            let literal = token_key(&JsRule::String {
+                value: name.clone(),
+            })?;
+            let internal = self.lexical.get(name).or_else(|| self.tokens.get(&literal));
+            let id = match internal.copied() {
+                Some(id) => id,
+                None => self.symbol()?,
+            };
+            self.externals.insert(name.clone(), id);
+            self.grammar.externals.push(ExternalToken {
+                name: name.clone(),
+                symbol_id: id,
+            });
+        }
+
+        let start_id = *self.rules.get(start).context("missing start rule")?;
+        self.grammar.set_start_symbol(start_id);
+        for (name, body) in &self.source.rules {
+            if let Some(&id) = self.rules.get(name) {
+                self.define(id, name, body)?;
+            }
+        }
+        while let Some((id, body)) = self.pending.pop() {
+            let name = self.grammar.rule_names.get(&id).cloned();
+            self.repeat_productions(id, &name.unwrap_or_default(), &body)?;
+        }
+        self.declare_alias_kinds()?;
+        self.roles()?;
+        self.grammar.fields = self
+            .fields
+            .drain(..)
+            .map(|(name, id)| (id, name))
+            .collect();
+        self.grammar.refresh_production_ids()?;
+        Ok(())
+    }
+
+    fn symbol(&mut self) -> Result<SymbolId> {
+        let id = SymbolId(self.next_symbol);
+        self.next_symbol = self
+            .next_symbol
+            .checked_add(1)
+            .ok_or(adze_ir::GrammarError::SymbolSpaceExhausted)?;
+        Ok(id)
+    }
+
+    fn token(&mut self, body: &JsRule, name: Option<&str>) -> Result<SymbolId> {
+        let key = token_key(body)?;
+        if let Some(&id) = self.tokens.get(&key) {
+            return Ok(id);
+        }
+        let label = name.map_or_else(|| "token".to_owned(), |name| format!("token '{name}'"));
+        let (pattern, mut metadata) = imported_token(body)
+            .with_context(|| format!("{label} cannot be expressed as one automaton"))?;
+        let (pattern, nullable) = consuming(pattern);
+        let pattern = self.absorb_blank_lines(pattern);
+        ensure!(
+            name.is_none() || !nullable,
+            "{label} can match nothing. Make the rule optional where it is used"
+        );
+        let literal = matches!(pattern, TokenPattern::String(_));
+        // A literal wins a tie with a regular expression of the same length.
+        metadata.lexical_priority += i16::from(literal);
+        let (display, pattern) = match (name, pattern) {
+            // The node kinds of a regex are named and those of a literal are
+            // anonymous. Keep a declared literal such as `true` named.
+            (Some(name), TokenPattern::String(text)) => (
+                name.to_owned(),
+                TokenPattern::Regex(format!("{LONGEST_MATCH_PREFIX}{}", regex::escape(&text))),
+            ),
+            (Some(name), pattern) => (name.to_owned(), pattern),
+            // An unquoted leading underscore would hide the literal.
+            (None, TokenPattern::String(text)) if text.starts_with('_') => {
+                (format!("\"{text}\""), TokenPattern::String(text))
+            }
+            (None, TokenPattern::String(text)) => (text.clone(), TokenPattern::String(text)),
+            (None, TokenPattern::Regex(text)) => {
+                (super::hidden_pattern_token_name(&text), TokenPattern::Regex(text))
+            }
+        };
+        if let Some(reason) = adze_tablegen::lexer_gen::unsupported_pattern_reason(&pattern, false)
+        {
+            bail!("{label}: {reason}");
+        }
+        let id = self.symbol()?;
+        if metadata != LexicalMetadata::default() {
+            self.grammar.set_lexical_metadata(id, metadata);
+        }
+        self.grammar.tokens.insert(
+            id,
+            Token {
+                name: display,
+                pattern,
+                fragile: false,
+            },
+        );
+        self.tokens.insert(key, id);
+        if nullable {
+            self.nullable.insert(id);
+        }
+        Ok(id)
+    }
+
+    /// Tree-sitter skips whitespace inside the automaton of the next token. A
+    /// token that is itself whitespace, such as the newline that ends a Go
+    /// statement, therefore runs on to the last newline of a blank stretch.
+    fn absorb_blank_lines(&self, pattern: TokenPattern) -> TokenPattern {
+        let TokenPattern::Regex(text) = &pattern else {
+            return pattern;
+        };
+        let expression = text.strip_prefix(LONGEST_MATCH_PREFIX).unwrap_or(text);
+        let one_blank = regex::Regex::new(&format!(r"^(?:{expression})$"))
+            .is_ok_and(|token| {
+                let blanks = ['\n', '\r', '\t', ' '];
+                let mut matches = (0..=127u8)
+                    .map(char::from)
+                    .filter(|c| token.is_match(c.encode_utf8(&mut [0; 4])));
+                matches.next().is_some_and(|c| blanks.contains(&c))
+                    && matches.all(|c| blanks.contains(&c))
+            });
+        let skips_whitespace = self
+            .source
+            .extras
+            .iter()
+            .any(|extra| matches!(extra, JsRule::Pattern { value } if value == r"\s"));
+        if !one_blank || !skips_whitespace || expression == r"(?:\s)" {
+            return pattern;
+        }
+        TokenPattern::Regex(format!(
+            r"{LONGEST_MATCH_PREFIX}{expression}(?:\s*{expression})?"
+        ))
+    }
+
+    /// Register the literals that `rule` uses.
+    fn literals(&mut self, rule: &JsRule) -> Result<()> {
+        if is_token(rule) {
+            let empty = matches!(rule, JsRule::String { value } if value.is_empty());
+            if is_literal(rule) && !empty {
+                self.token(rule, None)?;
+            }
+            return Ok(());
+        }
+        for child in children(rule) {
+            self.literals(child)?;
+        }
+        Ok(())
+    }
+
+    fn define(&mut self, id: SymbolId, name: &str, body: &JsRule) -> Result<()> {
+        // A hidden repetition is its own helper. A visible one needs a hidden
+        // helper, or each element would nest another node of this kind.
+        if let JsRule::Repeat1 { content } = body
+            && name.starts_with('_')
+        {
+            return self.repeat_productions(id, name, content);
+        }
+        let productions = self.expand(body, name)?;
+        self.emit(id, name, productions)
+    }
+
+    fn repeat_productions(&mut self, id: SymbolId, name: &str, content: &JsRule) -> Result<()> {
+        let elements = self.expand(content, name)?;
+        let mut productions = Vec::with_capacity(elements.len() * 2);
+        for element in elements {
+            ensure!(
+                !element.steps.is_empty(),
+                "rule '{name}' repeats an expression that can be empty"
+            );
+            let mut longer = element.clone();
+            let first = Step {
+                symbol: Symbol::NonTerminal(id),
+                fields: Vec::new(),
+                alias: None,
+                precedence: None,
+                associativity: None,
+            };
+            longer.steps.insert(0, first);
+            productions.push(element);
+            productions.push(longer);
+        }
+        self.emit(id, name, productions)
+    }
+
+    fn emit(&mut self, id: SymbolId, name: &str, productions: Vec<Production>) -> Result<()> {
+        for production in productions {
+            let Production {
+                steps,
+                dynamic_precedence,
+            } = production;
+            let number = |value: i32| {
+                i16::try_from(value)
+                    .with_context(|| format!("precedence {value} in rule '{name}' is out of range"))
+            };
+            let level = |value: Option<i32>| -> Result<Level> {
+                Ok(match value {
+                    None => Level::Unranked,
+                    Some(value) => match value.checked_sub(NAMED_LEVELS).map(u16::try_from) {
+                        Some(Ok(name)) => Level::Named(name),
+                        _ => Level::Number(number(value)?),
+                    },
+                })
+            };
+            let declared = ProductionPrecedence {
+                steps: steps
+                    .iter()
+                    .map(|step| Ok((level(step.precedence)?, step.associativity)))
+                    .collect::<Result<_>>()?,
+                dynamic: number(dynamic_precedence)?,
+            };
+            // The automaton uses the steps. The rule keeps the score that the
+            // generated module carries, or else the level of the production.
+            let (whole, associativity) = declared.steps.last().copied().unwrap_or_default();
+            let precedence = match whole {
+                _ if declared.dynamic != 0 => PrecedenceKind::Dynamic(declared.dynamic),
+                Level::Number(level) => PrecedenceKind::Static(level),
+                Level::Unranked | Level::Named(_) => PrecedenceKind::Static(0),
+            };
+            let count = self.grammar.rules.values().map(Vec::len).sum::<usize>();
+            let production_id = u16::try_from(count)
+                .map(ProductionId)
+                .map_err(|_| adze_ir::GrammarError::ProductionSpaceExhausted)?;
+            self.steps.productions.insert(production_id, declared);
+            if steps.iter().any(|step| step.alias.is_some()) {
+                let aliases: Vec<_> = steps
+                    .iter()
+                    .map(|step| step.alias.as_ref().map(|alias| alias.name.clone()))
+                    .collect();
+                self.grammar.max_alias_sequence_length =
+                    self.grammar.max_alias_sequence_length.max(aliases.len());
+                self.grammar
+                    .alias_sequences
+                    .insert(production_id, AliasSequence { aliases });
+                for step in &steps {
+                    if let Some(alias) = &step.alias {
+                        self.aliases
+                            .entry(alias.clone())
+                            .or_insert_with(|| step.symbol.clone());
+                    }
+                }
+            }
+            let fields = steps
+                .iter()
+                .enumerate()
+                .flat_map(|(position, step)| step.fields.iter().map(move |field| (*field, position)))
+                .collect();
+            self.grammar.add_rule(Rule {
+                lhs: id,
+                rhs: steps.into_iter().map(|step| step.symbol).collect(),
+                precedence: Some(precedence),
+                associativity,
+                fields,
+                production_id,
+            });
+        }
+        Ok(())
+    }
+
+    fn expand(&mut self, body: &JsRule, owner: &str) -> Result<Vec<Production>> {
+        let productions = self.flatten(body, &Annotations::default(), true, owner, 0)?;
+        let mut unique: Vec<Production> = Vec::with_capacity(productions.len());
+        for production in productions {
+            if !unique.contains(&production) {
+                unique.push(production);
+            }
+        }
+        Ok(unique)
+    }
+
+    /// Expand `rule` into its alternatives. `at_end` records whether nothing
+    /// follows it in the enclosing production.
+    fn flatten(
+        &mut self,
+        rule: &JsRule,
+        context: &Annotations,
+        at_end: bool,
+        owner: &str,
+        inlined: usize,
+    ) -> Result<Vec<Production>> {
+        let annotated = |precedence: i32, associativity: Option<Associativity>| Annotations {
+            precedence: Some(precedence),
+            associativity: associativity.or(context.associativity),
+            ..context.clone()
+        };
+        match rule {
+            JsRule::Blank => Ok(vec![Production::default()]),
+            JsRule::Choice { members } => {
+                let mut all = Vec::new();
+                for member in members {
+                    all.extend(self.flatten(member, context, at_end, owner, inlined)?);
+                    check_productions(all.len(), owner)?;
+                }
+                Ok(all)
+            }
+            JsRule::Optional { value } => {
+                let mut all = self.flatten(value, context, at_end, owner, inlined)?;
+                all.push(Production::default());
+                Ok(all)
+            }
+            JsRule::Seq { members } => {
+                let mut all = vec![Production::default()];
+                for (index, member) in members.iter().enumerate() {
+                    let last = at_end && index + 1 == members.len();
+                    let next = self.flatten(member, context, last, owner, inlined)?;
+                    check_productions(all.len().saturating_mul(next.len()), owner)?;
+                    all = all
+                        .iter()
+                        .flat_map(|left| next.iter().map(|right| join(left, right)))
+                        .collect();
+                }
+                Ok(all)
+            }
+            JsRule::Repeat { content } => {
+                let symbol = self.repeat(content, owner)?;
+                let mut all = vec![single(symbol, context)];
+                all.push(Production::default());
+                Ok(all)
+            }
+            JsRule::Repeat1 { content } => {
+                let symbol = self.repeat(content, owner)?;
+                Ok(vec![single(symbol, context)])
+            }
+            JsRule::Prec { value, content } => {
+                let inner = annotated(*value, None);
+                self.ranked(content, context, &inner, at_end, owner, inlined)
+            }
+            JsRule::PrecLeft { value, content } => {
+                let inner = annotated(*value, Some(Associativity::Left));
+                self.ranked(content, context, &inner, at_end, owner, inlined)
+            }
+            JsRule::PrecRight { value, content } => {
+                let inner = annotated(*value, Some(Associativity::Right));
+                self.ranked(content, context, &inner, at_end, owner, inlined)
+            }
+            JsRule::PrecDynamic { value, content } => {
+                let mut all = self.flatten(content, context, at_end, owner, inlined)?;
+                for production in &mut all {
+                    if value.unsigned_abs() > production.dynamic_precedence.unsigned_abs() {
+                        production.dynamic_precedence = *value;
+                    }
+                }
+                Ok(all)
+            }
+            JsRule::Alias {
+                content,
+                value,
+                named,
+            } => {
+                let mut inner = context.clone();
+                inner.alias = Some(Alias {
+                    name: value.clone(),
+                    named: *named,
+                });
+                self.flatten(content, &inner, at_end, owner, inlined)
+            }
+            JsRule::Field { name, content } => {
+                let id = self.field(name)?;
+                let mut inner = context.clone();
+                if !inner.fields.contains(&id) {
+                    inner.fields.push(id);
+                }
+                self.flatten(content, &inner, at_end, owner, inlined)
+            }
+            JsRule::Symbol { name } if self.inline.contains(name) => {
+                ensure!(
+                    inlined < MAX_INLINE_DEPTH,
+                    "inline rule '{name}' refers to itself or nests more than {MAX_INLINE_DEPTH} levels"
+                );
+                let body = self
+                    .source
+                    .rules
+                    .get(name)
+                    .with_context(|| format!("missing inline rule '{name}'"))?;
+                // An inline rule contributes its own annotations first. The
+                // reference supplies whatever the substituted children lack.
+                let mut all =
+                    self.flatten(body, &Annotations::default(), true, owner, inlined + 1)?;
+                for production in &mut all {
+                    for step in &mut production.steps {
+                        if step.alias.is_none() {
+                            step.alias.clone_from(&context.alias);
+                        }
+                        for field in &context.fields {
+                            if !step.fields.contains(field) {
+                                step.fields.push(*field);
+                            }
+                        }
+                    }
+                    if let Some(last) = production.steps.last_mut()
+                        && last.precedence.is_none()
+                    {
+                        last.precedence = context.precedence;
+                        last.associativity = last.associativity.or(context.associativity);
+                    }
+                }
+                Ok(all)
+            }
+            JsRule::Symbol { name } => {
+                let symbol = if let Some(&id) = self.rules.get(name) {
+                    Symbol::NonTerminal(id)
+                } else if let Some(&id) = self.lexical.get(name) {
+                    Symbol::Terminal(id)
+                } else if let Some(&id) = self.externals.get(name) {
+                    Symbol::External(id)
+                } else {
+                    bail!("Symbol '{name}' referenced in '{owner}' not found");
+                };
+                Ok(vec![single(symbol, context)])
+            }
+            JsRule::String { value } if value.is_empty() => Ok(vec![Production::default()]),
+            JsRule::String { .. }
+            | JsRule::Pattern { .. }
+            | JsRule::Token { .. }
+            | JsRule::ImmediateToken { .. } => {
+                let id = self
+                    .token(rule, None)
+                    .with_context(|| format!("in rule '{owner}'"))?;
+                let mut all = vec![single(Symbol::Terminal(id), context)];
+                if self.nullable.contains(&id) {
+                    all.push(Production::default());
+                }
+                Ok(all)
+            }
+        }
+    }
+
+    /// The level of a production is that of its last child. A level that ends
+    /// before the production does must not carry past its own last child.
+    fn ranked(
+        &mut self,
+        content: &JsRule,
+        outer: &Annotations,
+        inner: &Annotations,
+        at_end: bool,
+        owner: &str,
+        inlined: usize,
+    ) -> Result<Vec<Production>> {
+        let mut all = self.flatten(content, inner, at_end, owner, inlined)?;
+        if !at_end {
+            for production in &mut all {
+                if let Some(last) = production.steps.last_mut() {
+                    last.precedence = outer.precedence;
+                    last.associativity = outer.associativity;
+                }
+            }
+        }
+        Ok(all)
+    }
+
+    fn repeat(&mut self, content: &JsRule, owner: &str) -> Result<Symbol> {
+        let key = token_key(content)?;
+        if let Some(&id) = self.repeats.get(&key) {
+            return Ok(Symbol::NonTerminal(id));
+        }
+        let id = self.symbol()?;
+        let base = format!("_{}_repeat", owner.trim_start_matches('_'));
+        let name = (1..)
+            .map(|index| format!("{base}{index}"))
+            .find(|name| {
+                !self.source.rules.contains_key(name)
+                    && !self.grammar.rule_names.values().any(|used| used == name)
+            })
+            .context("no free name for a repetition")?;
+        self.grammar.rule_names.insert(id, name);
+        self.repeats.insert(key, id);
+        self.pending.push((id, content.clone()));
+        Ok(Symbol::NonTerminal(id))
+    }
+
+    fn field(&mut self, name: &str) -> Result<FieldId> {
+        if let Some(&id) = self.fields.get(name) {
+            return Ok(id);
+        }
+        let id = u16::try_from(self.fields.len())
+            .map(FieldId)
+            .ok()
+            .context("too many field names")?;
+        self.fields.insert(name.to_owned(), id);
+        Ok(id)
+    }
+
+    /// An alias may introduce a node kind that no rule produces. The parse
+    /// table still needs a symbol for it, so give it an unreachable rule.
+    fn declare_alias_kinds(&mut self) -> Result<()> {
+        for (alias, symbol) in std::mem::take(&mut self.aliases) {
+            let declared = self.grammar.tokens.values().any(|token| token.name == alias.name)
+                || self.grammar.rule_names.values().any(|name| *name == alias.name)
+                || self.externals.contains_key(&alias.name);
+            if declared {
+                continue;
+            }
+            let id = self.symbol()?;
+            self.grammar.rule_names.insert(id, alias.name.clone());
+            let step = Step {
+                symbol,
+                fields: Vec::new(),
+                alias: None,
+                precedence: None,
+                associativity: None,
+            };
+            let production = Production {
+                steps: vec![step],
+                dynamic_precedence: 0,
+            };
+            self.emit(id, &alias.name, vec![production])?;
+        }
+        Ok(())
+    }
+
+    fn roles(&mut self) -> Result<()> {
+        if let Some(word) = &self.source.word {
+            let id = self.lexical.get(word).copied().with_context(|| {
+                format!("word rule '{word}' must be a token that no other rule repeats")
+            })?;
+            self.grammar.word_token = Some(id);
+        }
+        for extra in &self.source.extras {
+            let id = match extra {
+                JsRule::Symbol { name } => self
+                    .lexical
+                    .get(name)
+                    .or_else(|| self.externals.get(name))
+                    .copied()
+                    .with_context(|| format!("extra '{name}' must be a token"))?,
+                body if is_token(body) => {
+                    let id = self.token(body, None).context("invalid extra")?;
+                    let separator = SEPARATOR_PRECEDENCE * LEXICAL_PRECEDENCE_STEP;
+                    // A pattern that is also a token of some rule keeps the
+                    // level it has there.
+                    if !self.grammar.all_rules().any(|rule| {
+                        rule.rhs
+                            .iter()
+                            .any(|child| matches!(child, Symbol::Terminal(used) if *used == id))
+                    }) {
+                        self.grammar.set_lexical_metadata(
+                            id,
+                            LexicalMetadata {
+                                immediate: false,
+                                lexical_priority: separator,
+                            },
+                        );
+                    }
+                    id
+                }
+                _ => bail!("an extra must be a token or the name of one"),
+            };
+            if !self.grammar.extras.contains(&id) {
+                self.grammar.extras.push(id);
+            }
+        }
+        for group in &self.source.conflicts {
+            let symbols: Vec<_> = group
+                .iter()
+                .filter_map(|name| self.rules.get(name).copied())
+                .collect();
+            if !symbols.is_empty() {
+                self.grammar.conflicts.push(ConflictDeclaration {
+                    symbols,
+                    resolution: ConflictResolution::GLR,
+                });
+            }
+        }
+        for name in &self.source.supertypes {
+            // An inline supertype never appears in a tree.
+            if self.inline.contains(name) {
+                continue;
+            }
+            let id = self.rules.get(name).copied().with_context(|| {
+                format!("supertype '{name}' must be a rule that is not a token")
+            })?;
+            self.grammar.supertypes.push(id);
+        }
+        Ok(())
+    }
+}
+
+/// Adjust a pattern to what Tree-sitter's lexer and this one both match, and
+/// report whether the declared pattern could also match nothing.
+///
+/// The generated lexer only returns tokens that make progress, so an empty
+/// match becomes an alternative of the rule instead.
+fn consuming(pattern: TokenPattern) -> (TokenPattern, bool) {
+    let TokenPattern::Regex(text) = &pattern else {
+        return (pattern, false);
+    };
+    let expression = text.strip_prefix(LONGEST_MATCH_PREFIX).unwrap_or(text);
+    let Ok(declared) = regex_syntax::Parser::new().parse(expression) else {
+        return (pattern, false);
+    };
+    let mut hir = exact_counts(&declared);
+    let nullable = hir.properties().minimum_len() == Some(0);
+    if nullable {
+        hir = nonempty(&hir);
+    }
+    if hir == declared {
+        return (pattern, false);
+    }
+    (
+        TokenPattern::Regex(format!("{LONGEST_MATCH_PREFIX}{hir}")),
+        nullable,
+    )
+}
+
+/// `tree-sitter generate` reads `x{2,}` as exactly two, and grammars rely on
+/// it. In Go, `"\x00ab"` is one escape followed by two letters.
+fn exact_counts(hir: &Hir) -> Hir {
+    let all = |members: &[Hir]| members.iter().map(exact_counts).collect();
+    match hir.kind() {
+        HirKind::Repetition(repetition) => {
+            let mut repetition = repetition.clone();
+            if repetition.min > 1 && repetition.max.is_none() {
+                repetition.max = Some(repetition.min);
+            }
+            repetition.sub = Box::new(exact_counts(&repetition.sub));
+            Hir::repetition(repetition)
+        }
+        HirKind::Capture(group) => exact_counts(&group.sub),
+        HirKind::Concat(members) => Hir::concat(all(members)),
+        HirKind::Alternation(members) => Hir::alternation(all(members)),
+        _ => hir.clone(),
+    }
+}
+
+/// The matches of `hir` that consume at least one byte.
+fn nonempty(hir: &Hir) -> Hir {
+    if hir.properties().minimum_len() != Some(0) {
+        return hir.clone();
+    }
+    match hir.kind() {
+        HirKind::Capture(group) => nonempty(&group.sub),
+        HirKind::Alternation(members) => Hir::alternation(members.iter().map(nonempty).collect()),
+        // Every member can be empty here. The first one that is not may start
+        // at any position.
+        HirKind::Concat(members) => Hir::alternation(
+            (0..members.len())
+                .map(|first| {
+                    let rest = members.iter().skip(first + 1).cloned();
+                    let head = members.get(first).map(nonempty);
+                    Hir::concat(head.into_iter().chain(rest).collect())
+                })
+                .collect(),
+        ),
+        HirKind::Repetition(repetition) if repetition.max != Some(0) => {
+            let mut rest = repetition.clone();
+            rest.min = repetition.min.saturating_sub(1);
+            rest.max = repetition.max.map(|max| max - 1);
+            Hir::concat(vec![nonempty(&repetition.sub), Hir::repetition(rest)])
+        }
+        // Nothing but the empty string.
+        _ => Hir::fail(),
+    }
+}
+
+fn check_productions(count: usize, owner: &str) -> Result<()> {
+    ensure!(
+        count <= MAX_PRODUCTIONS,
+        "rule '{owner}' expands to more than {MAX_PRODUCTIONS} alternatives"
+    );
+    Ok(())
+}
+
+fn single(symbol: Symbol, context: &Annotations) -> Production {
+    Production {
+        steps: vec![Step {
+            symbol,
+            fields: context.fields.clone(),
+            alias: context.alias.clone(),
+            precedence: context.precedence,
+            associativity: context.associativity,
+        }],
+        dynamic_precedence: 0,
+    }
+}
+
+fn join(left: &Production, right: &Production) -> Production {
+    let larger = if right.dynamic_precedence.unsigned_abs() > left.dynamic_precedence.unsigned_abs()
+    {
+        right.dynamic_precedence
+    } else {
+        left.dynamic_precedence
+    };
+    Production {
+        steps: left.steps.iter().chain(&right.steps).cloned().collect(),
+        dynamic_precedence: larger,
+    }
+}
+
+fn is_token(rule: &JsRule) -> bool {
+    matches!(
+        rule,
+        JsRule::String { .. }
+            | JsRule::Pattern { .. }
+            | JsRule::Token { .. }
+            | JsRule::ImmediateToken { .. }
+    )
+}
+
+/// Equal expressions share one symbol, and `token('x')` is the same as `'x'`.
+fn token_key(rule: &JsRule) -> Result<String> {
+    let rule = match rule {
+        JsRule::Token { content } if is_token(content) => content,
+        rule => rule,
+    };
+    serde_json::to_string(rule).context("cannot identify a grammar expression")
+}
+
+/// Whether the token is fixed text, with or without precedence.
+fn is_literal(rule: &JsRule) -> bool {
+    match rule {
+        JsRule::String { .. } => true,
+        JsRule::Token { content }
+        | JsRule::ImmediateToken { content }
+        | JsRule::Prec { content, .. }
+        | JsRule::PrecLeft { content, .. }
+        | JsRule::PrecRight { content, .. } => is_literal(content),
+        _ => false,
+    }
+}
+
+fn count_tokens(rule: &JsRule, uses: &mut HashMap<String, usize>) -> Result<()> {
+    if is_token(rule) {
+        *uses.entry(token_key(rule)?).or_default() += 1;
+        return Ok(());
+    }
+    for child in children(rule) {
+        count_tokens(child, uses)?;
+    }
+    Ok(())
+}
+
+fn children(rule: &JsRule) -> &[JsRule] {
+    match rule {
+        JsRule::Seq { members } | JsRule::Choice { members } => members,
+        JsRule::Optional { value: content }
+        | JsRule::Repeat { content }
+        | JsRule::Repeat1 { content }
+        | JsRule::Prec { content, .. }
+        | JsRule::PrecLeft { content, .. }
+        | JsRule::PrecRight { content, .. }
+        | JsRule::PrecDynamic { content, .. }
+        | JsRule::Alias { content, .. }
+        | JsRule::Field { content, .. }
+        | JsRule::Token { content }
+        | JsRule::ImmediateToken { content } => std::slice::from_ref(content),
+        JsRule::String { .. }
+        | JsRule::Pattern { .. }
+        | JsRule::Symbol { .. }
+        | JsRule::Blank => &[],
+    }
+}

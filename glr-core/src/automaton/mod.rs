@@ -1,16 +1,22 @@
 pub(crate) mod actions;
 mod augmentation;
 pub(crate) mod lex_modes;
+mod merge;
 mod metadata;
 mod precedence;
+mod steps;
 mod symbols;
 
 use self::actions::{add_action_with_conflict, normalize_action_table};
 use self::augmentation::augment_grammar;
+pub use self::merge::LexicalInterference;
+use self::merge::Merger;
 use self::metadata::{build_external_scanner_states, build_symbol_metadata};
 use self::precedence::{
     PrecDecision, build_prec_tables, decide_reduce_reduce, decide_with_precedence,
 };
+use self::steps::StepResolver;
+pub use self::steps::{Level, ProductionPrecedence, RankedEntry, StepPrecedences};
 use self::symbols::{
     SymbolPartitions, build_nonterminal_to_index, build_reverse_symbol_index, build_symbol_index,
 };
@@ -30,6 +36,31 @@ pub fn build_lr1_automaton(
     grammar: &Grammar,
     first_follow: &FirstFollowSets,
 ) -> Result<ParseTable, GLRError> {
+    build_table(grammar, first_follow, None)
+}
+
+/// Build an LR(1) parse table and resolve its conflicts as Tree-sitter does.
+///
+/// [`build_lr1_automaton`] infers levels from the operator token of a rule.
+/// This entry point instead takes the level of every step, which an imported
+/// `grammar.js` declares, and compares the competing items themselves. Levels
+/// in [`Rule::precedence`] are not consulted. States that differ only in their
+/// lookaheads are then merged where `interference` shows that the lexer cannot
+/// notice.
+pub fn build_lr1_automaton_with_steps(
+    grammar: &Grammar,
+    first_follow: &FirstFollowSets,
+    steps: &StepPrecedences,
+    interference: &LexicalInterference,
+) -> Result<ParseTable, GLRError> {
+    build_table(grammar, first_follow, Some((steps, interference)))
+}
+
+fn build_table(
+    grammar: &Grammar,
+    first_follow: &FirstFollowSets,
+    imported: Option<(&StepPrecedences, &LexicalInterference)>,
+) -> Result<ParseTable, GLRError> {
     if grammar.externals.len() > u16::BITS as usize {
         return Err(GLRError::StateMachine(format!(
             "grammar '{}' declares {} external scanner slots. The native lex mode mask supports at most {}",
@@ -38,6 +69,7 @@ pub fn build_lr1_automaton(
             u16::BITS
         )));
     }
+    let steps = imported.map(|(steps, _)| steps);
     let partitions = SymbolPartitions::collect(grammar)?;
     let nonterminal_symbols = &partitions.nonterminal_symbols;
     let eof_symbol = partitions.eof_symbol;
@@ -57,6 +89,9 @@ pub fn build_lr1_automaton(
 
         // Extract precedence value for this rule
         let prec = match rule.precedence {
+            _ if steps.is_some() => steps
+                .and_then(|steps| steps.productions.get(&rule.production_id))
+                .map_or(0, |production| production.dynamic),
             Some(adze_ir::PrecedenceKind::Static(p)) => p,
             Some(adze_ir::PrecedenceKind::Dynamic(p)) => p,
             None => 0,
@@ -293,6 +328,13 @@ pub fn build_lr1_automaton(
     // So first non-terminal is at the terminal boundary.
     let first_nonterminal_idx = internal_tokens.len() + ext_tokens.len() + 1;
 
+    let resolver = steps.map(|steps| StepResolver {
+        rules: &indexed_rules,
+        first_follow,
+        steps,
+    });
+    let column_symbols = build_reverse_symbol_index(&symbol_to_index);
+
     // Resolve conflicts using precedence
     for ((state_idx, symbol_idx), _actions) in conflicts_by_state {
         // Guard rail: validate indices
@@ -318,6 +360,16 @@ pub fn build_lr1_automaton(
         // If ACCEPT is present, keep it alone (canonical LR(1) accept)
         if cell.iter().any(|a| matches!(a, Action::Accept)) {
             *cell = vec![Action::Accept];
+            continue;
+        }
+
+        if let Some(resolver) = &resolver {
+            if let (Some(state), Some(symbol)) = (
+                collection.sets.get(state_idx),
+                column_symbols.get(symbol_idx),
+            ) {
+                resolver.resolve(state, *symbol, cell);
+            }
             continue;
         }
 
@@ -392,29 +444,27 @@ pub fn build_lr1_automaton(
         }
     }
 
-    // Post-process is no longer needed with proper augmentation
-    // The accept action is added when we see S' -> S • with EOF lookahead
-
-    // But we still need to handle the original grammar's symbol mapping
-    if let Some(_start_symbol) = crate::grammar_start::analysis_start_symbol(grammar) {
-        // Find all states and check if they need EOF reduce actions
-        for (state_idx, _item_set) in collection.sets.iter().enumerate() {
-            // Skip this post-processing - handled by augmentation
-            let needs_eof_reduce = false;
-            let reduce_rule_id: Option<RuleId> = None;
-
-            // If we found a reduce item that needs EOF action, ensure it's in the action table
-            if needs_eof_reduce
-                && let Some(rule_id) = reduce_rule_id
-                && let Some(&eof_idx) = symbol_to_index.get(&SymbolId(0))
-            {
-                // Check if EOF action already exists
-                if action_table[state_idx][eof_idx].is_empty() {
-                    action_table[state_idx][eof_idx].push(Action::Reduce(rule_id));
-                }
-            }
+    let state_count = if let Some((_, interference)) = imported {
+        let externals = ext_tokens.iter().copied().collect();
+        let extras = grammar.extras.iter().copied().collect();
+        let merged = Merger {
+            actions: &action_table,
+            gotos: &goto_table,
+            collection: &collection,
+            symbols: &column_symbols,
+            externals: &externals,
+            extras: &extras,
+            interference,
         }
-    }
+        .run();
+        (action_table, goto_table) = merged.apply(&action_table, &goto_table);
+        action_table.len()
+    } else {
+        state_count
+    };
+
+    // Augmentation supplies the accept action when S' -> S • meets EOF, so no
+    // further EOF reductions are needed here.
 
     let symbol_metadata = build_symbol_metadata(grammar);
     let external_scanner_states = build_external_scanner_states(
@@ -436,7 +486,7 @@ pub fn build_lr1_automaton(
     // Normalize action table for deterministic output
     normalize_action_table(&mut action_table);
 
-    let index_to_symbol = build_reverse_symbol_index(&symbol_to_index);
+    let index_to_symbol = column_symbols;
     let lex_modes = lex_modes::build_lex_modes(&action_table, &external_scanner_states);
 
     let mut table = ParseTable {

@@ -206,13 +206,13 @@ pub fn run_init(_name: &str, _in_place: bool) -> Result<()> {
 /// The `node_types` flag reports that a compiled parser is required.
 /// This command currently rejects compiled parser inputs.
 pub fn run_info(path: &PathBuf, node_types: bool, rules: bool) -> Result<()> {
-    use crate::grammar_js::parse_grammar_js_v2;
+    use crate::grammar_js::read_grammar_js;
     use std::fs;
 
     if path.extension().is_some_and(|ext| ext == "js") {
         // Parse grammar.js
         let content = fs::read_to_string(path)?;
-        let grammar = parse_grammar_js_v2(&content)?;
+        let grammar = read_grammar_js(&content)?;
 
         println!("Grammar: {}", grammar.name);
         println!("Rules: {}", grammar.rules.len());

@@ -99,6 +99,7 @@ pub(super) struct RootTrees<'a> {
     language: &'static TSLanguage,
     parse_table: &'a ParseTable,
     grammar: &'a Grammar,
+    extras: &'a SkippedExtras,
     root: u32,
     recorded: bool,
     table_symbols: bool,
@@ -113,6 +114,7 @@ impl<'a> RootTrees<'a> {
         language: &'static TSLanguage,
         parse_table: &'a ParseTable,
         grammar: &'a Grammar,
+        extras: &'a SkippedExtras,
     ) -> Result<Self, GlrError> {
         let view = forest.view();
         let symbol = SymbolId(view.kind(root) as u16);
@@ -122,6 +124,7 @@ impl<'a> RootTrees<'a> {
             language,
             parse_table,
             grammar,
+            extras,
             root,
             recorded,
             table_symbols: false,
@@ -426,6 +429,8 @@ impl<'a> RootTrees<'a> {
                 .map(ChildEdge::new_without_field)
                 .collect()
         };
+
+        let children = self.extras.between(children);
 
         let is_error = skipped(forest, id) || error_meta.missing;
         stats.node_count += 1;

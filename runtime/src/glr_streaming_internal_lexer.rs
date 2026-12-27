@@ -93,7 +93,7 @@ pub fn lex_generated_internal_at(
     pos: usize,
     mode: LexMode,
 ) -> Result<Option<NextToken>, StreamingInternalLexError> {
-    checked_internal_at(language, input, pos, mode, LexContext::SingleStep)
+    checked_internal_at(language, input, pos, mode, LexContext::SingleStep, |_, _| {})
         .map_err(CandidateError::public_error)
 }
 
@@ -103,6 +103,7 @@ fn checked_internal_at(
     pos: usize,
     mode: LexMode,
     context: LexContext,
+    mut skipped: impl FnMut(u16, std::ops::Range<usize>),
 ) -> Result<Option<NextToken>, CandidateError> {
     let lex_fn = language
         .lex_fn
@@ -138,6 +139,7 @@ fn checked_internal_at(
                 },
             })?;
         if is_extra_symbol(language, symbol) {
+            skipped(symbol, start..end);
             cursor = end;
             continue;
         }
@@ -152,13 +154,22 @@ fn checked_internal_at(
 
 /// Successful exhaustion after recognized extras proves physical EOF.
 /// A no-match, including at a NUL byte, cannot produce this candidate.
+/// `skipped` receives each extra before the token.
 pub(crate) fn driver_candidate(
     language: &TSLanguage,
     input: &str,
     pos: usize,
     mode: LexMode,
+    skipped: impl FnMut(u16, std::ops::Range<usize>),
 ) -> Result<NextToken, CandidateError> {
-    let token = checked_internal_at(language, input, pos, mode, LexContext::GeneratedDriver)?;
+    let token = checked_internal_at(
+        language,
+        input,
+        pos,
+        mode,
+        LexContext::GeneratedDriver,
+        skipped,
+    )?;
     let end = input.len() as u32; // checked_internal_at checked the full range
     Ok(token.unwrap_or(NextToken {
         kind: u32::from(language.eof_symbol),
@@ -183,7 +194,7 @@ pub fn make_generated_internal_streaming_lexer(
     let failure_pos = std::rc::Rc::new(std::cell::Cell::new(None));
     let recorded = std::rc::Rc::clone(&failure_pos);
     let lexer = move |input: &str, pos: usize, mode: LexMode| match driver_candidate(
-        language, input, pos, mode,
+        language, input, pos, mode, |_, _| {},
     ) {
         Ok(token) => {
             recorded.set(None);

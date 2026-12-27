@@ -8,6 +8,8 @@
 
 mod byte_pattern;
 mod dfa;
+mod interference;
+pub use interference::lexical_interference;
 mod simple;
 
 use adze_glr_core::{Action, ParseTable};
@@ -16,6 +18,22 @@ use byte_pattern::BytePattern;
 use proc_macro2::TokenStream;
 use quote::quote;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Distance between the priorities of consecutive explicit lexical precedences.
+///
+/// `token(prec(1, ...))` wins over a longer match of precedence zero, whereas
+/// the priority of an ordinary `token(...)` only breaks a tie in length. A
+/// producer stores an explicit precedence `n` as `n * LEXICAL_PRECEDENCE_STEP`
+/// plus the tie-breaking part, which must stay below half a step.
+pub const LEXICAL_PRECEDENCE_STEP: i16 = 256;
+
+/// Pattern prefix that selects the longest match among all alternatives.
+///
+/// A regex normally prefers its first matching alternative, so `0|0x[0-9]+`
+/// stops after the zero of `0x1`. Tree-sitter tokens instead consume as much
+/// as any alternative allows. The prefix is a no-op flag group in regex
+/// syntax. Lazy repetition has no effect under it.
+pub const LONGEST_MATCH_PREFIX: &str = "(?-U)";
 
 /// A word that cannot be shifted in this mode can still delimit a keyword.
 /// It must never be registered as an eligible candidate in that mode.
@@ -113,6 +131,8 @@ pub(crate) fn try_generate_lexer_with_table(
         .collect::<Vec<_>>();
 
     let unknown_mode_arm = quote! { _ => false, };
+    let step = i32::from(LEXICAL_PRECEDENCE_STEP);
+    let half_step = step / 2;
 
     let is_word_char_fn = if helper_needs.word_char {
         quote! {
@@ -294,6 +314,11 @@ pub(crate) fn try_generate_lexer_with_table(
         #(#regex_token_fns)*
 
         #[inline]
+        fn lexical_band(priority: i16) -> i32 {
+            (i32::from(priority) + #half_step).div_euclid(#step)
+        }
+
+        #[inline]
         fn better_match(
             new_sym: u16,
             new_len: usize,
@@ -302,6 +327,12 @@ pub(crate) fn try_generate_lexer_with_table(
             old_len: usize,
             old_pri: i16,
         ) -> bool {
+            // An explicit lexical precedence outranks length. The priority
+            // of a plain `token(...)` stays inside one band and breaks ties.
+            let (new_band, old_band) = (lexical_band(new_pri), lexical_band(old_pri));
+            if new_band != old_band {
+                return new_band > old_band;
+            }
             if new_len != old_len {
                 return new_len > old_len;
             }
@@ -484,7 +515,7 @@ fn collect_candidates(
             symbol_index: idx as u16,
             text_len: match &token.pattern {
                 TokenPattern::String(text) => Some(text.len()),
-                TokenPattern::Regex(_) => None,
+                TokenPattern::Regex(text) => named_literal_len(text),
             },
             is_word,
             pattern,
@@ -526,6 +557,16 @@ fn validated_extras(
         checked_candidate(grammar, token, word == Some(*id))?;
     }
     Ok(extras)
+}
+
+/// A declared keyword such as `true: $ => 'true'` is a named node, which this
+/// generator expresses as a regex. It still obeys the word boundary.
+fn named_literal_len(pattern: &str) -> Option<usize> {
+    let text = pattern.strip_prefix(LONGEST_MATCH_PREFIX)?;
+    match regex_syntax::Parser::new().parse(text).ok()?.into_kind() {
+        regex_syntax::hir::HirKind::Literal(literal) => Some(literal.0.len()),
+        _ => None,
+    }
 }
 
 fn checked_candidate(
