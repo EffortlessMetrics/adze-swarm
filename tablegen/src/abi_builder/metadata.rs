@@ -1,13 +1,12 @@
 use super::AbiLanguageBuilder;
 use crate::lexical_abi::symbol_metadata_byte;
-use adze_ir::{Symbol, SymbolId, TokenPattern};
+use adze_ir::{SymbolId, TokenPattern};
 use proc_macro2::TokenStream;
 use quote::quote;
-use std::collections::HashSet;
 
 impl<'a> AbiLanguageBuilder<'a> {
     /// Generate symbol metadata
-    pub(super) fn generate_symbol_metadata(&self) -> Vec<TokenStream> {
+    pub(super) fn generate_symbol_metadata(&self) -> crate::Result<Vec<TokenStream>> {
         let mut metadata = Vec::new();
 
         debug_trace!("\nDEBUG generate_symbol_metadata: Starting metadata generation");
@@ -26,23 +25,11 @@ impl<'a> AbiLanguageBuilder<'a> {
         }
 
         // First, find all terminal tokens that should be marked as extras
-        let extra_tokens = self.find_extra_tokens();
+        let extra_tokens = crate::lexical_abi::extra_tokens(self.grammar)?;
+        // An empty rule bucket reserves an ID without claiming the column.
+        let rule_owners: std::collections::BTreeSet<_> =
+            self.grammar.all_rules().map(|rule| rule.lhs).collect();
         debug_trace!("  extra_tokens found = {:?}", extra_tokens);
-
-        // Debug: Print which symbol corresponds to whitespace
-        debug_trace!("  Looking for whitespace token (should be symbol 4):");
-        #[cfg(debug_assertions)]
-        for (id, token) in &self.grammar.tokens {
-            if token.name.contains("whitespace")
-                || token.pattern == TokenPattern::Regex(r"\s".to_string())
-            {
-                debug_trace!(
-                    "    Found whitespace-like token: {:?} -> {}",
-                    id,
-                    token.name
-                );
-            }
-        }
 
         // Generate metadata in parse table order using symbol_to_index mapping
         let mut index_to_symbol: Vec<Option<SymbolId>> = vec![None; self.parse_table.symbol_count];
@@ -72,28 +59,10 @@ impl<'a> AbiLanguageBuilder<'a> {
                     let visible = !token.name.starts_with('_');
                     let named = visible && matches!(&token.pattern, TokenPattern::Regex(_));
 
-                    // Special handling for whitespace tokens
-                    // If this is a whitespace token (by pattern), it should be hidden
-                    let is_whitespace_token = matches!(&token.pattern, TokenPattern::Regex(p) if p == r"\s")
-                        || token.name.to_lowercase().contains("whitespace");
-
-                    #[cfg(debug_assertions)]
-                    if is_whitespace_token {
-                        debug_trace!(
-                            "    WHITESPACE TOKEN FOUND: {} (id={:?})",
-                            token.name,
-                            symbol_id
-                        );
-                        debug_trace!("      Pattern: {:?}", token.pattern);
-                        debug_trace!(
-                            "      Was in extra_tokens: {}",
-                            extra_tokens.contains(symbol_id)
-                        );
-                    }
-
-                    // Force whitespace tokens to be hidden
-                    let hidden = extra_tokens.contains(symbol_id) || is_whitespace_token;
-
+                    // The native decoder treats this bit as permission to
+                    // consume trivia. Neither a suggestive name nor a pattern
+                    // matching whitespace is an extra declaration.
+                    let hidden = extra_tokens.contains(symbol_id);
                     let meta_byte = symbol_metadata_byte(
                         self.grammar,
                         *symbol_id,
@@ -113,7 +82,7 @@ impl<'a> AbiLanguageBuilder<'a> {
                         meta_byte
                     );
                     metadata.push(quote! { #meta_byte });
-                } else if self.grammar.rules.contains_key(symbol_id) {
+                } else if rule_owners.contains(symbol_id) {
                     // Non-terminal
                     let name = self
                         .grammar
@@ -151,20 +120,21 @@ impl<'a> AbiLanguageBuilder<'a> {
                     .find(|e| e.symbol_id == *symbol_id)
                 {
                     // External token
-                    let visible = !external.name.starts_with('_');
+                    let name = external.kind_name(self.grammar);
+                    let visible = !name.starts_with('_');
                     let named = visible;
                     let meta_byte = symbol_metadata_byte(
                         self.grammar,
                         *symbol_id,
                         visible,
                         named,
-                        false,
+                        extra_tokens.contains(symbol_id),
                         false,
                     );
                     debug_trace!(
                         "    Index {}: External {} (id={:?}): visible={}, named={}, metadata={:#x}",
                         idx,
-                        external.name,
+                        name,
                         symbol_id,
                         visible,
                         named,
@@ -187,89 +157,6 @@ impl<'a> AbiLanguageBuilder<'a> {
             }
         }
 
-        metadata
-    }
-    /// Find all terminal tokens that should be marked as extras
-    pub(super) fn find_extra_tokens(&self) -> HashSet<SymbolId> {
-        let mut extra_tokens = HashSet::new();
-        let mut visited = HashSet::new();
-
-        debug_trace!(
-            "DEBUG find_extra_tokens: grammar.extras = {:?}",
-            self.grammar.extras
-        );
-
-        // Check if any extras directly refer to tokens
-        for &extra_symbol in &self.grammar.extras {
-            if self.grammar.tokens.contains_key(&extra_symbol) {
-                debug_trace!("  Extra symbol {:?} is directly a token!", extra_symbol);
-                extra_tokens.insert(extra_symbol);
-            }
-        }
-
-        // For each extra symbol, find all terminal tokens it can produce (recursively)
-        for &extra_symbol in &self.grammar.extras {
-            debug_trace!("  Processing extra symbol: {:?}", extra_symbol);
-            self.find_terminals_recursive(extra_symbol, &mut extra_tokens, &mut visited);
-        }
-
-        debug_trace!("DEBUG find_extra_tokens: result = {:?}", extra_tokens);
-        extra_tokens
-    }
-    /// Recursively find all terminal tokens reachable from a symbol
-    pub(super) fn find_terminals_recursive(
-        &self,
-        symbol: SymbolId,
-        terminals: &mut HashSet<SymbolId>,
-        visited: &mut HashSet<SymbolId>,
-    ) {
-        // Avoid infinite recursion
-        if !visited.insert(symbol) {
-            return;
-        }
-
-        // If it's a terminal token, add it
-        if self.grammar.tokens.contains_key(&symbol) {
-            debug_trace!("    Found terminal: {:?}", symbol);
-            terminals.insert(symbol);
-            return;
-        }
-
-        // If it's a non-terminal, explore all its rules
-        if let Some(rules) = self.grammar.rules.get(&symbol) {
-            debug_trace!(
-                "    Exploring non-terminal {:?} with {} rules",
-                symbol,
-                rules.len()
-            );
-            for rule in rules {
-                debug_trace!("      Rule: {:?} -> {:?}", rule.lhs, rule.rhs);
-                for sym in &rule.rhs {
-                    match sym {
-                        Symbol::Terminal(token_id) => {
-                            debug_trace!("        Found terminal in rule: {:?}", token_id);
-                            terminals.insert(*token_id);
-                        }
-                        Symbol::NonTerminal(nt_id) => {
-                            debug_trace!("        Recursing into non-terminal: {:?}", nt_id);
-                            self.find_terminals_recursive(*nt_id, terminals, visited);
-                        }
-                        Symbol::External(_)
-                        | Symbol::Optional(_)
-                        | Symbol::Repeat(_)
-                        | Symbol::RepeatOne(_)
-                        | Symbol::Choice(_)
-                        | Symbol::Sequence(_)
-                        | Symbol::Epsilon => {
-                            // These symbol types are not expected in the IR at this stage
-                            debug_trace!(
-                                "        WARNING: Unexpected symbol type in rule: {:?}",
-                                sym
-                            );
-                        }
-                    }
-                }
-            }
-        }
+        Ok(metadata)
     }
 }

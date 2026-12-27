@@ -178,10 +178,35 @@ pub fn field<'tree, LT: Extract<T>, T>(
     name: &str,
     leaf: Option<&LT::LeafFn>,
 ) -> impl Future<Output = Result<T, ParseError>> {
+    field_with_policy::<LT, T>(
+        stack,
+        cursor,
+        source,
+        last_idx,
+        name,
+        leaf,
+        #[cfg(not(feature = "pure-rust"))]
+        false,
+    )
+}
+
+/// Select a nested value using the same provider policy as direct leaves.
+#[inline]
+pub fn field_with_policy<'tree, LT: Extract<T>, T>(
+    stack: &Stack<'tree>,
+    cursor: &mut Option<TreeCursor<'tree>>,
+    source: &'tree [u8],
+    last_idx: &mut usize,
+    name: &str,
+    leaf: Option<&LT::LeafFn>,
+    #[cfg(not(feature = "pure-rust"))] generated_c: bool,
+) -> impl Future<Output = Result<T, ParseError>> {
     let Ok((node, at)): Result<_, core::convert::Infallible> = extract_field_with(
         cursor,
         last_idx,
         name,
+        #[cfg(not(feature = "pure-rust"))]
+        generated_c,
         #[cfg(feature = "pure-rust")]
         LT::OPTIONAL_TUPLE_SLOT,
         |node, at| Ok((node, at)),

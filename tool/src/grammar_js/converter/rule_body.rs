@@ -18,7 +18,7 @@ impl GrammarJsConverter {
                 // A lower-level leaf is local to this alternative. Its helper
                 // LHS is never a cache key for another alternative.
                 for token in self.lower_lexical_leaf(grammar, rule)? {
-                    self.add_rule(grammar, lhs, vec![Symbol::Terminal(token)], None, None);
+                    self.add_rule(grammar, lhs, vec![Symbol::Terminal(token)], None, None)?;
                 }
                 Ok(())
             }
@@ -52,7 +52,7 @@ impl GrammarJsConverter {
             ),
 
             JsRule::Blank => {
-                self.add_rule(grammar, lhs, vec![], None, None);
+                self.add_rule(grammar, lhs, vec![], None, None)?;
                 Ok(())
             }
             JsRule::Alias { value, .. } => {
@@ -94,7 +94,7 @@ impl GrammarJsConverter {
         } else {
             Symbol::NonTerminal(symbol_id)
         };
-        self.add_rule(grammar, lhs, vec![symbol], None, None);
+        self.add_rule(grammar, lhs, vec![symbol], None, None)?;
         Ok(())
     }
 
@@ -105,46 +105,8 @@ impl GrammarJsConverter {
         members: &[JsRule],
     ) -> Result<()> {
         let (rhs, fields) = self.seq_to_rhs_and_fields(grammar, members)?;
-        let alternative = grammar.rules.get(&lhs).map_or(0, Vec::len);
-        for (position, (member, symbol)) in members.iter().zip(&rhs).enumerate() {
-            // A source FIELD inside an ordinary optional choice keeps its
-            // physical binding inside the carrier. Retain its semantic owner
-            // separately instead of moving FIELD across the empty branch.
-            if !matches!(member, JsRule::Choice { .. }) {
-                continue;
-            }
-            let Symbol::NonTerminal(helper) = symbol else {
-                continue;
-            };
-            let Some(origin) = grammar.optional_origins.get(helper) else {
-                continue;
-            };
-            let Some(present_rule) = grammar
-                .rules
-                .get(helper)
-                .and_then(|rules| rules.get(origin.present_alternative))
-            else {
-                continue;
-            };
-            let source_fields = present_rule.fields.clone();
-            for (field, child_position) in source_fields {
-                if child_position == 0 {
-                    grammar
-                        .optional_field_origins
-                        .push(adze_ir::OptionalFieldOrigin {
-                            source_rule: adze_ir::SourceRuleId {
-                                owner: lhs,
-                                alternative,
-                            },
-                            source_rhs_position: position,
-                            lowered_rhs_position: position,
-                            field,
-                            helper: *helper,
-                        });
-                }
-            }
-        }
-        self.add_rule_with_fields(grammar, lhs, rhs, None, None, fields);
+
+        self.add_rule_with_fields(grammar, lhs, rhs, None, None, fields)?;
         Ok(())
     }
 
@@ -155,7 +117,7 @@ impl GrammarJsConverter {
         value: &JsRule,
     ) -> Result<()> {
         self.convert_rule_body(grammar, value, lhs)?;
-        self.add_rule(grammar, lhs, vec![], None, None);
+        self.add_rule(grammar, lhs, vec![], None, None)?;
         Ok(())
     }
 
@@ -167,19 +129,28 @@ impl GrammarJsConverter {
         include_empty: bool,
     ) -> Result<()> {
         if include_empty {
-            self.add_rule(grammar, lhs, vec![], None, None);
+            self.add_rule(grammar, lhs, vec![], None, None)?;
         } else {
             self.convert_rule_body(grammar, content, lhs)?;
         }
 
-        let symbol = self.rule_to_symbol(grammar, content)?;
-        self.add_rule(
+        let (symbol, field) = self.child_symbol(grammar, content)?;
+        let vector = !include_empty
+            && grammar.rule_names.get(&lhs).is_some_and(|name| {
+                self.plain_vectors.contains(name) && self.symbol_names.get(name) == Some(&lhs)
+            });
+        self.add_rule_with_fields(
             grammar,
             lhs,
             vec![Symbol::NonTerminal(lhs), symbol],
             None,
             None,
-        );
+            field
+                .filter(|_| !vector)
+                .into_iter()
+                .map(|field| (field, 1))
+                .collect(),
+        )?;
         Ok(())
     }
 
@@ -194,11 +165,18 @@ impl GrammarJsConverter {
         match content {
             JsRule::Seq { members } => {
                 let (rhs, fields) = self.seq_to_rhs_and_fields(grammar, members)?;
-                self.add_rule_with_fields(grammar, lhs, rhs, precedence, associativity, fields);
+                self.add_rule_with_fields(grammar, lhs, rhs, precedence, associativity, fields)?;
             }
             _ => {
-                let symbol = self.rule_to_symbol(grammar, content)?;
-                self.add_rule(grammar, lhs, vec![symbol], precedence, associativity);
+                let (symbol, field) = self.child_symbol(grammar, content)?;
+                self.add_rule_with_fields(
+                    grammar,
+                    lhs,
+                    vec![symbol],
+                    precedence,
+                    associativity,
+                    field.into_iter().map(|field| (field, 0)).collect(),
+                )?;
             }
         }
         Ok(())

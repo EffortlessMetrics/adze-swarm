@@ -105,3 +105,35 @@ pub mod hygiene {
         pub count: u16,
     }
 }
+
+/// Primitive fields use their built-in conversion, without a user closure.
+#[adze::grammar("primitive_values")]
+pub mod primitive {
+    #[derive(Debug, PartialEq)]
+    #[adze::language]
+    pub struct Entry {
+        #[adze::leaf(text = "λ")]
+        pub prefix: String,
+        #[adze::leaf(pattern = r"[0-9]+")]
+        pub count: u8,
+        #[adze::leaf(pattern = r"[a-z]+")]
+        pub enabled: bool,
+    }
+}
+
+/// Unranked binary operations exercise the conflicted generated parser.
+#[adze::grammar("primitive_binary")]
+pub mod primitive_binary {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub enum Expr {
+        Binary(Box<Expr>, #[adze::leaf(text = "+")] String, Box<Expr>),
+        Number(#[adze::leaf(pattern = r"\d+")] u8),
+    }
+
+    #[adze::extra]
+    pub struct Whitespace {
+        #[adze::leaf(pattern = r"\s")]
+        _whitespace: (),
+    }
+}

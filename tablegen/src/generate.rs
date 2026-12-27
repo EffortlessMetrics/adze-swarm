@@ -204,7 +204,10 @@ impl LanguageBuilder {
             .iter()
             .find(|external| external.symbol_id == symbol_id)
         {
-            return (external.name.clone(), "external symbol");
+            return (
+                external.kind_name(&self.grammar).to_owned(),
+                "external symbol",
+            );
         }
 
         let name = self
@@ -298,7 +301,7 @@ impl LanguageBuilder {
             .iter()
             .find(|external| external.symbol_id == symbol_id)
         {
-            let visible = !external.name.starts_with('_');
+            let visible = !external.kind_name(&self.grammar).starts_with('_');
             return crate::validation::TSSymbolMetadata {
                 visible,
                 named: visible,
@@ -457,6 +460,134 @@ mod tests {
                 std::ffi::CStr::from_ptr(name).to_str().unwrap() == "number"
             })
         );
+    }
+
+    #[test]
+    fn unrelated_rule_label_cannot_reassign_a_visible_scanner_kind() {
+        for label in ["root", "_unused", "source_file", "_adze_external_1"] {
+            let mut grammar = builder::GrammarBuilder::new("unrelated_label")
+                .external("scan")
+                .rule("root", vec!["scan"])
+                .start("root")
+                .try_build()
+                .unwrap();
+            let scan = grammar.externals[0].symbol_id;
+            let declared = crate::TypedCstGenerator::new(&grammar)
+                .generate()
+                .to_string();
+            assert!(declared.contains("pub struct Scan"));
+            grammar.rule_names.insert(scan, label.into());
+            assert_eq!(
+                crate::TypedCstGenerator::new(&grammar)
+                    .generate()
+                    .to_string(),
+                declared
+            );
+            grammar.rules.entry(scan).or_default();
+            assert_eq!(
+                crate::TypedCstGenerator::new(&grammar)
+                    .generate()
+                    .to_string(),
+                declared
+            );
+            let ff = adze_glr_core::FirstFollowSets::compute(&grammar).unwrap();
+            let table = adze_glr_core::build_lr1_automaton(&grammar, &ff).unwrap();
+            let meta = table
+                .symbol_metadata
+                .iter()
+                .find(|m| m.symbol_id == scan)
+                .unwrap();
+            assert_eq!(meta.name, "scan");
+            assert!(meta.is_visible && meta.is_named && meta.is_terminal);
+            let types = crate::node_types::NodeTypesGenerator::new(&grammar)
+                .generate_static()
+                .unwrap();
+            let inventory: Vec<serde_json::Value> = serde_json::from_str(&types).unwrap();
+            for kind in ["root", "scan"] {
+                assert_eq!(
+                    inventory.iter().filter(|row| row["type"] == kind).count(),
+                    1
+                );
+            }
+            let col = table.symbol_to_index[&scan];
+            let builder = LanguageBuilder::new(grammar, table);
+            assert_eq!(builder.symbol_name_for_index(col, scan).0, "scan");
+            let flags = builder.build_symbol_metadata();
+            assert!(flags[col].visible && flags[col].named);
+        }
+    }
+
+    #[test]
+    fn named_empty_bucket_has_no_static_node_or_typed_wrapper() {
+        let mut grammar = builder::GrammarBuilder::new("reservation")
+            .token("a", "a")
+            .rule("root", vec!["a"])
+            .start("root")
+            .try_build()
+            .unwrap();
+        let inventory = |g: &adze_ir::Grammar| {
+            crate::node_types::NodeTypesGenerator::new(g)
+                .generate_static()
+                .unwrap()
+        };
+        let expected = inventory(&grammar);
+        let wrappers = crate::TypedCstGenerator::new(&grammar)
+            .generate()
+            .to_string();
+        let ff = adze_glr_core::FirstFollowSets::compute(&grammar).unwrap();
+        let table = adze_glr_core::build_lr1_automaton(&grammar, &ff).unwrap();
+        let serialize =
+            |g: &adze_ir::Grammar| crate::serializer::serialize_language(g, &table, None).unwrap();
+        let serialized = serialize(&grammar);
+        grammar.rules.entry(adze_ir::SymbolId(5)).or_default();
+        grammar
+            .rule_names
+            .insert(adze_ir::SymbolId(5), "unused".into());
+        assert_eq!(serialize(&grammar), serialized);
+        assert_eq!(inventory(&grammar), expected);
+        assert_eq!(
+            crate::TypedCstGenerator::new(&grammar)
+                .generate()
+                .to_string(),
+            wrappers
+        );
+    }
+
+    #[test]
+    fn shadowed_scanner_is_private_in_the_language_and_static_inventory() {
+        let grammar = builder::GrammarBuilder::new("shadow")
+            .external("item")
+            .rule("root", vec!["item"])
+            .rule("item", vec!["value"])
+            .token("value", "a")
+            .start("root")
+            .try_build()
+            .unwrap();
+        let scanner = grammar.externals[0].symbol_id;
+        let item = grammar.find_symbol_by_name("item").unwrap();
+        let types = crate::node_types::NodeTypesGenerator::new(&grammar)
+            .generate_static()
+            .unwrap();
+        let inventory: Vec<serde_json::Value> = serde_json::from_str(&types).unwrap();
+        assert_eq!(
+            inventory.iter().filter(|row| row["type"] == "item").count(),
+            1
+        );
+        let ff = adze_glr_core::FirstFollowSets::compute(&grammar).unwrap();
+        let table = adze_glr_core::build_lr1_automaton(&grammar, &ff).unwrap();
+        let scanner_column = table.symbol_to_index[&scanner];
+        let item_column = table.symbol_to_index[&item];
+        let static_flags = crate::language_gen::LanguageGenerator::new(&grammar, &table)
+            .generate_symbol_metadata_public();
+        assert_eq!(static_flags[scanner_column] & 3, 0);
+        assert_eq!(static_flags[item_column] & 3, 3);
+        let builder = LanguageBuilder::new(grammar, table);
+        let scanner_name = builder.symbol_name_for_index(scanner_column, scanner).0;
+        assert!(scanner_name.starts_with('_'));
+        assert_eq!(builder.symbol_name_for_index(item_column, item).0, "item");
+        let flags = builder.build_symbol_metadata();
+        assert!(!flags[scanner_column].named && !flags[scanner_column].visible);
+        assert!(flags[item_column].named && flags[item_column].visible);
     }
 
     #[test]

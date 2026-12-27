@@ -33,11 +33,12 @@ adze = {{ path = {json.dumps(str(REPO / "runtime"))}, default-features = false, 
 [build-dependencies]
 adze-tool = {{ path = {json.dumps(str(REPO / "tool"))} }}
 ''')
-(PROOF / "build.rs").write_text('''fn main() {
+(PROOF / "build.rs").write_text('''fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(std::env::var_os("CARGO_FEATURE_PURE_RUST").is_none());
     assert!(std::env::var_os("ADZE_USE_PURE_RUST").is_none());
     println!("cargo::rustc-check-cfg=cfg(adze_unsafe_attrs)");
-    adze_tool::build_parsers(std::path::Path::new("src/lib.rs"));
+    adze_tool::try_build_parsers(std::path::Path::new("src/lib.rs"))?;
+    Ok(())
 }
 ''')
 (PROOF / "src/lib.rs").write_text('''#[adze::grammar("mixed_artifact_fixture")]
@@ -59,7 +60,8 @@ fn main() {
 ''')
 env = {k: v for k, v in os.environ.items() if k not in ("ADZE_USE_PURE_RUST", "CARGO_FEATURE_PURE_RUST")}
 env.update(CARGO_NET_OFFLINE="true", CARGO_TARGET_DIR=str(args.target_dir), CARGO_INCREMENTAL="0",
-           CARGO_BUILD_JOBS="2", CARGO_PROFILE_DEV_DEBUG="0", ADZE_EMIT_ARTIFACTS="true")
+           CARGO_BUILD_JOBS=env.get("CARGO_BUILD_JOBS", "2"), CARGO_PROFILE_DEV_DEBUG="0",
+           ADZE_EMIT_ARTIFACTS="true")
 receipt = {"source": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip(),
            "proof": str(PROOF), "target": str(args.target_dir), "offline": True,
            "caller_features": [], "runtime_features": ["pure-rust"], "emit_artifacts": True}
@@ -93,4 +95,54 @@ result = subprocess.run([executable], cwd=PROOF, env=env, capture_output=True, t
 receipt["run"] = {"exit": result.returncode, "stdout": result.stdout.strip()}
 assert result.returncode == 0 and result.stdout.strip() == "mixed-artifact-word=hello", receipt["run"]
 (PROOF / "receipt.json").write_text(json.dumps(receipt, indent=2))
+
+# Rebuild in the same Cargo destination. The C generator understands this
+# pattern, while the optional Rust generator refuses it. include! must fail
+# even though the Rust file for the old grammar is still in OUT_DIR.
+def rebuild(stage, argv, success=True):
+    result = subprocess.run(argv, cwd=PROOF, env=env, capture_output=True, text=True, timeout=240)
+    (PROOF / (stage + ".stdout")).write_text(result.stdout)
+    (PROOF / (stage + ".stderr")).write_text(result.stderr)
+    receipt[stage] = {"argv": argv, "exit": result.returncode, "stdout": result.stdout.strip()}
+    (PROOF / "receipt.json").write_text(json.dumps(receipt, indent=2))
+    assert (result.returncode == 0) == success, (stage, result.stdout, result.stderr)
+    return result
+
+
+source = PROOF / "src/lib.rs"
+main = PROOF / "src/main.rs"
+word = source.read_text()
+original_main = main.read_text()
+pattern = "[0-9a-f]+(-[0-9a-f]+)*"
+c_grammar = word.replace('text = "hello"', f'pattern = "{pattern}"')
+with tempfile.NamedTemporaryFile(dir=grammar, delete=False) as keep:
+    keep.write(b"unrelated")
+sentinel = Path(keep.name)
+source.write_text(c_grammar)
+bad = rebuild("edited", ["cargo", "build", "--offline", "--locked"], success=False)
+for diagnostic in ["optional pure-Rust parser", "unsupported lexical pattern", pattern,
+                   "Rust parser for mixed_artifact_fixture is unavailable"]:
+    assert diagnostic in bad.stderr, bad.stderr
+module = grammar / "parser_mixed_artifact_fixture.rs"
+assert "compile_error!" in module.read_text()
+assert (grammar / "parser.c").stat().st_size
+assert sentinel.read_text() == "unrelated"
+
+source.write_text(word.replace("hello", "repaired"))
+main.write_text(original_main.replace("hello", "repaired").replace("goodbye", "hello"))
+run = ["cargo", "run", "--offline", "--locked"]
+fixed = rebuild("repaired", run)
+assert fixed.stdout.strip() == "mixed-artifact-word=repaired"
+assert "compile_error!" not in module.read_text()
+assert sentinel.read_text() == "unrelated"
+
+# Now execute the very same refused grammar through C alone.
+manifest = PROOF / "Cargo.toml"
+manifest.write_text(manifest.read_text().replace('["pure-rust"]', '["tree-sitter-standard"]'))
+source.write_text(c_grammar)
+main.write_text(original_main.replace("hello", "a-b"))
+rebuild("c-lock", ["cargo", "generate-lockfile", "--offline"])
+native = rebuild("c-only", run)
+assert "unsupported lexical pattern" in native.stderr, native.stderr
+assert native.stdout.strip() == "mixed-artifact-word=a-b"
 print(PROOF / "receipt.json", flush=True)

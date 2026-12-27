@@ -324,6 +324,8 @@ pub use parse_table::{
 };
 
 /// Assign modes from direct Shift columns (the retained shift-specific fixture contract).
+/// Returns an empty vector if any external scanner row exceeds 16 slots.
+/// Use [`build_lr1_automaton`] to obtain a diagnostic for an oversized grammar.
 pub fn build_lex_modes_from_shiftable_terminals(
     action_table: &[Vec<Vec<Action>>],
     external_scanner_states: &[Vec<bool>],
@@ -336,6 +338,8 @@ pub fn build_lex_modes_from_shiftable_terminals(
 /// Signatures include Shift, Reduce, Accept and recursively usable Fork actions,
 /// excluding Error and recovery-only cells. The generated lexer and streaming
 /// tables must use this same contract to keep state-specific candidates aligned.
+/// Returns an empty vector if any external scanner row exceeds 16 slots.
+/// Use [`build_lr1_automaton`] to obtain a diagnostic for an oversized grammar.
 pub fn build_lex_modes_from_usable_lookahead(
     action_table: &[Vec<Vec<Action>>],
     external_scanner_states: &[Vec<bool>],

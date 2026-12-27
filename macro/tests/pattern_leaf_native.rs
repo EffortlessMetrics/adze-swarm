@@ -36,7 +36,11 @@ adze-tool = {{ path = {:?} }}
     .unwrap();
     std::fs::write(
         path.join("src/lib.rs"),
-        include_str!("fixtures/pattern_leaf_native/lib.rs"),
+        concat!(
+            include_str!("fixtures/pattern_leaf_native/lib.rs"),
+            "\n",
+            include_str!("ui/valid_grammar_simple.rs"),
+        ),
     )
     .unwrap();
     let target = std::env::var_os("CARGO_TARGET_DIR")
@@ -58,8 +62,9 @@ adze-tool = {{ path = {:?} }}
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-        stdout.contains("20 passed; 0 failed; 0 ignored"),
-        "all twenty native controls must execute: {stdout}"
+        stdout.contains("21 passed; 0 failed; 0 ignored")
+            && stdout.contains("corrected_annotation_selects_the_expected_root ... ok"),
+        "all twenty pattern controls and the corrected grammar must execute: {stdout}"
     );
     println!("{stdout}");
     std::fs::remove_dir_all(path).unwrap();

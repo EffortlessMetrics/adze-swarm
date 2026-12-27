@@ -35,12 +35,6 @@ enum TokenMatcher {
     Regex(Regex),
 }
 
-enum TokenAttempt {
-    Matched(TokenWithPosition),
-    NoMatch,
-    RetryAfterAdvance,
-}
-
 impl TokenMatcher {
     fn matches_at(&self, input: &str, pos: usize) -> Option<usize> {
         // Safety: ensure we're at a valid UTF-8 boundary
@@ -130,21 +124,15 @@ impl GLRLexer {
 
     /// Get the next token from input
     pub fn next_token(&mut self) -> Option<TokenWithPosition> {
-        'tokenize: loop {
-            if self.at_end_after_whitespace() {
-                return None;
-            }
-
-            let start_pos = self.position;
-            match self.try_match_token(start_pos) {
-                TokenAttempt::Matched(token) => return Some(token),
-                TokenAttempt::RetryAfterAdvance => continue 'tokenize,
-                TokenAttempt::NoMatch => {}
-            }
-
-            self.mark_invalid_and_advance(start_pos);
+        if self.at_end_after_whitespace() {
             return None;
         }
+        let start_pos = self.position;
+        let token = self.try_match_token(start_pos);
+        if token.is_none() {
+            self.mark_invalid_and_advance(start_pos);
+        }
+        token
     }
 
     fn at_end_after_whitespace(&mut self) -> bool {
@@ -152,14 +140,16 @@ impl GLRLexer {
         self.position >= self.input.len()
     }
 
-    fn try_match_token(&mut self, start_pos: usize) -> TokenAttempt {
+    fn try_match_token(&mut self, start_pos: usize) -> Option<TokenWithPosition> {
         for (symbol_id, matcher) in &self.token_patterns {
             let Some(len) = matcher.matches_at(&self.input, self.position) else {
                 continue;
             };
             if len == 0 {
-                self.position = self.advance_one_char(self.position);
-                return TokenAttempt::RetryAfterAdvance;
+                // A contextual assertion such as \b can match here even if
+                // it did not match the empty string at construction. It
+                // cannot consume this scalar or hide a later real token.
+                continue;
             }
             let end_pos = self.position + len;
             if !self.input.is_char_boundary(end_pos) {
@@ -169,14 +159,14 @@ impl GLRLexer {
             let text = self.input[self.position..end_pos].to_string();
             self.position = end_pos;
 
-            return TokenAttempt::Matched(TokenWithPosition {
+            return Some(TokenWithPosition {
                 symbol_id: *symbol_id,
                 text,
                 byte_offset: start_pos,
                 byte_length: len,
             });
         }
-        TokenAttempt::NoMatch
+        None
     }
 
     fn mark_invalid_and_advance(&mut self, start_pos: usize) {
@@ -215,7 +205,8 @@ impl GLRLexer {
         self.invalid_span = None;
     }
 
-    /// Get all tokens from input
+    /// Collect tokens up to the first invalid scalar or EOF. Check
+    /// [`Self::invalid_span`] to distinguish those outcomes.
     pub fn tokenize_all(&mut self) -> Vec<TokenWithPosition> {
         let mut tokens = Vec::new();
         while let Some(token) = self.next_token() {
@@ -223,21 +214,34 @@ impl GLRLexer {
         }
         tokens
     }
+
+    pub(crate) fn feed(
+        &mut self,
+        mut accept: impl FnMut(SymbolId, &str, usize),
+    ) -> Result<(), (usize, usize)> {
+        while let Some(token) = self.next_token() {
+            accept(token.symbol_id, &token.text, token.byte_offset);
+        }
+        match self.invalid_span() {
+            Some(span) => Err(span),
+            None => Ok(()),
+        }
+    }
 }
 
-/// Helper to tokenize input and feed to GLR parser
+/// Feed each token to the callback. On an invalid scalar the error includes
+/// its half-open byte range. Earlier callbacks have already run. Only send
+/// EOF to a parser if this function succeeds.
 #[allow(dead_code)]
-pub fn tokenize_and_parse<F>(grammar: &Grammar, input: &str, mut parse_fn: F) -> Result<(), String>
+pub fn tokenize_and_parse<F>(grammar: &Grammar, input: &str, parse_fn: F) -> Result<(), String>
 where
     F: FnMut(SymbolId, &str, usize),
 {
     let mut lexer = GLRLexer::new(grammar, input.to_string())?;
 
-    while let Some(token) = lexer.next_token() {
-        parse_fn(token.symbol_id, &token.text, token.byte_offset);
-    }
-
-    Ok(())
+    lexer
+        .feed(parse_fn)
+        .map_err(|(start, end)| format!("unexpected token while lexing at bytes {start}..{end}"))
 }
 
 #[cfg(test)]

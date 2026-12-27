@@ -75,6 +75,7 @@ env:
     cli/tests/runner_windows_output_contract.rs
     cli/tests/runner_windows_protocol_contract.rs
     cli/tests/fixtures/windows_runner_fixture.rs
+    cli/tests/support/runner_payload_contract.rs
     cli/tests/support/windows_fixture.rs
     cli/tests/support/windows_output.rs
     docs/product/ACCEPTANCE_MATRIX.md
@@ -167,7 +168,10 @@ jobs:
     steps:
       - uses: actions/checkout@v6.0.2
         with:
+          # The two event SHAs can be far apart. Keep their full history
+          # for the name-only diff, but fetch file bodies only for checkout.
           fetch-depth: 0
+          filter: blob:none
 
       - name: Test required-result and product-path contracts
         run: python3 scripts/test_evaluate_required_result.py

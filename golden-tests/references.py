@@ -14,7 +14,7 @@ import sys
 LANGUAGES = {
     "javascript": (".js", "Program", {"canary_expression"}),
     "go": (".go", "SourceFile", {"canary_declaration"}),
-    "python": (".py", "Module", {"empty", "simple_program", "unicode_identifiers"}),
+    "python": (".py", "Module", {"deeply_nested", "empty", "simple_program", "unicode_identifiers"}),
 }
 
 

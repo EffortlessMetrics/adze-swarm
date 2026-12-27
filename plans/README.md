@@ -39,12 +39,22 @@ plans/<lane>/
   closeout.md
 ```
 
-Existing lanes include:
+## Reading earlier plans
+
+Start with [#853](https://github.com/EffortlessMetrics/adze-swarm/issues/853)
+for 0.10.0 and the [candidate receipt plan](../docs/release/candidate-receipt-plan-0.10.0.md)
+for its verification steps. In older plans and closeouts, references to
+`active.toml`, the former goal checker and standby decisions describe the
+[retired process](../docs/reference/SPEC_SYSTEM.md#retired-active-goal-model).
+Use the [operating model](../docs/reference/adze-swarm-operating-model.md)
+to coordinate changes with current owners.
+
+Earlier plans include the following campaigns.
 
 - [`0.9.0/`](./0.9.0/README.md) for contract convergence and API foundation work.
 - [`glr-toolkit/`](./glr-toolkit/productization-plan.md) for the GLR toolkit productization campaign.
 - [`toolkit-excellence/`](./toolkit-excellence/implementation-plan.md) for the completed toolkit excellence and adoption campaign.
-- [`release-promotion/`](./release-promotion/implementation-plan.md) for the completed public promotion readiness campaign, prepared public-promotion decision plan, and active promotion execution plan.
+- [`release-promotion/`](./release-promotion/implementation-plan.md) for the completed readiness campaign and its [execution plan](./release-promotion/promotion-execution-plan.md). Public promotion still requires a [maintainer decision](https://github.com/EffortlessMetrics/adze-swarm/issues/325).
 - [`product-gap-burn-down/`](./product-gap-burn-down/implementation-plan.md) for the completed product-objective blocker burn-down lane.
 - [`user-experience-hardening/`](./user-experience-hardening/closeout.md) for the completed non-release adoption polish lane.
 - [`external-scanner-recovery/`](./external-scanner-recovery/closeout.md) for the completed non-release parser-generated external-token recovery proof lane.
@@ -58,7 +68,6 @@ Existing lanes include:
 - [`cli-dynamic-parse/`](./cli-dynamic-parse/closeout.md) for the completed non-release CLI dynamic parse boundary-hardening lane.
 - [`incremental-document-lifecycle/`](./incremental-document-lifecycle/closeout.md) for the completed non-release incremental document lifecycle hardening lane.
 - [`release-candidate-bundle/`](./release-candidate-bundle/closeout.md) for the completed non-publish release-candidate bundle lane.
-- [`product-gap-burn-down/`](./product-gap-burn-down/implementation-plan.md) also carries the current paused release boundary: routine swarm proof is complete, while release/publish and crates.io install receipt work remain blocked on explicit authorization.
 
 ## Plan header
 

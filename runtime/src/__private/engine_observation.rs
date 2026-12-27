@@ -4,6 +4,12 @@
 use super::EngineDispatch;
 use std::cell::Cell;
 
+/// Cumulative (index constructions, source bytes visited) on this thread.
+/// Take differences around one synchronous generated document call.
+pub fn document_index_counts() -> (usize, usize) {
+    crate::document::index_build_stats()
+}
+
 /// Engine selection and physical execution are distinct observations.
 /// A second execution (including a diagnostic reparse) is a second event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,6 +20,8 @@ pub enum Event {
     LrInput,
     /// The generated adapter submitted input to the streaming driver.
     StreamingInput,
+    /// The adapter submitted a fully lexed synthetic input to the common driver.
+    TokenInput,
     /// The legacy GLR parser was instantiated.
     LegacyCreated,
 }

@@ -1,0 +1,5 @@
+error: cannot specify both `transform` and `try_transform` on the same #[adze::leaf] field
+ --> tests/ui/invalid_grammar_conflicting_transforms.rs:7:86
+  |
+7 |         #[adze::leaf(pattern = "[0-9]+", transform = |_: &str| 1u16, try_transform = |s| s.parse::<u16>())]
+  |                                                                                      ^^^^^^^^^^^^^^^^^^^^

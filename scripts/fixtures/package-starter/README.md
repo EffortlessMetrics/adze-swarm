@@ -38,9 +38,12 @@ serialization dependencies for that parser (for example, `postcard`).
    checks package versions and records member and archive checksums. A throwaway
    project uses paths to these extracted packages **only to vendor third-party
    dependencies**. No checkout dependency or patch is added to the starter.
-2. The installed CLI created `starter λ/calc`. Cargo resolved its version-only
-   dependencies from the directory source. The script checks the selected
-   library paths and checksums against the consumer lockfile.
+2. The installed CLI created `starter λ's/calc` under a separate Cargo
+   workspace. Cargo selected `calc` as the workspace root and resolved its
+   version-only dependencies from the directory source. The script checks
+   the selected library paths and checksums against the consumer lockfile.
+   At each expected command exit the enclosing manifest must retain its
+   original bytes, with no outer lockfile, target or other new sibling.
 3. The original three tests passed before the script added `consumer.rs`.
    The example printed the exact precedence tree and rejected invalid input
    with a byte range, source line and caret. Three new tests compare typed
@@ -52,9 +55,11 @@ serialization dependencies for that parser (for example, `postcard`).
    because it produced a document. The document reports a failed parse and
    two diagnostics at bytes `4..5` and `5..5`.
 5. The same starter and target directory went through four grammar states.
-   Subtraction first fails, then parses after an edit. A missing operand type
-   must break the build with exit 101 and the expected diagnostic. The repair
-   accepts both `-` and a new `~` alias, catching a stale generated parser.
+   Subtraction first fails, then parses after an edit saved with LF.
+   The broken and repaired grammars use CRLF on both hosts. The missing
+   operand type `MissingOperand880` must break the build with exit 101.
+   The diagnostic must point at its first character in `src/grammar.rs`.
+   The repair accepts both `-` and a new `~` alias, catching a stale parser.
    The installed CLI reports a recovered document and two diagnostics
    for `9 ~ 2` before the repair. The same input must produce a clean
    subtraction tree with the new operator after the repair. The checks cover
@@ -124,6 +129,12 @@ versions and compares the lockfile and Cargo metadata with the offline
 packages. For a valid policy the application must print all three expected
 values. For `65536` the CLI must produce a complete syntax document while
 the application reports the `u16` conversion error at bytes `10..15`.
+Check the direct `targets` edges on `Policy` in both documents. Each service
+has its own edge with the same field ID, in source order. The comma and
+whitespace have no field. Check each zero-based child index, including
+trivia. Each field name must match the grammar and keep the same nonzero
+`u16` ID across both documents. The numeric IDs may differ between
+grammars. See the [vector projection contract](../../../docs/reference/generated-field-schema-transport.md).
 
 A second consumer runs the sample's four edit phases in the same target
 directory. First it rejects `backoff`, then it accepts that setting.

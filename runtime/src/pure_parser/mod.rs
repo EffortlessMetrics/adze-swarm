@@ -20,6 +20,7 @@
 // Pure-Rust Tree-sitter compatible parser runtime
 // This implements the core parsing algorithm with GLR support
 
+pub(crate) mod dense;
 mod helpers;
 mod progress;
 pub(crate) mod timeout;
@@ -27,6 +28,7 @@ mod types;
 #[cfg(test)]
 pub(crate) mod work_budget_tests;
 
+use crate::lex::native_callback::{InvalidToken, LexContext, lex_once};
 use helpers::{advance_point, append_sentinel, subtree_to_node};
 use progress::ProgressBudget;
 use timeout::ParseTimeout;
@@ -44,6 +46,38 @@ pub type TSStateId = u16;
 pub type TSFieldId = u16;
 
 impl TSLanguage {
+    /// ACTION includes both the internal token range (including EOF)
+    /// and the external terminal columns that follow it.
+    fn terminal_columns(&self) -> u16 {
+        self.token_count
+            .saturating_add(self.external_token_count)
+            .min(self.symbol_count)
+            .min(u32::from(u16::MAX)) as u16
+    }
+
+    /// A native module can have both dense and pair-stream rows.
+    /// Mixed tables must supply the storage for both readers.
+    pub(crate) fn validate_table_storage(&self) -> Result<(), &'static str> {
+        if self.large_state_count > self.state_count {
+            return Err("Invalid language: large_state_count exceeds state_count");
+        }
+        if self.large_state_count > 0
+            && (self.parse_table.is_null() || self.parse_actions.is_null())
+        {
+            return Err(
+                "Invalid language: large_state_count > 0 but parse_table/parse_actions is null",
+            );
+        }
+        if (self.large_state_count == 0 || self.large_state_count < self.state_count)
+            && (self.small_parse_table.is_null() || self.small_parse_table_map.is_null())
+        {
+            return Err(
+                "Invalid language: small table path missing small_parse_table/small_parse_table_map",
+            );
+        }
+        Ok(())
+    }
+
     /// Resolve a syntax rule to its shareable metadata slot.
     pub(crate) fn production_for_rule(&self, rule_index: usize) -> Option<u16> {
         if rule_index >= self.rule_count as usize {
@@ -241,6 +275,9 @@ pub struct Parser {
     timeout_micros: u64,
     cancellation_flag: Option<*const AtomicBool>,
     lexer: Option<Lexer>,
+    // An invalid successful callback terminates this parse. The final
+    // raw error carries its byte position, even after prior recovery.
+    invalid_lexer_result: Option<InvalidToken>,
 }
 
 impl Parser {
@@ -254,6 +291,7 @@ impl Parser {
             timeout_micros: 0,
             cancellation_flag: None,
             lexer: None,
+            invalid_lexer_result: None,
         }
     }
 
@@ -274,21 +312,7 @@ impl Parser {
             ));
         }
 
-        // Validate required pointers based on table type
-        if language.large_state_count > 0 {
-            // Large-table path requires parse_table + parse_actions
-            if language.parse_table.is_null() || language.parse_actions.is_null() {
-                return Err(
-                    "Invalid language: large_state_count > 0 but parse_table/parse_actions is null"
-                        .to_string(),
-                );
-            }
-        } else {
-            // Small-table path requires both small arrays
-            if language.small_parse_table.is_null() || language.small_parse_table_map.is_null() {
-                return Err("Invalid language: small table path missing small_parse_table/small_parse_table_map".to_string());
-            }
-        }
+        language.validate_table_storage()?;
 
         // Symbol metadata & names must be present
         if language.symbol_names.is_null() || language.symbol_metadata.is_null() {
@@ -331,7 +355,13 @@ impl Parser {
 
     /// Resets the parser state, discarding any partial parse progress.
     pub fn reset(&mut self) {
+        self.invalid_lexer_result = None;
         self.discard_stack_iteratively();
+    }
+
+    #[cfg(feature = "pure-rust")]
+    pub(crate) fn invalid_lexer_result(&self) -> Option<InvalidToken> {
+        self.invalid_lexer_result
     }
 
     /// Release owned partial trees without recursing through a reduction chain.
@@ -363,8 +393,13 @@ impl Parser {
         source: &str,
         old_tree: Option<&crate::pure_incremental::Tree>,
     ) -> ParseResult {
-        let bytes = source.as_bytes();
-        self.parse_bytes_with_tree(bytes, old_tree)
+        self.parse_bytes_observing(
+            source.as_bytes(),
+            old_tree,
+            LexContext::GeneratedDriver,
+            |_| {},
+            |_, _, _, _, _, _| {},
+        )
     }
 
     /// Parses raw bytes of source code and returns a [`ParseResult`].
@@ -378,7 +413,13 @@ impl Parser {
         source: &[u8],
         old_tree: Option<&crate::pure_incremental::Tree>,
     ) -> ParseResult {
-        self.parse_bytes_observing(source, old_tree, |_, _, _, _, _, _| {})
+        self.parse_bytes_observing(
+            source,
+            old_tree,
+            LexContext::RawBytes,
+            |_| {},
+            |_, _, _, _, _, _| {},
+        )
     }
 
     /// Observe reductions in this invocation's native table, before hidden
@@ -396,6 +437,10 @@ impl Parser {
         &mut self,
         source: &[u8],
         old_tree: Option<&crate::pure_incremental::Tree>,
+        context: LexContext,
+        // Every recoverable error owns a token. Report its end in
+        // error order without changing the public raw ParseError.
+        mut recovered: impl FnMut(usize),
         mut observe: impl FnMut(
             adze_ir::RuleId,
             adze_ir::ProductionId,
@@ -444,6 +489,7 @@ impl Parser {
         // for the sentinel (see `append_sentinel`).
         self.lexer = Some(Lexer {
             input: append_sentinel(source),
+            context,
             position: 0,
             external_scanner: None,
         });
@@ -518,6 +564,16 @@ impl Parser {
 
             // Lex next token
             let token = self.lex_token(language, current_state, position, &mut point);
+            if self.invalid_lexer_result.is_some() {
+                errors.push(ParseError {
+                    work_limit: None,
+                    position,
+                    point,
+                    expected: Vec::new(),
+                    found: token.symbol,
+                });
+                break;
+            }
 
             // Handle extra tokens (like whitespace)
             if token.is_extra {
@@ -546,7 +602,7 @@ impl Parser {
                     is_extra: true,
                     is_error: false,
                     is_missing: false,
-                    production_id: 0,
+                    display_alias: None,
                     field_id: None,
                 };
 
@@ -637,7 +693,7 @@ impl Parser {
                         is_extra: token.is_extra,
                         is_error: false,
                         is_missing: false,
-                        production_id: 0,
+                        display_alias: None,
                         field_id: None,
                     };
 
@@ -677,6 +733,7 @@ impl Parser {
 
                         // Simple recovery: skip token and continue
                         position += token.length;
+                        recovered(position);
                         point = advance_point(point, &source[position - token.length..position]);
                     }
                     // Important: Don't advance position after reduce!
@@ -724,6 +781,7 @@ impl Parser {
                     });
 
                     let end_byte = position.saturating_add(token.length).min(source.len());
+                    recovered(end_byte);
                     let end_point = if end_byte > position {
                         advance_point(point, &source[position..end_byte])
                     } else {
@@ -739,7 +797,7 @@ impl Parser {
                         is_extra: false,
                         is_error: true,
                         is_missing: token.length == 0,
-                        production_id: 0,
+                        display_alias: None,
                         field_id: None,
                     };
 
@@ -755,20 +813,13 @@ impl Parser {
                         prefix_nodes.push(error_node);
                     }
 
-                    // Invalid generated tokens consume one complete UTF-8
-                    // scalar (or one raw invalid byte), never half a character.
-                    if position < source.len() {
-                        let start = position;
-                        let width = if token.is_invalid {
-                            token.length.max(1)
-                        } else {
-                            1
-                        };
-                        position = position.saturating_add(width).min(source.len());
-                        point = advance_point(point, &source[start..position]);
-                    } else {
+                    // The error node already owns this token. Resume at
+                    // its end rather than inside a UTF-8 scalar or token.
+                    if end_byte <= position {
                         break;
                     }
+                    position = end_byte;
+                    point = end_point;
                 }
             }
         }
@@ -846,7 +897,7 @@ impl Parser {
                 // `Vec<bool>` is bitpacked and unsuitable for FFI; use `u8`.
                 let external_count = language.external_token_count as usize;
                 let mut valid_symbols = vec![0u8; external_count + 1];
-                for i in 0..external_count {
+                for i in 0..external_count.min(u16::BITS as usize) {
                     if (lex_mode.external_lex_state >> i) & 1 != 0 {
                         valid_symbols[i + 1] = 1;
                     }
@@ -896,136 +947,36 @@ impl Parser {
                     return Token {
                         symbol,
                         length: ext_lexer.token_end,
-                        is_extra: false,
-                        is_invalid: false,
-                    };
-                }
-            }
-        }
-
-        // Use built-in lexer
-        if let Some(lex_fn) = language.lex_fn {
-            // Adapt Tree-sitter's C-style lexer callback to our input. We create a
-            // minimal `TsLexer` backed by the remaining input starting at
-            // `position` and invoke the language's lexer function.
-            // SAFETY: raw pointer dereference on a TSLanguage/TSLexer field;
-            // null/bounds checks are performed at the call site where applicable.
-            unsafe {
-                use crate::lex::TsLexer;
-
-                #[repr(C)]
-                struct Backing<'a> {
-                    input: &'a [u8],
-                    pos: usize,
-                    mark: usize,
-                    tok_len: usize,
-                }
-
-                unsafe extern "C" fn lookahead(lex: *mut TsLexer) -> u32 {
-                    // SAFETY: raw pointer dereference on a TSLanguage/TSLexer field;
-                    // null/bounds checks are performed at the call site where applicable.
-                    unsafe {
-                        // Null pointer check
-                        if lex.is_null() || (*lex).data.is_null() {
-                            return 0;
-                        }
-                        let st = &*((*lex).data as *const Backing);
-                        if st.pos < st.input.len() {
-                            st.input[st.pos] as u32
-                        } else {
-                            0
-                        }
-                    }
-                }
-
-                unsafe extern "C" fn advance(lex: *mut TsLexer, _skip: bool) {
-                    // SAFETY: raw pointer dereference on a TSLanguage/TSLexer field;
-                    // null/bounds checks are performed at the call site where applicable.
-                    unsafe {
-                        // Null pointer check
-                        if lex.is_null() || (*lex).data.is_null() {
-                            return;
-                        }
-                        let st = &mut *((*lex).data as *mut Backing);
-                        if st.pos < st.input.len() {
-                            st.pos += 1;
-                        }
-                    }
-                }
-
-                unsafe extern "C" fn mark_end(lex: *mut TsLexer) {
-                    // SAFETY: raw pointer dereference on a TSLanguage/TSLexer field;
-                    // null/bounds checks are performed at the call site where applicable.
-                    unsafe {
-                        // Null pointer check
-                        if lex.is_null() || (*lex).data.is_null() {
-                            return;
-                        }
-                        let st = &mut *((*lex).data as *mut Backing);
-                        st.mark = st.pos;
-                    }
-                }
-
-                // Safety check: ensure position doesn't exceed input bounds
-                if position >= lexer.input.len() {
-                    return Token {
-                        symbol: language.eof_symbol,
-                        length: 0,
-                        is_extra: false,
-                        is_invalid: false,
-                    };
-                }
-
-                let mut backing = Backing {
-                    // The appended sentinel belongs to the parser, not the
-                    // generated lexer's logical source (including comments).
-                    input: &lexer.input[..lexer.input.len() - 1],
-                    pos: position,
-                    mark: position,
-                    tok_len: 0,
-                };
-
-                let mut ts = TsLexer {
-                    lookahead,
-                    advance,
-                    mark_end,
-                    result_symbol: u16::MAX,
-                    data: &mut backing as *mut _ as *mut c_void,
-                };
-
-                if lex_fn(&mut ts as *mut _ as *mut c_void, lex_mode)
-                    && ts.result_symbol != u16::MAX
-                {
-                    let end = if backing.mark > position {
-                        backing.mark
-                    } else {
-                        backing.pos
-                    };
-                    let symbol = ts.result_symbol;
-                    if symbol == language.eof_symbol
-                        || end <= position
-                        || end > lexer.input.len() - 1
-                    {
-                        return Token::invalid(
-                            language.eof_symbol,
-                            &lexer.input[position..lexer.input.len() - 1],
-                        );
-                    }
-                    return Token {
-                        symbol,
-                        length: end - position,
                         is_extra: self.is_extra_symbol(language, symbol),
                         is_invalid: false,
                     };
-                } else {
-                    return Token::invalid(
-                        language.eof_symbol,
-                        &lexer.input[position..lexer.input.len() - 1],
-                    );
                 }
             }
         }
 
+        if let Some(lex_fn) = language.lex_fn {
+            // The parser's sentinel is outside the callback's source. A
+            // real trailing NUL remains available to the generated lexer.
+            let source = &lexer.input[..lexer.input.len() - 1];
+            let Some((symbol, end)) = lex_once(lex_fn, source, position, lex_mode) else {
+                return Token::invalid(language.eof_symbol, &source[position..]);
+            };
+            if let Err(error) = lexer.context.check(language, source, position, symbol, end) {
+                self.invalid_lexer_result = Some(error);
+                return Token {
+                    symbol,
+                    length: 0,
+                    is_extra: false,
+                    is_invalid: true,
+                };
+            }
+            return Token {
+                symbol,
+                length: end - position,
+                is_extra: self.is_extra_symbol(language, symbol),
+                is_invalid: false,
+            };
+        }
         // Fallback: simple character-by-character lexing
         // Safe access with bounds check (accounting for sentinel)
         if position >= lexer.input.len() - 1 {
@@ -1137,7 +1088,7 @@ impl Parser {
         // by `large_state_count`, `symbol_count`, and `state_count`.
         unsafe {
             let large_state_count = language.large_state_count as usize;
-            let token_count = language.token_count as u16;
+            let token_count = language.terminal_columns();
 
             // eprintln!("=== Dumping state {} ===", state);
             // eprintln!(
@@ -1197,7 +1148,7 @@ impl Parser {
 
             let large_state_count = language.large_state_count as usize;
             let symbol_count = language.symbol_count as usize;
-            let token_count = language.token_count as u16;
+            let token_count = language.terminal_columns();
 
             // Only non-terminals have goto entries
             if symbol < token_count {
@@ -1303,7 +1254,7 @@ impl Parser {
 
             let large_state_count = language.large_state_count as usize;
             let symbol_count = language.symbol_count as usize;
-            let token_count = language.token_count as u16;
+            let token_count = language.terminal_columns();
 
             // Only tokens (not non-terminals) are valid lookaheads
             if symbol >= token_count {
@@ -1324,6 +1275,19 @@ impl Parser {
                 let action_value = *language.parse_table.add(index);
 
                 if action_value != 0 {
+                    if let Some(action) = language.native_dense_action(action_value) {
+                        use adze_glr_core::Action as Indexed;
+                        return match action {
+                            Indexed::Shift(target) => Action::Shift(target.0),
+                            // The LR reduction boundary takes one-based
+                            // syntax indices for both representations.
+                            Indexed::Reduce(rule) => {
+                                rule.0.checked_add(1).map_or(Action::Error, Action::Reduce)
+                            }
+                            Indexed::Accept => Action::Accept,
+                            _ => Action::Error,
+                        };
+                    }
                     return self.decode_action(language, action_value as usize);
                 }
             } else {
@@ -1374,8 +1338,11 @@ impl Parser {
         // │ 0x0000   │ Error        │ 0000000000000000 │
         // │ 0x0001   │ Shift(1)     │ 0nnnnnnnnnnnnnnn │
         // │ 0x7FFF   │ Shift(32767) │ 0111111111111111 │
-        // │ 0x8000   │ Reduce(0)    │ 1nnnnnnnnnnnnnnn │
-        // │ 0xFFFE   │ Reduce(32766)│ 1111111111111110 │
+        // │ 0x8000   │ Invalid      │ 1000000000000000 │
+        // │ 0x8001   │ Reduce(1)    │ 1000000000000001 │
+        // │ 0xFFFC   │ Reduce(32764)│ 1111111111111100 │
+        // │ 0xFFFD   │ Recover      │ 1111111111111101 │
+        // │ 0xFFFE   │ Error        │ 1111111111111110 │
         // │ 0xFFFF   │ Accept       │ 1111111111111111 │
         // └──────────┴──────────────┴──────────────────┘
         //
@@ -1388,9 +1355,9 @@ impl Parser {
         if action_index == 0xFFFF {
             // Accept action (encoded as 0xFFFF in compression)
             Action::Accept
-        } else if action_index == 0 {
-            // Error action (encoded as 0 or missing from table)
-            // tablegen/compress.rs skips Action::Error entries to save space
+        } else if matches!(action_index, 0 | 0x8000 | 0xFFFD | 0xFFFE) {
+            // As in dense rows, recovery enters the LR error path.
+            // No reserved value can select a syntax reduction.
             Action::Error
         } else if action_index & 0x8000 != 0 {
             // Reduce action (high bit set)
@@ -1535,6 +1502,26 @@ impl Parser {
             // Field-map child indices describe semantic RHS slots, never
             // extras or recovery attachments.
             self.assign_field_ids_for_production(language, production_index, &mut children);
+            // Alias positions, like fields, address semantic children before
+            // extras and recovery nodes are attached. Never infer a rule
+            // from the surviving child's name, shape or byte range.
+            #[cfg(feature = "pure-rust")]
+            if language.alias_count != 0
+                && children.len() == child_count
+                && let Some(aliases) = crate::decoder::alias_row(
+                    language,
+                    usize::from(production_index),
+                    language.production_id_count as usize,
+                )
+            {
+                for (child, &column) in children.iter_mut().zip(aliases) {
+                    if let Some(alias) = std::num::NonZeroU16::new(column)
+                        && u32::from(column) < language.symbol_count
+                    {
+                        child.display_alias = Some(alias);
+                    }
+                }
+            }
             let start_byte = children
                 .first()
                 .map_or(consumed_position, |node| node.start_byte);
@@ -1581,7 +1568,7 @@ impl Parser {
                         is_extra: false,
                         is_error: false,
                         is_missing: false,
-                        production_id,
+                        display_alias: None,
                         field_id: None,
                     }
                 }
@@ -1597,7 +1584,7 @@ impl Parser {
                     is_extra: false,
                     is_error: false,
                     is_missing: false,
-                    production_id,
+                    display_alias: None,
                     field_id: None,
                 }
             };
@@ -1716,43 +1703,15 @@ impl Parser {
         self.get_goto(language, state, symbol).unwrap_or(0)
     }
 
-    /// Get expected symbols for error reporting
+    /// Expected input excludes automatically skipped extras, regardless of
+    /// how the table encodes a shift back to the initial state.
     fn get_expected_symbols(&self, language: &TSLanguage, state: TSStateId) -> Vec<TSSymbol> {
-        let mut expected = Vec::new();
-
-        // Check all possible symbols in the parse table
-        // The parse table uses the symbol_to_index mapping, so we need to check
-        // all symbols from 0 to symbol_count
-        let symbol_count = language.symbol_count as u16;
-
-        // For now, check all symbols to see what's valid
-        // We can optimize this later to only check terminals
-        for symbol in 0..symbol_count {
-            let action = self.get_action(language, state, symbol);
-            if !matches!(action, Action::Error) {
-                expected.push(symbol);
-                // Debug: print symbol names for expected symbols
-                if state == 0 {
-                    // SAFETY: `symbol_names` is a static array of `symbol_count`
-                    // C-string entries. `symbol` is bounds-checked before indexing.
-                    unsafe {
-                        let symbol_names = std::slice::from_raw_parts(
-                            language.symbol_names,
-                            language.symbol_count as usize,
-                        );
-                        if symbol < language.symbol_count as u16 {
-                            let name_ptr = symbol_names[symbol as usize];
-                            if !name_ptr.is_null() {
-                                let c_str = CStr::from_ptr(name_ptr as *const c_char);
-                                let _name = c_str.to_string_lossy();
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        expected
+        (0..language.terminal_columns())
+            .filter(|&symbol| {
+                !self.is_extra_symbol(language, symbol)
+                    && !matches!(self.get_action(language, state, symbol), Action::Error)
+            })
+            .collect()
     }
 
     /// Re-parses the source after an edit, falling back to a full reparse.
@@ -1781,21 +1740,7 @@ struct Token {
 
 impl Token {
     fn invalid(eof_symbol: TSSymbol, source: &[u8]) -> Self {
-        let width = match source.first() {
-            Some(0xC2..=0xDF) => 2,
-            Some(0xE0..=0xEF) => 3,
-            Some(0xF0..=0xF4) => 4,
-            Some(_) => 1,
-            None => 0,
-        };
-        let length = if source
-            .get(..width)
-            .is_some_and(|head| std::str::from_utf8(head).is_ok())
-        {
-            width
-        } else {
-            1
-        };
+        let length = crate::lex::native_callback::recovery_width(source);
         Self {
             // The public diagnostic adapter already resolves a non-EOF source
             // position to its actual character. The invalid flag prevents this
@@ -2389,6 +2334,7 @@ mod tests {
             // Same sentinel-appended buffer the parse loop installs.
             parser.lexer = Some(Lexer {
                 input: append_sentinel(source.as_bytes()),
+                context: LexContext::GeneratedDriver,
                 position: 0,
                 external_scanner: None,
             });
@@ -2869,13 +2815,7 @@ mod tests {
             rule_count: 0,
         };
 
-        let parser = Parser {
-            language: None,
-            stack: Vec::new(),
-            timeout_micros: 0,
-            cancellation_flag: None,
-            lexer: None,
-        };
+        let parser = Parser::new();
 
         // Symbol 0 is a token; there is no goto entry. The helper should
         // return None instead of panicking.
@@ -3057,7 +2997,7 @@ mod tests {
                 is_extra: false,
                 is_error: false,
                 is_missing: false,
-                production_id: 0,
+                display_alias: None,
                 field_id: None,
             },
             Subtree {
@@ -3070,7 +3010,7 @@ mod tests {
                 is_extra: false,
                 is_error: false,
                 is_missing: false,
-                production_id: 0,
+                display_alias: None,
                 field_id: None,
             },
         ];
@@ -3131,7 +3071,7 @@ mod tests {
             is_extra: false,
             is_error: false,
             is_missing: false,
-            production_id: 0,
+            display_alias: None,
             field_id: None,
         }];
 

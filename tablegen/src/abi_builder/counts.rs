@@ -9,7 +9,6 @@ impl<'a> AbiLanguageBuilder<'a> {
             token_count: self.parse_table.token_count as u32,
             external_token_count: self.parse_table.external_token_count as u32,
             state_count: self.parse_table.state_count as u32,
-            large_state_count: 0, // TODO: Calculate large states
             production_id_count: self.calculate_production_count() as u32,
             field_count: self.grammar.fields.len() as u32,
         }

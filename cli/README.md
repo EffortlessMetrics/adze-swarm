@@ -269,6 +269,14 @@ problems. The CLI does not extract typed values. A decimal token such as
 use `grammar::parse(source)` or `document.ast::<Root>()` with your root type
 to check conversions.
 
+If the command reports `static runner protocol rejected` or
+`static runner output rejected`, it could not read a trustworthy result.
+Check stderr for the grammar path and the specific error before editing
+the input. The private header requires a JSON object with named fields.
+The CLI also rejects repeated member names in the projection objects it
+reads, including two spellings of the same name using JSON escapes. It
+never chooses between conflicting outcomes or prints a partial tree.
+
 These modes are intended for single-file grammar smoke checks and tooling
 receipts. They are not a stable CLI/WASM schema contract.
 
@@ -276,6 +284,14 @@ Format map: `tree` renders the document tree; `json` prints the full
 `document-json` envelope (not a minimal tree); `sexp`/`dot` project the
 selected tree; `document-json`/`tree-json`/`diagnostics-json`/`ambiguity-json`
 emit the named projection verbatim. `--format` and `--output` are aliases.
+
+With the default `tree` format, the tree goes to stdout. When the document
+reports a problem, stderr includes its outcome, error and diagnostic counts,
+and the retained diagnostics in order. Closing stderr does not suppress
+the tree or change the command status. The displayed line and byte column
+start at one. Byte ranges are zero-based and exclude the end. A successful
+command can report recovered or failed syntax. Use `document-json` for
+structured checks.
 
 Deeply nested trees can produce large amounts of indentation in pretty JSON.
 On Linux and Windows the generated runner checks the response size before

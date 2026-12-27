@@ -46,9 +46,11 @@ mod grammar {
                         expected: ::std::vec::Vec::new(),
                     });
                 };
+                let __adze_generated_c = ::core::option_env!("ADZE_C_WRAPPER_V1_74657374")
+                    == ::core::option::Option::Some("1");
                 let (node, __adze_kind, child_count) =
                     ::adze::__private::extraction::variant_node(node, stringify!(Token));
-                if __adze_kind == "Token_Plus" {
+                if __adze_kind == "Token_Plus" && (!__adze_generated_c || node.is_named()) {
                     return {
                         let (mut __adze_cursor, mut __adze_at) =
                             ::adze::__private::extraction::fields(node);
@@ -56,19 +58,20 @@ mod grammar {
                         let last_idx = &mut __adze_at;
                         ::core::result::Result::Ok({
                             {
-                                ::adze::__private::extract_field_try::<(), _>(
+                                ::adze::__private::extract_field_c_try::<(), _>(
                                     cursor,
                                     source,
                                     last_idx,
                                     "unit",
                                     ::core::option::Option::None,
+                                    __adze_generated_c,
                                 )?
                             };
                             Token::Plus
                         })
                     };
                 }
-                if __adze_kind == "Token_Minus" {
+                if __adze_kind == "Token_Minus" && (!__adze_generated_c || node.is_named()) {
                     return {
                         let (mut __adze_cursor, mut __adze_at) =
                             ::adze::__private::extraction::fields(node);
@@ -76,12 +79,13 @@ mod grammar {
                         let last_idx = &mut __adze_at;
                         ::core::result::Result::Ok({
                             {
-                                ::adze::__private::extract_field_try::<(), _>(
+                                ::adze::__private::extract_field_c_try::<(), _>(
                                     cursor,
                                     source,
                                     last_idx,
                                     "unit",
                                     ::core::option::Option::None,
+                                    __adze_generated_c,
                                 )?
                             };
                             Token::Minus
@@ -114,6 +118,10 @@ mod grammar {
     pub fn parse(
         input: &str,
     ) -> ::core::result::Result<Token, ::std::vec::Vec<::adze::errors::ParseError>> {
-        ::adze::__private::parse::<Token>(input, language)
+        if ::core::option_env!("ADZE_C_WRAPPER_V1_74657374") == ::core::option::Option::Some("1") {
+            ::adze::__private::parse_generated::<Token>(input, language, ::core::stringify!(Token))
+        } else {
+            ::adze::__private::parse::<Token>(input, language)
+        }
     }
 }

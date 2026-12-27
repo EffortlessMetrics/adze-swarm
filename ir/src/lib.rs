@@ -9,7 +9,8 @@
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use std::fmt;
-use std::num::Saturating;
+
+mod symbol_walk;
 
 /// Error types and Result alias for IR operations.
 pub mod error;
@@ -130,6 +131,38 @@ pub struct Grammar {
 }
 
 impl Grammar {
+    /// Release this grammar without recursively dropping its symbol trees.
+    ///
+    /// Use this when manually constructing deeply nested composite symbols,
+    /// including after a rejected normalization. Ordinary Rust drop still
+    /// recurses through the public `Vec` and `Box` fields. A custom destructor
+    /// on those public types would prevent callers from moving fields out.
+    ///
+    /// ```
+    /// use adze_ir::{Grammar, Symbol, builder::GrammarBuilder};
+    /// let mut g: Grammar = GrammarBuilder::new("deep")
+    ///     .token("a", "a").rule("root", vec!["a"]).start("root").try_build()?;
+    /// let root = g.start_symbol().unwrap();
+    /// let item = &mut g.rules.get_mut(&root).unwrap()[0].rhs[0];
+    /// *item = (0..4096).fold(item.clone(), |s, _| Symbol::Sequence(vec![s]));
+    /// let result = g.try_normalize();
+    /// g.drop_iterative();
+    /// assert_eq!(result?.len(), 1);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn drop_iterative(self) {
+        let rhs = self.rules.into_values().flatten().flat_map(|r| r.rhs);
+        let optional = self
+            .optional_origins
+            .into_values()
+            .map(|origin| origin.present);
+        let repeated = self
+            .repeat_field_origins
+            .into_iter()
+            .map(|origin| origin.item);
+        symbol_walk::discard(rhs.chain(optional).chain(repeated));
+    }
+
     /// Add a rule to the grammar
     pub fn add_rule(&mut self, rule: Rule) {
         self.rules.entry(rule.lhs).or_default().push(rule);
@@ -372,7 +405,23 @@ impl Grammar {
         }
 
         // Sort non-terminals deterministically
-        let mut rule_entries: Vec<_> = self.rule_names.iter().collect();
+        // Preserve the registration order for matching labels. An unrelated
+        // rule_names entry on a scanner ID is not a second declaration.
+        let ignored_labels: std::collections::HashSet<_> = self
+            .externals
+            .iter()
+            .filter(|external| {
+                self.rule_names
+                    .get(&external.symbol_id)
+                    .is_some_and(|label| label != external.kind_name(self))
+            })
+            .map(|external| external.symbol_id)
+            .collect();
+        let mut rule_entries: Vec<_> = self
+            .rule_names
+            .iter()
+            .filter(|(id, _)| !ignored_labels.contains(*id))
+            .collect();
         rule_entries.sort_by_key(|(_, name)| *name);
 
         // Register all non-terminals
@@ -390,13 +439,17 @@ impl Grammar {
 
         // Register externals
         for external in &self.externals {
+            // The scanner declaration can be shadowed by a syntax rule.
+            // Register its distinct kind without replacing the rule's facts.
+            let name = external.kind_name(self);
+            let private = name != external.name;
             let metadata = SymbolMetadata {
-                visible: true,
+                visible: !private,
                 named: false,
-                hidden: false,
+                hidden: private,
                 terminal: true,
             };
-            registry.try_register(&external.name, metadata)?;
+            registry.try_register(name, metadata)?;
         }
 
         Ok(registry)
@@ -461,7 +514,7 @@ pub enum TokenPattern {
 }
 
 /// Grammar symbol types
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Symbol {
     /// Terminal symbol
     Terminal(SymbolId),
@@ -539,6 +592,32 @@ pub struct ExternalToken {
     pub name: String,
     /// Symbol ID for the external token
     pub symbol_id: SymbolId,
+}
+
+impl ExternalToken {
+    fn private_kind(id: SymbolId) -> String {
+        format!("_adze_external_{}", id.0)
+    }
+
+    /// Return the syntax kind for this scanner declaration in `grammar`.
+    ///
+    /// The declaration name is authoritative. When a syntax rule owns that
+    /// name, the grammar builder records a private kind for the scanner ID.
+    /// Trailing underscores disambiguate it from user names. Require both
+    /// the matching ID and the rule owner, even for deserialized grammars.
+    pub fn kind_name<'a>(&'a self, grammar: &'a Grammar) -> &'a str {
+        if let Some(label) = grammar.rule_names.get(&self.symbol_id)
+            && label != &self.name
+            && label.starts_with("_adze_external_")
+            && label.trim_end_matches('_') == Self::private_kind(self.symbol_id)
+            && grammar.all_rules().any(|rule| {
+                rule.lhs != self.symbol_id && grammar.rule_names.get(&rule.lhs) == Some(&self.name)
+            })
+        {
+            return label;
+        }
+        &self.name
+    }
 }
 
 // Type-safe IDs
@@ -715,7 +794,7 @@ impl Grammar {
         }
     }
 
-    /// Helper to validate a symbol recursively, attributing failures to the
+    /// Check one visited reference, attributing failures to the
     /// referencing rule so the diagnostic names where the author must look.
     fn validate_symbol_in_rule(
         &self,
@@ -723,32 +802,16 @@ impl Grammar {
         symbol: &Symbol,
     ) -> Result<(), GrammarError> {
         match symbol {
-            Symbol::Terminal(id) | Symbol::NonTerminal(id) => {
-                if !self.rules.contains_key(id) && !self.tokens.contains_key(id) {
-                    return Err(self.unresolved_symbol_in_rule(referencing_rule, *id));
-                }
+            Symbol::Terminal(id) | Symbol::NonTerminal(id)
+                if !self.rules.contains_key(id) && !self.tokens.contains_key(id) =>
+            {
+                Err(self.unresolved_symbol_in_rule(referencing_rule, *id))
             }
-            Symbol::External(id) => {
-                if !self.externals.iter().any(|ext| ext.symbol_id == *id) {
-                    return Err(self.unresolved_external_in_rule(referencing_rule, *id));
-                }
+            Symbol::External(id) if !self.externals.iter().any(|ext| ext.symbol_id == *id) => {
+                Err(self.unresolved_external_in_rule(referencing_rule, *id))
             }
-            Symbol::Optional(inner) | Symbol::Repeat(inner) | Symbol::RepeatOne(inner) => {
-                self.validate_symbol_in_rule(referencing_rule, inner)?;
-            }
-            Symbol::Choice(choices) => {
-                for s in choices {
-                    self.validate_symbol_in_rule(referencing_rule, s)?;
-                }
-            }
-            Symbol::Sequence(seq) => {
-                for s in seq {
-                    self.validate_symbol_in_rule(referencing_rule, s)?;
-                }
-            }
-            Symbol::Epsilon => {}
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     /// Validate grammar consistency and detect issues
@@ -796,7 +859,7 @@ impl Grammar {
 
         // Validate symbol references
         for rule in self.all_rules() {
-            for symbol in &rule.rhs {
+            for symbol in rule.rhs.iter().flat_map(symbol_walk::walk) {
                 self.validate_symbol_in_rule(rule.lhs, symbol)?;
             }
         }
@@ -820,20 +883,13 @@ impl Grammar {
         fn mark(occupied: &mut [bool], id: SymbolId) {
             occupied[id.0 as usize] = true;
         }
-        fn mark_symbol(occupied: &mut [bool], symbol: &Symbol) {
-            match symbol {
-                Symbol::Terminal(id) | Symbol::NonTerminal(id) | Symbol::External(id) => {
+        fn mark_symbol(occupied: &mut [bool], root: &Symbol) {
+            for symbol in symbol_walk::walk(root) {
+                if let Symbol::Terminal(id) | Symbol::NonTerminal(id) | Symbol::External(id) =
+                    symbol
+                {
                     mark(occupied, *id);
                 }
-                Symbol::Optional(inner) | Symbol::Repeat(inner) | Symbol::RepeatOne(inner) => {
-                    mark_symbol(occupied, inner)
-                }
-                Symbol::Choice(choices) | Symbol::Sequence(choices) => {
-                    for choice in choices {
-                        mark_symbol(occupied, choice);
-                    }
-                }
-                Symbol::Epsilon => {}
             }
         }
 
@@ -843,6 +899,9 @@ impl Grammar {
         for (lhs, rules) in &self.rules {
             mark(&mut occupied, *lhs);
             for rule in rules {
+                // The bucket key need not be the rule's owner; expansion
+                // rebuilds the map from each rule's own `lhs`.
+                mark(&mut occupied, rule.lhs);
                 for symbol in &rule.rhs {
                     mark_symbol(&mut occupied, symbol);
                 }
@@ -920,91 +979,64 @@ impl Grammar {
     /// choice would get a helper symbol with no rule, leaving its owner
     /// with a reference that nothing defines.
     fn contains_empty_choice(symbol: &Symbol) -> bool {
-        match symbol {
-            Symbol::Choice(choices) => {
-                choices.is_empty() || choices.iter().any(Self::contains_empty_choice)
+        symbol_walk::walk(symbol).any(|s| matches!(s, Symbol::Choice(items) if items.is_empty()))
+    }
+
+    /// First reference that names a symbol through a category the grammar
+    /// does not define for it (#1059): `Terminal(id)` where `id` is only a
+    /// rule owner, or `NonTerminal(id)` where `id` is only a token or an
+    /// external token. Table construction dispatches on the reference
+    /// variant, so such a reference would be compiled as a token the lexer
+    /// never produces, or as a nonterminal that derives nothing.
+    ///
+    /// An ID that is both a token and a rule owner stays admitted through
+    /// either variant, and a reference to an ID the grammar does not define
+    /// at all is left to [`Self::validate`].
+    fn validate_reference_categories(&self) -> Result<(), GrammarError> {
+        fn mismatch(
+            grammar: &Grammar,
+            owners: &std::collections::HashSet<SymbolId>,
+            symbol: &Symbol,
+        ) -> Option<(SymbolId, &'static str, &'static str)> {
+            match symbol {
+                Symbol::Terminal(id) => (!grammar.tokens.contains_key(id) && owners.contains(id))
+                    .then_some((*id, "terminal", "rule")),
+                Symbol::NonTerminal(id) => {
+                    if owners.contains(id) {
+                        None
+                    } else if grammar.tokens.contains_key(id) {
+                        Some((*id, "nonterminal", "token"))
+                    } else if grammar.externals.iter().any(|ext| ext.symbol_id == *id) {
+                        Some((*id, "nonterminal", "external token"))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
             }
-            Symbol::Sequence(seq) => seq.iter().any(Self::contains_empty_choice),
-            Symbol::Optional(inner) | Symbol::Repeat(inner) | Symbol::RepeatOne(inner) => {
-                Self::contains_empty_choice(inner)
+        }
+
+        // A rule owner is the `lhs` of an actual rule. A bucket key proves
+        // nothing: the bucket can be empty or hold another owner's rule, and
+        // expansion rebuilds the map from each rule's `lhs`.
+        let owners: std::collections::HashSet<SymbolId> =
+            self.all_rules().map(|rule| rule.lhs).collect();
+        for rule in self.all_rules() {
+            if let Some((symbol, referenced_as, defined_as)) = rule
+                .rhs
+                .iter()
+                .flat_map(symbol_walk::walk)
+                .find_map(|item| mismatch(self, &owners, item))
+            {
+                return Err(GrammarError::SymbolCategoryMismatch {
+                    symbol,
+                    referencing_rule: rule.lhs,
+                    referenced_as,
+                    defined_as,
+                });
             }
-            Symbol::Terminal(_)
-            | Symbol::NonTerminal(_)
-            | Symbol::External(_)
-            | Symbol::Epsilon => false,
         }
-    }
-
-    /// Number of children a symbol expands to when sequences flatten:
-    /// sequences sum their children, every other symbol stays one child.
-    fn sequence_expansion_len(symbol: &Symbol) -> usize {
-        match symbol {
-            Symbol::Sequence(seq) => seq.iter().map(Self::sequence_expansion_len).sum(),
-            _ => 1,
-        }
-    }
-
-    /// Helper-symbol demand: one per
-    /// `Optional`/`Repeat`/`Choice` node, while a `RepeatOne` node needs
-    /// one helper plus its inner demand twice, because the rewrite copies
-    /// the inner symbol into both the recursive and the base helper rule
-    /// and each copy expands on a later pass (#1059).
-    /// Both demand counters saturate, including sums across rules. They
-    /// stay exact for all admissible inputs. Once a count exceeds usize,
-    /// it already exceeds the available u16 domain.
-    fn count_complex_symbols(symbols: &[Symbol]) -> Saturating<usize> {
-        symbols
-            .iter()
-            .map(|symbol| match symbol {
-                Symbol::Optional(inner) | Symbol::Repeat(inner) => {
-                    Saturating(1) + Self::count_complex_symbols(std::slice::from_ref(&**inner))
-                }
-                Symbol::RepeatOne(inner) => {
-                    Saturating(1)
-                        + Saturating(2)
-                            * Self::count_complex_symbols(std::slice::from_ref(&**inner))
-                }
-                Symbol::Choice(choices) | Symbol::Sequence(choices) => {
-                    Self::count_complex_symbols(choices)
-                        + Saturating(usize::from(matches!(symbol, Symbol::Choice(_))))
-                }
-                Symbol::Terminal(_)
-                | Symbol::NonTerminal(_)
-                | Symbol::External(_)
-                | Symbol::Epsilon => Saturating(0),
-            })
-            .sum()
-    }
-
-    /// Fresh production slots normalization will allocate for these
-    /// symbols: each `Optional`/`Repeat` helper adds two rules, each
-    /// `Choice` alternative adds one, and nested helpers inside a
-    /// helper right-hand side cost their own slots when that helper is
-    /// expanded on a later pass. A `RepeatOne` helper carries its inner
-    /// symbol in both alternatives, so its nested cost counts twice.
-    /// Sequences flatten for free.
-    fn count_production_slots(symbols: &[Symbol]) -> Saturating<usize> {
-        symbols
-            .iter()
-            .map(|symbol| match symbol {
-                Symbol::Optional(inner) | Symbol::Repeat(inner) => {
-                    Saturating(2) + Self::count_production_slots(std::slice::from_ref(&**inner))
-                }
-                Symbol::RepeatOne(inner) => {
-                    Saturating(2)
-                        + Saturating(2)
-                            * Self::count_production_slots(std::slice::from_ref(&**inner))
-                }
-                Symbol::Choice(choices) => {
-                    Saturating(choices.len()) + Self::count_production_slots(choices)
-                }
-                Symbol::Sequence(seq) => Self::count_production_slots(seq),
-                Symbol::Terminal(_)
-                | Symbol::NonTerminal(_)
-                | Symbol::External(_)
-                | Symbol::Epsilon => Saturating(0),
-            })
-            .sum()
+        Ok(())
     }
 
     /// Normalize complex symbols by creating auxiliary rules, returning a
@@ -1031,6 +1063,10 @@ impl Grammar {
     /// Returns [`GrammarError::UnresolvedSymbol`] when the explicit analysis
     /// start has no production. Grammars without an explicit start are admitted.
     ///
+    /// Returns [`GrammarError::SymbolCategoryMismatch`] when a rule names a
+    /// rule owner as a terminal, or a token or external token as a
+    /// nonterminal.
+    ///
     /// Returns [`GrammarError::EmptyChoice`] when a right-hand side contains
     /// a choice with no alternatives, at any nesting depth.
     ///
@@ -1041,7 +1077,8 @@ impl Grammar {
     /// unchanged, including a late allocation failure after nested
     /// rewrites duplicated demand across helper rules (#1059).
     pub fn try_normalize(&mut self) -> Result<Vec<Rule>, GrammarError> {
-        self.normalize_recording_repeat_fields()?;
+        let origins = self.normalize_recording_repeat_fields()?;
+        symbol_walk::discard(origins.into_iter().map(|origin| origin.item));
         Ok(self.rules.values().flatten().cloned().collect())
     }
 
@@ -1073,16 +1110,12 @@ impl Grammar {
     /// sequences, choices and wrappers expand to no child and cannot
     /// designate an occurrence.
     fn repeat_item_has_child(symbol: &Symbol) -> bool {
-        match symbol {
-            Symbol::Epsilon => false,
-            Symbol::Sequence(seq) | Symbol::Choice(seq) => {
-                seq.iter().any(Self::repeat_item_has_child)
-            }
-            Symbol::Optional(inner) | Symbol::Repeat(inner) | Symbol::RepeatOne(inner) => {
-                Self::repeat_item_has_child(inner)
-            }
-            Symbol::Terminal(_) | Symbol::NonTerminal(_) | Symbol::External(_) => true,
-        }
+        symbol_walk::walk(symbol).any(|s| {
+            matches!(
+                s,
+                Symbol::Terminal(_) | Symbol::NonTerminal(_) | Symbol::External(_)
+            )
+        })
     }
 
     fn normalize_recording_repeat_fields(
@@ -1091,6 +1124,10 @@ impl Grammar {
         // Expansion rebuilds the map from each rule's lhs. A map key
         // alone cannot establish that the declared start will survive.
         self.validate_declared_start()?;
+
+        // A reference must name its symbol through a category the grammar
+        // defines for it; refuse a mismatch before allocating anything (#1059).
+        self.validate_reference_categories()?;
 
         // A choice with no alternative has no helper rule to stand for it;
         // refuse it before allocating anything (#979).
@@ -1111,14 +1148,8 @@ impl Grammar {
         if self.all_rules().count() > usize::from(u16::MAX) + 1 {
             return Err(GrammarError::RuleSpaceExhausted);
         }
-        let helpers_needed: Saturating<usize> = self
-            .all_rules()
-            .map(|rule| Self::count_complex_symbols(&rule.rhs))
-            .sum();
-        let production_slots_needed: Saturating<usize> = self
-            .all_rules()
-            .map(|rule| Self::count_production_slots(&rule.rhs))
-            .sum();
+        let (helpers_needed, production_slots_needed) =
+            symbol_walk::demand(self.all_rules().flat_map(|rule| &rule.rhs));
         // The allocator below never reuses a slot: fresh production IDs
         // run strictly above the maximum in use, so the free capacity is
         // the range above that maximum, or the whole `u16` range when the
@@ -1157,7 +1188,7 @@ impl Grammar {
             for rule in rules {
                 for (_, position) in &rule.fields {
                     if let Some(Symbol::Sequence(_)) = rule.rhs.get(*position)
-                        && Self::sequence_expansion_len(&rule.rhs[*position]) == 0
+                        && symbol_walk::sequence_width(&rule.rhs[*position]) == 0
                     {
                         return Err(GrammarError::FieldOnEmptySequence { lhs: rule.lhs });
                     }
@@ -1218,7 +1249,8 @@ impl Grammar {
             &mut fresh_production_id,
             Some(repeat_fields_ref),
         ) {
-            *self = saved;
+            self.repeat_field_origins.extend(repeat_fields);
+            std::mem::replace(self, saved).drop_iterative();
             return Err(error);
         }
 
@@ -1233,9 +1265,11 @@ impl Grammar {
         // Helper expansion may push the count over the RuleId domain even
         // when the input fit; restore the pre-call grammar on that error.
         if let Err(error) = self.refresh_production_ids() {
-            *self = saved;
+            self.repeat_field_origins.extend(repeat_fields);
+            std::mem::replace(self, saved).drop_iterative();
             return Err(error);
         }
+        saved.drop_iterative();
         // Retain newly recorded sites for later stages. An already-normalized
         // grammar records none here and keeps its earlier retained records;
         // a later normalization with new sites must accumulate, not replace.
@@ -1249,10 +1283,8 @@ impl Grammar {
     }
 
     /// Expand complex symbols pass by pass, rebuilding the rule map until
-    /// none remain. Only `rules` is mutated here; maps, fields, aliases
-    /// and start identity are untouched. The caller snapshots `rules` and
-    /// restores them when this returns an error, so a late allocation
-    /// failure stays atomic (#1059).
+    /// none remain. The caller restores rules, aliases and origin metadata
+    /// together when this returns an error (#1059).
     fn expand_complex_symbols(
         &mut self,
         occupied: &mut [bool],
@@ -1263,7 +1295,7 @@ impl Grammar {
         // We need to keep processing until no complex symbols remain
         loop {
             let mut found_complex = false;
-            let alias_snapshot = self.alias_sequences.clone();
+            let alias_snapshot = std::mem::take(&mut self.alias_sequences);
             let mut remapped_aliases: IndexMap<ProductionId, AliasSequence> = IndexMap::new();
             let mut all_rules = Vec::new();
             // Helper rules allocated in this pass. They join the rule map
@@ -1272,18 +1304,28 @@ impl Grammar {
             // first-rule start keeps that start (#979, #980).
             let mut helper_rules: Vec<Rule> = Vec::new();
 
-            // Collect all current rules
-            for (_lhs, rules) in &self.rules {
-                for (alternative, rule) in rules.iter().enumerate() {
-                    all_rules.push((alternative, rule.clone()));
+            // An empty bucket reserves its ID but contributes no production.
+            // Keep it across passes without giving it a dense RuleId.
+            let mut reserved_ids = Vec::new();
+            // Move each RHS into this pass. A deeply nested sequence may
+            // take many passes to flatten. Cloning its full tail at every
+            // step is quadratic and would also drop that tail each time.
+            for (lhs, rules) in self.rules.drain(..) {
+                if rules.is_empty() {
+                    reserved_ids.push(lhs);
                 }
+                all_rules.extend(rules.into_iter().enumerate());
             }
 
-            // Clear existing rules
-            self.rules.clear();
-
-            // Process each rule
+            // A positional error can leave deep tails in this rule, later
+            // rules or new helpers. Return ownership of all three to the
+            // transaction for iterative cleanup on rollback.
+            let mut alias_error = None;
             for (alternative, mut rule) in all_rules {
+                if alias_error.is_some() {
+                    self.add_rule(rule);
+                    continue;
+                }
                 let mut new_origins = Vec::new();
                 let mut new_rhs = Vec::new();
                 // Normalized range each source RHS position expands to in
@@ -1296,7 +1338,7 @@ impl Grammar {
                 for (source_position, symbol) in rule.rhs.into_iter().enumerate() {
                     let lowered_rhs_position = final_rhs_width;
                     if repeat_fields.is_some() {
-                        final_rhs_width += Self::sequence_expansion_len(&symbol);
+                        final_rhs_width += symbol_walk::sequence_width(&symbol);
                     }
                     let range_start = new_rhs.len();
                     match symbol {
@@ -1322,7 +1364,7 @@ impl Grammar {
                             self.optional_origins.insert(
                                 aux_id,
                                 OptionalOrigin {
-                                    present: *inner.clone(),
+                                    present: (*inner).clone(),
                                     present_alternative: 0,
                                     empty_alternative: 1,
                                 },
@@ -1331,7 +1373,7 @@ impl Grammar {
                             // aux -> inner (recursively normalize the inner symbol)
                             let inner_rule = Rule {
                                 lhs: aux_id,
-                                rhs: vec![*inner.clone()],
+                                rhs: vec![*inner],
                                 precedence: None,
                                 associativity: None,
                                 fields: vec![],
@@ -1391,7 +1433,7 @@ impl Grammar {
                             // aux -> aux inner (recursively normalize)
                             helper_rules.push(Rule {
                                 lhs: aux_id,
-                                rhs: vec![Symbol::NonTerminal(aux_id), *inner.clone()],
+                                rhs: vec![Symbol::NonTerminal(aux_id), *inner],
                                 precedence: None,
                                 associativity: None,
                                 fields: vec![],
@@ -1447,7 +1489,7 @@ impl Grammar {
                             // aux -> aux inner
                             helper_rules.push(Rule {
                                 lhs: aux_id,
-                                rhs: vec![Symbol::NonTerminal(aux_id), *inner.clone()],
+                                rhs: vec![Symbol::NonTerminal(aux_id), (*inner).clone()],
                                 precedence: None,
                                 associativity: None,
                                 fields: vec![],
@@ -1548,10 +1590,11 @@ impl Grammar {
                         };
                         if alias.is_some() {
                             if range.len() != 1 {
-                                return Err(GrammarError::AliasOnExpandedSequence {
+                                alias_error = Some(GrammarError::AliasOnExpandedSequence {
                                     lhs: rule.lhs,
                                     production_id: rule.production_id,
                                 });
+                                break;
                             }
                             aliases[range.start] = alias.clone();
                         }
@@ -1567,7 +1610,7 @@ impl Grammar {
                     let candidate = AliasSequence { aliases };
                     if let Some(existing) = remapped_aliases.get(&rule.production_id) {
                         if *existing != candidate {
-                            return Err(GrammarError::AliasOnExpandedSequence {
+                            alias_error = Some(GrammarError::AliasOnExpandedSequence {
                                 lhs: rule.lhs,
                                 production_id: rule.production_id,
                             });
@@ -1582,6 +1625,12 @@ impl Grammar {
             }
             for helper_rule in helper_rules {
                 self.add_rule(helper_rule);
+            }
+            if let Some(error) = alias_error {
+                return Err(error);
+            }
+            for id in reserved_ids {
+                self.rules.entry(id).or_default();
             }
             // Keep alias entries for productions with no rule in this pass.
             for (production_id, sequence) in alias_snapshot {
@@ -1719,6 +1768,22 @@ pub enum GrammarError {
         lhs: SymbolId,
         /// Production whose alias sequence is ambiguous
         production_id: ProductionId,
+    },
+
+    /// A rule references a symbol through a category the grammar does not
+    /// define for it (#1059)
+    #[error(
+        "rule {referencing_rule} references {symbol} as a {referenced_as}, but the grammar defines it only as a {defined_as}"
+    )]
+    SymbolCategoryMismatch {
+        /// The referenced symbol
+        symbol: SymbolId,
+        /// LHS of the rule containing the reference
+        referencing_rule: SymbolId,
+        /// Category the reference variant claims
+        referenced_as: &'static str,
+        /// Category the grammar actually defines for the symbol
+        defined_as: &'static str,
     },
 
     /// A choice with no alternative has no normalized form (#979)

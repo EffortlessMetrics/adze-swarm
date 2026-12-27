@@ -26,4 +26,5 @@ row --require readme_arithmetic_quickstart_builds_and_runs \
     --require getting_started_quickstart_builds_parses_and_reports_diagnostics \
     --require book_quickstart_builds_parses_and_reports_diagnostics \
     --require quick_start_md_builds_runs_and_reports_errors \
+    --require dynamic_loading_docs_quote_the_refusal_and_never_describe_a_loader \
     "README, tutorial and book" --locked -p adze-cli --test readme_quickstart

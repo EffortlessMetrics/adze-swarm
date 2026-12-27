@@ -1,0 +1,41 @@
+schema_version = "2.0"
+id = "adze.slice.1068.document-positions.v1"
+generation = 1
+source_issue = "issue:1068"
+design_reference = "ADZE-SPEC-0003#selected-tree-storage"
+change_class = "behavior_change"
+claim_boundary = "Share one temporary source line index across native document diagnostics and flat record construction. Verify byte positions, outcomes, engine entries and construction counts."
+non_goals = ["No new position units, retained index, incremental identity, API, parser selection, performance threshold or support tier."]
+return_conditions = ["Repeat generated LR, streaming GLR, position and flat construction tests when diagnostic conversion, document assembly, indexing or storage changes."]
+owned_seams = [
+    "runtime/src/document/source_position.rs",
+    "runtime/src/document/tree_builder/tests/phases.rs",
+]
+shared_seams = [
+    ".allow/spec-system/slices/adze-896-native-dispatch-v1.toml",
+    ".allow/spec-system/slices/adze-1467-vector-fields-v1.toml",
+    "docs/reference/parser-engine-ownership.md",
+    "runtime/src/__private.rs",
+    "runtime/src/__private/engine_observation.rs",
+    "runtime/src/document.rs",
+    "runtime/src/document/tree_builder.rs",
+    "runtime/tests/generated_engine_execution.rs",
+    "scripts/required-test-suites.json",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0003#selected-tree-storage"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0005#structured-recovery"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

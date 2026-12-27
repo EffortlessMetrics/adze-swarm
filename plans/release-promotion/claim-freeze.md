@@ -1,8 +1,13 @@
 # Release Claim Freeze
 
-Status: active
+Status: historical
 Owner: release/product
 Created: 2026-05-19
+
+This May record describes the [earlier readiness campaign](./closeout.md).
+For 0.10.0, check the [support ledger](../../docs/status/SUPPORT_TIERS.md)
+and assemble [current evidence](../../docs/release/candidate-receipt-plan-0.10.0.md).
+
 Linked proposal: ../../docs/proposals/ADZE-PROP-0005-release-promotion-readiness.md
 Linked plan: ./implementation-plan.md
 Support-tier map: ../../docs/status/SUPPORT_TIERS.md

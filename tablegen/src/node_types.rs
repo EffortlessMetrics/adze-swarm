@@ -110,8 +110,9 @@ impl<'a> NodeTypesGenerator<'a> {
             }
         }
         for external in &self.grammar.externals {
-            if !external.name.starts_with('_') {
-                node_types.push(NodeType::token(&external.name, true));
+            let name = external.kind_name(self.grammar);
+            if !name.starts_with('_') {
+                node_types.push(NodeType::token(name, true));
             }
         }
         serde_json::to_string_pretty(&node_types)
@@ -158,15 +159,15 @@ impl<'a> NodeTypesGenerator<'a> {
         );
 
         // Analyze rule relationships to find choice patterns
-        for (symbol_id, _rules) in &self.grammar.rules {
-            if processed.contains(symbol_id) {
+        for (symbol_id, rules) in &self.grammar.rules {
+            if rules.is_empty() || processed.contains(symbol_id) {
                 continue;
             }
 
             debug_trace!(
                 "Debug: Processing symbol {} with {} rules",
                 symbol_id.0,
-                _rules.len()
+                rules.len()
             );
 
             // Get the rule name
@@ -345,7 +346,7 @@ impl<'a> NodeTypesGenerator<'a> {
                     .externals
                     .iter()
                     .find(|external| external.symbol_id == *id)
-                    .map(|external| external.name.clone())
+                    .map(|external| external.kind_name(self.grammar).to_owned())
                     .unwrap_or_else(|| "external".to_string()),
                 named: !crate::field_schema::is_anonymous_target(self.grammar, symbol),
             },

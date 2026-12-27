@@ -17,6 +17,219 @@ use adze_example::fielded_cardinality_contract::grammar as cardinality;
 use adze_example::fielded_cardinality_contract::repeated_binding;
 use adze_ir::SymbolId;
 
+#[test]
+fn generated_word_and_display_literal_keep_distinct_typed_arms() {
+    use adze_example::fielded_cardinality_contract::shared_word::{self, Choice};
+    let marker = "_/[a-z]+/";
+    for (source, expected) in [
+        (
+            "abc",
+            Choice::Id {
+                value: "abc".into(),
+            },
+        ),
+        (
+            marker,
+            Choice::Marker {
+                value: marker.into(),
+            },
+        ),
+    ] {
+        let document = shared_word::parse_document(source).unwrap();
+        assert!(
+            document.diagnostics().is_empty(),
+            "{:?}",
+            document.diagnostics()
+        );
+        assert_eq!(shared_word::parse(source).unwrap(), expected);
+        assert_eq!(document.ast::<Choice>().unwrap(), expected);
+        let child = kind_named(&document, "Choice")
+            .child_by_field_name("value")
+            .unwrap();
+        assert_eq!(child.byte_range(), 0..source.len());
+        assert_eq!(child.child_count(), 1);
+        assert_eq!(child.child(0).unwrap().utf8_text().unwrap(), source);
+    }
+}
+
+#[test]
+fn generated_enum_uses_the_wrapper_when_token_kinds_collide() {
+    use adze_example::fielded_cardinality_contract::shared_kind::{self, Choice};
+
+    let prefixed = "!_/[0-9]+/";
+    let expected = Choice::Prefixed((), ());
+    assert_eq!(shared_kind::parse(prefixed).unwrap(), expected);
+    assert_eq!(
+        shared_kind::parse_document(prefixed)
+            .unwrap()
+            .ast::<Choice>()
+            .unwrap(),
+        expected
+    );
+
+    let marker = "_/[0-9]+/";
+    let mut wrappers = Vec::new();
+    for (input, expected) in [
+        ("7", Choice::Number { n: 7 }),
+        (
+            marker,
+            Choice::Marker {
+                text: marker.to_owned(),
+            },
+        ),
+    ] {
+        let document = shared_kind::parse_document(input).unwrap();
+        assert!(
+            document.diagnostics().is_empty(),
+            "{:?}",
+            document.diagnostics()
+        );
+        assert_eq!(shared_kind::parse(input).unwrap(), expected);
+        assert_eq!(document.ast::<Choice>().unwrap(), expected);
+        let parent = kind_named(&document, "Choice");
+        let child = parent.child_by_field_name("value").unwrap();
+        assert_eq!(child.byte_range(), 0..input.len());
+        assert_eq!(child.child_count(), 1);
+        let token = child.child(0).unwrap();
+        assert_eq!(token.utf8_text().unwrap(), input);
+        assert_eq!(token.byte_range(), 0..input.len());
+        wrappers.push(child.grammar_id());
+    }
+    assert_ne!(wrappers[0], wrappers[1]);
+    let overflow = shared_kind::parse_document("256").unwrap();
+    assert!(overflow.diagnostics().is_empty());
+    for result in [overflow.ast::<Choice>(), shared_kind::parse("256")] {
+        assert_overflow(result.unwrap_err());
+    }
+}
+
+fn assert_overflow(errors: Vec<adze::errors::ParseError>) {
+    assert_eq!(errors.len(), 1);
+    assert!(matches!(
+        errors[0].reason,
+        adze::errors::ParseErrorReason::ConversionFailed(_)
+    ));
+    assert_eq!(errors[0].byte_span(), 0..3);
+}
+
+#[test]
+fn generated_enum_keeps_the_selected_wrapper_for_identical_patterns() {
+    use adze_example::fielded_cardinality_contract::shared_regex::{self, Choice};
+
+    let expected = Choice::Prefixed((), ());
+    assert_eq!(shared_regex::parse("!7").unwrap(), expected);
+    assert_eq!(
+        shared_regex::parse_document("!7")
+            .unwrap()
+            .ast::<Choice>()
+            .unwrap(),
+        expected
+    );
+    let document = shared_regex::parse_document("7").unwrap();
+    assert!(document.diagnostics().is_empty());
+    let expected = Choice::Number { n: 7 };
+    assert_eq!(shared_regex::parse("7").unwrap(), expected);
+    assert_eq!(document.ast::<Choice>().unwrap(), expected);
+    let wrapper = kind_named(&document, "Choice")
+        .child_by_field_name("value")
+        .unwrap();
+    assert_eq!(wrapper.child_count(), 1);
+    assert_eq!(wrapper.child(0).unwrap().utf8_text().unwrap(), "7");
+    let overflow = shared_regex::parse_document("256").unwrap();
+    assert!(overflow.diagnostics().is_empty());
+    let again = kind_named(&overflow, "Choice")
+        .child_by_field_name("value")
+        .unwrap();
+    assert_eq!(again.grammar_id(), wrapper.grammar_id());
+    for result in [overflow.ast::<Choice>(), shared_regex::parse("256")] {
+        assert_overflow(result.unwrap_err());
+    }
+}
+
+#[cfg(feature = "glr")]
+#[test]
+fn generated_enum_does_not_lose_its_literal_to_independent_ranked_fields() {
+    use adze_example::fielded_cardinality_contract::shared_literal::{self, Choice, Root};
+    let document = shared_literal::parse_document("xxx").unwrap();
+    assert!(document.diagnostics().is_empty());
+    let direct = shared_literal::parse("xxx").unwrap();
+    assert_eq!(document.ast::<Root>().unwrap(), direct);
+    let wrapper = kind_named(&document, "Choice")
+        .child_by_field_name("value")
+        .unwrap();
+    assert_eq!(wrapper.byte_range(), 0..1);
+    assert_eq!(wrapper.child(0).unwrap().utf8_text().unwrap(), "x");
+    let kind = match direct.choice {
+        Choice::A { .. } => "Choice_A_value",
+        Choice::B { .. } => "Choice_B_value",
+    };
+    assert_eq!(wrapper.kind_name(), Some(kind));
+    assert_eq!(kind_named(&document, "Low").byte_range(), 1..2);
+    assert_eq!(kind_named(&document, "High").byte_range(), 2..3);
+}
+
+#[test]
+fn generated_undelimited_vectors_agree_across_typed_and_document_views() {
+    use adze_example::fielded_cardinality_contract::undelimited::{self, Payload};
+    for (source, expected, text) in [
+        ("[]", vec![], vec![]),
+        ("[42]", vec![Payload::Number(42)], vec!["42"]),
+        (
+            "[9abc10]",
+            vec![
+                Payload::Number(9),
+                Payload::Word("abc".into()),
+                Payload::Number(10),
+            ],
+            vec!["9", "abc", "10"],
+        ),
+    ] {
+        let direct = undelimited::parse(source).unwrap();
+        assert_eq!(direct.items, expected, "{source}");
+        let document = undelimited::parse_document(source).unwrap();
+        assert!(document.diagnostics().is_empty());
+        assert_eq!(document.ast::<undelimited::List>().unwrap(), direct);
+        let owner = kind_named(&document, "List");
+        assert_eq!(edge_texts_with_field(&owner, "item"), text);
+        assert_eq!(document.validate_fields_strict_at(owner.node_id()), Ok(()));
+        let view = document
+            .field_projection_view(owner.node_id(), &["item"])
+            .unwrap();
+        let typed = undelimited::syntax::List::try_cast(&document, owner.node_id())
+            .unwrap()
+            .unwrap();
+        let items = typed.item();
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| item.text().unwrap())
+                .collect::<Vec<_>>(),
+            text
+        );
+        assert_eq!(
+            items.iter().map(SyntaxNode::node_id).collect::<Vec<_>>(),
+            view.nodes("item")
+                .map(|item| item.node_id())
+                .collect::<Vec<_>>()
+        );
+    }
+    let source = "[9abc256]";
+    let document = undelimited::parse_document(source).unwrap();
+    assert!(document.diagnostics().is_empty());
+    for result in [
+        undelimited::parse(source),
+        document.ast::<undelimited::List>(),
+    ] {
+        let errors = result.unwrap_err();
+        assert_eq!(errors.len(), 1);
+        assert!(matches!(
+            errors[0].reason,
+            adze::errors::ParseErrorReason::ConversionFailed(_)
+        ));
+        assert_eq!(errors[0].byte_span(), 5..8);
+    }
+}
+
 fn node<'doc>(document: &'doc AdzeDocument, id: NodeId) -> AdzeNode<'doc> {
     document
         .tree()

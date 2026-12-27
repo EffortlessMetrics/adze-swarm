@@ -465,13 +465,6 @@ owner = "#901"
 note = "Tree storage internals that belong behind the node and document handles."
 
 [[surface]]
-path = "adze::optimizations"
-class = "accidental"
-desired = "not-public"
-owner = "#871"
-note = "Implementation plumbing that became reachable through the crate split."
-
-[[surface]]
 path = "adze::concurrency_caps"
 class = "accidental"
 desired = "not-public"

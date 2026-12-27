@@ -1,0 +1,5 @@
+error: duplicate `#[adze::language]` on `Second`; `First` is already the grammar root. Annotate only one type as the parse entry point
+  --> tests/ui/invalid_grammar_second_root.rs:11:5
+   |
+11 |     #[adze::language]
+   |     ^^^^^^^^^^^^^^^^^

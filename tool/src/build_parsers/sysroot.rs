@@ -2,18 +2,14 @@
 
 use std::{io::Write, path::Path};
 
-pub(crate) fn write_wasm_sysroot_if_needed(dir: &Path) -> std::path::PathBuf {
+pub(super) fn write_wasm_sysroot_if_needed(dir: &Path) -> anyhow::Result<std::path::PathBuf> {
+    use anyhow::Context;
     let sysroot_dir = dir.join("sysroot");
     let target = std::env::var("TARGET").unwrap_or_else(|_| current_target_fallback());
 
     if should_emit_wasm_sysroot(&target) {
-        if let Err(error) = std::fs::create_dir_all(&sysroot_dir) {
-            eprintln!(
-                "warning: unable to create wasm sysroot directory {}: {error}",
-                sysroot_dir.display()
-            );
-            return sysroot_dir;
-        }
+        std::fs::create_dir_all(&sysroot_dir)
+            .with_context(|| format!("creating wasm sysroot {}", sysroot_dir.display()))?;
 
         let files = [
             (
@@ -35,16 +31,16 @@ pub(crate) fn write_wasm_sysroot_if_needed(dir: &Path) -> std::path::PathBuf {
         ];
 
         for (name, contents) in files {
-            if let Err(error) = write_sysroot_file(&sysroot_dir, name, contents) {
-                eprintln!(
-                    "warning: unable to write wasm sysroot file {}: {error}",
+            write_sysroot_file(&sysroot_dir, name, contents).with_context(|| {
+                format!(
+                    "writing wasm sysroot file {}",
                     sysroot_dir.join(name).display()
-                );
-            }
+                )
+            })?;
         }
     }
 
-    sysroot_dir
+    Ok(sysroot_dir)
 }
 
 fn current_target_fallback() -> String {

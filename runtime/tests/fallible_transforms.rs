@@ -10,6 +10,364 @@ fn first_error(errors: &[ParseError]) -> &ParseError {
 }
 
 #[test]
+fn checked_leaf_missing_transform_is_a_structured_failure() {
+    use adze::{Extract, WithLeaf, pure_parser::ParsedNode};
+
+    let node = ParsedNode::builder(1, vec![], 2, 4).build();
+    for (node, span) in [(Some(&node), 2..4), (None, 7..7)] {
+        let error = WithLeaf::<usize>::try_extract(node, b"xxok", 7, None).unwrap_err();
+        assert_eq!(error.byte_span(), span);
+        assert!(matches!(
+            error.reason,
+            ParseErrorReason::ConversionFailed(message) if message.contains("no transform")
+        ));
+    }
+}
+
+#[test]
+fn checked_leaf_rejects_invalid_text_before_an_empty_accepting_transform() {
+    use adze::{Extract, WithLeaf, pure_parser::ParsedNode};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    let transform = |text: &str| {
+        CALLS.fetch_add(1, Ordering::SeqCst);
+        text.to_uppercase()
+    };
+    let node = ParsedNode::builder(1, vec![], 2, 4).build();
+    for source in [b"xx\xff!".as_slice(), b"xxa", "xπx".as_bytes()] {
+        let error =
+            WithLeaf::<String>::try_extract(Some(&node), source, 0, Some(&transform)).unwrap_err();
+        assert_eq!(error.byte_span(), 2..4);
+        assert!(matches!(
+            error.reason,
+            ParseErrorReason::ConversionFailed(_)
+        ));
+        assert_eq!(CALLS.load(Ordering::SeqCst), 0);
+    }
+    for (token, bytes, expected) in [
+        (Some(&node), "xxλ".as_bytes(), "Λ"),
+        (None, b"".as_slice(), ""),
+    ] {
+        assert_eq!(
+            WithLeaf::<String>::try_extract(token, bytes, 2, Some(&transform)).unwrap(),
+            expected
+        );
+    }
+    assert_eq!(CALLS.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn checked_leaf_string_rejects_invalid_text_without_changing_infallible_defaults() {
+    use adze::{Extract, pure_parser::ParsedNode};
+    let node = ParsedNode::builder(1, vec![], 1, 3).build();
+    for source in [b"x\xff!".as_slice(), b"xx"] {
+        assert_eq!(String::extract(Some(&node), source, 0, None), "");
+        let error = String::try_extract(Some(&node), source, 0, None).unwrap_err();
+        assert_eq!(error.byte_span(), 1..3);
+        assert!(matches!(
+            error.reason,
+            ParseErrorReason::ConversionFailed(_)
+        ));
+    }
+    assert_eq!(String::try_extract(None, b"", 9, None).unwrap(), "");
+    assert_eq!(
+        String::try_extract(Some(&node), "xπ".as_bytes(), 0, None).unwrap(),
+        "π"
+    );
+}
+
+#[test]
+fn checked_leaf_trivia_may_shorten_but_never_extend_a_token() {
+    use adze::{Extract, WithLeaf, WithTryLeaf, pure_parser::ParsedNode};
+    let extra = |start, end| {
+        ParsedNode::builder(2, vec![], start, end)
+            .is_extra(true)
+            .build()
+    };
+    let node = ParsedNode::builder(1, vec![extra(2, 3)], 1, 3).build();
+    assert_eq!(
+        String::try_extract(Some(&node), b"xa ", 0, None).unwrap(),
+        "a"
+    );
+    assert_eq!(
+        WithLeaf::<usize>::try_extract(Some(&node), b"xa ", 0, Some(&str::len)).unwrap(),
+        1
+    );
+
+    // The child is outside its token. An unrelated following byte cannot
+    // become part of a conversion merely because the source contains it.
+    for outside in [extra(3, 4), extra(0, 1)] {
+        let node = ParsedNode::builder(1, vec![outside], 1, 2).build();
+        let source = b"xab ";
+        for error in [
+            String::try_extract(Some(&node), source, 0, None).unwrap_err(),
+            WithLeaf::<usize>::try_extract(Some(&node), source, 0, Some(&str::len)).unwrap_err(),
+            WithTryLeaf::<usize>::try_extract(Some(&node), source, 0, Some(&|s| Ok(s.len())))
+                .unwrap_err(),
+        ] {
+            assert_eq!(error.byte_span(), 1..2);
+            assert!(matches!(
+                error.reason,
+                ParseErrorReason::ConversionFailed(_)
+            ));
+        }
+    }
+}
+
+#[test]
+fn checked_leaf_requires_a_complete_ordered_trivia_suffix() {
+    use adze::{Extract, WithLeaf, WithTryLeaf, pure_parser::ParsedNode};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    let observed = |s: &str| {
+        CALLS.fetch_add(1, Ordering::SeqCst);
+        s.len()
+    };
+    let extra = |start, end| {
+        ParsedNode::builder(2, vec![], start, end)
+            .is_extra(true)
+            .build()
+    };
+    for (bytes, extras) in [
+        (b"xa\xff".as_slice(), vec![extra(2, 4)]),
+        (b"xa\xff".as_slice(), vec![extra(2, 1)]),
+        (b"xa \xff".as_slice(), vec![extra(2, 3)]),
+        (b"xa \xff ".as_slice(), vec![extra(2, 3), extra(4, 5)]),
+        (b"xa  ".as_slice(), vec![extra(2, 3), extra(3, 5)]),
+        (b"xa  ".as_slice(), vec![extra(2, 4), extra(3, 4)]),
+        (b"xa  ".as_slice(), vec![extra(3, 4), extra(2, 3)]),
+        (
+            b"xa  ".as_slice(),
+            vec![extra(2, 4), ParsedNode::builder(3, vec![], 3, 4).build()],
+        ),
+        (
+            b"xa  ".as_slice(),
+            vec![ParsedNode::builder(3, vec![], 1, 3).build(), extra(2, 4)],
+        ),
+    ] {
+        let node = ParsedNode::builder(1, extras, 1, bytes.len()).build();
+        let ordinary = WithLeaf::<usize>::try_extract(Some(&node), bytes, 0, Some(&observed));
+        let fallible = WithTryLeaf::<usize>::try_extract(
+            Some(&node),
+            bytes,
+            0,
+            Some(&|s| {
+                CALLS.fetch_add(1, Ordering::SeqCst);
+                Ok(s.len())
+            }),
+        );
+        assert_eq!(CALLS.load(Ordering::SeqCst), 0);
+        for error in [
+            ordinary.unwrap_err(),
+            fallible.unwrap_err(),
+            String::try_extract(Some(&node), bytes, 0, None).unwrap_err(),
+        ] {
+            assert_eq!(error.byte_span(), 1..bytes.len());
+            assert!(matches!(
+                error.reason,
+                ParseErrorReason::ConversionFailed(_)
+            ));
+        }
+    }
+    let node = ParsedNode::builder(1, vec![extra(3, 4), extra(4, 6)], 1, 6).build();
+    assert_eq!(
+        String::try_extract(Some(&node), "xλ \r\n".as_bytes(), 0, None).unwrap(),
+        "λ"
+    );
+    assert_eq!(
+        WithLeaf::<usize>::try_extract(Some(&node), "xλ \r\n".as_bytes(), 0, Some(&observed))
+            .unwrap(),
+        2
+    );
+    assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn checked_leaf_generated_ordinary_transform_uses_the_actual_node_range() {
+    use adze::{Extract, pure_parser::ParsedNode};
+    use adze_example::typed_ast_contract::string_atom::{self, Atom};
+    struct Root(ParsedNode);
+    impl Extract<Self> for Root {
+        type LeafFn = ();
+        fn extract(node: Option<&ParsedNode>, _: &[u8], _: usize, _: Option<&()>) -> Self {
+            Self(node.unwrap().clone())
+        }
+    }
+
+    for (input, expected) in [
+        ("hello", Atom::Text(1, "hello".into())),
+        (
+            "@",
+            Atom::Label {
+                tag: 2,
+                title: "@".into(),
+            },
+        ),
+    ] {
+        assert_eq!(string_atom::parse(input).unwrap(), expected);
+        let document = string_atom::parse_document(input).unwrap();
+        assert_eq!(document.ast::<Atom>().unwrap(), expected);
+        let Root(node) = document.ast::<Root>().unwrap();
+        assert_eq!(
+            Atom::try_extract(Some(&node), input.as_bytes(), 0, None).unwrap(),
+            expected
+        );
+        for bytes in [vec![0xff; input.len()], Vec::new()] {
+            let error = Atom::try_extract(Some(&node), &bytes, 0, None).unwrap_err();
+            assert_eq!(error.byte_span(), 0..input.len());
+            assert!(matches!(
+                error.reason,
+                ParseErrorReason::ConversionFailed(_)
+            ));
+        }
+        assert_eq!(document.ast::<Atom>().unwrap(), expected);
+    }
+}
+
+#[test]
+fn implicit_primitive_leaf_compatibility_and_bad_bytes() {
+    use adze::Extract;
+    use adze::pure_parser::ParsedNode;
+
+    let node = ParsedNode::builder(1, vec![], 1, 4).build();
+    assert_eq!(
+        <u8 as Extract<u8>>::extract(Some(&node), b"x256", 0, None),
+        0
+    );
+    for source in [b"x256".as_slice(), b"x\xff\xff\xff", b"x1"] {
+        let error = <u8 as Extract<u8>>::try_extract(Some(&node), source, 0, None).unwrap_err();
+        assert_eq!(error.byte_span(), 1..4);
+        assert!(matches!(
+            error.reason,
+            ParseErrorReason::ConversionFailed(_)
+        ));
+    }
+    assert_eq!(
+        <i8 as Extract<i8>>::try_extract(Some(&node), b"x-42", 0, None).unwrap(),
+        -42
+    );
+    assert_eq!(
+        <f32 as Extract<f32>>::try_extract(Some(&node), b"x1.5", 0, None).unwrap(),
+        1.5
+    );
+    let invalid_float =
+        <f64 as Extract<f64>>::try_extract(Some(&node), b"x1e-", 0, None).unwrap_err();
+    assert_eq!(invalid_float.byte_span(), 1..4);
+    assert!(
+        matches!(invalid_float.reason, ParseErrorReason::ConversionFailed(s) if s.contains("f64"))
+    );
+    let missing = <bool as Extract<bool>>::try_extract(None, b"", 17, None).unwrap_err();
+    assert_eq!(missing.byte_span(), 17..17);
+    assert!(matches!(
+        missing.reason,
+        ParseErrorReason::ConversionFailed(_)
+    ));
+}
+
+#[test]
+fn implicit_primitive_nested_conversion_reports_only_the_token() {
+    #[cfg(all(feature = "glr", feature = "runtime-e2e"))]
+    use adze::glr_streaming_runtime::{TrueGlrParseRoute, last_true_glr_parse_route};
+    use adze_example::fallible_transforms::primitive_binary::{self, Expr};
+
+    let good = "1 + 255 ";
+    let expected = Expr::Binary(
+        Box::new(Expr::Number(1)),
+        "+".into(),
+        Box::new(Expr::Number(255)),
+    );
+    assert_eq!(primitive_binary::parse(good).unwrap(), expected);
+    for digits in ["256".to_owned(), "9".repeat(4096)] {
+        let text = format!("1 +\n{digits}  ");
+        let document = primitive_binary::parse_document(&text).unwrap();
+        assert_eq!(document.outcome(), adze::document::ParseOutcome::Complete);
+        #[cfg(all(feature = "glr", feature = "runtime-e2e"))]
+        assert_eq!(
+            last_true_glr_parse_route(),
+            Some(TrueGlrParseRoute::StreamingDriver)
+        );
+        let direct = primitive_binary::parse(&text).unwrap_err();
+        #[cfg(all(feature = "glr", feature = "runtime-e2e"))]
+        assert_eq!(
+            last_true_glr_parse_route(),
+            Some(TrueGlrParseRoute::StreamingDriver)
+        );
+        let retained = document.ast::<Expr>().unwrap_err();
+        for errors in [direct, retained] {
+            assert_eq!(errors.len(), 1);
+            assert_eq!(errors[0].byte_span(), 4..4 + digits.len());
+            let span = errors[0].source_span(text.as_bytes());
+            assert_eq!((span.start.line, span.start.column), (2, 1));
+            assert_eq!((span.end.line, span.end.column), (2, 1 + digits.len()));
+            assert!(
+                matches!(&errors[0].reason, ParseErrorReason::ConversionFailed(s) if s.contains("u8") && s.len() <= 256)
+            );
+        }
+    }
+    assert_eq!(primitive_binary::parse(good).unwrap(), expected);
+}
+
+#[test]
+fn implicit_primitive_leaves_never_default_on_conversion_failure() {
+    use adze_example::fallible_transforms::primitive::{self, Entry};
+    for (source, count, enabled) in [("λ0false", 0, false), ("λ255true", 255, true)] {
+        let expected = Entry {
+            prefix: "λ".into(),
+            count,
+            enabled,
+        };
+        assert_eq!(primitive::parse(source).unwrap(), expected);
+        let document = primitive::parse_document(source).unwrap();
+        assert!(document.diagnostics().is_empty());
+        assert_eq!(document.ast::<Entry>().unwrap(), expected);
+    }
+    let mut wrong = Vec::new();
+    for (source, bytes, expected_type) in [("λ256true", 2..5, "u8"), ("λ7yes", 3..6, "bool")] {
+        let document = primitive::parse_document(source).unwrap();
+        assert!(document.diagnostics().is_empty());
+        assert_eq!(document.outcome(), adze::document::ParseOutcome::Complete);
+        let direct = primitive::parse(source);
+        let retained = document.ast::<Entry>();
+        let root = document.tree().root();
+        assert_eq!(root.kind_name(), Some("source_file"));
+        let entry = root.child(0).unwrap();
+        assert_eq!(entry.kind_name(), Some("Entry"));
+        let selected = document
+            .ast_from_node::<Entry>(entry.node_id())
+            .map(|ast| ast.into_value());
+        let mut previous = None;
+        for (path, result) in [
+            ("parse", direct),
+            ("ast", retained),
+            ("ast_from_node", selected),
+        ] {
+            let errors = match result {
+                Ok(value) => {
+                    wrong.push(format!("{path}({source:?}) gave {value:?}"));
+                    continue;
+                }
+                Err(errors) => errors,
+            };
+            assert_eq!(errors.len(), 1);
+            assert_eq!(errors[0].byte_span(), bytes);
+            let span = errors[0].source_span(source.as_bytes());
+            assert_eq!((span.start.line, span.start.column), (1, bytes.start + 1));
+            assert_eq!((span.end.line, span.end.column), (1, bytes.end + 1));
+            let ParseErrorReason::ConversionFailed(message) = &errors[0].reason else {
+                panic!("expected conversion error: {:?}", errors[0]);
+            };
+            assert!(message.contains(expected_type), "{message}");
+            if let Some(first) = previous.replace(message.clone()) {
+                assert_eq!(&first, message);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
 fn fallible_transform_valid_and_boundary_values_parse() {
     use adze_example::typed_ast_contract::grammar::Expr;
 

@@ -179,6 +179,137 @@ pub mod streaming_lists {
     }
 }
 
+/// The two leaves consume different strings, but their generated token
+/// kinds are both "_/[0-9]+/". Dispatch must use the selected wrapper.
+#[adze::grammar("shared_leaf_kind")]
+pub mod shared_kind {
+    #[adze::language]
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Choice {
+        Number {
+            #[adze::field("value")]
+            #[adze::leaf(pattern = "[0-9]+", try_transform = |s| s.parse::<u8>())]
+            n: u8,
+        },
+        Marker {
+            #[adze::field("value")]
+            #[adze::leaf(text = "_/[0-9]+/", transform = |s| s.to_owned())]
+            text: String,
+        },
+        // This separately ranked sequence cannot compete with a bare value.
+        #[adze::prec_left(1)]
+        Prefixed(
+            #[adze::leaf(text = "!")] (),
+            #[adze::leaf(text = "_/[0-9]+/")] (),
+        ),
+    }
+}
+
+/// The designated word must remain lexical even though its displayed
+/// kind is also the literal accepted by Marker.
+#[adze::grammar("shared_word")]
+pub mod shared_word {
+    #[adze::language]
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Choice {
+        Id {
+            #[adze::word]
+            #[adze::leaf(pattern = "[a-z]+", transform = |s| s.to_owned())]
+            value: String,
+        },
+        Marker {
+            #[adze::leaf(text = "_/[a-z]+/", transform = |s| s.to_owned())]
+            value: String,
+        },
+    }
+}
+
+/// The same regex with different conversions. A failed conversion of
+/// the selected number must not fall through to the text alternative.
+#[adze::grammar("shared_regex")]
+pub mod shared_regex {
+    #[adze::language]
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Choice {
+        Number {
+            #[adze::field("value")]
+            #[adze::leaf(pattern = "[0-9]+", try_transform = |s| s.parse::<u8>())]
+            n: u8,
+        },
+        Word {
+            #[adze::field("value")]
+            #[adze::leaf(pattern = "[0-9]+", transform = |s| s.to_owned())]
+            word: String,
+        },
+        #[adze::prec_left(1)]
+        Prefixed(
+            #[adze::leaf(text = "!")] (),
+            #[adze::leaf(pattern = "[0-9]+")] (),
+        ),
+    }
+}
+
+/// Single-field conversions can share a literal with separately ranked
+/// owners that run after the choice. Their reductions never compete.
+#[adze::grammar("shared_literal_roles")]
+pub mod shared_literal {
+    #[adze::language]
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Root {
+        pub choice: Choice,
+        pub low: Low,
+        pub high: High,
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Choice {
+        A {
+            #[adze::leaf(text = "x")]
+            value: (),
+        },
+        B {
+            #[adze::leaf(text = "x")]
+            value: (),
+        },
+    }
+
+    #[adze::prec_left(1)]
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Low {
+        #[adze::leaf(text = "x")]
+        pub token: (),
+    }
+
+    #[adze::prec_left(2)]
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct High {
+        #[adze::leaf(text = "x")]
+        pub token: (),
+    }
+}
+
+/// A named vector without a delimiter must preserve the same zero, one and
+/// many item semantics as the delimited list above.
+#[adze::grammar("undelimited_fielded_vector")]
+pub mod undelimited {
+    #[adze::language]
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct List {
+        #[adze::leaf(text = "[")]
+        pub open: (),
+        #[adze::field("item")]
+        pub items: Vec<Payload>,
+        #[adze::leaf(text = "]")]
+        pub close: (),
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Payload {
+        Number(#[adze::leaf(pattern = "[0-9]+", try_transform = |value| value.parse::<u8>())] u8),
+        Word(#[adze::leaf(pattern = "[a-z]+", transform = |value| value.to_owned())] String),
+    }
+}
+
 /// One field bound twice in one alternative: mandatory number, optional word.
 #[adze::grammar("fielded_repeated_binding_contract")]
 pub mod repeated_binding {

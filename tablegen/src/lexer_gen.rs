@@ -413,9 +413,16 @@ fn build_mode_candidates(
         return Ok(BTreeMap::from([(0, unfiltered)]));
     }
 
+    // The automaton has a self-shift on the declared extra. When the
+    // declaration is a nonterminal wrapper, the lexer emits its leaves.
+    let extras: Vec<_> = crate::lexical_abi::extra_tokens(grammar)?
+        .into_iter()
+        .filter_map(|id| symbol_to_index.get(&id).copied())
+        .collect();
     let word = all_candidates.iter().find(|candidate| candidate.is_word);
     let mut modes = BTreeMap::new();
-    for (lex_state, columns) in eligibility {
+    for (lex_state, mut columns) in eligibility {
+        columns.extend(&extras);
         let mode_candidates = all_candidates
             .iter()
             .filter(|candidate| columns.contains(&(candidate.symbol_index as usize)))
@@ -474,11 +481,34 @@ fn collect_candidates(
 /// Crate builders can check all modules before replacing the first output.
 /// Actual emission uses the same lowering and repeats the check on final IR.
 pub fn validate_lexer(grammar: &Grammar) -> crate::Result<()> {
+    validated_extras(grammar).map(|_| ())
+}
+
+/// Prepare the grammar before constructing a native automaton. External
+/// scanner masks are derived from shifts, which the automaton adds only for
+/// explicit extras. Keep the wrapper and also register each external leaf.
+#[doc(hidden)]
+pub fn prepare_native_lexer(grammar: &mut Grammar) -> crate::Result<()> {
+    let extras = validated_extras(grammar)?;
+    for external in &grammar.externals {
+        let id = external.symbol_id;
+        if extras.contains(&id) && !grammar.extras.contains(&id) {
+            grammar.extras.push(id);
+        }
+    }
+    Ok(())
+}
+
+fn validated_extras(
+    grammar: &Grammar,
+) -> crate::Result<std::collections::BTreeSet<adze_ir::SymbolId>> {
+    crate::lexical_abi::check_scanner_slots(grammar)?;
+    let extras = crate::lexical_abi::extra_tokens(grammar)?;
     let word = word_terminal(grammar);
     for (id, token) in &grammar.tokens {
         checked_candidate(grammar, token, word == Some(*id))?;
     }
-    Ok(())
+    Ok(extras)
 }
 
 fn checked_candidate(

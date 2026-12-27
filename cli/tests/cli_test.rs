@@ -318,6 +318,10 @@ fn test_init_generates_buildable_project() {
     assert!(project_dir.join("tests/parse.rs").exists());
     assert!(project_dir.join("examples/parse.rs").exists());
 
+    let build = std::fs::read_to_string(project_dir.join("build.rs")).expect("generated build.rs");
+    assert!(build.contains("adze_tool::try_build_parsers("));
+    assert!(!build.contains("adze_tool::build_parsers("));
+
     let status = Command::new("cargo")
         .arg("test")
         .current_dir(&project_dir)
@@ -1473,6 +1477,8 @@ fn test_parse_document_projection_modes_emit_schema_envelopes() {
 
 #[path = "support/streaming_recovery.rs"]
 mod streaming_recovery;
+#[path = "support/tree_diagnostics.rs"]
+mod tree_diagnostics;
 
 #[test]
 fn parse_document_json_modes_emit_recovery_diagnostics() {
@@ -1544,12 +1550,18 @@ fn parse_projection(
         .arg(mode)
         .assert()
         .success()
+        .stderr(predicate::str::contains("Parse failed,").not())
+        .stderr(predicate::str::contains("Parse recovered,").not())
         .get_output()
         .stdout
         .clone();
 
-    serde_json::from_slice(&output)
-        .unwrap_or_else(|err| panic!("{mode} output should be JSON: {err}"))
+    let projection = serde_json::from_slice(&output)
+        .unwrap_or_else(|err| panic!("{mode} output should be JSON: {err}"));
+    if mode == "document-json" {
+        tree_diagnostics::check(project, grammar, input, &projection);
+    }
+    projection
 }
 
 fn assert_bad_input_diagnostic(diagnostic: &serde_json::Value) {
@@ -1944,6 +1956,45 @@ fn test_parse_dynamic_rejected_before_loading_any_library() {
         .stderr(predicate::str::contains("no grammar library was loaded"))
         .stderr(predicate::str::contains("currently unimplemented").not())
         .stderr(predicate::str::contains("dynamic grammar not found").not());
+}
+
+#[test]
+fn test_parse_dynamic_refusal_ignores_paths_symbol_and_format() {
+    // Nothing named here exists. A refusal that inspected a path, or tried to
+    // open a library, would report that path instead of the capability.
+    let temp = tempfile::tempdir().expect("tempdir");
+    let missing_library = temp.path().join("libmissing.so");
+    let missing_input = temp.path().join("missing.txt");
+    // Written out here, not read from the binary's source or the guide.
+    let expected = "Error: Dynamic parse mode is unavailable: `adze parse --dynamic` is not implemented and no grammar library was loaded. Parse statically with `adze parse <grammar.rs> <input>` instead.\n";
+    for extra in [
+        &[][..],
+        &["--symbol", "tree_sitter_missing"][..],
+        &["--format", "document-json"][..],
+    ] {
+        let output = cargo_bin_cmd!("adze")
+            .arg("parse")
+            .arg(&missing_library)
+            .arg(&missing_input)
+            .arg("--dynamic")
+            .args(extra)
+            // The comparison below is byte-exact, so the child must not
+            // inherit settings that add log lines, a backtrace or color.
+            .env("RUST_LOG", "off")
+            .env("RUST_BACKTRACE", "0")
+            .env("RUST_LIB_BACKTRACE", "0")
+            .env("NO_COLOR", "1")
+            .env("CLICOLOR", "0")
+            .env_remove("CLICOLOR_FORCE")
+            .env_remove("FORCE_COLOR")
+            .output()
+            .expect("run adze");
+        assert_eq!(output.status.code(), Some(1), "{extra:?}");
+        assert!(output.stdout.is_empty(), "{extra:?}");
+        let stderr = String::from_utf8(output.stderr).expect("utf8 stderr");
+        // The whole stream: no path, symbol, loader error or second message.
+        assert_eq!(stderr.replace("\r\n", "\n"), expected, "{extra:?}");
+    }
 }
 
 #[test]

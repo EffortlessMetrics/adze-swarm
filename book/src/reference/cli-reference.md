@@ -181,7 +181,7 @@ representations through the generated grammar's document path:
 
 | Format | Output |
 | --- | --- |
-| `tree` (default) | Indented selected tree with node kinds and byte ranges. |
+| `tree` (default) | Indented selected tree on stdout. Parse problems appear on stderr with byte ranges, one-based lines and one-based byte columns. |
 | `sexp` | Selected-tree S-expression. |
 | `dot` | Selected-tree Graphviz graph. |
 | `json`, `document-json` | Full document JSON (`adze.document.v1`). |

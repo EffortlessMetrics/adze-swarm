@@ -94,7 +94,6 @@ dependencies = [
  "env_logger",
  "insta",
  "libc",
- "libloading",
  "log",
  "notify",
  "predicates",

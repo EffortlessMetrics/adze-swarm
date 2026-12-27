@@ -9,6 +9,27 @@ pub mod syntax;
 
 pub use syntax::*;
 
+/// Per-grammar Cargo marker shared by the C generator and macro.
+///
+/// Hex retains case on hosts with case-insensitive environment keys and
+/// keeps arbitrary grammar text out of Cargo build-script directives.
+#[doc(hidden)]
+pub fn generated_c_wrapper_key(name: &str) -> String {
+    use std::fmt::Write;
+    let mut key = String::from("ADZE_C_WRAPPER_V1_");
+    for byte in name.bytes() {
+        // Appending to a String cannot fail.
+        let _ = write!(key, "{byte:02X}");
+    }
+    key
+}
+
+#[test]
+fn generated_c_wrapper_keys_preserve_identity() {
+    assert_eq!(generated_c_wrapper_key("aAλ"), "ADZE_C_WRAPPER_V1_6141CEBB");
+    assert_ne!(generated_c_wrapper_key("a"), generated_c_wrapper_key("A"));
+}
+
 /// Canonical public token-kind name for an inline regex leaf.
 ///
 /// Generation and typed extraction share this name so dispatch follows the

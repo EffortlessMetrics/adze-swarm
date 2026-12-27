@@ -9,7 +9,7 @@ use adze_ir::{Grammar, GrammarError, SymbolId};
 pub(crate) fn analysis_start_symbol(grammar: &Grammar) -> Option<SymbolId> {
     match grammar.explicit_start_symbol() {
         Some(_) => grammar.start_symbol(),
-        None => grammar.rules.keys().next().copied(),
+        None => grammar.all_rules().next().map(|rule| rule.lhs),
     }
 }
 

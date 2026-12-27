@@ -1,23 +1,28 @@
-//! Test case: Valid simple grammar should compile
-
-#[adze::grammar("arithmetic")]
-#[adze::language]
-pub struct Arithmetic {
-    pub expr: Expr,
+// Compiled and executed with the actual runtime and generated parser by
+// pattern_leaf_native. This is the corrected single-root declaration.
+#[adze::grammar("policy")]
+pub mod policy {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub enum Decision {
+        #[adze::leaf(text = "go")]
+        Go,
+        #[adze::leaf(text = "stop")]
+        Stop,
+    }
 }
 
-#[derive(Debug)]
-pub enum Expr {
-    #[adze::leaf(text = r"[0-9]+")]
-    Number(String),
+#[test]
+fn corrected_annotation_selects_the_expected_root() {
+    use adze::document::ParseOutcome;
+    use policy::Decision;
 
-    #[adze::prec_left(1)]
-    Add(Box<Expr>, #[adze::leaf(text = "+")] (), Box<Expr>),
-
-    #[adze::prec_left(2)]
-    Mul(Box<Expr>, #[adze::leaf(text = "*")] (), Box<Expr>),
-}
-
-fn main() {
-    // This should compile successfully
+    for (input, expected) in [("go", Decision::Go), ("stop", Decision::Stop)] {
+        assert_eq!(policy::parse(input).unwrap(), expected);
+        let document = policy::parse_document(input).unwrap();
+        assert_eq!(document.outcome(), ParseOutcome::Complete);
+        assert!(document.diagnostics().is_empty());
+        assert_eq!(document.ast::<Decision>().unwrap(), expected);
+    }
+    assert!(policy::parse("go!").is_err());
 }

@@ -8,15 +8,15 @@ claim_boundary = "Decode native metadata once in the resolved public symbol name
 non_goals = ["No changes to the ABI layout, grammar emitter, external scanner behavior, engine selection or support tiers. Native rule rows do not encode arbitrary right-hand-side symbol sequences."]
 return_conditions = ["Replay the generated Python grammar, both public decoders, sparse symbols and shared production controls after modifying symbol metadata, field rows, normalization or syntax rule mapping."]
 owned_seams = [
-    "runtime/src/decoder.rs",
     "runtime/src/decoder/externals.rs",
     "runtime/src/decoder/fields.rs",
     "runtime/src/decoder/symbols.rs",
     "runtime/tests/decoder_regression.rs",
     "runtime/tests/tablegen_abi_decode_roundtrip.rs",
-    "grammars/python/tests/decoder_ir.rs",
 ]
 shared_seams = [
+    "grammars/python/tests/decoder_ir.rs",
+    "runtime/src/decoder.rs",
     ".allow/spec-system/slices/adze-1060-streaming-rule-transport-v1.toml",
     "runtime/src/decoder/parse_table.rs",
     "runtime/src/decoder/productions.rs",

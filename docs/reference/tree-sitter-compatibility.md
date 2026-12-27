@@ -26,15 +26,17 @@ Use the compatibility adapter when existing tooling expects Tree-sitter-shaped
 `grammar::parse()` for typed Rust values or `grammar::parse_document()` for
 document facts.
 
-Enable `pure-rust` and `ts-compat` for the generated-language examples below.
-Build the compatibility language from the same grammar used to parse the
-source:
+Enable `ts-compat` for the generated-language examples below. It includes
+`pure-rust`. Use the descriptor and start identity from the same generated
+module. The constructor checks the versions, language pairing, field
+metadata and start symbols before it returns a language.
 
 ```rust
-let language = std::sync::Arc::new(adze::ts_compat::Language::from_ts_language(
-    "my_grammar",
-    grammar::language(),
-));
+let language = std::sync::Arc::new(adze::ts_compat::Language::from_generated(
+    grammar::GRAMMAR_NAME,
+    &grammar::LANGUAGE_DESCRIPTOR_V2,
+    &grammar::START_IDENTITY,
+)?);
 ```
 
 Use `ts_compat::Parser` to parse source directly into a Tree-sitter-shaped
@@ -49,7 +51,15 @@ if let Some(tree) = parser.parse(source, None) {
 }
 ```
 
-Passing an old tree to `Parser::parse` does not enable incremental reuse.
+Passing an old tree to `Parser::parse` starts a fresh parse. A returned tree
+can contain errors. Inspect `tree.has_errors()` before treating it as clean.
+
+`Language::from_ts_language` remains available for older modules that
+expose only a raw table. That table supports native lexing but lacks the
+generated start identity and field projection. For example, a repeated
+`entries` field may expose an internal list helper in a direct parse.
+The raw table can also produce placeholder names in `node_types_json()`.
+Regenerate the grammar and use `from_generated` for projected fields.
 
 Use `Tree::from_document` when the application already has the native document
 and wants a compatibility view over the same parse truth:
@@ -123,6 +133,63 @@ subset:
 | S-expression | named-node S-expression output using alias-visible identity |
 | Language metadata | field-name/id lookup and node-kind metadata lookup |
 
+### Generated compatibility matrix
+
+[`ts_compat_upstream_differential`](../../runtime/tests/ts_compat_upstream_differential.rs)
+compares three ways to inspect the same source. It creates a view over a
+native document, parses directly with a generated language and parses again
+with an old tree. It compares the selected nodes and edges recursively,
+including parent and sibling navigation, field IDs, cursor order, flags
+and UTF-8 byte columns. The JSON cases also run the installed
+`tree-sitter-json` grammar independently on the original input.
+
+| Input or capability | Checked behavior | Difference or limit |
+| --- | --- | --- |
+| Empty object, equal entries and multiline Unicode keys | Entry order, key/value ranges, fields, punctuation, named descendants, navigation and typed values | Adze retains whitespace extras and anonymous key/value leaves. Upstream uses named string and number nodes. Each grammar has its own expected S-expression. |
+| Missing brace and invalid value | Diagnostic spans, missing/error flags and the corresponding upstream position | Adze's failed tree exposes its first diagnostic as a child. Upstream keeps more of the object. |
+| A block comment after a number | Upstream reports a named comment extra. Adze reports recovery and refuses typed extraction. | The example Adze grammar does not admit JSON comments. |
+| Arithmetic and a reduce/reduce ambiguity | Native typed precedence and the selected GLR alternative agree with the adapter. | These are Adze comparisons. The compatibility view exposes one winner. |
+| Generated node types | `Object.entries` is optional and repeated. `Entry` targets and unfielded children use the generated schema. | Metadata is advisory. Aliases can affect selected nodes without creating new node-type rows. |
+
+### Comparing independent generated parsers
+
+From the workspace root, use a C11 compiler and fetch the locked dependencies
+for the host before the first run. The downstream Cargo commands run offline.
+
+```sh
+cargo fetch --locked --target host-tuple
+cargo test --locked -p adze-tool --test native_start_identity -- --nocapture
+```
+
+The downstream crate first runs its ordinary and GLR tests.
+The `selected-trees` configuration also builds two upstream C parsers from
+independent grammar definitions. Each receives the same input bytes as Adze.
+For each Adze result, the test checks the document, its projected tree and a
+fresh direct compatibility parse. No parser consumes the other parser's tree.
+
+| Inputs | Agreement | Observed differences |
+| --- | --- | --- |
+| `x`, `y`, `x+y`, `y+x` | Both Adze declaration orders and upstream agree on the named S-expression, field labels, ranges and visible aliases `sum` and `source_file`. | Adze keeps the grammar names `letter_x` and `letter_y`. The upstream generator uses the visible names for these single-use aliases. Both distinguish the original IDs from the visible IDs. The anonymous operator is called `plus` in Adze and `+` upstream. |
+| `x+y+x`, `y+x+y` | Both parsers accept each ambiguous sum. Adze reports one ambiguity. | Adze groups the right pair in either declaration order. Upstream groups the left pair. |
+| Imported `!x` and `!xxx` | Both yield `(entry)`. | Adze exposes the immediate run of `x` as one anonymous child. Upstream hides it. |
+| `!xxxλ`, `! x`, `!` | Both signal errors. The first two faults span bytes `4..6` and `1..2`. | Upstream nests an unexpected character in the first two error nodes. At end of input Adze marks a missing child at `1..1` and upstream marks the whole input as an error. |
+
+The two query engines select the same letters using different patterns.
+For `x+y+x`, Tree-sitter captures the displayed child with
+`(sum char_x: (sum) @part)`. Adze checks parenthesized kinds against the
+grammar. It rejects `sum` as a target of `char_x`, and the terminal
+`letter_x` is anonymous. Use `(sum @part "x")` and read `char_x` from the
+captured owner. Both routes select bytes `0..1` and `4..5`. The test also
+checks `char_y`, reversed inputs and a missing letter.
+
+Both query engines can capture the named `left` and `right` operands of
+the outer sum directly. The ranges reflect the chosen grouping. For
+`x+y+x` the left operand spans `0..1` in Adze and `0..3` upstream.
+
+The sum grammar uses the Adze IR directly. Only the immediate-token grammar
+uses the JavaScript importer. These cases do not establish general support for
+importing aliases or a shared ambiguity policy.
+
 ### Where Broader Coverage Is Needed
 
 These surfaces have targeted tests, but still need broader
@@ -130,7 +197,7 @@ fixture and imported-grammar proof before promotion:
 
 - alias-visible identity across all generated parser paths;
 - selected-tree error and missing-node projection for recovered generated input;
-- node-types metadata generated from the same language schema;
+- node-types metadata for additional generated and imported grammars;
 - GLR selected-tree determinism for a broader conflict matrix;
 - parity against imported grammar fixtures beyond the current smoke/canary set.
 
@@ -166,6 +233,7 @@ Representative selected-tree proof is tracked in
 [`SUPPORT_TIERS.md`](../status/SUPPORT_TIERS.md). The main local canaries are:
 
 ```bash
+bash scripts/check-selected-trees.sh
 cargo test -p adze --features "pure-rust,glr,ts-compat" --test ts_compat_selected_tree -- --nocapture
 cargo test -p adze --features "pure-rust,ts-compat" --test ts_compat_tree_children -- --nocapture
 cargo test -p adze --features "pure-rust,ts-compat" --test ts_compat_tree_cursor -- --nocapture
@@ -277,6 +345,13 @@ node-types alias behavior without updating that contract and its canaries.
 `node-types.json` projection generated from the language grammar metadata. The
 current projection covers generated node kinds and field metadata, but it is not
 full Tree-sitter parity.
+
+`Language::from_generated` takes field cardinality, child and subtype facts
+from the same descriptor as the document parser. Target names come from
+the generated language's symbol table. For example, an anonymous terminal
+called `minus` that matches `-` appears as `minus` in this view. The build-time
+file can instead use the literal `-` because the generator has the original
+token patterns. The raw ABI alone cannot recover that spelling.
 
 Alias-visible node-types remain intentionally future work. Current alias
 metadata can be preserved at the table/native identity layers while

@@ -4,7 +4,7 @@ generation = 1
 source_issue = "issue:1138"
 design_reference = "ADZE-SPEC-0012#installed-first-use"
 change_class = "behavior_change"
-claim_boundary = "Exercise typed policy values, syntax documents and the shared edit, break and repair cases against the offline candidate packages."
+claim_boundary = "Exercise typed policy values, syntax documents with ordered direct target fields and the shared edit, break and repair cases against the offline candidate packages."
 non_goals = ["No change to the sample grammar, runtime, installed CLI behavior, release qualification or support tiers."]
 return_conditions = ["Recheck sample inputs, command selection, version-only dependencies and failure evidence if the shared oracle, installed CLI or package set changes."]
 owned_seams = [
@@ -37,6 +37,10 @@ requirement_generation = 1
 
 [[requirement_delta]]
 requirement_id = "ADZE-SPEC-0001#production-dependency-closure"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0004#typed-field-projection"
 requirement_generation = 1
 
 [implementation_claim]

@@ -1,0 +1,34 @@
+schema_version = "2.0"
+id = "adze.slice.880.installed-comparison.v1"
+generation = 2
+source_issue = "issue:880"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "Exercise a standalone starter under a separate Cargo workspace on a quoted path. Retain its parent manifest. Compare the two native jobs for package origins, toolchains, Cargo roots, generated values, LF and CRLF grammar edits, source locations of edit failures and document semantics."
+non_goals = ["No invocation of downloaded code by the comparator, qualification grant, trigger or job change, support promotion or publication."]
+return_conditions = ["Recheck the two upload layouts, recorded commands, selected graph and semantic oracles when a producer changes.", "Check the physical grammar bytes and derive the missing operand position again if the starter or edit sequence changes."]
+owned_seams = [
+    "scripts/compare-installed-starters.py",
+    "scripts/test_compare_installed_starters.py",
+    "docs/release/compare-installed-starters.md",
+]
+shared_seams = [
+    "scripts/check-installed-starter.py",
+    "scripts/test_installed_starter.py",
+    "scripts/fixtures/package-starter/README.md",
+    ".github/workflows/local-release-receipt.yml",
+]
+forbidden_seams = ["docs/status/SUPPORT_TIERS.md", "policy/release-graph.toml", "xtask/src/local_release_predicates.rs"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
