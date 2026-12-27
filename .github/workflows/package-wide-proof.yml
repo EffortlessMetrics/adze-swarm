@@ -76,6 +76,16 @@ jobs:
                   raise SystemExit(f"Row {row} has an empty or changed log")
           PY
 
+      - name: Show the end of the failing command's log
+        if: ${{ failure() && steps.proof.outcome == 'failure' }}
+        shell: bash
+        run: |
+          last=$(ls -d "$RUNNER_TEMP"/package-wide/*/ 2>/dev/null | tail -n 1)
+          if [ -n "$last" ] && [ -f "$last/raw-output.log" ]; then
+            echo "$last"
+            tail -n 120 "$last/raw-output.log"
+          fi
+
       - name: Upload package-wide evidence
         if: ${{ !cancelled() && steps.proof.outcome != 'skipped' }}
         uses: actions/upload-artifact@v7.0.0
