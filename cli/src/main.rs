@@ -1258,7 +1258,7 @@ fn run_static_parse_runner(
         grammar: &grammar,
         module: &selected.module,
         package: &selected.package,
-        cargo_toml: parse_runner_cargo_toml(&selected.package, library)?,
+        cargo_toml: parse_runner_cargo_toml(&selected.package, &grammar, library)?,
         build_rs: parse_runner_build_rs(&grammar),
         main_rs: parse_runner_main_rs(
             &grammar,
@@ -1368,7 +1368,7 @@ fn run_static_parse_runner_uncached(
         .and_then(|root| runner_build_dir::RunnerBuildDir::claim(&root, spec.package));
     let (cargo_toml, main_rs) = match &build_dir {
         Some(build_dir) => (
-            parse_runner_cargo_toml(build_dir.package(), library)?,
+            parse_runner_cargo_toml(build_dir.package(), spec.grammar, library)?,
             parse_runner_main_rs(
                 spec.grammar,
                 spec.module,
@@ -1810,7 +1810,29 @@ fn absolute_path(path: &Path) -> Result<PathBuf> {
     }
 }
 
-fn parse_runner_cargo_toml(package: &str, library: Option<&Path>) -> Result<String> {
+/// Features of `adze-tool` that a runner for this grammar needs. Only a C
+/// scanner beside the grammar needs a C compiler.
+fn parse_runner_tool_feature(grammar: &Path) -> &'static str {
+    let directory = grammar.parent().unwrap_or(Path::new(""));
+    let has_scanner = [directory.to_path_buf(), directory.join("scanner")]
+        .iter()
+        .any(|directory| {
+            ["scanner.c", "scanner.cc", "scanner.cpp"]
+                .iter()
+                .any(|name| directory.join(name).is_file())
+        });
+    if has_scanner {
+        "build_parsers"
+    } else {
+        "pure_rust_parsers"
+    }
+}
+
+fn parse_runner_cargo_toml(
+    package: &str,
+    grammar: &Path,
+    library: Option<&Path>,
+) -> Result<String> {
     // As the root of its own library, the grammar file and its modules can use
     // `crate::` paths as they do in the author's crate.
     let library = library.map_or_else(String::new, |grammar| {
@@ -1835,8 +1857,10 @@ fn parse_runner_cargo_toml(package: &str, library: Option<&Path>) -> Result<Stri
         format!("version = \"{version}\"")
     };
 
-    // The runner always requires a Rust parser, so leave out the C backend and
-    // the `adze-gen` command. Resolver 1 gives the build script and the runner
+    let tool_feature = parse_runner_tool_feature(grammar);
+
+    // The runner always requires a Rust parser, so leave out the C backend,
+    // unless the grammar has a C scanner, and the `adze-gen` command. Resolver 1 gives the build script and the runner
     // one set of features, so Cargo compiles the packages they share once.
     Ok(format!(
         r#"[package]
@@ -1851,7 +1875,7 @@ adze = {adze_dependency}
 serde_json = {{ version = "1", features = ["raw_value"] }}
 
 [build-dependencies]
-adze-tool = {{ {tool_dependency}, default-features = false, features = ["pure_rust_parsers"] }}
+adze-tool = {{ {tool_dependency}, default-features = false, features = ["{tool_feature}"] }}
 {library}"#
     ))
 }
