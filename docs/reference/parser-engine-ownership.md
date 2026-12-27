@@ -412,8 +412,11 @@ cargo test --locked -p adze --no-default-features --features pure-rust,glr,incre
 cargo test --locked -p adze-golden-tests --lib --features python-grammar python_
 ```
 
-Only the [three saved Python projections](../../golden-tests/README.md#inspect-python-fixture-coverage)
-are strict goldens. Legacy parse skips do not count as successful parses.
+The [Python fixture guide](../../golden-tests/README.md#inspect-python-fixture-coverage)
+lists the strict goldens and their comparison commands. Legacy parse skips
+do not count as successful parses. Within delimiters, whitespace is a grammar
+extra. For example, at the end of `def foo(\n` the parser expects a closing
+parenthesis or a parameter name.
 
 ## Proof
 

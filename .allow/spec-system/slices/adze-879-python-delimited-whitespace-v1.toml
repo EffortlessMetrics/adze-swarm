@@ -15,14 +15,16 @@ owned_seams = [
 shared_seams = [
     ".allow/spec-system/slices/adze-878-upstream-fixtures-v1.toml",
     ".allow/spec-system/slices/adze-897-python-syntax-dispatch-v1.toml",
+    "docs/reference/parser-engine-ownership.md",
     "golden-tests/README.md",
     "golden-tests/references.py",
     "golden-tests/src/lib.rs",
     "grammars/python/src/lib.rs",
     "grammars/python/tests/syntax_route.rs",
+    "runtime/tests/generated_streaming_modes.rs",
     "scripts/test_golden_references.py",
 ]
-forbidden_seams = ["runtime", "glr-core", "tablegen", "tool", "golden-tests/python/fixtures", "golden-tests/javascript", "golden-tests/go", ".github/workflows", "docs/status/SUPPORT_TIERS.md", "policy"]
+forbidden_seams = ["runtime/src", "glr-core", "tablegen", "tool", "golden-tests/python/fixtures", "golden-tests/javascript", "golden-tests/go", ".github/workflows", "docs/status/SUPPORT_TIERS.md", "policy"]
 
 [[requirement_delta]]
 requirement_id = "ADZE-SPEC-0012#generated-lexer-selection"
