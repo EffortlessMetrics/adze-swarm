@@ -84,7 +84,9 @@ impl SkippedExtras {
             return root;
         }
         let mut root = Arc::unwrap_or_clone(root);
-        let start = before.first().map(|edge| edge.subtree.node.byte_range.start);
+        let start = before
+            .first()
+            .map(|edge| edge.subtree.node.byte_range.start);
         root.node.byte_range = start.unwrap_or(span.start)..span.end.max(input);
         root.children = before
             .into_iter()

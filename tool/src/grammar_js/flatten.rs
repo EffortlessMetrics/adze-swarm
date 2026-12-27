@@ -95,7 +95,9 @@ impl Eq for Alias {}
 
 /// Convert an evaluated grammar to the generator's representation.
 pub(crate) fn lower(source: &GrammarJs, ranks: &NamedPrecedences) -> Result<FlatGrammar> {
-    source.validate().context("grammar.js source validation failed")?;
+    source
+        .validate()
+        .context("grammar.js source validation failed")?;
     let start = source
         .rules
         .keys()
@@ -150,7 +152,12 @@ impl Lowering<'_> {
             let sole_token = name != start && is_token(body) && {
                 uses.get(&token_key(body)?).copied() == Some(1)
             };
-            if sole_token {
+            let compound_extra = self.compound_extra(name, body);
+            ensure!(
+                !(compound_extra && self.inline.contains(name)),
+                "inline rule '{name}' cannot also be an extra"
+            );
+            if sole_token || compound_extra {
                 ensure!(
                     !self.inline.contains(name),
                     "cannot inline '{name}' because it is a token"
@@ -175,7 +182,12 @@ impl Lowering<'_> {
                         self.literals(body)?;
                     }
                 } else if literal == is_literal(body) {
-                    let id = self.token(body, Some(name))?;
+                    let id = if is_token(body) {
+                        self.token(body, Some(name))?
+                    } else {
+                        let content = Box::new(body.clone());
+                        self.token(&JsRule::Token { content }, Some(name))?
+                    };
                     self.lexical.insert(name.clone(), id);
                 }
             }
@@ -217,13 +229,26 @@ impl Lowering<'_> {
         }
         self.declare_alias_kinds()?;
         self.roles()?;
-        self.grammar.fields = self
-            .fields
-            .drain(..)
-            .map(|(name, id)| (id, name))
-            .collect();
+        self.grammar.fields = self.fields.drain(..).map(|(name, id)| (id, name)).collect();
         self.grammar.refresh_production_ids()?;
         Ok(())
+    }
+
+    /// Whether an extra spells out one comment without `token(...)`. The lexer
+    /// skips an extra whole, so its parts are not separate nodes.
+    fn compound_extra(&self, name: &str, body: &JsRule) -> bool {
+        fn is_text(rule: &JsRule) -> bool {
+            match rule {
+                JsRule::Symbol { .. } | JsRule::Field { .. } | JsRule::Alias { .. } => false,
+                _ => is_token(rule) || children(rule).iter().all(is_text),
+            }
+        }
+        let declared = self
+            .source
+            .extras
+            .iter()
+            .any(|extra| matches!(extra, JsRule::Symbol { name: used } if used == name));
+        declared && !is_token(body) && is_text(body)
     }
 
     fn symbol(&mut self) -> Result<SymbolId> {
@@ -265,13 +290,24 @@ impl Lowering<'_> {
                 (format!("\"{text}\""), TokenPattern::String(text))
             }
             (None, TokenPattern::String(text)) => (text.clone(), TokenPattern::String(text)),
-            (None, TokenPattern::Regex(text)) => {
-                (super::hidden_pattern_token_name(&text), TokenPattern::Regex(text))
-            }
+            (None, TokenPattern::Regex(text)) => (
+                super::hidden_pattern_token_name(&text),
+                TokenPattern::Regex(text),
+            ),
         };
-        if let Some(reason) = adze_tablegen::lexer_gen::unsupported_pattern_reason(&pattern, false)
+        if let Some(mut source) =
+            adze_tablegen::lexer_gen::unsupported_pattern(name.unwrap_or("token"), &pattern)
         {
-            bail!("{label}: {reason}");
+            // Report the pattern as the author wrote it.
+            if let JsRule::Pattern { value } = body {
+                source.pattern.clone_from(value);
+            } else if let Some(text) = source.pattern.strip_prefix(LONGEST_MATCH_PREFIX) {
+                source.pattern = text.to_owned();
+            }
+            bail!(adze_tablegen::TableGenError::UnsupportedLexerPattern {
+                grammar: self.source.name.clone(),
+                source,
+            });
         }
         let id = self.symbol()?;
         if metadata != LexicalMetadata::default() {
@@ -300,21 +336,20 @@ impl Lowering<'_> {
             return pattern;
         };
         let expression = text.strip_prefix(LONGEST_MATCH_PREFIX).unwrap_or(text);
-        let one_blank = regex::Regex::new(&format!(r"^(?:{expression})$"))
-            .is_ok_and(|token| {
-                let blanks = ['\n', '\r', '\t', ' '];
-                let mut matches = (0..=127u8)
-                    .map(char::from)
-                    .filter(|c| token.is_match(c.encode_utf8(&mut [0; 4])));
-                matches.next().is_some_and(|c| blanks.contains(&c))
-                    && matches.all(|c| blanks.contains(&c))
-            });
+        let one_blank = regex::Regex::new(&format!(r"^(?:{expression})$")).is_ok_and(|token| {
+            let blanks = ['\n', '\r', '\t', ' '];
+            let mut matches = (0..=127u8)
+                .map(char::from)
+                .filter(|c| token.is_match(c.encode_utf8(&mut [0; 4])));
+            matches.next().is_some_and(|c| blanks.contains(&c))
+                && matches.all(|c| blanks.contains(&c))
+        });
         let skips_whitespace = self
             .source
             .extras
             .iter()
             .any(|extra| matches!(extra, JsRule::Pattern { value } if value == r"\s"));
-        if !one_blank || !skips_whitespace || expression == r"(?:\s)" {
+        if !one_blank || !skips_whitespace || expression == r"(\s)" {
             return pattern;
         }
         TokenPattern::Regex(format!(
@@ -432,7 +467,9 @@ impl Lowering<'_> {
             let fields = steps
                 .iter()
                 .enumerate()
-                .flat_map(|(position, step)| step.fields.iter().map(move |field| (*field, position)))
+                .flat_map(|(position, step)| {
+                    step.fields.iter().map(move |field| (*field, position))
+                })
                 .collect();
             self.grammar.add_rule(Rule {
                 lhs: id,
@@ -673,8 +710,16 @@ impl Lowering<'_> {
     /// table still needs a symbol for it, so give it an unreachable rule.
     fn declare_alias_kinds(&mut self) -> Result<()> {
         for (alias, symbol) in std::mem::take(&mut self.aliases) {
-            let declared = self.grammar.tokens.values().any(|token| token.name == alias.name)
-                || self.grammar.rule_names.values().any(|name| *name == alias.name)
+            let declared = self
+                .grammar
+                .tokens
+                .values()
+                .any(|token| token.name == alias.name)
+                || self
+                    .grammar
+                    .rule_names
+                    .values()
+                    .any(|name| *name == alias.name)
                 || self.externals.contains_key(&alias.name);
             if declared {
                 continue;
@@ -804,11 +849,19 @@ fn exact_counts(hir: &Hir) -> Hir {
             repetition.sub = Box::new(exact_counts(&repetition.sub));
             Hir::repetition(repetition)
         }
-        HirKind::Capture(group) => exact_counts(&group.sub),
+        HirKind::Capture(group) => captured(group, exact_counts(&group.sub)),
         HirKind::Concat(members) => Hir::concat(all(members)),
         HirKind::Alternation(members) => Hir::alternation(all(members)),
         _ => hir.clone(),
     }
+}
+
+/// Captures mark authored patterns, so rewriting one must keep it.
+fn captured(group: &regex_syntax::hir::Capture, sub: Hir) -> Hir {
+    Hir::capture(regex_syntax::hir::Capture {
+        sub: Box::new(sub),
+        ..group.clone()
+    })
 }
 
 /// The matches of `hir` that consume at least one byte.
@@ -817,7 +870,7 @@ fn nonempty(hir: &Hir) -> Hir {
         return hir.clone();
     }
     match hir.kind() {
-        HirKind::Capture(group) => nonempty(&group.sub),
+        HirKind::Capture(group) => captured(group, nonempty(&group.sub)),
         HirKind::Alternation(members) => Hir::alternation(members.iter().map(nonempty).collect()),
         // Every member can be empty here. The first one that is not may start
         // at any position.
@@ -932,9 +985,8 @@ fn children(rule: &JsRule) -> &[JsRule] {
         | JsRule::Field { content, .. }
         | JsRule::Token { content }
         | JsRule::ImmediateToken { content } => std::slice::from_ref(content),
-        JsRule::String { .. }
-        | JsRule::Pattern { .. }
-        | JsRule::Symbol { .. }
-        | JsRule::Blank => &[],
+        JsRule::String { .. } | JsRule::Pattern { .. } | JsRule::Symbol { .. } | JsRule::Blank => {
+            &[]
+        }
     }
 }

@@ -18,6 +18,13 @@ type Tree[T cmp.Ordered] struct {
 	Embedded[T]
 }
 
+type Generator struct {
+	base
+	Samples[trace.ProcID]
+	Events[trace.ProcID]
+	states map[trace.ID]*state[trace.ProcID]
+}
+
 type Vector [3]float64
 type Matrix [size * 2][size]float64
 type Set[T comparable] = map[T]struct{}

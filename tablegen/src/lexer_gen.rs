@@ -413,10 +413,11 @@ fn helper_needs_for(mode_candidates: &BTreeMap<u16, ModeCandidates>) -> HelperNe
                 | CandidatePattern::Simple(_)
                 | CandidatePattern::Byte(_)
                 | CandidatePattern::DollarIdentifier
-                | CandidatePattern::DecimalNumber
                 | CandidatePattern::QuotedString(_)
                 | CandidatePattern::Whitespace
                 | CandidatePattern::WhitespaceSingle => {}
+                // Even a decimal-only mode checks the following scalar.
+                CandidatePattern::DecimalNumber => needs.unicode_ident = true,
             }
         }
     }
@@ -524,7 +525,7 @@ fn collect_candidates(
             symbol_index: idx as u16,
             text_len: match &token.pattern {
                 TokenPattern::String(text) => Some(text.len()),
-                TokenPattern::Regex(text) => named_literal_len(text),
+                TokenPattern::Regex(text) => fixed_text_len(text),
             },
             is_word,
             pattern,
@@ -568,14 +569,16 @@ fn validated_extras(
     Ok(extras)
 }
 
-/// A declared keyword such as `true: $ => 'true'` is a named node, which this
-/// generator expresses as a regex. It still obeys the word boundary.
-fn named_literal_len(pattern: &str) -> Option<usize> {
+/// Longest text of an imported token that is built from literals only, such as
+/// `true: $ => 'true'` or `token(choice('if', 'for'))`. It obeys the word
+/// boundary. The importer captures authored patterns, which do not.
+fn fixed_text_len(pattern: &str) -> Option<usize> {
     let text = pattern.strip_prefix(LONGEST_MATCH_PREFIX)?;
-    match regex_syntax::Parser::new().parse(text).ok()?.into_kind() {
-        regex_syntax::hir::HirKind::Literal(literal) => Some(literal.0.len()),
-        _ => None,
-    }
+    let hir = regex_syntax::Parser::new().parse(text).ok()?;
+    let properties = hir.properties();
+    (properties.explicit_captures_len() == 0)
+        .then(|| properties.maximum_len())
+        .flatten()
 }
 
 fn checked_candidate(
@@ -657,6 +660,17 @@ pub fn unsupported_pattern_reason(pattern: &TokenPattern, is_word_token: bool) -
         return None;
     }
     Some(pattern_error("token", pattern).to_string())
+}
+
+/// Return the error for a pattern that the emitter cannot represent.
+/// `owner` names the token or rule in the message.
+pub fn unsupported_pattern(
+    owner: &str,
+    pattern: &TokenPattern,
+) -> Option<adze_ir::LexicalPatternError> {
+    pattern_to_candidate(pattern, false)
+        .is_none()
+        .then(|| pattern_error(owner, pattern))
 }
 
 fn pattern_error(owner: &str, pattern: &TokenPattern) -> adze_ir::LexicalPatternError {
@@ -845,10 +859,12 @@ fn decimal_match_len(input: &[u8]) -> Option<usize> {
     // by a non-digit (member access, `1.5.toString`) stays allowed.
     match input.get(len) {
         Some(b'.') if digit_at(len + 1) => return None,
-        Some(&next)
-            if next.is_ascii_alphabetic() || next == b'_' || next == b'$' || next >= 0x80 =>
-        {
-            return None;
+        Some(&next) if next.is_ascii_alphabetic() || next == b'_' || next == b'$' => return None,
+        Some(&next) if next >= 0x80 => {
+            let (cp, _) = decode_utf8_at(input, len)?;
+            if is_unicode_ident_continue(cp) {
+                return None;
+            }
         }
         _ => {}
     }
@@ -1209,8 +1225,16 @@ fn generate_match_expr(pattern: &CandidatePattern, literal_limit: Option<usize>)
                 if (lexer_byte_at_rel(lexer, len + 1) as u8).is_ascii_digit() {
                     return None;
                 }
-            } else if next.is_ascii_alphabetic() || next == b'_' || next == b'$' || next >= 0x80 {
+            } else if next.is_ascii_alphabetic() || next == b'_' || next == b'$' {
                 return None;
+            } else if next >= 0x80 {
+                // Use the identifier matcher's scalar boundary. Leave a
+                // punctuation mark or other non-identifier for the next
+                // token or its diagnostic. Invalid UTF-8 stays refused.
+                let (width, cp) = lexer_utf8_char_at_rel(lexer, len);
+                if width == 0 || is_unicode_ident_continue(cp) {
+                    return None;
+                }
             }
             Some(len)
         },
@@ -1609,6 +1633,46 @@ mod unicode_candidate_tests {
         assert_eq!(decimal_match_len(b"."), None);
         assert_eq!(decimal_match_len(b"e5"), None);
         assert_eq!(decimal_match_len(b""), None);
+    }
+
+    #[test]
+    fn decimal_boundary_checks_the_next_scalar_without_consuming_it() {
+        for (decimal, suffix) in [("50", "😀"), (".5", "，"), ("1.5e-3", "§"), ("2.", "\0")] {
+            let source = format!("{decimal}{suffix}");
+            assert_eq!(
+                decimal_match_len(source.as_bytes()),
+                Some(decimal.len()),
+                "{source:?}"
+            );
+        }
+        for suffix in ["π", "中", "\u{301}", "٥", "a", "_", "$"] {
+            assert_eq!(decimal_match_len(format!("50{suffix}").as_bytes()), None);
+        }
+        for malformed in [
+            b"50\xFF".as_slice(),
+            b"50\xC2",
+            b"50\xED\xA0\x80",
+            b"50\xF0\x9F",
+        ] {
+            assert_eq!(decimal_match_len(malformed), None);
+        }
+    }
+
+    #[test]
+    fn decimal_without_an_identifier_rule_emits_boundary_helpers() {
+        let mut grammar = Grammar::default();
+        grammar.tokens.insert(
+            SymbolId(1),
+            Token {
+                name: "amount".to_string(),
+                pattern: TokenPattern::Regex(r"(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?".to_string()),
+                fragile: false,
+            },
+        );
+        let emitted =
+            generate_lexer(&grammar, &BTreeMap::from([(SymbolId(1), 0usize)])).to_string();
+        assert!(emitted.contains("fn lexer_utf8_char_at_rel"));
+        assert!(emitted.contains("fn is_unicode_ident_continue"));
     }
 
     #[test]

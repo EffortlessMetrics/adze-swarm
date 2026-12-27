@@ -150,9 +150,9 @@ impl Merger<'_> {
         };
         row.iter().zip(self.symbols).any(|(cell, symbol)| {
             self.extras.contains(symbol)
-                && cell
-                    .iter()
-                    .any(|action| !matches!(action, Action::Shift(to) if usize::from(to.0) == state))
+                && cell.iter().any(
+                    |action| !matches!(action, Action::Shift(to) if usize::from(to.0) == state),
+                )
         })
     }
 
@@ -185,14 +185,18 @@ impl Merger<'_> {
             return false;
         };
         // Zero marks a missing transition. The initial state has no source.
-        let same_gotos = self.gotos.get(left).zip(self.gotos.get(right)).is_some_and(|(a, b)| {
-            a.iter().zip(b).all(|(a, b)| {
-                a == b
-                    || a.0 == 0
-                    || b.0 == 0
-                    || group_of.get(usize::from(a.0)) == group_of.get(usize::from(b.0))
-            })
-        });
+        let same_gotos = self
+            .gotos
+            .get(left)
+            .zip(self.gotos.get(right))
+            .is_some_and(|(a, b)| {
+                a.iter().zip(b).all(|(a, b)| {
+                    a == b
+                        || a.0 == 0
+                        || b.0 == 0
+                        || group_of.get(usize::from(a.0)) == group_of.get(usize::from(b.0))
+                })
+            });
         if !same_gotos {
             return false;
         }

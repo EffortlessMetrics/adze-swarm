@@ -1704,3 +1704,117 @@ fn test_alias_rows_reject_misaligned_and_unknown_production_slots() {
         [vec![Some(SymbolId(5))]]
     );
 }
+
+/// Build a table whose rules keep their declared order in `RuleId`s.
+fn table_for(mut grammar: Grammar) -> ParseTable {
+    let first_follow = adze_glr_core::FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+    adze_glr_core::build_lr1_automaton(&grammar, &first_follow).unwrap()
+}
+
+fn parse_letters(table: &ParseTable, input: &str) -> Forest {
+    let tokens = input.char_indices().map(|(at, letter)| {
+        let symbol = symbol_by_name(table, &letter.to_string());
+        (u32::from(symbol.0), at as u32, at as u32 + 1)
+    });
+    adze_glr_core::Driver::new(table)
+        .parse_tokens(tokens)
+        .unwrap()
+}
+
+#[test]
+fn test_selected_tree_is_first_in_canonical_order_for_every_alias_layout() {
+    let grammar = GrammarBuilder::new("alias_layouts")
+        .token("a", "a")
+        .token("b", "b")
+        .rule("s", vec!["e"])
+        .rule("e", vec!["e", "e"])
+        .rule("e", vec!["a"])
+        .rule("e", vec!["a"])
+        .rule("e", vec!["b"])
+        .start("s")
+        .build();
+    let mut table = table_for(grammar);
+    let alias = symbol_by_name(&table, "b");
+    let slots: Vec<(usize, usize)> = table
+        .rules
+        .iter()
+        .enumerate()
+        .flat_map(|(rule, syntax)| (0..usize::from(syntax.rhs_len)).map(move |slot| (rule, slot)))
+        .collect();
+    assert!(slots.len() <= 8, "keep the layouts exhaustive: {slots:?}");
+    let forests = ["ab", "ba", "aba", "aab"].map(|input| parse_letters(&table, input));
+    let twins: Vec<usize> = (0..table.rules.len())
+        .filter(|&rule| {
+            let shape = |rule: usize| (table.rules[rule].lhs, table.rules[rule].rhs_len);
+            (0..table.rules.len()).any(|other| other != rule && shape(other) == shape(rule))
+        })
+        .collect();
+    assert!(!twins.is_empty());
+
+    for layout in 0u32..1 << slots.len() {
+        table.alias_sequences = table
+            .rules
+            .iter()
+            .map(|rule| vec![None; usize::from(rule.rhs_len)])
+            .collect();
+        for (bit, &(rule, slot)) in slots.iter().enumerate() {
+            if layout & (1 << bit) != 0 {
+                table.alias_sequences[rule][slot] = Some(alias);
+            }
+        }
+        for preferred in [None, twins.first().copied()] {
+            table.dynamic_prec_by_rule = (0..table.rules.len())
+                .map(|rule| i16::from(Some(rule) == preferred))
+                .collect();
+            for forest in &forests {
+                let parsed =
+                    materialize_streaming_forest(forest, &TEST_LANGUAGE, &table, &table.grammar)
+                        .unwrap();
+                let Some(summary) = parsed.ambiguities else {
+                    continue;
+                };
+                // Alternatives come in structural key order.
+                let score = |at: &adze::glr_parser::AlternativeSummary| at.dynamic_precedence;
+                let best = summary.alternatives.iter().map(score).max().unwrap();
+                let first = summary.alternatives.iter().position(|at| score(at) == best);
+                assert_eq!(
+                    summary.selected, first,
+                    "aliases {layout:#b}, {preferred:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn test_duplicate_derivations_do_not_hide_a_different_parse() {
+    let mut rhs = vec!["x"];
+    rhs.extend(["y"; 11]);
+    let grammar = GrammarBuilder::new("duplicates")
+        .token("a", "a")
+        .token("b", "b")
+        .rule("s", rhs)
+        .rule("x", vec!["a"])
+        .rule("x", vec!["a"])
+        .rule("y", vec!["b"])
+        .rule("y", vec!["b"])
+        .start("s")
+        .build();
+    let mut table = table_for(grammar);
+    let x = symbol_by_name(&table, "x");
+    let aliased = table.rules.iter().position(|rule| rule.lhs == x).unwrap();
+    table.alias_sequences = vec![vec![None; 12]; table.rules.len()];
+    table.alias_sequences[aliased][0] = Some(symbol_by_name(&table, "b"));
+
+    let forest = parse_letters(&table, "abbbbbbbbbbb");
+    let parsed =
+        materialize_streaming_forest(&forest, &TEST_LANGUAGE, &table, &table.grammar).unwrap();
+    let summary = parsed
+        .ambiguities
+        .expect("x has two visibly different parses");
+    assert_eq!(summary.alternatives.len(), 2);
+    assert_eq!(
+        summary.selection_reason,
+        SelectionReason::StableStructuralTieBreak
+    );
+}

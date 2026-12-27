@@ -109,7 +109,31 @@ mod tests {
     fn parse_go(source: &str) -> Result<String> {
         let root =
             adze_go::parse(source).map_err(|error| anyhow::anyhow!("parse failed: {error}"))?;
-        Ok(tree_to_sexp(&root, source))
+        Ok(tree_to_sexp(&without_helpers(&root), source))
+    }
+
+    /// Put the nodes of an unnamed helper rule directly under its parent. The
+    /// projection prints an unnamed node as text, which would hide them.
+    #[cfg(feature = "go-grammar")]
+    fn without_helpers(node: &adze::pure_parser::ParsedNode) -> adze::pure_parser::ParsedNode {
+        fn lift(node: &adze::pure_parser::ParsedNode, out: &mut Vec<adze::pure_parser::ParsedNode>) {
+            for child in node.children() {
+                if child.is_named() || child.child_count() == 0 {
+                    out.push(without_helpers(child));
+                } else {
+                    lift(child, out);
+                }
+            }
+        }
+        let mut children = Vec::new();
+        lift(node, &mut children);
+        adze::pure_parser::ParsedNodeBuilder::new(
+            node.symbol(),
+            children,
+            node.start_byte(),
+            node.end_byte(),
+        )
+        .build()
     }
 
     #[cfg(not(feature = "go-grammar"))]
@@ -161,15 +185,6 @@ mod tests {
                     }
                     result.push_str(&format!("{})", spaces));
                 }
-            } else if node.child_count() > 0 {
-                // An unnamed helper rule groups nodes of its parent. Printing
-                // its text would hide them.
-                let children: Vec<String> = node
-                    .children()
-                    .iter()
-                    .map(|child| node_to_sexp(child, source, indent))
-                    .collect();
-                result.push_str(&children.join("\n"));
             } else {
                 let text = node.utf8_text(source.as_bytes()).unwrap_or("");
                 result.push_str(&format!("{}\"{}\"", spaces, escape_string(text)));

@@ -28,10 +28,7 @@ Go's own parser builds, printed by
 broken source is refused.
 
 The same comparison was run once by hand, on 2026-12-27, over the 6,837 files of
-the Go 1.27.5 standard library outside `testdata`. 6,827 parsed, and each of
-those trees was identical to the tree from Go's parser. The two files that
-declare a method with type parameters parse since then. The other eight are
-refused for the first three limits below.
+the Go 1.27.5 standard library outside `testdata`. @@
 
 ## Limits
 

@@ -33,10 +33,7 @@ pub(super) fn token_expression(rule: &JsRule) -> Option<(LexicalLeaf, LexicalMet
 
 /// Read the wrappers around a token expression. A plain `token(...)` adds
 /// `wrapper_priority`, which only breaks ties between equal lengths.
-fn unwrap_token(
-    mut rule: &JsRule,
-    wrapper_priority: i16,
-) -> Option<(&JsRule, LexicalMetadata)> {
+fn unwrap_token(mut rule: &JsRule, wrapper_priority: i16) -> Option<(&JsRule, LexicalMetadata)> {
     let mut metadata = LexicalMetadata::default();
     let mut precedence = 0i32;
     let mut wrapped = false;
@@ -101,7 +98,9 @@ fn expression(rule: &JsRule, out: &mut String) -> Option<()> {
     match rule {
         JsRule::String { value } => out.push_str(&regex::escape(value)),
         JsRule::Pattern { value } => {
-            out.push_str("(?:");
+            // The capture tells the lexer generator that this part is an
+            // authored pattern, which sets its own word boundaries.
+            out.push('(');
             out.push_str(value);
             out.push(')');
         }

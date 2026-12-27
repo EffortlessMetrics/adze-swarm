@@ -152,10 +152,12 @@ mod reductions;
 #[path = "glr_parser/telemetry.rs"]
 mod telemetry;
 
+#[cfg(all(feature = "glr", feature = "pure-rust"))]
+pub(crate) use ambiguity::compare_subtrees;
 pub use ambiguity::{AlternativeSummary, AmbiguitySummary, SelectionReason};
 pub(crate) use ambiguity::{
-    canonicalize_alternative_entries, canonicalize_alternatives, compare_subtrees,
-    subtree_node_count, subtree_selection_key,
+    canonicalize_alternative_entries, canonicalize_alternatives, subtree_node_count,
+    subtree_selection_key,
 };
 #[allow(unused_imports)]
 pub use config::{DEFAULT_SAFE_DEDUP_THRESHOLD, safe_dedup_threshold};

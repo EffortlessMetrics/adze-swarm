@@ -3,6 +3,7 @@
 (type (spec Number _ _ (interface (field () (bin | (bin | (un ~ int) (un ~ int64)) float64)))))
 (type (spec Pair (fields (field (K) comparable) (field (V) any)) _ (struct (field (Key) K) (field (Val) V))))
 (type (spec Tree (fields (field (T) (sel cmp Ordered))) _ (struct (field (Left Right) (star (index Tree T))) (field (Value) T) (field (pairs) (array _ (index Pair string T))) (field () (index Embedded T)))))
+(type (spec Generator _ _ (struct (field () base) (field () (index Samples (sel trace ProcID))) (field () (index Events (sel trace ProcID))) (field (states) (map (sel trace ID) (star (index state (sel trace ProcID))))))))
 (type (spec Vector _ _ (array 3 float64)))
 (type (spec Matrix _ _ (array (bin * size 2) (array size float64))))
 (type (spec Set (fields (field (T) comparable)) = (map T (struct))))

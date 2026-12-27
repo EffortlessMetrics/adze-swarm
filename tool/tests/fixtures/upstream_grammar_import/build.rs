@@ -26,11 +26,7 @@ fn main() {
     let (_, c) =
         tree_sitter_generate::generate_parser_for_grammar(&document, Some((0, 25, 10))).unwrap();
     std::fs::create_dir_all(out.join("tree_sitter")).unwrap();
-    std::fs::write(
-        out.join("tree_sitter/parser.h"),
-        tree_sitter::PARSER_HEADER,
-    )
-    .unwrap();
+    std::fs::write(out.join("tree_sitter/parser.h"), tree_sitter::PARSER_HEADER).unwrap();
     let parser = out.join("reference.c");
     std::fs::write(&parser, c).unwrap();
     cc::Build::new()

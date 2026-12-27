@@ -9,6 +9,17 @@ All notable changes to this project will be documented in this file.
   automaton in the generated lexer and matches what the `regex` crate
   matches at the cursor. Zero-width patterns, anchors, word boundaries and
   automata over 4,096 states are still refused during generation.
+- **Upstream `grammar.js` files**: `build_parser_from_grammar_js` and
+  `adze-gen generate` evaluate the JavaScript in the file, including
+  constants, helper functions and array methods. The JSON, Go, JavaScript and
+  Python grammars published by the Tree-sitter project now generate parsers.
+  Named precedences, `conflicts`, `prec.dynamic`, `inline` and supertypes
+  follow Tree-sitter. External scanners are not called, so Python and much
+  everyday JavaScript generate a parser that cannot read them yet. See
+  [importing grammars](./docs/reference/tree-sitter-compatibility.md#importing-grammarjs).
+- GLR parsers keep visible extras, such as comments, in the tree, and apply
+  dynamic precedence when they choose between complete parses.
+- A declared supertype is no longer visible in a tree. Its subtype is.
 
 ## [0.10.0] - In development
 

@@ -1023,10 +1023,7 @@ impl GrammarJsConverter {
         }
     }
 
-    fn leaf_pattern(
-        rule: &JsRule,
-        guard_keywords: bool,
-    ) -> Option<(LexicalLeaf, LexicalMetadata)> {
+    fn leaf_pattern(rule: &JsRule, guard_keywords: bool) -> Option<(LexicalLeaf, LexicalMetadata)> {
         // Keep the exact matchers and their established token names. The
         // general automaton covers every other complete token expression.
         Self::exact_leaf_pattern(rule, guard_keywords).or_else(|| lexical::token_expression(rule))

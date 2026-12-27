@@ -80,7 +80,7 @@ enum Children {
 }
 
 impl Node {
-    fn new(
+    fn rule(
         kind: &'static str,
         attributes: Vec<(&'static str, Json)>,
         children: Children,
@@ -153,7 +153,10 @@ enum Value {
     Bool(bool),
     Number(f64),
     Str(Rc<str>),
-    Regex { source: Rc<str>, flags: Rc<str> },
+    Regex {
+        source: Rc<str>,
+        flags: Rc<str>,
+    },
     List(Rc<List>),
     Record(Rc<Record>),
     /// A closure names its scope by index. Scopes live until the evaluation
@@ -291,8 +294,25 @@ struct Machine {
 }
 
 const GLOBALS: &[&str] = &[
-    "alias", "blank", "choice", "field", "grammar", "optional", "prec", "repeat", "repeat1",
-    "reserved", "seq", "sym", "token", "RegExp", "RustRegex", "Error", "Object", "Array", "String",
+    "alias",
+    "blank",
+    "choice",
+    "field",
+    "grammar",
+    "optional",
+    "prec",
+    "repeat",
+    "repeat1",
+    "reserved",
+    "seq",
+    "sym",
+    "token",
+    "RegExp",
+    "RustRegex",
+    "Error",
+    "Object",
+    "Array",
+    "String",
 ];
 
 /// Properties of a global that are functions of their own.
@@ -348,7 +368,13 @@ impl Machine {
         self.scopes.len() - 1
     }
 
-    fn declare(&mut self, scope: usize, name: &Rc<str>, value: Value, constant: bool) -> Result<()> {
+    fn declare(
+        &mut self,
+        scope: usize,
+        name: &Rc<str>,
+        value: Value,
+        constant: bool,
+    ) -> Result<()> {
         let names = &mut self.scopes.get_mut(scope).context("missing scope")?.names;
         if names
             .insert(name.clone(), Variable { value, constant })
@@ -485,7 +511,13 @@ impl Machine {
         self.bind(&binding.pattern, value, scope, constant)
     }
 
-    fn bind(&mut self, pattern: &Pattern, value: Value, scope: usize, constant: bool) -> Result<()> {
+    fn bind(
+        &mut self,
+        pattern: &Pattern,
+        value: Value,
+        scope: usize,
+        constant: bool,
+    ) -> Result<()> {
         match pattern {
             Pattern::Name(name) => self.declare(scope, name, value, constant),
             Pattern::Array(bindings, rest) => {
@@ -711,9 +743,13 @@ impl Machine {
                 {
                     return Ok(Value::Undeclared(name.into()));
                 }
-                Node::new("SYMBOL", vec![("name", name.into())], Children::None)?
+                Node::rule("SYMBOL", vec![("name", name.into())], Children::None)?
             }
-            Value::Record(record) => record.members.get(name).cloned().unwrap_or(Value::Undefined),
+            Value::Record(record) => record
+                .members
+                .get(name)
+                .cloned()
+                .unwrap_or(Value::Undefined),
             Value::List(list) if name == "length" => Value::Number(list.items.len() as f64),
             Value::Str(text) if name == "length" => {
                 Value::Number(text.encode_utf16().count() as f64)
@@ -856,11 +892,11 @@ impl Machine {
             Ok(())
         };
         let content = |kind, attributes, value: &Value| {
-            Node::new(kind, attributes, Children::Content(rule(value)?))
+            Node::rule(kind, attributes, Children::Content(rule(value)?))
         };
         let members = |kind, values: &[Value]| {
             let members = values.iter().map(rule).collect::<Result<_>>()?;
-            Node::new(kind, vec![], Children::Members(members))
+            Node::rule(kind, vec![], Children::Members(members))
         };
         let text = |index: usize, role: &str| match argument(index) {
             Value::Str(value) => Ok(value.clone()),
@@ -871,12 +907,12 @@ impl Machine {
             "choice" => members("CHOICE", &arguments),
             "optional" => {
                 at_most(1)?;
-                let blank = Node::new("BLANK", vec![], Children::None)?;
+                let blank = Node::rule("BLANK", vec![], Children::None)?;
                 members("CHOICE", &[argument(0).clone(), blank])
             }
             "blank" => {
                 at_most(0)?;
-                Node::new("BLANK", vec![], Children::None)
+                Node::rule("BLANK", vec![], Children::None)
             }
             "repeat" | "repeat1" | "token" | "token.immediate" => {
                 at_most(1)?;
@@ -933,7 +969,10 @@ impl Machine {
                     Value::Str(value) => (json!(&**value), false),
                     Value::Rule(node) => {
                         let name = node.symbol_name();
-                        (json!(name.context("`alias` needs a string or `$.name`")?), true)
+                        (
+                            json!(name.context("`alias` needs a string or `$.name`")?),
+                            true,
+                        )
                     }
                     Value::Undeclared(name) => (json!(&**name), true),
                     other => bail!(
@@ -1051,7 +1090,12 @@ impl Machine {
                 .members
                 .keys()
                 .cloned()
-                .chain(externals.iter().filter_map(|node| node.symbol_name()).map(Rc::from))
+                .chain(
+                    externals
+                        .iter()
+                        .filter_map(|node| node.symbol_name())
+                        .map(Rc::from),
+                )
                 .collect(),
         );
 
@@ -1162,13 +1206,13 @@ fn names(values: Vec<Value>, role: &str) -> Result<Vec<String>> {
 fn rule(value: &Value) -> Result<Rc<Node>> {
     let node = match value {
         Value::Rule(node) => return Ok(node.clone()),
-        Value::Str(text) => Node::new("STRING", vec![("value", json!(&**text))], Children::None)?,
+        Value::Str(text) => Node::rule("STRING", vec![("value", json!(&**text))], Children::None)?,
         Value::Regex { source, flags } => {
             let mut attributes = vec![("value", json!(&**source))];
             if !flags.is_empty() {
                 attributes.push(("flags", json!(&**flags)));
             }
-            Node::new("PATTERN", attributes, Children::None)?
+            Node::rule("PATTERN", attributes, Children::None)?
         }
         Value::Undeclared(name) => {
             bail!("`$.{name}` is not a rule or an external token of this grammar")

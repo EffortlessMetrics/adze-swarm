@@ -1511,3 +1511,58 @@ fn reduction_long_productive_eof_unwind_is_not_a_cycle() {
     assert_eq!(view.span(root).start, 0);
     assert_eq!(view.span(root).end, n);
 }
+
+#[test]
+fn long_deterministic_unwind_uses_no_ambiguity_allowance() {
+    use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
+    use adze_ir::builder::GrammarBuilder;
+
+    let mut grammar = GrammarBuilder::new("right_recursive")
+        .token("z", "z")
+        .rule("S", vec!["z", "S"])
+        .rule("S", vec![])
+        .start("S")
+        .build();
+    let z = grammar.find_symbol_by_name("z").unwrap().0 as u32;
+    let ff = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+    let table = build_lr1_automaton(&grammar, &ff).unwrap();
+    let n = Driver::MAX_SHARED_LINKS as u32 + 10;
+    let mut driver = Driver::new(&table);
+    let forest = driver
+        .parse_tokens((0..n).map(|i| (z, i, i + 1)))
+        .expect("one parse needs no ambiguity allowance");
+    assert_eq!(driver.active_stack_limit_failure(), None);
+    let view = forest.view();
+    assert_eq!(view.span(view.roots()[0]).end, n);
+}
+
+#[test]
+fn equal_rules_on_one_path_use_the_ambiguity_allowance() {
+    use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
+    use adze_ir::builder::GrammarBuilder;
+
+    const RULES: usize = 257;
+    let mut builder = GrammarBuilder::new("equal_rules")
+        .token("a", "a")
+        .rule("S", vec!["S", "A"])
+        .rule("S", vec!["A"])
+        .start("S");
+    for _ in 0..RULES {
+        builder = builder.rule("A", vec!["a"]);
+    }
+    let mut grammar = builder.build();
+    let a = grammar.find_symbol_by_name("a").unwrap().0 as u32;
+    let ff = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+    let table = build_lr1_automaton(&grammar, &ff).unwrap();
+    // Every token retains one extra derivation for each rule but the first.
+    let fits = (Driver::MAX_SHARED_LINKS / (RULES - 1)) as u32;
+    let mut driver = Driver::new(&table);
+    let tokens = |n: u32| (0..n).map(move |i| (a, i, i + 1));
+    driver.parse_tokens(tokens(fits)).expect("within the limit");
+    driver
+        .parse_tokens(tokens(fits + 1))
+        .err()
+        .expect("one token too many");
+    let (_, limit) = driver.active_stack_limit_failure().unwrap();
+    assert_eq!(limit, Driver::MAX_SHARED_LINKS);
+}

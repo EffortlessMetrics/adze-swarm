@@ -45,8 +45,18 @@ fn refused(source: &str) -> bool {
 #[test]
 fn line_ends_separate_statements_only_where_one_can_end() {
     let expected = "(func _ f _ (fields) _ (block (expr (call a)) (expr (call b))))";
-    for body in ["a()\nb()", "a();b()", "\n\na()\n\n\nb()\n\n", " a() // x\n\tb() ", "a(\n)\r\nb()"] {
-        assert_eq!(declarations(&format!("func f() {{{body}}}")), expected, "{body:?}");
+    for body in [
+        "a()\nb()",
+        "a();b()",
+        "\n\na()\n\n\nb()\n\n",
+        " a() // x\n\tb() ",
+        "a(\n)\r\nb()",
+    ] {
+        assert_eq!(
+            declarations(&format!("func f() {{{body}}}")),
+            expected,
+            "{body:?}"
+        );
     }
     assert_eq!(
         declarations("var x = 1 +\n\t2"),
@@ -101,13 +111,20 @@ fn broken_source_is_refused() {
     ] {
         assert!(refused(source), "{source:?} was accepted");
     }
-    assert!(parse("import \"fmt\"\n").is_err(), "the package clause is required");
+    assert!(
+        parse("import \"fmt\"\n").is_err(),
+        "the package clause is required"
+    );
 }
 
 #[test]
 fn a_document_covers_the_whole_file_without_diagnostics() {
     let source = include_str!("fixtures/server.go");
     let document = parse_document(source).unwrap();
-    assert!(document.diagnostics().is_empty(), "{:?}", document.diagnostics());
+    assert!(
+        document.diagnostics().is_empty(),
+        "{:?}",
+        document.diagnostics()
+    );
     assert_eq!(document.tree().root().byte_range(), 0..source.len());
 }

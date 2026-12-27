@@ -33,7 +33,10 @@ fn describe(
 ) -> String {
     let field = field.map(|name| format!("{name}: ")).unwrap_or_default();
     let quote = if named { "" } else { "'" };
-    format!("{}{field}{quote}{kind}{quote} {range:?}", "  ".repeat(depth))
+    format!(
+        "{}{field}{quote}{kind}{quote} {range:?}",
+        "  ".repeat(depth)
+    )
 }
 
 fn reference(language: LanguageFn, source: &str) -> Vec<String> {
@@ -59,7 +62,10 @@ fn reference(language: LanguageFn, source: &str) -> Vec<String> {
     let mut parser = tree_sitter::Parser::new();
     parser.set_language(&language.into()).unwrap();
     let tree = parser.parse(source, None).unwrap();
-    assert!(!tree.root_node().has_error(), "{source:?} is not valid input");
+    assert!(
+        !tree.root_node().has_error(),
+        "{source:?} is not valid input"
+    );
     let mut out = Vec::new();
     walk(&mut tree.walk(), 0, &mut out);
     out
@@ -80,11 +86,19 @@ fn imported(document: &AdzeDocument) -> Vec<String> {
         }
         for index in 0..node.child_count() {
             // A hidden node passes its field to the nodes it contains.
-            let (depth, field) = if shown { (depth + 1, None) } else { (depth, field) };
+            let (depth, field) = if shown {
+                (depth + 1, None)
+            } else {
+                (depth, field)
+            };
             walk(node.child(index).unwrap(), depth, field, out);
         }
     }
-    assert!(document.diagnostics().is_empty(), "{:?}", document.diagnostics());
+    assert!(
+        document.diagnostics().is_empty(),
+        "{:?}",
+        document.diagnostics()
+    );
     let mut out = Vec::new();
     walk(document.tree().root(), 0, None, &mut out);
     out
@@ -148,17 +162,38 @@ fn statements_end_at_newlines() {
 
 #[test]
 fn keywords_win_only_on_whole_words() {
-    same!(features, FEATURES, "letter", "let lets = truest", "true", "returned\nreturn", "éa = b");
+    same!(
+        features,
+        FEATURES,
+        "letter",
+        "let lets = truest",
+        "true",
+        "returned\nreturn",
+        "éa = b"
+    );
 }
 
 #[test]
 fn ambiguous_input_uses_dynamic_precedence() {
-    same!(features, FEATURES, "T(x)", "f(T(x), g(y, z))", "[]T(x)", "new T{a: 1, b: new U{}}");
+    same!(
+        features,
+        FEATURES,
+        "T(x)",
+        "f(T(x), g(y, z))",
+        "[]T(x)",
+        "new T{a: 1, b: new U{}}"
+    );
 }
 
 #[test]
 fn string_parts_are_immediate() {
-    same!(features, FEATURES, r#""""#, r#""a \n \x4f // b" + "c""#, r#"f("  spaced  ")"#);
+    same!(
+        features,
+        FEATURES,
+        r#""""#,
+        r#""a \n \x4f // b" + "c""#,
+        r#"f("  spaced  ")"#
+    );
 }
 
 #[cfg(feature = "go")]

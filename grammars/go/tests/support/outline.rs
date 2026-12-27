@@ -12,9 +12,11 @@ pub fn source_file(file: &SourceFile) -> String {
                 "import",
                 match &import.specs {
                     ImportSpecs::Single(spec) => vec![import_spec(spec)],
-                    ImportSpecs::Group(group) => {
-                        group.specs.iter().flat_map(|l| each(&l.first, &l.rest, |n| &n.spec, import_spec)).collect()
-                    }
+                    ImportSpecs::Group(group) => group
+                        .specs
+                        .iter()
+                        .flat_map(|l| each(&l.first, &l.rest, |n| &n.spec, import_spec))
+                        .collect(),
                 },
             ),
             Declaration::Function(f) => list(
@@ -56,8 +58,16 @@ fn list(head: &str, items: Vec<String>) -> String {
     out
 }
 
-fn each<T, N>(first: &T, rest: &[N], item: impl Fn(&N) -> &T, print: impl Fn(&T) -> String) -> Vec<String> {
-    std::iter::once(first).chain(rest.iter().map(item)).map(print).collect()
+fn each<T, N>(
+    first: &T,
+    rest: &[N],
+    item: impl Fn(&N) -> &T,
+    print: impl Fn(&T) -> String,
+) -> Vec<String> {
+    std::iter::once(first)
+        .chain(rest.iter().map(item))
+        .map(print)
+        .collect()
 }
 
 fn import_spec(spec: &ImportSpec) -> String {
@@ -75,33 +85,43 @@ fn local_declaration(declaration: &LocalDeclaration) -> String {
             "const",
             match &d.specs {
                 ConstSpecs::Single(spec) => vec![const_spec(spec)],
-                ConstSpecs::Group(group) => {
-                    group.specs.iter().flat_map(|l| each(&l.first, &l.rest, |n| &n.spec, const_spec)).collect()
-                }
+                ConstSpecs::Group(group) => group
+                    .specs
+                    .iter()
+                    .flat_map(|l| each(&l.first, &l.rest, |n| &n.spec, const_spec))
+                    .collect(),
             },
         ),
         LocalDeclaration::Variable(d) => list(
             "var",
             match &d.specs {
                 VarSpecs::Single(spec) => vec![var_spec(spec)],
-                VarSpecs::Group(group) => {
-                    group.specs.iter().flat_map(|l| each(&l.first, &l.rest, |n| &n.spec, var_spec)).collect()
-                }
+                VarSpecs::Group(group) => group
+                    .specs
+                    .iter()
+                    .flat_map(|l| each(&l.first, &l.rest, |n| &n.spec, var_spec))
+                    .collect(),
             },
         ),
         LocalDeclaration::Type(d) => list(
             "type",
             match &d.specs {
                 TypeSpecs::Single(spec) => vec![type_spec(spec)],
-                TypeSpecs::Group(group) => {
-                    group.specs.iter().flat_map(|l| each(&l.first, &l.rest, |n| &n.spec, type_spec)).collect()
-                }
+                TypeSpecs::Group(group) => group
+                    .specs
+                    .iter()
+                    .flat_map(|l| each(&l.first, &l.rest, |n| &n.spec, type_spec))
+                    .collect(),
             },
         ),
     }
 }
 
-fn value_spec(names: &IdentifierList, type_name: Option<&Type>, value: Option<&Initializer>) -> String {
+fn value_spec(
+    names: &IdentifierList,
+    type_name: Option<&Type>,
+    value: Option<&Initializer>,
+) -> String {
     list(
         "spec",
         vec![
@@ -118,7 +138,9 @@ fn const_spec(spec: &ConstSpec) -> String {
 
 fn var_spec(spec: &VarSpec) -> String {
     match &spec.binding {
-        VarBinding::Typed(typed) => value_spec(&spec.names, Some(&typed.type_name), typed.value.as_ref()),
+        VarBinding::Typed(typed) => {
+            value_spec(&spec.names, Some(&typed.type_name), typed.value.as_ref())
+        }
         VarBinding::Inferred(value) => value_spec(&spec.names, None, Some(value)),
     }
 }
@@ -150,7 +172,10 @@ fn type_parameters(parameters: &Option<TypeParameters>) -> String {
     parameters.as_ref().map_or("_".into(), |p| {
         list(
             "fields",
-            p.groups.iter().map(|g| field(&identifiers(&g.names), constraint(&g.constraint), None)).collect(),
+            p.groups
+                .iter()
+                .map(|g| field(&identifiers(&g.names), constraint(&g.constraint), None))
+                .collect(),
         )
     })
 }
@@ -158,10 +183,14 @@ fn type_parameters(parameters: &Option<TypeParameters>) -> String {
 fn constraint(constraint: &Constraint) -> String {
     let mut terms = constraint.terms.iter().map(|term| match term {
         ConstraintTerm::Exact(exact) => type_(exact),
-        ConstraintTerm::Underlying(underlying) => list("un", vec!["~".into(), type_(&underlying.type_name)]),
+        ConstraintTerm::Underlying(underlying) => {
+            list("un", vec!["~".into(), type_(&underlying.type_name)])
+        }
     });
     let first = terms.next().unwrap();
-    terms.fold(first, |left, right| list("bin", vec!["|".into(), left, right]))
+    terms.fold(first, |left, right| {
+        list("bin", vec!["|".into(), left, right])
+    })
 }
 
 fn parameters(parameters: &ParameterList) -> String {
@@ -173,12 +202,16 @@ fn parameters(parameters: &ParameterList) -> String {
         "fields",
         match &parameters.parameters {
             None => vec![],
-            Some(Parameters::Named(named)) => {
-                named.groups.iter().map(|g| field(&identifiers(&g.names), parameter(&g.type_name), None)).collect()
-            }
-            Some(Parameters::Unnamed(unnamed)) => {
-                unnamed.types.iter().map(|t| field("()", parameter(t), None)).collect()
-            }
+            Some(Parameters::Named(named)) => named
+                .groups
+                .iter()
+                .map(|g| field(&identifiers(&g.names), parameter(&g.type_name), None))
+                .collect(),
+            Some(Parameters::Unnamed(unnamed)) => unnamed
+                .types
+                .iter()
+                .map(|t| field("()", parameter(t), None))
+                .collect(),
         },
     )
 }
@@ -187,7 +220,9 @@ fn result(result: Option<&FunctionResult>) -> String {
     match result {
         None => "_".into(),
         Some(FunctionResult::Parameters(list)) => parameters(list),
-        Some(FunctionResult::Type(single)) => list("fields", vec![field("()", unparenthesized(single), None)]),
+        Some(FunctionResult::Type(single)) => {
+            list("fields", vec![field("()", unparenthesized(single), None)])
+        }
     }
 }
 
@@ -213,9 +248,12 @@ fn named_type(named: &NamedType) -> String {
     };
     match &named.arguments {
         None => name,
-        Some(arguments) => {
-            list("index", std::iter::once(name).chain(arguments.types.iter().map(type_)).collect())
-        }
+        Some(arguments) => list(
+            "index",
+            std::iter::once(name)
+                .chain(arguments.types.iter().map(type_))
+                .collect(),
+        ),
     }
 }
 
@@ -240,7 +278,9 @@ fn type_literal(literal: &TypeLiteral) -> String {
         TypeLiteral::Map(map) => list("map", vec![type_(&map.key), type_(&map.value)]),
         TypeLiteral::Channel(channel) => match &channel.element {
             ChannelElement::Any(element) => list("chan", vec!["both".into(), type_(element)]),
-            ChannelElement::SendOnly(send) => list("chan", vec!["send".into(), type_(&send.element)]),
+            ChannelElement::SendOnly(send) => {
+                list("chan", vec!["send".into(), type_(&send.element)])
+            }
         },
         TypeLiteral::Receive(channel) => list("chan", vec!["recv".into(), type_(&channel.element)]),
         TypeLiteral::Function(function) => function_type(function),
@@ -266,7 +306,9 @@ fn type_literal(literal: &TypeLiteral) -> String {
 fn struct_field(declared: &StructField) -> String {
     let tag = declared.tag.as_ref();
     match &declared.declaration {
-        FieldDeclaration::Named(named) => field(&identifiers(&named.names), type_(&named.type_name), tag),
+        FieldDeclaration::Named(named) => {
+            field(&identifiers(&named.names), type_(&named.type_name), tag)
+        }
         FieldDeclaration::Embedded(embedded) => {
             let type_name = match &embedded.type_name {
                 EmbeddedType::Value(named) => named_type(named),
@@ -280,8 +322,13 @@ fn struct_field(declared: &StructField) -> String {
 fn interface_element(element: &InterfaceElement) -> String {
     match element {
         InterfaceElement::Method(method) => {
-            let signature =
-                list("functype", vec![parameters(&method.parameters), result(method.result.as_ref())]);
+            let signature = list(
+                "functype",
+                vec![
+                    parameters(&method.parameters),
+                    result(method.result.as_ref()),
+                ],
+            );
             field(&format!("({})", method.name.name), signature, None)
         }
         InterfaceElement::Constraint(terms) => field("()", constraint(terms), None),
@@ -293,23 +340,33 @@ fn block(block: &Block) -> String {
 }
 
 fn statements(statements: Option<&StatementList>) -> Vec<String> {
-    statements.map_or(vec![], |l| each(&l.first, &l.rest, |n| &n.statement, statement))
+    statements.map_or(vec![], |l| {
+        each(&l.first, &l.rest, |n| &n.statement, statement)
+    })
 }
 
 fn statement(node: &Statement) -> String {
     let branch = |word: &str, label: Option<&Identifier>| {
-        list("branch", vec![word.into(), label.map_or("_".into(), |l| l.name.clone())])
+        list(
+            "branch",
+            vec![word.into(), label.map_or("_".into(), |l| l.name.clone())],
+        )
     };
     match node {
         Statement::Declaration(declaration) => list("decl", vec![local_declaration(declaration)]),
         Statement::Simple(simple) => simple_statement(simple),
-        Statement::Return(r) => list("return", r.values.as_ref().map_or(vec![], |v| each_expression(v))),
+        Statement::Return(r) => list(
+            "return",
+            r.values.as_ref().map_or(vec![], |v| each_expression(v)),
+        ),
         Statement::If(node) => if_statement(node),
         Statement::For(node) => for_statement(node),
         Statement::Switch(node) => {
             let (initializer, kind) = match &node.header {
                 SwitchHeader::Plain(kind) => ("_".into(), kind),
-                SwitchHeader::Initialized(both) => (simple_statement(&both.initializer.statement), &both.kind),
+                SwitchHeader::Initialized(both) => {
+                    (simple_statement(&both.initializer.statement), &both.kind)
+                }
             };
             switch(initializer, kind)
         }
@@ -330,7 +387,10 @@ fn statement(node: &Statement) -> String {
         Statement::Go(node) => list("go", vec![expression(&node.call)]),
         Statement::Defer(node) => list("defer", vec![expression(&node.call)]),
         Statement::Block(node) => block(node),
-        Statement::Labeled(node) => list("label", vec![node.label.name.clone(), statement(&node.statement)]),
+        Statement::Labeled(node) => list(
+            "label",
+            vec![node.label.name.clone(), statement(&node.statement)],
+        ),
         Statement::Break(node) => branch("break", node.label.as_ref()),
         Statement::Continue(node) => branch("continue", node.label.as_ref()),
         Statement::Goto(node) => branch("goto", Some(&node.label)),
@@ -339,30 +399,51 @@ fn statement(node: &Statement) -> String {
 }
 
 fn clause_(guard: String, body: Option<&StatementList>) -> String {
-    list("clause", std::iter::once(guard).chain(statements(body)).collect())
+    list(
+        "clause",
+        std::iter::once(guard).chain(statements(body)).collect(),
+    )
 }
 
 fn if_statement(node: &IfStatement) -> String {
     let (initializer, condition) = match &node.header {
         IfHeader::Condition(condition) => ("_".into(), condition),
-        IfHeader::Initialized(both) => (simple_statement(&both.initializer.statement), &both.condition),
+        IfHeader::Initialized(both) => (
+            simple_statement(&both.initializer.statement),
+            &both.condition,
+        ),
     };
     let otherwise = match node.else_clause.as_ref().map(|clause| &clause.body) {
         None => "_".into(),
         Some(ElseBody::If(node)) => if_statement(node),
         Some(ElseBody::Block(node)) => block(node),
     };
-    list("if", vec![initializer, expression(condition), block(&node.body), otherwise])
+    list(
+        "if",
+        vec![
+            initializer,
+            expression(condition),
+            block(&node.body),
+            otherwise,
+        ],
+    )
 }
 
 fn for_statement(node: &ForStatement) -> String {
     let body = block(&node.body);
-    let plain = |init: String, condition: String, post: String| list("for", vec![init, condition, post, body.clone()]);
+    let plain = |init: String, condition: String, post: String| {
+        list("for", vec![init, condition, post, body.clone()])
+    };
     match &node.header {
         None => plain("_".into(), "_".into(), "_".into()),
-        Some(ForHeader::Condition(condition)) => plain("_".into(), expression(condition), "_".into()),
+        Some(ForHeader::Condition(condition)) => {
+            plain("_".into(), expression(condition), "_".into())
+        }
         Some(ForHeader::Clause(clause)) => plain(
-            clause.initializer.as_ref().map_or("_".into(), simple_statement),
+            clause
+                .initializer
+                .as_ref()
+                .map_or("_".into(), simple_statement),
             clause.condition.as_ref().map_or("_".into(), expression),
             clause.post.as_ref().map_or("_".into(), simple_statement),
         ),
@@ -372,7 +453,10 @@ fn for_statement(node: &ForStatement) -> String {
                 Some(RangeTarget::Define(define)) => (expressions(&define.names), ":="),
                 Some(RangeTarget::Assign(assign)) => (expressions(&assign.targets), "="),
             };
-            list("range", vec![targets, operator.into(), expression(&range.value), body])
+            list(
+                "range",
+                vec![targets, operator.into(), expression(&range.value), body],
+            )
         }
     }
 }
@@ -380,7 +464,10 @@ fn for_statement(node: &ForStatement) -> String {
 fn switch(initializer: String, kind: &SwitchKind) -> String {
     match kind {
         SwitchKind::Expression(node) => {
-            let mut items = vec![initializer, node.value.as_ref().map_or("_".into(), expression)];
+            let mut items = vec![
+                initializer,
+                node.value.as_ref().map_or("_".into(), expression),
+            ];
             items.extend(node.clauses.iter().map(|clause| {
                 let guard = match &clause.guard {
                     ExpressionCaseGuard::Case(case) => expressions(&case.values),
@@ -391,20 +478,30 @@ fn switch(initializer: String, kind: &SwitchKind) -> String {
             list("switch", items)
         }
         SwitchKind::Type(node) => {
-            let guard = |value: &TypeSwitchValue| list("assert", vec![primary(&value.value), "type".into()]);
+            let guard = |value: &TypeSwitchValue| {
+                list("assert", vec![primary(&value.value), "type".into()])
+            };
             let mut items = vec![
                 initializer,
                 match &node.guard {
-                    TypeSwitchGuard::Bound(bound) => {
-                        list("assign", vec![":=".into(), expressions(&bound.name), format!("({})", guard(&bound.value))])
-                    }
+                    TypeSwitchGuard::Bound(bound) => list(
+                        "assign",
+                        vec![
+                            ":=".into(),
+                            expressions(&bound.name),
+                            format!("({})", guard(&bound.value)),
+                        ],
+                    ),
                     TypeSwitchGuard::Plain(value) => list("expr", vec![guard(value)]),
                 },
             ];
             items.extend(node.clauses.iter().map(|clause| {
                 let guard = match &clause.guard {
                     TypeCaseGuard::Case(case) => {
-                        format!("({})", case.types.iter().map(type_).collect::<Vec<_>>().join(" "))
+                        format!(
+                            "({})",
+                            case.types.iter().map(type_).collect::<Vec<_>>().join(" ")
+                        )
                     }
                     TypeCaseGuard::Default(_) => "default".into(),
                 };
@@ -418,9 +515,16 @@ fn switch(initializer: String, kind: &SwitchKind) -> String {
 fn simple_statement(node: &SimpleStatement) -> String {
     match node {
         SimpleStatement::Expression(value) => list("expr", vec![expression(value)]),
-        SimpleStatement::Send(send) => list("send", vec![expression(&send.channel), expression(&send.value)]),
-        SimpleStatement::Increment(step) => list("incdec", vec!["++".into(), expression(&step.operand)]),
-        SimpleStatement::Decrement(step) => list("incdec", vec!["--".into(), expression(&step.operand)]),
+        SimpleStatement::Send(send) => list(
+            "send",
+            vec![expression(&send.channel), expression(&send.value)],
+        ),
+        SimpleStatement::Increment(step) => {
+            list("incdec", vec!["++".into(), expression(&step.operand)])
+        }
+        SimpleStatement::Decrement(step) => {
+            list("incdec", vec!["--".into(), expression(&step.operand)])
+        }
         SimpleStatement::Assignment(assign) => {
             let operator = match assign.operator {
                 AssignmentOperator::Assign => "=",
@@ -436,11 +540,23 @@ fn simple_statement(node: &SimpleStatement) -> String {
                 AssignmentOperator::ShiftRight => ">>=",
                 AssignmentOperator::BitClear => "&^=",
             };
-            list("assign", vec![operator.into(), expressions(&assign.targets), expressions(&assign.values)])
+            list(
+                "assign",
+                vec![
+                    operator.into(),
+                    expressions(&assign.targets),
+                    expressions(&assign.values),
+                ],
+            )
         }
-        SimpleStatement::ShortVariable(define) => {
-            list("assign", vec![":=".into(), expressions(&define.names), expressions(&define.values)])
-        }
+        SimpleStatement::ShortVariable(define) => list(
+            "assign",
+            vec![
+                ":=".into(),
+                expressions(&define.names),
+                expressions(&define.values),
+            ],
+        ),
     }
 }
 
@@ -454,7 +570,10 @@ fn expressions(values: &ExpressionList) -> String {
 
 fn expression(node: &Expression) -> String {
     let binary = |operator: &str, left: &Expression, right: &Expression| {
-        list("bin", vec![operator.into(), expression(left), expression(right)])
+        list(
+            "bin",
+            vec![operator.into(), expression(left), expression(right)],
+        )
     };
     match node {
         Expression::Or(l, _, r) => binary("||", l, r),
@@ -511,9 +630,10 @@ fn primary(node: &PrimaryExpression) -> String {
             Literal::String(s) => string(s),
             Literal::Rune(r) => r.value.clone(),
         },
-        PrimaryExpression::Function(function) => {
-            list("funclit", vec![function_type(&function.signature), block(&function.body)])
-        }
+        PrimaryExpression::Function(function) => list(
+            "funclit",
+            vec![function_type(&function.signature), block(&function.body)],
+        ),
         PrimaryExpression::Composite(composite) => {
             let type_name = match &composite.type_name {
                 CompositeType::Named(named) => primary(named),
@@ -521,16 +641,22 @@ fn primary(node: &PrimaryExpression) -> String {
             };
             literal_value(type_name, &composite.value)
         }
-        PrimaryExpression::Parenthesized(inner) => list("paren", vec![expression(&inner.expression)]),
-        PrimaryExpression::Selector(selector) => {
-            list("sel", vec![primary(&selector.operand), selector.field.name.clone()])
+        PrimaryExpression::Parenthesized(inner) => {
+            list("paren", vec![expression(&inner.expression)])
         }
+        PrimaryExpression::Selector(selector) => list(
+            "sel",
+            vec![primary(&selector.operand), selector.field.name.clone()],
+        ),
         PrimaryExpression::Subscript(node) => {
             let operand = primary(&node.operand);
             match &node.subscript {
-                Subscript::Index(index) => {
-                    list("index", std::iter::once(operand).chain(each_expression(&index.arguments)).collect())
-                }
+                Subscript::Index(index) => list(
+                    "index",
+                    std::iter::once(operand)
+                        .chain(each_expression(&index.arguments))
+                        .collect(),
+                ),
                 Subscript::Slice(slice) => {
                     let bound = |b: Option<&Expression>| b.map_or("_".into(), expression);
                     list(
@@ -545,16 +671,20 @@ fn primary(node: &PrimaryExpression) -> String {
                 }
             }
         }
-        PrimaryExpression::TypeAssertion(node) => list("assert", vec![primary(&node.operand), type_(&node.type_name)]),
+        PrimaryExpression::TypeAssertion(node) => list(
+            "assert",
+            vec![primary(&node.operand), type_(&node.type_name)],
+        ),
         PrimaryExpression::Call(call) => {
             let mut items = vec![primary(&call.function)];
             items.extend(call.arguments.iter().flat_map(each_expression));
             items.extend(call.spread.map(|()| "...".into()));
             list("call", items)
         }
-        PrimaryExpression::Conversion(node) => {
-            list("call", vec![type_literal(&node.type_name), expression(&node.operand)])
-        }
+        PrimaryExpression::Conversion(node) => list(
+            "call",
+            vec![type_literal(&node.type_name), expression(&node.operand)],
+        ),
     }
 }
 
@@ -565,7 +695,9 @@ fn literal_value(type_name: String, value: &LiteralValue) -> String {
     };
     let mut items = vec![type_name];
     items.extend(value.elements.iter().map(|item| match item {
-        LiteralElement::Keyed(keyed) => list("kv", vec![element(&keyed.key), element(&keyed.value)]),
+        LiteralElement::Keyed(keyed) => {
+            list("kv", vec![element(&keyed.key), element(&keyed.value)])
+        }
         LiteralElement::Value(value) => element(value),
     }));
     list("lit", items)

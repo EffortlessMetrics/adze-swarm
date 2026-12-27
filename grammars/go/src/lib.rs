@@ -1,4 +1,3 @@
-
 #[adze::grammar("go")]
 pub mod grammar {
     #[adze::language]
@@ -967,43 +966,119 @@ pub mod grammar {
 
     pub enum Expression {
         #[adze::prec_left(4)]
-        Or(Box<Expression>, #[adze::leaf(text = "||")] (), Box<Expression>),
+        Or(
+            Box<Expression>,
+            #[adze::leaf(text = "||")] (),
+            Box<Expression>,
+        ),
         #[adze::prec_left(5)]
-        And(Box<Expression>, #[adze::leaf(text = "&&")] (), Box<Expression>),
+        And(
+            Box<Expression>,
+            #[adze::leaf(text = "&&")] (),
+            Box<Expression>,
+        ),
         #[adze::prec_left(6)]
-        Equal(Box<Expression>, #[adze::leaf(text = "==")] (), Box<Expression>),
+        Equal(
+            Box<Expression>,
+            #[adze::leaf(text = "==")] (),
+            Box<Expression>,
+        ),
         #[adze::prec_left(6)]
-        NotEqual(Box<Expression>, #[adze::leaf(text = "!=")] (), Box<Expression>),
+        NotEqual(
+            Box<Expression>,
+            #[adze::leaf(text = "!=")] (),
+            Box<Expression>,
+        ),
         #[adze::prec_left(6)]
-        Less(Box<Expression>, #[adze::leaf(text = "<")] (), Box<Expression>),
+        Less(
+            Box<Expression>,
+            #[adze::leaf(text = "<")] (),
+            Box<Expression>,
+        ),
         #[adze::prec_left(6)]
-        LessEqual(Box<Expression>, #[adze::leaf(text = "<=")] (), Box<Expression>),
+        LessEqual(
+            Box<Expression>,
+            #[adze::leaf(text = "<=")] (),
+            Box<Expression>,
+        ),
         #[adze::prec_left(6)]
-        Greater(Box<Expression>, #[adze::leaf(text = ">")] (), Box<Expression>),
+        Greater(
+            Box<Expression>,
+            #[adze::leaf(text = ">")] (),
+            Box<Expression>,
+        ),
         #[adze::prec_left(6)]
-        GreaterEqual(Box<Expression>, #[adze::leaf(text = ">=")] (), Box<Expression>),
+        GreaterEqual(
+            Box<Expression>,
+            #[adze::leaf(text = ">=")] (),
+            Box<Expression>,
+        ),
         #[adze::prec_left(7)]
-        Add(Box<Expression>, #[adze::leaf(text = "+")] (), Box<Expression>),
+        Add(
+            Box<Expression>,
+            #[adze::leaf(text = "+")] (),
+            Box<Expression>,
+        ),
         #[adze::prec_left(7)]
-        Subtract(Box<Expression>, #[adze::leaf(text = "-")] (), Box<Expression>),
+        Subtract(
+            Box<Expression>,
+            #[adze::leaf(text = "-")] (),
+            Box<Expression>,
+        ),
         #[adze::prec_left(7)]
-        BitOr(Box<Expression>, #[adze::leaf(text = "|")] (), Box<Expression>),
+        BitOr(
+            Box<Expression>,
+            #[adze::leaf(text = "|")] (),
+            Box<Expression>,
+        ),
         #[adze::prec_left(7)]
-        BitXor(Box<Expression>, #[adze::leaf(text = "^")] (), Box<Expression>),
+        BitXor(
+            Box<Expression>,
+            #[adze::leaf(text = "^")] (),
+            Box<Expression>,
+        ),
         #[adze::prec_left(8)]
-        Multiply(Box<Expression>, #[adze::leaf(text = "*")] (), Box<Expression>),
+        Multiply(
+            Box<Expression>,
+            #[adze::leaf(text = "*")] (),
+            Box<Expression>,
+        ),
         #[adze::prec_left(8)]
-        Divide(Box<Expression>, #[adze::leaf(text = "/")] (), Box<Expression>),
+        Divide(
+            Box<Expression>,
+            #[adze::leaf(text = "/")] (),
+            Box<Expression>,
+        ),
         #[adze::prec_left(8)]
-        Remainder(Box<Expression>, #[adze::leaf(text = "%")] (), Box<Expression>),
+        Remainder(
+            Box<Expression>,
+            #[adze::leaf(text = "%")] (),
+            Box<Expression>,
+        ),
         #[adze::prec_left(8)]
-        ShiftLeft(Box<Expression>, #[adze::leaf(text = "<<")] (), Box<Expression>),
+        ShiftLeft(
+            Box<Expression>,
+            #[adze::leaf(text = "<<")] (),
+            Box<Expression>,
+        ),
         #[adze::prec_left(8)]
-        ShiftRight(Box<Expression>, #[adze::leaf(text = ">>")] (), Box<Expression>),
+        ShiftRight(
+            Box<Expression>,
+            #[adze::leaf(text = ">>")] (),
+            Box<Expression>,
+        ),
         #[adze::prec_left(8)]
-        BitAnd(Box<Expression>, #[adze::leaf(text = "&")] (), Box<Expression>),
+        BitAnd(
+            Box<Expression>,
+            #[adze::leaf(text = "&")] (),
+            Box<Expression>,
+        ),
         #[adze::prec_left(8)]
-        BitClear(Box<Expression>, #[adze::leaf(text = "&^")] (), Box<Expression>),
+        BitClear(
+            Box<Expression>,
+            #[adze::leaf(text = "&^")] (),
+            Box<Expression>,
+        ),
         Unary(Box<UnaryExpression>),
         // A brace after a header expression starts the statement body, so
         // `if x == y {` does not read `y {` as a composite literal.
@@ -1239,7 +1314,9 @@ pub mod grammar {
     }
 
     pub struct ImaginaryLiteral {
-        #[adze::leaf(pattern = r"(0[xX][0-9a-fA-F_]*(\.[0-9a-fA-F_]*)?([pP][+-]?[0-9_]+)?|0[oO][0-7_]+|0[bB][01_]+|[0-9][0-9_]*(\.[0-9_]*)?([eE][+-]?[0-9_]+)?|\.[0-9][0-9_]*([eE][+-]?[0-9_]+)?)i")]
+        #[adze::leaf(
+            pattern = r"(0[xX][0-9a-fA-F_]*(\.[0-9a-fA-F_]*)?([pP][+-]?[0-9_]+)?|0[oO][0-7_]+|0[bB][01_]+|[0-9][0-9_]*(\.[0-9_]*)?([eE][+-]?[0-9_]+)?|\.[0-9][0-9_]*([eE][+-]?[0-9_]+)?)i"
+        )]
         pub value: String,
     }
 

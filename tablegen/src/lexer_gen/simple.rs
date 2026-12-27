@@ -23,7 +23,12 @@ impl SimplePattern {
             HirKind::Literal(literal) => literal_match(&literal.0)?,
             HirKind::Alternation(choices) => {
                 // All branches must be exact literals. Preserve the regex's
-                // leftmost choice, then let normal token competition run.
+                // leftmost choice, then let normal token competition run. An
+                // imported token instead takes the longest branch.
+                let mut choices: Vec<&Hir> = choices.iter().collect();
+                if pattern.starts_with(super::LONGEST_MATCH_PREFIX) {
+                    choices.sort_by_key(|item| std::cmp::Reverse(item.properties().maximum_len()));
+                }
                 let options = choices
                     .iter()
                     .map(|item| match item.kind() {

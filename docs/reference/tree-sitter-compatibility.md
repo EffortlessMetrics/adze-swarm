@@ -190,6 +190,43 @@ The sum grammar uses the Adze IR directly. Only the immediate-token grammar
 uses the JavaScript importer. These cases do not establish general support for
 importing aliases or a shared ambiguity policy.
 
+### Importing grammar.js
+
+`adze_tool::pure_rust_builder::build_parser_from_grammar_js` and
+`adze-gen generate --grammar grammar.js` evaluate the file and build a parser
+from the result. Four grammars from the Tree-sitter organization were compared
+with their own C parsers on complete source files. A file counts as equal when
+every node kind, field, byte range and anonymous token agrees.
+
+| Grammar | Generates | Equal trees | What differs |
+| --- | --- | --- | --- |
+| JSON | yes | 293 of 294 valid files | The root starts at byte 0 when the file starts with a newline. |
+| Go | yes | 145 of 147 files | Empty raw strings have no content node. One tie in dynamic precedence selects another parse. |
+| JavaScript | yes | 41 of 120 files | `? :`, omitted semicolons, templates and regular expressions need the external scanner. |
+| Python | yes | none | Every line needs the external scanner. |
+
+`cargo test --locked -p adze-tool --test upstream_grammar_import` repeats the
+comparison for JSON and for a grammar that combines the features below. Add
+`-- --ignored` to compare Go, which downloads the published grammar.
+
+- The evaluator covers the subset of JavaScript that grammars use: constants,
+  functions, `if`, `for…of`, spread, destructuring, template strings, `RegExp`
+  and common array, string and `Object` methods. It cannot load modules or
+  extend a base grammar. Anything else is an error that names the line.
+- Precedence follows Tree-sitter, including named levels, `precedences` lists
+  and levels below the production. A conflict that remains is kept for the
+  GLR driver even if `conflicts` does not list it. Tree-sitter reports it.
+- Enable the `glr` feature for a grammar with remaining conflicts.
+- External scanners are not called
+  ([#931](https://github.com/EffortlessMetrics/adze-swarm/issues/931)). A
+  token that the scanner shares with the grammar still comes from the lexer.
+- `token.immediate` keeps its lexical precedence. The generated lexer does not
+  yet refuse whitespace before it. `reserved` word sets are ignored.
+- A newline written as the string `'\n'` ends at the first line break. The
+  pattern `/\n/` runs on over blank lines, as in Tree-sitter.
+- Large grammars build much faster when Cargo optimizes the build script:
+  set `opt-level = 2` under `[profile.dev.build-override]`.
+
 ### Where Broader Coverage Is Needed
 
 These surfaces have targeted tests, but still need broader
