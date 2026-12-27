@@ -32,7 +32,7 @@ jobs:
   replay:
     name: Generated Replay (bounded)
     timeout-minutes: 75
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0

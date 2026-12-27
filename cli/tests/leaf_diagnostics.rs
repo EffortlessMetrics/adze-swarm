@@ -16,7 +16,7 @@ fn test_unsupported_starter_pattern_points_to_the_literal_and_preserves_the_pars
     let source = project.join("src/grammar.rs");
     let parser = project.join("target/adze-build/grammar_calc/parser_calc.rs");
     let valid = fs::read_to_string(&source).unwrap();
-    let pattern = "[0-9]+(-[0-9]+)*";
+    let pattern = "[0-9]+$";
     let literal = format!("r\"{pattern}\"");
     // A non-ASCII comment distinguishes character offsets from byte offsets.
     let broken = valid.replacen(r#"r"\d+""#, &format!("/* π */ {literal}"), 1);
@@ -77,7 +77,7 @@ fn test_lexer_rejections_name_the_field_or_variant_and_explain_the_reason_once()
         ("pattern", "", "empty"),
         ("text", "", "zero-width"),
         ("pattern", "[Z-A]", "unsupported lexical pattern"),
-        ("pattern", "[0-9]+(-[0-9]+)*", "unsupported lexical pattern"),
+        ("pattern", "[0-9]+$", "unsupported lexical pattern"),
     ] {
         let literal = format!("r\"{value}\"");
         let leaf = format!("#[adze::leaf({kind} = {literal})]");
@@ -277,6 +277,50 @@ fn test_ambiguous_inlined_declarations_never_guess_a_filename() {
                     "{stderr}"
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn test_check_reports_a_container_without_an_inner_type() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("grammar.rs");
+    let check = |unit: &str, delimiter: &str| {
+        let grammar = format!(
+            r#"#[adze::grammar("series")]
+mod grammar {{
+    #[adze::language]
+    pub struct Series {{
+        #[adze::leaf(text = "x")]
+        unit: {unit},
+        #[adze::delimited({delimiter})]
+        #[adze::leaf(pattern = r"\d+")]
+        numbers: Vec<String>,
+    }}
+}}
+"#
+        );
+        fs::write(&source, grammar).unwrap();
+        cargo_bin_cmd!("adze")
+            .current_dir(dir.path())
+            .args(["check", "grammar.rs"])
+            .assert()
+    };
+    let comma = "#[adze::leaf(text = \",\")] ";
+
+    check("()", &format!("{comma}()")).success();
+    for (assert, line) in [
+        (check("Vec<>", &format!("{comma}()")), 6),
+        (check("()", &format!("{comma}Vec<>")), 7),
+        (check("()", "Vec<>"), 7),
+    ] {
+        let failed = assert.failure();
+        let stderr = String::from_utf8_lossy(&failed.get_output().stderr);
+        for message in [
+            format!("grammar.rs:{line}:"),
+            "`Vec` needs an inner type".to_string(),
+        ] {
+            assert!(stderr.contains(&message), "missing {message:?}: {stderr}");
         }
     }
 }

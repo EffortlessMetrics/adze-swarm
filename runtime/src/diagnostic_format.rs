@@ -85,7 +85,10 @@ pub(crate) fn write_with_source(
     }
     append_source(&mut line, suffix);
     let marker = "^".repeat(end.saturating_sub(indent).max(1));
-    write!(f, "\n{line}\n{:indent$}{marker}", "")
+    // A runtime format width panics above u16::MAX, and one minified
+    // line can be longer than that.
+    let padding = " ".repeat(indent);
+    write!(f, "\n{line}\n{padding}{marker}")
 }
 
 #[cfg(feature = "pure-rust")]

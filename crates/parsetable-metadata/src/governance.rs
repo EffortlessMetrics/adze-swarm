@@ -4,7 +4,6 @@
 //! artifacts and runtime dashboards.
 
 #![forbid(unsafe_op_in_unsafe_fn)]
-#![deny(missing_docs)]
 #![cfg_attr(feature = "strict_api", deny(unreachable_pub))]
 #![cfg_attr(not(feature = "strict_api"), warn(unreachable_pub))]
 #![cfg_attr(feature = "strict_docs", deny(missing_docs))]
