@@ -7,7 +7,6 @@ mod precedence;
 mod rows;
 mod steps;
 mod symbols;
-mod twins;
 
 use self::actions::normalize_action_table;
 use self::augmentation::augment_grammar;
@@ -41,7 +40,7 @@ pub fn build_lr1_automaton(
     grammar: &Grammar,
     first_follow: &FirstFollowSets,
 ) -> Result<ParseTable, GLRError> {
-    Ok(build_table(grammar, first_follow, None)?.0)
+    build_table(grammar, first_follow, None)
 }
 
 /// Build an LR(1) parse table and resolve its conflicts as Tree-sitter does.
@@ -58,19 +57,6 @@ pub fn build_lr1_automaton_with_steps(
     steps: &StepPrecedences,
     interference: &LexicalInterference,
 ) -> Result<ParseTable, GLRError> {
-    Ok(build_table(grammar, first_follow, Some((steps, interference)))?.0)
-}
-
-/// As [`build_lr1_automaton_with_steps`], and also return for each state the
-/// first one that Tree-sitter would not tell apart. The runtime needs it to
-/// choose between unranked readings as Tree-sitter does.
-#[doc(hidden)]
-pub fn build_imported_automaton(
-    grammar: &Grammar,
-    first_follow: &FirstFollowSets,
-    steps: &StepPrecedences,
-    interference: &LexicalInterference,
-) -> Result<(ParseTable, Vec<u16>), GLRError> {
     build_table(grammar, first_follow, Some((steps, interference)))
 }
 
@@ -82,7 +68,7 @@ fn build_table(
     grammar: &Grammar,
     first_follow: &FirstFollowSets,
     imported: Option<(&StepPrecedences, &LexicalInterference)>,
-) -> Result<(ParseTable, Vec<u16>), GLRError> {
+) -> Result<ParseTable, GLRError> {
     // Result zero is reserved, and `u16::MAX` marks a missing result.
     let most = usize::from(u16::MAX) - 1;
     if grammar.externals.len() > most {
@@ -200,15 +186,11 @@ fn build_table(
         externals: &externals,
         extras: &augmented_grammar.extras,
     };
-    let groups = match imported {
+    let (mut action_table, goto_table) = match imported {
         Some((_, interference)) => merger.merge(interference)?,
         None => merger.keep_all(),
-    };
-    let (mut action_table, goto_table) = groups.tables(&merger);
-    let primary_states = imported.map(|(steps, interference)| {
-        let tables = (action_table.as_slice(), goto_table.as_slice());
-        twins::primary_states(grammar, steps, interference, &merger, &groups, tables)
-    });
+    }
+    .tables(&merger);
     let state_count = action_table.len();
 
     // Augmentation supplies the accept action when S' -> S • meets EOF, so no
@@ -267,7 +249,7 @@ fn build_table(
     // Auto-detect GOTO indexing mode
     table.detect_goto_indexing();
 
-    Ok((table, primary_states.unwrap_or_default()))
+    Ok(table)
 }
 
 /// Resolve one cell by the level that each rule declares.

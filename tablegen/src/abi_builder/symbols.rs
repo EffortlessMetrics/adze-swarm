@@ -83,18 +83,12 @@ impl<'a> AbiLanguageBuilder<'a> {
             })
             .collect()
     }
-    /// Generate primary state IDs. Without a merge by Tree-sitter's rules,
-    /// every state is its own.
+    /// Generate primary state IDs
     pub(super) fn generate_primary_state_ids(&self) -> Vec<TokenStream> {
         (0..=u16::MAX)
             .take(self.parse_table.state_count)
-            .map(|state| {
-                let primary = self
-                    .primary_states
-                    .and_then(|states| states.get(usize::from(state)))
-                    .copied()
-                    .unwrap_or(state);
-                quote! { #primary }
+            .map(|i| {
+                quote! { #i }
             })
             .collect()
     }

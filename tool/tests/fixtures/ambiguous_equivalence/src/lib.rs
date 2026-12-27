@@ -2,8 +2,7 @@
 //!
 //! Both parsers are generated from `grammars.rs` and read the same input. A
 //! third, naive implementation lists every derivation from the rules. No tree
-//! passes from one of them to another. A second Adze parser comes from the
-//! same grammar written for Tree-sitter.
+//! passes from one of them to another.
 #![cfg(test)]
 
 mod grammars;
@@ -11,17 +10,14 @@ mod grammars;
 use adze::document::{AdzeDocument, AdzeNode, ParseOutcome};
 use adze::glr_parser::SelectionReason;
 use adze::ts_compat::{Language, Parser, Tree};
-use grammars::{IMPORTED, SPECS, Spec};
+use grammars::{SPECS, Spec};
 use std::sync::Arc;
 use tree_sitter::StreamingIterator;
 use tree_sitter_language::LanguageFn;
 
-type Native = fn(&str) -> Result<AdzeDocument, Vec<adze::errors::ParseError>>;
-type Upstream = unsafe extern "C" fn() -> *const ();
-
 struct Parsers {
-    native: Native,
-    upstream: Upstream,
+    native: fn(&str) -> Result<AdzeDocument, Vec<adze::errors::ParseError>>,
+    upstream: unsafe extern "C" fn() -> *const (),
     compat: fn() -> Language,
 }
 
@@ -213,53 +209,6 @@ fn both_parsers_choose_a_derivation_and_adze_reports_all() {
         assert_eq!(ambiguity.selection_reason, reason, "{name} {source}");
         assert!(ambiguity.selected.is_some(), "{name} {source}");
     });
-}
-
-/// Authors of a published grammar test it with Tree-sitter, so a parser made
-/// from one breaks ties the same way (#876).
-#[test]
-fn imported_grammars_choose_the_tree_that_upstream_does() {
-    let specs = || SPECS.iter().chain(IMPORTED);
-    assert_eq!(specs().count(), IMPORTED_PARSERS.len());
-    let mut ties = 0;
-    for (spec, (native, upstream)) in specs().zip(IMPORTED_PARSERS) {
-        // SAFETY: as in `each_input`.
-        let language: tree_sitter::Language = unsafe { LanguageFn::from_raw(*upstream) }.into();
-        let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&language).unwrap();
-        for source in spec.inputs {
-            let label = format!("{} {source}", spec.name);
-            let document = native(source).unwrap();
-            assert_eq!(document.outcome(), ParseOutcome::Complete, "{label}");
-            let (mut found, mut expected) = (String::new(), String::new());
-            write_native(document.tree().root(), &mut found);
-            let tree = parser.parse(source, None).unwrap();
-            assert!(!tree.root_node().has_error(), "{label}");
-            write_upstream(tree.root_node(), None, source, &mut expected);
-            assert_eq!(found, expected, "{label}");
-
-            // Levels leave one tree. Otherwise a tie names what decided it.
-            let levels = |rules: &(_, &[grammars::Production])| {
-                rules.1.iter().any(|production| production.level.is_some())
-            };
-            if spec.rules.iter().any(levels) {
-                continue;
-            }
-            let all = derivations(spec, "source_file", source);
-            let best = all.iter().map(|(_, score)| *score).max().unwrap();
-            let tied = all.iter().filter(|(_, score)| *score == best).count();
-            let reason = document.ambiguities().first();
-            let reason = reason.map(|ambiguity| ambiguity.selection_reason);
-            let expected = match (all.len(), tied) {
-                (1, _) => None,
-                (_, 1) => Some(SelectionReason::DynamicPrecedence),
-                _ => Some(SelectionReason::TreeSitterOrder),
-            };
-            assert_eq!(reason, expected, "{label}");
-            ties += usize::from(tied > 1);
-        }
-    }
-    assert!(ties > 25, "{ties}");
 }
 
 #[test]

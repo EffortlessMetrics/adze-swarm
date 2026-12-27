@@ -52,9 +52,6 @@ pub enum SelectionReason {
     DynamicPrecedence,
     /// Parse versions tied and the stable structural key selected a tree.
     StableStructuralTieBreak,
-    /// Parse versions tied in a grammar imported from Tree-sitter, and the
-    /// tree that Tree-sitter's stack order keeps was selected.
-    TreeSitterOrder,
 }
 
 type SelectionEntry = (usize, usize, u16, u16, usize);
