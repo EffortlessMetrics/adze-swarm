@@ -408,8 +408,9 @@ proptest! {
     fn normalize_with_optional_adds_rules(name in name_strategy()) {
         // Manually add an Optional symbol to trigger normalize expansion
         let mut grammar = GrammarBuilder::new("opt_test")
-            .token("t", "t")
-            .rule(&name, vec!["t"])
+            // Rule names start with a lowercase letter, so this cannot collide.
+            .token("T", "t")
+            .rule(&name, vec!["T"])
             .start(&name)
             .build();
         let lhs = grammar.find_symbol_by_name(&name).unwrap();
@@ -435,8 +436,9 @@ proptest! {
     #[test]
     fn normalize_with_repeat_adds_rules(name in name_strategy()) {
         let mut grammar = GrammarBuilder::new("rep_test")
-            .token("t", "t")
-            .rule(&name, vec!["t"])
+            // Rule names start with a lowercase letter, so this cannot collide.
+            .token("T", "t")
+            .rule(&name, vec!["T"])
             .start(&name)
             .build();
         let lhs = grammar.find_symbol_by_name(&name).unwrap();
