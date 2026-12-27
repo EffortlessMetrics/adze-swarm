@@ -64,7 +64,7 @@ pub(super) fn undecided(
                 }
                 for next in continuing.get(operand).into_iter().flatten() {
                     if same_level.contains(&next.lhs)
-                        && begins(&next.rhs[1], token)
+                        && next.rhs.get(1).is_some_and(|symbol| begins(symbol, token))
                         && !(ranked(ended) && ranked(next))
                     {
                         found.insert((ended.lhs, next.lhs, token));
@@ -96,11 +96,15 @@ pub(super) fn undecided(
 /// Such a rule has no operands, so its level cannot order two operators.
 /// A level on `Multiply` in `enum Operator { Multiply, Add }` is one example.
 pub(super) fn level_without_operands(module: &syn::ItemMod) -> Option<String> {
+    fn adze_name(attr: &syn::Attribute) -> Option<&syn::Ident> {
+        let mut segments = attr.path().segments.iter();
+        match (segments.next(), segments.next(), segments.next()) {
+            (Some(krate), Some(name), None) if krate.ident == "adze" => Some(&name.ident),
+            _ => None,
+        }
+    }
     let is = |attr: &syn::Attribute, names: &[&str]| {
-        let path = attr.path();
-        path.segments.len() == 2
-            && path.segments[0].ident == "adze"
-            && names.iter().any(|name| path.segments[1].ident == name)
+        adze_name(attr).is_some_and(|found| names.iter().any(|name| found == name))
     };
     let check = |attrs: &[syn::Attribute], fields: &syn::Fields, name: String| {
         let level = attrs
@@ -114,8 +118,8 @@ pub(super) fn level_without_operands(module: &syn::ItemMod) -> Option<String> {
             .iter()
             .chain(first.into_iter().flat_map(|field| &field.attrs))
             .any(|attr| is(attr, &["leaf"]));
+        let attribute = adze_name(level)?;
         (is_token && parsed.next().is_none()).then(|| {
-            let attribute = &level.path().segments[1].ident;
             format!(
                 "`{attribute}` on `{name}` does not group operators, because the rule is a single token. Put it on the rule that also holds the operands, with one such rule for each level."
             )
