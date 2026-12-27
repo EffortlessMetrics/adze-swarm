@@ -223,7 +223,8 @@ comparison for JSON and for a grammar that combines the features below. Add
 - `token.immediate` keeps its lexical precedence. The generated lexer does not
   yet refuse whitespace before it. `reserved` word sets are ignored.
 - A newline written as the string `'\n'` ends at the first line break. The
-  pattern `/\n/` runs on over blank lines, as in Tree-sitter.
+  pattern `/\n/` also takes the empty lines after it, as in Tree-sitter.
+- Rules that nothing refers to are left out, as in Tree-sitter.
 - Large grammars build much faster when Cargo optimizes the build script:
   set `opt-level = 2` under `[profile.dev.build-override]`.
 

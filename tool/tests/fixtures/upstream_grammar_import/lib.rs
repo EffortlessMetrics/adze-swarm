@@ -201,6 +201,19 @@ fn aliases_keep_their_kind_and_whether_it_is_named() {
     same!(
         features, FEATURES, "@on", "@off", "@return", "@else", "true"
     );
+    same!(features, FEATURES, "#1 true\n", "#1 true true\r\n\n\r\n");
+}
+
+#[test]
+fn blank_characters_belong_to_the_newline_before_them_only() {
+    same!(
+        features,
+        FEATURES,
+        "a\n\n\nb",
+        "a\n  \n b\n",
+        "a \n\t\nb\n\n",
+        "a ~ + ~b\n~\n"
+    );
 }
 
 #[cfg(feature = "go")]
