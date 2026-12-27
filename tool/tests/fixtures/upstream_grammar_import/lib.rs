@@ -98,7 +98,8 @@ fn imported(document: &AdzeDocument) -> Vec<String> {
             } else {
                 (depth, field)
             };
-            walk(node.child(index).unwrap(), depth, field, out);
+            let child = node.child(index).unwrap();
+            walk(child, depth, field.filter(|_| !child.is_extra()), out);
         }
     }
     assert!(
@@ -351,6 +352,7 @@ fn statements_end_at_newlines() {
         FEATURES,
         "let a = 1\nlet b, c: []T = a\n\n\n  a = b;b += 0x1F",
         "\n// note\nlet a = 1 // trailing\n/* before */ a.b, c %= 1_000\n",
+        "a.b, /* between */ c %= 1_000\n",
         "if a == b { return } else if c { return c\n } else { let d; }\n",
     );
 }

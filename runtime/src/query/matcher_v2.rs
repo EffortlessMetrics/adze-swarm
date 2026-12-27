@@ -150,7 +150,7 @@ impl<V: Copy> Siblings<'_, V> {
 }
 
 /// Put the children of each hidden rule in its place, as Tree-sitter does. They
-/// take over its field unless they have their own. `None` means that no sibling
+/// take over its field unless they are extras or have their own. `None` means that no sibling
 /// is hidden.
 fn without_hidden<'s, V: ViewNode<'s>>(siblings: Siblings<'_, V>) -> Option<Vec<V>> {
     // A repetition can nest one helper per element, so keep them on the heap.
@@ -171,7 +171,10 @@ fn without_hidden<'s, V: ViewNode<'s>>(siblings: Siblings<'_, V>) -> Option<Vec<
             (0..child.child_count())
                 .rev()
                 .filter_map(|index| child.child(index))
-                .map(|inner| inner.with_field(inner.field_name().or(child.field_name()))),
+                .map(|inner| {
+                    let outer = child.field_name().filter(|_| !inner.is_extra());
+                    inner.with_field(inner.field_name().or(outer))
+                }),
         );
     }
     Some(shown)

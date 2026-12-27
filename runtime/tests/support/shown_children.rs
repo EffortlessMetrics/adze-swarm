@@ -2,7 +2,7 @@
 use adze::document::{AdzeEdge, AdzeNode};
 
 /// The shown children, each with the edge that names its field. The children of
-/// a hidden rule stand in its place and take over its field.
+/// a hidden rule stand in its place and, except extras, take over its field.
 pub fn shown_children<'doc>(node: &AdzeNode<'doc>) -> Vec<(AdzeNode<'doc>, AdzeEdge<'doc>)> {
     let mut shown = Vec::new();
     for edge in node.child_edges() {
@@ -13,7 +13,7 @@ pub fn shown_children<'doc>(node: &AdzeNode<'doc>) -> Vec<(AdzeNode<'doc>, AdzeE
             continue;
         }
         for (inner, own) in shown_children(&child) {
-            let named = own.field_name().is_some();
+            let named = own.field_name().is_some() || inner.is_extra();
             shown.push((inner, if named { own } else { edge }));
         }
     }

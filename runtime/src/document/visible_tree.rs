@@ -26,7 +26,9 @@ impl SyntaxTree {
             let (parent, outer) = edge
                 .and_then(|edge| above.get(edge.parent_id.as_usize()).copied())
                 .unwrap_or((self.root_id, None));
-            // The innermost field wins.
+            // The innermost field wins. A comment between the children of a
+            // hidden rule belongs to no field.
+            let outer = outer.filter(|_| !record.flags().is_extra());
             let labelled = edge.filter(|edge| edge.has_field()).or(outer);
             if !*shown {
                 above.push((parent, labelled));
