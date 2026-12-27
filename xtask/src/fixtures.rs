@@ -109,13 +109,17 @@ fn generate_fixture(
 }
 
 /// Validate that generated fixtures can be parsed by the arithmetic grammar
-fn validate_fixtures(sh: &Shell, _fixtures_dir: &Path) -> Result<()> {
-    let _dir = sh.push_dir(sh.current_dir());
+fn validate_fixtures(sh: &Shell, fixtures_dir: &Path) -> Result<()> {
+    // Cargo runs the test from its package directory.
+    let fixtures_dir = fixtures_dir
+        .canonicalize()
+        .with_context(|| format!("Failed to resolve {}", fixtures_dir.display()))?;
 
     println!("   Running validation tests...");
 
     // Run the verification test
     xshell::cmd!(sh, "cargo test -p adze-benchmarks --test verify_fixture_parsing verify_arithmetic_benchmark_fixtures_parse_with_arithmetic_grammar -- --exact --nocapture")
+        .env("ADZE_ARITHMETIC_FIXTURES", fixtures_dir)
         .run()
         .context("Fixture validation failed")?;
 
