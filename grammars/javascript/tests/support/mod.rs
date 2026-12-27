@@ -580,7 +580,6 @@ fn operand(value: &Expression) -> String {
             }
         }
         Expression::BareNew(n) => node("new", [callee(&n.callee)]),
-        Expression::Jsx(e) => jsx(e),
     }
 }
 
@@ -851,6 +850,7 @@ fn jsx(element: &JsxElement) -> String {
 fn primary(value: &PrimaryExpression) -> String {
     match value {
         PrimaryExpression::Identifier(i) => i.name.clone(),
+        PrimaryExpression::Jsx(e) => jsx(e),
         PrimaryExpression::Async(_) => "async".into(),
         PrimaryExpression::Literal(Literal::String(s)) => string(s),
         PrimaryExpression::Literal(Literal::Number(n)) => number(n),

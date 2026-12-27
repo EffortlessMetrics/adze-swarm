@@ -1074,7 +1074,6 @@ pub mod grammar {
         Update(Box<UpdateExpression>),
         /// `new Date` without an argument list.
         BareNew(Box<BareNewExpression>),
-        Jsx(Box<JsxElement>),
     }
 
     pub enum BinaryExpression {
@@ -1668,6 +1667,7 @@ pub mod grammar {
         Identifier(Identifier),
         Async(AsyncName),
         Literal(Literal),
+        Jsx(Box<JsxElement>),
         Parenthesized(Box<ParenthesizedExpression>),
         Array(Box<ArrayExpression>),
         Template(Box<TemplateLiteral>),
@@ -2197,17 +2197,17 @@ pub mod grammar {
     }
 
     pub struct HexNumber {
-        #[adze::leaf(pattern = r"0[xX][0-9a-fA-F_]+")]
+        #[adze::leaf(pattern = r"0[xX][0-9a-fA-F]+(_[0-9a-fA-F]+)*")]
         pub value: String,
     }
 
     pub struct BinaryNumber {
-        #[adze::leaf(pattern = r"0[bB][01_]+")]
+        #[adze::leaf(pattern = r"0[bB][01]+(_[01]+)*")]
         pub value: String,
     }
 
     pub struct OctalNumber {
-        #[adze::leaf(pattern = r"0[oO][0-7_]+")]
+        #[adze::leaf(pattern = r"0[oO][0-7]+(_[0-7]+)*")]
         pub value: String,
     }
 
@@ -2216,14 +2216,16 @@ pub mod grammar {
     // The first alternative that matches wins, so longer forms come first.
     pub struct SeparatedNumber {
         #[adze::leaf(
-            pattern = r"((0[0-7]*[89][0-9]*|[1-9][0-9_]*)(\.[0-9_]*)?|\.[0-9][0-9_]*)([eE][+-]?[0-9_]+)?|0[0-7]+|0(\.[0-9_]*)?([eE][+-]?[0-9_]+)?"
+            pattern = r"((0[0-7]*[89][0-9]*|[1-9][0-9]*(_[0-9]+)*)(\.([0-9]+(_[0-9]+)*)?)?|\.[0-9]+(_[0-9]+)*)([eE][+-]?[0-9]+(_[0-9]+)*)?|0[0-7]+|0(\.([0-9]+(_[0-9]+)*)?)?([eE][+-]?[0-9]+(_[0-9]+)*)?"
         )]
         pub value: String,
     }
 
     /// `10n`, in any base.
     pub struct BigIntNumber {
-        #[adze::leaf(pattern = r"(0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|[0-9][0-9_]*)n")]
+        #[adze::leaf(
+            pattern = r"(0[xX][0-9a-fA-F]+(_[0-9a-fA-F]+)*|0[bB][01]+(_[01]+)*|0[oO][0-7]+(_[0-7]+)*|0|[1-9][0-9]*(_[0-9]+)*)n"
+        )]
         pub value: String,
     }
 

@@ -492,6 +492,18 @@ fn test_malformed_programs_are_rejected() {
         "a = 1_000m;",
         "77.toString();",
         "a = 0_1;",
+        "a = 1__0;",
+        "a = 1_;",
+        "a = .1_;",
+        "a = .1__2;",
+        "a = 1._5;",
+        "a = .5e_2;",
+        "a = 1e5_;",
+        "a = 0x_f;",
+        "a = 0b1_;",
+        "a = 0o1__2;",
+        "a = 1_n;",
+        "a = 01n;",
         "a = 1.5n;",
         "a = #x;",
         "a = #x + b;",
@@ -702,5 +714,10 @@ fn test_line_breaks_around_jsx_match_the_expected_tree() {
     for (source, reference) in cases.iter().zip(with_semicolons) {
         assert_trees(&[(source, &support::render(&parse(reference).unwrap()))]);
     }
-    assert_trees(&[("a\n<b", "(< a b)")]);
+    assert_trees(&[
+        ("a\n<b", "(< a b)"),
+        ("<a />.props", "(. (jsx a) props)"),
+        ("<a>b</a>?.c()", "(call (?. (jsx a «b») c))"),
+        ("a = b < <c /> + 1", "(= a (< b (+ (jsx c) 1)))"),
+    ]);
 }
