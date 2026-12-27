@@ -79,3 +79,15 @@ func external(x int) (y int)
 func types(a, b int, c ...string) (func(int) (int, error), [2]*pkg.T, error)
 func unnamed(int, ...pkg.T) (err error)
 func nested(f func(func()) func() int, m map[pkg.K][]chan<- (chan int))
+
+var makers = map[string]func() *pkg.T{"a": func() *pkg.T { return nil }}
+var lists = []func(int) *List[int]{nil}
+var grouped = [2]func() (pkg.T){}
+var pointers = (func() *T)(nil)
+
+func lineEnds(p *int, a int) {
+	var f func()
+	*p = 3
+	var g func(int)
+	(a) = 4
+}

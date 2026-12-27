@@ -480,12 +480,13 @@ pub mod grammar {
 
     pub enum Signature {
         Returning(ReturningSignature),
-        // A result belongs to the function type before it, so a following
-        // `*T` or `(T)` extends the signature when it can.
-        #[adze::prec_right(1)]
+        #[adze::prec(1)]
         Plain(ParameterList),
     }
 
+    // A result belongs to the function type before it, so a following `*T`
+    // or `(T)` extends the signature when it can.
+    #[adze::prec(2)]
     pub struct ReturningSignature {
         pub parameters: ParameterList,
         pub result: Box<FunctionResult>,
