@@ -360,3 +360,42 @@ fn empty_token_after_padding_leaves_other_branches_in_place() {
         assert_eq!(spans, children, "{input}");
     }
 }
+
+/// Scans `X`, then a `Y` of one byte for the first branch only.
+#[derive(Default)]
+struct ConsumingY(ZeroWidthY);
+impl BranchExternalScanner for ConsumingY {
+    fn snapshot(&self) -> Option<ExternalScannerSnapshot> {
+        self.0.snapshot()
+    }
+    fn restore(&mut self, state: &ExternalScannerSnapshot) -> bool {
+        self.0.restore(state)
+    }
+    fn scan(
+        &mut self,
+        input: &str,
+        pos: usize,
+        valid: &[bool],
+        mode: LexMode,
+    ) -> Option<NextToken> {
+        let mut token = self.0.scan(input, pos, valid, mode)?;
+        token.end = pos as u32 + 1;
+        Some(token)
+    }
+}
+
+#[test]
+fn a_branch_does_not_take_a_token_that_its_scanner_declined() {
+    let mut table = table();
+    // `B` could also use the `Y`, and would win over `A` if it got one.
+    table.action_table[2][2] = vec![Action::Shift(StateId(4))];
+    table.dynamic_prec_by_rule[3] = 1;
+    let lexer = |_: &str, _: usize, _: LexMode| -> Option<NextToken> { None };
+    let forest = Driver::new(&table)
+        .parse_streaming_with_branch_scanner("xy", lexer, Some(&mut ConsumingY::default()))
+        .unwrap();
+    let view = forest.view();
+    assert_eq!(view.roots().len(), 1);
+    let node = view.best_children(view.roots()[0])[0];
+    assert_eq!(view.kind(node), 5);
+}

@@ -1,7 +1,9 @@
 //! Public driver that runs the GLR engine and returns a trait-object forest.
 
 use crate::forest_view::{Forest, ForestView, Span};
-use crate::lexical_commitment::{CandidateOrigin, TokenCandidate, select_global_lexical_candidate};
+use crate::lexical_commitment::{
+    CandidateOrigin, TokenCandidate, is_operator, select_global_lexical_candidate,
+};
 use crate::parse_forest::{ERROR_SYMBOL, ParseForest};
 use crate::{Action, ParseTable, RuleId, StateId, SymbolId};
 use smallvec::SmallVec;
@@ -372,11 +374,7 @@ fn splits_operator(
     own.start == first.start
         && own.start < own.end
         && own.end < first.end
-        && text.is_some_and(|text| {
-            text.bytes().all(|byte| {
-                byte.is_ascii_punctuation() && !matches!(byte, b'"' | b'\'' | b'`' | b'_')
-            })
-        })
+        && text.is_some_and(is_operator)
 }
 
 /// Stacks that wait for the others to reach their position.
@@ -990,11 +988,19 @@ impl<'t> Driver<'t> {
                 let first = first.ok_or_else(|| GlrError::Lex("no token was read".into()))?;
 
                 // Stacks that read a shorter operator wait their turn. All
-                // others share the first token, whatever they read alone.
+                // others share the first token, whatever they read alone. But
+                // a token from the scanner is only for the stacks whose own
+                // scanner state gave it. Extras stay shared.
+                let scanned = branch_posts.values().any(|(token, _)| *token == first)
+                    && !u16::try_from(first.kind)
+                        .is_ok_and(|kind| self.declared_extra(SymbolId(kind)));
+                let declines = |own: &Option<TokenCandidate>| {
+                    scanned && own.is_none_or(|own| own.token != first)
+                };
                 let shorter = |own: &Option<TokenCandidate>| {
                     own.is_some_and(|own| splits_operator(input, first, own.token))
                 };
-                if own_tokens.iter().any(shorter) {
+                if own_tokens.iter().any(|own| shorter(own) || declines(own)) {
                     let heads = std::mem::take(&mut state.heads);
                     let posts = std::mem::take(&mut branch_posts);
                     for (idx, (head, own)) in heads.into_iter().zip(&own_tokens).enumerate() {
@@ -1002,12 +1008,18 @@ impl<'t> Driver<'t> {
                             waiting.push(head);
                             continue;
                         }
+                        if declines(own) {
+                            // This stack ends, unless all of them do.
+                            let (_, heads) = rejected.get_or_insert_with(|| (first, Vec::new()));
+                            heads.push(head);
+                            continue;
+                        }
                         if let Some(post) = posts.get(&idx) {
                             branch_posts.insert(state.heads.len(), post.clone());
                         }
                         state.heads.push(head);
                     }
-                    split = true;
+                    split = !waiting.is_empty();
                 }
                 first
             };

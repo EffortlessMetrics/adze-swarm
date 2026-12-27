@@ -99,3 +99,34 @@ fn a_merged_state_does_not_take_text_from_another_stack() {
         assert!(!accepts(&grammar, &aware, text), "{text}");
     }
 }
+
+/// Like `grammar`, but one stack reads `>>` where the other reads `>` twice.
+/// They lex together again after it, although different tokens led there.
+#[test]
+fn a_merged_state_does_not_take_text_after_a_split_operator() {
+    let mut builder = GrammarBuilder::new("split");
+    for token in ["p", "q", "n", "a", "b", "c", "bc", ">", ">>"] {
+        builder = builder.token(token, token);
+    }
+    let grammar = builder
+        .rule("s", vec!["u", "n", "m", "a"])
+        .rule("s", vec!["q", "n", "m", "bc"])
+        .rule("s", vec!["v", "n", ">", "w", "b", "c"])
+        .rule("u", vec!["p"])
+        .rule("v", vec!["p"])
+        .rule("m", vec![">>"])
+        .rule("w", vec![">"])
+        .start("s")
+        .build();
+    let (b, bc) = (token(&grammar, "b"), token(&grammar, "bc"));
+    let unaware = build(&grammar, &LexicalInterference::new());
+    let aware = build(&grammar, &[(bc, b)].into());
+
+    assert!(!accepts(&grammar, &unaware, "pn>>bc"));
+    for text in ["pn>>a", "qn>>bc", "pn>>bc"] {
+        assert!(accepts(&grammar, &aware, text), "{text}");
+    }
+    for text in ["qn>>a", "qn>>b", "pn>>b"] {
+        assert!(!accepts(&grammar, &aware, text), "{text}");
+    }
+}

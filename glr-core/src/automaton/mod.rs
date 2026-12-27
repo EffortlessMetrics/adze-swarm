@@ -185,6 +185,7 @@ fn build_table(
         symbols: &column_symbols,
         externals: &externals,
         extras: &augmented_grammar.extras,
+        tokens: &augmented_grammar.tokens,
     };
     let (mut action_table, goto_table) = match imported {
         Some((_, interference)) => merger.merge(interference)?,

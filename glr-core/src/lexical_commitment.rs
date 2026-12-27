@@ -29,6 +29,13 @@ use crate::{ParseTable, StateId, SymbolId};
 )]
 pub const GLOBAL_LEXICAL_COMMITMENT_POLICY: &str = "global";
 
+/// Whether a token with this text can be split into shorter ones. Quotes begin
+/// text that another token would not continue, and `_` belongs to words.
+pub(crate) fn is_operator(text: &str) -> bool {
+    text.bytes()
+        .all(|byte| byte.is_ascii_punctuation() && !matches!(byte, b'"' | b'\'' | b'`' | b'_'))
+}
+
 /// Maximum token candidates considered at one position before failing closed.
 pub const MAX_LEX_CANDIDATES_PER_POSITION: usize = 64;
 

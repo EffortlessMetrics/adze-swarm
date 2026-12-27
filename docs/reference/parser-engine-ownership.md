@@ -163,8 +163,8 @@ without quotes, backquotes and underscores. Stacks that read different tokens
 join again when they reach one position in one parser state. Within one state,
 the longest match still wins.
 
-A zero-width scanner token goes before all others, and only to the stacks
-whose scan produced it.
+A zero-width scanner token goes before all others. A scanner token goes only
+to the stacks whose scan produced it, unless it is an extra.
 
 If no stack can use any token, recovery and the error start from all of them
 and the longest token.
