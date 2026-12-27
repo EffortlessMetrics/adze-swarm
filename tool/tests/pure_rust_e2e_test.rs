@@ -5,7 +5,6 @@ use std::fs;
 use tempfile::TempDir;
 
 #[test]
-#[ignore = "blocked on token patterns: `\"[^\"]*\"` and `-?\\d+` need the general regex matcher in PR #1656"]
 fn test_json_grammar_generation() {
     let grammar_js = r#"
 module.exports = grammar({
