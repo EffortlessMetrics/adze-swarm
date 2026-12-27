@@ -16,6 +16,8 @@ owned_seams = [
     "tool/tests/fixtures/upstream_grammar_import/tokens.json",
 ]
 shared_seams = [
+    "docs/status/api-snapshot/release-index.json",
+    "policy/release-api.toml",
     ".allow/spec-system/slices/adze-876-upstream-grammar-import-v1.toml",
     "docs/reference/tree-sitter-compatibility.md",
     "ir/src/lexical.rs",
@@ -39,7 +41,7 @@ shared_seams = [
     "tool/tests/grammar_js_evaluation.rs",
     "tool/tests/upstream_grammar_import.rs",
 ]
-forbidden_seams = ["macro/src", "glr-core", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+forbidden_seams = ["macro/src", "glr-core", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
 
 [[requirement_delta]]
 requirement_id = "ADZE-SPEC-0010#shared-language-schema"
