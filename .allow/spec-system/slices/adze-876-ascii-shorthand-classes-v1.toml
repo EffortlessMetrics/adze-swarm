@@ -1,0 +1,40 @@
+schema_version = "2.0"
+id = "adze.slice.876.ascii-shorthand-classes.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0012#generated-lexer-selection"
+change_class = "behavior_change"
+claim_boundary = "Read the shorthand classes d, w and s as ASCII, and their negations as the complement, in every token pattern matcher in the generated lexers and the runtime's own lexers. Accept named groups in a named pattern rule as in an inline pattern. Keep refusing lookaround, backreferences and invalid regexes."
+non_goals = ["No change to explicit Unicode property classes, query predicates, candidate selection, lexical priority, the lexer ABI or support tiers."]
+return_conditions = ["Rerun the shorthand class, named group and downstream consumer tests when a token pattern matcher is added or regex-syntax changes."]
+owned_seams = ["tablegen/src/lexer_gen/shorthand.rs"]
+shared_seams = [
+    "CHANGELOG.md",
+    "docs/reference/diagnostics-and-recovery.md",
+    "ir/src/lexical.rs",
+    "ir/tests/lexical_metadata_v1.rs",
+    "runtime/src/glr_lexer.rs",
+    "runtime/src/lexer.rs",
+    "runtime/src/lexer/pattern.rs",
+    "runtime/tests/grammar_lexer_contract.rs",
+    "runtime/tests/simd_lexer_test.rs",
+    "tablegen/README.md",
+    "tablegen/src/lexer_gen.rs",
+    "tool/tests/fixtures/tree_sitter_transforms/lib.rs",
+    "tool/tests/generated_tree_sitter_transforms.rs",
+    "tool/tests/lexer_admission.rs",
+]
+forbidden_seams = ["glr-core", "macro/src", "tablegen/src/abi.rs", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#generated-lexer-selection"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

@@ -9,6 +9,12 @@ All notable changes to this project will be documented in this file.
   automaton in the generated lexer and matches what the `regex` crate
   matches at the cursor. Zero-width patterns, anchors, word boundaries and
   automata over 4,096 states are still refused during generation.
+- `\d`, `\w` and `\s` in a token pattern match ASCII only, as in Tree-sitter.
+  Before, `\d+` was ASCII but `-?\d+` also accepted digits such as `٣`, and
+  `\s+` stopped at a vertical tab. Write `\p{Nd}` or `\p{L}` for Unicode
+  (#876).
+- A named pattern rule accepts named groups such as `(?P<id>a)`, as an inline
+  pattern already did (#876).
 
 ## [0.10.0] - In development
 

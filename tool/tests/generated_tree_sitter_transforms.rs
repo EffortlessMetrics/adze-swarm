@@ -120,7 +120,7 @@ cc = "1"
         assert!(output.status.success(), "{backend}: {stdout}\n{stderr}");
         assert!(
             stdout.contains(
-                "test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
+                "test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
             ),
             "{backend}: {stdout}"
         );
@@ -142,6 +142,7 @@ cc = "1"
             "native_regex_enum",
             "native_indistinguishable_arms",
             "native_named_wrapper",
+            "named_groups_and_ascii_classes",
         ] {
             let line = format!("test tests::{case} ... ok");
             assert_eq!(
