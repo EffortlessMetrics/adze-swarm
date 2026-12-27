@@ -29,6 +29,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 mod extras;
 mod fixed_tokens;
 mod forest_symbols;
+use extras::SkippedExtras;
 pub(crate) use forest_symbols::forest_rule_id;
 #[cfg(test)]
 pub(crate) use forest_symbols::match_rule_id;
