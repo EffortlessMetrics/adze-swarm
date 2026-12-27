@@ -1,0 +1,50 @@
+schema_version = "2.0"
+id = "adze.slice.879.deep-input-safety.v1"
+generation = 1
+source_issue = "issue:879"
+design_reference = "ADZE-SPEC-0013#checked-query-matching"
+change_class = "behavior_change"
+claim_boundary = "Long, deep or wide input to the pure-Rust tree walkers, serializers, reparse entry, error display, related-node lookup and both query matchers finishes or returns an error in the listed controls. Query matches and capture order stay the same."
+non_goals = ["No claim for every public path, no node reuse, no change to the GLR driver or its stack limits, no iterative drop for nested output values and no change to the walkers without the pure-Rust runtime."]
+return_conditions = ["Recheck the small-stack, sibling-memory and nested-field controls when tree traversal, serialization depth limits, query matching or PatternNode storage changes."]
+owned_seams = [
+    "runtime/tests/deep_input_safety.rs",
+    "runtime/tests/query_search_memory.rs",
+    "runtime/src/glr_query.rs",
+    "runtime/src/query/ast.rs",
+    "runtime/src/query/parser.rs",
+    "runtime/src/serialization.rs",
+    "runtime/src/visitor/transform.rs",
+    "runtime/src/visitor/walkers.rs",
+]
+shared_seams = [
+    "runtime/src/diagnostic_format.rs",
+    "runtime/src/document/diagnostics/mod.rs",
+    "runtime/src/document/diagnostics/node_matching.rs",
+    "runtime/src/pure_incremental.rs",
+    "runtime/src/pure_parser/mod.rs",
+    "runtime/src/query/matcher_v2.rs",
+    "docs/reference/api.md",
+]
+forbidden_seams = [
+    "glr-core/src/driver.rs",
+    "docs/status/SUPPORT_TIERS.md",
+    "policy/release-graph.toml",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0013#checked-query-matching"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0005#structured-recovery"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

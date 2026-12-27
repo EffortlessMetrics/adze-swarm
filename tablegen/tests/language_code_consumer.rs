@@ -115,8 +115,11 @@ adze = {{ path = {:?} }}
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| repository.join("target"))
         .join("language-code-consumer");
+    // The fixture needs `adze`, whose dependencies this package does not all
+    // share. Let Cargo download the locked versions that a package-only test run
+    // has not fetched. Without network access, run `cargo fetch` first.
     let output = std::process::Command::new(env!("CARGO"))
-        .args(["run", "--offline", "--manifest-path"])
+        .args(["run", "--manifest-path"])
         .arg(path.join("Cargo.toml"))
         .current_dir(&path)
         .env("CARGO_TARGET_DIR", target)

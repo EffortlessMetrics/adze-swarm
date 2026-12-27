@@ -342,3 +342,33 @@ fn test_info_rejects_other_files() {
     assert!(!output.status.success());
     assert!(stderr.contains("parser.so is not one"), "{stderr}");
 }
+
+/// `adze-gen test` runs no parser. Each way it can stop must say what does.
+#[test]
+fn test_command_points_to_adze_test_on_every_path() {
+    let root = tempfile::tempdir().unwrap();
+    let missing = root.path().join("missing");
+    let empty = root.path().join("empty");
+    let populated = root.path().join("populated");
+    std::fs::create_dir(&empty).unwrap();
+    std::fs::create_dir(&populated).unwrap();
+    std::fs::write(populated.join("a.txt"), "=== a\nx\n---\n(x)\n").unwrap();
+
+    for (corpus, code) in [(missing, 1), (empty, 64), (populated, 64)] {
+        let output = Command::new(env!("CARGO_BIN_EXE_adze-gen"))
+            .arg("test")
+            .arg(&corpus)
+            .output()
+            .expect("Failed to run CLI");
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.status.code(), Some(code), "{corpus:?}: {text}");
+        assert!(
+            text.contains("run `adze test` from the adze-cli package"),
+            "{corpus:?}: {text}"
+        );
+    }
+}
