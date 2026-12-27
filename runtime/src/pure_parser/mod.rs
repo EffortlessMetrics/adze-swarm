@@ -2149,7 +2149,6 @@ mod tests {
                 external: None,
             });
 
-            let mut point = Point { row: 0, column: 0 };
             for position in [0, 1] {
                 let prefix = parser.lex_token(language, 0, position);
                 assert!(
@@ -2379,7 +2378,6 @@ mod tests {
                 .set_language(&LANGUAGE)
                 .expect("language should validate");
             parser.parse_bytes(source);
-            let mut point = Point { row: 0, column: 0 };
             let first = parser.lex_token(&LANGUAGE, 0, 0);
             assert_eq!(first.symbol, b'a' as u16);
             assert_eq!(first.length, 1);

@@ -148,7 +148,19 @@ pub mod registered {
     pub struct Line {
         #[adze::leaf(pattern = r"[a-z]+", transform = |text| text.to_string())]
         pub name: String,
-        _end: Newline,
+        pub end: End,
+    }
+
+    #[derive(Debug)]
+    pub enum End {
+        Semicolon(Semicolon),
+        Newline(Newline),
+    }
+
+    #[derive(Debug)]
+    pub struct Semicolon {
+        #[adze::leaf(text = ";")]
+        _text: (),
     }
 
     #[adze::external]
@@ -214,5 +226,8 @@ fn external_tokens_have_exact_ranges() {
 fn registered_scanner_is_found_by_grammar_name() {
     assert!(registered::parse("a\nb\n").is_err());
     adze::scanner_registry::register_rust_scanner::<Indentation>("registered");
-    assert_eq!(registered::parse("a\nb\n").unwrap().lines.len(), 2);
+    let lines = registered::parse("a\nb;c").unwrap().lines;
+    let ends: Vec<_> = lines.iter().map(|line| &line.end).collect();
+    use registered::End::{Newline, Semicolon};
+    assert!(matches!(ends[..], [Newline(_), Semicolon(_), Newline(_)]));
 }
