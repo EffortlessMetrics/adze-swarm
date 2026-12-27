@@ -1,8 +1,9 @@
 //! Table-driven LR parser for hand-built grammars and parse tables.
 //!
 //! Generated `parse()` and `parse_document()` don't use it. It refuses a table
-//! with conflicts instead of picking one action. [`ParseNode`] is also the tree
-//! that generated documents are built from.
+//! with conflicts instead of picking one action.
+//! [`ParseNode`](crate::parser_v4::ParseNode) is also the tree that generated
+//! documents are built from.
 #![cfg_attr(feature = "strict_docs", allow(missing_docs))]
 
 use crate::arena_allocator::{ArenaMetrics, NodeHandle, TreeArena, TreeNode};

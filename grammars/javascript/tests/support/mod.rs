@@ -136,13 +136,20 @@ fn statement(value: &Statement) -> String {
     }
 }
 
+fn module_name(name: &ModuleName) -> String {
+    match name {
+        ModuleName::Identifier(i) => i.name.clone(),
+        ModuleName::String(s) => string(s),
+    }
+}
+
 fn specifiers(list: Option<&ModuleSpecifierList>) -> Vec<String> {
     let one = |s: &ModuleSpecifier| {
-        let name = s.name.name.clone();
+        let name = module_name(&s.name);
         let alias = s
             .alias
             .as_ref()
-            .map_or(name.clone(), |a| a.name.name.clone());
+            .map_or(name.clone(), |a| module_name(&a.name));
         node("name", [name, alias])
     };
     match list {
@@ -231,7 +238,7 @@ fn simple(kind: &SimpleStatementKind) -> String {
                 "export*",
                 a.alias
                     .iter()
-                    .map(|a| a.name.name.clone())
+                    .map(|a| module_name(&a.name))
                     .chain([string(&a.source.path)]),
             ),
             ExportItem::Default(d) => node(
@@ -615,6 +622,9 @@ fn binary(value: &BinaryExpression) -> String {
             left,
             right,
         ),
+        BinaryExpression::PrivateIn { left, right, .. } => {
+            return node("in", [left.name.clone(), operand(right)]);
+        }
         BinaryExpression::Relational {
             left,
             operator,
@@ -708,6 +718,9 @@ fn postfix(value: &PostfixExpression) -> String {
         PostfixExpression::ImportCall(c) => call("call", "import".into(), &c.arguments),
         PostfixExpression::ImportMeta(m) => {
             node(".", ["import".into(), member_name(&m.property.property)])
+        }
+        PostfixExpression::NewTarget(n) => {
+            node(".", ["new".into(), member_name(&n.property.property)])
         }
     }
 }
@@ -832,6 +845,7 @@ fn number(value: &NumberLiteral) -> String {
         NumberLiteral::Binary(n) => n.value.clone(),
         NumberLiteral::Octal(n) => n.value.clone(),
         NumberLiteral::Separated(n) => n.value.clone(),
+        NumberLiteral::BigInt(n) => n.value.clone(),
     }
 }
 

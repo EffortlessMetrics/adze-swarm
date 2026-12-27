@@ -122,6 +122,7 @@ impl<'a> LanguageScanner<'a> {
         Self { language, instance }
     }
 
+    #[cfg(feature = "glr")]
     pub(crate) fn language(&self) -> &'a TSLanguage {
         self.language
     }
@@ -162,6 +163,29 @@ impl<'a> LanguageScanner<'a> {
         let slot = usize::from(lexer.result_symbol).checked_sub(1)?;
         let (start, end) = cursor.range();
         Some(ScannedToken { slot, start, end })
+    }
+
+    /// Slots that the parser can use in a state. Up to 16 slots, the lex
+    /// mode is their mask. With more, the language has a row for each state.
+    pub(crate) fn valid_slots(&self, state: u16, external_lex_state: u16) -> Vec<bool> {
+        let count = self.language.external_token_count as usize;
+        if count <= u16::BITS as usize {
+            return (0..count)
+                .map(|slot| external_lex_state >> slot & 1 != 0)
+                .collect();
+        }
+        let rows = self.language.external_scanner.states;
+        if external_lex_state == 0
+            || rows.is_null()
+            || u32::from(state) >= self.language.state_count
+        {
+            return vec![false; count];
+        }
+        // SAFETY: the table has `count` entries for each of the
+        // `state_count` states, and `state` is one of them.
+        let row =
+            unsafe { core::slice::from_raw_parts(rows.add(usize::from(state) * count), count) };
+        row.iter().map(|&valid| valid != 0).collect()
     }
 
     /// Parse-table column of a slot.
