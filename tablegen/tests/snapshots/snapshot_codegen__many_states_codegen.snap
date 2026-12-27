@@ -72,6 +72,21 @@ expression: formatted
         }
          new_sym < old_sym
     }
+     # [doc = r" SAFETY: `lexer` is the caller's lexer, not the copy that matchers read."] unsafe fn accept_match (lexer : * mut adze :: lex :: TsLexer , symbol : Option < u16 > , len : usize ,) -> bool {
+         let Some (symbol) = symbol else {
+             return false ;
+
+        }
+         ;
+         unsafe {
+             let start = lexer_pos (lexer) ;
+             lexer_set_pos (lexer , start + len) ;
+             (* lexer) . result_symbol = symbol ;
+             ((* lexer) . mark_end) (lexer) ;
+
+        }
+         true
+    }
      # [allow (clippy :: redundant_closure_call , clippy :: bool_comparison , clippy :: nonminimal_bool , clippy :: overly_complex_bool_expr)] unsafe extern "C" fn lexer_fn (state_ptr : * mut :: std :: ffi :: c_void , lex_mode : adze :: pure_parser :: TSLexState ,) -> bool {
          if state_ptr . is_null () {
              return false ;
@@ -93,9 +108,7 @@ expression: formatted
          let lexer = & mut inner as * mut adze :: lex :: TsLexer ;
          let matched = match lex_mode . lex_state {
              0u16 => {
-                 let mut best_sym : Option < u16 > = None ;
-                 let mut best_len : usize = 0 ;
-                 let mut best_pri : i16 = i16 :: MIN ;
+                 let (mut best_sym , mut best_len , mut best_pri) : (Option < u16 > , usize , i16) = (None , 0 , i16 :: MIN) ;
                  match (|| unsafe {
                      if ! lexer_has (lexer , 1usize) {
                          return None ;
@@ -127,17 +140,8 @@ expression: formatted
 
                 }
                  let _ = best_pri ;
-                 if let Some (sym) = best_sym {
-                     unsafe {
-                         lexer_set_pos (outer , lexer_pos (outer) + best_len) ;
-                         (* outer) . result_symbol = sym ;
-                         ((* outer) . mark_end) (outer) ;
-
-                    }
-                     true
-                }
-                 else {
-                     false
+                 unsafe {
+                     accept_match (outer , best_sym , best_len)
                 }
 
             }
