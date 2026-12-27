@@ -574,14 +574,26 @@ fn external_supertype() {
 }
 
 fn compound_supertypes() {
-    for (name, conflict) in [("dense_compound", false), ("paired_compound", true)] {
+    for (name, conflict, nested) in [
+        ("dense_compound", false, false),
+        ("paired_compound", true, false),
+        ("dense_nested", false, true),
+        ("paired_nested", true, true),
+    ] {
         let mut builder = adze_ir::builder::GrammarBuilder::new(name)
             .token("digits", "/[0-9]+/")
             .token("letters", "/[a-z]+/")
             .token("bang", "!")
             .rule("source_file", vec!["_value", "bang"])
-            .rule("source_file", vec!["bang"])
-            .rule("_value", vec!["number", "name"])
+            .rule("source_file", vec!["bang"]);
+        builder = if nested {
+            builder
+                .rule("_value", vec!["_inner"])
+                .rule("_inner", vec!["number", "name"])
+        } else {
+            builder.rule("_value", vec!["number", "name"])
+        };
+        builder = builder
             .rule("number", vec!["digits"])
             .rule("name", vec!["letters"])
             .supertype("_value")

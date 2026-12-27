@@ -149,7 +149,8 @@ hidden node. Streaming GLR can retain both the declared wrapper and its
 supertype. The raw tree preserves those differences. Selecting a concrete
 child requires one unfielded, visible child per supertype alternative
 and the exact set of recorded subtypes. The field projection follows only
-recorded slots. A missing or stale unary alternative prevents the checked cast even if the parser
+recorded slots. If a unary alternative is missing or disagrees with the
+declared subtypes, a checked cast can fail even when the parser
 consumed the entire input. Use `try_cast` to distinguish this condition
 from a different root kind. This contract uses the alternative identities
 in projection revision four or later. It provides no general traversal
@@ -158,6 +159,13 @@ compound declaration such as `_value → number name`, the original
 field refers to that whole node. Fields on its siblings remain usable
 whether or not the selected alternative contains `_value`. The query
 examples above use named alternatives.
+
+With an additional hidden rule such as `_value → _inner` and
+`_inner → number name`, the LR tree can keep only the `_inner` node.
+There is no `_value` handle to return and the two children do not
+denote a single concrete subtype. Strict projection returns `Incomplete`
+for that selection. Streaming GLR retains the nominal edge in this
+fixture. Both engines accept the alternative that omits the field.
 
 ## Reading generated list and enum fields
 

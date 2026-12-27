@@ -254,7 +254,7 @@ fn external_subtype_keeps_ordinary_sibling_handles() {
 #[test]
 fn compound_declaration_keeps_its_nominal_edge_and_sibling() {
     macro_rules! check {
-        ($module:ident, $engine:expr) => {{
+        ($module:ident, $engine:expr, $nested:literal) => {{
             assert_eq!(
                 engine_dispatch_for_language($module::START_IDENTITY.language),
                 $engine
@@ -263,6 +263,19 @@ fn compound_declaration_keeps_its_nominal_edge_and_sibling() {
                 let doc = $module::parse_document(input).unwrap();
                 assert_eq!(doc.outcome(), ParseOutcome::Complete);
                 let root = doc.tree().root();
+                if $nested && pos > 0 && $engine == EngineDispatch::DeterministicLr {
+                    // LR elides _value here. No nominal node survives and
+                    // the compound _inner is not a concrete subtype.
+                    assert_eq!(root.child(0).unwrap().kind_name(), Some("_inner"));
+                    assert_eq!(
+                        doc.validate_fields_strict_at(root.node_id()),
+                        Err(adze::document::FieldProjectionError::Incomplete {
+                            node: root.node_id()
+                        })
+                    );
+                    assert!($module::syntax::source_file(&doc).is_none());
+                    continue;
+                }
                 doc.validate_fields_strict_at(root.node_id()).unwrap();
                 let owner = $module::syntax::source_file(&doc).unwrap();
                 let tail = owner.tail().unwrap();
@@ -278,16 +291,70 @@ fn compound_declaration_keeps_its_nominal_edge_and_sibling() {
                     assert_eq!(part.kind_name(), Some("_value"));
                     assert_eq!(part.field_name(), Some("part"));
                     assert_eq!(part.byte_range(), 0..pos);
-                    assert_eq!(part.child_count(), 2);
+                    let body = if $nested {
+                        assert_eq!(part.child_count(), 1);
+                        let helper = part.child(0).unwrap();
+                        assert_eq!(helper.kind_name(), Some("_inner"));
+                        helper
+                    } else {
+                        part
+                    };
+                    assert_eq!(body.child_count(), 2);
+                    assert_eq!(body.child(0).unwrap().kind_name(), Some("number"));
+                    assert_eq!(body.child(1).unwrap().kind_name(), Some("name"));
                     assert_eq!(projected.next().unwrap().node_id(), part.node_id());
                 }
                 assert!(projected.next().is_none());
             }
         }};
     }
-    check!(dense_compound, EngineDispatch::DeterministicLr);
+    check!(dense_compound, EngineDispatch::DeterministicLr, false);
+    check!(dense_nested, EngineDispatch::DeterministicLr, true);
     #[cfg(feature = "glr")]
-    check!(paired_compound, EngineDispatch::StreamingGlr);
+    {
+        check!(paired_compound, EngineDispatch::StreamingGlr, false);
+        check!(paired_nested, EngineDispatch::StreamingGlr, true);
+    }
+}
+
+#[cfg(feature = "glr")]
+#[test]
+fn stale_subtype_facts_and_alternatives_do_not_select_nominal_fields() {
+    use adze::__private::parse_document_with_descriptor_v2_and_identity;
+    for change_targets in [true, false] {
+        let mut descriptor = paired_super_glr::LANGUAGE_DESCRIPTOR_V2;
+        if change_targets {
+            let mut facts = descriptor.field_schema.subtypes.to_vec();
+            let fact = facts.iter_mut().find(|f| f.supertype == 6).unwrap();
+            assert_eq!(fact.targets, [7, 8]);
+            fact.targets = &[7, 5];
+            descriptor.field_schema.subtypes = Box::leak(facts.into_boxed_slice());
+        } else {
+            let program = descriptor.field_projection.as_mut().unwrap();
+            let mut owners = program.owners.to_vec();
+            let owner = owners.iter_mut().find(|o| o.owner == 6).unwrap();
+            let mut rules = owner.alternatives.to_vec();
+            assert_eq!(rules[1].rhs, [8]);
+            rules[1].rhs = &[5];
+            owner.alternatives = Box::leak(rules.into_boxed_slice());
+            program.owners = Box::leak(owners.into_boxed_slice());
+        }
+        let doc = parse_document_with_descriptor_v2_and_identity(
+            "123!",
+            Box::leak(Box::new(descriptor)),
+            Some(&paired_super_glr::START_IDENTITY),
+            "paired_super_glr",
+        )
+        .unwrap();
+        assert_eq!(doc.outcome(), adze::document::ParseOutcome::Complete);
+        let root = doc.tree().root_id();
+        let err = adze::document::FieldProjectionError::Incomplete { node: root };
+        assert_eq!(doc.validate_fields_strict_at(root), Err(err.clone()));
+        assert_eq!(
+            paired_super_glr::syntax::SourceFile::try_cast(&doc, root).unwrap_err(),
+            err
+        );
+    }
 }
 
 #[test]

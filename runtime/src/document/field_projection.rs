@@ -590,38 +590,26 @@ impl<'a> Programs<'a> {
             .filter(|kind| kind.is_supertype() && !kind.is_visible())
         {
             let id = kind.symbol_id();
-            // A genuine multi-child production names the whole field.
-            // Its width is independently checked against the producer;
-            // preserve that nominal edge and its sibling fields. Nested
-            // supertypes do not opt into the one-hop substitution either.
-            let targets = language.subtypes(id);
-            if programs.owners.get(&id).is_some_and(|owner| {
-                owner
-                    .alternatives
-                    .iter()
-                    .any(|rule| rule.rhs.len() != 1 || !rule.fields.is_empty())
-            }) || targets.iter().any(|child| {
-                language
-                    .symbol(*child)
-                    .is_some_and(|kind| !kind.is_visible() || kind.is_supertype())
-            }) {
+            let Some(owner) = programs.owners.get(&id) else {
+                programs.hidden.entry(id).or_default();
+                continue;
+            };
+            let targets: BTreeSet<_> = language.subtypes(id).iter().copied().collect();
+            if nominal_supertype(owner, language, &targets) {
                 continue;
             }
             // LR elides a hidden unary production. Streaming GLR keeps
             // its node. The same concrete child is eligible in both only
             // when the producer's full set of alternatives proves it.
             let admitted = programs.hidden.entry(id).or_default();
-            let Some(owner) = programs.owners.get(&id) else {
-                continue;
-            };
             let mut observed = BTreeSet::new();
             if owner.alternatives.len() == targets.len()
                 && owner.alternatives.iter().all(|rule| {
-                    matches!(rule.rhs.as_slice(), [child] if rule.fields.is_empty()
-                        && language.symbol(*child).is_some_and(|kind| kind.is_visible() && !kind.is_supertype())
+                    matches!(rule.rhs.as_slice(), [child]
+                        if language.symbol(*child).is_some_and(|kind| kind.is_visible() && !kind.is_supertype())
                         && observed.insert(*child))
                 })
-                && targets.iter().copied().collect::<BTreeSet<_>>() == observed
+                && targets == observed
             {
                 *admitted = observed;
             }
@@ -636,6 +624,45 @@ impl<'a> Programs<'a> {
                 .get(&expected)
                 .is_some_and(|allowed| allowed.contains(&actual))
     }
+}
+
+/// Preserve a field on the original node where the producer declares
+/// more than a single, unfielded concrete child. Widths and field
+/// bindings are checked independently on descriptor admission. A hidden
+/// name in either the subtype list or a production alone is insufficient.
+fn nominal_supertype(
+    owner: &OwnerProjection,
+    language: &super::LanguageMetadata,
+    targets: &BTreeSet<adze_ir::SymbolId>,
+) -> bool {
+    owner.alternatives.iter().any(|rule| {
+        let [child] = rule.rhs.as_slice() else {
+            return true;
+        };
+        if !rule.fields.is_empty() {
+            return true;
+        }
+        let Some(kind) = language.symbol(*child) else {
+            return false;
+        };
+        if kind.is_supertype() || !kind.is_visible() && kind.is_terminal() {
+            return targets.contains(child);
+        }
+        // A transparent helper expands to its children in both sets of
+        // language facts. In particular a cycle back to this supertype
+        // cannot justify treating a contradictory alternative as nominal.
+        !kind.is_visible()
+            && language.child_semantics(*child).is_some_and(|inner| {
+                !inner.target_kinds.is_empty()
+                    && language.child_semantics(owner.owner).is_some_and(|outer| {
+                        (!inner.multiple || outer.multiple)
+                            && inner
+                                .target_kinds
+                                .iter()
+                                .all(|id| targets.contains(id) && outer.target_kinds.contains(id))
+                    })
+            })
+    })
 }
 
 fn single_rule<'a>(

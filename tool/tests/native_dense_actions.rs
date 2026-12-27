@@ -129,6 +129,9 @@ serde_json = "1"
             "test_mixed_requires_both_sections",
         ];
         if glr {
+            cases.push(
+                "visibility::stale_subtype_facts_and_alternatives_do_not_select_nominal_fields",
+            );
             cases.push("test_empty_list_reduction_is_needed_for_the_required_tail");
             cases.push("test_streaming_preserves_public_zero_in_both_layouts");
             cases.push("test_uncompressed_conflict_keeps_every_branch");
