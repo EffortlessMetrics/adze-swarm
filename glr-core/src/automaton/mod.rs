@@ -117,7 +117,15 @@ fn build_table(
     }
 
     // Build canonical collection of LR(1) item sets with augmented grammar
-    let indexed_rules = RuleIndex::new(augmented_grammar)?;
+    let mut indexed_rules = RuleIndex::new(augmented_grammar)?;
+    if let Some(steps) = steps {
+        indexed_rules.join_items(|left, right, position| {
+            left.fields == right.fields
+                && grammar.alias_sequences.get(&left.production_id)
+                    == grammar.alias_sequences.get(&right.production_id)
+                && steps.agree_from(left.production_id, right.production_id, position)
+        });
+    }
     let collection = CanonicalCollection::build(
         &indexed_rules,
         first_follow,

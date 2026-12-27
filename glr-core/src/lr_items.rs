@@ -57,6 +57,9 @@ impl LRItem {
 pub(crate) struct RuleIndex<'g> {
     ordered: Vec<&'g Rule>,
     by_lhs: FxHashMap<SymbolId, Vec<RuleId>>,
+    /// The rule that stands for each item, by rule and dot position. Empty
+    /// while every item stands for itself.
+    stand_ins: Vec<Vec<RuleId>>,
 }
 
 impl<'g> RuleIndex<'g> {
@@ -85,7 +88,45 @@ impl<'g> RuleIndex<'g> {
             ordered.push(rule);
             by_lhs.entry(rule.lhs).or_default().push(id);
         }
-        Ok(Self { ordered, by_lhs })
+        Ok(Self {
+            ordered,
+            by_lhs,
+            stand_ins: Vec::new(),
+        })
+    }
+
+    /// Treat items as one when they differ only in what was already read.
+    ///
+    /// Two items join if their rules have the same left side and length, the
+    /// same symbols follow the dot, and `alike` finds no other difference
+    /// that matters from there on. An item at the start stays itself.
+    pub(crate) fn join_items(&mut self, alike: impl Fn(&Rule, &Rule, usize) -> bool) {
+        let mut known: FxHashMap<_, Vec<(RuleId, &Rule)>> = FxHashMap::default();
+        self.stand_ins = (0..)
+            .map(RuleId)
+            .zip(&self.ordered)
+            .map(|(id, &rule)| {
+                let mut stand_in = |position: usize| {
+                    let rest = rule.rhs.get(position..);
+                    let known = known.entry((rule.lhs, rule.rhs.len(), rest)).or_default();
+                    let joined = known.iter().find(|(_, other)| alike(rule, other, position));
+                    if let Some((joined, _)) = joined {
+                        return *joined;
+                    }
+                    known.push((id, rule));
+                    id
+                };
+                let after_first = (1..=rule.rhs.len()).map(&mut stand_in);
+                std::iter::once(id).chain(after_first).collect()
+            })
+            .collect();
+    }
+
+    /// The rule that stands for `rule` once the dot is at `position`.
+    pub(crate) fn stand_in(&self, rule: RuleId, position: usize) -> RuleId {
+        let known = self.stand_ins.get(usize::from(rule.0));
+        let known = known.and_then(|known| known.get(position));
+        known.copied().unwrap_or(rule)
     }
 
     pub(crate) fn get(&self, id: RuleId) -> Option<&'g Rule> {
