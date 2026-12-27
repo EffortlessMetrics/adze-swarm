@@ -5,7 +5,7 @@ source_issue = "issue:876"
 design_reference = "ADZE-SPEC-0010#shared-language-schema"
 change_class = "behavior_change"
 claim_boundary = "Evaluate a grammar.js file that requires other files or extends a base grammar, and accept the grammar.json document that Tree-sitter writes. Tokens of an imported grammar that match the same text are settled in Tree-sitter's order, whitespace yields to tokens as it does there, and an immediate token is refused after whitespace in both engines, also beside an external scanner. An imported grammar.json uses the C scanner beside it."
-non_goals = ["No scanner with more than 16 tokens, extras built from several tokens, reserved word sets, larger state spaces or support tier changes. Whitespace is also refused before an immediate pattern that Tree-sitter treats as a keyword."]
+non_goals = ["No extras built from several tokens, reserved word sets, larger state spaces or support tier changes. Whitespace is also refused before an immediate pattern that Tree-sitter treats as a keyword."]
 return_conditions = ["Rerun the upstream comparison when changing lexical selection, extras, the generated lexer call or the evaluator's module lookup."]
 owned_seams = [
     "tool/src/grammar_js/evaluator/modules.rs",

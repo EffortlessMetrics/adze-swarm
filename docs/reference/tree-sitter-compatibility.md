@@ -254,8 +254,9 @@ range and anonymous token agrees.
 | HTML | yes | 102 of 109 valid files | The start of the root, as for JSON. |
 | Lua, Rust, C#, PHP | no | | A comment in `extras` consists of several tokens. |
 | Ruby | no | | `extras` as above, and a token that can match nothing. |
-| Bash, YAML | no | | They declare more than 16 external tokens. Ruby, C# and PHP do too. |
-| TypeScript | no | | It needs more than 65,534 parser states before equal states merge. |
+| Bash | no | | It has more than 32,767 parser states, the most that a parse table can shift to. |
+| C++, TypeScript | no | | They need more than 65,534 parser states before equal states merge. |
+| YAML | no | | Reading its field names takes minutes, because its rules refer to each other in many ways. |
 
 The generated Java and C parsers are large. `rustc` needs over a minute for each.
 
