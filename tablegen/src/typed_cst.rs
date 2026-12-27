@@ -426,9 +426,16 @@ impl<'a> TypedCstGenerator<'a> {
             };
             let owner_name = owner_spec.ident.to_string();
             // A field cannot take a constructor's name.
-            for name in ["cast", "try_cast"] {
+            for name in CONSTRUCTORS {
                 used_method_names.insert((owner_name.clone(), name.to_owned()));
             }
+            // A name that needs a number must not take one that another field
+            // already has, so `cast_1` is allocated before `cast`.
+            let mut fields: Vec<_> = fields.iter().collect();
+            fields.sort_by_key(|(name, _)| {
+                let base = snake_case_ident(name, "field");
+                CONSTRUCTORS.contains(&base.as_str()) || is_unsanitized_keyword(&base)
+            });
             for (field_name, semantics) in fields {
                 let targets: Vec<_> = semantics
                     .targets
@@ -540,6 +547,9 @@ impl<'a> TypedCstGenerator<'a> {
         by_wrapper
     }
 }
+
+/// Associated functions that every typed handle defines.
+const CONSTRUCTORS: [&str; 2] = ["cast", "try_cast"];
 
 /// Preserve method-call resolution on existing handles. Only newly emitted
 /// accessors use this reservation; historical names have already been allocated.
@@ -891,6 +901,26 @@ mod tests {
                 "{code}"
             );
             assert!(!code.contains(&format!("pub fn {name} (& self)")), "{code}");
+        }
+    }
+
+    #[test]
+    fn a_numbered_accessor_leaves_existing_names_alone() {
+        for name in ["cast", "try_cast", "async"] {
+            let taken = format!("{name}_1");
+            let code = TypedCstGenerator::new(&grammar_with_fields(&[name, &taken]))
+                .generate()
+                .to_string();
+            for (method, field) in [(taken.clone(), taken.as_str()), (format!("{name}_2"), name)] {
+                let (_, body) = code
+                    .split_once(&format!("pub fn {method} (& self)"))
+                    .unwrap_or_else(|| panic!("{method}: {code}"));
+                let (_, body) = body.split_once("nodes (").unwrap();
+                assert!(
+                    body.starts_with(&format!("\"{field}\"")),
+                    "{method}: {body}"
+                );
+            }
         }
     }
 
