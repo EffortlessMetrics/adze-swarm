@@ -28,6 +28,9 @@ const STEPS_PER_ERROR: usize = 1 << 14;
 /// How far one error may discard input or finished stack entries.
 const MAX_SKIPPED_TOKENS: usize = 32;
 const MAX_DISCARDED_ENTRIES: usize = 64;
+/// How far a guessed symbol is followed to see whether it takes the place of
+/// one that is really there, as in an unknown setting before a known one.
+const GUESS_TOKENS: usize = 8;
 /// What guessing a missing symbol costs next to discarding one token, when
 /// the guess explains only part of what follows.
 const INSERTION_COST: usize = 2;
@@ -38,6 +41,16 @@ const RESTART_COST: usize = 8;
 /// Steps for closing the open parts of an unfinished input, spent at most
 /// once because only the end of the input asks for it.
 const CLOSING_STEPS: usize = 1 << 18;
+
+/// What a trial could read.
+struct Advance {
+    tokens: usize,
+    /// Start of the first token that it did not read.
+    position: usize,
+    point: Point,
+    /// The parse was complete at the end of the input.
+    finished: bool,
+}
 
 /// The way past one unusable token.
 #[derive(Debug, PartialEq, Eq)]
@@ -318,12 +331,18 @@ impl Parser {
             }
         }
         if let (PROOF, Some(symbol)) = insert {
-            return Repair::Insert(symbol);
+            let guess = (symbol, position, point);
+            return self
+                .without_guess(language, &whole, guess, end, steps)
+                .unwrap_or(Repair::Insert(symbol));
         }
         if let Some(symbol) = replace
             && (self.stack.len() > 1 || !self.only_extras_follow(language, end, end_point, steps))
         {
-            return Repair::Replace(symbol);
+            let guess = (symbol, end, end_point);
+            return self
+                .without_guess(language, &whole, guess, end, steps)
+                .unwrap_or(Repair::Replace(symbol));
         }
 
         // An exhausted search has compared nothing fairly.
@@ -379,6 +398,38 @@ impl Parser {
             keep,
             resume,
         })
+    }
+
+    /// Leave out what a guessed symbol explains, if the parser then stops at a
+    /// token that it could have read without the guess. The guess would turn
+    /// that correct token into a second mistake.
+    fn without_guess(
+        &mut self,
+        language: &TSLanguage,
+        whole: &Trial,
+        (symbol, position, point): (TSSymbol, usize, Point),
+        end: usize,
+        steps: &mut usize,
+    ) -> Option<Repair> {
+        let mut trial = whole.clone();
+        if !matches!(
+            self.trial_step(language, &mut trial, symbol, steps),
+            Step::Shifted
+        ) {
+            return None;
+        }
+        let read = self.advance(language, trial, (position, point), GUESS_TOKENS, steps);
+        if read.finished || read.tokens == GUESS_TOKENS || read.position < end {
+            return None;
+        }
+        let (resume, point) = (read.position, read.point);
+        let rest = self.advance(language, whole.clone(), (resume, point), PROOF, steps);
+        (rest.tokens == PROOF || (rest.finished && resume < self.source_len())).then_some(
+            Repair::Discard {
+                keep: whole.kept,
+                resume,
+            },
+        )
     }
 
     /// Whether no token follows. A tree of guesses about one unusable token
@@ -594,42 +645,63 @@ impl Parser {
     fn progress(
         &mut self,
         language: &TSLanguage,
-        mut trial: Trial,
-        mut position: usize,
-        mut point: Point,
+        trial: Trial,
+        position: usize,
+        point: Point,
         steps: &mut usize,
     ) -> usize {
-        let mut read = 0;
-        while read < PROOF {
+        let read = self.advance(language, trial, (position, point), PROOF, steps);
+        if read.finished { PROOF } else { read.tokens }
+    }
+
+    /// Read up to `limit` tokens. The result is where the next token starts.
+    fn advance(
+        &mut self,
+        language: &TSLanguage,
+        mut trial: Trial,
+        (position, point): (usize, Point),
+        limit: usize,
+        steps: &mut usize,
+    ) -> Advance {
+        let mut read = Advance {
+            tokens: 0,
+            position,
+            point,
+            finished: false,
+        };
+        while read.tokens < limit {
             let Some(state) = trial.state(&self.stack) else {
-                return read;
+                break;
             };
             if *steps == 0 {
-                return read;
+                break;
             }
             *steps -= 1;
-            let (symbol, length) = if position >= self.source_len() {
+            let (symbol, length) = if read.position >= self.source_len() {
                 (language.eof_symbol, 0)
             } else {
-                match self.try_lex(language, state, position, point, steps) {
+                match self.try_lex(language, state, read.position, read.point, steps) {
                     Ok(Some(token)) if token.is_extra => {
-                        let end = position + token.length;
-                        point = self.point_after(point, position, end);
-                        position = end;
+                        let end = read.position + token.length;
+                        read.point = self.point_after(read.point, read.position, end);
+                        read.position = end;
                         continue;
                     }
                     Ok(Some(token)) => (token.symbol, token.length),
-                    Ok(None) | Err(BrokenLexer) => return read,
+                    Ok(None) | Err(BrokenLexer) => break,
                 }
             };
             match self.trial_step(language, &mut trial, symbol, steps) {
-                Step::Accepted => return PROOF,
-                Step::Refused => return read,
+                Step::Accepted => {
+                    read.finished = true;
+                    break;
+                }
+                Step::Refused => break,
                 Step::Shifted => {
-                    read += 1;
-                    let end = position + length;
-                    point = self.point_after(point, position, end);
-                    position = end;
+                    read.tokens += 1;
+                    let end = read.position + length;
+                    read.point = self.point_after(read.point, read.position, end);
+                    read.position = end;
                 }
             }
         }

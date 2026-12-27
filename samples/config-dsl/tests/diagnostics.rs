@@ -60,6 +60,17 @@ fn adjacent_settings_are_reported_separately() {
 }
 
 #[test]
+fn an_unknown_setting_does_not_take_the_place_of_a_known_one() {
+    for unknown in ["backoff=7;", "backoff=;", "backoff;", "=7;"] {
+        let source = format!("retries=3;targets=[api];{unknown}timeout=30;");
+        let stderr = reject(&source);
+        let headings = stderr.lines().filter(|line| line.contains("(bytes "));
+        assert_eq!(headings.count(), 1, "only {unknown:?} is wrong: {stderr}");
+        assert!(stderr.contains("(bytes 24.."), "{stderr}");
+    }
+}
+
+#[test]
 fn offsets_are_bytes_and_underlines_count_characters() {
     let source = "# café λ\r\nretries=3;targets=[api];λλ=5;";
     let stderr = reject(source);

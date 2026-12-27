@@ -17,10 +17,8 @@ const TESTS: &str = concat!(
     "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n"
 );
 const VALID: &str = "Add(Number(1), (), Mul(Number(2), (), Number(3)))";
-const INVALID: &str = concat!(
-    "unexpected token \"@\", expected one of: number at 1:5 (bytes 4..5)\n1 + @\n    ^\n",
-    "unexpected end of input, expected one of: number at 1:6 (bytes 5..5)\n1 + @\n     ^"
-);
+const INVALID: &str =
+    "unexpected token \"@\", expected one of: number at 1:5 (bytes 4..5)\n1 + @\n    ^";
 
 fn hash(bytes: &str) -> String {
     format!("{:x}", sha2::Sha256::digest(bytes.as_bytes()))
@@ -34,9 +32,9 @@ fn reports(root: &Path) {
     reports_for_index(root, REGISTRY);
 }
 
-// The older producer keeps the token diagnostic in its summary, even if
-// Cargo and the EOF diagnostic are in the journal. The quiet producer
-// requires the entire pair. Exercise the plan advertised by this binary.
+// The older producer keeps only the diagnostic in its summary, even if Cargo
+// output is in the journal. The quiet producer requires the diagnostic to be
+// the whole stream. Exercise the plan advertised by this binary.
 fn rejection() -> (Vec<&'static str>, &'static str, String) {
     let result = Command::new(env!("CARGO_BIN_EXE_xtask"))
         .current_dir(env!("CARGO_MANIFEST_DIR"))
@@ -53,7 +51,7 @@ fn rejection() -> (Vec<&'static str>, &'static str, String) {
     let mut argv = vec!["cargo", "run"];
     let (summary, output) = match plan.lines().find(|line| line.contains("1 + @")) {
         Some(r#"  cargo run --example parse -- "1 + @""#) => (
-            INVALID.split_once("\nunexpected end").unwrap().0,
+            INVALID,
             format!("    Finished dev profile\n{INVALID}\nerror: process exited with status 1\n"),
         ),
         Some(r#"  cargo run --quiet --example parse -- "1 + @""#) => {
@@ -280,13 +278,10 @@ fn rejection_summary_matches_the_producer_even_with_crlf_stderr() {
     let file = root.join(EXPORT);
     let mut export: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
     let invalid = &mut export["commands"][2];
-    // Swap the two summaries. Both are real projections, but only one
-    // belongs to the command and full stderr in this fixture.
-    invalid["stderr_excerpt"] = if invalid["stderr_excerpt"] == INVALID {
-        json!(INVALID.split_once("\nunexpected end").unwrap().0)
-    } else {
-        json!(INVALID)
-    };
+    // The first line alone still names the mistake, but it is not what the
+    // producer writes for the full stderr in this fixture.
+    assert_eq!(invalid["stderr_excerpt"], INVALID);
+    invalid["stderr_excerpt"] = json!(INVALID.lines().next());
     fs::write(file, export.to_string()).unwrap();
     git(root, &["add", EXPORT]);
     run(root, false, Some("parse results"));
