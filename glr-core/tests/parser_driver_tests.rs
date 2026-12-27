@@ -159,7 +159,10 @@ fn parse_with(table: &ParseTable, tokens: &[(u32, u32, u32)]) -> Result<Forest, 
 // 1. Driver creation
 // ═══════════════════════════════════════════════════════════════════════
 
-fn check_invalid_accept(table: &ParseTable, input: &str, expected: &str) {
+fn acceptance_routes(
+    table: &ParseTable,
+    input: &str,
+) -> [(&'static str, Result<Forest, GlrError>); 3] {
     use adze_glr_core::ts_lexer::NextToken;
     let end = input.len() as u32;
     let tokens = (0..end).map(|i| (1, i, i + 1)).collect::<Vec<_>>();
@@ -178,11 +181,15 @@ fn check_invalid_accept(table: &ParseTable, input: &str, expected: &str) {
     let implicit = parse_with(table, &tokens);
     let mut explicit = tokens;
     explicit.push((0, end, end));
-    for (route, result) in [
+    [
         ("explicit EOF", parse_with(table, &explicit)),
         ("implicit EOF", implicit),
         ("streaming", streaming),
-    ] {
+    ]
+}
+
+fn check_invalid_accept(table: &ParseTable, input: &str, expected: &str) {
+    for (route, result) in acceptance_routes(table, input) {
         match result {
             Err(GlrError::Parse(reason)) if reason.contains(expected) => {}
             Err(other) => panic!("{route}: wrong refusal: {other}"),
@@ -325,6 +332,62 @@ fn reducing_the_start_is_not_an_implicit_accept() {
                 Err(err) => panic!("{route}: wrong outcome: {err}"),
             }
         }
+    }
+}
+
+#[test]
+fn a_complete_root_survives_an_accept_that_would_discard_a_prefix() {
+    let mut table = single_token_table();
+    table.action_table[1][1] = vec![Action::Shift(StateId(1))];
+    table.goto_table[1][2] = StateId(2);
+    table.rules.push(ParseRule {
+        lhs: SymbolId(2),
+        rhs_len: 2,
+    });
+    for order in [[0, 1], [1, 0]] {
+        // One branch reduces only the second terminal. That stack reaches
+        // Accept with [a, S]. Its sibling reduces the full [a, a] to S.
+        table.action_table[1][0] = vec![Action::Fork(
+            order
+                .into_iter()
+                .map(|rule| Action::Reduce(RuleId(rule)))
+                .collect(),
+        )];
+        for (route, result) in acceptance_routes(&table, "aa") {
+            let forest = result.unwrap_or_else(|err| panic!("{route} {order:?}: {err}"));
+            let view = forest.view();
+            let [root] = view.roots() else {
+                panic!("{route}: need one complete root")
+            };
+            assert_eq!(view.kind(*root), 2);
+            assert_eq!(forest.reduction_rule(*root), Some(RuleId(1)));
+            let span = view.span(*root);
+            assert_eq!(span.start..span.end, 0..2);
+            let children: Vec<_> = view
+                .best_children(*root)
+                .iter()
+                .map(|&child| {
+                    let span = view.span(child);
+                    (view.kind(child), span.start..span.end)
+                })
+                .collect();
+            assert_eq!(children, [(1, 0..1), (1, 1..2)]);
+        }
+    }
+}
+
+#[test]
+fn only_the_start_reduction_survives_a_terminal_accept() {
+    let mut table = single_token_table();
+    table.action_table[1][0] = vec![Action::Accept, Action::Reduce(RuleId(0))];
+    for (route, result) in acceptance_routes(&table, "a") {
+        let forest = result.unwrap_or_else(|err| panic!("{route}: {err}"));
+        let view = forest.view();
+        let [root] = view.roots() else {
+            panic!("{route}: need one start root")
+        };
+        assert_eq!(view.kind(*root), 2);
+        assert_eq!(forest.reduction_rule(*root), Some(RuleId(0)));
     }
 }
 

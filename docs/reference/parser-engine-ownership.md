@@ -248,6 +248,14 @@ terminal stays part of the input. Several insertions at the same EOF
 describe one failure there. For fixed tokens, only the furthest complete
 roots participate in selection and ambiguity summaries.
 
+At EOF each accepting branch must contain one tree of the declared start
+symbol. An incomplete branch may have reduced only the last token, leaving
+an older token underneath. The driver discards that branch and keeps any
+complete siblings, in either action order. When every accepting branch is
+incomplete, the driver returns a parse error. An accept before EOF still
+fails immediately. These rules apply to streaming input and fixed tokens
+with either an explicit or an implicit EOF.
+
 The Python streaming example illustrates why retained syntax matters.
 For `def foo(\n` the parser reports `Failed` at byte 9. Finishing an inline
 function needs at least four more tokens, for example `):x\n`, beyond the

@@ -248,6 +248,10 @@ struct GlrState {
     // occupy no entry until the next reduction fills the gap.
     reductions: Vec<Option<RuleId>>,
     tried_insertions: bool,
+    // One branch can reach EOF with an incomplete stack while its sibling
+    // reduces the entire input. Keep the first rejection until all branches
+    // at that lookahead have had a chance to supply a complete root.
+    rejected_accept: Option<String>,
 }
 
 impl GlrState {
@@ -265,30 +269,45 @@ impl GlrState {
             return Err(GlrError::Parse("accept action before EOF".into()));
         }
         let [root_id] = stack.nodes.as_slice() else {
-            return Err(GlrError::Parse(format!(
-                "accepting stack has {} nodes instead of one start tree",
-                stack.nodes.len()
-            )));
+            self.rejected_accept.get_or_insert_with(|| {
+                format!(
+                    "accepting stack has {} nodes instead of one start tree",
+                    stack.nodes.len()
+                )
+            });
+            return Ok(());
         };
         let root =
             self.forest.nodes.get(root_id).ok_or_else(|| {
                 GlrError::Parse("accepting stack references an absent root".into())
             })?;
         if root.symbol != tables.start_symbol() {
-            return Err(GlrError::Parse(format!(
-                "accepted symbol {:?} does not match start {:?}",
-                root.symbol,
-                tables.start_symbol()
-            )));
+            self.rejected_accept.get_or_insert_with(|| {
+                format!(
+                    "accepted symbol {:?} does not match start {:?}",
+                    root.symbol,
+                    tables.start_symbol()
+                )
+            });
+            return Ok(());
         }
         self.forest.roots.push(root.clone());
         Ok(())
     }
 
-    /// Insertion explores several candidates. Do not expose repairs from
-    /// rejected branches as diagnostics or charge them to accepted parses.
+    /// An invalid Accept alone cannot trigger recovery or produce a prefix.
+    fn check_accepts(&mut self) -> Result<(), GlrError> {
+        if self.forest.roots.is_empty()
+            && let Some(reason) = self.rejected_accept.take()
+        {
+            return Err(GlrError::Parse(reason));
+        }
+        Ok(())
+    }
+
+    /// Remove unreachable repairs and reductions from rejected branches.
     fn into_accepted_forest(mut self, tables: &ParseTable) -> Forest {
-        if self.tried_insertions {
+        if self.tried_insertions || self.rejected_accept.is_some() {
             // The driver allocates dense IDs. Walk every alternative of every
             // root iteratively, visiting shared prefixes only once.
             let mut reachable = vec![false; self.forest.next_node_id];
@@ -543,6 +562,7 @@ impl<'t> Driver<'t> {
         let mut state = GlrState {
             reductions: Vec::new(),
             tried_insertions: false,
+            rejected_accept: None,
             stacks: vec![ParseStack {
                 states: vec![self.tables.initial_state],
                 nodes: vec![],
@@ -811,6 +831,7 @@ impl<'t> Driver<'t> {
                 }
             }
 
+            state.check_accepts()?;
             // If no stack had any real action, try recovery
             if !has_any_real_action && new_stacks.is_empty() {
                 // Restore previous stacks for recovery, with pre-scan
@@ -989,6 +1010,7 @@ impl<'t> Driver<'t> {
         let mut state = GlrState {
             reductions: Vec::new(),
             tried_insertions: false,
+            rejected_accept: None,
             stacks: vec![ParseStack {
                 states: vec![self.tables.initial_state],
                 nodes: vec![],
@@ -1071,6 +1093,7 @@ impl<'t> Driver<'t> {
 
             // Collect every accepting branch, including nested forks, before
             // returning a forest for an explicitly supplied EOF.
+            state.check_accepts()?;
             if !state.forest.roots.is_empty() {
                 return Ok(state.into_accepted_forest(self.tables));
             }
@@ -1139,6 +1162,7 @@ impl<'t> Driver<'t> {
                 state.accept(&stack, self.tables, eof)?;
             }
         }
+        state.check_accepts()?;
         if !state.forest.roots.is_empty() {
             return Ok(state.into_accepted_forest(self.tables));
         }
