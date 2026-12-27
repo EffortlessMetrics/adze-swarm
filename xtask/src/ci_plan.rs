@@ -261,7 +261,7 @@ pub fn run(args: PlanArgs) -> Result<()> {
 
     let mut warnings: Vec<String> = Vec::new();
 
-    let packs = select_packs(&risk_packs_file.risk_pack, &files, &args.labels);
+    let packs = select_packs(&risk_packs_file.risk_pack, &files, &args.labels)?;
     let lanes = select_lanes(
         &lane_by_id,
         &whitelist.runner_multipliers,
@@ -417,9 +417,20 @@ fn select_packs(
     packs: &BTreeMap<String, RiskPack>,
     files: &[String],
     labels: &[String],
-) -> Vec<String> {
+) -> Result<Vec<String>> {
     let mut out: Vec<String> = Vec::new();
     for (name, pack) in packs {
+        // Build the globs first so a bad one fails whatever the labels select.
+        let mut globs = GlobSetBuilder::new();
+        for pattern in &pack.paths {
+            let glob = Glob::new(pattern)
+                .with_context(|| format!("risk pack `{name}` has an invalid path glob"))?;
+            globs.add(glob);
+        }
+        let globs = globs
+            .build()
+            .with_context(|| format!("building path globs for risk pack `{name}`"))?;
+
         if pack
             .labels
             .iter()
@@ -429,17 +440,7 @@ fn select_packs(
             continue;
         }
 
-        let mut gsb = GlobSetBuilder::new();
-        for p in &pack.paths {
-            if let Ok(g) = Glob::new(p) {
-                gsb.add(g);
-            }
-        }
-        let matched = match gsb.build() {
-            Ok(set) => files.iter().any(|f| set.is_match(f)),
-            Err(_) => false,
-        };
-        if matched {
+        if files.iter().any(|f| globs.is_match(f)) {
             out.push(name.clone());
             continue;
         }
@@ -452,7 +453,7 @@ fn select_packs(
             out.push(name.clone());
         }
     }
-    out
+    Ok(out)
 }
 
 fn select_lanes(
@@ -694,15 +695,26 @@ mod tests {
     fn docs_only_diff_picks_no_packs() {
         let (_, rp) = load_real_data();
         let files = vec!["docs/ci/ripr.md".to_string(), "README.md".to_string()];
-        let packs = select_packs(&rp.risk_pack, &files, &[]);
+        let packs = select_packs(&rp.risk_pack, &files, &[]).unwrap();
         assert!(packs.is_empty(), "got packs: {packs:?}");
+    }
+
+    #[test]
+    fn invalid_path_glob_names_its_pack() {
+        let (_, mut rp) = load_real_data();
+        let pack = rp.risk_pack.get_mut("glr_core").unwrap();
+        pack.paths.push("glr-core/[".to_string());
+        // Selecting the pack by label must not hide the bad glob.
+        let labels = pack.labels.clone();
+        let error = select_packs(&rp.risk_pack, &[], &labels).unwrap_err();
+        assert!(format!("{error:#}").contains("glr_core"), "{error:#}");
     }
 
     #[test]
     fn glr_change_picks_glr_pack() {
         let (_, rp) = load_real_data();
         let files = vec!["glr-core/src/lib.rs".to_string()];
-        let packs = select_packs(&rp.risk_pack, &files, &[]);
+        let packs = select_packs(&rp.risk_pack, &files, &[]).unwrap();
         assert!(packs.contains(&"glr_core".to_string()), "got: {packs:?}");
     }
 

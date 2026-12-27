@@ -29,10 +29,6 @@ A person sets each status in the code. The crate can count the rows, print a
 report and store the result in parse table metadata. Its tests check that
 the counts, report and metadata agree. They don't run the scenarios.
 
-Two rows no longer describe the code. Rows 2 and 3 say that a conflict
-settled by precedence keeps both actions in order. The table builder now
-[keeps only the winning action](glr-internals.md#precedence-removes-conflicts-before-parsing).
-
 ## Backend policy
 
 The same crate decides which parser a build can use. `ParserFeatureProfile`

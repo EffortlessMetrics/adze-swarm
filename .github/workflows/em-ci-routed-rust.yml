@@ -841,6 +841,11 @@ jobs:
        github.event_name == 'merge_group')
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    # This job has a standard four-core runner to itself. The local default in
+    # scripts/ci-supported.sh stays at two for shared development machines.
+    env:
+      CARGO_BUILD_JOBS: "4"
+      RUST_TEST_THREADS: "4"
     steps:
       - uses: actions/checkout@v6.0.2
         with:

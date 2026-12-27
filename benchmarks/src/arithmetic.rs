@@ -58,8 +58,13 @@ fn checked_value(mut tree: &Expression, pairs: i32) -> Option<i64> {
 
 impl Fixture {
     pub fn validate(&self) {
+        self.validate_source(self.source);
+    }
+
+    /// Check another copy of this fixture, such as a newly generated file.
+    pub fn validate_source(&self, source: &str) {
         let label = self.label;
-        let tree = parse(self.source).unwrap_or_else(|e| panic!("{label} parse failed: {e:?}"));
+        let tree = parse(source).unwrap_or_else(|e| panic!("{label} parse failed: {e:?}"));
         assert_eq!(
             checked_value(&tree, self.pairs),
             Some(self.expected),
@@ -67,8 +72,8 @@ impl Fixture {
         );
         eprintln!(
             "arithmetic/{label}.expr: {} bytes, sha256={}, {} ordered products, value={}",
-            self.source.len(),
-            fixture_sha256(self.source.as_bytes()),
+            source.len(),
+            fixture_sha256(source.as_bytes()),
             self.pairs,
             self.expected
         );
