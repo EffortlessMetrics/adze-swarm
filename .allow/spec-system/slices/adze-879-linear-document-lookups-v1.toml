@@ -1,0 +1,34 @@
+schema_version = "2.0"
+id = "adze.slice.879.linear-document-lookups.v1"
+generation = 1
+source_issue = "issue:879"
+design_reference = "ADZE-SPEC-0003#selected-tree-storage"
+change_class = "behavior_change"
+claim_boundary = "Index source lines once when streaming GLR typed parsing converts its selected tree, and index diagnostics by related node. Positions, values and diagnostics are unchanged."
+non_goals = ["No driver, stack limit, diagnostic matching, incremental reuse, public API, performance threshold or support tier change."]
+return_conditions = ["Repeat the conversion, position and diagnostic lookup tests when tree conversion, source indexing or related-node storage changes."]
+owned_seams = [
+    ".allow/spec-system/slices/adze-879-linear-document-lookups-v1.toml",
+    "runtime/src/document/node_diagnostics.rs",
+]
+shared_seams = [
+    "runtime/src/__private.rs",
+    "runtime/src/document.rs",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0003#selected-tree-storage"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0005#structured-recovery"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
