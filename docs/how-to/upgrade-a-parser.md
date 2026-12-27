@@ -183,6 +183,26 @@ node, `Item_Pair`, and the `inner` field belongs to that node. Change a query
 like `(Item inner: (Pair) @p)` to `(Item_Pair inner: (Pair) @p)`. The typed
 value keeps its shape. Converting it used to fail.
 
+#### Queries on lists, renamed nodes and quoted tokens
+
+Queries now see the same nodes as in Tree-sitter:
+
+- A pattern finds every element of a repetition. It used to stop at a helper
+  rule, so `(array (number) @n)` could return only the first number. Remove
+  patterns that named a helper rule or matched the later elements separately.
+- A node that the grammar renames with `alias` matches its new name and no
+  longer the old one.
+- A quoted token such as `"get"` matches only an anonymous token, not a name
+  that is spelled the same.
+
+`#match?` and `#not-match?` now look for the expression anywhere in the text. They
+used to compare the whole text, so `(#match? @name "id")` selected only `id` and
+now also selects `width`. Write `^` and `$` around an expression that has to
+cover all of it, as in `"^(id|name)$"`.
+
+`adze::query::ast::PatternNode` has a new field, `test`. Build one with
+`PatternNode::new` or `PatternNode::matching` instead of a struct literal.
+
 #### Ranges in `Spanned<T>`
 
 When the last part of a value is absent, its range now ends at its last

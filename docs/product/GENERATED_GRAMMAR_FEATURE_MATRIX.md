@@ -25,6 +25,10 @@ stability claims; rows below link to that file instead of restating tiers.
   `cargo test -p adze --features pure-rust --test generated_grammar_matrix -- --nocapture`.
   Rows proved by a named sibling harness name their exact command and
   selected/executed counts in the Status cell.
+- The merge queue runs every `example` test with and without `glr`, and the
+  `glr`-only files such as `dynamic_precedence`, in the `tests-features` part
+  of `scripts/ci-supported.sh`. The five `example` tests that still differ with
+  `glr` on are named there.
 
 ## Proved rows
 

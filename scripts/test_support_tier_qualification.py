@@ -281,6 +281,11 @@ class SupportedQualificationControls(unittest.TestCase):
     def test_complete_target_runs_once_and_original_core_commands_survive(self):
         result, calls = self.run_case("success")
         self.assertEqual(result.returncode, 0, result.stdout.decode(errors="replace"))
+        # Only the core tests start through the runner that refuses empty files.
+        option, setting = calls[4][1:3]
+        del calls[4][1:3]
+        self.assertEqual(option, "--config")
+        self.assertRegex(setting, r"^target\.\S+\.runner=\['.+', '.+/scripts/lib/run-test-shard\.sh'\]$")
         self.assertEqual(calls, [
             ["clippy", *CORE, "--all-targets", "--", "-D", "warnings"],
             ["clippy", "--locked", "-p", "xtask", "--lib", "--test", TARGET, "--", "-D", "warnings"],

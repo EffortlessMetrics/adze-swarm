@@ -309,6 +309,7 @@ mod tests {
             fields: vec!["left".to_string(), "right".to_string()],
             field_semantics: Default::default(),
             child_semantics: Default::default(),
+            alias_kinds: Default::default(),
             subtypes: Default::default(),
             field_schema_availability: crate::document::FieldSchemaAvailability::Unavailable,
         }

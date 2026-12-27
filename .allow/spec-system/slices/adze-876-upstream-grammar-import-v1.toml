@@ -16,7 +16,6 @@ owned_seams = [
     "tool/src/grammar_js/evaluator.rs",
     "tool/src/grammar_js/evaluator/lexer.rs",
     "tool/src/grammar_js/evaluator/syntax.rs",
-    "tool/src/grammar_js/flatten.rs",
     "tool/tests/fixtures/upstream_grammar_import/build.rs",
     "tool/tests/fixtures/upstream_grammar_import/features.js",
     "tool/tests/fixtures/upstream_grammar_import/features.json",
@@ -30,6 +29,7 @@ owned_seams = [
     "tool/tests/upstream_grammar_import.rs",
 ]
 shared_seams = [
+    "tool/src/grammar_js/flatten.rs",
     ".allow/spec-system/slices/adze-858-shared-glr-stacks-v1.toml",
     ".allow/spec-system/slices/adze-879-incremental-reuse-v1.toml",
     ".allow/spec-system/slices/adze-1060-native-dense-actions-v1.toml",

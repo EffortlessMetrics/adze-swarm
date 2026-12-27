@@ -1043,7 +1043,7 @@ class WorkflowWiring(unittest.TestCase):
     def test_supported_proof_parts_cover_every_package_once(self) -> None:
         block = self._job_block(".github/workflows/em-ci-routed-rust.yml", "supported-proof")
         parts = re.search(r"^        part: \[(.*)\]$", block, re.M).group(1).split(", ")
-        self.assertEqual(["checks", "tests-tool", "tests-core"], parts)
+        self.assertEqual(["checks", "tests-tool", "tests-core", "tests-features"], parts)
         self.assertIn("SUPPORTED_PROOF_PART: ${{ matrix.part }}\n        run: just ci-supported\n", block)
         unknown = subprocess.run(
             ["bash", "scripts/ci-supported.sh"], cwd=ROOT, capture_output=True, text=True,
@@ -1054,23 +1054,76 @@ class WorkflowWiring(unittest.TestCase):
         script = (ROOT / "scripts/ci-supported.sh").read_text(encoding="utf-8")
         packages = re.findall(r"^  -p (\S+)$", script, re.M)
         self.assertIn("adze-tool", packages)
-        runner = "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER"
         shard = ROOT / "scripts/lib/run-test-shard.sh"
 
         def run(part: str, package: str) -> subprocess.CompletedProcess[str]:
-            # The stand-in test binary reports what a nested Cargo would see.
+            # The stand-in test binary reports what a test would see.
             return subprocess.run(
-                [shard, "bash", "-c", f'echo "ran ${{ADZE_TEST_SHARD-unset}} ${{{runner}-unset}} $1"; exit 7', "_", "--quiet"],
-                env={**os.environ, "ADZE_TEST_SHARD": part, "CARGO_PKG_NAME": package, runner: str(shard)},
+                [shard, "bash", "-c", 'echo "ran ${ADZE_TEST_SHARD-unset} $1"; exit 7', "_", "--quiet"],
+                env={**os.environ, "ADZE_TEST_SHARD": part, "CARGO_PKG_NAME": package},
                 capture_output=True, text=True)
 
         for package in [*packages, "a-package-added-later"]:
             with self.subTest(package=package):
-                results = [run(part, package) for part in parts[1:]]
+                results = [run(part, package) for part in ("tests-tool", "tests-core")]
                 self.assertEqual([0, 7], sorted(result.returncode for result in results))
                 ran = next(result for result in results if result.returncode == 7)
-                self.assertEqual("ran unset unset --quiet\n", ran.stdout)
+                self.assertEqual("ran unset --quiet\n", ran.stdout)
         self.assertEqual(2, run("tests-other", "adze").returncode)
+
+    def test_every_core_test_file_executes_or_names_the_run_that_does(self) -> None:
+        import tempfile
+        import tomllib
+
+        script = (ROOT / "scripts/ci-supported.sh").read_text(encoding="utf-8")
+        paths = re.search(r"^supported_crate_paths=\((.*?)^\)", script, re.M | re.S).group(1).split()
+        text = (ROOT / "scripts/lib/feature-gated-tests.txt").read_text(encoding="utf-8")
+        rows = [tuple(line.split()) for line in text.splitlines() if line and not line.startswith("#")]
+        self.assertEqual(sorted(set(rows)), rows)
+        listed = {(package, name): run for package, name, run in rows}
+        self.assertEqual(len(rows), len(listed))
+        for run in set(listed.values()) - {"none"}:
+            self.assertIn(f"  run_listed_tests {run} ", script)
+
+        existing = set()
+        for path in paths:
+            manifest = tomllib.loads((ROOT / path / "Cargo.toml").read_text(encoding="utf-8"))
+            package = manifest["package"]["name"]
+            existing |= {(package, file.stem) for file in (ROOT / path / "tests").glob("*.rs")}
+            # Cargo leaves these targets out without a message.
+            for target in manifest.get("test", []):
+                if target.get("required-features"):
+                    self.assertIn((package, target["name"]), listed)
+        self.assertEqual(set(), set(listed) - existing)
+
+        # The runner judges each file by what it executed.
+        with tempfile.TemporaryDirectory() as directory:
+            tests = Path(directory, "tests")
+            tests.mkdir()
+            for name in ("dynamic_precedence", "common", "written_later"):
+                (tests / f"{name}.rs").touch()
+
+            def run(part: str, name: str, passed: int, group: str = "all-features") -> int:
+                binary = Path(directory, f"{name}-0123456789abcdef")
+                binary.write_text(
+                    f"#!/bin/sh\necho 'test result: ok. {passed} passed; 0 failed; 0 ignored;'\n", encoding="utf-8")
+                binary.chmod(0o755)
+                result = subprocess.run(
+                    [ROOT / "scripts/lib/run-test-shard.sh", binary], cwd=directory, capture_output=True, text=True,
+                    env={**os.environ, "ADZE_TEST_SHARD": part, "ADZE_TEST_RUN": group, "CARGO_PKG_NAME": "adze"})
+                self.assertEqual(part == "tests-features" and name == "written_later" or group == "other",
+                                 "Not in shard" in result.stdout)
+                return result.returncode
+
+            self.assertEqual(0, run("tests-core", "written_later", 3))
+            self.assertEqual(1, run("tests-core", "written_later", 0))
+            self.assertEqual(1, run("all", "written_later", 0))
+            self.assertEqual(0, run("tests-core", "dynamic_precedence", 0))
+            self.assertEqual(0, run("tests-core", "adze", 0))
+            self.assertEqual(0, run("tests-features", "dynamic_precedence", 3))
+            self.assertEqual(1, run("tests-features", "dynamic_precedence", 0))
+            self.assertEqual(0, run("tests-features", "dynamic_precedence", 0, "other"))
+            self.assertEqual(0, run("tests-features", "written_later", 0))
 
     def test_config_edit_affected_group_runs_exact_offline_journey(self) -> None:
         import json

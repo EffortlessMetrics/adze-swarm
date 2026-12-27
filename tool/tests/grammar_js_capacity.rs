@@ -919,3 +919,56 @@ fn full_rule_domain_distinguishes_shared_and_distinct_production_limits() {
         "{distinct:#}"
     );
 }
+
+#[test]
+fn parser_generation_refuses_ids_it_needs_for_eof_and_the_start() {
+    use adze_ir::{Grammar, Rule, Symbol, SymbolId, Token, TokenPattern};
+    use adze_tool::pure_rust_builder::{BuildOptions, build_parser};
+
+    let build = |highest: u16| {
+        let (root, word) = (SymbolId(1), SymbolId(highest));
+        let mut grammar = Grammar::new("last_symbols".into());
+        let pattern = TokenPattern::String("x".into());
+        grammar.tokens.insert(
+            word,
+            Token {
+                name: "word".into(),
+                pattern,
+                fragile: false,
+            },
+        );
+        grammar.rule_names.insert(root, "root".into());
+        grammar.add_rule(Rule {
+            lhs: root,
+            rhs: vec![Symbol::Terminal(word)],
+            precedence: None,
+            associativity: None,
+            fields: vec![],
+            production_id: ProductionId(0),
+        });
+        let temp = tempfile::tempdir().unwrap();
+        build_parser(
+            grammar,
+            BuildOptions {
+                out_dir: temp.path().display().to_string(),
+                emit_artifacts: false,
+                compress_tables: true,
+            },
+        )
+    };
+    build(u16::MAX - 2).unwrap();
+    for highest in [u16::MAX - 1, u16::MAX] {
+        let error = build(highest).unwrap_err();
+        assert!(
+            matches!(
+                error.downcast_ref::<GrammarError>(),
+                Some(GrammarError::SymbolSpaceExhausted)
+            ),
+            "{error:#}"
+        );
+        let text = format!("{error:#}");
+        for part in ["last_symbols", &highest.to_string(), "maximum 65533"] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+    }
+}

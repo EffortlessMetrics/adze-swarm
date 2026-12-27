@@ -846,7 +846,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [checks, tests-tool, tests-core]
+        part: [checks, tests-tool, tests-core, tests-features]
     # This job has a standard four-core runner to itself. The local default in
     # scripts/ci-supported.sh stays at two for shared development machines.
     env:
