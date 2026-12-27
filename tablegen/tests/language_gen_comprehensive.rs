@@ -5,6 +5,8 @@
 //! NodeTypesGenerator, ABI constants, validators, determinism, empty/minimal
 //! grammars, multi-rule grammars, start_can_be_empty, and cross-crate pipeline.
 
+#![allow(deprecated)] // `LanguageBuilder::generate_language`
+
 mod support;
 
 use adze_glr_core::{

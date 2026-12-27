@@ -1,3 +1,5 @@
+#![allow(deprecated)] // `LanguageBuilder::generate_language`
+
 mod support;
 
 use adze_glr_core::{Action, GotoIndexing, LexMode, ParseTable, SymbolMetadata};

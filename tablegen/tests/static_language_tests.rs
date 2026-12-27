@@ -3,6 +3,8 @@
 //! Covers `StaticLanguageGenerator`, `LanguageBuilder`, `LanguageValidator`,
 //! code generation, validation errors, and edge cases.
 
+#![allow(deprecated)] // `LanguageBuilder::generate_language`
+
 use adze_glr_core::{LexMode, ParseTable};
 use adze_ir::builder::GrammarBuilder;
 use adze_ir::{FieldId, Grammar, StateId, SymbolId};

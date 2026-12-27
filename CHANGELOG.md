@@ -54,6 +54,11 @@ for publication and install verification.
   did not compile. A table that the generator refuses for its grammar now gives a
   `compile_error!` with the reason. See the
   [migration notes](./tablegen/MIGRATING.md#regenerate-code-from-staticlanguagegenerator).
+- `LanguageBuilder::generate_language` in `adze-tablegen` is deprecated and
+  returns null parse tables, so `LanguageValidator` refuses the result. It used
+  to return a table of errors that passed validation but could not parse. Use
+  `generate_language_code`. See the
+  [migration notes](./tablegen/MIGRATING.md#stop-reading-parse-tables-from-languagebuildergenerate_language).
 - Build scripts now write [diagnostic logs](./tool/README.md#inspect-a-build)
   only when `ADZE_DEBUG_FILE` is `1` or `true`. Look for `adze-debug-*.log`
   in Cargo's `OUT_DIR`. Scripts that read `adze_debug.txt` in the project

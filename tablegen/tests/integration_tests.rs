@@ -9,6 +9,8 @@
 //! 6. FFI struct layout verification
 //! 7. Edge cases: empty grammar, single-rule grammar, many-state grammar
 
+#![allow(deprecated)] // `LanguageBuilder::generate_language`
+
 use adze_glr_core::{Action, FirstFollowSets, build_lr1_automaton};
 use adze_ir::*;
 use adze_tablegen::compression::{

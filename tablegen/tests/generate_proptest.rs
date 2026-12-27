@@ -14,9 +14,11 @@
 //! 11.  generate_language_code output is deterministic
 //! 12.  generate_language_code defines the language for a table built from the grammar
 //! 13.  symbol_metadata length follows the parse-table symbol count
-//! 14.  small_parse_table is non-null after generation
+//! 14.  no parse table is reported, since none is built
 //! 15.  set_start_can_be_empty does not affect generated ABI version
 //! 16.  multiple externals are all counted
+
+#![allow(deprecated)] // `LanguageBuilder::generate_language`
 
 mod support;
 
@@ -374,18 +376,16 @@ proptest! {
         prop_assert_eq!(lang.symbol_count as usize, expected_len);
     }
 
-    // 14. small_parse_table is non-null after generation
+    // 14. no parse table is reported, since none is built
     #[test]
-    fn small_parse_table_non_null(token_count in 1usize..5) {
+    fn parse_tables_are_absent(token_count in 1usize..5) {
         let grammar = grammar_with_tokens(token_count);
-        let table = ParseTable::default();
+        let table = parse_table_for_grammar(&grammar);
         let builder = LanguageBuilder::new(grammar, table);
         let lang = builder.generate_language().unwrap();
 
-        prop_assert!(
-            !lang.small_parse_table.is_null(),
-            "small_parse_table must be non-null after generation"
-        );
+        prop_assert!(lang.parse_table.is_null());
+        prop_assert!(lang.small_parse_table.is_null());
     }
 
     // 15. set_start_can_be_empty does not affect ABI version or counts

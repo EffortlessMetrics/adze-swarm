@@ -4,8 +4,8 @@ generation = 1
 source_issue = "issue:876"
 design_reference = "ADZE-SPEC-0012#generated-lexer-selection"
 change_class = "behavior_change"
-claim_boundary = "StaticLanguageGenerator and LanguageGenerator emit the module that AbiLanguageBuilder produces for adze's own build, or a compile_error with the reason it refused. A separate crate compiles the plain and compressed forms and parses with both."
-non_goals = ["No change to AbiLanguageBuilder's output, lexer or table generation, external scanners, LanguageBuilder::generate_language or support tiers."]
+claim_boundary = "StaticLanguageGenerator and LanguageGenerator emit the module that AbiLanguageBuilder produces for adze's own build, or a compile_error with the reason it refused. A separate crate compiles the plain and compressed forms and parses with both. LanguageBuilder::generate_language is deprecated and returns null parse tables, which LanguageValidator refuses, instead of a table of errors that it accepted."
+non_goals = ["No change to AbiLanguageBuilder's output, lexer or table generation, external scanners, LanguageValidator or support tiers."]
 return_conditions = ["Recheck the consumer test after changes to the module that AbiLanguageBuilder emits."]
 owned_seams = [
     "tablegen/src/language_gen.rs",

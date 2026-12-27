@@ -381,6 +381,7 @@ pub(super) struct LanguageCounts {
 }
 
 #[cfg(test)]
+#[allow(deprecated)] // `LanguageBuilder::generate_language`
 mod tests {
     use super::*;
     use adze_glr_core::{Action, LexMode};

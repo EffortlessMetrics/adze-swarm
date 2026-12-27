@@ -3,6 +3,8 @@
 //! Covers `LanguageValidator`, `ValidationError` variants, and integration
 //! with `LanguageBuilder::generate_language`.
 
+#![allow(deprecated)] // `LanguageBuilder::generate_language`
+
 use adze_glr_core::{Action, GotoIndexing, ParseTable};
 use adze_ir::{FieldId, Grammar, StateId, SymbolId, Token, TokenPattern};
 use adze_tablegen::validation::{TSExternalScannerData, TSLanguage, TSLexer, TSSymbolMetadata};
@@ -435,7 +437,7 @@ fn multiple_errors_collected() {
 // ===========================================================================
 
 #[test]
-fn generated_language_passes_validation() {
+fn generated_language_fails_validation_for_its_missing_table_only() {
     let mut grammar = Grammar::new("gen_test".to_string());
     grammar.tokens.insert(
         SymbolId(0),
@@ -450,25 +452,14 @@ fn generated_language_passes_validation() {
     let builder = LanguageBuilder::new(grammar, pt);
     let lang = builder.generate_language().expect("generate_language");
     let res = LanguageValidator::new(&lang, &compressed).validate();
-    if let Err(ref errors) = res {
-        // symbol/state counts may differ because LanguageBuilder derives
-        // counts from grammar while CompressedParseTable uses parse table.
-        // Filter to only "unexpected" errors.
-        let unexpected: Vec<_> = errors
-            .iter()
-            .filter(|e| {
-                !matches!(
-                    e,
-                    ValidationError::SymbolCountMismatch { .. }
-                        | ValidationError::StateCountMismatch { .. }
-                )
-            })
-            .collect();
-        assert!(
-            unexpected.is_empty(),
-            "unexpected validation errors: {unexpected:?}"
-        );
-    }
+    // Everything but the parse table, which `generate_language` does not build.
+    let errors = res.unwrap_err();
+    let other: Vec<_> = errors
+        .iter()
+        .filter(|e| **e != ValidationError::NullPointer("parse_table or small_parse_table"))
+        .collect();
+    assert!(other.is_empty(), "unexpected validation errors: {other:?}");
+    assert_eq!(errors.len(), 1);
 }
 
 #[test]

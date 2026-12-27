@@ -67,3 +67,16 @@ post-processed the old text, these are the differences:
   that they disagree, as with `ParseTable::default()`, the output is a
   `compile_error!` with the reason. To handle the error in Rust, call
   `AbiLanguageBuilder::try_generate_for_module`.
+
+## Stop reading parse tables from `LanguageBuilder::generate_language`
+
+`LanguageBuilder::generate_language` is deprecated. It used to return a
+`small_parse_table` in which every entry was an error, so
+`LanguageValidator` accepted a language that could not parse. The pointer is
+now null, and the validator reports
+`NullPointer("parse_table or small_parse_table")`. Names, counts, symbol
+metadata and aliases are unchanged.
+
+- To get a parser, use `LanguageBuilder::generate_language_code`.
+- To handle a refused grammar or table in Rust, use
+  `AbiLanguageBuilder::try_generate_for_module`.
