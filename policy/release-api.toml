@@ -123,6 +123,13 @@ owner = "#1165"
 note = "Field metadata emission belongs to the compiler pipeline."
 
 [[surface]]
+path = "adze_tablegen::parser"
+class = "accidental"
+desired = "not-public"
+owner = "#897"
+note = "Unfinished parser without callers, deprecated in 0.10.0. It cannot parse real grammars."
+
+[[surface]]
 path = "adze_tablegen::lexer_gen"
 class = "accidental"
 desired = "not-public"
@@ -198,6 +205,20 @@ class = "macro-only"
 desired = "macro-only"
 owner = "#1165"
 note = "Macro expansion reaches this helper through __private. The containing document module has its own disposition."
+
+[[surface]]
+path = "adze_ir::AFTER_SEPARATOR"
+class = "accidental"
+desired = "not-public"
+owner = "#876"
+note = "Shared by the generated lexer and the runtime to mark whitespace in front of a token."
+
+[[surface]]
+path = "adze_ir::lexical::AFTER_SEPARATOR"
+class = "accidental"
+desired = "not-public"
+owner = "#876"
+note = "Shared by the generated lexer and the runtime to mark whitespace in front of a token."
 
 [[surface]]
 path = "adze_ir::repeat_field_origin"

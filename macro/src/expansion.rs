@@ -508,12 +508,7 @@ fn tree_sitter_variant_field(variant: &Variant, path: &str) -> Option<(String, S
             symbol,
         ));
     }
-    let mut repeated = HashMap::new();
-    for f in variant.fields.iter().filter(|f| !is_skipped_field(f)) {
-        if let Some(label) = declared_field_name(&f.attrs).ok()? {
-            *repeated.entry(label).or_insert(0usize) += 1;
-        }
-    }
+    let helpers = generated_field_helpers(path, &variant.fields, false).ok()?;
     for (i, field) in variant.fields.iter().enumerate() {
         if is_skipped_field(field)
             || vector_field(field)
@@ -523,11 +518,7 @@ fn tree_sitter_variant_field(variant: &Variant, path: &str) -> Option<(String, S
             continue;
         }
         let label = named_label(field).unwrap_or_else(|| format!("{path}_{i}"));
-        let symbol = if repeated.get(&label).is_some_and(|count| *count > 1) {
-            format!("{path}_{label}_{i}")
-        } else {
-            format!("{path}_{label}")
-        };
+        let symbol = format!("{path}_{}", helpers.get(&i).unwrap_or(&label));
         return Some((label, symbol));
     }
     None
@@ -538,6 +529,75 @@ struct ShapePart {
     label: String,
     kind: String,
     required: bool,
+}
+
+/// The kind of the node that a present field has in a Tree-sitter tree.
+/// `symbol` is the name of the rule that the generator adds for the field.
+/// Tree-sitter shows the children of a hidden rule instead of the rule, so a
+/// name with a leading underscore says nothing about the kind.
+fn tree_sitter_field_kind(field: &Field, symbol: String) -> Option<String> {
+    let wrappers = HashSet::from(["Spanned", "Box"]);
+    let (inner, _) = try_extract_inner_type(&field.ty, "Option", &wrappers);
+    let kind = if try_extract_inner_type(&inner, "Vec", &wrappers).1 {
+        format!("{symbol}_vec_contents")
+    } else if declares_matcher(&field.attrs) {
+        symbol
+    } else if let Type::Path(ty) = filter_inner_type(&inner, &wrappers) {
+        ty.path.get_ident()?.to_string()
+    } else {
+        return None;
+    };
+    (!kind.starts_with('_')).then_some(kind)
+}
+
+/// Whether a field may have no node of its own.
+fn can_be_absent(field: &Field) -> bool {
+    let wrappers = HashSet::from(["Spanned", "Box"]);
+    let (inner, optional) = try_extract_inner_type(&field.ty, "Option", &wrappers);
+    optional
+        || (try_extract_inner_type(&inner, "Vec", &wrappers).1
+            && !adze_common::is_non_empty_list(&field.attrs))
+}
+
+/// Fields that may be absent and share their label with a later field, with
+/// the node kind that tells them apart. When such a field is absent, the next
+/// node with its label belongs to the later field.
+fn shared_label_kinds(fields: &Fields, path: &str, inline: bool) -> Result<HashMap<usize, String>> {
+    let mut kinds = HashMap::new();
+    if cfg!(feature = "pure-rust") {
+        return Ok(kinds);
+    }
+    let helpers = generated_field_helpers(path, fields, inline)?;
+    let mut later = HashSet::new();
+    for (index, field) in fields.iter().enumerate().rev() {
+        if is_skipped_field(field) {
+            continue;
+        }
+        let label = named_label(field).unwrap_or_else(|| format!("{path}_{index}"));
+        let symbol = format!("{path}_{}", helpers.get(&index).unwrap_or(&label));
+        if !later.insert(label)
+            && can_be_absent(field)
+            && let Some(kind) = tree_sitter_field_kind(field, symbol)
+        {
+            kinds.insert(index, kind);
+        }
+    }
+    Ok(kinds)
+}
+
+/// Extract a field only from a node of its own kind. Extras are passed over
+/// first, so that the position of an absent field stays the same.
+fn extract_own_kind(kind: &str, extract: Expr) -> Expr {
+    let provider = c_provider_ident();
+    let other = Ident::new("__adze_other", Span::mixed_site());
+    let none = Ident::new("__adze_none", Span::mixed_site());
+    syn::parse_quote!({
+        let #other = #provider
+            && ::adze::__private::extraction::next_field_is_not(cursor, last_idx, #kind);
+        let mut #none = ::core::option::Option::None;
+        let cursor = if #other { &mut #none } else { &mut *cursor };
+        #extract
+    })
 }
 
 /// The parts of an inline variant with several of them. The Tree-sitter
@@ -562,32 +622,17 @@ fn tree_sitter_variant_shape(variant: &Variant, path: &str) -> Result<Option<Vec
     let labels = parsed()
         .map(|(index, field)| label(index, field))
         .collect::<Result<Vec<_>>>()?;
-    let wrappers = HashSet::from(["Spanned", "Box"]);
+    let helpers = generated_field_helpers(path, &variant.fields, false)?;
     let mut shape = Vec::new();
     for ((index, field), label) in parsed().zip(&labels) {
-        let (inner, optional) = try_extract_inner_type(&field.ty, "Option", &wrappers);
-        let (_, list) = try_extract_inner_type(&inner, "Vec", &wrappers);
-        let repeated = labels.iter().filter(|other| *other == label).count() > 1;
-        let symbol = if repeated {
-            format!("{path}_{label}_{index}")
-        } else {
-            format!("{path}_{label}")
-        };
-        let kind = if list {
-            format!("{symbol}_vec_contents")
-        } else if declares_matcher(&field.attrs) {
-            symbol
-        } else if let Type::Path(ty) = filter_inner_type(&inner, &wrappers)
-            && let Some(name) = ty.path.get_ident()
-        {
-            name.to_string()
-        } else {
+        let symbol = format!("{path}_{}", helpers.get(&index).unwrap_or(label));
+        let Some(kind) = tree_sitter_field_kind(field, symbol) else {
             return Ok(None);
         };
         shape.push(ShapePart {
             label: label.clone(),
             kind,
-            required: !optional && (!list || adze_common::is_non_empty_list(&field.attrs)),
+            required: !can_be_absent(field),
         });
     }
     Ok(Some(shape))
@@ -980,6 +1025,11 @@ fn gen_struct_or_variant(
                     || a.path() == &syn::parse_quote!(adze::prec_left)
                     || a.path() == &syn::parse_quote!(adze::prec_right)
             });
+        let path = match &variant_ident {
+            Some(variant) => format!("{containing_type}_{variant}"),
+            None => containing_type.to_string(),
+        };
+        let own_kinds = shared_label_kinds(&fields, &path, inline_operators)?;
         let mut skipped = 0;
         fields
             .iter()
@@ -1014,13 +1064,8 @@ fn gen_struct_or_variant(
                             declared_field_name(&field.attrs)?.unwrap_or_else(|| ident.to_string())
                         }
                         (_, None) if cfg!(feature = "pure-rust") => (i - skipped).to_string(),
-                        (_, None) => declared_field_name(&field.attrs)?.unwrap_or_else(|| {
-                            if let Some(variant) = &variant_ident {
-                                format!("{containing_type}_{variant}_{i}")
-                            } else {
-                                format!("{containing_type}_{i}")
-                            }
-                        }),
+                        (_, None) => declared_field_name(&field.attrs)?
+                            .unwrap_or_else(|| format!("{path}_{i}")),
                     };
 
                     let native_label = (!cfg!(feature = "pure-rust")).then(|| {
@@ -1046,7 +1091,11 @@ fn gen_struct_or_variant(
                                 .cloned(),
                         );
                     }
-                    gen_field(ident_str, native_label, slot)?
+                    let extract = gen_field(ident_str, native_label, slot)?;
+                    match own_kinds.get(&i) {
+                        Some(kind) => extract_own_kind(kind, extract),
+                        None => extract,
+                    }
                 };
 
                 let field = if let Some(field_name) = &field.ident {

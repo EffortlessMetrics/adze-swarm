@@ -1,0 +1,279 @@
+{
+ "$schema": "https://tree-sitter.github.io/tree-sitter/assets/schemas/grammar.schema.json",
+ "name": "dialect",
+ "inherits": "base",
+ "word": "word",
+ "rules": {
+  "start": {
+   "type": "REPEAT",
+   "content": {
+    "type": "SYMBOL",
+    "name": "expression"
+   }
+  },
+  "expression": {
+   "type": "CHOICE",
+   "members": [
+    {
+     "type": "SYMBOL",
+     "name": "call"
+    },
+    {
+     "type": "SYMBOL",
+     "name": "sum"
+    },
+    {
+     "type": "SYMBOL",
+     "name": "_value"
+    }
+   ]
+  },
+  "sum": {
+   "type": "PREC_RIGHT",
+   "value": 5,
+   "content": {
+    "type": "SEQ",
+    "members": [
+     {
+      "type": "SYMBOL",
+      "name": "expression"
+     },
+     {
+      "type": "STRING",
+      "value": "+"
+     },
+     {
+      "type": "SYMBOL",
+      "name": "expression"
+     }
+    ]
+   }
+  },
+  "_value": {
+   "type": "CHOICE",
+   "members": [
+    {
+     "type": "SYMBOL",
+     "name": "word"
+    },
+    {
+     "type": "SYMBOL",
+     "name": "number"
+    }
+   ]
+  },
+  "_item": {
+   "type": "FIELD",
+   "name": "item",
+   "content": {
+    "type": "SYMBOL",
+    "name": "_value"
+   }
+  },
+  "word": {
+   "type": "TOKEN",
+   "content": {
+    "type": "CHOICE",
+    "members": [
+     {
+      "type": "PATTERN",
+      "value": "[a-z]+"
+     },
+     {
+      "type": "PATTERN",
+      "value": "[A-Z]+"
+     }
+    ]
+   }
+  },
+  "number": {
+   "type": "ALIAS",
+   "content": {
+    "type": "TOKEN",
+    "content": {
+     "type": "PREC",
+     "value": 1,
+     "content": {
+      "type": "PATTERN",
+      "value": "[0-9]+",
+      "flags": "i"
+     }
+    }
+   },
+   "named": true,
+   "value": "digits"
+  },
+  "note": {
+   "type": "TOKEN",
+   "content": {
+    "type": "SEQ",
+    "members": [
+     {
+      "type": "STRING",
+      "value": "#"
+     },
+     {
+      "type": "PATTERN",
+      "value": ".*"
+     }
+    ]
+   }
+  },
+  "call": {
+   "type": "PREC",
+   "value": 2,
+   "content": {
+    "type": "SEQ",
+    "members": [
+     {
+      "type": "SYMBOL",
+      "name": "word"
+     },
+     {
+      "type": "STRING",
+      "value": "("
+     },
+     {
+      "type": "STRING",
+      "value": ")"
+     }
+    ]
+   }
+  },
+  "_extra": {
+   "type": "SEQ",
+   "members": [
+    {
+     "type": "SYMBOL",
+     "name": "indent"
+    },
+    {
+     "type": "STRING",
+     "value": ";"
+    },
+    {
+     "type": "CHOICE",
+     "members": [
+      {
+       "type": "SYMBOL",
+       "name": "unused"
+      },
+      {
+       "type": "BLANK"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ "extras": [
+  {
+   "type": "PATTERN",
+   "value": "\\s"
+  },
+  {
+   "type": "SYMBOL",
+   "name": "note"
+  },
+  {
+   "type": "SYMBOL",
+   "name": "indent"
+  }
+ ],
+ "conflicts": [
+  [
+   "expression",
+   "_value"
+  ],
+  [
+   "call",
+   "sum"
+  ]
+ ],
+ "precedences": [
+  [
+   {
+    "type": "STRING",
+    "value": "call"
+   },
+   {
+    "type": "STRING",
+    "value": "add"
+   }
+  ],
+  [
+   {
+    "type": "SYMBOL",
+    "name": "sum"
+   },
+   {
+    "type": "STRING",
+    "value": "low"
+   }
+  ],
+  [
+   {
+    "type": "STRING",
+    "value": "high"
+   },
+   {
+    "type": "SYMBOL",
+    "name": "call"
+   }
+  ]
+ ],
+ "externals": [
+  {
+   "type": "SYMBOL",
+   "name": "newline"
+  },
+  {
+   "type": "SYMBOL",
+   "name": "unused"
+  },
+  {
+   "type": "SYMBOL",
+   "name": "indent"
+  },
+  {
+   "type": "STRING",
+   "value": ";"
+  }
+ ],
+ "inline": [
+  "_item",
+  "_extra"
+ ],
+ "supertypes": [
+  "expression",
+  "_extra"
+ ],
+ "reserved": {
+  "global": [
+   {
+    "type": "STRING",
+    "value": "if"
+   },
+   {
+    "type": "STRING",
+    "value": "else"
+   },
+   {
+    "type": "STRING",
+    "value": "call"
+   }
+  ],
+  "other": [
+   {
+    "type": "SYMBOL",
+    "name": "word"
+   }
+  ],
+  "third": [
+   {
+    "type": "STRING",
+    "value": "third"
+   }
+  ]
+ }
+}

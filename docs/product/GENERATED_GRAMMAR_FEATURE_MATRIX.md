@@ -80,6 +80,28 @@ Rust fields do not take a position. The comparison uses the selected terminal ki
 column and literal bytes without trying conversions. Keep the macro,
 runtime and generator versions together.
 
+### Fields that share a label
+
+`#[adze::field("value")]` may repeat the Rust name of another field, or the
+label of one, in the same struct or variant:
+
+```rust
+pub struct Row {
+    #[adze::leaf(pattern = "[a-z]+", transform = |s| s.to_string())]
+    pub value: Option<String>,
+    #[adze::field("value")]
+    #[adze::leaf(text = "!")]
+    pub end: (),
+}
+```
+
+Both nodes have the label `value`, and each field keeps its own matcher. The
+rule that adze adds for a repeated label ends in the position of its field,
+here `Row_value_1`. If two declarations need a rule of the same name with
+different content, the build stops and names the rule. The fixture
+`tool/tests/fixtures/field_label_cases.rs` runs on the native backend and on
+both C backends.
+
 ### Variants that their tokens do not tell apart
 
 Variants with the same number of parts need no token of their own:
