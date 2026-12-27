@@ -1,32 +1,48 @@
 # adze-javascript
 
-This advisory fixture exercises a small JavaScript grammar. Its support tier is
-described in [the grammar catalog](../README.md) and
-[the support matrix](../../docs/status/SUPPORT_TIERS.md).
+This advisory fixture parses everyday JavaScript that ends its statements with
+semicolons. Its support tier is described in [the grammar catalog](../README.md)
+and [the support matrix](../../docs/status/SUPPORT_TIERS.md).
 
 ## Tested syntax
 
-- Empty statements and the whitespace extra, including the golden canary
-  `canary_expression.js` with a semicolon and newline.
-- Comma-separated `var`, `let` and `const` declarators. The typed tree preserves
-  each name and initializer in source order. For example, `let a=10,b,c=30;`
-  contains three declarators and only the first and last have initializers.
-- Assignment statements with identifier targets, such as `x = x + 1;` and
-  `a = b = 2;`. Chains associate to the right. Equality remains a binary
-  expression.
+- Declarations with `var`, `let` and `const`, including destructuring,
+  defaults and rest elements.
+- Assignment to names, members and patterns, with every compound operator.
+  `a.b = c = d;` groups to the right.
+- Every binary, unary and update operator, `? :`, optional chaining, calls,
+  `new`, spread and the comma operator.
+- Arrow functions, functions, generators, `async` and `await`, `yield`.
+- Classes with fields, private names, accessors, static members and static
+  blocks. Object literals with shorthand, computed names and methods.
+- `if`, `for`, `for-in`, `for-of`, `for await`, `while`, `do`, `switch`, `try`,
+  labels, `break`, `continue`, `return` and `throw`.
+- `import` and `export` declarations, `import()` and `import.meta`.
+- Template literals, regular expression literals, numbers in every base, and
+  line and block comments.
 
-`cargo test --locked -p adze-javascript` checks the generated parser and typed
-tree. It also checks that malformed forms such as `let x = 12abc;`, `var a b;`,
-`var a,;` and `x + y = z;` report parse errors. The parser may still return a
-recovered root on invalid input.
+A semicolon can be left out before a closing brace and at the end of the file.
+
+`cargo test --locked -p adze-javascript` checks the typed tree. It parses the
+[four source files](tests/fixtures) and the [short programs](tests/trees.rs) and
+compares each tree with one printed by [acorn](https://github.com/acornjs/acorn)
+8.19.2. It also checks that malformed programs are rejected.
+
+The parser returns a `Result`. On invalid input the lower-level parser may still
+return a recovered root beside its errors.
 
 ## Limits
 
-This fixture requires explicit semicolons. Assignment targets match the
-fixture's `Identifier` token, which does not exclude reserved words. For
-example, the fixture can accept `true = 2;` even though JavaScript rejects it.
-
-It does not implement general
-assignment expressions, member or destructuring targets, automatic semicolon
-insertion, binding checks such as requiring a `const` initializer, or full
-ECMAScript syntax and semantics.
+- **A newline does not end a statement.** `a = 1` followed by `b = 2` on the
+  next line is a syntax error. Automatic semicolon insertion depends on the
+  line break, which needs an external scanner.
+- These forms are rejected: JSX, `new.target`, BigInt literals, a
+  class or object literal as the left operand of a binary operator, string names in
+  `import` and `export` lists, `async` used as an ordinary name, and identifiers
+  outside ASCII.
+- Some invalid programs are accepted. The `Identifier` token does not exclude
+  every reserved word, and patterns such as `(a + b) => 1` are not checked after
+  parsing. There are no scope or binding checks, such as requiring a `const`
+  initializer.
+- Typed extraction stops at 256 nested values. A long chain such as
+  `exports.a = exports.b = ...` can reach that limit.
