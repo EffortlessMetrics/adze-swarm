@@ -146,7 +146,10 @@ for publication and install verification.
   pass. Printing an error past column 65,535 no longer panics. Query patterns
   nest at most 128 levels, match any number of siblings, and no longer double
   in size for each nested field. `parse_sexpr` and the JSON tree serializers accept
-  1,024 levels and return an error for deeper input.
+  1,024 levels and return an error for deeper input. `IncrementalGLRParser`
+  builds and frees its forest without recursion. `ForestNode` therefore
+  implements `Drop`: clone its fields or take them with `std::mem::take`
+  instead of moving them out.
 - `adze init` accounts for `--output` in its next steps and handles
   mixed-case and hyphenated project names. [`adze doctor`](./cli/README.md#inspecting-a-project)
   explains what to do when a new project has no lockfile (#1532, #1544).
