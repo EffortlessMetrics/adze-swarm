@@ -330,6 +330,52 @@ These changes affect code that calls `adze_ir::GrammarValidator` itself:
   pattern used to be reported.
 - Extras and the word token no longer count as unused.
 
+#### Comments in GLR trees
+
+A parser that uses GLR now keeps visible extras, such as comments, as nodes
+in the tree. Check code that counts children or takes them by position. An
+imported supertype no longer appears in a tree, so query its subtypes.
+
+#### Number of query matches
+
+A query now returns every way to fit a pattern on the children of a node. It
+used to return one match for each node and pattern. `(row (p) @x (p) @y)`
+gives a match for each pair, so check code that expects one match for each
+row. A pattern with too many matches returns
+`QuerySchemaError::TooManyMatches`. See
+[how many matches a pattern gives](../reference/query-compatibility.md#how-many-matches-a-pattern-gives).
+
+#### Enum variants of equal length
+
+Variants with the same number of parts and no token of their own now have
+their own nodes in the document tree and `NODE_TYPES.json`. In an enum
+`Call`, the variants `Table(Name, Table)` and `Text(Name, Text)` are
+`Call_Table` and `Call_Text`. Update queries that expected their parts
+directly under `Call`. Two variants that accept exactly the same input now
+stop the build.
+
+#### Generators in `adze-tablegen`
+
+`StaticLanguageGenerator` and `LanguageGenerator` now emit the module that
+Adze's own build uses. `LanguageBuilder::generate_language` is deprecated and
+returns no parse tables. If you call them yourself, follow the
+[generator migration notes](../../tablegen/MIGRATING.md#regenerate-code-from-staticlanguagegenerator).
+
+#### Syntax errors and expected names
+
+In a grammar without conflicts, one mistake gives one error, and unfinished
+input such as `1 +` gives a `Recovered` document instead of a `Failed` one.
+`expected` lists `+` instead of `"+"` and `end of input` instead of `end`.
+Update code that counts errors, checks for `Failed` or matches those names.
+See [one mistake, one error](../reference/diagnostics-and-recovery.md#one-mistake-one-error).
+
+#### Hidden rules in queries
+
+Queries and the `ts_compat` tree leave out hidden rules: repetition helpers,
+supertypes and names with a leading underscore. Their children take their
+place, so a query on a list finds every element. Remove code that skipped the
+helper nodes.
+
 ### `Spanned` comparisons
 
 `adze::Spanned<T>` implements `PartialEq`, `Eq` and `Hash` in 0.10.0 when

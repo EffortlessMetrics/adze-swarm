@@ -175,8 +175,8 @@ claim_class = "runtime_behavior"
 - Source-free negative canaries proving text predicates and literal token
   patterns fail closed.
 - Local fixture canaries for the supported subset.
-- Future upstream differential fixtures for the supported subset against
-  Tree-sitter behavior.
+- A comparison with upstream Tree-sitter on eight small ambiguous grammars.
+- Future upstream fixtures for larger grammars.
 
 ## Acceptance Examples
 
@@ -216,6 +216,8 @@ consumer behavior and fixture proof exist.
 
 The current `query_differential` target uses local Tree-sitter-shaped fixtures.
 It is not an upstream Tree-sitter differential corpus.
+`tool/tests/ambiguous_equivalence.rs` runs the same queries with Tree-sitter's
+own engine on eight small grammars. It is not a language corpus either.
 
 ## Implementation Mapping
 
@@ -243,7 +245,7 @@ The query surface remains advisory until the supported subset has:
 - parser and matcher canaries;
 - source-aware and source-free predicate proof;
 - local fixture canaries for supported syntax;
-- future Tree-sitter differential fixtures for supported syntax before any
+- Tree-sitter comparisons on imported language grammars before any
   broader parity promotion;
 - support-tier rows with proof commands and explicit known gaps.
 
@@ -253,5 +255,11 @@ The current supported-subset fixture canary command is:
 cargo test -p adze --features "pure-rust,ts-compat,query" --test query_differential -- --nocapture
 ```
 
-A future upstream differential proof must name the compared grammar, source
+The upstream comparison command is:
+
+```bash
+cargo test --locked -p adze-tool --test ambiguous_equivalence
+```
+
+A wider upstream proof must name the compared grammar, source
 input, query pattern set, and expected Tree-sitter behavior.

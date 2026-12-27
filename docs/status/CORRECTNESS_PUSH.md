@@ -1,5 +1,10 @@
 # Correctness Push Plan
 
+> This plan is from 2026-05-19 and is kept as a record. The merge queue now
+> requires both `Rust Small Result` and `Product Proof Result`. See the
+> [operating model](../reference/adze-swarm-operating-model.md) for the merge
+> process and the [objective audit](PRODUCT_OBJECTIVE_AUDIT.md) for remaining work.
+
 **Last updated:** 2026-05-19
 **Scope:** current parser/runtime, GLR, tablegen ABI, CLI, and product-proof convergence.
 

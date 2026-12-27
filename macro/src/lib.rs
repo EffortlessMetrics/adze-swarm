@@ -173,13 +173,10 @@ pub fn prec_dynamic(
 /// with the numbers in that order and `visited` set to `false`. An empty
 /// string or a trailing comma fails.
 ///
-/// Add `trailing = true` after the separator to accept one more after the
-/// last element, as in `9,0,42,`. The list has the same elements either way.
-/// A lone or doubled separator still fails.
-///
-/// ```rust,ignore
-/// #[adze::delimited(#[adze::leaf(text = ",")] (), trailing = true)]
-/// ```
+/// Add `trailing = true` after the separator, as in
+/// `#[adze::delimited(#[adze::leaf(text = ",")] (), trailing = true)]`, to
+/// accept one more after the last element. `9,0,42,` then has the same
+/// elements as `9,0,42`. A lone or doubled separator still fails.
 ///
 /// ```rust,ignore
 /// #[adze::grammar("readings")]

@@ -1,5 +1,9 @@
 # 0.10.0 Acceptance Ledger — v1.4 (2026-12-15)
 
+> This ledger describes `main` at `6c597dba` on 2026-12-15 and is kept as a
+> record. Its queue and issue states are out of date. For the current status,
+> see the [objective audit](PRODUCT_OBJECTIVE_AUDIT.md) and [#853](https://github.com/EffortlessMetrics/adze-swarm/issues/853).
+
 Owner: release-qualification campaign under #853. This file is the working
 map from gate rows to implementation, proof, and blockers. It does not
 satisfy any gate by itself; only executed proof on the recorded head counts.

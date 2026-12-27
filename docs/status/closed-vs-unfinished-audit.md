@@ -1,5 +1,9 @@
 # Closed-vs-unfinished audit — #1066 #1058 #1187 #1065 #880 #853
 
+> This audit describes issue states on 2026-11-29 and is kept as a record.
+> Some of these issues have been reopened or closed since. For the current
+> status, see the [objective audit](PRODUCT_OBJECTIVE_AUDIT.md).
+
 Audit date: 2026-11-29. Base: `origin/main` `d2791474733d8202fe74e2aee01c6a4903371f20`.
 Method: closure event + closing PR body vs latest substantive issue record vs
 source/tests on main. GitHub read-only; no issue was reopened or commented on.
