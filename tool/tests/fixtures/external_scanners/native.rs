@@ -230,6 +230,27 @@ fn external_tokens_have_exact_ranges() {
 }
 
 #[test]
+fn an_unreadable_word_keeps_the_scanner_in_step() {
+    let source = "@a\n  b ???\n  @c\n    d\ne\n";
+    let document = super::indents::parse_document(source).unwrap();
+    let errors: Vec<_> = document
+        .diagnostics()
+        .iter()
+        .map(|e| e.byte_span())
+        .collect();
+    assert_eq!(errors, [7..10]);
+    let mut blocks = Vec::new();
+    let mut pending = vec![document.tree().root()];
+    while let Some(node) = pending.pop() {
+        if node.kind_name() == Some("Block") {
+            blocks.push(node.byte_range());
+        }
+        pending.extend((0..node.child_count()).filter_map(|index| node.child(index)));
+    }
+    assert_eq!(blocks, [0..22, 13..22]);
+}
+
+#[test]
 fn registered_scanner_is_found_by_grammar_name() {
     assert!(registered::parse("a\nb\n").is_err());
     adze::scanner_registry::register_rust_scanner::<Indentation>("registered");

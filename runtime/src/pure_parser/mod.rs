@@ -960,8 +960,7 @@ impl Parser {
                     if goal.is_some() {
                         break;
                     }
-                    let token =
-                        self.whole_unusable_token(language, &mut recovery, position, point, token);
+                    let token = self.whole_unusable_token(language, &mut recovery, position, token);
                     let mut expected = self.get_expected_symbols(language, current_state);
                     let end_byte = position.saturating_add(token.length).min(source.len());
                     let end_point = advance_point(point, &source[position..end_byte]);

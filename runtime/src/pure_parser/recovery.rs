@@ -136,14 +136,30 @@ impl Parser {
         language: &TSLanguage,
         recovery: &mut Recovery,
         position: usize,
-        point: Point,
+        token: Token,
+    ) -> Token {
+        if !token.is_invalid || position >= self.source_len() || language.lex_fn.is_none() {
+            return token;
+        }
+        // A scanner's answer depends on what it read before, so only the
+        // ordinary tokens can name text out of turn.
+        let external = self.lexer.as_mut().and_then(|lexer| lexer.external.take());
+        let token = self.whole_word(language, recovery, position, token);
+        if let Some(lexer) = self.lexer.as_mut() {
+            lexer.external = external;
+        }
+        token
+    }
+
+    fn whole_word(
+        &mut self,
+        language: &TSLanguage,
+        recovery: &mut Recovery,
+        position: usize,
         token: Token,
     ) -> Token {
         let source_len = self.source_len();
-        if !token.is_invalid || position >= source_len || language.lex_fn.is_none() {
-            return token;
-        }
-        let found = self.longest_token(language, recovery, position, point);
+        let found = self.longest_token(language, recovery, position);
         if let Ok(Some(found)) = found {
             // Keep the invalid flag: this state still cannot use the token.
             return Token {
@@ -160,7 +176,7 @@ impl Parser {
             && (recovery.exhausted()
                 || !recovery.may_scan()
                 || matches!(
-                    self.longest_token(language, recovery, position + length, point),
+                    self.longest_token(language, recovery, position + length),
                     Ok(None)
                 ))
         {
@@ -201,7 +217,6 @@ impl Parser {
         language: &TSLanguage,
         recovery: &mut Recovery,
         position: usize,
-        point: Point,
     ) -> Result<Option<Token>, BrokenLexer> {
         let modes = recovery
             .lex_modes
@@ -213,7 +228,7 @@ impl Parser {
                 break;
             }
             let mut unread = usize::MAX;
-            let found = self.try_lex(language, state, position, point, &mut unread);
+            let found = self.try_lex(language, state, position, &mut unread);
             let steps = usize::MAX - unread;
             recovery.spent += 1 + steps;
             recovery.scanned += (1 + steps) * BYTES_PER_STEP;
@@ -241,10 +256,9 @@ impl Parser {
         language: &TSLanguage,
         state: TSStateId,
         position: usize,
-        mut point: Point,
         steps: &mut usize,
     ) -> Result<Option<Token>, BrokenLexer> {
-        let token = self.lex_token(language, state, position, &mut point);
+        let token = self.lex_token(language, state, position);
         let furthest = match crate::lex::lookahead::settled(position, self.source_len()) {
             usize::MAX => position + token.length,
             furthest => furthest,
@@ -267,7 +281,9 @@ impl Parser {
         end: usize,
         point: Point,
     ) -> Repair {
-        if language.lex_fn.is_none() {
+        // Reading ahead would run an external scanner out of turn: it keeps
+        // state, and it can read tokens of no length and tokens at the end.
+        if language.lex_fn.is_none() || language.external_scanner.scan.is_some() {
             return if end > position {
                 Repair::Skip
             } else {
@@ -373,7 +389,7 @@ impl Parser {
                 end
             } else {
                 *steps = steps.saturating_sub(1);
-                match self.next_token_end(language, resume, resume_point, steps) {
+                match self.next_token_end(language, resume, steps) {
                     Ok(next) => next,
                     Err(BrokenLexer) => break,
                 }
@@ -447,7 +463,7 @@ impl Parser {
                 return false;
             }
             *steps -= 1;
-            match self.try_lex(language, state, position, point, steps) {
+            match self.try_lex(language, state, position, steps) {
                 Ok(Some(token)) if token.is_extra => {
                     let end = position + token.length;
                     point = self.point_after(point, position, end);
@@ -464,12 +480,11 @@ impl Parser {
         &mut self,
         language: &TSLanguage,
         position: usize,
-        point: Point,
         steps: &mut usize,
     ) -> Result<usize, BrokenLexer> {
         let state = self.stack.last().map_or(0, |entry| entry.state);
         let length = self
-            .try_lex(language, state, position, point, steps)?
+            .try_lex(language, state, position, steps)?
             .map_or_else(|| self.unreadable_width(position), |token| token.length);
         Ok(position + length.max(1))
     }
@@ -680,7 +695,7 @@ impl Parser {
             let (symbol, length) = if read.position >= self.source_len() {
                 (language.eof_symbol, 0)
             } else {
-                match self.try_lex(language, state, read.position, read.point, steps) {
+                match self.try_lex(language, state, read.position, steps) {
                     Ok(Some(token)) if token.is_extra => {
                         let end = read.position + token.length;
                         read.point = self.point_after(read.point, read.position, end);
@@ -858,12 +873,10 @@ pub(crate) fn unusable_token_end(
         input: append_sentinel(bytes),
         context: crate::lex::native_callback::LexContext::RawBytes,
         position: 0,
-        external_scanner: None,
+        external: None,
     });
     let token = Token::invalid(language.eof_symbol, bytes.get(start..).unwrap_or_default());
-    let point = advance_point(Point::default(), bytes.get(..start).unwrap_or_default());
-    let token =
-        parser.whole_unusable_token(language, &mut Recovery::default(), start, point, token);
+    let token = parser.whole_unusable_token(language, &mut Recovery::default(), start, token);
     source.ceil_char_boundary(start.saturating_add(token.length))
 }
 
