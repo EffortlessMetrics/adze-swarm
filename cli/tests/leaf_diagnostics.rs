@@ -401,6 +401,10 @@ fn test_check_never_ignores_a_misspelled_or_malformed_delimiter() {
             r#"#[adze::r#leaf(text = ",")] ()"#.to_string(),
             "write `leaf` instead of `r#leaf`",
         ),
+        (
+            r#"#[::adze::leaf(text = ",")] ()"#.to_string(),
+            "remove the leading `::`",
+        ),
     ] {
         for second in [false, true] {
             let mut attributes = format!("#[adze::delimited({delimiter})]");
@@ -419,11 +423,15 @@ fn test_check_never_ignores_a_misspelled_or_malformed_delimiter() {
             }
         }
     }
-    for path in ["adze::r#delimited", "r#adze::delimited"] {
+    for (path, message) in [
+        ("adze::r#delimited", "instead of `r#"),
+        ("r#adze::delimited", "instead of `r#"),
+        ("::adze::delimited", "remove the leading `::`"),
+    ] {
         for fields in shapes(&format!("#[{path}({comma} ())]")) {
             let failed = check(&fields).failure();
             let stderr = String::from_utf8_lossy(&failed.get_output().stderr);
-            for expected in ["grammar.rs:5:", "instead of `r#"] {
+            for expected in ["grammar.rs:5:", message] {
                 assert!(stderr.contains(expected), "missing {expected:?}: {stderr}");
             }
         }

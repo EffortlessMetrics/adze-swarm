@@ -814,8 +814,8 @@ fn check_container_inner_type(mut ty: &Type) -> ToolResult<()> {
     }
 }
 
-/// Refuse `#[adze::r#leaf]` and the like. Attributes are matched by their
-/// plain spelling, so the raw one would be ignored.
+/// Refuse `#[adze::r#leaf]`, `#[::adze::leaf]` and the like. Attributes are
+/// matched by their plain spelling, so the others would be ignored.
 fn check_attribute_spelling(attrs: &[Attribute]) -> ToolResult<()> {
     for attr in attrs {
         let segments = &attr.path().segments;
@@ -825,6 +825,13 @@ fn check_attribute_spelling(attrs: &[Attribute]) -> ToolResult<()> {
                 .is_none_or(|first| first.ident.unraw() != "adze")
         {
             continue;
+        }
+        if let Some(colons) = attr.path().leading_colon {
+            return Err(syn::Error::new_spanned(
+                colons,
+                "remove the leading `::`. Write this attribute as `#[adze::...]`",
+            )
+            .into());
         }
         if let Some(raw) = segments
             .iter()
