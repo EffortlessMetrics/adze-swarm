@@ -188,73 +188,6 @@ pub(crate) fn is_anonymous_target(grammar: &Grammar, symbol: &Symbol) -> bool {
 
 mod walk;
 
-/// Merge `other` into `acc` as co-occurring bindings within one
-/// alternative: a field bound twice is multiple, and it is optional only
-/// when every binding is optional.
-fn merge_within_alternative(
-    acc: &mut BTreeMap<String, TargetSet>,
-    other: BTreeMap<String, TargetSet>,
-) {
-    for (name, set) in other {
-        match acc.get_mut(&name) {
-            Some(existing) => {
-                existing.optional &= set.optional;
-                existing.multiple = true;
-                for target in set.targets {
-                    if !existing.targets.contains(&target) {
-                        existing.targets.push(target);
-                    }
-                }
-            }
-            None => {
-                acc.insert(name, set);
-            }
-        }
-    }
-}
-
-/// Combine per-alternative maps: a field is optional when any alternative
-/// lacks it or admits it optionally, and multiple when any does repeatedly.
-fn combine_across_alternatives(
-    alternatives: Vec<BTreeMap<String, TargetSet>>,
-) -> BTreeMap<String, TargetSet> {
-    let total = alternatives.len();
-    let mut names: Vec<String> = Vec::new();
-    for alt in &alternatives {
-        for name in alt.keys() {
-            if !names.contains(name) {
-                names.push(name.clone());
-            }
-        }
-    }
-    let mut combined = BTreeMap::new();
-    for name in names {
-        let mut present = 0usize;
-        let mut set = TargetSet {
-            optional: false,
-            multiple: false,
-            targets: Vec::new(),
-        };
-        for alt in &alternatives {
-            if let Some(alt_set) = alt.get(&name) {
-                present += 1;
-                set.optional |= alt_set.optional;
-                set.multiple |= alt_set.multiple;
-                for target in &alt_set.targets {
-                    if !set.targets.contains(target) {
-                        set.targets.push(target.clone());
-                    }
-                }
-            }
-        }
-        if present < total {
-            set.optional = true;
-        }
-        combined.insert(name, set);
-    }
-    combined
-}
-
 /// Preserve the legacy JSON delimited-list facts (#1061). This producer
 /// binds the first item directly and reuses its field on the delimiter
 /// sequence, without allocating a repeat-field origin. This check never
@@ -324,7 +257,7 @@ pub(crate) fn field_semantics_with_hoists(
         if is_helper || grammar.optional_origins.contains_key(lhs) {
             continue;
         }
-        let mut field_facts: HashMap<String, OwnerFieldFacts> = HashMap::new();
+        let mut field_facts: HashMap<&str, OwnerFieldFacts> = HashMap::new();
         for (alternative, rule) in rules.iter().enumerate() {
             let mut source_fields = rule.fields.clone();
             for origin in &grammar.optional_field_origins {
@@ -342,7 +275,7 @@ pub(crate) fn field_semantics_with_hoists(
             // Combine occurrences within one alternative before combining
             // alternatives: a mandatory plus an optional occurrence in the
             // same rule still guarantees presence.
-            let mut per_rule: HashMap<String, Vec<TargetSet>> = HashMap::new();
+            let mut per_rule = BTreeMap::new();
             for (field_id, position) in &source_fields {
                 let (Some(field_name), Some(symbol)) =
                     (grammar.fields.get(field_id), rule.rhs.get(*position))
@@ -350,10 +283,7 @@ pub(crate) fn field_semantics_with_hoists(
                     continue;
                 };
                 let resolved = resolver.resolve(grammar, symbol, false);
-                per_rule
-                    .entry(field_name.clone())
-                    .or_default()
-                    .push(resolved);
+                walk::add_binding(&mut per_rule, field_name, resolved);
             }
             // A retained carrier can expose its own field through a
             // hidden rule as well as through the direct binding. Match
@@ -362,29 +292,29 @@ pub(crate) fn field_semantics_with_hoists(
                 let nested = resolver.hoist(grammar, symbol);
                 for (field_name, set) in nested {
                     if source_fields.iter().any(|(field, slot)| {
-                        *slot == position && grammar.fields.get(field) == Some(&field_name)
+                        *slot == position
+                            && grammar
+                                .fields
+                                .get(field)
+                                .is_some_and(|name| name == field_name)
                     }) || (rules.len() == 1
                         && position == 1
-                        && legacy_delimited_tail(grammar, rule, &field_name))
+                        && legacy_delimited_tail(grammar, rule, field_name))
                     {
                         continue;
                     }
                     record_hoist(*lhs, alternative);
-                    per_rule.entry(field_name).or_default().push(set);
+                    walk::add_binding(&mut per_rule, field_name, set);
                 }
             }
-            for (field_name, cards) in per_rule {
-                let rule_optional = cards.iter().all(|card| card.optional);
-                let rule_multiple = cards.len() > 1 || cards.iter().any(|card| card.multiple);
+            for (field_name, card) in per_rule {
                 let facts = field_facts.entry(field_name).or_default();
                 facts.present_in_alternatives += 1;
-                facts.multiple |= rule_multiple;
-                facts.optional |= rule_optional;
-                for card in &cards {
-                    for target in &card.targets {
-                        if !facts.targets.contains(target) {
-                            facts.targets.push(target.clone());
-                        }
+                facts.multiple |= card.multiple;
+                facts.optional |= card.optional;
+                for target in card.targets {
+                    if !facts.targets.contains(&target) {
+                        facts.targets.push(target);
                     }
                 }
             }
@@ -395,7 +325,7 @@ pub(crate) fn field_semantics_with_hoists(
                 facts.targets.sort_by_key(target_sort_key);
                 let required = facts.present_in_alternatives == rules.len() && !facts.optional;
                 (
-                    field_name,
+                    field_name.to_owned(),
                     FieldSemantics {
                         required,
                         multiple: facts.multiple,
@@ -441,29 +371,25 @@ pub fn child_semantics_for_grammar(grammar: &Grammar) -> BTreeMap<SymbolId, Fiel
                     field_positions.push(origin.lowered_rhs_position);
                 }
             }
-            let mut cards = Vec::new();
+            let mut combined = TargetSet::empty_optional();
             for (position, symbol) in rule.rhs.iter().enumerate() {
                 if field_positions.contains(&position) {
                     continue;
                 }
                 let resolved = resolver.resolve(grammar, symbol, true);
                 if !resolved.targets.is_empty() {
-                    cards.push(resolved);
+                    walk::merge_sequence(&mut combined, resolved);
                 }
             }
-            if cards.is_empty() {
+            if combined.targets.is_empty() {
                 continue;
             }
             present += 1;
-            facts.optional |= cards.iter().all(|card| card.optional);
-            if cards.len() > 1 || cards.iter().any(|card| card.multiple) {
-                facts.multiple = true;
-            }
-            for card in &cards {
-                for target in &card.targets {
-                    if !facts.targets.contains(target) {
-                        facts.targets.push(target.clone());
-                    }
+            facts.optional |= combined.optional;
+            facts.multiple |= combined.multiple;
+            for target in combined.targets {
+                if !facts.targets.contains(&target) {
+                    facts.targets.push(target);
                 }
             }
         }

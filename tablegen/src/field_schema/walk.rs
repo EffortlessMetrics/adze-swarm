@@ -1,11 +1,8 @@
 //! Explicit postorder folds over transparent helper graphs. A cached
 //! result is reusable only when no edge in its traversal closed a cycle.
-use super::{
-    Shape, TargetSet, combine_across_alternatives, is_anonymous_target, merge_within_alternative,
-    shape,
-};
+use super::{Shape, TargetSet, is_anonymous_target, shape};
 use adze_ir::{Grammar, Rule, Symbol, SymbolId};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 // Raw composites can appear in the public schema APIs before normalization.
 // Compare a repeat base with its step or an optional arm with its origin
@@ -40,46 +37,91 @@ fn transparent(grammar: &Grammar, id: SymbolId) -> bool {
             .is_none_or(|s| s.starts_with('_'))
 }
 
-type Fields = BTreeMap<String, TargetSet>;
+// Keys borrow canonical grammar names. Keep at most a bounded working
+// set of reusable facts, even if many helpers can reach a large field
+// map. A singleton visit never needs a stored copy. The budget counts
+// keys, map entries and target symbols. It only affects memoization,
+// never admission, cardinality, or the number of returned facts.
+type Fields<'g> = BTreeMap<&'g str, TargetSet>;
+const MEMO_BUDGET: usize = 1 << 16;
 
-#[derive(Default)]
-pub(super) struct Resolver {
-    symbols: HashMap<(SymbolId, bool), TargetSet>,
-    hoists: HashMap<SymbolId, Fields>,
+struct Memo<K, V> {
+    seen: HashSet<K>,
+    entries: HashMap<K, V>,
+    order: VecDeque<(K, usize)>,
+    retained: usize,
 }
 
-fn sequence(cards: impl Iterator<Item = TargetSet>) -> TargetSet {
-    let mut combined = TargetSet::empty_optional();
-    let mut present = false;
-    for mut card in cards {
-        if card.targets.is_empty() && !card.multiple {
-            continue;
+impl<K, V> Default for Memo<K, V> {
+    fn default() -> Self {
+        Self {
+            seen: HashSet::new(),
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+            retained: 0,
         }
-        combined.multiple |= present;
-        present = true;
-        combined.optional &= card.optional;
-        // A sequence is optional only when every presentable member
-        // is optional. union_into normally combines alternatives by OR.
-        card.optional = false;
-        combined.union_into(card);
     }
-    combined
+}
+
+impl<K: Copy + Eq + std::hash::Hash, V: Clone> Memo<K, V> {
+    fn get(&self, key: &K) -> Option<&V> {
+        self.entries.get(key)
+    }
+
+    // Only a completed, context-independent traversal can introduce
+    // a key. On a hit the traversal returns without calling record.
+    fn record(&mut self, key: K, value: &V, weight: usize) {
+        if self.seen.insert(key) {
+            return;
+        }
+        // Keep the most recently used large suffix reusable. If one
+        // value exceeds the budget it alone may occupy the cache.
+        while self.retained.saturating_add(weight) > MEMO_BUDGET {
+            let Some((old, size)) = self.order.pop_front() else {
+                break;
+            };
+            self.entries.remove(&old);
+            self.retained -= size;
+        }
+        self.order.push_back((key, weight));
+        self.retained += weight;
+        self.entries.insert(key, value.clone());
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Resolver<'g> {
+    symbols: Memo<(SymbolId, bool), TargetSet>,
+    hoists: Memo<SymbolId, Fields<'g>>,
+}
+
+// Merge each child as it finishes. A wide sequence must not hold
+// a copy of a shared suffix for every sibling simultaneously.
+pub(super) fn merge_sequence(combined: &mut TargetSet, mut card: TargetSet) {
+    if card.targets.is_empty() && !card.multiple {
+        return;
+    }
+    combined.multiple |= !combined.targets.is_empty();
+    combined.optional &= card.optional;
+    // The sequence is optional when every presentable member is.
+    card.optional = false;
+    combined.union_into(card);
 }
 
 enum Read<'a> {
     Visit(&'a Symbol),
     Alternative(&'a Rule),
-    Sequence(usize),
-    Alternatives(usize),
+    MergeSequence,
+    MergeAlternatives,
     Optional,
     Repeat { optional: bool, multiple: bool },
     Leave(SymbolId, usize),
 }
 
-// Every Visit produces one result. A fold drains the suffix starting at
-// the saved stack length. Leave publishes that result only if the cycle
+// Every Visit produces one result. A fold merges this value into the preceding
+// accumulator immediately. Leave publishes that result only if the cycle
 // counter did not advance between entering and finishing the symbol.
-impl Resolver {
+impl Resolver<'_> {
     pub(super) fn resolve<'a>(
         &mut self,
         grammar: &'a Grammar,
@@ -113,12 +155,21 @@ impl Resolver {
                         Visit(inner),
                     ]),
                     Symbol::Sequence(items) | Symbol::Choice(items) => {
-                        tasks.push(if matches!(symbol, Symbol::Sequence(_)) {
-                            Sequence(results.len())
-                        } else {
-                            Alternatives(results.len())
+                        let sequence = matches!(symbol, Symbol::Sequence(_));
+                        results.push(TargetSet {
+                            optional: sequence || items.is_empty(),
+                            ..Default::default()
                         });
-                        tasks.extend(items.iter().rev().map(Visit));
+                        for child in items.iter().rev() {
+                            tasks.extend([
+                                if sequence {
+                                    MergeSequence
+                                } else {
+                                    MergeAlternatives
+                                },
+                                Visit(child),
+                            ]);
+                        }
                     }
                     Symbol::NonTerminal(id) => {
                         let origin = grammar.optional_origins.get(id);
@@ -194,32 +245,31 @@ impl Resolver {
                         } else {
                             // Each unbound alternative contributes once. A
                             // fully fielded arm is an empty sequence here.
-                            tasks.push(Alternatives(results.len()));
-                            tasks.extend(rules.iter().rev().map(Alternative));
+                            results.push(TargetSet::default());
+                            for rule in rules.iter().rev() {
+                                tasks.extend([MergeAlternatives, Alternative(rule)]);
+                            }
                         }
                     }
                 },
                 Alternative(rule) => {
-                    tasks.push(Sequence(results.len()));
-                    for (position, member) in rule.rhs.iter().enumerate().rev() {
-                        if !rule.fields.iter().any(|(_, slot)| *slot == position) {
-                            tasks.push(Visit(member));
+                    results.push(TargetSet::empty_optional());
+                    for (pos, child) in rule.rhs.iter().enumerate().rev() {
+                        if !rule.fields.iter().any(|(_, slot)| *slot == pos) {
+                            tasks.extend([MergeSequence, Visit(child)]);
                         }
                     }
                 }
-                Sequence(start) => {
-                    let combined = sequence(results.drain(start..));
-                    results.push(combined);
-                }
-                Alternatives(start) => {
-                    let mut combined = TargetSet {
-                        optional: start == results.len(),
-                        ..Default::default()
-                    };
-                    for set in results.drain(start..) {
-                        combined.union_into(set);
+                MergeSequence | MergeAlternatives => {
+                    if let Some(value) = results.pop()
+                        && let Some(acc) = results.last_mut()
+                    {
+                        if matches!(task, MergeSequence) {
+                            merge_sequence(acc, value);
+                        } else {
+                            acc.union_into(value);
+                        }
                     }
-                    results.push(combined);
                 }
                 Optional => {
                     if let Some(item) = results.last_mut() {
@@ -241,7 +291,11 @@ impl Resolver {
                     if cycles == prior
                         && let Some(value) = results.last()
                     {
-                        self.symbols.insert((id, exclude_anonymous), value.clone());
+                        self.symbols.record(
+                            (id, exclude_anonymous),
+                            value,
+                            1 + value.targets.len(),
+                        );
                     }
                 }
             }
@@ -251,24 +305,54 @@ impl Resolver {
     }
 }
 
-// Hoisting follows transparent owners, even when resolving that edge as
+// A binding is optional if any alternative omits it or admits it
+// optionally. This fold only needs the accumulated map and one arm.
+fn merge_alternative<'g>(combined: &mut Fields<'g>, arm: Fields<'g>, first: bool) {
+    for (name, value) in combined.iter_mut() {
+        value.optional |= !arm.contains_key(name);
+    }
+    for (name, mut value) in arm {
+        if let Some(existing) = combined.get_mut(name) {
+            existing.union_into(value);
+        } else {
+            value.optional |= !first;
+            combined.insert(name, value);
+        }
+    }
+}
+
+// Co-occurring bindings guarantee presence if any one guarantees it.
+// A second binding always makes this field potentially multiple.
+pub(super) fn add_binding<'g>(acc: &mut Fields<'g>, name: &'g str, mut value: TargetSet) {
+    if let Some(existing) = acc.get_mut(name) {
+        existing.optional &= value.optional;
+        value.optional = false;
+        existing.multiple = true;
+        existing.union_into(value);
+    } else {
+        acc.insert(name, value);
+    }
+}
+
+// Hoisting follows transparent owners even when resolving that edge as
 // a child would have excluded the field. It has its own path and cache.
 enum Lift<'a> {
     Visit(&'a Symbol),
     Alternative(SymbolId, &'a Rule),
-    Sequence(usize, bool),
-    Alternatives(usize),
+    MergeMember,
+    MergeArm(bool),
+    Recursive,
     Adjust { optional: bool, multiple: bool },
     Leave(SymbolId, usize),
 }
 
-impl Resolver {
-    pub(super) fn hoist<'a>(&mut self, grammar: &'a Grammar, root: &'a Symbol) -> Fields {
+impl<'g> Resolver<'g> {
+    pub(super) fn hoist(&mut self, grammar: &'g Grammar, root: &Symbol) -> Fields<'g> {
         use Lift::*;
         let mut active = HashSet::new();
         let mut cycles = 0;
         let mut tasks = vec![Visit(root)];
-        let mut results: Vec<Fields> = Vec::new();
+        let mut results: Vec<Fields<'g>> = Vec::new();
         while let Some(task) = tasks.pop() {
             match task {
                 Visit(symbol) => match symbol {
@@ -285,12 +369,18 @@ impl Resolver {
                         ]);
                     }
                     Symbol::Sequence(items) | Symbol::Choice(items) => {
-                        tasks.push(if matches!(symbol, Symbol::Sequence(_)) {
-                            Sequence(results.len(), false)
-                        } else {
-                            Alternatives(results.len())
-                        });
-                        tasks.extend(items.iter().rev().map(Visit));
+                        let sequence = matches!(symbol, Symbol::Sequence(_));
+                        results.push(Fields::new());
+                        for (i, child) in items.iter().enumerate().rev() {
+                            tasks.extend([
+                                if sequence {
+                                    MergeMember
+                                } else {
+                                    MergeArm(i == 0)
+                                },
+                                Visit(child),
+                            ]);
+                        }
                     }
                     Symbol::NonTerminal(id) => {
                         let Some(rules) =
@@ -309,8 +399,11 @@ impl Resolver {
                             continue;
                         }
                         active.insert(*id);
-                        tasks.extend([Leave(*id, cycles), Alternatives(results.len())]);
-                        tasks.extend(rules.iter().rev().map(|rule| Alternative(*id, rule)));
+                        tasks.push(Leave(*id, cycles));
+                        results.push(Fields::new());
+                        for (i, rule) in rules.iter().enumerate().rev() {
+                            tasks.extend([MergeArm(i == 0), Alternative(*id, rule)]);
+                        }
                     }
                 },
                 Alternative(id, rule) => {
@@ -320,34 +413,36 @@ impl Resolver {
                             (grammar.fields.get(field), rule.rhs.get(*position))
                         {
                             let value = self.resolve(grammar, member, false);
-                            merge_within_alternative(
-                                &mut direct,
-                                Fields::from([(name.clone(), value)]),
-                            );
+                            add_binding(&mut direct, name, value);
                         }
                     }
-                    tasks.push(Sequence(
-                        results.len(),
-                        rule.rhs.contains(&Symbol::NonTerminal(id)),
-                    ));
                     results.push(direct);
-                    tasks.extend(rule.rhs.iter().rev().map(Visit));
-                }
-                Sequence(start, recursive) => {
-                    let mut combined = Fields::new();
-                    for fields in results.drain(start..) {
-                        merge_within_alternative(&mut combined, fields);
+                    if rule.rhs.contains(&Symbol::NonTerminal(id)) {
+                        tasks.push(Recursive);
                     }
-                    if recursive {
-                        for item in combined.values_mut() {
-                            item.multiple = true;
+                    for member in rule.rhs.iter().rev() {
+                        tasks.extend([MergeMember, Visit(member)]);
+                    }
+                }
+                MergeMember | MergeArm(_) => {
+                    if let Some(value) = results.pop()
+                        && let Some(acc) = results.last_mut()
+                    {
+                        if let MergeArm(first) = task {
+                            merge_alternative(acc, value, first);
+                        } else {
+                            for (name, member) in value {
+                                add_binding(acc, name, member);
+                            }
                         }
                     }
-                    results.push(combined);
                 }
-                Alternatives(start) => {
-                    let fields = combine_across_alternatives(results.split_off(start));
-                    results.push(fields);
+                Recursive => {
+                    if let Some(map) = results.last_mut() {
+                        for field in map.values_mut() {
+                            field.multiple = true;
+                        }
+                    }
                 }
                 Adjust { optional, multiple } => {
                     if let Some(fields) = results.last_mut() {
@@ -362,12 +457,82 @@ impl Resolver {
                     if prior == cycles
                         && let Some(fields) = results.last()
                     {
-                        self.hoists.insert(id, fields.clone());
+                        let weight = fields
+                            .values()
+                            .fold(1usize, |sum, f| sum.saturating_add(1 + f.targets.len()));
+                        self.hoists.record(id, fields, weight);
                     }
                 }
             }
         }
         debug_assert_eq!(results.len(), 1);
         results.pop().unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use adze_ir::{FieldId, ProductionId};
+
+    #[test]
+    fn single_use_helpers_do_not_retain_copies_of_the_shared_fields() {
+        let mut grammar = Grammar::new("fanout".into());
+        grammar.fields.insert(FieldId(1), "part".into());
+        let bag = SymbolId(2);
+        let rule = |lhs, symbol, fields| Rule {
+            lhs,
+            rhs: vec![symbol],
+            precedence: None,
+            associativity: None,
+            fields,
+            production_id: ProductionId(0),
+        };
+        let leaf = Symbol::Terminal(SymbolId(1));
+        grammar.add_rule(rule(bag, leaf.clone(), vec![(FieldId(1), 0)]));
+        for i in 3..35 {
+            grammar.add_rule(rule(SymbolId(i), Symbol::NonTerminal(bag), vec![]));
+            grammar.add_rule(rule(SymbolId(i), Symbol::Epsilon, vec![]));
+        }
+        grammar.refresh_production_ids().unwrap();
+        let mut resolver = Resolver::default();
+        for i in 3..35 {
+            let helper = SymbolId(i);
+            let facts = resolver.hoist(&grammar, &Symbol::NonTerminal(helper));
+            assert_eq!(
+                facts["part"].targets.as_slice(),
+                std::slice::from_ref(&leaf)
+            );
+            assert!(facts["part"].optional);
+            assert!(!facts["part"].multiple);
+            assert!(resolver.hoists.get(&helper).is_none());
+        }
+        assert!(resolver.hoists.get(&bag).is_some());
+    }
+
+    #[test]
+    fn retained_fact_budget_evicts_in_insertion_order() {
+        let mut memo = Memo::default();
+        let remember = |cache: &mut Memo<u16, u16>, key: u16, weight| {
+            // A second visit makes the result eligible for reuse.
+            for _ in 0..2 {
+                cache.record(key, &key, weight);
+            }
+        };
+        for key in 0..3 {
+            remember(&mut memo, key, MEMO_BUDGET / 2);
+        }
+        assert!(memo.get(&0).is_none());
+        assert_eq!(memo.get(&1), Some(&1));
+        assert_eq!(memo.get(&2), Some(&2));
+        assert_eq!(memo.retained, MEMO_BUDGET);
+        remember(&mut memo, 3, MEMO_BUDGET + 1);
+        assert_eq!(memo.entries.len(), 1);
+        assert_eq!(memo.get(&3), Some(&3));
+        // A smaller result can displace even the oversized value.
+        remember(&mut memo, 4, 1);
+        assert_eq!(memo.retained, 1);
+        assert!(memo.get(&3).is_none());
+        assert_eq!(memo.get(&4), Some(&4));
     }
 }
