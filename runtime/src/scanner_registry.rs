@@ -25,8 +25,8 @@ pub trait DynExternalScanner: Send + Sync {
 }
 
 /// Wrapper for Rust external scanners
-struct RustScannerWrapper<S: ExternalScanner> {
-    scanner: S,
+pub(crate) struct RustScannerWrapper<S: ExternalScanner> {
+    pub(crate) scanner: S,
 }
 
 struct NoopScanner;

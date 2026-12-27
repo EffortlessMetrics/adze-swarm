@@ -466,14 +466,20 @@ pub mod grammar {
     }
 
     pub struct ModuleSpecifier {
-        pub name: Identifier,
+        pub name: ModuleName,
         pub alias: Option<ModuleAlias>,
     }
 
     pub struct ModuleAlias {
         #[adze::leaf(text = "as")]
         _as: (),
-        pub name: Identifier,
+        pub name: ModuleName,
+    }
+
+    pub enum ModuleName {
+        Identifier(Identifier),
+        /// `import { "a-b" as c } from "m"`.
+        String(StringLiteral),
     }
 
     /// An export that ends without a semicolon.
@@ -818,7 +824,7 @@ pub mod grammar {
     }
 
     pub struct PrivateName {
-        #[adze::leaf(pattern = r"#[a-zA-Z0-9_$]+")]
+        #[adze::leaf(pattern = r"#[\p{XID_Start}_$][\p{XID_Continue}_$\u200c\u200d]*")]
         pub name: String,
     }
 
@@ -1065,6 +1071,13 @@ pub mod grammar {
         Relational {
             left: Expression,
             operator: RelationalOperator,
+            right: Expression,
+        },
+        /// `#name in object`.
+        #[adze::prec_left(10)]
+        PrivateIn {
+            left: PrivateName,
+            operator: InOp,
             right: Expression,
         },
         #[adze::prec_left(11)]
@@ -1479,6 +1492,7 @@ pub mod grammar {
         TaggedTemplate(Box<TaggedTemplate>),
         ImportCall(Box<ImportCall>),
         ImportMeta(ImportMeta),
+        NewTarget(NewTarget),
     }
 
     pub struct CallExpression {
@@ -1628,6 +1642,13 @@ pub mod grammar {
     pub struct ImportMeta {
         #[adze::leaf(text = "import")]
         _import: (),
+        pub property: DotProperty,
+    }
+
+    /// `new.target`.
+    pub struct NewTarget {
+        #[adze::leaf(text = "new")]
+        _new: (),
         pub property: DotProperty,
     }
 
@@ -1924,6 +1945,7 @@ pub mod grammar {
         Binary(BinaryNumber),
         Octal(OctalNumber),
         Separated(SeparatedNumber),
+        BigInt(BigIntNumber),
     }
 
     pub struct DecimalNumber {
@@ -1932,23 +1954,29 @@ pub mod grammar {
     }
 
     pub struct HexNumber {
-        #[adze::leaf(pattern = r"0x[0-9a-fA-F_]+")]
+        #[adze::leaf(pattern = r"0[xX][0-9a-fA-F_]+")]
         pub value: String,
     }
 
     pub struct BinaryNumber {
-        #[adze::leaf(pattern = r"0b[01_]+")]
+        #[adze::leaf(pattern = r"0[bB][01_]+")]
         pub value: String,
     }
 
     pub struct OctalNumber {
-        #[adze::leaf(pattern = r"0o[0-7_]+")]
+        #[adze::leaf(pattern = r"0[oO][0-7_]+")]
         pub value: String,
     }
 
-    /// An integer with separators, such as `1_000_000`.
+    /// A number with separators, such as `1_000_000` or `1_000.5`.
     pub struct SeparatedNumber {
-        #[adze::leaf(pattern = r"[0-9][0-9_]+")]
+        #[adze::leaf(pattern = r"[0-9][0-9_]*(\.[0-9_]*)?([eE][+-]?[0-9_]+)?")]
+        pub value: String,
+    }
+
+    /// `10n`, in any base.
+    pub struct BigIntNumber {
+        #[adze::leaf(pattern = r"(0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|[0-9][0-9_]*)n")]
         pub value: String,
     }
 
@@ -1976,7 +2004,7 @@ pub mod grammar {
     // in favor of the token declared first, so this stays after every keyword.
     pub struct Identifier {
         #[adze::word]
-        #[adze::leaf(pattern = r"[a-zA-Z_$][a-zA-Z0-9_$]*")]
+        #[adze::leaf(pattern = r"[\p{XID_Start}_$][\p{XID_Continue}_$\u200c\u200d]*")]
         pub name: String,
     }
 
@@ -1984,6 +2012,13 @@ pub mod grammar {
     #[allow(dead_code)]
     struct Whitespace {
         #[adze::leaf(pattern = r"\s")]
+        _whitespace: (),
+    }
+
+    #[adze::extra]
+    #[allow(dead_code)]
+    struct UnicodeWhitespace {
+        #[adze::leaf(pattern = r"[\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]")]
         _whitespace: (),
     }
 

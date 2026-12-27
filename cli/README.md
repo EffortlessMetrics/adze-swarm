@@ -199,7 +199,9 @@ adze doc src/grammar.rs
 adze doc src/lib.rs --output docs/grammar.md
 ```
 
-The first command prints Markdown to stdout. The second follows the
+Each documented item gets a heading with its name, followed by a
+list of its documented variants and fields. The first command prints
+Markdown to stdout. The second follows the
 modules in `src/lib.rs` and creates the `docs` directory if needed. Use a
 separate file for the output. Invalid or missing modules stop generation
 before the command replaces existing documentation.
