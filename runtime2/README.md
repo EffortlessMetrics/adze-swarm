@@ -93,8 +93,8 @@ cargo test
 # Run with all features
 cargo test --all-features
 
-# Run examples
-cargo run --example simple_parse
+# Run an example (see examples/README.md for the others)
+cargo run --features pure-rust,test-utils --example arithmetic
 ```
 
 ## Integration with Adze

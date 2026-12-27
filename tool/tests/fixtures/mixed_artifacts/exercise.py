@@ -96,8 +96,9 @@ receipt["run"] = {"exit": result.returncode, "stdout": result.stdout.strip()}
 assert result.returncode == 0 and result.stdout.strip() == "mixed-artifact-word=hello", receipt["run"]
 (PROOF / "receipt.json").write_text(json.dumps(receipt, indent=2))
 
-# Rebuild in the same Cargo destination. The C generator understands this
-# pattern, while the optional Rust generator refuses it. include! must fail
+# Rebuild in the same Cargo destination. Both generators understand the
+# compound pattern. Only the C generator accepts the long one, because the
+# optional Rust generator limits the automaton size. include! must fail
 # even though the Rust file for the old grammar is still in OUT_DIR.
 def rebuild(stage, argv, success=True):
     result = subprocess.run(argv, cwd=PROOF, env=env, capture_output=True, text=True, timeout=240)
@@ -113,11 +114,20 @@ source = PROOF / "src/lib.rs"
 main = PROOF / "src/main.rs"
 word = source.read_text()
 original_main = main.read_text()
-pattern = "[0-9a-f]+(-[0-9a-f]+)*"
-c_grammar = word.replace('text = "hello"', f'pattern = "{pattern}"')
+compound = "[0-9a-f]+(-[0-9a-f]+)*"
+pattern = r"\p{L}{99}"
+long_word = "é" * 99
+c_grammar = word.replace('text = "hello"', f'pattern = r"{pattern}"')
 with tempfile.NamedTemporaryFile(dir=grammar, delete=False) as keep:
     keep.write(b"unrelated")
 sentinel = Path(keep.name)
+run = ["cargo", "run", "--offline", "--locked"]
+source.write_text(word.replace('text = "hello"', f'pattern = "{compound}"'))
+main.write_text(original_main.replace("hello", "a-b"))
+accepted = rebuild("compound", run)
+assert "unsupported lexical pattern" not in accepted.stderr, accepted.stderr
+assert accepted.stdout.strip() == "mixed-artifact-word=a-b"
+
 source.write_text(c_grammar)
 bad = rebuild("edited", ["cargo", "build", "--offline", "--locked"], success=False)
 for diagnostic in ["optional pure-Rust parser", "unsupported lexical pattern", pattern,
@@ -130,7 +140,6 @@ assert sentinel.read_text() == "unrelated"
 
 source.write_text(word.replace("hello", "repaired"))
 main.write_text(original_main.replace("hello", "repaired").replace("goodbye", "hello"))
-run = ["cargo", "run", "--offline", "--locked"]
 fixed = rebuild("repaired", run)
 assert fixed.stdout.strip() == "mixed-artifact-word=repaired"
 assert "compile_error!" not in module.read_text()
@@ -140,9 +149,9 @@ assert sentinel.read_text() == "unrelated"
 manifest = PROOF / "Cargo.toml"
 manifest.write_text(manifest.read_text().replace('["pure-rust"]', '["tree-sitter-standard"]'))
 source.write_text(c_grammar)
-main.write_text(original_main.replace("hello", "a-b"))
+main.write_text(original_main.replace("hello", long_word))
 rebuild("c-lock", ["cargo", "generate-lockfile", "--offline"])
 native = rebuild("c-only", run)
 assert "unsupported lexical pattern" in native.stderr, native.stderr
-assert native.stdout.strip() == "mixed-artifact-word=a-b"
+assert native.stdout.strip() == f"mixed-artifact-word={long_word}"
 print(PROOF / "receipt.json", flush=True)

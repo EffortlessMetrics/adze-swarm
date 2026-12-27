@@ -1,10 +1,6 @@
 //! Recovery and forest accounting for a JSON subset with sparse symbol IDs.
 #![cfg(any(feature = "test_helpers", feature = "test-api"))]
 
-#[path = "support/trees.rs"]
-mod trees;
-use trees::{Tree, trees};
-
 use adze_glr_core::{Driver, FirstFollowSets, build_lr1_automaton};
 use adze_ir::{Grammar, ProductionId, Rule, Symbol, SymbolId, Token, TokenPattern};
 
@@ -297,12 +293,12 @@ fn json_table() -> adze_glr_core::ParseTable {
     build_lr1_automaton(&grammar, &first_follow).expect("JSON LR table")
 }
 
-fn leaves(forest: &adze_glr_core::Forest, tree: &Tree<'_>) -> Vec<(u32, u32, u32, bool)> {
+fn leaves(forest: &adze_glr_core::Forest, root: u32) -> Vec<(u32, u32, u32, bool)> {
     let view = forest.view();
-    let mut pending = vec![tree.root];
+    let mut pending = vec![root];
     let mut result = Vec::new();
     while let Some(id) = pending.pop() {
-        let children = tree.children(id);
+        let children = view.best_children(id);
         if children.is_empty() {
             let span = view.span(id);
             let meta = view.error_meta(id);
@@ -323,14 +319,11 @@ fn test_valid_json_clean_forest() {
     let forest = Driver::new(&table)
         .parse_tokens([(1, 0, 1), (2, 1, 2), (eof, 2, 2)])
         .expect("complete empty object");
-    let [tree] = &trees(&forest)[..] else {
+    let [root] = forest.view().roots() else {
         panic!("expected one JSON value");
     };
-    assert_eq!(
-        forest.view().kind(tree.root),
-        u32::from(table.start_symbol.0)
-    );
-    assert_eq!(leaves(&forest, tree), [(1, 0, 1, false), (2, 1, 2, false)]);
+    assert_eq!(forest.view().kind(*root), u32::from(table.start_symbol.0));
+    assert_eq!(leaves(&forest, *root), [(1, 0, 1, false), (2, 1, 2, false)]);
     assert_eq!(forest.debug_error_stats(), (false, 0, 0));
 }
 
@@ -358,10 +351,10 @@ fn test_missing_closing_brace_recovery() {
         )
         .expect("insert a closing brace at physical EOF");
     for forest in [explicit, streaming] {
-        let [tree] = &trees(&forest)[..] else {
+        let [root] = forest.view().roots() else {
             panic!("expected exactly one recovered object");
         };
-        assert_eq!(leaves(&forest, tree), [(1, 0, 1, false), (2, 1, 1, true)]);
+        assert_eq!(leaves(&forest, *root), [(1, 0, 1, false), (2, 1, 1, true)]);
         // Inserting a key was also possible, but that branch never accepted.
         assert_eq!(forest.debug_error_stats(), (false, 1, 1));
     }
@@ -377,8 +370,8 @@ fn test_trailing_comma_recovery() {
         .parse_tokens([(3, 0, 1), (8, 1, 2), (5, 2, 3), (4, 3, 4), (eof, 4, 4)])
         .expect("recover a missing array value");
     let mut inserted = Vec::new();
-    for tree in trees(&forest) {
-        let tokens = leaves(&forest, &tree);
+    for &root in forest.view().roots() {
+        let tokens = leaves(&forest, root);
         let [open, number, comma, missing, close] = tokens.as_slice() else {
             panic!("expected five leaves, got {tokens:?}");
         };

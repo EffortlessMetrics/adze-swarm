@@ -1,0 +1,40 @@
+schema_version = "2.0"
+id = "adze.slice.881.local-journey-evidence.v1"
+generation = 1
+source_issue = "issue:881"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "Bind local packet journey entries to the selected source, tracked native reports and retained starter output. Show original and served package, index, install lock and executable digests in both generated formats."
+non_goals = ["No new release graph, replay of the full native harness, automatic release eligibility, platform promotion or publication authority."]
+return_conditions = ["Revisit the packet reader and fixtures when the local receipt, retained report paths, starter checks or release graph change."]
+owned_seams = [
+    "xtask/src/promotion_packet.rs",
+    "xtask/src/promotion_packet/evidence.rs",
+    "xtask/src/promotion_packet/journey.rs",
+    "xtask/tests/promotion_packet.rs",
+    "xtask/tests/promotion_packet/journey.rs",
+]
+shared_seams = [
+    "xtask/src/local_registry_install_build.rs",
+    "xtask/src/local_release_command.rs",
+    "xtask/src/local_release_receipt.rs",
+    "docs/release/candidate-receipt-plan-0.10.0.md",
+]
+forbidden_seams = ["xtask/src/local_release_predicates.rs", "policy/release-graph.toml", "docs/status/SUPPORT_TIERS.md", ".github/workflows", "runtime/src", "cli/src"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0001#production-dependency-closure"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

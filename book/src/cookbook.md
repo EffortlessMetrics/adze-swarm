@@ -11,6 +11,8 @@ a new project, begin with the [quick start](getting-started/quickstart.md).
 | Keep numeric overflow distinct from syntax errors | [Fallible conversion](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/reference/parser-cookbook.md#fallible-numeric-conversion) |
 | Find whole cells and their byte ranges | [Document queries](guide/query-patterns.md) |
 | Inspect diagnostics, ambiguity or a selected tree | [Document recipes](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/reference/parser-cookbook.md#document-tooling-path) |
+| Recognize nested comments with a Rust scanner (Experimental) | [External scanners](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/reference/parser-cookbook.md#external-scanners) |
+| Record timings on your own machine | [Performance receipt](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/reference/parser-cookbook.md#performance-receipt) |
 
 ## Parse a settings record
 
@@ -78,13 +80,14 @@ matrix and retry policy. A successful run ends with
 
 To run only the standalone tests, use the commands below. The first two
 exercise the grammar library without and with JSON projection. The other
-two run the settings and query example tests.
+three run the settings, query and external scanner example tests.
 
 ```bash
 cargo test --locked --manifest-path examples/cookbook/Cargo.toml --lib
 cargo test --locked --manifest-path examples/cookbook/Cargo.toml --lib --features serialization
 cargo test --locked --manifest-path examples/cookbook/Cargo.toml --example config
 cargo test --locked --manifest-path examples/cookbook/Cargo.toml --features query --example query
+cargo test --locked --manifest-path examples/cookbook/Cargo.toml --features external-scanner --example external_scanner
 ```
 
 For a hands-on grammar change, [add a retry setting and repair a build

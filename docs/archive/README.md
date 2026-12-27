@@ -27,4 +27,4 @@ These files are preserved for reference but are **no longer maintained**. Conten
 - **Project README**: [../../README.md](../../README.md)
 - **Docs index**: [../README.md](../README.md)
 - **Quick Start**: [../../QUICK_START.md](../../QUICK_START.md)
-- **Architecture**: [../../ARCHITECTURE.md](../../ARCHITECTURE.md)
+- **Architecture**: [../explanations/architecture.md](../explanations/architecture.md)

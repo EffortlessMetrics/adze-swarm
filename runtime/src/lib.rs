@@ -1535,7 +1535,20 @@ impl<T: Extract<U>, U> Extract<Vec<U>> for Vec<T> {
 /// let source = "42 + 1";
 /// assert_eq!(&source[spanned], "42");
 /// ```
-#[derive(Clone, Debug)]
+///
+/// Two spanned values are equal when both the value and the span are equal,
+/// so a grammar type with a `Spanned` field can derive `PartialEq`, `Eq` and
+/// `Hash`. Compare `.value` to ignore the position.
+///
+/// ```
+/// use adze::Spanned;
+///
+/// let first = Spanned { value: "x", span: (0, 1) };
+/// let later = Spanned { value: "x", span: (4, 5) };
+/// assert_ne!(first, later);
+/// assert_eq!(first.value, later.value);
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Spanned<T> {
     /// The underlying parsed value.
     pub value: T,
@@ -1897,12 +1910,11 @@ pub mod errors {
         /// or byte range. The zero-width checkpoint marks the invocation.
         #[cfg(feature = "pure-rust")]
         InvalidLexerResult(&'static str),
-        /// Streaming GLR refused to retain more ambiguity. The span is a
-        /// zero-width byte checkpoint. The input may be valid.
+        /// Streaming GLR refused to grow its active stack set. The span
+        /// is a zero-width byte checkpoint. The input may be valid.
         #[cfg(all(feature = "pure-rust", feature = "glr"))]
         GlrStackLimit {
-            /// The driver bound that was reached, either
-            /// `Driver::MAX_ACTIVE_STACKS` or `Driver::MAX_SHARED_LINKS`.
+            /// Maximum number of active stacks allowed by the driver.
             limit: usize,
         },
         /// The conflicted language has a lexer but no compatible streaming

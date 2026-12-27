@@ -11,7 +11,7 @@ concurrency:
 jobs:
   benchmark:
     timeout-minutes: 20
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     continue-on-error: true # Non-blocking job
     permissions:
       contents: read

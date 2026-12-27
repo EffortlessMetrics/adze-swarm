@@ -5,7 +5,6 @@
 //! downstream crates can compose behavior without monolithic fixtures.
 
 #![forbid(unsafe_op_in_unsafe_fn)]
-#![deny(missing_docs)]
 #![cfg_attr(feature = "strict_docs", deny(missing_docs))]
 #![cfg_attr(not(feature = "strict_docs"), allow(missing_docs))]
 

@@ -38,7 +38,7 @@ semver = "1.0"
 serde_json = { workspace = true, features = ["raw_value"] }
 syn = { workspace = true, features = ["visit", "visit-mut"] }
 proc-macro2 = { workspace = true, features = ["span-locations"] }
-same-file = "1"
+same-file = "1.0.6"
 colored = "3.0"
 anyhow.workspace = true
 env_logger = "0.11"
