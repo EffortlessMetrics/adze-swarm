@@ -53,6 +53,13 @@ for publication and install verification.
   runs. It still rebuilds the parser from the current grammar each time. See
   [static runner builds](./cli/README.md#static-runner-builds-and-cache-admission)
   for the location, the size limit and how to turn it off (#1067).
+- The `pure_rust_parsers` feature of `adze-tool` provides `build_parsers` and
+  `try_build_parsers` for Rust parsers without compiling the C generator, `cc`
+  or the Tree-sitter C library. The first `adze parse` uses it and compiles
+  about a third fewer packages (#1067).
+- **Changed for `adze-tool` users without default features.** The `cli` module
+  and the `adze-gen` command now need the `cli` feature, which is on by
+  default (#1067).
 - `GrammarLexer::try_next_token` distinguishes end of input from a byte that
   matches no token. Use `LexError.position` to locate the error (#1511).
 - The [configuration sample](./samples/config-dsl/README.md) walks through a
@@ -70,8 +77,6 @@ for publication and install verification.
 - **Friendly ABI aliases** for TS-prefixed runtime types and node-types field cardinality derived from grammar structure (#871, #1055, #1032)
 
 ### Changed
-- Build scripts generate parsers for large grammars in about half the time.
-  The generated source is the same (#876).
 - `adze::Spanned<T>` now has its own `PartialEq`, `Eq` and `Hash`, so
   method calls that used to reach the value through `Deref` change.
   `spanned.eq(&value)` and `spanned.ne(&value)` no longer compile.
@@ -88,6 +93,8 @@ for publication and install verification.
   Clippy on the seven core crates. The default command still checks the
   workspace with all features. Both modes return an error if Clippy fails
   or cannot start (#1594).
+- Build scripts generate parsers for large grammars in about half the time.
+  The generated source is the same (#876).
 - Generated typed extraction now accepts up to 256 levels below the root.
   Deeper values return `ParseErrorReason::RecursionLimit` from `parse`,
   `try_extract` and document projections (#1474, #1480). Use the existing
@@ -98,6 +105,10 @@ for publication and install verification.
 - **CLI project handling**: `adze init` refuses a non-empty destination and validates the project name; `adze test` uses the requested project path (#997, #1023, #1024, #1073, #1092)
 
 ### Fixed
+- Precedence attributes now apply to rules whose operator is not their last
+  token, such as `a[i]`, `f(x)` and `a ? b : c`. Regenerated parsers can
+  group these differently. Check grammars that worked around the old
+  grouping (#876).
 - Long lines no longer exhaust memory, time or the call stack. Reparsing with
   a previous tree stopped copying the subtree of every node, tree walkers for
   the pure-Rust runtime no longer recurse, and documents with many errors relate them to nodes in one
@@ -132,6 +143,8 @@ for publication and install verification.
 - **Parse-error diagnostics**: GLR CSV parse errors report expected tokens and distinct multi-error diagnostics, and a trailing list delimiter is reported at the delimiter itself (#1097)
 - **CLI build/init**: `adze build` works outside a Cargo build script (no undocumented `OUT_DIR` requirement), `adze-gen init` is retired and points users to `adze init`, and `adze parse` failures surface the runner's root cause instead of an opaque exit code (#1079, #1080, #1099)
 - **Release tooling**: the xtask release-install dry run no longer overflows the Windows main-thread stack (#1098), and the QUICK_START guide's examples compile and are compile-tested (#1100)
+- A grammar field typed `Vec<>`, or another container without an inner type,
+  is reported with its location. Builds and `adze check` used to panic.
 
 ### Known limitations
 - Nested grammar support is bounded: `ALIAS` is rejected rather than implemented, and dynamic precedence (`PREC_DYNAMIC`) is approximated (#1076).

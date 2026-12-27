@@ -9,14 +9,14 @@
 
 #[cfg(feature = "pure-rust")]
 mod phase_3_2_end_to_end {
-    use adze_glr_core::{Action, FirstFollowSets, ParseTable, SymbolId, build_lr1_automaton};
+    use adze_glr_core::{FirstFollowSets, ParseTable, SymbolId, build_lr1_automaton};
     use adze_ir::{
         Grammar, ProductionId, Rule, Symbol, Token as IrToken, TokenPattern as IrTokenPattern,
     };
     use adze_runtime::{
         Parser,
         language::SymbolMetadata,
-        tokenizer::{Matcher, TokenPattern, WhitespaceMode},
+        tokenizer::{Matcher, TokenPattern},
     };
 
     /// Create a simple arithmetic grammar: expr → NUMBER | expr + expr
@@ -188,16 +188,16 @@ mod phase_3_2_end_to_end {
         // fail with parse error (but forest converter was still used)
         let result = parser.parse(b"1+2", None);
 
-        if result.is_ok() {
-            let tree = result.unwrap();
+        match result {
             // If parsing succeeded, verify tree has source
-            assert_eq!(tree.source_bytes(), Some(&b"1+2"[..]));
-        } else {
+            Ok(tree) => assert_eq!(tree.source_bytes(), Some(&b"1+2"[..])),
             // If parsing failed, it should be a parse error, not converter error
-            let err_msg = format!("{:?}", result.unwrap_err());
-            // Should not be converter-specific errors
-            assert!(!err_msg.contains("NoRoots"));
-            assert!(!err_msg.contains("InvalidNodeId"));
+            Err(err) => {
+                let err_msg = format!("{err:?}");
+                // Should not be converter-specific errors
+                assert!(!err_msg.contains("NoRoots"));
+                assert!(!err_msg.contains("InvalidNodeId"));
+            }
         }
     }
 

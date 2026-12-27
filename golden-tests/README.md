@@ -96,7 +96,7 @@ two parse failures, with different meanings.
   different failure or returning only the first assignment fails the test.
 - [long_expression.py](python/fixtures/long_expression.py) remains a
   `GOLDEN SKIP [parse-failed]`. Streaming GLR reaches its active-stack limit
-  at byte 33. Deterministic LR reaches the unsupported comprehension at
+  at byte 34. Deterministic LR reaches the unsupported comprehension at
   byte 264. The saved input has no successful tree comparison.
 
 Run the three [generated checks](../grammars/python/tests/support/refusal.rs)
