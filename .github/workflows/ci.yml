@@ -316,7 +316,7 @@ jobs:
         run: cargo bench -p adze-tablegen --bench compression --no-run
       
       - name: Check incremental benchmarks compile
-        run: cargo bench -p adze-benchmarks --bench incremental_bench --no-run
+        run: cargo bench -p adze --features unstable-benches,pure-rust --bench incremental_benchmark --bench incremental_parsing --bench incremental_simple --no-run
 
   backend-matrix:
     if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.run_full_ci)

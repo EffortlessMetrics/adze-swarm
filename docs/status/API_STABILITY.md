@@ -377,7 +377,7 @@ Build-time code generation. Called from `build.rs` to produce parsers.
 | `build_parser(grammar)` | fn | Unstable | — | ✅ | ✅ |
 | `build_parser_for_crate(root, opts)` | fn | Unstable | — | ✅ | ✅ |
 | `pure_rust_builder::build_parser_from_expanded_file(root, file, opts)` | fn | Unstable | — | ✅ | [tests](../../tool/tests/expanded_file.rs) |
-| `build_parser_from_grammar_js(path)` | fn | Experimental | — | ✅ | — |
+| `build_parser_from_grammar_js(path, options)` | fn | Experimental | — | ✅ | — |
 | `parse_grammar_js(src)` | fn | Experimental | — | ✅ | — |
 
 ### Public Types

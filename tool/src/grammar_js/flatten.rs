@@ -31,8 +31,10 @@ const MAX_STEPS: usize = u8::MAX as usize;
 const MAX_EXPANSIONS: usize = 1 << 20;
 /// Bytes of a pattern that can match nothing.
 const MAX_NULLABLE_PATTERN: usize = 512;
-/// Whitespace yields to every token that matches at the same position.
-const SEPARATOR_PRECEDENCE: i16 = -100;
+/// Whitespace yields to every token that matches at the same position, unless
+/// the grammar gives that token a lower precedence than zero. Such a token
+/// wins only by being longer than the whitespace, or line continuation.
+const SEPARATOR_PRIORITY: i16 = -LEXICAL_PRECEDENCE_STEP - LEXICAL_PRECEDENCE_STEP / 4;
 
 /// One child of a production.
 #[derive(Debug, Clone, PartialEq)]
@@ -237,13 +239,15 @@ impl Lowering<'_> {
         }
         // The parser prefers the lower symbol when two parse stacks lex the
         // same text differently. Literals therefore come first, so that a
-        // keyword is not read as an identifier. Declaration order follows.
+        // keyword is not read as an identifier. Every other token follows in
+        // the order of its first use, because Tree-sitter gives a tie between
+        // two patterns to the earlier one. C relies on that to read `#include`
+        // as itself and not as any directive.
         for literal in [true, false] {
             for (name, body) in &self.source.rules {
                 if self.rules.contains_key(name) || self.inline.contains(name) {
-                    if literal {
-                        self.literals(body)?;
-                    }
+                    self.parts(body, literal)
+                        .with_context(|| format!("in rule '{name}'"))?;
                 } else if literal == is_literal(body) {
                     let id = if is_token(body) {
                         self.token(body, Some(name))?
@@ -336,8 +340,10 @@ impl Lowering<'_> {
             "{label} can match nothing. Make the rule optional where it is used"
         );
         let literal = matches!(pattern, TokenPattern::String(_));
-        // A literal wins a tie with a regular expression of the same length.
-        metadata.lexical_priority += i16::from(literal);
+        // Tree-sitter settles a tie between two matches of the same length in
+        // this order: an immediate literal, a literal, an immediate pattern
+        // and then every other pattern.
+        metadata.lexical_priority += 2 * i16::from(literal) + i16::from(metadata.immediate);
         let (display, pattern) = match (name, pattern) {
             // The node kinds of a regex are named and those of a literal are
             // anonymous. Keep a declared literal such as `true` named.
@@ -397,11 +403,12 @@ impl Lowering<'_> {
             return pattern;
         };
         let expression = text.strip_prefix(LONGEST_MATCH_PREFIX).unwrap_or(text);
-        let skips_whitespace = self
-            .source
-            .extras
-            .iter()
-            .any(|extra| matches!(extra, JsRule::Pattern { value } if value == r"\s"));
+        // An extra may skip more than whitespace, such as C's `\s|\\\r?\n`.
+        let skips_whitespace = self.source.extras.iter().any(|extra| {
+            matches!(extra, JsRule::Pattern { value }
+                if regex::Regex::new(&format!("^(?:{value})$"))
+                    .is_ok_and(|extra| extra.is_match("\n") && extra.is_match(" ")))
+        });
         let Ok(token) = regex::Regex::new(&format!("^(?:{expression})$")) else {
             return pattern;
         };
@@ -420,17 +427,18 @@ impl Lowering<'_> {
         TokenPattern::Regex(format!("{LONGEST_MATCH_PREFIX}[{blanks}]*(?:{expression})"))
     }
 
-    /// Register the literals that `rule` uses.
-    fn literals(&mut self, rule: &JsRule) -> Result<()> {
+    /// Register the tokens written inside `rule`, either its literals or the
+    /// rest.
+    fn parts(&mut self, rule: &JsRule, literal: bool) -> Result<()> {
         if is_token(rule) {
             let empty = matches!(rule, JsRule::String { value } if value.is_empty());
-            if is_literal(rule) && !empty {
+            if is_literal(rule) == literal && !empty {
                 self.token(rule, None)?;
             }
             return Ok(());
         }
         for child in children(rule) {
-            self.literals(child)?;
+            self.parts(child, literal)?;
         }
         Ok(())
     }
@@ -852,7 +860,7 @@ impl Lowering<'_> {
         }
         let separator = || LexicalMetadata {
             immediate: false,
-            lexical_priority: SEPARATOR_PRECEDENCE * LEXICAL_PRECEDENCE_STEP,
+            lexical_priority: SEPARATOR_PRIORITY,
         };
         let required: HashSet<SymbolId> = self
             .grammar
@@ -1134,7 +1142,7 @@ fn children(rule: &JsRule) -> &[JsRule] {
 
 #[cfg(test)]
 mod tests {
-    use crate::grammar_js::{Imported, import_grammar_js};
+    use crate::grammar_js::{evaluate_grammar_js, import_grammar_json};
 
     #[test]
     fn test_the_outer_of_two_equal_dynamic_levels_counts() {
@@ -1142,9 +1150,7 @@ mod tests {
             let source = format!(
                 "module.exports = grammar({{ name: 't', rules: {{ a: $ => ['x'].map(_ => {body})[0] }} }});"
             );
-            let Imported::Flat(flat) = import_grammar_js(&source).unwrap() else {
-                panic!("an evaluated grammar");
-            };
+            let flat = import_grammar_json(evaluate_grammar_js(&source).unwrap()).unwrap();
             let mut levels = flat.steps.productions.values().map(|entry| entry.dynamic);
             levels.find(|level| *level != 0).unwrap_or(0)
         };

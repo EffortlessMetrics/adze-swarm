@@ -9,6 +9,7 @@ use super::helpers::advance_point;
 use super::{Action, Parser, Point, StackEntry, Subtree, TSLanguage, TSStateId, TSSymbol, Token};
 #[cfg(feature = "glr")]
 use super::{Lexer, helpers::append_sentinel};
+use crate::lex::native_callback::Adjacency;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
@@ -50,6 +51,7 @@ struct Advance {
     point: Point,
     /// The parse was complete at the end of the input.
     finished: bool,
+    adjacency: Adjacency,
 }
 
 /// The way past one unusable token.
@@ -63,8 +65,13 @@ pub(super) enum Repair {
     Replace(TSSymbol),
     /// The input ends early. These symbols finish it.
     Complete(Vec<TSSymbol>),
-    /// Give up the stack entries from `keep` and the input before `resume`.
-    Discard { keep: usize, resume: usize },
+    /// Give up the stack entries from `keep` and the input before `resume`,
+    /// which may end in text that the grammar skips.
+    Discard {
+        keep: usize,
+        resume: usize,
+        adjacency: Adjacency,
+    },
     /// The input would be finished without the separator that ends it.
     DropSeparator,
     /// Nothing helps at the end of input.
@@ -380,7 +387,8 @@ impl Parser {
 
         // Give up the least: input tokens skipped plus stack entries lost.
         // An unfinished part may have to go, such as the comma in `{a: 1,}`.
-        let mut least: Option<(usize, usize, usize)> = None;
+        let mut least: Option<(usize, usize, usize, Adjacency)> = None;
+        let adjacency = self.adjacency();
         let (mut resume, mut resume_point) = (position, point);
         for skipped in 0..=MAX_SKIPPED_TOKENS {
             if *steps == 0 || least.is_some_and(|(cost, ..)| skipped >= cost) {
@@ -392,7 +400,7 @@ impl Parser {
             if let Some((cost, keep)) =
                 self.cheapest_discard(language, all, resume, resume_point, limit, steps)
             {
-                least = Some((skipped + cost, keep, resume));
+                least = Some((skipped + cost, keep, resume, self.adjacency()));
             }
             if resume >= self.source_len() {
                 break;
@@ -409,6 +417,7 @@ impl Parser {
             resume_point = self.point_after(resume_point, resume, next);
             resume = next;
         }
+        self.set_adjacency(adjacency);
         // Leaving out the token let the parser read on until the next mistake.
         if skipped > 0
             && skipped >= insert.0
@@ -422,9 +431,12 @@ impl Parser {
         {
             return Repair::Insert(symbol);
         }
-        least.map_or(Repair::Skip, |(_, keep, resume)| Repair::Discard {
-            keep,
-            resume,
+        least.map_or(Repair::Skip, |(_, keep, resume, adjacency)| {
+            Repair::Discard {
+                keep,
+                resume,
+                adjacency,
+            }
         })
     }
 
@@ -451,11 +463,15 @@ impl Parser {
             return None;
         }
         let (resume, point) = (read.position, read.point);
+        let adjacency = self.adjacency();
+        self.set_adjacency(read.adjacency);
         let rest = self.advance(language, whole.clone(), (resume, point), PROOF, steps);
+        self.set_adjacency(adjacency);
         (rest.tokens == PROOF || (rest.finished && resume < self.source_len())).then_some(
             Repair::Discard {
                 keep: whole.kept,
                 resume,
+                adjacency: read.adjacency,
             },
         )
     }
@@ -495,8 +511,13 @@ impl Parser {
         steps: &mut usize,
     ) -> Result<usize, BrokenLexer> {
         let state = self.stack.last().map_or(0, |entry| entry.state);
-        let length = self
-            .try_lex(language, state, position, steps)?
+        let token = self.try_lex(language, state, position, steps)?;
+        if let Some(token) = &token
+            && token.is_extra
+        {
+            self.skip_extra(position..position + token.length);
+        }
+        let length = token
             .filter(|token| token.length > 0)
             .map_or_else(|| self.unreadable_width(position), |token| token.length);
         Ok(position + length.max(1))
@@ -558,6 +579,7 @@ impl Parser {
             Some((_, keep)) if keep > 1 => Repair::Discard {
                 keep,
                 resume: position,
+                adjacency: self.adjacency(),
             },
             _ => Repair::Stop,
         }
@@ -693,11 +715,33 @@ impl Parser {
     ) -> Advance {
         // A scanner reads each trial from the state it has now.
         let scanned = self.external_state().cloned();
+        let adjacency = self.adjacency();
         let read = self.read_on(language, trial, from, limit, steps);
+        self.set_adjacency(adjacency);
         if let Some(state) = self.external_state() {
             *state = scanned.unwrap_or_default();
         }
         read
+    }
+
+    /// Whether whitespace that the grammar skips came right before the token
+    /// the lexer reads next.
+    fn adjacency(&self) -> Adjacency {
+        self.lexer
+            .as_ref()
+            .map_or_else(Adjacency::default, |lexer| lexer.adjacency)
+    }
+
+    pub(super) fn set_adjacency(&mut self, adjacency: Adjacency) {
+        if let Some(lexer) = &mut self.lexer {
+            lexer.adjacency = adjacency;
+        }
+    }
+
+    fn skip_extra(&mut self, extra: std::ops::Range<usize>) {
+        if let Some(lexer) = &mut self.lexer {
+            lexer.adjacency.skip(&lexer.input, extra);
+        }
     }
 
     /// What the external scanner has kept of the text before.
@@ -718,6 +762,7 @@ impl Parser {
             position,
             point,
             finished: false,
+            adjacency: Adjacency::default(),
         };
         while read.tokens < limit {
             let Some(state) = trial.state(&self.stack) else {
@@ -740,6 +785,7 @@ impl Parser {
                 match found {
                     Ok(Some(token)) if token.is_extra => {
                         let end = read.position + token.length;
+                        self.skip_extra(read.position..end);
                         read.point = self.point_after(read.point, read.position, end);
                         read.position = end;
                         continue;
@@ -763,6 +809,7 @@ impl Parser {
                 }
             }
         }
+        read.adjacency = self.adjacency();
         read
     }
 
@@ -916,6 +963,7 @@ pub(crate) fn unusable_token_end(
         input: append_sentinel(bytes),
         context: crate::lex::native_callback::LexContext::RawBytes,
         position: 0,
+        adjacency: Adjacency::new(language),
         external: None,
     });
     let token = Token::invalid(language.eof_symbol, bytes.get(start..).unwrap_or_default());
