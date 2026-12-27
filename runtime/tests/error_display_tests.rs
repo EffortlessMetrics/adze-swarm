@@ -1431,6 +1431,25 @@ fn reporting_parse_with_errors_preserves_expected_tokens_after_bad_input() {
 }
 
 #[test]
+fn reporting_known_but_misplaced_token_lists_only_valid_tokens() {
+    let mut parser = make_dummy_parser();
+    let num = adze_ir::SymbolId(1);
+
+    let errors = parser
+        .parse_with_errors(vec![(num, "1".to_string()), (num, "2".to_string())])
+        .expect_err("a second number should fail to parse");
+
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].unexpected_token.as_deref(), Some("2"));
+    assert_eq!((errors[0].line, errors[0].column), (1, 2));
+    assert!(
+        !errors[0].expected.iter().any(|token| token == "num"),
+        "the rejected token must not be listed as expected: {:?}",
+        errors[0].expected
+    );
+}
+
+#[test]
 fn reporting_parse_with_errors_includes_source_excerpt_after_bad_input() {
     let mut parser = make_dummy_parser();
 

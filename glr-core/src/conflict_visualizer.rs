@@ -216,6 +216,9 @@ impl<'a> ConflictVisualizer<'a> {
         }
 
         // Check if it's a rule
+        if let Some(name) = self.grammar.rule_names.get(&symbol_id) {
+            return name.clone();
+        }
         if self.grammar.rules.contains_key(&symbol_id) {
             return format!("rule_{}", symbol_id.0);
         }
@@ -265,11 +268,14 @@ pub fn generate_dot_graph(
 
     // Add transitions
     for ((from_state, symbol), to_state) in &item_sets.goto_table {
-        let symbol_name = if let Some(token) = grammar.tokens.get(symbol) {
-            &token.name
-        } else {
-            "?"
-        };
+        let symbol_name = grammar
+            .tokens
+            .get(symbol)
+            .map(|token| token.name.as_str())
+            .or_else(|| grammar.rule_names.get(symbol).map(String::as_str))
+            .unwrap_or("?")
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"");
 
         writeln!(
             &mut dot,

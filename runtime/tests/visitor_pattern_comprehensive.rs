@@ -201,10 +201,7 @@ fn dfs_stop_halts_traversal() {
         entered: vec![],
     };
     walker.walk(&tree, &mut v);
-    // Stop returns from walk_node for that node; the parent's child loop
-    // continues visiting siblings. So root enters (Continue), then each
-    // direct child enters and immediately returns (Stop).
-    assert_eq!(v.entered, vec![10, 1, 5, 4]);
+    assert_eq!(v.entered, vec![10, 1]);
 }
 
 #[test]
