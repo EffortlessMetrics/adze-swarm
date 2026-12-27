@@ -86,6 +86,9 @@ pub struct GrammarJsConverter {
     symbol_names: OrderedMap<String, SymbolId>,
     /// Keyed by pattern or text, its spelling, and the lexer flags.
     leaf_tokens: HashMap<(bool, String, bool, i16), SymbolId>,
+    /// The rules of declared extras. Skipped input needs its own tokens.
+    extra_rules: HashSet<String>,
+    in_extra: bool,
     whitespace_token: Option<SymbolId>,
     token_symbols: HashMap<SymbolId, SymbolId>, // Maps token-backed rule symbols to their token IDs
     next_symbol_id: usize,
@@ -103,6 +106,8 @@ impl GrammarJsConverter {
     pub fn new(grammar_js: GrammarJs) -> Self {
         Self {
             wrappers: Self::wrapper_index(&grammar_js),
+            extra_rules: Self::extra_rules(&grammar_js),
+            in_extra: false,
             grammar_js,
             symbol_names: OrderedMap::new(),
             leaf_tokens: HashMap::new(),
@@ -116,6 +121,20 @@ impl GrammarJsConverter {
             productions: HashMap::new(),
             plain_vectors: HashSet::new(),
         }
+    }
+
+    /// A declared extra is a rule, or a rule whose field has a rule of its own.
+    fn extra_rules(grammar: &GrammarJs) -> HashSet<String> {
+        let mut names = Vec::new();
+        for extra in &grammar.extras {
+            super::flatten::collect_references(extra, &mut names);
+        }
+        for name in names.clone() {
+            if let Some(body) = grammar.rules.get(name) {
+                super::flatten::collect_references(body, &mut names);
+            }
+        }
+        names.into_iter().map(str::to_owned).collect()
     }
 
     // The vector producer declares the exact element binding. Its revision-5
@@ -600,6 +619,7 @@ impl GrammarJsConverter {
                 "Debug: Rule body type: {:?}",
                 std::mem::discriminant(&rule_body)
             );
+            self.in_extra = self.extra_rules.contains(&rule_name);
             if let Some(token) = self.token_for_wrapped_rule(grammar, lhs_symbol, &rule_name)? {
                 self.add_rule(
                     grammar,
@@ -1019,7 +1039,9 @@ impl GrammarJsConverter {
         else {
             return Ok(None);
         };
+        let referring = std::mem::replace(&mut self.in_extra, self.extra_rules.contains(name));
         let token_id = self.make_leaf_token(grammar, pattern, metadata)?;
+        self.in_extra = referring;
         self.token_symbols.insert(id, token_id);
         Ok(Some(token_id))
     }
@@ -1306,6 +1328,7 @@ impl GrammarJsConverter {
     /// The lexer returns one token for a piece of input, so a second token for
     /// the same pattern could never be shifted. The rule that holds the token,
     /// not the token, tells its uses apart. A pattern and a text stay separate.
+    /// So does the pattern of an extra: a token is either skipped or required.
     fn make_leaf_token(
         &mut self,
         grammar: &mut Grammar,
@@ -1331,7 +1354,8 @@ impl GrammarJsConverter {
         // Inline literals have quoted display names. Once a declaration
         // shares the exact literal and lexer flags, the declared spelling
         // wins in either visit order, without changing its token ID.
-        if let Some(&id) = self.leaf_tokens.get(&key) {
+        let shared = !(is_pattern && self.in_extra);
+        if let Some(&id) = self.leaf_tokens.get(&key).filter(|_| shared) {
             grammar
                 .tokens
                 .get_mut(&id)
@@ -1350,7 +1374,9 @@ impl GrammarJsConverter {
         }
 
         let id = self.alloc_symbol_id()?;
-        self.leaf_tokens.insert(key, id);
+        if shared {
+            self.leaf_tokens.insert(key, id);
+        }
         let metadata = if is_pattern {
             metadata
         } else {

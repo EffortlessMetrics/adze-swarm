@@ -141,6 +141,7 @@ serde_json = "1"
             "shared_patterns::digit_prefix_plus_first",
             "shared_patterns::digit_prefix_minus_first",
             "shared_patterns::prefix_fields_follow_the_selected_rule",
+            "shared_patterns::a_skipped_pattern_does_not_take_a_required_token",
             "shared_patterns::shared_token_tests::a_type_in_the_deciding_slot_keeps_its_siblings_apart",
             "shared_patterns::shared_token_tests::the_keyword_pattern_can_lead_other_variants",
             "shared_patterns::shared_token_tests::two_equal_tokens_can_precede_the_deciding_one",

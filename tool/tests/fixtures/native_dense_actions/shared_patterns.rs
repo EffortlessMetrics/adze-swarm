@@ -196,3 +196,35 @@ fn prefix_fields_follow_the_selected_rule() {
         saw(&[&text[1..]]);
     }
 }
+
+// The skipped token has the same pattern as two required ones, which come first.
+// Tree-sitter refuses this grammar, so it is not in the shared C cases.
+#[adze::grammar("shared_with_extra")]
+mod shared_with_extra {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub enum Pick {
+        Loud(
+            #[adze::leaf(pattern = "[a-z]+", transform = |s| s.to_string())] String,
+            #[adze::leaf(text = "!")] (),
+        ),
+        Asked(
+            #[adze::leaf(pattern = "[a-z]+", transform = |s| s.to_uppercase())] String,
+            #[adze::leaf(text = "?")] (),
+        ),
+    }
+
+    #[adze::extra]
+    struct Gap {
+        #[adze::leaf(pattern = "[a-z]+")]
+        _gap: (),
+    }
+}
+
+#[test]
+fn a_skipped_pattern_does_not_take_a_required_token() {
+    use shared_with_extra::{Pick, parse};
+    assert_eq!(parse("abc!").unwrap(), Pick::Loud("abc".into(), ()));
+    assert_eq!(parse("abc?").unwrap(), Pick::Asked("ABC".into(), ()));
+    assert!(parse("!").is_err());
+}
