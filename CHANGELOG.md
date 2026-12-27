@@ -86,6 +86,10 @@ for publication and install verification.
   that sum parses up to about 180 operands. A document lists at most 1,024
   alternatives. Direct users of `Forest` can see fewer roots; see
   [API stability](./docs/status/API_STABILITY.md) (#858).
+- Precedence attributes now apply to rules whose operator is not their last
+  token, such as `a[i]`, `f(x)` and `a ? b : c`. Regenerated parsers can
+  group these differently. Check grammars that worked around the old
+  grouping (#876).
 - `adze init` accounts for `--output` in its next steps and handles
   mixed-case and hyphenated project names. [`adze doctor`](./cli/README.md#inspecting-a-project)
   explains what to do when a new project has no lockfile (#1532, #1544).
