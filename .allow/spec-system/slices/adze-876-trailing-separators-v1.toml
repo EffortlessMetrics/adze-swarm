@@ -1,0 +1,47 @@
+schema_version = "2.0"
+id = "adze.slice.876.trailing-separators.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0004#fallible-typed-extraction"
+change_class = "behavior_change"
+claim_boundary = "`trailing = true` on a delimited Vec accepts one delimiter after the last element. The typed value, the document fields and both Tree-sitter backends expose the same elements with or without it. Unknown, repeated or non-boolean options and optional elements are build errors."
+non_goals = ["No change to lists without the option, optional delimiters, conflict resolution or support tiers."]
+return_conditions = ["Rerun the trailing separator tests when repeat lowering, vector origins, field projection or Vec extraction changes."]
+owned_seams = [
+    "example/src/trailing_separators.rs",
+    "runtime/tests/trailing_separators.rs",
+]
+shared_seams = [
+    ".allow/spec-system/slices/adze-1467-vector-fields-v1.toml",
+    "tool/src/expansion.rs",
+    "tool/src/pure_rust_builder/vector_fields.rs",
+    "tablegen/src/field_schema.rs",
+    "runtime/src/generated_schema.rs",
+    "runtime/src/document/vector_fields.rs",
+    "runtime/src/lib.rs",
+    "example/src/lib.rs",
+    "tool/tests/fixtures/tree_sitter_transforms/lib.rs",
+    "docs/reference/generated-field-schema-transport.md",
+    "docs/reference/parser-cookbook.md",
+    "CHANGELOG.md",
+]
+forbidden_seams = [
+    "macro/src/expansion.rs",
+    "glr-core/src",
+    "ir/src",
+    "docs/status/SUPPORT_TIERS.md",
+    "policy",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0004#fallible-typed-extraction"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

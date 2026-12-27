@@ -1,0 +1,29 @@
+schema_version = "2.0"
+id = "adze.slice.876.first-follow-queue.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0003#canonical-parse-product"
+change_class = "behavior_change"
+claim_boundary = "FIRST and FOLLOW revisit only the rules that read a set that grew. The sets equal those of repeated sweeps over all rules."
+non_goals = ["No change to the sets, the automaton, table compression or generated output."]
+return_conditions = ["Repeat the random grammar comparison if rule normalization or the FIRST/FOLLOW definitions change."]
+owned_seams = ["glr-core/src/first_follow/queue_tests.rs"]
+shared_seams = ["glr-core/src/first_follow.rs"]
+forbidden_seams = [
+    "glr-core/src/driver.rs",
+    "docs/status/SUPPORT_TIERS.md",
+    "policy/release-graph.toml",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0003#canonical-parse-product"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

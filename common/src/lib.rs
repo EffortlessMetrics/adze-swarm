@@ -5,8 +5,10 @@
 
 //! Shared utility entrypoint for macro and tool parsing behavior.
 
+mod alternatives;
 pub mod syntax;
 
+pub use alternatives::{identical_variants, name_indistinct_variants};
 pub use syntax::*;
 
 /// Per-grammar Cargo marker shared by the C generator and macro.

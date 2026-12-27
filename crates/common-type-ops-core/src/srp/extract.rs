@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use syn::Type;
 
-use super::shared::{first_generic_type, last_segment};
+use super::shared::{first_generic_type, last_segment, plain_name};
 
 /// Extract the first generic argument from `inner_of`, optionally unwrapping
 /// containers named in `skip_over` while searching.
@@ -20,12 +20,12 @@ pub fn try_extract_inner_type(
         return (ty.clone(), false);
     };
 
-    if segment.ident == inner_of {
+    if plain_name(segment) == inner_of {
         return first_generic_type(&segment.arguments)
             .map_or_else(|| (ty.clone(), false), |inner| (inner, true));
     }
 
-    if skip_over.contains(segment.ident.to_string().as_str()) {
+    if skip_over.contains(plain_name(segment).as_str()) {
         return first_generic_type(&segment.arguments).map_or_else(
             || (ty.clone(), false),
             |inner| {

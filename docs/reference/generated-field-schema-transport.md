@@ -258,8 +258,10 @@ When storing an expanded grammar as JSON, keep the `adze_vector` metadata
 and use `adze_tool::pure_rust_builder::build_parser_from_json` to regenerate
 the parser. Reconstructing the physical IR alone loses that declaration.
 An imported rule with the same spelling or shape has no implicit grant.
-Only mandatory token separators are admitted. A named struct used as a
-separator keeps its original container and may still fail AST extraction.
+Only mandatory token separators are admitted. A list with
+`trailing = true` records that too. Its container then has a second form
+that ends in the separator, which stays an unfielded child. A grammar type
+used as a separator keeps its original container.
 Nullable elements such as `Vec<Option<T>>` retain their separate physical
 representation, including zero-width `None` occurrences. Bare native
 tables and facts-only descriptors keep the physical container. Programs
