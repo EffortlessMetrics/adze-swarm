@@ -1,0 +1,218 @@
+//! Parser output as one flat table, the input of the tree builder.
+//!
+//! Child lists hold row numbers, so moving a child between parents copies one
+//! number and dropping the table frees no individual nodes.
+
+use super::ParseNode;
+use adze_ir::SymbolId;
+use std::collections::HashMap;
+use std::ops::Range;
+
+#[derive(Clone, Debug)]
+pub(crate) struct SourceNode {
+    pub(crate) symbol_id: SymbolId,
+    pub(crate) alias_symbol_id: Option<SymbolId>,
+    pub(crate) is_error: bool,
+    pub(crate) bytes: Range<usize>,
+    /// Position in [`SourceNodes::field_names`].
+    pub(crate) field: Option<usize>,
+    children: Range<usize>,
+}
+
+impl SourceNode {
+    pub(crate) fn new(symbol_id: SymbolId, bytes: Range<usize>, is_error: bool) -> Self {
+        Self {
+            symbol_id,
+            alias_symbol_id: None,
+            is_error,
+            bytes,
+            field: None,
+            children: 0..0,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct SourceNodes<'a> {
+    root: usize,
+    nodes: Vec<SourceNode>,
+    children: Vec<usize>,
+    field_names: Vec<&'a str>,
+}
+
+impl<'a> SourceNodes<'a> {
+    /// Copy a tree in preorder. `describe` returns a node and its children.
+    pub(crate) fn collect<'n, T>(
+        root: &'n T,
+        field_names: Vec<&'a str>,
+        mut describe: impl FnMut(&'n T) -> (SourceNode, &'n [T]),
+    ) -> Self {
+        let mut nodes = Vec::new();
+        let mut children: Vec<usize> = Vec::new();
+        let mut pending = vec![(root, None::<usize>)];
+        while let Some((node, slot)) = pending.pop() {
+            if let Some(child) = slot.and_then(|slot| children.get_mut(slot)) {
+                *child = nodes.len();
+            }
+            let (mut row, below) = describe(node);
+            // Reserve the parent's slots together. Each child fills in its
+            // own row on arrival, after all preceding subtrees.
+            let first = children.len();
+            row.children = first..first + below.len();
+            children.resize(row.children.end, 0);
+            nodes.push(row);
+            pending.extend(
+                below
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .map(|(index, child)| (child, Some(first + index))),
+            );
+        }
+        Self {
+            root: 0,
+            nodes,
+            children,
+            field_names,
+        }
+    }
+
+    pub(crate) fn from_parse_node(root: &'a ParseNode) -> Self {
+        let mut field_names = Vec::new();
+        let mut known = HashMap::new();
+        let mut tree = Self::collect(root, Vec::new(), |node| {
+            // Symbol 0 is the document error identity, for leaves and for
+            // error nodes that still carry recovered children (#875/#898).
+            let mut row = SourceNode::new(
+                node.symbol_id,
+                node.start_byte..node.end_byte,
+                node.symbol.0 == 0,
+            );
+            row.alias_symbol_id = node.alias_symbol_id;
+            row.field = node.field_name.as_deref().map(|name| {
+                *known.entry(name).or_insert_with(|| {
+                    field_names.push(name);
+                    field_names.len() - 1
+                })
+            });
+            (row, &node.children)
+        });
+        tree.field_names = field_names;
+        tree
+    }
+
+    /// Put `row` above the current root.
+    pub(crate) fn wrap_root(&mut self, mut row: SourceNode) {
+        row.children = self.children.len()..self.children.len() + 1;
+        self.children.push(self.root);
+        self.root = self.nodes.len();
+        self.nodes.push(row);
+    }
+
+    pub(crate) fn root(&self) -> usize {
+        self.root
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// Rows come from `root` and `children`, so they always exist.
+    pub(crate) fn node(&self, row: usize) -> Option<&SourceNode> {
+        self.nodes.get(row)
+    }
+
+    pub(crate) fn children(&self, row: usize) -> &[usize] {
+        self.node(row)
+            .and_then(|node| self.children.get(node.children.clone()))
+            .unwrap_or_default()
+    }
+
+    pub(super) fn replace_children(&mut self, row: usize, children: Vec<usize>) {
+        let first = self.children.len();
+        self.children.extend(children);
+        if let Some(node) = self.nodes.get_mut(row) {
+            node.children = first..self.children.len();
+        }
+    }
+
+    pub(crate) fn field_names(&self) -> &[&'a str] {
+        &self.field_names
+    }
+
+    pub(crate) fn field_name(&self, row: usize) -> Option<&'a str> {
+        self.field_names.get(self.node(row)?.field?).copied()
+    }
+
+    /// The position of `name` in the field names, adding it if it is new.
+    pub(super) fn field(&mut self, name: &'a str) -> usize {
+        self.field_names
+            .iter()
+            .position(|known| *known == name)
+            .unwrap_or_else(|| {
+                self.field_names.push(name);
+                self.field_names.len() - 1
+            })
+    }
+
+    pub(super) fn set_field(&mut self, row: usize, field: usize) {
+        if let Some(node) = self.nodes.get_mut(row) {
+            node.field = Some(field);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(symbol: u16, field: Option<&str>, children: Vec<ParseNode>) -> ParseNode {
+        ParseNode {
+            symbol: SymbolId(symbol),
+            symbol_id: SymbolId(symbol),
+            start_byte: 0,
+            end_byte: 1,
+            field_name: field.map(str::to_owned),
+            alias_symbol_id: None,
+            children,
+        }
+    }
+
+    fn symbols(tree: &SourceNodes<'_>, rows: &[usize]) -> Vec<u16> {
+        rows.iter()
+            .map(|&row| tree.node(row).unwrap().symbol_id.0)
+            .collect()
+    }
+
+    #[test]
+    fn test_rows_keep_order_fields_and_errors_through_edits() {
+        let inner = node(
+            2,
+            Some("a"),
+            vec![node(3, Some("b"), vec![]), node(0, None, vec![])],
+        );
+        let root = node(1, None, vec![inner, node(4, Some("a"), vec![])]);
+        let mut tree = SourceNodes::from_parse_node(&root);
+        assert_eq!(tree.len(), 5);
+        let top = tree.children(tree.root()).to_vec();
+        assert_eq!(symbols(&tree, &top), [2, 4]);
+        let below = tree.children(top[0]).to_vec();
+        assert_eq!(symbols(&tree, &below), [3, 0]);
+        assert!(tree.node(below[1]).unwrap().is_error);
+        assert!(!tree.node(below[0]).unwrap().is_error);
+        assert_eq!(tree.field_names(), ["a", "b"]);
+        assert_eq!(tree.field_name(top[1]), Some("a"));
+        assert_eq!(tree.field_name(below[1]), None);
+
+        let field = tree.field("c");
+        assert_eq!(tree.field("c"), field, "a name is added once");
+        tree.set_field(below[0], field);
+        tree.replace_children(tree.root(), vec![below[0], top[1]]);
+        tree.wrap_root(SourceNode::new(SymbolId(9), 0..1, false));
+        assert_eq!(symbols(&tree, &[tree.root()]), [9]);
+        let old_root = tree.children(tree.root()).to_vec();
+        assert_eq!(symbols(&tree, &old_root), [1]);
+        assert_eq!(symbols(&tree, tree.children(old_root[0])), [3, 4]);
+        assert_eq!(tree.field_name(below[0]), Some("c"));
+    }
+}

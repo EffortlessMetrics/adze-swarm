@@ -1372,6 +1372,7 @@ fn run_static_parse_runner_uncached(
         // These Cargo diagnostics are parsed, never streamed to a terminal.
         ("CARGO_TERM_COLOR".into(), "never".into()),
     ];
+    environment.extend(runner_build_dir::rust_version_policy());
     if let Some(build_dir) = &build_dir {
         environment.extend(build_dir.environment());
     }
@@ -1790,16 +1791,20 @@ fn parse_runner_cargo_toml(package: &str) -> Result<String> {
         format!("{{ version = \"{version}\", features = [\"serialization\", \"glr\"] }}")
     };
     let tool_dependency = if let Some((_, tool_path)) = local_workspace_dependency_paths() {
-        format!("{{ path = {} }}", scaffold_path_literal(&tool_path))
+        format!("path = {}", scaffold_path_literal(&tool_path))
     } else {
-        format!("{{ version = \"{version}\" }}")
+        format!("version = \"{version}\"")
     };
 
+    // The runner always requires a Rust parser, so leave out the C backend and
+    // the `adze-gen` command. Resolver 1 gives the build script and the runner
+    // one set of features, so Cargo compiles the packages they share once.
     Ok(format!(
         r#"[package]
 name = "{package}"
 version = "0.0.0"
 edition = "2024"
+resolver = "1"
 publish = false
 
 [dependencies]
@@ -1807,7 +1812,7 @@ adze = {adze_dependency}
 serde_json = {{ version = "1", features = ["raw_value"] }}
 
 [build-dependencies]
-adze-tool = {tool_dependency}
+adze-tool = {{ {tool_dependency}, default-features = false, features = ["pure_rust_parsers"] }}
 "#
     ))
 }
@@ -2116,6 +2121,8 @@ fn print_version() {
 mod command_tests;
 #[cfg(test)]
 mod generated_runner_argv_tests;
+#[cfg(test)]
+mod runner_manifest_tests;
 
 #[cfg(test)]
 mod tests {

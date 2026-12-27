@@ -150,15 +150,14 @@ Feature: GLR Runtime Integration
     Given a grammar with unresolved shift/reduce conflicts
     And no precedence annotations
     When I compile the grammar in GLR mode
-    Then the compiler should warn about conflicts
-    But should still generate a parser
+    Then the compiler should keep the conflicting actions
+    And should still generate a parser
     And the GLR runtime should handle conflicts via forking
 
-  Scenario: Invalid precedence levels
+  Scenario: High precedence levels
     Given a grammar with precedence level 1000
     When I compile the grammar
-    Then the compiler should warn about unusually high precedence
-    But should accept it and encode correctly
+    Then the compiler should accept it and encode correctly
 
   Scenario: Empty input
     Given any grammar

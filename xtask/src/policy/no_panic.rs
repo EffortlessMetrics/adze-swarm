@@ -1521,7 +1521,7 @@ fn toml_string_literal(s: &str) -> String {
     out
 }
 
-fn utc_today() -> jiff::civil::Date {
+pub(super) fn utc_today() -> jiff::civil::Date {
     jiff::tz::Offset::UTC
         .to_datetime(jiff::Timestamp::now())
         .date()
@@ -1538,7 +1538,7 @@ fn default_expiry() -> String {
     default_expiry_on(utc_today())
 }
 
-fn is_expired_on(expires: &str, today: jiff::civil::Date) -> bool {
+pub(super) fn is_expired_on(expires: &str, today: jiff::civil::Date) -> bool {
     match jiff::civil::Date::strptime("%Y-%m-%d", expires) {
         Ok(date) => date < today,
         Err(_) => true,

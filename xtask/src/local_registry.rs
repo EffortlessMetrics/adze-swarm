@@ -105,9 +105,14 @@ pub struct IsolatedRegistry {
 
 impl IsolatedRegistry {
     pub fn new() -> Result<Self> {
+        // Windows can report the temporary directory with a short 8.3 name such
+        // as RUNNER~1. Cargo repeats the spelling it is given, and the receipt
+        // is checked against resolved paths after this directory is gone.
+        let temp =
+            fs::canonicalize(std::env::temp_dir()).context("resolving the temporary directory")?;
         let root = tempfile::Builder::new()
             .prefix("adze-local-registry-")
-            .tempdir()
+            .tempdir_in(crate::local_release_command::plain_canonical_path(temp))
             .context("creating isolated local registry root")?;
         let cargo_home = tempfile::Builder::new()
             .prefix("adze-cargo-home-")
@@ -2387,6 +2392,16 @@ binary.write_text('installed fixture')
             .err()
             .expect("nonzero installer must fail");
         assert!(error.to_string().contains("23"), "{error:#}");
+    }
+
+    #[test]
+    fn test_registry_directories_use_their_resolved_spelling() {
+        let registry = IsolatedRegistry::new().unwrap();
+        let target = registry.target_dir.path();
+        assert_eq!(
+            crate::local_release_command::plain_canonical_path(fs::canonicalize(target).unwrap()),
+            target
+        );
     }
 
     #[test]

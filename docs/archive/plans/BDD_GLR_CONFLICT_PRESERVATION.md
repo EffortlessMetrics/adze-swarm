@@ -51,6 +51,11 @@ Conflict: In state after "if b then s1", on lookahead "else":
 
 ---
 
+> **Superseded:** scenarios 2 and 3 describe an earlier plan. When declared
+> levels or associativity decide a shift/reduce conflict, the table keeps only
+> the winning action. See the
+> [current requirement](../../specs/ADZE-SPEC-0012-glr-toolkit-product-contract.md#normative-requirements).
+
 ## Scenario 2: Preserve Conflicts with Precedence Ordering (PreferShift)
 
 **Given** a shift/reduce conflict with precedence favoring shift

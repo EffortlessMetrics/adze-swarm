@@ -18,13 +18,18 @@ include = ["Cargo.toml", "LICENSE*", "README*", "src/**"]
 all-features = true
 
 [features]
-default = ["build_parsers"]
+default = ["build_parsers", "cli"]
+# Everything `build_parsers` and `try_build_parsers` can do, including C parsers.
 build_parsers = [
-    "dep:tempfile",
+    "pure_rust_parsers",
     "dep:tree-sitter",
     "dep:tree-sitter-generate",
     "dep:cc",
 ]
+# The same functions limited to Rust parsers, without the C generator, the C
+# compiler driver or the Tree-sitter C library.
+pure_rust_parsers = ["dep:tempfile"]
+cli = ["dep:clap"] # The `adze-gen` command and the `cli` module
 no_opt = []   # compile without the optimizer for debugging
 optimize = ["adze-ir/optimize"]
 strict_docs = [] # Enable strict documentation requirements
@@ -45,7 +50,7 @@ anyhow = { workspace = true }
 thiserror = { workspace = true }
 unicode-normalization.workspace = true
 indexmap = { workspace = true }
-clap = { workspace = true }
+clap = { workspace = true, optional = true }
 glob = "0.3"
 prettyplease = "0.2"
 proc-macro2 = { workspace = true }
@@ -59,6 +64,7 @@ cc = { version = "1", optional = true }
 [[bin]]
 name = "adze-gen"
 path = "src/bin/adze.rs"
+required-features = ["cli"]
 
 [dev-dependencies]
 insta = { workspace = true }

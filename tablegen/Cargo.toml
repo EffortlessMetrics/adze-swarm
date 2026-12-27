@@ -36,7 +36,6 @@ rustc_version = "0.2.3"
 
 # Tree-sitter backends
 tree-sitter = { version = "0.25.2", optional = true }
-tree-sitter-c2rust = { version = "0.25.2", optional = true }
 
 [dev-dependencies]
 regex = { workspace = true }
@@ -56,7 +55,7 @@ harness = false
 [features]
 default = ["tree-sitter-c2rust"]
 tree-sitter-standard = ["tree-sitter"]
-tree-sitter-c2rust = ["dep:tree-sitter-c2rust"]
+tree-sitter-c2rust = [] # Selects no code here. Kept so existing feature lists resolve
 compression = [] # Feature for compression/decompression utilities
 strict_docs = [] # Feature flag for strict documentation enforcement
 strict_api = [] # Feature flag for strict API surface checking
