@@ -1584,11 +1584,8 @@ fn expand_module(
         );
     }
 
-    if let Some(scanner) = rust_scanner {
-        grammar
-            .as_object_mut()
-            .unwrap()
-            .insert(RUST_SCANNER_KEY.to_string(), json!(scanner));
+    if let (Some(scanner), Some(entries)) = (rust_scanner, grammar.as_object_mut()) {
+        entries.insert(RUST_SCANNER_KEY.to_string(), json!(scanner));
     }
 
     // Only include externals if there are any
@@ -1598,6 +1595,15 @@ fn expand_module(
             .unwrap()
             .insert("externals".to_string(), json!(externals_list));
     }
+
+    // A conflict names rules. A variant that holds an external token directly
+    // has no rule of its own to reduce.
+    for conflict in &mut conflicts_list {
+        if let Some(names) = conflict.as_array_mut() {
+            names.retain(|name| externals_list.iter().all(|token| token["name"] != *name));
+        }
+    }
+    conflicts_list.retain(|conflict| conflict.as_array().is_some_and(|names| names.len() > 1));
 
     // Only include conflicts if generated wrapper variants need them.
     if !conflicts_list.is_empty() {

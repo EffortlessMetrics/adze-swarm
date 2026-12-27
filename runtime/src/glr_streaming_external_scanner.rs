@@ -217,7 +217,7 @@ pub fn make_generated_external_streaming_scanner<'a>(
 mod tests {
     use super::*;
     use crate::lex::TsLexer;
-    use crate::pure_parser::{ExternalScanner, SyncPtr, TSParseAction, TSRule};
+    use crate::pure_parser::{ExternalScanner, TSParseAction, TSRule};
     use core::ffi::c_void;
     use core::ptr;
 
@@ -403,7 +403,6 @@ mod tests {
 
     #[test]
     fn test_branch_scanner_fork_clone_reject_leaves_other_unchanged() {
-        use adze_glr_core::driver::BranchExternalScanner as _;
         let language = stateful_language();
         let mut scanner = GeneratedExternalStreamingScanner::new(&language);
         let mode = LexMode {

@@ -40,12 +40,16 @@ impl<'a> ScanCursor<'a> {
 
     /// Byte offset of the cursor from the start of its line.
     fn line_prefix(&self) -> &'a [u8] {
-        let before = &self.input[..self.position];
-        let start = before
-            .iter()
-            .rposition(|&byte| byte == b'\n')
-            .map_or(0, |newline| newline + 1);
-        &before[start..]
+        let before = self.input.get(..self.position).unwrap_or_default();
+        before
+            .rsplit(|&byte| byte == b'\n')
+            .next()
+            .unwrap_or_default()
+    }
+
+    /// Source from the cursor on.
+    fn rest(&self) -> &'a [u8] {
+        self.input.get(self.position..).unwrap_or_default()
     }
 
     /// Token range. Padding skipped after the marked end is not part of it.
@@ -291,7 +295,7 @@ pub mod hooks {
 
     impl Bridge<'_> {
         fn read(&mut self) {
-            self.lexer.lookahead = decode(&self.cursor.input[self.cursor.position..]).0;
+            self.lexer.lookahead = decode(self.cursor.rest()).0;
         }
     }
 
@@ -299,7 +303,7 @@ pub mod hooks {
         // SAFETY: the scanner passes back the lexer from `scan_c`, which is
         // the first field of a live `Bridge`.
         let bridge = unsafe { &mut *lexer.cast::<Bridge<'_>>() };
-        let width = decode(&bridge.cursor.input[bridge.cursor.position..]).1;
+        let width = decode(bridge.cursor.rest()).1;
         bridge.cursor.step(width, skip);
         bridge.read();
     }
