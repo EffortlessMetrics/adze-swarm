@@ -75,64 +75,6 @@ fn visible_limit(
         .map(|(_, _, raw)| raw)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::host_with;
-
-    #[test]
-    fn cgroup_root_is_visible_but_unknown_or_unreachable_memberships_stay_null() {
-        let probe = |membership: &str| {
-            host_with(|p| {
-                Some(
-                    match p {
-                        "/proc/self/cgroup" => membership,
-                        "/sys/fs/cgroup/memory.max" => "max",
-                        "/sys/fs/cgroup/cpu.max" => "200000 100000",
-                        _ => return None,
-                    }
-                    .to_owned(),
-                )
-            })
-        };
-        let root = probe("0::/");
-        assert_eq!(root["cgroup_memory_max"], "max");
-        assert_eq!(root["cgroup_cpu_max"], "200000 100000");
-        assert_eq!(probe("0::/child")["cgroup_cpu_max"], "200000 100000");
-        for invalid in ["0::/../outside", "1:cpu:/v1", "0::relative", ""] {
-            let host = probe(invalid);
-            assert!(host["cgroup_memory_max"].is_null());
-            assert!(host["cgroup_cpu_max"].is_null());
-        }
-    }
-
-    #[test]
-    fn host_includes_visible_cgroup_limits_without_persisting_the_group_name() {
-        let probe = |bytes: &str| {
-            host_with(|path| {
-                Some(
-                    match path {
-                        "/proc/self/cgroup" => "1:cpu:/v1\n0::/group/session.scope",
-                        "/sys/fs/cgroup/group/session.scope/memory.max" => bytes,
-                        "/sys/fs/cgroup/group/session.scope/cpu.max" => "10000 10000",
-                        "/sys/fs/cgroup/group/memory.max" => "8589934592",
-                        "/sys/fs/cgroup/group/cpu.max" => "150000 200000",
-                        "/sys/fs/cgroup/cpu.max" => "max 100000",
-                        _ => return None,
-                    }
-                    .to_owned(),
-                )
-            })
-        };
-        let first = probe("4294967296");
-        assert_eq!(first["cgroup_memory_max"], "4294967296");
-        assert_eq!(first["cgroup_cpu_max"], "150000 200000");
-        assert!(!first.to_string().contains("session.scope"));
-        let second = probe("max");
-        assert_eq!(second["cgroup_memory_max"], "8589934592");
-        assert_ne!(first, second);
-    }
-}
-
 impl Profile {
     pub(super) fn name(self) -> &'static str {
         match self {
@@ -266,5 +208,63 @@ impl Profile {
                 })
             }))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::host_with;
+
+    #[test]
+    fn cgroup_root_is_visible_but_unknown_or_unreachable_memberships_stay_null() {
+        let probe = |membership: &str| {
+            host_with(|p| {
+                Some(
+                    match p {
+                        "/proc/self/cgroup" => membership,
+                        "/sys/fs/cgroup/memory.max" => "max",
+                        "/sys/fs/cgroup/cpu.max" => "200000 100000",
+                        _ => return None,
+                    }
+                    .to_owned(),
+                )
+            })
+        };
+        let root = probe("0::/");
+        assert_eq!(root["cgroup_memory_max"], "max");
+        assert_eq!(root["cgroup_cpu_max"], "200000 100000");
+        assert_eq!(probe("0::/child")["cgroup_cpu_max"], "200000 100000");
+        for invalid in ["0::/../outside", "1:cpu:/v1", "0::relative", ""] {
+            let host = probe(invalid);
+            assert!(host["cgroup_memory_max"].is_null());
+            assert!(host["cgroup_cpu_max"].is_null());
+        }
+    }
+
+    #[test]
+    fn host_includes_visible_cgroup_limits_without_persisting_the_group_name() {
+        let probe = |bytes: &str| {
+            host_with(|path| {
+                Some(
+                    match path {
+                        "/proc/self/cgroup" => "1:cpu:/v1\n0::/group/session.scope",
+                        "/sys/fs/cgroup/group/session.scope/memory.max" => bytes,
+                        "/sys/fs/cgroup/group/session.scope/cpu.max" => "10000 10000",
+                        "/sys/fs/cgroup/group/memory.max" => "8589934592",
+                        "/sys/fs/cgroup/group/cpu.max" => "150000 200000",
+                        "/sys/fs/cgroup/cpu.max" => "max 100000",
+                        _ => return None,
+                    }
+                    .to_owned(),
+                )
+            })
+        };
+        let first = probe("4294967296");
+        assert_eq!(first["cgroup_memory_max"], "4294967296");
+        assert_eq!(first["cgroup_cpu_max"], "150000 200000");
+        assert!(!first.to_string().contains("session.scope"));
+        let second = probe("max");
+        assert_eq!(second["cgroup_memory_max"], "8589934592");
+        assert_ne!(first, second);
     }
 }
