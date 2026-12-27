@@ -41,6 +41,8 @@ pub mod reduce_reduce;
 pub mod regex_grammar;
 pub mod repetitions;
 pub mod right_associative_power;
+#[cfg(feature = "pure-rust")]
+pub mod scanned_outline;
 pub mod shared_literals;
 pub mod streaming_lex_modes;
 pub mod test_precedence;

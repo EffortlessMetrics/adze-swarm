@@ -378,12 +378,12 @@ impl Tree {
         self.language.as_ref()
     }
 
-    /// Apply an edit to this tree.
+    /// Record an edit.
+    ///
+    /// Nodes keep their positions, and [`Parser::parse`] reads the whole
+    /// source again.
     pub fn edit(&mut self, edit: &InputEdit) {
-        let core_edit = CoreEdit::from(edit.clone());
-        // Store the edit for later incremental parsing
-        // Note: parser_v4::Tree doesn't have apply_edit, edits are tracked separately
-        self.last_edit = Some(core_edit);
+        self.last_edit = Some(CoreEdit::from(edit.clone()));
     }
 
     /// Get the root node of this tree.
