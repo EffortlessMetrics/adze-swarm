@@ -1,4 +1,7 @@
-//! GLR (Generalized LR) Parser Implementation
+//! Legacy GLR parser for direct and incremental callers.
+//!
+//! Generated `parse()` and `parse_document()` use `adze_glr_core::Driver`
+//! instead.
 //!
 //! This module implements a GLR parser that can handle ambiguous grammars by maintaining
 //! multiple parse stacks simultaneously. When the parser encounters a shift/reduce or
@@ -152,6 +155,8 @@ mod reductions;
 #[path = "glr_parser/telemetry.rs"]
 mod telemetry;
 
+#[cfg(all(feature = "glr", feature = "pure-rust"))]
+pub(crate) use ambiguity::compare_subtrees;
 pub use ambiguity::{AlternativeSummary, AmbiguitySummary, SelectionReason};
 pub(crate) use ambiguity::{
     canonicalize_alternative_entries, canonicalize_alternatives, subtree_node_count,

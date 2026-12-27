@@ -153,8 +153,13 @@ jobs:
         with:
           tool: cargo-nextest
       
+      # Some tests build a consumer crate with --offline. Its dependencies can
+      # be ones that this job's own build does not download.
+      - name: Fetch workspace dependencies
+        run: cargo fetch --locked
+
       - name: Run tests with nextest
-        run: cargo nextest run --workspace ${{ matrix.features }}
+        run: cargo nextest run --workspace --no-fail-fast ${{ matrix.features }}
       
       - name: Run doctests
         run: cargo test --doc --workspace ${{ matrix.features }}
@@ -197,6 +202,11 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       
+      # Some tests build a consumer crate with --offline. Its dependencies can
+      # be ones that this job's own build does not download.
+      - name: Fetch workspace dependencies
+        run: cargo fetch --locked
+
       - name: Install Tree-sitter development libraries
         run: |
           sudo apt-get update
@@ -267,6 +277,11 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       
+      # Some tests build a consumer crate with --offline. Its dependencies can
+      # be ones that this job's own build does not download.
+      - name: Fetch workspace dependencies
+        run: cargo fetch --locked
+
       - name: Run tests in release mode
         # Doctests run first; see matrix-smoke.
         run: |
@@ -646,6 +661,11 @@ jobs:
         with:
           tool: cargo-hack
       
+      # Some tests build a consumer crate with --offline. Its dependencies can
+      # be ones that this job's own build does not download.
+      - name: Fetch workspace dependencies
+        run: cargo fetch --locked
+
       - name: Test each feature (adze)
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_full_ci }}
         run: |
@@ -910,6 +930,11 @@ jobs:
         with:
           tool: cargo-llvm-cov
       
+      # Some tests build a consumer crate with --offline. Its dependencies can
+      # be ones that this job's own build does not download.
+      - name: Fetch workspace dependencies
+        run: cargo fetch --locked
+
       - name: Generate coverage
         run: cargo llvm-cov --workspace --all-features --lcov --output-path lcov.info
       
@@ -1184,6 +1209,11 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: just
+      # Some tests build a consumer crate with --offline. Its dependencies can
+      # be ones that this job's own build does not download.
+      - name: Fetch workspace dependencies
+        run: cargo fetch --locked
+
       - name: Run ci-supported lane
         run: just ci-supported
 
