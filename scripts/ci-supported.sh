@@ -43,6 +43,21 @@ test_args=(--test-threads="$RUST_TEST_THREADS" --quiet)
 # Keep executed-test accounting shared with the individual product canaries.
 source "$(dirname "${BASH_SOURCE[0]}")/lib/required-test-output.sh"
 
+# Cargo starts each test binary through run-test-shard.sh. The setting is an
+# argument, so builds that the tests start themselves don't inherit it. Native
+# Windows Cargo can't start a script, hence the explicit Bash.
+runner_args=()
+use_test_runner() {
+  local host bash_path="$BASH" runner="$PWD/scripts/lib/run-test-shard.sh"
+  if command -v cygpath >/dev/null; then
+    bash_path="$(cygpath -m "$bash_path")"
+    runner="$(cygpath -m "$runner")"
+  fi
+  host="$(rustc -vV | sed -n 's/^host: //p')"
+  runner_args=(--config "target.$host.runner=['$bash_path', '$runner']")
+  export ADZE_TEST_SHARD="$part"
+}
+
 run_checks() {
   ./scripts/fmt-workspace.sh --check "${supported_crate_paths[@]}"
 
@@ -68,7 +83,7 @@ run_checks() {
 
 run_tests() {
   set +e
-  supported_output="$(cargo test "${supported_crates[@]}" --lib --tests --bins -- "${test_args[@]}" 2>&1)"
+  supported_output="$(cargo test "${runner_args[@]}" "${supported_crates[@]}" --lib --tests --bins -- "${test_args[@]}" 2>&1)"
   supported_status=$?
   set -e
   printf '%s\n' "$supported_output"
@@ -104,7 +119,7 @@ run_listed_tests() {
     exit 1
   fi
   set +e
-  output="$(ADZE_TEST_RUN="$run" cargo test --locked "$@" "${targets[@]}" -- "${test_args[@]}" 2>&1)"
+  output="$(ADZE_TEST_RUN="$run" cargo test --locked "${runner_args[@]}" "$@" "${targets[@]}" -- "${test_args[@]}" 2>&1)"
   status=$?
   set -e
   printf '%s\n' "$output"
@@ -173,16 +188,12 @@ if [[ "$part" == tests-features ]]; then
   run_example_tests
   run_macro_reference_test
 fi
-if [[ "$part" == tests-* ]]; then
-  host="$(rustc -vV | sed -n 's/^host: //p')"
-  runner="CARGO_TARGET_$(tr 'a-z-' 'A-Z_' <<<"$host")_RUNNER"
-  export ADZE_TEST_SHARD="$part"
-  export "$runner=$PWD/scripts/lib/run-test-shard.sh"
-fi
 if [[ "$part" == all || "$part" == tests-tool || "$part" == tests-core ]]; then
+  use_test_runner
   run_tests
 fi
 if [[ "$part" == tests-features ]]; then
+  use_test_runner
   run_feature_tests
 fi
 if [[ "$part" == all || "$part" == checks ]]; then

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Cargo runs this in place of each test binary when ci-supported.sh runs
-# one shard. Every shard builds the same packages, so features unify as in
-# an unsharded run, and only the owning shard starts the binary.
+# Cargo runs this in place of each test binary that ci-supported.sh builds.
+# Every shard builds the same packages, so features unify as in an unsharded
+# run (`all`), and only the owning shard starts the binary.
 # `tests-core` is defined as everything outside `tests-tool`, so a new
 # package cannot fall between the shards.
 #
@@ -12,8 +12,10 @@ set -euo pipefail
 
 shard="${ADZE_TEST_SHARD:?}"
 package="${CARGO_PKG_NAME:?}"
-binary="${1##*/}"
-target="${binary%-*}"
+binary="${1//\\//}"
+binary="${binary##*/}"
+target="${binary%.exe}"
+target="${target%-*}"
 # Library and binary targets have no file of their own under tests/.
 test_file=false
 if [[ -e "tests/$target.rs" || -e "tests/$target/main.rs" ]]; then test_file=true; fi
@@ -23,6 +25,7 @@ listed_run="$(awk -v package="$package" -v target="$target" \
   '$1 == package && $2 == target { print $3 }' "$list")"
 
 case "$shard" in
+  all) owned=true ;;
   tests-tool) [[ "$package" == adze-tool ]] && owned=true || owned=false ;;
   tests-core) [[ "$package" != adze-tool ]] && owned=true || owned=false ;;
   tests-features)
@@ -36,11 +39,7 @@ if [[ "$owned" == false ]]; then
   exit 0
 fi
 
-# Tests start their own Cargo builds, which must run every test binary.
 unset ADZE_TEST_SHARD ADZE_TEST_RUN
-for name in $(compgen -e | grep -E '^CARGO_TARGET_.*_RUNNER$' || true); do
-  unset "$name"
-done
 if [[ "$test_file" == false || ( -n "$listed_run" && "$shard" != tests-features ) ]]; then
   exec "$@"
 fi

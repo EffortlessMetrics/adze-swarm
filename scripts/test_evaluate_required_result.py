@@ -1054,14 +1054,13 @@ class WorkflowWiring(unittest.TestCase):
         script = (ROOT / "scripts/ci-supported.sh").read_text(encoding="utf-8")
         packages = re.findall(r"^  -p (\S+)$", script, re.M)
         self.assertIn("adze-tool", packages)
-        runner = "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER"
         shard = ROOT / "scripts/lib/run-test-shard.sh"
 
         def run(part: str, package: str) -> subprocess.CompletedProcess[str]:
-            # The stand-in test binary reports what a nested Cargo would see.
+            # The stand-in test binary reports what a test would see.
             return subprocess.run(
-                [shard, "bash", "-c", f'echo "ran ${{ADZE_TEST_SHARD-unset}} ${{{runner}-unset}} $1"; exit 7', "_", "--quiet"],
-                env={**os.environ, "ADZE_TEST_SHARD": part, "CARGO_PKG_NAME": package, runner: str(shard)},
+                [shard, "bash", "-c", 'echo "ran ${ADZE_TEST_SHARD-unset} $1"; exit 7', "_", "--quiet"],
+                env={**os.environ, "ADZE_TEST_SHARD": part, "CARGO_PKG_NAME": package},
                 capture_output=True, text=True)
 
         for package in [*packages, "a-package-added-later"]:
@@ -1069,7 +1068,7 @@ class WorkflowWiring(unittest.TestCase):
                 results = [run(part, package) for part in ("tests-tool", "tests-core")]
                 self.assertEqual([0, 7], sorted(result.returncode for result in results))
                 ran = next(result for result in results if result.returncode == 7)
-                self.assertEqual("ran unset unset --quiet\n", ran.stdout)
+                self.assertEqual("ran unset --quiet\n", ran.stdout)
         self.assertEqual(2, run("tests-other", "adze").returncode)
 
     def test_every_core_test_file_executes_or_names_the_run_that_does(self) -> None:
@@ -1118,6 +1117,7 @@ class WorkflowWiring(unittest.TestCase):
 
             self.assertEqual(0, run("tests-core", "written_later", 3))
             self.assertEqual(1, run("tests-core", "written_later", 0))
+            self.assertEqual(1, run("all", "written_later", 0))
             self.assertEqual(0, run("tests-core", "dynamic_precedence", 0))
             self.assertEqual(0, run("tests-core", "adze", 0))
             self.assertEqual(0, run("tests-features", "dynamic_precedence", 3))
