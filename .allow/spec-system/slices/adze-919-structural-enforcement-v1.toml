@@ -1,0 +1,31 @@
+schema_version = "2.0"
+id = "adze.slice.919.structural-enforcement.v1"
+generation = 1
+source_issue = "issue:919"
+design_reference = "ADZE-SPEC-0003#canonical-parse-product"
+change_class = "spec_or_policy_change"
+claim_boundary = "Fail the Source of Truth job on the structural codes that the rehearsal shows failing and clearing, and on a missing or partial comparison. Print every other finding as advisory, including overlapping seams until a pull request check reports them."
+non_goals = ["No change to required pull request checks, the merge queue, the pinned profile mode, the native registry checks, parser behavior, support tiers or release authority."]
+return_conditions = ["Replay the enforcement tests and the rule rehearsal when the pin, report format, case list or CI job changes."]
+owned_seams = ["scripts/enforce_spec_system.py", "scripts/test_enforce_spec_system.py"]
+shared_seams = [
+    "docs/reference/SPEC_SYSTEM.md",
+    "policy/ci-lane-whitelist.toml",
+    ".github/workflows/ci-policy.yml",
+    "docs/reference/GOVERNANCE_PARITY_0.10.0.md",
+    "docs/ci/inventory.md",
+]
+forbidden_seams = ["runtime", "tool", "tablegen", ".adze/goals", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0003#canonical-parse-product"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

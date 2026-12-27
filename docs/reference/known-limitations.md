@@ -58,7 +58,8 @@ with typed extraction.
   the [selected parse and ambiguity summaries](../tutorials/glr-quickstart.md).
   A query over the selected tree sees only that choice.
 - **Edits.** Incremental parsing is **Experimental** and can reparse the
-  entire input. Check `last_parse_status()` on `IncrementalGLRParser` or
+  entire input. Grammars with an external scanner always do. Both parsers
+  below reuse part of the previous result after most edits. Check `last_parse_status()` on `IncrementalGLRParser` or
   `pure_incremental::IncrementalParser` for fallback and invalidation ranges.
   When you [handle a fallback](../how-to/incremental-parsing.md#handling-fallback),
   allow for the cost of a full parse.

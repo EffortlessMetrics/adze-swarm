@@ -5,7 +5,7 @@ use super::TsLexer;
 use crate::pure_parser::{TSLanguage, TSLexState};
 use core::ffi::c_void;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LexContext {
     /// Compatibility entry point with a full-symbol rather than terminal domain.
     #[cfg(all(feature = "pure-rust", feature = "glr"))]
@@ -166,6 +166,7 @@ pub(crate) fn lex_once(
         data: &mut backing as *mut _ as *mut c_void,
     };
 
+    super::lookahead::reset();
     // SAFETY: `lex_fn` is the generated language lexer. `ts_lexer` uses the
     // same `TsLexer` ABI layout that generated lexers expect.
     let ok = unsafe { lex_fn(&mut ts_lexer as *mut _ as *mut c_void, lex_mode) };

@@ -1,4 +1,4 @@
-//! Replace one number in a sum. Widening the number needs a full reparse.
+//! Replace one number in a sum. Widening the number moves every later token.
 
 #[path = "support/arithmetic.rs"]
 mod arithmetic;
@@ -26,7 +26,7 @@ fn arithmetic_edits(c: &mut Criterion) {
             2 * (size / 2),
             "999",
             Some(BenchmarkId::new("initial_parse", size)),
-            ("widen_fallback", size),
+            ("widen", size),
         );
     }
     group.finish();
@@ -42,7 +42,7 @@ fn arithmetic_edits(c: &mut Criterion) {
             2 * index,
             "999",
             None,
-            ("widen_fallback", label),
+            ("widen", label),
         );
     }
     locations.finish();
