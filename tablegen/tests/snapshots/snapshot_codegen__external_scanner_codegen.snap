@@ -231,9 +231,13 @@ expression: formatted
          let end = start + EXTERNAL_TOKEN_COUNT ;
          EXTERNAL_SCANNER_STATES [start .. end] . to_vec ()
     }
+     static EXTERNAL_SCANNER_RESULT_SYMBOLS : & [u16] = & [0u16 , 2u16 , 3u16 , 4u16] ;
+     unsafe extern "C" fn __adze_scanner_create () -> * mut :: core :: ffi :: c_void {
+         adze :: __private :: scanner_hooks :: create_registered ("indented" , 3usize)
+    }
      pub static LANGUAGE : TSLanguage = TSLanguage {
          version : TREE_SITTER_LANGUAGE_VERSION , symbol_count : 6u32 , alias_count : 0u32 , token_count : 2u32 , external_token_count : 3u32 , state_count : 5u32 , large_state_count : 5u32 , production_id_count : 1u32 , field_count : 0u32 , max_alias_sequence_length : 0u16 , production_id_map : PRODUCTION_ID_MAP . as_ptr () , parse_table : PARSE_TABLE . as_ptr () , small_parse_table : SMALL_PARSE_TABLE . as_ptr () , small_parse_table_map : SMALL_PARSE_TABLE_MAP . as_ptr () , parse_actions : PARSE_ACTIONS . as_ptr () , symbol_names : SYMBOL_NAME_PTRS . as_ptr () as * const * const u8 , field_names : FIELD_NAME_PTRS . as_ptr () as * const * const u8 , field_map_slices : FIELD_MAP_SLICES . as_ptr () , field_map_entries : FIELD_MAP_ENTRIES . as_ptr () , symbol_metadata : SYMBOL_METADATA . as_ptr () , public_symbol_map : PUBLIC_SYMBOL_MAP . as_ptr () , alias_map : std :: ptr :: null () , alias_sequences : std :: ptr :: null :: < u16 > () , lex_modes : LEX_MODES . as_ptr () , lex_fn : Some (lexer_fn) , keyword_lex_fn : None , keyword_capture_token : 0u16 , external_scanner : ExternalScanner {
-             states : EXTERNAL_SCANNER_STATES . as_ptr () as * const u8 , symbol_map : EXTERNAL_SCANNER_SYMBOL_MAP . as_ptr () , create : None , destroy : None , scan : None , serialize : None , deserialize : None ,
+             states : EXTERNAL_SCANNER_STATES . as_ptr () as * const u8 , symbol_map : EXTERNAL_SCANNER_RESULT_SYMBOLS . as_ptr () , create : Some (__adze_scanner_create) , destroy : Some (adze :: __private :: scanner_hooks :: destroy_rust) , scan : Some (adze :: __private :: scanner_hooks :: scan_rust) , serialize : Some (adze :: __private :: scanner_hooks :: serialize_rust) , deserialize : Some (adze :: __private :: scanner_hooks :: deserialize_rust) ,
         }
          , primary_state_ids : PRIMARY_STATE_IDS . as_ptr () , production_lhs_index : PRODUCTION_LHS_INDEX . as_ptr () , production_count : 1u16 , eof_symbol : 0 , rules : TS_RULES . as_ptr () , rule_count : TS_RULES . len () as u16 ,
     }
