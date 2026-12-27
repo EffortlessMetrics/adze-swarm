@@ -5,8 +5,8 @@ use super::*;
 mod node_matching;
 mod spans;
 
+pub(super) use node_matching::attach_related_nodes;
 pub(in crate::document) use node_matching::is_error_parse_node;
-use node_matching::related_nodes_for_diagnostic;
 use spans::first_error_record;
 
 pub(super) fn build_diagnostics(
@@ -50,10 +50,4 @@ pub(super) fn build_diagnostics(
         related_nodes: Vec::new(),
         message: format!("parser recorded {error_count} recovery/error event(s)"),
     }]
-}
-
-pub(super) fn attach_related_nodes(tree: &SyntaxTree, diagnostics: &mut [ParseDiagnostic]) {
-    for diagnostic in diagnostics {
-        diagnostic.related_nodes = related_nodes_for_diagnostic(tree, diagnostic);
-    }
 }

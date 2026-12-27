@@ -19,7 +19,7 @@ use tree_sitter::TreeCursor;
 use tree_sitter_runtime_c2rust::TreeCursor;
 
 #[cfg(feature = "serialization")]
-use serde_json::{Value, json};
+use serde_json::Value;
 
 mod position {
     pub(super) fn to_usize_pos(value: u32) -> usize {
@@ -157,6 +157,58 @@ impl SExpr {
     }
 }
 
+/// Maximum nesting accepted where a value is read or written recursively.
+///
+/// Derived serialization and formatting use several call frames per level,
+/// so this is lower than the decoder's `MAX_BINARY_TREE_DEPTH`. Indented
+/// JSON also grows with the square of the depth.
+const MAX_NESTED_OUTPUT_DEPTH: usize = 1024;
+
+/// Refuse a tree that recursive serialization could not write safely.
+#[cfg(feature = "pure-rust")]
+fn check_nested_output_depth(root: &Node) -> Result<(), serde_json::Error> {
+    let mut pending = vec![(root, 1usize)];
+    while let Some((node, depth)) = pending.pop() {
+        if depth > MAX_NESTED_OUTPUT_DEPTH {
+            return Err(serde::ser::Error::custom(format!(
+                "tree nests deeper than {MAX_NESTED_OUTPUT_DEPTH} levels"
+            )));
+        }
+        pending.extend(node.children().iter().map(|child| (child, depth + 1)));
+    }
+    Ok(())
+}
+
+/// Build an owned value from the leaves up without using the call stack for
+/// tree depth. `keep` selects the nodes that belong in the output.
+fn build_nested<'tree, T>(
+    root: &'tree crate::pure_parser::ParsedNode,
+    keep: impl Fn(&crate::pure_parser::ParsedNode) -> bool,
+    mut build: impl FnMut(&'tree crate::pure_parser::ParsedNode, Vec<T>) -> T,
+) -> T {
+    let mut open = Vec::new();
+    let mut node = root;
+    let mut siblings = node.children().iter();
+    let mut outputs = Vec::new();
+    loop {
+        if let Some(child) = siblings.next() {
+            if keep(child) {
+                open.push((node, siblings, outputs));
+                node = child;
+                siblings = child.children().iter();
+                outputs = Vec::new();
+            }
+            continue;
+        }
+        let output = build(node, outputs);
+        let Some(parent) = open.pop() else {
+            return output;
+        };
+        (node, siblings, outputs) = parent;
+        outputs.push(output);
+    }
+}
+
 fn write_canonical_atom(atom: &str, output: &mut impl std::fmt::Write) -> std::fmt::Result {
     if is_bare_atom(atom) {
         output.write_str(atom)
@@ -227,15 +279,23 @@ impl std::fmt::Display for SExpr {
 }
 
 /// Parse a single S-expression from a string.
+///
+/// Lists may nest at most 1,024 levels, because an [`SExpr`] is formatted
+/// and dropped recursively. Deeper input returns an error.
 pub fn parse_sexpr(input: &str) -> Result<SExpr, String> {
     struct Parser<'a> {
         input: &'a str,
         offset: usize,
+        depth: usize,
     }
 
     impl<'a> Parser<'a> {
         fn new(input: &'a str) -> Self {
-            Self { input, offset: 0 }
+            Self {
+                input,
+                offset: 0,
+                depth: 0,
+            }
         }
 
         fn parse(mut self) -> Result<SExpr, String> {
@@ -263,6 +323,13 @@ pub fn parse_sexpr(input: &str) -> Result<SExpr, String> {
         }
 
         fn parse_list(&mut self) -> Result<SExpr, String> {
+            if self.depth >= MAX_NESTED_OUTPUT_DEPTH {
+                return Err(format!(
+                    "lists nest deeper than {MAX_NESTED_OUTPUT_DEPTH} levels at byte {}",
+                    self.offset
+                ));
+            }
+            self.depth += 1;
             self.consume_char();
             let mut items = Vec::new();
 
@@ -271,6 +338,7 @@ pub fn parse_sexpr(input: &str) -> Result<SExpr, String> {
                 match self.peek_char() {
                     Some(')') => {
                         self.consume_char();
+                        self.depth -= 1;
                         return Ok(SExpr::List(items));
                     }
                     Some(_) => items.push(self.parse_expr()?),
@@ -379,8 +447,14 @@ impl<'a> TreeSerializer<'a> {
         self
     }
 
-    /// Serialize a tree to JSON
+    /// Serialize a tree to indented JSON.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a pure-Rust tree nested deeper than 1,024 levels.
     pub fn serialize_tree(&self, tree: &Tree) -> Result<String, serde_json::Error> {
+        #[cfg(feature = "pure-rust")]
+        check_nested_output_depth(&tree.root)?;
         #[cfg(feature = "pure-rust")]
         let root = self.serialize_node(&tree.root);
         #[cfg(not(feature = "pure-rust"))]
@@ -388,41 +462,39 @@ impl<'a> TreeSerializer<'a> {
         serde_json::to_string_pretty(&root)
     }
 
-    /// Serialize a single node
+    /// Serialize a single node and its descendants.
+    ///
+    /// Building the value does not use the call stack for tree depth. The
+    /// returned value still drops recursively.
     #[cfg(feature = "pure-rust")]
     pub fn serialize_node(&self, node: &Node) -> SerializedNode {
-        let mut serialized = SerializedNode {
-            kind: node.kind().to_string(),
-            is_named: node.is_named,
-            field_name: serialized_field_name(node),
-            start_position: (
-                position::to_usize_pos(node.start_point.row),
-                position::to_usize_pos(node.start_point.column),
-            ),
-            end_position: (
-                position::to_usize_pos(node.end_point.row),
-                position::to_usize_pos(node.end_point.column),
-            ),
-            start_byte: node.start_byte,
-            end_byte: node.end_byte,
-            text: None,
-            children: Vec::new(),
-            is_error: node.is_error,
-            is_missing: node.is_missing,
-        };
-
-        // Add text for leaf nodes
-        if node.children.is_empty() {
-            let text = text::leaf_text(self.source, node.start_byte, node.end_byte);
-            serialized.text = Some(text::truncate(&text, self.max_text_length));
-        }
-
-        // Serialize children
-        for child in &node.children {
-            serialized.children.push(self.serialize_node(child));
-        }
-
-        serialized
+        build_nested(
+            node,
+            |_| true,
+            |node, children| SerializedNode {
+                kind: node.kind().to_string(),
+                is_named: node.is_named,
+                field_name: serialized_field_name(node),
+                start_position: (
+                    position::to_usize_pos(node.start_point.row),
+                    position::to_usize_pos(node.start_point.column),
+                ),
+                end_position: (
+                    position::to_usize_pos(node.end_point.row),
+                    position::to_usize_pos(node.end_point.column),
+                ),
+                start_byte: node.start_byte,
+                end_byte: node.end_byte,
+                // Only leaves carry text.
+                text: children.is_empty().then(|| {
+                    let text = text::leaf_text(self.source, node.start_byte, node.end_byte);
+                    text::truncate(&text, self.max_text_length)
+                }),
+                children,
+                is_error: node.is_error,
+                is_missing: node.is_missing,
+            },
+        )
     }
 
     #[cfg(not(feature = "pure-rust"))]
@@ -501,8 +573,14 @@ impl<'a> CompactSerializer<'a> {
         Self { source }
     }
 
+    /// Serialize the named nodes of a tree to compact JSON.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a tree nested deeper than 1,024 levels.
     #[cfg(feature = "pure-rust")]
     pub fn serialize_tree(&self, tree: &Tree) -> Result<String, serde_json::Error> {
+        check_nested_output_depth(tree.root_node())?;
         let root = self.serialize_node(tree.root_node());
         serde_json::to_string(&root)
     }
@@ -516,37 +594,24 @@ impl<'a> CompactSerializer<'a> {
 
     #[cfg(feature = "pure-rust")]
     fn serialize_node(&self, node: &Node) -> CompactNode {
-        let mut compact = CompactNode {
-            kind: node.kind().to_string(),
-            start: Some(node.start_byte),
-            end: Some(node.end_byte),
-            field: serialized_field_name(node),
-            children: Vec::new(),
-            text: None,
-        };
-
-        if node.child_count() == 0 {
-            compact.text = node.utf8_text(self.source).ok().map(|s| s.to_string());
-            // Don't include position for leaf nodes to save space
-            compact.start = None;
-            compact.end = None;
-        } else {
-            let mut cursor = node.walk();
-            if cursor.goto_first_child() {
-                loop {
-                    let child = cursor.node();
-                    if child.is_named {
-                        compact.children.push(self.serialize_node(child));
-                    }
-
-                    if !cursor.goto_next_sibling() {
-                        break;
-                    }
+        build_nested(
+            node,
+            |child| child.is_named,
+            |node, children| {
+                let is_leaf = node.child_count() == 0;
+                CompactNode {
+                    kind: node.kind().to_string(),
+                    // Don't include position for leaf nodes to save space
+                    start: (!is_leaf).then_some(node.start_byte),
+                    end: (!is_leaf).then_some(node.end_byte),
+                    field: serialized_field_name(node),
+                    children,
+                    text: is_leaf
+                        .then(|| node.utf8_text(self.source).ok().map(str::to_string))
+                        .flatten(),
                 }
-            }
-        }
-
-        compact
+            },
+        )
     }
 
     #[cfg(not(feature = "pure-rust"))]
@@ -618,47 +683,51 @@ impl<'a> SExpressionSerializer<'a> {
     #[cfg(feature = "pure-rust")]
     fn serialize_node(&self, node: &Node) -> String {
         let mut result = String::new();
+        // One iterator per open list, so tree depth stays off the call stack.
+        let mut open = Vec::new();
+        self.open_node(node, &mut result, &mut open);
+        while let Some(children) = open.last_mut() {
+            let Some(child) = children.next() else {
+                result.push(')');
+                open.pop();
+                continue;
+            };
+            result.push(' ');
+            if let Some(field_name) = serialized_field_name(child) {
+                result.push_str(&field_name);
+                result.push_str(": ");
+            }
+            self.open_node(child, &mut result, &mut open);
+        }
+        result
+    }
 
+    /// Write a leaf in full, or the head of a list and leave it open.
+    #[cfg(feature = "pure-rust")]
+    fn open_node<'tree>(
+        &self,
+        node: &'tree Node,
+        result: &mut String,
+        open: &mut Vec<std::slice::Iter<'tree, Node>>,
+    ) {
         if node.child_count() == 0 {
-            // Leaf node
             if let Ok(text) = node.utf8_text(self.source) {
                 result.push_str(&quoted_atom(text));
             }
-        } else {
-            // Internal node
-            result.push('(');
-            result.push_str(node.kind());
-
-            if self.include_positions {
-                result.push_str(&format!(
-                    " [{},{}-{},{}]",
-                    node.start_point.row,
-                    node.start_point.column,
-                    node.end_point.row,
-                    node.end_point.column
-                ));
-            }
-
-            let mut cursor = node.walk();
-            if cursor.goto_first_child() {
-                loop {
-                    result.push(' ');
-                    if let Some(field_name) = serialized_field_name(cursor.node()) {
-                        result.push_str(&field_name);
-                        result.push_str(": ");
-                    }
-                    result.push_str(&self.serialize_node(cursor.node()));
-
-                    if !cursor.goto_next_sibling() {
-                        break;
-                    }
-                }
-            }
-
-            result.push(')');
+            return;
         }
-
-        result
+        result.push('(');
+        result.push_str(node.kind());
+        if self.include_positions {
+            result.push_str(&format!(
+                " [{},{}-{},{}]",
+                node.start_point.row,
+                node.start_point.column,
+                node.end_point.row,
+                node.end_point.column
+            ));
+        }
+        open.push(node.children().iter());
     }
 
     #[cfg(not(feature = "pure-rust"))]
@@ -1005,50 +1074,45 @@ impl BinarySerializer {
     }
 
     #[cfg(feature = "pure-rust")]
-    fn serialize_node_binary(&mut self, node: &Node, output: &mut Vec<u8>) {
-        // Write node type ID (2 bytes)
-        let type_id = self.get_node_type_id(node.kind());
-        output.extend_from_slice(&type_id.to_le_bytes());
+    fn serialize_node_binary(&mut self, root: &Node, output: &mut Vec<u8>) {
+        // The layout is preorder, so pending nodes replace the call stack.
+        let mut pending = vec![root];
+        while let Some(node) = pending.pop() {
+            // Write node type ID (2 bytes)
+            let type_id = self.get_node_type_id(node.kind());
+            output.extend_from_slice(&type_id.to_le_bytes());
 
-        // Write flags (1 byte)
-        let mut flags = 0u8;
-        if node.is_named {
-            flags |= 0x01;
-        }
-        if node.is_error {
-            flags |= 0x02;
-        }
-        if node.is_missing {
-            flags |= 0x04;
-        }
-        if node.field_id.is_some() {
-            flags |= 0x08;
-        }
-        output.push(flags);
+            // Write flags (1 byte)
+            let mut flags = 0u8;
+            if node.is_named {
+                flags |= 0x01;
+            }
+            if node.is_error {
+                flags |= 0x02;
+            }
+            if node.is_missing {
+                flags |= 0x04;
+            }
+            if node.field_id.is_some() {
+                flags |= 0x08;
+            }
+            output.push(flags);
 
-        // Write field ID if present (2 bytes)
-        if let Some(field_id) = node.field_id {
-            output.extend_from_slice(&field_id.to_le_bytes());
-        }
+            // Write field ID if present (2 bytes)
+            if let Some(field_id) = node.field_id {
+                output.extend_from_slice(&field_id.to_le_bytes());
+            }
 
-        // Write positions (4 bytes each)
-        output.extend_from_slice(&(node.start_byte as u32).to_le_bytes());
-        output.extend_from_slice(&(node.end_byte as u32).to_le_bytes());
+            // Write positions (4 bytes each)
+            output.extend_from_slice(&(node.start_byte as u32).to_le_bytes());
+            output.extend_from_slice(&(node.end_byte as u32).to_le_bytes());
 
-        // Write child count (2 bytes)
-        let child_count = node.child_count() as u16;
-        output.extend_from_slice(&child_count.to_le_bytes());
+            // Write child count (2 bytes)
+            let child_count = node.child_count() as u16;
+            output.extend_from_slice(&child_count.to_le_bytes());
 
-        // Serialize children
-        if child_count > 0 {
-            let mut cursor = node.walk();
-            if cursor.goto_first_child() {
-                loop {
-                    self.serialize_node_binary(cursor.node(), output);
-                    if !cursor.goto_next_sibling() {
-                        break;
-                    }
-                }
+            if child_count > 0 {
+                pending.extend(node.children().iter().rev());
             }
         }
     }
@@ -1108,27 +1172,29 @@ impl BinarySerializer {
 ///
 /// This provides a minimal JSON representation suitable for debugging and testing.
 /// For more complex serialization needs, use the TreeSerializer above.
+/// Building the value does not use the call stack for tree depth. A
+/// [`Value`] still drops and formats recursively.
 #[cfg(feature = "serialization")]
 pub fn node_to_json(
     node: &crate::pure_parser::ParsedNode,
     src: &[u8],
     lang: &crate::pure_parser::TSLanguage,
 ) -> Value {
-    let children: Vec<Value> = node
-        .children
-        .iter()
-        .map(|child| node_to_json(child, src, lang))
-        .collect();
-
-    // Get symbol name from language
-    let kind = get_symbol_name(lang, node.symbol);
-
-    json!({
-        "kind": kind,
-        "start_byte": node.start_byte,
-        "end_byte": node.end_byte,
-        "children": children,
-    })
+    // Names and spans come from the node and language alone.
+    let _ = src;
+    build_nested(
+        node,
+        |_| true,
+        |node, children| {
+            // Move the children in. `json!` would copy them recursively.
+            let mut object = serde_json::Map::new();
+            object.insert("kind".into(), get_symbol_name(lang, node.symbol).into());
+            object.insert("start_byte".into(), node.start_byte.into());
+            object.insert("end_byte".into(), node.end_byte.into());
+            object.insert("children".into(), Value::Array(children));
+            Value::Object(object)
+        },
+    )
 }
 
 /// Convert a tree to JSON (convenience wrapper)

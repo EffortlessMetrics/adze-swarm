@@ -5,7 +5,7 @@
 // Implements Tree-sitter's query language for pattern matching on GLR trees
 
 use adze_ir::{Grammar, SymbolId};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 /// A simple tree representation for query matching
@@ -124,11 +124,19 @@ pub struct QueryCapture {
 }
 
 /// Query parser for Tree-sitter query syntax
+///
+/// Error positions are byte offsets into the query text. A pattern may nest
+/// at most 128 levels. The parser refuses the next opening parenthesis with
+/// [`QueryError::ExpectedCloseParen`].
 pub struct QueryParser<'a> {
     grammar: &'a Grammar,
     input: &'a str,
     position: usize,
+    depth: usize,
 }
+
+/// Parsing, matching and dropping a pattern recurse for every level.
+const MAX_PATTERN_DEPTH: usize = 128;
 
 impl<'a> QueryParser<'a> {
     pub fn new(grammar: &'a Grammar, input: &'a str) -> Self {
@@ -136,6 +144,7 @@ impl<'a> QueryParser<'a> {
             grammar,
             input,
             position: 0,
+            depth: 0,
         }
     }
 
@@ -208,6 +217,7 @@ impl<'a> QueryParser<'a> {
         capture_names: &mut HashMap<String, u32>,
         next_capture_id: &mut u32,
     ) -> Result<PatternNode, QueryError> {
+        self.depth += 1;
         self.skip_whitespace();
 
         // Check for anchor
@@ -244,6 +254,9 @@ impl<'a> QueryParser<'a> {
 
             // Parse child pattern
             self.skip_whitespace();
+            if self.depth >= MAX_PATTERN_DEPTH {
+                return Err(QueryError::ExpectedCloseParen(self.position));
+            }
             if !self.consume_char('(') {
                 return Err(QueryError::ExpectedOpenParen(self.position));
             }
@@ -280,6 +293,7 @@ impl<'a> QueryParser<'a> {
         if !self.consume_char(')') {
             return Err(QueryError::ExpectedCloseParen(self.position));
         }
+        self.depth -= 1;
 
         // Check for capture after the node
         self.skip_whitespace();
@@ -404,20 +418,23 @@ impl<'a> QueryParser<'a> {
         }
     }
 
+    fn rest(&self) -> &'a str {
+        // `advance` moves by whole characters, so this is always a boundary.
+        self.input.get(self.position..).unwrap_or_default()
+    }
+
     fn peek_char(&self) -> Option<char> {
-        self.input.chars().nth(self.position)
+        self.rest().chars().next()
     }
 
     fn peek_ahead(&self, n: usize) -> Option<char> {
-        self.input.chars().nth(self.position + n)
+        self.rest().chars().nth(n)
     }
 
     fn advance(&mut self) -> Option<char> {
-        let ch = self.peek_char();
-        if ch.is_some() {
-            self.position += 1;
-        }
-        ch
+        let ch = self.peek_char()?;
+        self.position += ch.len_utf8();
+        Some(ch)
     }
 
     fn consume_char(&mut self, expected: char) -> bool {
@@ -614,6 +631,7 @@ impl<'a> QueryMatches<'a> {
             return false;
         }
 
+        let captured = self.captures.len();
         // Capture if needed
         if let Some(ref capture_name) = pattern.capture
             && let Some(&capture_id) = self.query.capture_names.get(capture_name)
@@ -626,6 +644,7 @@ impl<'a> QueryMatches<'a> {
 
         // Match children
         if !self.match_children(&pattern.children, &node.children) {
+            self.captures.truncate(captured);
             return false;
         }
 
@@ -645,15 +664,48 @@ impl<'a> QueryMatches<'a> {
         // Try to match pattern children as a subsequence of node children
         // This allows Tree-sitter queries like (parent (child)) to match
         // even if parent has other children besides child
-        self.match_children_subsequence(pattern_children, node_children, 0, 0)
+        let mut failed = HashSet::new();
+        self.match_children_subsequence(pattern_children, node_children, 0, 0, &mut failed)
     }
 
+    /// Match the remaining children, or leave the captures as they were.
+    ///
+    /// Captures do not influence the structural search, so a suffix that
+    /// failed once fails again. Remembering it keeps several optional or
+    /// repeated children from trying every combination.
     fn match_children_subsequence(
         &mut self,
         pattern_children: &[PatternChild],
         node_children: &'a [Subtree],
         pattern_idx: usize,
         node_idx: usize,
+        failed: &mut HashSet<(usize, usize)>,
+    ) -> bool {
+        if failed.contains(&(pattern_idx, node_idx)) {
+            return false;
+        }
+        let captured = self.captures.len();
+        let matched = self.match_children_from(
+            pattern_children,
+            node_children,
+            pattern_idx,
+            node_idx,
+            failed,
+        );
+        if !matched {
+            self.captures.truncate(captured);
+            failed.insert((pattern_idx, node_idx));
+        }
+        matched
+    }
+
+    fn match_children_from(
+        &mut self,
+        pattern_children: &[PatternChild],
+        node_children: &'a [Subtree],
+        pattern_idx: usize,
+        node_idx: usize,
+        failed: &mut HashSet<(usize, usize)>,
     ) -> bool {
         // All pattern children matched
         if pattern_idx >= pattern_children.len() {
@@ -673,6 +725,7 @@ impl<'a> QueryMatches<'a> {
                             node_children,
                             pattern_idx + 1,
                             i + 1,
+                            failed,
                         );
                     }
                 }
@@ -680,24 +733,29 @@ impl<'a> QueryMatches<'a> {
             }
             Quantifier::ZeroOrOne => {
                 // Try matching, but also try skipping this pattern
+                let captured = self.captures.len();
                 for i in node_idx..node_children.len() {
+                    self.captures.truncate(captured);
                     if self.match_pattern_node(&pattern_child.node, &node_children[i], 0)
                         && self.match_children_subsequence(
                             pattern_children,
                             node_children,
                             pattern_idx + 1,
                             i + 1,
+                            failed,
                         )
                     {
                         return true;
                     }
                 }
                 // Also try skipping this pattern (zero matches)
+                self.captures.truncate(captured);
                 self.match_children_subsequence(
                     pattern_children,
                     node_children,
                     pattern_idx + 1,
                     node_idx,
+                    failed,
                 )
             }
             Quantifier::ZeroOrMore => {
@@ -710,6 +768,7 @@ impl<'a> QueryMatches<'a> {
                         node_children,
                         pattern_idx + 1,
                         current_node_idx,
+                        failed,
                     ) {
                         return true;
                     }
@@ -742,6 +801,7 @@ impl<'a> QueryMatches<'a> {
                             node_children,
                             pattern_idx + 1,
                             i + 1,
+                            failed,
                         ) {
                             return true;
                         }
@@ -753,6 +813,7 @@ impl<'a> QueryMatches<'a> {
                             node_children,
                             pattern_idx + 1,
                             i,
+                            failed,
                         );
                     } else {
                         break;

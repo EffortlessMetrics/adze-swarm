@@ -12,10 +12,18 @@ enum Symbols<'a> {
     Language(&'a crate::document::LanguageMetadata),
 }
 
+/// Maximum nesting of one pattern. Parsing, matching, formatting and
+/// dropping a pattern all recurse once or more per level.
+pub(crate) const MAX_PATTERN_DEPTH: usize = 128;
+
 /// Parser for tree-sitter query language
+///
+/// A pattern may nest at most 128 levels. Deeper input returns
+/// [`QueryError::SyntaxError`] at the first node past the limit.
 pub struct QueryParser<'a> {
     input: &'a str,
     position: usize,
+    depth: usize,
     symbols: Symbols<'a>,
     check_modifiers: bool,
     capture_names: HashMap<String, u32>,
@@ -40,6 +48,7 @@ impl<'a> QueryParser<'a> {
         Self {
             input,
             position: 0,
+            depth: 0,
             symbols,
             check_modifiers: false,
             capture_names: HashMap::new(),
@@ -188,6 +197,12 @@ impl<'a> QueryParser<'a> {
 
     /// Parse a pattern node when opening paren already consumed
     fn parse_pattern_node_no_paren(&mut self, is_root: bool) -> Result<PatternNode, QueryError> {
+        if self.depth >= MAX_PATTERN_DEPTH {
+            return Err(self.syntax_error(&format!(
+                "Patterns can nest at most {MAX_PATTERN_DEPTH} levels"
+            )));
+        }
+        self.depth += 1;
         let mut node = self.parse_node_head(is_root)?;
 
         // Parse children and fields
@@ -225,6 +240,7 @@ impl<'a> QueryParser<'a> {
             }
         }
 
+        self.depth -= 1;
         Ok(node)
     }
 
