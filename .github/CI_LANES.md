@@ -65,7 +65,6 @@ now reports optional planning and selected docs-only formatting only.
 | `ci.yml` | `ci-supported` | Schedule + dispatch | Scheduled/manual | Legacy public full-CI support lane; routed swarm PRs use `Rust Small Result` |
 | `ci.yml` | `semver-checks` | PR only | PR-only | Detects breaking API changes |
 | `ci.yml` | `api-stability` | PR only | PR-only | `cargo-public-api` diff; `continue-on-error` |
-| `ci.yml` | `package-validation` | PR only | PR-only | Validates package manifests for release surface |
 | `ci-policy.yml` | `CI Lane Whitelist` | PR + push | Advisory | Hosted control-plane xtask lane whitelist lint; first serialized policy job |
 | `ci-policy.yml` | `Source of Truth` | PR + push | Advisory | Hosted control-plane doc-artifacts and active-goal ledger checks; waits for `CI Lane Whitelist` and skips after cancellation |
 | `ci-policy.yml` | `GLR Invariants` | PR + push | Advisory | Hosted control-plane GOTO indexing guard; waits for `Source of Truth` and skips after cancellation |

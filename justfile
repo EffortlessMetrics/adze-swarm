@@ -116,6 +116,8 @@ _ci-supported-tooling:
     # A broken link otherwise reaches main and fails only the nightly.
     env -u CARGO_ENCODED_RUSTDOCFLAGS RUSTDOCFLAGS="-D warnings" cargo doc --locked --all-features --no-deps -p adze -p adze-macro -p adze-tool -p adze-common -p adze-ir -p adze-glr-core -p adze-tablegen
     cargo test --locked -p xtask --test guide_samples
+    RELEASE_SURFACE_MODE=fixed ./scripts/validate-release-surface.sh
+    ./scripts/check-publish.sh
     # Default-feature checks can't see these three.
     cargo clippy --locked -p adze --lib --no-default-features --features tree-sitter-c2rust -- -D warnings
     cargo clippy --locked --manifest-path example/Cargo.toml -- -D warnings
