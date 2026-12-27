@@ -527,7 +527,7 @@ fn unreachable_rule_produces_warning() {
     // "orphan" is unreachable from start
     assert!(has_warning(&g, |w| matches!(
         w,
-        ValidationWarning::UnusedToken { name, .. } if name.contains("orphan") || name.contains("rule_")
+        ValidationWarning::UnreachableRule { name, .. } if name == "orphan"
     )));
 }
 
