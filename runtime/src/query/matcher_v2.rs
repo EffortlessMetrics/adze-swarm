@@ -3212,7 +3212,6 @@ mod tests {
         assert_eq!(document_ranges(&document, &ids), vec![0..2, 3..5]);
     }
 
-    #[cfg(feature = "query")]
     #[test]
     fn a_search_names_the_limit_that_stopped_it() {
         let limit = MatchLimit::new(5);
@@ -3222,6 +3221,7 @@ mod tests {
         assert_eq!(limit.exceeded.get(), Some(DROPPED_LIMIT));
     }
 
+    #[cfg(feature = "query")]
     #[test]
     fn a_pattern_with_too_many_matches_stops_at_the_limit() {
         // Two rows of five give ten pairs each. The first pair of a row is
