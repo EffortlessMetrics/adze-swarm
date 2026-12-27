@@ -51,9 +51,29 @@ pub struct Pattern {
     pub start_byte: usize,
 }
 
+/// What the node at a [`PatternNode`] has to be.
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub enum NodeTest {
+    /// The kind in [`PatternNode::symbol`], or one of its subtypes.
+    #[default]
+    Kind,
+    /// Any named node, written `(_)`.
+    AnyNamed,
+    /// Any node, written `_`.
+    Any,
+    /// An anonymous token with this text, written `"text"`.
+    Token(String),
+    /// What any one of these patterns matches, written `[...]`.
+    OneOf(Vec<PatternChild>),
+}
+
 /// A node in a query pattern
 #[derive(Debug, Clone)]
 pub struct PatternNode {
+    /// What the node has to be. Every test but [`NodeTest::Kind`] leaves
+    /// `symbol` unused.
+    pub test: NodeTest,
     /// Symbol ID (node type)
     pub symbol: SymbolId,
     /// Child patterns, in written sequence order. Field assertions added
@@ -80,6 +100,8 @@ pub struct PatternNode {
 #[derive(Debug, Clone)]
 pub enum PatternChild {
     Node(PatternNode),
+    /// A quoted token without a capture or quantifier. With one it is a
+    /// [`PatternChild::Node`] whose test is [`NodeTest::Token`].
     Token(String),
     Anchor,
     /// A `name: (node)` field assertion in sequence position: it matches
@@ -91,6 +113,15 @@ pub enum PatternChild {
         /// Pattern the field child must match.
         node: Box<PatternNode>,
     },
+}
+
+/// One way to fill the place of a pattern node.
+#[derive(Clone, Copy)]
+pub(crate) enum Branch<'a> {
+    /// A node, with the field that its branch names.
+    Node(Option<&'a str>, &'a PatternNode),
+    /// A quoted token.
+    Token,
 }
 
 /// Quantifiers for pattern nodes
@@ -256,6 +287,7 @@ impl PatternNode {
     /// Create a new pattern node
     pub fn new(symbol: SymbolId, is_named: bool) -> Self {
         PatternNode {
+            test: NodeTest::Kind,
             symbol,
             children: Vec::new(),
             fields: IndexMap::new(),
@@ -263,6 +295,39 @@ impl PatternNode {
             is_named,
             quantifier: Quantifier::One,
         }
+    }
+
+    /// Create a pattern node with a test other than a node kind.
+    pub fn matching(test: NodeTest) -> Self {
+        let is_named = !matches!(test, NodeTest::Any | NodeTest::Token(_));
+        PatternNode {
+            test,
+            ..Self::new(SymbolId(0), is_named)
+        }
+    }
+
+    /// The patterns that can take this node's place: the branches of a
+    /// `[...]`, or the node itself. Nested lists are flattened.
+    pub(crate) fn branches(&self) -> Vec<Branch<'_>> {
+        let mut found = Vec::new();
+        let mut pending = vec![Branch::Node(None, self)];
+        while let Some(branch) = pending.pop() {
+            let Branch::Node(field, node) = branch else {
+                found.push(branch);
+                continue;
+            };
+            let NodeTest::OneOf(patterns) = &node.test else {
+                found.push(branch);
+                continue;
+            };
+            pending.extend(patterns.iter().rev().filter_map(|pattern| match pattern {
+                PatternChild::Node(node) => Some(Branch::Node(field, node)),
+                PatternChild::Field { name, node } => Some(Branch::Node(Some(name), node)),
+                PatternChild::Token(_) => Some(Branch::Token),
+                PatternChild::Anchor => None,
+            }));
+        }
+        found
     }
 
     /// Set the capture for this node
@@ -308,6 +373,7 @@ impl PatternNode {
             .map(|(field, node)| (field.clone(), node.without_nested_mirrors()))
             .collect();
         PatternNode {
+            test: self.test.clone(),
             symbol: self.symbol,
             children,
             fields,

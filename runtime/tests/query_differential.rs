@@ -198,38 +198,42 @@ fn named_aliases_block_anchors_even_on_anonymous_terminals() {
     let tree = root(vec![alias, node(1, 2, 3)], 3);
     let q = compile_query("(root . (identifier @id))", &grammar()).unwrap();
     assert!(QueryMatcher::new(&q, "+ a", &m).matches(&tree).is_empty());
-    // A named display alias constrains adjacency but cannot turn the
-    // anonymous grammar token into a named operator.
-    for pattern in ["(root (operator @op))", "(operator @op)"] {
+    // As in Tree-sitter, a query sees the alias and not the token under it.
+    for (pattern, count) in [
+        ("(root (operator @op))", 0),
+        ("(operator @op)", 0),
+        (r#"(root "+" (identifier @id))"#, 0),
+        ("(root (number @op))", 1),
+        ("(number @op)", 1),
+    ] {
         let query = compile_query(pattern, &grammar()).unwrap();
-        assert!(
-            QueryMatcher::new(&query, "+ a", &m)
-                .matches(&tree)
-                .is_empty(),
-            "{pattern}"
-        );
+        let found = QueryMatcher::new(&query, "+ a", &m).matches(&tree);
+        assert_eq!(found.len(), count, "{pattern}");
     }
-    let literal = compile_query(r#"(root "+" (identifier @id))"#, &grammar()).unwrap();
-    let found = QueryMatcher::new(&literal, "+ a", &m).matches(&tree);
-    assert_eq!(found.len(), 1);
-    assert_eq!(found[0].captures[0].node.start_byte, 2);
     // With no metadata, adjacency stays strict even for a literal.
     let raw = root(vec![node(3, 0, 1), node(1, 2, 3)], 3);
     assert!(QueryMatcher::new(&q, "+ a", &[]).matches(&raw).is_empty());
 }
 
 #[test]
-fn anonymous_alias_does_not_erase_a_named_grammar_symbol() {
+fn an_anonymous_alias_hides_the_named_grammar_symbol() {
     let mut m = metadata();
     m[3].is_named = false;
     let mut number = node(2, 0, 1);
     number.alias_symbol_id = Some(SymbolId(3));
     let tree = root(vec![number, node(1, 2, 3)], 3);
-    for (pattern, first) in [("(root (number @n))", 0), ("(root . (identifier @id))", 2)] {
+    for (pattern, starts) in [
+        ("(root (number @n))", vec![]),
+        ("(root . (identifier @id))", vec![2]),
+        (r#"(root "operator" @n)"#, vec![0]),
+    ] {
         let query = compile_query(pattern, &grammar()).unwrap();
         let found = QueryMatcher::new(&query, "1 a", &m).matches(&tree);
-        assert_eq!(found.len(), 1, "{pattern}");
-        assert_eq!(found[0].captures[0].node.start_byte, first);
+        let found: Vec<_> = found
+            .iter()
+            .map(|hit| hit.captures[0].node.start_byte)
+            .collect();
+        assert_eq!(found, starts, "{pattern}");
     }
 }
 
@@ -257,7 +261,7 @@ fn unresolved_alias_uses_grammar_namedness_and_extra_flags() {
             let found = QueryMatcher::new(&operator, "+ a", rows).matches(&tree);
             assert_eq!(found.len(), usize::from(named && !extra));
             let found = QueryMatcher::new(&literal, "+ a", rows).matches(&tree);
-            assert_eq!(found.len(), usize::from(!extra));
+            assert_eq!(found.len(), usize::from(!named && !extra));
         }
     }
     // Strict adjacency remains in effect if neither row can be resolved.
@@ -531,11 +535,13 @@ fn fixtures() -> Vec<QueryFixture> {
 #[test]
 fn supported_query_subset_matches_tree_sitter_shaped_fixture_expectations() {
     let grammar = grammar();
-    let metadata = metadata();
 
     for fixture in fixtures() {
         let query = compile_query(fixture.query, &grammar)
             .unwrap_or_else(|err| panic!("{}: {err}", fixture.id));
+        let mut metadata = metadata();
+        // A quoted token is anonymous, and `(operator)` is a named node.
+        metadata[3].is_named = !fixture.query.contains("\"+\"");
         let matcher = QueryMatcher::new(&query, fixture.source, &metadata);
         let matches = matcher.matches(&fixture.tree);
 

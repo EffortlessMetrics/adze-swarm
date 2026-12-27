@@ -403,7 +403,7 @@ fn query_captures_name_the_same_document_nodes() {
         std::ops::Range<usize>,
         Option<&'static str>,
     );
-    let rows: [(&str, &[Capture]); 5] = [
+    let rows: [(&str, &[Capture]); 8] = [
         (
             "(Expr_Add left: (Expr) @left right: (Expr) @right)",
             &[
@@ -427,6 +427,21 @@ fn query_captures_name_the_same_document_nodes() {
         (
             r#"(Expr_Mul "*") @product"#,
             &[("product", 7, "Expr_Mul", 2..5, None)],
+        ),
+        (
+            r#""+" @operator"#,
+            &[("operator", 5, r#""+""#, 1..2, Some("operator"))],
+        ),
+        (
+            "(Expr_Mul left: (_) @named operator: _ @any)",
+            &[
+                ("named", 8, "Expr", 2..3, Some("left")),
+                ("any", 10, r#""*""#, 3..4, Some("operator")),
+            ],
+        ),
+        (
+            "[(Expr_Mul) \"-\"] @alternative",
+            &[("alternative", 7, "Expr_Mul", 2..5, None)],
         ),
     ];
     for (pattern, expected) in rows {
@@ -472,13 +487,8 @@ fn query_captures_name_the_same_document_nodes() {
     }
 
     // The gap recorded in `facts::MATRIX`: these forms do not compile, so no
-    // capture exists to compare. A literal is not a pattern of its own.
-    for pattern in [
-        "(_) @any",
-        "(ERROR) @error",
-        "(MISSING) @missing",
-        r#""+" @operator"#,
-    ] {
+    // capture exists to compare.
+    for pattern in ["(ERROR) @error", "(MISSING) @missing"] {
         assert!(
             compile_query_for_document(pattern, &document).is_err(),
             "{pattern} now compiles; give it a capture row"

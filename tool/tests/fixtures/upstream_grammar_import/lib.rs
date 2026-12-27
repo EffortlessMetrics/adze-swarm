@@ -193,7 +193,10 @@ fn reference_captures(
     let mut found = Vec::new();
     while let Some(hit) = matches.next() {
         let captures = hit.captures.iter();
-        found.push(captures.map(|c| (c.index, c.node.byte_range())).collect());
+        let mut captures: Vec<_> = captures.map(|c| (c.index, c.node.byte_range())).collect();
+        // Adze orders the captures of a match by their number.
+        captures.sort_by_key(|(index, _)| *index);
+        found.push(captures);
     }
     found.sort_by_key(|hit| format!("{hit:?}"));
     found
@@ -204,7 +207,7 @@ fn reference_captures(
 fn queries_see_through_helper_rules() {
     let source = r#"{"a": 1, "b": [1, "x", 2, null, 3], "c": {"d": []}}"#;
     let document = json::parse_document(source).unwrap();
-    for pattern in [
+    let patterns = [
         "(array (number) @n)",
         "(array . (number) @n)",
         "(array (number) @n .)",
@@ -216,11 +219,90 @@ fn queries_see_through_helper_rules() {
         "(pair value: (object (pair key: (string (string_content) @k))))",
         "(document (object) @o)",
         "(string) @s",
-    ] {
-        let expected = reference_captures(tree_sitter_json::LANGUAGE, source, pattern);
-        assert_eq!(captures(&document, pattern), expected, "{pattern}");
-        assert!(!expected.is_empty(), "{pattern}");
+    ];
+    same_captures(&document, tree_sitter_json::LANGUAGE, source, &patterns);
+}
+
+/// Compare a query with Tree-sitter's own query engine.
+fn same_captures(document: &AdzeDocument, language: LanguageFn, source: &str, patterns: &[&str]) {
+    for pattern in patterns {
+        let expected = reference_captures(language, source, pattern);
+        assert_eq!(captures(document, pattern), expected, "{pattern}");
+        assert!(!expected.is_empty(), "{pattern} matches nothing");
     }
+}
+
+#[test]
+fn wildcards_alternatives_and_tokens_match_as_in_tree_sitter() {
+    let source = r#"{"a": 1, "b": [1, "x", 2, null, [3], true], "c": {"d": []}}"#;
+    let document = json::parse_document(source).unwrap();
+    let patterns = [
+        tree_sitter_json::HIGHLIGHTS_QUERY,
+        // Wildcards.
+        "(_) @n",
+        "_ @n",
+        "(array (_) @n)",
+        "(array _ @n)",
+        "(_ (number) @n)",
+        "(pair value: (_) @v)",
+        "(pair value: _ @v)",
+        "(array . (_) @n)",
+        "(array _ @n .)",
+        "(array (number) @a . (_) @b)",
+        "(array _ @a . (number) @b)",
+        "(array (_)+ @n)",
+        "(array _? @a (null) @b)",
+        "(array (_)* @n (true) @t)",
+        // Alternatives.
+        "[(null) (true)] @k",
+        "[(null) @a (true) @b]",
+        "(array [(number) (string)] @n)",
+        "(array [(number) @a (string) @b] @n)",
+        "(array . [(number) (string)] @n)",
+        "(array [(number) (string)] @n .)",
+        "(array [(number) @a (_) @b])",
+        "(array [(number) (string) \",\"]+ @n)",
+        "(array [(number) (null)] @a . \",\" @b)",
+        "(pair value: [(number) (array)] @v)",
+        "(pair [key: (_) @k value: (number) @v])",
+        "(array [(array (number) @inner) (string)] @n)",
+        "[(array [(null) (true)] @k) (pair (number) @n)]",
+        // One branch can never occur in an array.
+        "(array [(number) (pair)] @n)",
+        // Quoted tokens.
+        "\":\" @colon",
+        "[\"[\" \"]\"] @bracket",
+        "(pair \":\" @c value: (number) @v)",
+        "(array \",\"+ @c)",
+        "(array (string) @s . \",\" @c . (_) @n)",
+        // Conditions, wherever they stand.
+        "(pair key: (string) @k (#eq? @k \"\\\"b\\\"\"))",
+        "([(null) (true)] @k (#eq? @k \"true\"))",
+        "(\"[\" @open (#not-eq? @open \"]\"))",
+        "((string) @s (#match? @s \"[b-d]\"))",
+        "((string) @s (#not-match? @s \"b|x\"))",
+        "((number) @n (#match? @n \"^[12]\"))",
+    ];
+    same_captures(&document, tree_sitter_json::LANGUAGE, source, &patterns);
+}
+
+/// A query sees the name that an alias gives to a node.
+#[test]
+fn queries_see_aliases() {
+    let source = "a.b, c = 1\n";
+    let document = features::parse_document(source).unwrap();
+    let patterns = [
+        "(target) @t",
+        "(assignment (target) @t)",
+        "(assignment . left: (_) @t)",
+        "[(target) (number)] @t",
+    ];
+    same_captures(&document, FEATURES, source, &patterns);
+    // Both targets have the field. Tree-sitter's engine stops at the first,
+    // because no later child of the assignment itself has it.
+    let left = "(assignment left: (target) @t)";
+    assert_eq!(captures(&document, left), [[(0, 0..3)], [(0, 5..6)]]);
+    assert_eq!(reference_captures(FEATURES, source, left), [[(0, 0..3)]]);
 }
 
 #[test]

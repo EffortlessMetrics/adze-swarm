@@ -54,7 +54,11 @@ Named node patterns are the base query shape:
 ```
 
 The query compiler must reject unknown node kinds instead of treating them as
-wildcards.
+wildcards. A kind is the one that the selected tree shows, so an alias counts
+and the grammar symbol under it does not.
+
+`(_)` matches any named node and `_` any node. `[ ... ]` matches what any of its
+branches matches, and a capture or quantifier after it applies to each branch.
 
 ### B4. Captures are stable by query capture index
 
@@ -113,7 +117,7 @@ The supported predicate family is:
 | --- | --- |
 | `#eq?` | compare capture text to literal or capture text to capture text |
 | `#not-eq?` | inverse of `#eq?`; missing captures fail closed |
-| `#match?` | full-string regex match against captured source text |
+| `#match?` | regex match anywhere in the captured source text |
 | `#not-match?` | inverse of `#match?`; missing captures fail closed |
 | `#any-of?` | captured source text equals one listed literal |
 

@@ -451,13 +451,14 @@ impl AdzeDocument {
     }
 
     /// Substitute just the requested fields in a checked sibling pattern.
+    /// Each requested field lists the kinds it accepts, or `None` for any.
     /// Facts-only documents keep their physical field semantics. A failed
     /// projection is distinct from an absent field, even for ? or *.
     #[cfg(feature = "query")]
-    pub(crate) fn query_field_children<'a, 'p, V>(
+    pub(crate) fn query_field_children<'a, V>(
         &'a self,
         owner: NodeId,
-        fields_requested: impl Iterator<Item = (&'p str, adze_ir::SymbolId)> + Clone,
+        fields_requested: &[(&str, Option<Vec<adze_ir::SymbolId>>)],
         mut view: impl FnMut(NodeId, Option<&'a str>) -> V,
     ) -> Result<Option<Vec<V>>, ()> {
         let Some(projection) = self.projection_index() else {
@@ -465,12 +466,15 @@ impl AdzeDocument {
         };
         if let Some(grants) = projection.recovered.get(&owner) {
             let mut mixed = false;
-            for (name, target) in fields_requested {
-                if let Some(allowed) = grants.get(name) {
-                    if !allowed
-                        .iter()
-                        .any(|(symbol, _)| self.language().is_subtype_of(*symbol, target))
-                    {
+            for (name, targets) in fields_requested {
+                if let Some(allowed) = grants.get(*name) {
+                    let fits = |target: &adze_ir::SymbolId| {
+                        allowed
+                            .iter()
+                            .any(|(symbol, _)| self.language().is_subtype_of(*symbol, *target))
+                    };
+                    let any = targets.as_ref().is_none_or(|kinds| kinds.iter().any(fits));
+                    if allowed.is_empty() || !any {
                         return Err(());
                     }
                     mixed = true;
@@ -494,7 +498,7 @@ impl AdzeDocument {
             }
             return Ok(Some(sequence));
         }
-        let requested = |name: &str| fields_requested.clone().any(|(key, _)| key == name);
+        let requested = |name: &str| fields_requested.iter().any(|(key, _)| *key == name);
         let fields = match projection.fields.get(&owner) {
             None | Some(Err(FieldProjectionError::Unavailable { .. })) => return Ok(None),
             Some(Err(_)) => return Err(()),

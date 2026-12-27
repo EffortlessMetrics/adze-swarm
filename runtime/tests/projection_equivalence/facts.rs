@@ -641,12 +641,9 @@ pub(super) const MATRIX: &[(&str, &[Cell])] = &[
             ),
             Cell::Elsewhere(
                 "query_document.rs",
-                "a quoted literal as a child of a named pattern, such as `(Expr_Add \"+\") @sum`",
+                "a quoted literal in a named pattern, such as `(Expr_Add \"+\") @sum`, or as a pattern of its own",
             ),
-            Cell::Unsupported(
-                "query",
-                "wildcard, `ERROR` and `MISSING` patterns, and a quoted literal as a pattern of its own, do not compile",
-            ),
+            Cell::Unsupported("query", "`ERROR` and `MISSING` patterns do not compile"),
         ],
     ),
     (

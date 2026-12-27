@@ -28,7 +28,7 @@
 //! tables. Those are not part of the query-visible schema surface this binding
 //! verifies.
 
-use super::ast::{PatternChild, PatternNode, Query};
+use super::ast::{NodeTest, PatternChild, PatternNode, Query};
 use crate::document::LanguageMetadata;
 use adze_ir::{Grammar, Symbol, SymbolId};
 use std::collections::BTreeMap;
@@ -199,8 +199,13 @@ pub(super) fn bind_query(
 }
 
 fn collect_kinds(node: &PatternNode, record: &mut impl FnMut(SymbolId)) {
-    record(node.symbol);
-    for child in &node.children {
+    let mut below = node.children.as_slice();
+    match &node.test {
+        NodeTest::Kind => record(node.symbol),
+        NodeTest::OneOf(branches) => below = branches,
+        NodeTest::AnyNamed | NodeTest::Any | NodeTest::Token(_) => {}
+    }
+    for child in below {
         match child {
             PatternChild::Node(child) => collect_kinds(child, record),
             PatternChild::Field { node, .. } => collect_kinds(node, record),

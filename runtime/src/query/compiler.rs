@@ -1,8 +1,9 @@
 // Query compiler - compiles query strings into Query objects
-use super::ast::{PatternChild, PatternNode, Quantifier, Query, QueryError};
+use super::ast::{Branch, NodeTest, PatternChild, PatternNode, Quantifier, Query, QueryError};
 use super::parser::QueryParser;
 use super::schema_identity::{QuerySchemaIdentity, bind_query, kind_name};
 use adze_ir::{Grammar, SymbolId};
+use std::collections::BTreeSet;
 
 /// Compile a query string into a Query object.
 ///
@@ -41,7 +42,12 @@ pub fn compile_query_validated(
     let query = bind_grammar(parsed, grammar);
     let fields = adze_tablegen::field_schema::field_semantics_for_grammar(grammar);
     let children = adze_tablegen::field_schema::child_semantics_for_grammar(grammar);
-    validate(&query, |owner| {
+    let mut renamed = BTreeSet::new();
+    for sequence in grammar.alias_sequences.values() {
+        renamed.extend(sequence.aliases.iter().flatten());
+    }
+    let is_alias = |id| renamed.contains(&kind_name(grammar, id));
+    validate(&query, is_alias, |owner| {
         children
             .get(&owner)
             .map(|facts| (None, facts))
@@ -103,23 +109,27 @@ pub fn compile_query_for_document(
             .map(str::to_owned)
             .unwrap_or_else(|| format!("symbol_{}", id.0))
     });
-    validate(&query, |owner| {
-        language
-            .child_semantics(owner)
-            .map(|facts| (None, facts))
-            .into_iter()
-            .chain(
-                language
-                    .query_owner_fields(owner)
-                    .map(|(name, facts)| (Some(name), facts)),
-            )
-            .map(|(field, facts)| Carrier {
-                field,
-                targets: facts.target_kinds.iter().copied(),
-                required: facts.required,
-                multiple: facts.multiple,
-            })
-    })?;
+    validate(
+        &query,
+        |id| language.is_alias_kind(id),
+        |owner| {
+            language
+                .child_semantics(owner)
+                .map(|facts| (None, facts))
+                .into_iter()
+                .chain(
+                    language
+                        .query_owner_fields(owner)
+                        .map(|(name, facts)| (Some(name), facts)),
+                )
+                .map(|(field, facts)| Carrier {
+                    field,
+                    targets: facts.target_kinds.iter().copied(),
+                    required: facts.required,
+                    multiple: facts.multiple,
+                })
+        },
+    )?;
     Ok(query)
 }
 
@@ -159,9 +169,89 @@ fn admitted(
     })
 }
 
-fn validate<'a, I, T>(query: &Query, carriers: impl Fn(SymbolId) -> I) -> Result<(), QueryError>
+fn validate<'a, I, T>(
+    query: &Query,
+    is_alias: impl Fn(SymbolId) -> bool,
+    carriers: impl Fn(SymbolId) -> I,
+) -> Result<(), QueryError>
 where
     I: Iterator<Item = Carrier<'a, T>>,
+    T: Iterator<Item = SymbolId>,
+{
+    let mut pending: Vec<&PatternNode> = query.patterns.iter().rev().map(|p| &p.root).collect();
+    while let Some(node) = pending.pop() {
+        if let NodeTest::OneOf(_) = node.test {
+            pending.extend(
+                node.branches()
+                    .into_iter()
+                    .filter_map(|branch| match branch {
+                        Branch::Node(_, node) => Some(node),
+                        Branch::Token => None,
+                    }),
+            );
+            continue;
+        }
+        for pattern in &node.children {
+            let (field, place) = match pattern {
+                PatternChild::Field { name, node } => (Some(name.as_str()), node.as_ref()),
+                PatternChild::Node(child) => (None, child),
+                PatternChild::Token(_) | PatternChild::Anchor => continue,
+            };
+            let branches = place.branches();
+            let only = branches.len() == 1;
+            let mut refused = None;
+            let mut fits = false;
+            for branch in branches {
+                let Branch::Node(inner, child) = branch else {
+                    fits = true;
+                    continue;
+                };
+                // The facts belong to a kind, so a wildcard has none.
+                if matches!(node.test, NodeTest::Kind) {
+                    let place = Place {
+                        owner: node.symbol,
+                        field: inner.or(field),
+                        // Several branches can take turns in a repetition.
+                        quantifier: if only {
+                            place.quantifier
+                        } else {
+                            Quantifier::One
+                        },
+                    };
+                    let listed = matches!(child.test, NodeTest::Kind) && !is_alias(child.symbol);
+                    let checked = check_place(&place, child, listed, carriers(node.symbol), query);
+                    if let Err(error) = checked {
+                        refused.get_or_insert(error);
+                        continue;
+                    }
+                }
+                fits = true;
+                pending.push(child);
+            }
+            // As in Tree-sitter, one branch that can occur here is enough.
+            if let Some(error) = refused.filter(|_| !fits) {
+                return Err(error);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Where a child pattern stands.
+struct Place<'a> {
+    owner: SymbolId,
+    field: Option<&'a str>,
+    quantifier: Quantifier,
+}
+
+fn check_place<'a, T>(
+    place: &Place<'_>,
+    child: &PatternNode,
+    listed: bool,
+    carriers: impl Iterator<Item = Carrier<'a, T>>,
+    query: &Query,
+) -> Result<(), QueryError>
+where
     T: Iterator<Item = SymbolId>,
 {
     let kind = |id: SymbolId| {
@@ -171,59 +261,50 @@ where
             .cloned()
             .unwrap_or_else(|| format!("symbol_{}", id.0))
     };
-    let mut pending: Vec<&PatternNode> = query.patterns.iter().rev().map(|p| &p.root).collect();
-    while let Some(node) = pending.pop() {
-        for pattern in &node.children {
-            let (field, child) = match pattern {
-                PatternChild::Field { name, node } => (Some(name.as_str()), node.as_ref()),
-                PatternChild::Node(child) => (None, child),
-                PatternChild::Token(_) | PatternChild::Anchor => continue,
-            };
-            // An unfielded child may also match a field edge. A named field
-            // must be granted to this owner and admit the requested kind.
-            let mut granted = false;
-            let mut found = false;
-            let mut multiple = false;
-            let mut required = true;
-            for facts in carriers(node.symbol) {
-                if field.is_some() && facts.field != field {
-                    continue;
-                }
-                granted = true;
-                if admitted(child.symbol, facts.targets, query) {
-                    found = true;
-                    multiple |= facts.multiple;
-                    required &= facts.required;
-                }
-            }
-            if let Some(name) = field
-                && !granted
-            {
-                return Err(QueryError::InvalidField(name.to_owned()));
-            }
-            if !found {
-                return Err(QueryError::InvalidChild {
-                    owner: kind(node.symbol),
-                    child: kind(child.symbol),
-                });
-            }
-            let invalid = match child.quantifier {
-                Quantifier::Optional if required => Some("?"),
-                Quantifier::Plus if !multiple => Some("+"),
-                Quantifier::Star if !multiple => Some("*"),
-                _ => None,
-            };
-            if let Some(quantifier) = invalid {
-                return Err(QueryError::InvalidQuantifier {
-                    owner: kind(node.symbol),
-                    child: kind(child.symbol),
-                    quantifier,
-                });
-            }
-            pending.push(child);
+    // An unfielded child may also match a field edge. A named field must be
+    // granted to this owner and admit the requested kind.
+    let mut granted = false;
+    let mut found = false;
+    let mut multiple = false;
+    let mut required = true;
+    for facts in carriers {
+        if place.field.is_some() && facts.field != place.field {
+            continue;
+        }
+        granted = true;
+        if admitted(child.symbol, facts.targets, query) {
+            found = true;
+            multiple |= facts.multiple;
+            required &= facts.required;
         }
     }
-    Ok(())
+    if let Some(name) = place.field
+        && !granted
+    {
+        return Err(QueryError::InvalidField(name.to_owned()));
+    }
+    // The facts list named children by their own kinds. They say nothing about
+    // a wildcard, a quoted token or a kind that only an alias shows.
+    if !listed {
+        return Ok(());
+    }
+    if !found {
+        return Err(QueryError::InvalidChild {
+            owner: kind(place.owner),
+            child: kind(child.symbol),
+        });
+    }
+    let quantifier = match place.quantifier {
+        Quantifier::Optional if required => "?",
+        Quantifier::Plus if !multiple => "+",
+        Quantifier::Star if !multiple => "*",
+        _ => return Ok(()),
+    };
+    Err(QueryError::InvalidQuantifier {
+        owner: kind(place.owner),
+        child: kind(child.symbol),
+        quantifier,
+    })
 }
 
 #[cfg(test)]
@@ -466,7 +547,7 @@ mod tests {
     fn test_valid_match_regex_compiles() {
         let grammar = create_test_grammar();
         let query = compile_query(r#"(identifier) @name (#match? @name "a|ab")"#, &grammar)
-            .expect("valid full-string regex must compile");
+            .expect("valid regex must compile");
         assert_eq!(query.patterns[0].predicates.len(), 1);
     }
 

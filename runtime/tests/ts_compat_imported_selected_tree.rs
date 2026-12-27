@@ -296,7 +296,7 @@ fn imported_selected_tree_error_missing_facts_on_truncated_input() {
 
 #[test]
 #[cfg(feature = "query")]
-fn query_literal_uses_the_grammar_terminal_when_a_nonterminal_has_a_token_alias() {
+fn a_token_alias_hides_the_nonterminal_from_queries() {
     use adze::{
         adze_glr_core::{FirstFollowSets, build_lr1_automaton},
         adze_ir::{TokenPattern, builder::GrammarBuilder},
@@ -321,16 +321,15 @@ fn query_literal_uses_the_grammar_terminal_when_a_nonterminal_has_a_token_alias(
     assert_eq!(wrapper.kind_id(), letter);
     assert!(!wrapper.is_named());
     assert!(wrapper.is_terminal());
-    let wrapper_query = compile_query_for_document("(expr (atom @x))", &doc).unwrap();
-    let found = wrapper_query.matches_document(&doc).unwrap();
+    // Queries see the shown token, as in Tree-sitter, and not the rule.
+    let token = compile_query_for_document(r#"(expr "a" @x)"#, &doc).unwrap();
+    let found = token.matches_document(&doc).unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].captures[0].node_id, wrapper.node_id());
-    // The wrapper has exactly the token's byte span and presentation,
-    // but the real literal is one level deeper.
-    let outer = compile_query_for_document(r#"(expr "a")"#, &doc).unwrap();
-    let inner = compile_query_for_document(r#"(atom "a")"#, &doc).unwrap();
-    assert!(outer.matches_document(&doc).unwrap().is_empty());
-    assert_eq!(inner.matches_document(&doc).unwrap().len(), 1);
+    for pattern in ["(expr (atom @x))", r#"(atom "a")"#] {
+        let hidden = compile_query_for_document(pattern, &doc).unwrap();
+        assert!(hidden.matches_document(&doc).unwrap().is_empty());
+    }
 }
 
 #[test]
@@ -362,8 +361,7 @@ fn test_unresolved_alias_keeps_id_and_uses_native_grammar_presentation() {
         assert_eq!(child.grammar_id(), letter);
         assert!(child.is_named());
         assert_eq!(child.kind_name(), Some("expr"));
-        // Parenthesized kinds bind named grammar symbols. Even an
-        // unchecked matcher must not grant the alias flag to "letter".
+        // Queries see the named alias, not the token "letter" under it.
         assert!(compile_query_for_document("(letter @x)", &doc).is_err());
         let op = compile_query("(expr (letter @x))", &grammar).unwrap();
         assert!(
@@ -372,7 +370,9 @@ fn test_unresolved_alias_keeps_id_and_uses_native_grammar_presentation() {
                 .is_empty()
         );
         let lit = compile_query_for_document(r#"(expr "a")"#, &doc).unwrap();
-        assert_eq!(lit.matches_document(&doc).unwrap().len(), 1);
+        assert!(lit.matches_document(&doc).unwrap().is_empty());
+        let shown = compile_query_for_document("(expr (expr) @x)", &doc).unwrap();
+        assert_eq!(shown.matches_document(&doc).unwrap().len(), 1);
     }
     let alias = SymbolId(65_000);
     table.alias_sequences = vec![vec![Some(alias)]];

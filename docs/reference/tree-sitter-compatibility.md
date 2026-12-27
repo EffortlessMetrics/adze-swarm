@@ -182,13 +182,10 @@ fresh direct compatibility parse. No parser consumes the other parser's tree.
 | Imported `!x` and `!xxx` | Both yield `(entry)`. | Adze exposes the immediate run of `x` as one anonymous child. Upstream hides it. |
 | `!xxxλ`, `! x`, `!` | Both signal errors. The first two faults span bytes `4..6` and `1..2`. | Upstream nests an unexpected character in the first two error nodes. At end of input Adze marks a missing child at `1..1` and upstream marks the whole input as an error. |
 
-The two query engines select the same letters using different patterns.
-For `x+y+x`, Tree-sitter captures the displayed child with
-`(sum char_x: (sum) @part)`. Adze checks parenthesized kinds against the
-grammar. It rejects `sum` as a target of `char_x`, and the terminal
-`letter_x` is anonymous. Use `(sum @part "x")` and read `char_x` from the
-captured owner. Both routes select bytes `0..1` and `4..5`. The test also
-checks `char_y`, reversed inputs and a missing letter.
+The two query engines select the same letters with the same patterns.
+For `x+y+x`, `(sum char_x: (sum) @part)` captures the displayed child and
+selects bytes `0..1` and `4..5`. The test also checks `char_y`, reversed
+inputs and a missing letter.
 
 Both query engines can capture the named `left` and `right` operands of
 the outer sum directly. The ranges reflect the chosen grouping. For
