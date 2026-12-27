@@ -225,8 +225,7 @@ pub mod grammar {
         #[adze::leaf(text = "(")]
         _open: (),
         pub left: ForBinding,
-        pub operator: ForInOperator,
-        pub right: Sequence,
+        pub source: ForInSource,
         #[adze::leaf(text = ")")]
         _close: (),
         pub body: Box<Statement>,
@@ -259,9 +258,20 @@ pub mod grammar {
         pub target: Pattern,
     }
 
-    pub enum ForInOperator {
-        In(InOp),
-        Of(OfKeyword),
+    pub enum ForInSource {
+        In(ForInObject),
+        Of(ForOfIterable),
+    }
+
+    pub struct ForInObject {
+        pub operator: InOp,
+        pub object: Sequence,
+    }
+
+    /// Unlike `in`, `of` takes one value without a comma operator.
+    pub struct ForOfIterable {
+        pub operator: OfKeyword,
+        pub iterable: AssignmentValue,
     }
 
     pub struct OfKeyword {

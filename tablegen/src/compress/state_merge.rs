@@ -15,13 +15,15 @@
 //!
 //! The generated lexer only looks for tokens that a state can use. A merged
 //! state can use more of them, so a token is added only if it can never win
-//! over a token that the state already used.
+//! over a token that the state already used. If the table has a conflict,
+//! several stacks can be active and they share the chosen token. The added
+//! token must then never win over any token of the grammar.
 //!
 //! Tables that fit are returned unchanged.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use adze_glr_core::{Action, ParseTable, build_lex_modes_from_usable_lookahead};
+use adze_glr_core::{Action, GotoIndexing, ParseTable, build_lex_modes_from_usable_lookahead};
 use adze_ir::{Grammar, StateId, SymbolId, TokenPattern};
 use regex_syntax::hir::{Class, ClassUnicode, ClassUnicodeRange, Hir, HirKind};
 
@@ -116,7 +118,18 @@ fn merge_compatible_states(grammar: &Grammar, mut table: ParseTable) -> ParseTab
     }
     let renumber = |state: StateId| target.get(usize::from(state.0)).copied().unwrap_or(state);
 
-    let terminals = table.terminal_boundary();
+    let direct = matches!(table.goto_indexing, GotoIndexing::DirectSymbolId);
+    let nonterminals: BTreeSet<_> = table
+        .nonterminal_to_index
+        .iter()
+        .map(|(symbol, &column)| {
+            if direct {
+                usize::from(symbol.0)
+            } else {
+                column
+            }
+        })
+        .collect();
     let mut action_table = Vec::with_capacity(groups.len());
     let mut goto_table = Vec::with_capacity(groups.len());
     let mut external_scanner_states = Vec::new();
@@ -143,10 +156,10 @@ fn merge_compatible_states(grammar: &Grammar, mut table: ParseTable) -> ParseTab
         for (column, state) in gotos.iter_mut().enumerate() {
             // The builder also records shifts here. The action table already
             // holds them, and gotos are only read for nonterminals.
-            *state = if column < terminals {
-                StateId(0)
-            } else {
+            *state = if nonterminals.contains(&column) {
                 renumber(*state)
+            } else {
+                StateId(0)
             };
         }
         goto_table.push(gotos);
@@ -341,10 +354,11 @@ fn compatible(
     }
     let independent = |added: &[usize], state: &SparseState<'_>| {
         added.iter().all(|&column| {
-            state
-                .actions
-                .iter()
-                .all(|(other, _)| !lexical.can_displace(column, *other))
+            !lexical.can_displace_shared(column)
+                && state
+                    .actions
+                    .iter()
+                    .all(|(other, _)| !lexical.can_displace(column, *other))
         })
     };
     independent(&only_left, right) && independent(&only_right, left)
@@ -381,6 +395,9 @@ struct LexicalOverlap {
     tokens: Vec<Option<TokenStart>>,
     /// Columns that only the external scanner produces.
     externals: BTreeSet<usize>,
+    /// Columns that another active stack may need. Empty for a table without
+    /// conflicts, where only one stack exists.
+    shared: Vec<usize>,
 }
 
 struct TokenStart {
@@ -425,7 +442,28 @@ impl LexicalOverlap {
             .filter(|symbol| !grammar.tokens.contains_key(symbol))
             .filter_map(|symbol| table.symbol_to_index.get(&symbol).copied())
             .collect();
-        Self { tokens, externals }
+        let conflicted = table
+            .action_table
+            .iter()
+            .flatten()
+            .any(|cell| cell.len() > 1 || matches!(cell.first(), Some(Action::Fork(_))));
+        let shared = if conflicted {
+            (0..table.terminal_boundary()).collect()
+        } else {
+            Vec::new()
+        };
+        Self {
+            tokens,
+            externals,
+            shared,
+        }
+    }
+
+    /// Whether `added` could take input from a token of another active stack.
+    fn can_displace_shared(&self, added: usize) -> bool {
+        self.shared
+            .iter()
+            .any(|&present| present != added && self.can_displace(added, present))
     }
 
     /// Whether adding the token in column `added` to a state could change what
@@ -466,6 +504,12 @@ impl TokenStart {
         let mut first = ClassUnicode::empty();
         if add_first_characters(&hir, &mut first)? {
             return None;
+        }
+        if crate::lexer_gen::is_unicode_identifier(pattern) {
+            // The generated matcher admits `_` and approximates the Unicode
+            // classes above ASCII.
+            first.push(ClassUnicodeRange::new('_', '_'));
+            first.push(ClassUnicodeRange::new('\u{80}', char::MAX));
         }
         Some(Self {
             first,
@@ -682,5 +726,140 @@ mod tests {
         assert!(!overlap.can_displace(column("word"), scanned("newline")));
         assert!(overlap.can_displace(scanned("newline"), column("word")));
         assert!(overlap.can_displace(scanned("indent"), scanned("newline")));
+    }
+
+    /// Parse `input` with the streaming driver. In each mode the lexer offers
+    /// the tokens that a state of the mode can use, like the generated one.
+    fn stream(grammar: &Grammar, table: &ParseTable, input: &str) -> bool {
+        let lexer = |input: &str, position: usize, mode: adze_glr_core::LexMode| {
+            let state = table.lex_modes.iter().position(|known| *known == mode)?;
+            let rest = &input[position..];
+            let mut best: Option<(usize, usize, SymbolId)> = None;
+            for (&symbol, token) in &grammar.tokens {
+                let column = table.symbol_to_index[&symbol];
+                if table.action_table[state][column].is_empty() {
+                    continue;
+                }
+                let length = match &token.pattern {
+                    TokenPattern::String(text) => rest.starts_with(text).then_some(text.len()),
+                    TokenPattern::Regex(_) => {
+                        crate::lexer_gen::unicode_ident_match_len(rest.as_bytes())
+                    }
+                };
+                let Some(length) = length else { continue };
+                if best.is_none_or(|(known, order, _)| {
+                    length > known || (length == known && column < order)
+                }) {
+                    best = Some((length, column, symbol));
+                }
+            }
+            best.map(|(length, _, symbol)| adze_glr_core::ts_lexer::NextToken {
+                kind: u32::from(symbol.0),
+                start: position as u32,
+                end: (position + length) as u32,
+            })
+        };
+        type NoScanner = fn(
+            &str,
+            usize,
+            &[bool],
+            adze_glr_core::LexMode,
+        ) -> Option<adze_glr_core::ts_lexer::NextToken>;
+        // The driver repairs small errors, so success alone proves little.
+        fn clean(view: &dyn adze_glr_core::ForestView, node: u32) -> bool {
+            let errors = view.error_meta(node);
+            !errors.missing
+                && !errors.is_error
+                && errors.cost == 0
+                && view.best_children(node).iter().all(|&id| clean(view, id))
+        }
+        adze_glr_core::Driver::new(table)
+            .parse_streaming(input, lexer, None::<NoScanner>)
+            .is_ok_and(|forest| {
+                let view = forest.view();
+                !view.roots().is_empty() && view.roots().iter().all(|&root| clean(view, root))
+            })
+    }
+
+    #[test]
+    fn test_merge_unicode_identifier_cannot_take_an_underscore_token() {
+        // The generated matcher admits `_` first, although XID_Start does not.
+        let mut grammar = GrammarBuilder::new("underscore")
+            .token("p", "p")
+            .token("q", "q")
+            .token("n", "n")
+            .token("_", "_")
+            .token("x", "x")
+            .token("!", "!")
+            .token("?", "?")
+            .token("id", r"\p{XID_Start}\p{XID_Continue}*")
+            .rule("s", vec!["p", "first", "_", "x"])
+            .rule("s", vec!["p", "second", "!"])
+            .rule("s", vec!["q", "first", "?"])
+            .rule("s", vec!["q", "second", "id"])
+            .rule("first", vec!["n"])
+            .rule("second", vec!["n"])
+            .start("s")
+            .build();
+        let before = table(&mut grammar);
+        let after = merge_compatible_states(&grammar, before.clone());
+        for input in ["pn_x", "pn!", "qn?", "qnword"] {
+            assert!(stream(&grammar, &before, input), "canonical {input}");
+            assert!(stream(&grammar, &after, input), "merged {input}");
+        }
+    }
+
+    #[test]
+    fn test_merge_keeps_tokens_of_other_active_stacks() {
+        // Both readings of `p` are active at `b`. Offering `bc` to one of them
+        // would take the token that the other needs.
+        let mut grammar = GrammarBuilder::new("stacks")
+            .token("p", "p")
+            .token("q", "q")
+            .token("n", "n")
+            .token("a", "a")
+            .token("b", "b")
+            .token("c", "c")
+            .token("bc", "bc")
+            .rule("s", vec!["u", "first", "a"])
+            .rule("s", vec!["q", "first", "bc"])
+            .rule("s", vec!["v", "second", "b", "c"])
+            .rule("u", vec!["p"])
+            .rule("v", vec!["p"])
+            .rule("first", vec!["n"])
+            .rule("second", vec!["n"])
+            .start("s")
+            .build();
+        let before = table(&mut grammar);
+        let after = merge_compatible_states(&grammar, before.clone());
+        for input in ["pna", "qnbc", "pnbc"] {
+            assert!(stream(&grammar, &before, input), "canonical {input}");
+            assert!(stream(&grammar, &after, input), "merged {input}");
+        }
+    }
+
+    #[test]
+    fn test_merge_keeps_gotos_that_are_indexed_by_symbol() {
+        // The start symbol is declared first, so its direct column is also
+        // the number of a terminal column.
+        let mut grammar = GrammarBuilder::new("contexts")
+            .rule("s", vec!["p", "sum", ")"])
+            .rule("s", vec!["q", "sum", "]"])
+            .rule("sum", vec!["sum", "+", "n"])
+            .rule("sum", vec!["n"])
+            .token("p", "<")
+            .token("q", ">")
+            .token("n", "[0-9]+")
+            .token("+", "+")
+            .token(")", ")")
+            .token("]", "]")
+            .start("s")
+            .build();
+        let before = table(&mut grammar).remap_goto_to_direct_symbol_id();
+        let start = grammar.start_symbol().expect("declared start");
+        assert!(usize::from(start.0) < before.terminal_boundary());
+        let after = merge_compatible_states(&grammar, before.clone());
+        assert!(after.state_count < before.state_count);
+        assert_same_parses(&grammar, &before, &after, 4);
     }
 }

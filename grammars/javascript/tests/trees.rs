@@ -153,6 +153,8 @@ fn test_statement_bodies_match_the_expected_tree() {
             "while (a = next(), a) {}",
             "(while (, (= a (call next)) a) (block))",
         ),
+        ("for (x in a, b) {}", "(for-in x (, a b) (block))"),
+        ("for (x of (a, b)) {}", "(for-of x (, a b) (block))"),
         (
             "for ({ id } of rows) consume(id);",
             "(for-of (object (prop id id)) rows (call consume id))",
@@ -317,6 +319,7 @@ fn test_malformed_programs_are_rejected() {
         "a++ = 1;",
         "break a b;",
         "for (const x ofitems) {}",
+        "for (x of a, b) {}",
         "f() of;",
         "}",
     ] {
