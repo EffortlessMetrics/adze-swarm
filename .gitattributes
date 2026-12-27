@@ -25,3 +25,7 @@ grammars/javascript/tests/fixtures/* text eol=lf
 # Keep byte-for-byte syntax projections comparable on every platform.
 golden-tests/*/expected/*.sexp text eol=lf
 golden-tests/*/expected/*.sha256 text eol=lf
+
+# Release and performance receipts record the digest of these files.
+Cargo.lock text eol=lf
+benchmarks/fixtures/** text eol=lf

@@ -632,6 +632,75 @@ review_after = "2026-09-20"
 expires = "2026-09-07"
 
 [[lane]]
+id = "windows-tests"
+workflow = ".github/workflows/windows.yml"
+job = "test"
+display_name = "Windows workspace tests"
+kind = "rust"
+tier = "advisory"
+default_pr = false
+blocking = false
+expensive = true
+runner = "windows_2022"
+# Sum of the six test jobs on 2026-12-27. The planner applies the platform multiplier.
+base_lem = 92
+owner = "core/build"
+intent = "Run every workspace test on Windows."
+failure_mode = "Windows-only failures stay unseen because merge groups run a selection of Windows tests."
+proof_obligation = "Run cargo test for each part of the workspace without stopping at the first failure."
+evidence = ["job logs"]
+allowed_triggers = ["schedule", "workflow_dispatch"]
+duplicate_of = []
+review_after = "2027-03-27"
+expires = "2027-06-27"
+
+[[lane]]
+id = "windows-release-scripts"
+workflow = ".github/workflows/windows.yml"
+job = "scripts"
+display_name = "Windows release script tests"
+kind = "release"
+tier = "advisory"
+default_pr = false
+blocking = false
+expensive = false
+runner = "windows_2022"
+# Measured on 2026-12-27. The planner applies the platform multiplier.
+base_lem = 1
+owner = "core/build"
+intent = "Test the installed-package checks with Windows paths."
+failure_mode = "The release checks fail on Windows for the first time during a release."
+proof_obligation = "Run the three installed-package script tests with Python."
+evidence = ["job logs"]
+allowed_triggers = ["schedule", "workflow_dispatch"]
+duplicate_of = []
+review_after = "2027-03-27"
+expires = "2027-06-27"
+
+[[lane]]
+id = "windows-new-user"
+workflow = ".github/workflows/windows.yml"
+job = "journey"
+display_name = "Windows new user commands"
+kind = "product-proof"
+tier = "advisory"
+default_pr = false
+blocking = false
+expensive = false
+runner = "windows_2022"
+# Measured on 2026-12-27. The planner applies the platform multiplier.
+base_lem = 4
+owner = "core/build"
+intent = "Follow a new user's first commands on Windows."
+failure_mode = "The documented first steps break on Windows, for example with spaces, accents or CRLF."
+proof_obligation = "Install the CLI, then create, test and parse a starter in a path with a space and an accent."
+evidence = ["job logs"]
+allowed_triggers = ["schedule", "workflow_dispatch"]
+duplicate_of = []
+review_after = "2027-03-27"
+expires = "2027-06-27"
+
+[[lane]]
 id = "criterion-smoke"
 workflow = ".github/workflows/criterion-smoke.yml"
 job = "benchmark"
