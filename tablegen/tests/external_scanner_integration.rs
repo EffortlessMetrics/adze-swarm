@@ -41,21 +41,6 @@ fn test_language_generation_with_external_scanner() {
     let mut generator = StaticLanguageGenerator::new(grammar, table);
     generator.compress_tables().unwrap();
 
-    // Keep checking the legacy static emitter's count. The downstream
-    // pure-Rust build uses AbiLanguageBuilder for the scanner data itself.
-    let legacy_module = syn::parse2::<syn::File>(generator.generate_language_code()).unwrap();
-    let count = legacy_module.items.iter().find_map(|item| {
-        if let syn::Item::Const(item) = item
-            && item.ident == "EXTERNAL_TOKEN_COUNT"
-            && let syn::Expr::Lit(value) = item.expr.as_ref()
-            && let syn::Lit::Int(number) = &value.lit
-        {
-            return Some(number.base10_parse::<u32>().unwrap());
-        }
-        None
-    });
-    assert_eq!(count, Some(2));
-
     let compressed = generator.compressed_tables.as_ref().unwrap();
     let code = AbiLanguageBuilder::new(&generator.grammar, &generator.parse_table)
         .with_compressed_tables(compressed)
@@ -63,6 +48,15 @@ fn test_language_generation_with_external_scanner() {
         .unwrap();
     let module = syn::parse2::<syn::File>(code).unwrap();
     let mut names = std::collections::BTreeSet::new();
+    // The static generator embeds the module form of the same language.
+    let embedded = AbiLanguageBuilder::new(&generator.grammar, &generator.parse_table)
+        .with_compressed_tables(compressed)
+        .try_generate_for_module()
+        .unwrap()
+        .to_string();
+    let code = generator.generate_language_code().to_string();
+    assert!(code.contains(&embedded), "{code}");
+    assert!(code.contains("external_token_count : 2u32"), "{code}");
     for item in module.items {
         match item {
             syn::Item::Const(item) => {

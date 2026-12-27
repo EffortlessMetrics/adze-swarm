@@ -1,12 +1,10 @@
 use super::AbiLanguageBuilder;
 use crate::lexical_abi::symbol_metadata_byte;
 use adze_ir::{SymbolId, TokenPattern};
-use proc_macro2::TokenStream;
-use quote::quote;
 
 impl<'a> AbiLanguageBuilder<'a> {
     /// Generate symbol metadata
-    pub(super) fn generate_symbol_metadata(&self) -> crate::Result<Vec<TokenStream>> {
+    pub(crate) fn generate_symbol_metadata(&self) -> crate::Result<Vec<u8>> {
         let mut metadata = Vec::new();
 
         debug_trace!("\nDEBUG generate_symbol_metadata: Starting metadata generation");
@@ -53,7 +51,7 @@ impl<'a> AbiLanguageBuilder<'a> {
                     let meta_byte =
                         symbol_metadata_byte(self.grammar, *symbol_id, true, false, false, false);
                     debug_trace!("    Index {}: EOF, metadata={:#x}", idx, meta_byte);
-                    metadata.push(quote! { #meta_byte });
+                    metadata.push(meta_byte);
                 } else if let Some(token) = self.grammar.tokens.get(symbol_id) {
                     // Terminal token
                     let visible = !token.name.starts_with('_');
@@ -81,7 +79,7 @@ impl<'a> AbiLanguageBuilder<'a> {
                         hidden,
                         meta_byte
                     );
-                    metadata.push(quote! { #meta_byte });
+                    metadata.push(meta_byte);
                 } else if rule_owners.contains(symbol_id) {
                     // Non-terminal
                     let name = self
@@ -90,10 +88,11 @@ impl<'a> AbiLanguageBuilder<'a> {
                         .get(symbol_id)
                         .cloned()
                         .unwrap_or_else(|| format!("rule_{}", symbol_id.0));
-                    let visible = !name.starts_with('_');
-                    let named = visible;
+                    let named = !name.starts_with('_');
                     let hidden = false; // Non-terminals are never hidden
                     let supertype = self.grammar.supertypes.contains(symbol_id);
+                    // Only the subtype shows in a tree.
+                    let visible = named && !supertype;
                     let meta_byte = symbol_metadata_byte(
                         self.grammar,
                         *symbol_id,
@@ -112,7 +111,7 @@ impl<'a> AbiLanguageBuilder<'a> {
                         supertype,
                         meta_byte
                     );
-                    metadata.push(quote! { #meta_byte });
+                    metadata.push(meta_byte);
                 } else if let Some(external) = self
                     .grammar
                     .externals
@@ -140,7 +139,7 @@ impl<'a> AbiLanguageBuilder<'a> {
                         named,
                         meta_byte
                     );
-                    metadata.push(quote! { #meta_byte });
+                    metadata.push(meta_byte);
                 } else {
                     // Unknown symbol - shouldn't happen
                     debug_trace!(
@@ -148,12 +147,12 @@ impl<'a> AbiLanguageBuilder<'a> {
                         idx,
                         symbol_id
                     );
-                    metadata.push(quote! { 0u8 });
+                    metadata.push(0);
                 }
             } else {
                 // No symbol for this index - shouldn't happen
                 debug_trace!("    Index {}: WARNING: No symbol mapped", idx);
-                metadata.push(quote! { 0u8 });
+                metadata.push(0);
             }
         }
 

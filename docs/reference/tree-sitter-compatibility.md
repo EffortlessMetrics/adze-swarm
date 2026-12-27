@@ -192,7 +192,7 @@ importing aliases.
 
 ### Ambiguous Input
 
-Another downstream crate builds eight small grammars for both parsers. It also
+Another downstream crate builds ten small grammars for both parsers. It also
 lists every derivation of each input straight from the rules.
 
 ```bash
@@ -206,6 +206,8 @@ On every input:
   there is only one;
 - the projected and the direct compatibility trees equal the document's tree;
 - operators with declared levels give the same tree in both parsers;
+- when rules have a score (`prec_dynamic`), both parsers choose a tree with the
+  highest total, and Adze names the score as the reason if only one tree has it;
 - where the trees are equal, both query engines return the same matches,
   apart from the [listed anchor cases](query-compatibility.md#field-constraints-and-anchors)
   and [one kind of shorter match](query-compatibility.md#how-many-matches-a-pattern-gives).
@@ -232,6 +234,47 @@ Declare a level when the grouping matters.
 
 A document keeps at most 1,024 alternatives, so a longer input can have more
 derivations than it lists.
+
+### Importing grammar.js
+
+`adze_tool::pure_rust_builder::build_parser_from_grammar_js` and
+`adze-gen generate --grammar grammar.js` evaluate the file and build a parser
+from the result. Four grammars from the Tree-sitter organization were compared
+with their own C parsers on complete source files. A file counts as equal when
+every node kind, field, byte range and anonymous token agrees.
+
+| Grammar | Generates | Equal trees | What differs |
+| --- | --- | --- | --- |
+| JSON | yes | 293 of 294 valid files | The root starts at byte 0 when the file starts with a newline. |
+| Go | yes | 145 of 147 files | Empty raw strings have no content node. One tie in dynamic precedence selects another parse. |
+| JavaScript | yes | 120 of 120 files | Nothing in this sample. |
+| Python | yes | 119 of 120 files | The literal `_` keeps quotes in its node kind, and two comments before a closing block are missing. |
+
+`cargo test --locked -p adze-tool --test upstream_grammar_import` repeats the
+comparison for JSON and for a grammar that combines the features below. Add
+`-- --ignored` to compare Go, which downloads the published grammar.
+
+- The evaluator covers the subset of JavaScript that grammars use: constants,
+  functions, `if`, `for…of`, spread, destructuring, template strings, `RegExp`
+  and common array, string and `Object` methods. It cannot load modules or
+  extend a base grammar. Anything else is an error that names the line.
+- Precedence follows Tree-sitter, including named levels, `precedences` lists
+  and levels below the production. A conflict that remains is kept for the
+  GLR driver even if `conflicts` does not list it. Tree-sitter reports it.
+- Enable the `glr` feature for a grammar with remaining conflicts.
+- A C scanner in `src/scanner.c` beside `grammar.js` is called. A Cargo build
+  script that uses the `build_parsers` feature also compiles and links it. After
+  `adze-gen generate`, compile and link the scanner yourself. JavaScript and Python
+  need theirs. External scanners remain
+  [Experimental](https://github.com/EffortlessMetrics/adze-swarm/issues/931).
+- `token.immediate` keeps its lexical precedence. The generated lexer does not
+  yet refuse whitespace before it. `reserved` word sets are ignored.
+- A newline written as the string `'\n'` ends at the first line break. The
+  pattern `/\n/` also takes the empty lines after it when `extras` contains
+  `/\s/` and the token is not immediate, as in Tree-sitter.
+- Rules that nothing refers to are left out, as in Tree-sitter.
+- Large grammars build much faster when Cargo optimizes the build script:
+  set `opt-level = 2` under `[profile.dev.build-override]`.
 
 ### Where Broader Coverage Is Needed
 

@@ -299,9 +299,15 @@ pub struct GeneratedTransparentCarrier {
 #[derive(Clone, Copy)]
 pub(crate) struct GeneratedVector {
     pub(crate) repeat: GeneratedRepeatCarrier,
+    #[cfg_attr(
+        not(feature = "pure-rust"),
+        expect(dead_code, reason = "only document conversion reads it")
+    )]
     pub(crate) element: &'static str,
     /// Sequence helper and separator grammar identity for a delimited tail.
     pub(crate) separator: Option<(u16, u16)>,
+    /// Whether the list has a second alternative that ends with a separator.
+    pub(crate) trailing: bool,
 }
 
 impl GeneratedVector {
@@ -344,7 +350,7 @@ impl GeneratedVector {
             .then_some(inner.name)
         };
         let rules = program(entry)?.alternatives;
-        let (element, separator) = if entry == helper {
+        let (element, separator, trailing) = if entry == helper {
             // Nonempty plain list: entry -> item | entry item.
             let [first, recursive] = rules else {
                 return None;
@@ -357,11 +363,16 @@ impl GeneratedVector {
             {
                 return None;
             }
-            (binding(first, 0)?, None)
+            (binding(first, 0)?, None, false)
         } else {
             // Nonempty delimited list: entry -> item loop,
-            // loop -> empty | loop pair, pair -> delimiter item.
-            let [first] = rules else { return None };
+            // loop -> empty | loop pair, pair -> delimiter item. A list that
+            // may end with a delimiter adds entry -> item loop delimiter.
+            let (first, last) = match rules {
+                [first] => (first, None),
+                [first, last] => (first, Some(last)),
+                _ => return None,
+            };
             let [pair] = program(transition.helper)?.alternatives else {
                 return None;
             };
@@ -377,12 +388,22 @@ impl GeneratedVector {
             {
                 return None;
             }
-            (element, Some((transition.helper, *delimiter)))
+            if let Some(last) = last
+                && (last.rhs != [target, helper, *delimiter] || binding(last, 0)? != element)
+            {
+                return None;
+            }
+            (
+                element,
+                Some((transition.helper, *delimiter)),
+                last.is_some(),
+            )
         };
         Some(Self {
             repeat,
             element,
             separator,
+            trailing,
         })
     }
 }

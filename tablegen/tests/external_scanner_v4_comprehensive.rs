@@ -3,6 +3,8 @@
 //! Covers: grammar construction with externals, generated code, ABI builder,
 //! multiple externals, mixed grammars, serialization, node types, edge cases.
 
+#![allow(deprecated)] // `LanguageBuilder::generate_language`
+
 mod test_helpers;
 
 use adze_ir::builder::GrammarBuilder;

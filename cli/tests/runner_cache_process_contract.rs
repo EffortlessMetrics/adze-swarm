@@ -5,6 +5,9 @@
 //! warm-cache acceptance oracle. Existing generated parser canaries stay separate.
 #![cfg(any(target_os = "linux", windows))]
 
+#[path = "../src/nesting.rs"]
+#[allow(dead_code)] // The command itself starts the parser stack.
+mod nesting;
 #[path = "../src/runner_cache.rs"]
 mod runner_cache;
 #[path = "../src/runner_cache_io.rs"]

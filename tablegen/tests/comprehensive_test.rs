@@ -1,6 +1,8 @@
 // Comprehensive tests for the Adze table generator
 // Tests the tablegen module's functionality
 
+mod support;
+
 #[allow(unused_imports)]
 use adze_glr_core::{Action, GotoIndexing, LexMode, ParseRule, ParseTable};
 use adze_ir::{
@@ -57,6 +59,13 @@ fn create_test_grammar() -> Grammar {
 
     grammar.rules.insert(SymbolId(10), vec![rule]);
 
+    grammar
+}
+
+/// The test grammar with its whitespace declared as an extra.
+fn create_buildable_grammar() -> Grammar {
+    let mut grammar = create_test_grammar();
+    grammar.extras.push(SymbolId(3));
     grammar
 }
 
@@ -216,8 +225,8 @@ fn test_node_types_generation() {
 
 #[test]
 fn test_language_code_generation() {
-    let grammar = create_test_grammar();
-    let parse_table = create_test_parse_table();
+    let grammar = create_buildable_grammar();
+    let (grammar, parse_table) = support::with_table(grammar);
 
     let mut generator = StaticLanguageGenerator::new(grammar, parse_table);
 
@@ -229,14 +238,14 @@ fn test_language_code_generation() {
     let code_str = code.to_string();
 
     // Check for expected content
-    assert!(code_str.contains("SYMBOL_NAMES"));
+    assert!(code_str.contains("SYMBOL_NAME_PTRS"));
     assert!(code_str.contains("LANGUAGE_VERSION"));
     assert!(code_str.contains("tree_sitter_test"));
 }
 
 #[test]
 fn test_grammar_with_fields() {
-    let mut grammar = create_test_grammar();
+    let mut grammar = create_buildable_grammar();
 
     // Add fields
     grammar.fields.insert(FieldId(0), "left".to_string());
@@ -252,21 +261,21 @@ fn test_grammar_with_fields() {
         ];
     }
 
-    let parse_table = create_test_parse_table();
+    let (grammar, parse_table) = support::with_table(grammar);
     let generator = StaticLanguageGenerator::new(grammar, parse_table);
 
     let code = generator.generate_language_code();
     let code_str = code.to_string();
 
     // Should include field names
-    assert!(code_str.contains("FIELD_NAMES"));
-    assert!(code_str.contains("left"));
-    assert!(code_str.contains("right"));
+    assert!(code_str.contains("FIELD_NAME_PTRS"));
+    assert!(support::has_name(&code_str, "left"));
+    assert!(support::has_name(&code_str, "right"));
 }
 
 #[test]
 fn test_external_tokens() {
-    let mut grammar = create_test_grammar();
+    let mut grammar = create_buildable_grammar();
 
     // Add external tokens
     grammar.externals.push(adze_ir::ExternalToken {
@@ -274,21 +283,21 @@ fn test_external_tokens() {
         symbol_id: SymbolId(100),
     });
 
-    let parse_table = create_test_parse_table();
+    let (grammar, parse_table) = support::with_table(grammar);
     let generator = StaticLanguageGenerator::new(grammar, parse_table);
 
     let code = generator.generate_language_code();
     let code_str = code.to_string();
 
     // Should include external scanner references
-    assert!(code_str.contains("EXTERNAL_TOKEN_COUNT"));
-    assert!(code_str.contains("EXTERNAL_SCANNER"));
+    assert!(code_str.contains("external_token_count : 1u32"));
+    assert!(code_str.contains("external_scanner : ExternalScanner"));
 }
 
 #[test]
 fn test_symbol_metadata_generation() {
-    let grammar = create_test_grammar();
-    let parse_table = create_test_parse_table();
+    let grammar = create_buildable_grammar();
+    let (grammar, parse_table) = support::with_table(grammar);
 
     let generator = StaticLanguageGenerator::new(grammar, parse_table);
     // Test that metadata generation works internally

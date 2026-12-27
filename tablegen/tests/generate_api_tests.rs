@@ -4,6 +4,8 @@
 //! field names, external tokens, symbol metadata, code generation, and
 //! the `set_start_can_be_empty` flag.
 
+#![allow(deprecated)] // `LanguageBuilder::generate_language`
+
 use adze_glr_core::{LexMode, ParseTable};
 use adze_ir::builder::GrammarBuilder;
 use adze_ir::{ExternalToken, FieldId, Grammar, StateId, SymbolId, Token, TokenPattern};

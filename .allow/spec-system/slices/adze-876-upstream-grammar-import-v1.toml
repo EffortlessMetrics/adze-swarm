@@ -1,0 +1,97 @@
+schema_version = "2.0"
+id = "adze.slice.876.upstream-grammar-import.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0010#shared-language-schema"
+change_class = "behavior_change"
+claim_boundary = "Evaluate a grammar.js file within fixed limits, lower it to the flat productions Tree-sitter works with, resolve conflicts from declared step precedence and merge equivalent states. A generated parser for the published JSON grammar and for a grammar that combines the supported features returns the same node kinds, fields, ranges and anonymous tokens as the C parser that Tree-sitter builds from the same file."
+non_goals = ["No external scanner callbacks, immediate-token boundary checks, reserved word sets, incremental parsing, canonical state changes for annotated Rust grammars or support tier changes."]
+return_conditions = ["Rerun the upstream comparison, including the ignored Go case, when changing grammar import, conflict resolution, state merging, lexical selection or tree projection."]
+owned_seams = [
+    "glr-core/src/automaton/merge.rs",
+    "glr-core/src/automaton/steps.rs",
+    "glr-core/tests/merge_shared_tokens.rs",
+    "glr-core/tests/step_precedence.rs",
+    "runtime/src/glr_streaming_runtime/extras.rs",
+    "tablegen/src/lexer_gen/interference.rs",
+    "tool/src/grammar_js/converter/lexical.rs",
+    "tool/src/grammar_js/evaluator.rs",
+    "tool/src/grammar_js/evaluator/lexer.rs",
+    "tool/src/grammar_js/evaluator/syntax.rs",
+    "tool/src/grammar_js/flatten.rs",
+    "tool/tests/fixtures/upstream_grammar_import/build.rs",
+    "tool/tests/fixtures/upstream_grammar_import/features.js",
+    "tool/tests/fixtures/upstream_grammar_import/features.json",
+    "tool/tests/fixtures/upstream_grammar_import/lib.rs",
+    "tool/tests/fixtures/upstream_grammar_import/sample.go",
+    "tool/tests/fixtures/upstream_grammar_import/scanned.js",
+    "tool/tests/fixtures/upstream_grammar_import/scanner.c",
+    "tool/tests/fixtures/upstream_grammar_import/trivia.js",
+    "tool/tests/fixtures/upstream_grammar_import/wrapped.js",
+    "tool/tests/grammar_js_evaluation.rs",
+    "tool/tests/upstream_grammar_import.rs",
+]
+shared_seams = [
+    ".allow/spec-system/slices/adze-858-shared-glr-stacks-v1.toml",
+    ".allow/spec-system/slices/adze-879-incremental-reuse-v1.toml",
+    ".allow/spec-system/slices/adze-1060-native-dense-actions-v1.toml",
+    ".allow/spec-system/slices/adze-871-api-documentation-v1.toml",
+    ".allow/spec-system/slices/adze-876-regex-token-automata-v1.toml",
+    ".allow/spec-system/slices/adze-897-synthetic-token-driver-v1.toml",
+    "CHANGELOG.md",
+    "Cargo.lock",
+    "docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md",
+    "docs/reference/diagnostics-and-recovery.md",
+    "docs/reference/tree-sitter-compatibility.md",
+    "glr-core/src/automaton/metadata.rs",
+    "glr-core/src/automaton/mod.rs",
+    "glr-core/src/lexical_commitment.rs",
+    "glr-core/src/lib.rs",
+    "glr-core/tests/streaming_lexer_commitment.rs",
+    "runtime/src/decoder/parse_table.rs",
+    "runtime/src/decoder/productions.rs",
+    "runtime/src/glr_streaming_internal_lexer.rs",
+    "runtime/src/glr_streaming_runtime.rs",
+    "runtime/src/glr_streaming_runtime/packed.rs",
+    "runtime/src/pure_parser/helpers.rs",
+    "runtime/src/pure_parser/mod.rs",
+    "runtime/src/pure_parser/reuse.rs",
+    "runtime/src/pure_parser/types.rs",
+    "tablegen/src/abi_builder.rs",
+    "tablegen/src/abi_builder/dense.rs",
+    "tablegen/src/abi_builder/metadata.rs",
+    "tablegen/src/alias_abi.rs",
+    "tablegen/src/lexer_gen.rs",
+    "tablegen/src/lexer_gen/dfa.rs",
+    "tablegen/src/serializer.rs",
+    "tablegen/src/typed_cst.rs",
+    "tool/Cargo.toml",
+    "tool/src/cli.rs",
+    "tool/src/grammar_js/converter.rs",
+    "tool/src/grammar_js/json_converter.rs",
+    "tool/src/grammar_js/mod.rs",
+    "tool/src/pure_rust_builder.rs",
+    "tool/src/pure_rust_builder/build_pipeline.rs",
+]
+forbidden_seams = ["macro/src", "ir", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#shared-language-schema"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#streaming-glr"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#generated-lexer-selection"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

@@ -9,13 +9,13 @@ non_goals = ["No change to package selection, CLI binary name, supported feature
 return_conditions = ["Recheck the separate documentation outputs, downstream trace expansion and examples when the CLI target, trace features or example APIs change."]
 owned_seams = [
     "glr-core/tests/trace_macro.rs",
-    "glr-core/src/lexical_commitment.rs",
     "tool/src/error.rs",
     "tool/src/scanner_build.rs",
     "tool/src/visualization.rs",
 ]
 shared_seams = [
     "tool/src/cli.rs",
+    "glr-core/src/lexical_commitment.rs",
     "tablegen/src/compress.rs",
     "CONTRIBUTING.md",
     "cli/Cargo.toml",

@@ -70,6 +70,12 @@ pub mod conflict_inspection;
 
 mod automaton;
 pub use automaton::build_lr1_automaton;
+// Adze's own build steps use these to import a grammar.js file.
+#[doc(hidden)]
+pub use automaton::{
+    Level, LexicalInterference, ProductionPrecedence, RankedEntry, StepPrecedences,
+    build_lr1_automaton_with_steps,
+};
 
 // Re-export key types from adze-ir for API consumers
 /// Re-exported IR types used throughout GLR construction.

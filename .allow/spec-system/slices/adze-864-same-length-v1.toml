@@ -1,0 +1,37 @@
+schema_version = "2.0"
+id = "adze.slice.864.same-length.v1"
+generation = 1
+source_issue = "issue:864"
+design_reference = "ADZE-SPEC-0004#fallible-typed-extraction"
+change_class = "behavior_change"
+claim_boundary = "Keep a named node for each enum variant that its mandatory tokens cannot tell apart from another variant with the same number of parsed fields. Refuse to build two inline variants with identical syntax, or a named node that would take a declared type's name."
+non_goals = ["No change to variants a token already identifies, to conflict resolution, lexing, tables or support tiers. Variants with one parsed field keep their existing rules."]
+return_conditions = ["Run the shared decision tests, the native dense consumer in both profiles and both generated C backends after changing variant lowering or inline dispatch."]
+owned_seams = [
+    "common/src/alternatives.rs",
+]
+shared_seams = [
+    "common/src/lib.rs",
+    "macro/src/expansion.rs",
+    "tool/src/expansion.rs",
+    "tool/tests/fixtures/native_dense_actions/build.rs",
+    "tool/tests/native_dense_actions.rs",
+    "tool/tests/generated_tree_sitter_transforms.rs",
+    "tool/tests/fixtures/tree_sitter_transforms/lib.rs",
+    "docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md",
+    "docs/adr/0003-enum-variant-inlining-for-glr.md",
+]
+forbidden_seams = ["ir/src", "tablegen/src", "glr-core/src", "runtime/src", "tool/src/grammar_js", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0004#fallible-typed-extraction"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
