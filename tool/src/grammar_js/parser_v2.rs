@@ -52,63 +52,58 @@ pub(super) fn grammar_source(content: &str) -> Result<GrammarSource<'_>> {
     grammar_declaration(content, false)
 }
 
-// The legacy corpus reader also accepts a bare object. Preserve the
-// boundaries of the ordinary reader and trim the optional terminator
-// only after comments and literals have been distinguished.
 pub(super) fn legacy_inline_grammar(content: &str) -> Result<Option<GrammarJs>> {
     if !content.contains("inline") {
         return Ok(None);
     }
     let source = grammar_declaration(content, true)?;
-    // Match candidate keys only after comment blanking. Names, literal
-    // values and wrapper comments must not require a structured export
-    // from an otherwise readable legacy fragment. The actual declaration
-    // is still read by property() at the outer object level.
-    let candidate = Regex::new(r#"[{,]\s*(?:inline|"inline"|'inline')\s*:"#)?;
-    if !candidate.is_match(&source.body) {
-        return Ok(None);
-    }
-    let mut body = legacy_object(&source.body);
-    let corrected;
-    if !body.starts_with('{') {
-        // A comment between tokens of "module.exports = grammar(" can
-        // hide the header on the first scan. Inspect the blanked source
-        // before treating a candidate declaration as malformed.
-        corrected = grammar_declaration(body, true)?;
-        body = legacy_object(&corrected.body);
-        if !body.starts_with('{') {
-            // The corpus reader also accepts a named fragment. There, an
-            // apparent key can be a nested rule name or text in a token.
-            let binding = Regex::new(&format!(r"^(?:(?:const|let|var)\s+)?{IDENTIFIER}\s*=\s*"))?;
-            if let Some(prefix) = binding.find(body) {
-                body = legacy_object(
-                    body.get(prefix.end()..)
-                        .context("invalid inline fragment")?,
-                );
+    let body = source.body.as_ref();
+    // The corpus reader accepts grammar objects inside different wrappers,
+    // including parentheses and named calls. Locate complete objects rather
+    // than treating an occurrence in a literal, comment or nested rule as
+    // an outer declaration. The scanner skips quotes and regex classes.
+    let mut ranges = Vec::new();
+    let mut braces = Vec::new();
+    ImprovedGrammarJsParser::scan_tokens(
+        body,
+        true,
+        |_, _| false,
+        |_| {},
+        |byte, ch| match ch {
+            '{' => braces.push(byte),
+            '}' => {
+                if let Some(start) = braces.pop()
+                    && braces.is_empty()
+                {
+                    ranges.push(start..=byte);
+                }
+            }
+            _ => {}
+        },
+    )?;
+    let mut objects = 0usize;
+    let mut object = None;
+    for range in ranges {
+        let candidate = body.get(range).context("invalid legacy object boundary")?;
+        if !candidate.contains("name") || !candidate.contains("rules") {
+            continue;
+        }
+        if property(candidate, "name")?.is_some() && property(candidate, "rules")?.is_some() {
+            objects += 1;
+            if !inline_rules(candidate)?.is_empty() {
+                object = Some(candidate);
             }
         }
     }
-    if inline_rules(body)?.is_empty() {
+    let Some(body) = object else {
         return Ok(None);
+    };
+    if objects != 1 {
+        bail!("ambiguous legacy inline declaration, use a single module.exports = grammar(...)");
     }
     ImprovedGrammarJsParser::new(body)?
         .parse_grammar_object(body)
         .map(Some)
-}
-
-fn legacy_object(text: &str) -> &str {
-    let mut body = text
-        .trim()
-        .trim_end_matches(';')
-        .trim_end()
-        .trim_end_matches(',')
-        .trim_end();
-    // Grouping belongs to the expression, inside a trailing argument
-    // comma. Delimiters and comments have already been scanned.
-    while let Some(inner) = body.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
-        body = inner.trim();
-    }
-    body
 }
 
 fn grammar_declaration(content: &str, fragment: bool) -> Result<GrammarSource<'_>> {
@@ -1111,13 +1106,24 @@ impl<'a> ImprovedGrammarJsParser<'a> {
     fn scan_until(
         content: &str,
         preamble: bool,
+        found: impl FnMut(usize, char) -> bool,
+        comment: impl FnMut(std::ops::Range<usize>),
+    ) -> Result<usize> {
+        Self::scan_tokens(content, preamble, found, comment, |_, _| {})
+    }
+
+    fn scan_tokens(
+        content: &str,
+        preamble: bool,
         mut found: impl FnMut(usize, char) -> bool,
         mut comment: impl FnMut(std::ops::Range<usize>),
+        mut observe: impl FnMut(usize, char),
     ) -> Result<usize> {
         let mut expected = Vec::new();
         let mut position = Position::Statement;
         let mut chars = content.char_indices().peekable();
         while let Some((byte, ch)) = chars.next() {
+            observe(byte, ch);
             if expected.is_empty() && position != Position::Property && found(byte, ch) {
                 return Ok(byte);
             }

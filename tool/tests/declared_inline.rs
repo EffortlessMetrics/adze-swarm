@@ -425,6 +425,11 @@ fn legacy_wrapper_trivia_does_not_hide_real_declarations() {
         format!("const desc = {object}; // inline"),
         format!("const desc = {object};").replace("letter:", "inline:"),
         format!("const desc = {object};").replace("'x'", "',inline:'"),
+        format!("const desc = grammar({object});").replace("letter:", "inline:"),
+        format!("const desc = grammar({object});").replace("'x'", "',inline:'"),
+        format!("module /* header */ .exports = grammar({object});").replace("letter:", "inline:"),
+        format!("const marker = /[{{}}]/;\nconst desc = grammar({object});")
+            .replace("letter:", "inline:"),
         format!("module.exports = grammar(({object}),);").replace("'example'", "'inline_example'"),
     ] {
         let parsed = adze_tool::parse_grammar_js(&text).unwrap();
@@ -435,6 +440,9 @@ fn legacy_wrapper_trivia_does_not_hide_real_declarations() {
         format!("module.exports = /* inline */ grammar({object});"),
         format!("module.exports = grammar(({object}),);"),
         format!("const desc = ({object});"),
+        format!("const desc = grammar({object});"),
+        format!("module /* header */ .exports = grammar({object});"),
+        format!("const marker = /[{{}}]/;\nconst desc = grammar({object});"),
         format!("const marker = 2; module.exports = /* header */ grammar({object});"),
     ] {
         let valid = template.replace("rules:", "'inline' /* list */ : $ => [$.letter], rules:");
@@ -446,6 +454,13 @@ fn legacy_wrapper_trivia_does_not_hide_real_declarations() {
         let err = adze_tool::parse_grammar_js(&malformed).expect_err("invalid member");
         assert!(format!("{err:#}").contains("inline[1]"), "{err:#}");
     }
+    let selected = object.replace("rules:", "inline: $ => [$.letter], rules:");
+    let ambiguous = format!("const left={object}; const right={selected};");
+    let err = adze_tool::parse_grammar_js(&ambiguous).expect_err("ambiguous object");
+    assert!(
+        format!("{err:#}").contains("ambiguous legacy inline"),
+        "{err:#}"
+    );
 }
 
 #[test]
