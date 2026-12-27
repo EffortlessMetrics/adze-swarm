@@ -18,6 +18,9 @@ pub(super) struct BuildPipeline {
     options: BuildOptions,
     grammar_name: String,
     vectors: VectorOrigins,
+    // Only debug builds write traces.
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    trace_file: bool,
 }
 
 // The table owns its own copy of all retained source expressions.
@@ -77,6 +80,7 @@ impl BuildPipeline {
             grammar,
             options,
             vectors: VectorOrigins::default(),
+            trace_file: true,
         };
         // Imported IR can exceed both the name domain and the native
         // scanner width. Preserve the builder's typed registry failure
@@ -95,6 +99,12 @@ impl BuildPipeline {
         Ok(pipeline)
     }
 
+    /// Skip the trace file that `ADZE_DEBUG_FILE` asks for.
+    pub(super) fn without_trace_file(mut self) -> Self {
+        self.trace_file = false;
+        self
+    }
+
     pub(super) fn run(self) -> Result<BuildResult> {
         self.generate()?.write()
     }
@@ -102,7 +112,10 @@ impl BuildPipeline {
     pub(super) fn generate(mut self) -> Result<GeneratedParser> {
         let first_follow = self.prepare_grammar()?;
         #[cfg(debug_assertions)]
-        let mut debug_file = open_builder_debug_file(&self.options.out_dir);
+        let mut debug_file = self
+            .trace_file
+            .then(|| open_builder_debug_file(&self.options.out_dir))
+            .flatten();
         #[cfg(debug_assertions)]
         if debug_file.is_some() {
             debug_file_writeln!(debug_file, "Grammar: {}", self.grammar_name);

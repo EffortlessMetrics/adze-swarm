@@ -71,9 +71,11 @@ for publication and install verification.
   IDs, so `#eq?` held for any two nodes of the same kind. Call
   `QueryCursor::matches_with_source`. `matches` has no source and now finds
   nothing for a pattern with a predicate. The parser also accepts `#not-eq?`,
-  `#not-match?` and `#any-of?`, and refuses an invalid regex (#897).
+  `#not-match?` and `#any-of?`, and refuses an invalid regex. Regexes must
+  match the whole text, as in document queries (#897).
+- The `glr_query` parser accepts non-ASCII text. Error positions are byte offsets.
 - A `glr_query` match no longer includes captures from branches the matcher tried
-  and gave up on.
+  and gave up on (#897).
 - `GLRNode::parent`, `GLRNode::field_name` and `GLRTreeCursor::field_name`
   return the parent and field instead of always `None` (#897).
 - `ConflictAnalyzer::analyze_table` counts the conflicts in the table instead

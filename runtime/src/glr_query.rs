@@ -352,7 +352,7 @@ impl<'a> QueryParser<'a> {
             "match" | "not-match" => {
                 let capture_id = self.parse_predicate_capture(capture_names)?;
                 let pattern = self.parse_string()?;
-                if let Err(error) = regex::Regex::new(&pattern) {
+                if let Err(error) = compile_full_string_regex(&pattern) {
                     return Err(QueryError::InvalidPredicate(format!(
                         "{predicate_name}? has an invalid regex: {error}"
                     )));
@@ -442,20 +442,23 @@ impl<'a> QueryParser<'a> {
         }
     }
 
+    fn rest(&self) -> &'a str {
+        // `advance` moves by whole characters, so this is always a boundary.
+        self.input.get(self.position..).unwrap_or_default()
+    }
+
     fn peek_char(&self) -> Option<char> {
-        self.input.chars().nth(self.position)
+        self.rest().chars().next()
     }
 
     fn peek_ahead(&self, n: usize) -> Option<char> {
-        self.input.chars().nth(self.position + n)
+        self.rest().chars().nth(n)
     }
 
     fn advance(&mut self) -> Option<char> {
-        let ch = self.peek_char();
-        if ch.is_some() {
-            self.position += 1;
-        }
-        ch
+        let ch = self.peek_char()?;
+        self.position += ch.len_utf8();
+        Some(ch)
     }
 
     fn consume_char(&mut self, expected: char) -> bool {
@@ -568,6 +571,9 @@ impl QueryCursor {
 
     /// Execute a query on a subtree of `source`, comparing captured text in
     /// predicates.
+    ///
+    /// Each node is tried once per pattern. A predicate checks the first
+    /// structural match there, so a failure does not try other children.
     pub fn matches_with_source<'a>(
         &self,
         query: &'a Query,
@@ -864,23 +870,13 @@ impl<'a> QueryMatches<'a> {
 
     fn check_predicate(&self, predicate: &Predicate) -> bool {
         match predicate {
-            Predicate::Equal(capture_ids) => {
-                self.capture_groups(capture_ids).is_some_and(|groups| {
-                    let mut texts = groups.iter().flatten();
-                    let first = texts.next();
-                    texts.all(|text| Some(text) == first)
-                })
+            Predicate::Equal(capture_ids) => self.all_equal(capture_ids) == Some(true),
+            Predicate::NotEqual(capture_ids) => self.all_equal(capture_ids) == Some(false),
+            Predicate::Match(capture_id, pattern) => {
+                self.all_match(*capture_id, pattern) == Some(true)
             }
-            Predicate::NotEqual(capture_ids) => {
-                self.capture_groups(capture_ids).is_some_and(|groups| {
-                    groups.split_first().is_some_and(|(first, rest)| {
-                        !rest.iter().flatten().any(|text| first.contains(text))
-                    })
-                })
-            }
-            Predicate::Match(capture_id, pattern) => self.matches_regex(*capture_id, pattern, true),
             Predicate::NotMatch(capture_id, pattern) => {
-                self.matches_regex(*capture_id, pattern, false)
+                self.all_match(*capture_id, pattern) == Some(false)
             }
             Predicate::AnyOf(capture_id, values) => self
                 .capture_texts(*capture_id)
@@ -888,20 +884,26 @@ impl<'a> QueryMatches<'a> {
         }
     }
 
-    fn matches_regex(&self, capture_id: u32, pattern: &str, expected: bool) -> bool {
-        // The parser refuses an invalid pattern. A hand-built one never holds.
-        let (Some(texts), Ok(regex)) = (self.capture_texts(capture_id), regex::Regex::new(pattern))
-        else {
-            return false;
-        };
-        texts.iter().all(|text| regex.is_match(text) == expected)
-    }
-
-    fn capture_groups(&self, capture_ids: &[u32]) -> Option<Vec<Vec<&'a str>>> {
-        capture_ids
+    /// Whether every occurrence of every capture has the same text, or `None`
+    /// when any text is unavailable. A negated predicate inverts only a known
+    /// answer.
+    fn all_equal(&self, capture_ids: &[u32]) -> Option<bool> {
+        let texts: Vec<_> = capture_ids
             .iter()
             .map(|&id| self.capture_texts(id))
-            .collect()
+            .collect::<Option<_>>()?;
+        let mut texts = texts.iter().flatten();
+        let first = texts.next()?;
+        Some(texts.all(|text| text == first))
+    }
+
+    /// Whether every occurrence matches in full, or `None` when any text is
+    /// unavailable. The parser refuses an invalid pattern. A hand-built one
+    /// is unavailable too.
+    fn all_match(&self, capture_id: u32, pattern: &str) -> Option<bool> {
+        let texts = self.capture_texts(capture_id)?;
+        let regex = compile_full_string_regex(pattern).ok()?;
+        Some(texts.iter().all(|text| regex.is_match(text)))
     }
 
     /// Text of every node captured under `capture_id`, or `None` when nothing
@@ -923,6 +925,20 @@ impl<'a> QueryMatches<'a> {
             self.node_stack.push((child, depth));
         }
     }
+}
+
+/// Compile `pattern` so the regex operation itself requires a full-string
+/// match. `\A`/`\z` are absolute anchors, unaffected by multiline flags
+/// inside the pattern, and the non-capturing group keeps alternation and
+/// lazy quantifiers inside the anchors so the engine can backtrack into a
+/// longer alternative (for example `a|ab` on `"ab"`).
+pub(crate) fn compile_full_string_regex(pattern: &str) -> Result<regex::Regex, regex::Error> {
+    // Validate the raw pattern before wrapping: interpolation alone can
+    // balance malformed syntax (for example `a)|(b` becomes the valid
+    // `\A(?:a)|(b)\z`, whose alternatives escape the anchors), turning a
+    // user error into a silently wrong matcher.
+    regex::Regex::new(pattern)?;
+    regex::Regex::new(&format!(r"\A(?:{pattern})\z"))
 }
 
 /// Query parsing and execution errors
@@ -1082,10 +1098,10 @@ mod tests {
             ],
         );
         for text in [
-            "(pair (grp (word) @a (sep))) (#match? @a \"^t\")",
+            "(pair (grp (word) @a (sep))) (#match? @a \"t.*\")",
             "(pair (grp (word) @a (sep)))",
-            "(pair (grp (word) @a (sep))?) (#match? @a \"^t\")",
-            "(pair (grp (word) @a? (sep))) (#match? @a \"^t\")",
+            "(pair (grp (word) @a (sep))?) (#match? @a \"t.*\")",
+            "(pair (grp (word) @a? (sep))) (#match? @a \"t.*\")",
         ] {
             let query = QueryParser::new(&grammar, text).parse().unwrap();
             let found: Vec<Vec<_>> = QueryCursor::new()
@@ -1117,10 +1133,21 @@ mod tests {
             ("#eq? @a @b", "one two", false),
             ("#not-eq? @a @b", "one two", true),
             ("#not-eq? @a @b", "one one", false),
-            ("#match? @b \"^t\"", "one two", true),
-            ("#match? @b \"^t\"", "one one", false),
-            ("#not-match? @b \"^t\"", "one one", true),
-            ("#not-match? @b \"^t\"", "one two", false),
+            ("#match? @b \"t.*\"", "one two", true),
+            ("#match? @b \"t.*\"", "one one", false),
+            ("#not-match? @b \"t.*\"", "one one", true),
+            ("#not-match? @b \"t.*\"", "one two", false),
+            // A regex must match the whole text.
+            ("#match? @b \"tw|two\"", "one two", true),
+            ("#match? @b \"tw\"", "one two", false),
+            ("#not-match? @b \"tw\"", "one two", true),
+            // Predicate text can hold any characters, also before another one.
+            ("#any-of? @b \"你好界\"", "one 你好界", true),
+            (
+                "#any-of? @b \"你好界\") (#match? @a \"o.*\"",
+                "one 你好界",
+                true,
+            ),
             ("#any-of? @b \"one\" \"two\"", "é two", true),
             ("#any-of? @b \"one\" \"two\"", "two é", false),
         ] {
@@ -1134,19 +1161,23 @@ mod tests {
 
     #[test]
     fn repeated_capture_must_satisfy_a_predicate_every_time() {
-        let count = |source: &str| {
+        let count_for = |predicate: &str, source: &str| {
             let (grammar, root) = word_pair(source);
-            let query =
-                QueryParser::new(&grammar, "(pair (word) @w (word) @w) (#match? @w \"^t\")")
-                    .parse()
-                    .unwrap();
+            let text = format!("(pair (word) @w (word) @w) ({predicate})");
+            let query = QueryParser::new(&grammar, &text).parse().unwrap();
             QueryCursor::new()
                 .matches_with_source(&query, &root, source)
                 .count()
         };
+        let count = |source| count_for("#match? @w \"t.*\"", source);
         assert_eq!(count("two ten"), 1);
         assert_eq!(count("two one"), 0);
         assert_eq!(count("one two"), 0);
+        // The negated forms are the inverse, so a mix satisfies them.
+        assert_eq!(count_for("#not-match? @w \"t.*\"", "one two"), 1);
+        assert_eq!(count_for("#not-match? @w \"t.*\"", "two ten"), 0);
+        assert_eq!(count_for("#not-eq? @w @w", "one two"), 1);
+        assert_eq!(count_for("#not-eq? @w @w", "one one"), 0);
     }
 
     #[test]

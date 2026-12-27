@@ -25,6 +25,7 @@ shared_seams = [
     "playground/src/lib.rs",
     "runtime/src/glr_query.rs",
     "runtime/src/glr_tree_bridge.rs",
+    "runtime/src/query/predicate_eval.rs",
     "tablegen/src/generate.rs",
     "tool/src/cli.rs",
     "tool/src/pure_rust_builder.rs",

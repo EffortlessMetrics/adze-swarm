@@ -253,6 +253,9 @@ fn adze_gen_info(grammar: &std::path::Path) -> std::process::Output {
         .arg("info")
         .arg(grammar)
         .arg("--node-types")
+        // A debug build honours this by writing a trace into OUT_DIR.
+        .env("ADZE_DEBUG_FILE", "1")
+        .env("OUT_DIR", grammar.with_file_name("out"))
         .output()
         .expect("Failed to run CLI")
 }
@@ -294,6 +297,37 @@ fn test_info_node_types_prints_generated_json_without_writing() {
     assert!(pair["fields"]["key"].is_object(), "{pair}");
     assert!(pair["fields"]["value"].is_object(), "{pair}");
     assert_eq!(fs::read_dir(temp_dir.path()).unwrap().count(), 1);
+}
+
+/// `info` accepts the grammars that `generate` does, such as block-local helpers
+#[test]
+fn test_info_node_types_reads_block_local_helpers() {
+    let temp_dir = TempDir::new().unwrap();
+    let grammar = temp_dir.path().join("grammar.js");
+    fs::write(
+        &grammar,
+        r#"module.exports = grammar({
+  name: 'wrapped',
+  rules: {
+    source: $ => {
+      const wrap = x => seq('(', x, ')');
+      return wrap($.word);
+    },
+    word: $ => /[a-z]+/
+  }
+});
+"#,
+    )
+    .unwrap();
+
+    let output = adze_gen_info(&grammar);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(stdout.contains("\"word\""), "{stdout}");
 }
 
 /// `info` names the file it cannot read as a grammar
