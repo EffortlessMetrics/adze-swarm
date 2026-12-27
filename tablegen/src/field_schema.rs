@@ -21,7 +21,7 @@
 
 use adze_ir::{Grammar, Symbol, SymbolId};
 use std::collections::{BTreeMap, HashMap};
-use std::rc::Rc;
+use targets::Targets;
 
 /// Revision of the canonical field semantics transported by generated sidecars.
 /// Increment when the meaning of emitted owner/cardinality/target facts changes.
@@ -141,16 +141,13 @@ fn shape(grammar: &Grammar, owner: SymbolId) -> Shape<'_> {
 struct TargetSet {
     optional: bool,
     multiple: bool,
-    // During a root traversal, optional, repeat and transparent wrappers
-    // often expose exactly the same ordered target list. Only a new
-    // alternative with a different target needs a private copy.
-    targets: Rc<Vec<Symbol>>,
+    targets: Targets,
 }
 
 impl TargetSet {
     fn leaf(symbol: &Symbol) -> Self {
         TargetSet {
-            targets: Rc::new(vec![symbol.clone()]),
+            targets: Targets::leaf(symbol),
             ..Default::default()
         }
     }
@@ -165,15 +162,7 @@ impl TargetSet {
     fn union_into(&mut self, other: TargetSet) {
         self.optional |= other.optional;
         self.multiple |= other.multiple;
-        if self.targets.is_empty() {
-            self.targets = other.targets;
-        } else if !Rc::ptr_eq(&self.targets, &other.targets) {
-            for target in other.targets.iter() {
-                if !self.targets.contains(target) {
-                    Rc::make_mut(&mut self.targets).push(target.clone());
-                }
-            }
-        }
+        self.targets.extend(other.targets);
     }
 }
 
@@ -192,6 +181,7 @@ pub(crate) fn is_anonymous_target(grammar: &Grammar, symbol: &Symbol) -> bool {
     }
 }
 
+mod targets;
 mod walk;
 
 /// Preserve the legacy JSON delimited-list facts (#1061). This producer
@@ -318,24 +308,19 @@ pub(crate) fn field_semantics_with_hoists(
                 facts.present_in_alternatives += 1;
                 facts.multiple |= card.multiple;
                 facts.optional |= card.optional;
-                for target in Rc::unwrap_or_clone(card.targets) {
-                    if !facts.targets.contains(&target) {
-                        facts.targets.push(target);
-                    }
-                }
+                facts.targets.extend(card.targets);
             }
         }
         let fields = field_facts
             .into_iter()
-            .map(|(field_name, mut facts)| {
-                facts.targets.sort_by_key(target_sort_key);
+            .map(|(field_name, facts)| {
                 let required = facts.present_in_alternatives == rules.len() && !facts.optional;
                 (
                     field_name.to_owned(),
                     FieldSemantics {
                         required,
                         multiple: facts.multiple,
-                        targets: facts.targets,
+                        targets: facts.targets.to_vec(),
                     },
                 )
             })
@@ -393,22 +378,17 @@ pub fn child_semantics_for_grammar(grammar: &Grammar) -> BTreeMap<SymbolId, Fiel
             present += 1;
             facts.optional |= combined.optional;
             facts.multiple |= combined.multiple;
-            for target in Rc::unwrap_or_clone(combined.targets) {
-                if !facts.targets.contains(&target) {
-                    facts.targets.push(target);
-                }
-            }
+            facts.targets.extend(combined.targets);
         }
         if facts.targets.is_empty() {
             continue;
         }
-        facts.targets.sort_by_key(target_sort_key);
         per_owner.insert(
             *lhs,
             FieldSemantics {
                 required: present == rules.len() && !facts.optional,
                 multiple: facts.multiple,
-                targets: facts.targets,
+                targets: facts.targets.to_vec(),
             },
         );
     }
@@ -435,7 +415,7 @@ pub fn subtype_semantics_for_grammar(grammar: &Grammar) -> BTreeMap<SymbolId, Ve
         for rule in rules {
             for symbol in &rule.rhs {
                 let resolved = resolver.resolve(grammar, symbol, false);
-                for target in Rc::unwrap_or_clone(resolved.targets) {
+                for target in resolved.targets.to_vec() {
                     if !matches!(&target, Symbol::NonTerminal(id) if id == supertype)
                         && !targets.contains(&target)
                     {
@@ -492,7 +472,7 @@ struct OwnerFieldFacts {
     present_in_alternatives: usize,
     optional: bool,
     multiple: bool,
-    targets: Vec<Symbol>,
+    targets: Targets,
 }
 
 #[cfg(test)]

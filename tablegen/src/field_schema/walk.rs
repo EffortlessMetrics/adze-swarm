@@ -1,6 +1,6 @@
 //! Explicit postorder folds over transparent helper graphs. A cached
 //! result is reusable only when no edge in its traversal closed a cycle.
-use super::{Shape, TargetSet, is_anonymous_target, shape};
+use super::{Shape, TargetSet, Targets, is_anonymous_target, shape};
 use adze_ir::{Grammar, Rule, Symbol, SymbolId};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
@@ -418,7 +418,7 @@ impl<'g> Resolver<'g> {
         let mut maps = HashSet::<Rc<Fields>>::new();
         let mut entries = 0usize;
         let mut slots = 0usize;
-        let mut targets = HashSet::<Rc<Vec<Symbol>>>::new();
+        let mut targets = HashSet::<Targets>::new();
         let mut active = HashSet::new();
         let mut cycles = 0;
         let mut tasks = vec![Visit(root)];
@@ -541,15 +541,15 @@ impl<'g> Resolver<'g> {
                                 return Rc::clone(shared);
                             }
                             // Hoisted alternatives may append the same token
-                            // to every field. Account for their actual vectors,
-                            // sharing equal lists even across distinct maps.
+                            // to every field. Account for their distinct target sets,
+                            // sharing equal trees even across distinct maps.
                             let mut shared = fields.clone();
                             for field in shared.values_mut() {
                                 if let Some(known) = targets.get(&field.targets) {
-                                    field.targets = Rc::clone(known);
+                                    field.targets = known.clone();
                                 } else {
-                                    slots = slots.saturating_add(field.targets.capacity());
-                                    targets.insert(Rc::clone(&field.targets));
+                                    slots = slots.saturating_add(field.targets.len());
+                                    targets.insert(field.targets.clone());
                                 }
                             }
                             let shared = Rc::new(shared);
@@ -603,7 +603,7 @@ mod tests {
             let helper = SymbolId(i);
             let facts = resolver.hoist(&grammar, &Symbol::NonTerminal(helper));
             assert_eq!(
-                facts["part"].targets.as_slice(),
+                facts["part"].targets.to_vec().as_slice(),
                 std::slice::from_ref(&leaf)
             );
             assert!(facts["part"].optional);
@@ -689,7 +689,7 @@ mod tests {
         let facts = resolver.resolve(&g, &NonTerminal(previous), true);
         assert!(facts.optional);
         assert!(!facts.multiple);
-        assert_eq!(facts.targets.as_slice(), expected.as_slice());
+        assert_eq!(facts.targets.to_vec().as_slice(), expected.as_slice());
         assert!(2048 * (1 + expected.len()) > MEMO_BUDGET);
         assert!(
             resolver.symbols.completions <= 2 * g.rules.len(),
@@ -743,7 +743,7 @@ mod tests {
             assert_eq!(facts.len(), 16);
             assert!(facts.values().all(|f| f.optional
                 && f.multiple
-                && f.targets.as_slice() == [Symbol::Terminal(SymbolId(1))]));
+                && f.targets.to_vec().as_slice() == [Symbol::Terminal(SymbolId(1))]));
             assert!(
                 resolver.peak_fields <= 32,
                 "retained {} field entries when adjacent={adjacent}",
@@ -846,7 +846,7 @@ mod tests {
         let expected = Resolver::default().hoist(&g, &NonTerminal(top));
         assert_eq!(expected.len(), 4);
         assert_eq!(
-            expected["word"].targets.as_slice(),
+            expected["word"].targets.to_vec().as_slice(),
             [Terminal(SymbolId(30)), Terminal(SymbolId(33))]
         );
         assert!(expected.values().all(|f| f.optional && f.multiple));
@@ -917,15 +917,14 @@ mod tests {
         // Inspect the second root before its memo gets trimmed.
         let result = resolver.hoist_part(&g, &root, &[], MEMO_BUDGET);
         assert_eq!(result.as_ref(), Some(&facts));
-        let mut distinct = HashSet::new();
-        let slots = resolver
-            .hoists
-            .entries
-            .values()
-            .flat_map(|map| map.values())
-            .filter(|v| distinct.insert(Rc::as_ptr(&v.targets)))
-            .map(|v| v.targets.capacity())
-            .sum::<usize>();
+        let slots = Targets::storage(
+            resolver
+                .hoists
+                .entries
+                .values()
+                .flat_map(|map| map.values())
+                .map(|f| &f.targets),
+        );
         assert!(
             slots <= MEMO_BUDGET,
             "retained {slots} target slots before eviction"
@@ -936,5 +935,64 @@ mod tests {
             tight.hoist_part(&g, &root, &[], 4096).is_none(),
             "distinct target storage must also split a range"
         );
+    }
+    // A single field cannot be divided into smaller ranges. Its many
+    // suffixes must share the common group even during the final retry.
+    #[test]
+    fn singleton_range_shares_large_common_target_sets() {
+        use Symbol::{NonTerminal, Terminal};
+        let mut g = Grammar::new("singleton".into());
+        let rule = |lhs, rhs, fields| Rule {
+            lhs,
+            rhs,
+            fields,
+            precedence: None,
+            associativity: None,
+            production_id: ProductionId(0),
+        };
+        let group = SymbolId(300);
+        for i in 1..=128 {
+            g.add_rule(rule(group, vec![Terminal(SymbolId(i))], vec![]));
+        }
+        let bag = SymbolId(301);
+        let top = SymbolId(302);
+        g.fields.insert(FieldId(1), "f".into());
+        let binding = vec![(FieldId(1), 0)];
+        g.add_rule(rule(bag, vec![NonTerminal(group)], binding.clone()));
+        let mut chunks = vec![];
+        for j in 0..32 {
+            let mut pairs = vec![];
+            for k in 0..16 {
+                let id = SymbolId(1000 + j * 16 + k);
+                g.add_rule(rule(id, vec![NonTerminal(bag)], vec![]));
+                g.add_rule(rule(id, vec![Terminal(SymbolId(150 + j))], binding.clone()));
+                g.add_rule(rule(id, vec![Terminal(SymbolId(200 + k))], binding.clone()));
+                pairs.extend([NonTerminal(id), NonTerminal(id)]);
+            }
+            let chunk = SymbolId(400 + j);
+            g.add_rule(rule(chunk, pairs, vec![]));
+            chunks.push(NonTerminal(chunk));
+        }
+        g.add_rule(rule(top, chunks, vec![]));
+        g.refresh_production_ids().unwrap();
+        let root = NonTerminal(top);
+        let mut resolver = Resolver::default();
+        let facts = resolver.hoist_part(&g, &root, &["f"], MEMO_BUDGET).unwrap();
+        assert_eq!(facts.len(), 1);
+        assert!(!facts["f"].optional && facts["f"].multiple);
+        assert_eq!(facts["f"].targets.len(), 176);
+        let slots = Targets::storage(
+            resolver
+                .hoists
+                .entries
+                .values()
+                .flat_map(|map| map.values())
+                .map(|f| &f.targets),
+        );
+        assert!(
+            slots <= MEMO_BUDGET,
+            "retained {slots} target slots in one field"
+        );
+        assert_eq!(Resolver::default().hoist(&g, &root), facts);
     }
 }

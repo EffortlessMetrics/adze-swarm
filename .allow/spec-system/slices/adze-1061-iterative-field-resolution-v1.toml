@@ -4,10 +4,10 @@ generation = 1
 source_issue = "issue:1061"
 design_reference = "ADZE-SPEC-0010#shared-language-schema"
 change_class = "behavior_change"
-claim_boundary = "Resolve fields, unbound children and hoisted fields through normalized helper graphs without recursion on the thread stack. Keep existing alternatives, cycle and repetition semantics, generated node types and owner selection."
+claim_boundary = "Resolve fields, unbound children and hoisted fields through normalized helper graphs without call stack growth proportional to grammar depth. Share common leaf sets by kind and ID. Keep existing alternatives, cycle and repetition semantics, generated node types and owner selection."
 non_goals = ["No new public API or schema revision, helper admission, identity remapping, engine behavior, support or release change. Field cardinality by itself does not authorize checked runtime projection."]
 return_conditions = ["Check shallow and deep flat helpers, shared and recursive rule graphs, existing field/child fixtures and a real normalized public generation on changes to helper recognition or traversal."]
-owned_seams = ["tablegen/src/field_schema/walk.rs", "tool/tests/normalized_helper_chains.rs"]
+owned_seams = ["tablegen/src/field_schema/walk.rs", "tablegen/src/field_schema/targets.rs", "tool/tests/normalized_helper_chains.rs"]
 shared_seams = ["tablegen/src/field_schema.rs"]
 forbidden_seams = [".github/workflows", "policy", "docs/status/SUPPORT_TIERS.md", "runtime/src", "tablegen/src/compress.rs", "ir/src"]
 
