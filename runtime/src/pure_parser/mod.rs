@@ -387,8 +387,8 @@ impl Parser {
         self.parse_string_with_tree(source, None)
     }
 
-    /// Parses a UTF-8 string, optionally reusing nodes from a previous tree for
-    /// incremental parsing.
+    /// Parses a UTF-8 string. The previous tree is accepted for compatibility.
+    /// No nodes are reused yet, so this always performs a full parse.
     pub fn parse_string_with_tree(
         &mut self,
         source: &str,
@@ -408,7 +408,8 @@ impl Parser {
         self.parse_bytes_with_tree(source, None)
     }
 
-    /// Parses raw bytes, optionally reusing nodes from a previous tree.
+    /// Parses raw bytes. As with [`parse_string_with_tree`](Self::parse_string_with_tree),
+    /// the previous tree does not avoid any work yet.
     pub fn parse_bytes_with_tree(
         &mut self,
         source: &[u8],
@@ -502,8 +503,9 @@ impl Parser {
             }),
         });
 
-        // Get reusable nodes from old tree if available
-        let _reusable_nodes = old_tree.map(|tree| tree.get_reusable_nodes());
+        // The parser always starts from the first byte. Accept the previous
+        // tree for API compatibility without spending work on it.
+        let _ = old_tree;
 
         let mut errors = Vec::new();
         let mut position = 0;

@@ -36,6 +36,10 @@ for publication and install verification.
 - If you still call `compressor.compress(&table)` in `adze-tablegen`, see the
   [compression example](./tablegen/MIGRATING.md) to supply token columns
   and the nullable start flag.
+- **Breaking change for direct readers of parsed query patterns.** An entry in
+  `query::ast::PatternNode::fields` no longer lists the fields nested inside
+  it, so `root.fields["left"].fields["name"]` is absent. Follow
+  `PatternChild::Field` in `children`, which holds the complete pattern.
 
 ### Added
 - The [JavaScript example grammar](./grammars/javascript/README.md) parses
@@ -103,6 +107,13 @@ for publication and install verification.
   token, such as `a[i]`, `f(x)` and `a ? b : c`. Regenerated parsers can
   group these differently. Check grammars that worked around the old
   grouping (#876).
+- Long lines no longer exhaust memory, time or the call stack. Reparsing with
+  a previous tree stopped copying the subtree of every node, tree walkers for
+  the pure-Rust runtime no longer recurse, and documents with many errors relate them to nodes in one
+  pass. Printing an error past column 65,535 no longer panics. Query patterns
+  nest at most 128 levels, match any number of siblings, and no longer double
+  in size for each nested field. `parse_sexpr` and the JSON tree serializers accept
+  1,024 levels and return an error for deeper input.
 - `adze init` accounts for `--output` in its next steps and handles
   mixed-case and hyphenated project names. [`adze doctor`](./cli/README.md#inspecting-a-project)
   explains what to do when a new project has no lockfile (#1532, #1544).

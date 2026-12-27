@@ -8,10 +8,9 @@ claim_boundary = "A diagnostic that touches no error node names the smallest cov
 non_goals = ["No change to diagnostic spans, wording, recovery policy, query matching or the trailing-delimiter presentation."]
 return_conditions = ["Recheck the exhaustive corpus in both engine profiles when diagnostic production, node flags or related-node selection changes."]
 owned_seams = [
-    "runtime/src/document/diagnostics/node_matching.rs",
     "runtime/tests/document_acceptance_invariants.rs",
 ]
-shared_seams = ["runtime/src/document.rs"]
+shared_seams = ["runtime/src/document.rs", "runtime/src/document/diagnostics/node_matching.rs"]
 forbidden_seams = ["docs/status/SUPPORT_TIERS.md", "policy/release-graph.toml"]
 
 [[requirement_delta]]
