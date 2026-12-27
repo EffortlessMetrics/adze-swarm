@@ -6,7 +6,7 @@ use adze::{
     adze_glr_core::SymbolMetadata,
     adze_ir::{RuleId, SymbolId},
     parser_v4::Parser as CoreParser,
-    ts_compat::{Language, Node, Parser, Point, Tree},
+    ts_compat::{InputEdit, Language, Node, Parser, Point, Tree},
 };
 use std::sync::Arc;
 
@@ -323,6 +323,18 @@ fn selected_tree_matrix_covers_document_backed_projection_entry() {
             .text(source.as_bytes()),
         "2"
     );
+
+    // An edit is recorded. Unlike Tree-sitter, it doesn't move the nodes.
+    let mut edited = tree.clone();
+    edited.edit(&InputEdit {
+        start_byte: 0,
+        old_end_byte: 0,
+        new_end_byte: 1,
+        start_position: point(0, 0),
+        old_end_position: point(0, 0),
+        new_end_position: point(0, 1),
+    });
+    assert_eq!(edited.root_node().byte_range(), 0..3);
 }
 
 #[test]

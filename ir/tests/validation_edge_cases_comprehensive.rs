@@ -144,7 +144,7 @@ fn mutual_recursion_three_symbols() {
 }
 
 #[test]
-fn recursion_with_terminal_base_case_still_flags_cycle() {
+fn recursion_that_consumes_input_is_not_a_cycle() {
     let mut g = Grammar::new("rec_base".into());
     let (tid, tok) = make_token(10, "x", "x");
     g.tokens.insert(tid, tok);
@@ -159,10 +159,7 @@ fn recursion_with_terminal_base_case_still_flags_cycle() {
     ));
     g.add_rule(make_rule(0, vec![Symbol::Terminal(SymbolId(10))], 1));
     let r = validate(&g);
-    assert!(has_error(&r, |e| matches!(
-        e,
-        ValidationError::CyclicRule { .. }
-    )));
+    assert!(r.errors.is_empty(), "got: {:?}", r.errors);
 }
 
 // ---------------------------------------------------------------------------

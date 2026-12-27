@@ -84,7 +84,9 @@ fn macro_reference_grammars_build_and_parse() {
         .map(|line| line.strip_prefix(' ').unwrap_or(line))
         .collect::<Vec<_>>()
         .join("\n");
-    let grammars = fenced_blocks(&docs, "rust,ignore");
+    let mut grammars = fenced_blocks(&docs, "rust,ignore");
+    // An example can also show one attribute without a grammar around it.
+    grammars.retain(|example| example.contains("#[adze::grammar("));
     assert_eq!(
         grammars.len(),
         5,

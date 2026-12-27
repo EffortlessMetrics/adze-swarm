@@ -124,14 +124,14 @@ adze-tool = { path = "/path/to/adze-swarm/tool" }
 
 1. **Check the baseline.** Append the following test to `tests/contract.rs`
    and run `cargo test --locked --test contract`. All ten tests should pass.
-   The new test checks that the parser rejects the first byte of `backoff`.
+   The new test checks that the parser rejects the name `backoff`.
 
    ```rust
    #[test]
    fn retry_delay() {
        let source = "retries=3;targets=[api];backoff=7;";
        let errors = grammar::parse(source).expect_err("unknown backoff");
-       assert_eq!(errors.first().expect("diagnostic").byte_span(), 24..25);
+       assert_eq!(errors.first().expect("diagnostic").byte_span(), 24..31);
    }
    ```
 

@@ -105,11 +105,12 @@ fn unreachable_nonterminal_produces_warning() {
     let mut v = GrammarValidator::new();
     let r = v.validate(&g);
 
-    // The unreachable symbol should appear as a warning (UnusedToken variant is used
-    // for unreachable symbols in the current implementation).
     assert!(
-        has_warning(&r, |w| matches!(w, ValidationWarning::UnusedToken { .. })),
-        "expected an unused/unreachable warning, got warnings: {:?}",
+        has_warning(&r, |w| matches!(
+            w,
+            ValidationWarning::UnreachableRule { symbol, .. } if *symbol == SymbolId(5)
+        )),
+        "expected an unreachable rule warning, got warnings: {:?}",
         r.warnings
     );
 }
@@ -179,7 +180,7 @@ fn mutual_recursion_detected_as_cycle() {
 }
 
 #[test]
-fn recursion_with_base_case_still_flags_cycle() {
+fn recursion_that_consumes_input_is_not_a_cycle() {
     let mut g = Grammar::new("rec_base".into());
     let (tid, tok) = make_token(10, "x", "x");
     g.tokens.insert(tid, tok);
@@ -199,12 +200,7 @@ fn recursion_with_base_case_still_flags_cycle() {
     let mut v = GrammarValidator::new();
     let r = v.validate(&g);
 
-    // The cycle checker flags all cycles regardless of base cases.
-    assert!(
-        has_error(&r, |e| matches!(e, ValidationError::CyclicRule { .. })),
-        "expected CyclicRule for recursive rule, got: {:?}",
-        r.errors
-    );
+    assert!(r.errors.is_empty(), "got: {:?}", r.errors);
 }
 
 // ---------------------------------------------------------------------------

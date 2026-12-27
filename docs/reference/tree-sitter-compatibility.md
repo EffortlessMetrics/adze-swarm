@@ -74,6 +74,14 @@ The second shape is the preferred product model for Adze-native tooling:
 parse once into `AdzeDocument`, then project the selected Tree-sitter-shaped
 view from that document.
 
+The view leaves out hidden rules: repetition helpers, supertypes and rules
+whose name starts with an underscore. Their children take their place and their
+field, as in Tree-sitter. The document keeps all of them, so
+`document.tree()` can show helper nodes such as `_object_repeat1`. Skip a node
+there when `is_visible()` is false. One difference remains: hidden tokens and
+skipped whitespace stay in the view as anonymous children. Named children are
+the same in both, so prefer `named_child` to a child's position.
+
 Keep the native document when the workflow needs diagnostics, ambiguity
 summaries, JSON projection, typed CST, or typed AST extraction. The
 Tree-sitter-shaped `Tree` is a view over one selected document tree; it is not a
@@ -132,6 +140,46 @@ subset:
 | Node flags | `is_named()`, `is_extra()`, `is_error()`, `has_error()`, `is_missing()` where facts exist |
 | S-expression | named-node S-expression output using alias-visible identity |
 | Language metadata | field-name/id lookup and node-kind metadata lookup |
+
+### Every method
+
+`ts_compat` has the methods below, with the names of the Tree-sitter Rust
+binding. [A test](../../runtime/tests/ts_compat_method_table.rs) fails when this
+table and the source differ.
+
+| Type | Methods |
+| --- | --- |
+| `Language` | `from_generated`, `from_ts_language`, `new`, `node_kind_count`, `node_kind_for_id`, `id_for_node_kind`, `node_kind_is_named`, `node_kind_is_visible`, `node_kind_is_supertype`, `field_count`, `field_name_for_id`, `field_id_for_name`, `node_types_json` |
+| `Parser` | `new`, `set_language`, `language`, `parse` |
+| `Tree` | `from_document`, `language`, `root_node`, `root_kind`, `edit`, `error_count`, `has_errors` |
+| `Node` | `language`, `kind`, `kind_id`, `grammar_id`, `grammar_name`, `start_byte`, `end_byte`, `start_position`, `end_position`, `range`, `byte_range`, `child_count`, `named_child_count`, `descendant_count`, `child`, `named_child`, `first_child_for_byte`, `first_named_child_for_byte`, `parent`, `next_sibling`, `prev_sibling`, `next_named_sibling`, `prev_named_sibling`, `descendant_for_byte_range`, `named_descendant_for_byte_range`, `descendant_for_point_range`, `named_descendant_for_point_range`, `child_by_field_name`, `child_by_field_id`, `field_name`, `field_name_for_child`, `field_id_for_child`, `is_named`, `is_extra`, `is_error`, `is_missing`, `has_error`, `to_sexp`, `walk`, `utf8_text`, `text` |
+| `TreeCursor` | `node`, `depth`, `descendant_index`, `goto_descendant`, `goto_first_child`, `goto_last_child`, `goto_first_child_for_byte`, `goto_first_child_for_point`, `goto_next_sibling`, `goto_previous_sibling`, `goto_parent`, `field_name`, `field_id`, `reset`, `reset_to` |
+
+`from_generated`, `from_ts_language`, `Language::new`, `node_types_json`,
+`from_document`, `root_kind`, `error_count`, `has_errors`, `text`,
+`Node::field_name` and `Node::field_id_for_child` are Adze additions.
+
+These methods exist but behave differently:
+
+- `Tree::edit` only records the edit. The nodes keep their old positions, and
+  `parse` ignores the old tree and reads the whole source.
+- `is_error` is also true for a missing node. In Tree-sitter it is false.
+- `to_sexp` writes `(ERROR)` for an error leaf and `(MISSING)` for a missing
+  one, without the token's name. Tree-sitter writes `(MISSING "}")`. Both
+  parsers give the same text each time for the same input.
+
+These methods of the Tree-sitter Rust binding 0.25 do not exist here, so code
+that calls them does not compile:
+
+| Area | Missing methods |
+| --- | --- |
+| Parse states and lookahead | `parse_state`, `next_parse_state`, `next_state`, `parse_state_count`, `lookahead_iterator` |
+| Changes after an edit | `changed_ranges`, `has_changes`, `Node::edit` |
+| Partial and other input | `included_ranges`, `set_included_ranges`, `parse_with_options`, `parse_custom_encoding`, the UTF-16 functions, `root_node_with_offset` |
+| Time limits and cancellation | `set_timeout_micros`, `timeout_micros`, `set_cancellation_flag`, `cancellation_flag`, `Parser::reset` |
+| Logging and graphs | `set_logger`, `logger`, `print_dot_graph`, `print_dot_graphs`, `stop_printing_dot_graphs` |
+| Other node access | `Node::id`, `children`, `named_children`, `children_by_field_name`, `children_by_field_id`, `field_name_for_named_child`, `child_with_descendant`, `Tree::walk` |
+| Language details | `abi_version`, `metadata`, `name`, `supertypes`, `subtypes_for_supertype` |
 
 ### Generated compatibility matrix
 

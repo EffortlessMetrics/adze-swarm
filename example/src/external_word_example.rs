@@ -232,17 +232,18 @@ mod tests {
 
     #[test]
     fn external_newline_tokens_keep_raw_bytes_and_one_visible_heading() {
-        for (source, raw, visible) in [("if 1:\n@", "\n", r"\n"), ("if 1:\r\n@", "\r", r"\r")] {
+        for (source, raw, visible) in [("if 1:\n@", "\n", r"\n"), ("if 1:\r\n@", "\r\n", r"\r\n")] {
             let document = super::grammar::parse_document(source).expect("diagnostic document");
             let first = document.diagnostics().first().expect("newline diagnostic");
-            assert_eq!(first.byte_span(), 5..6);
+            let end = 5 + raw.len();
+            assert_eq!(first.byte_span(), 5..end);
             assert_eq!(first.found.as_deref(), Some(raw));
             assert!(first.message.starts_with(raw));
 
             let rendered = first.display_with_source(source).to_string();
             let (heading, excerpt) = rendered.split_once('\n').expect("source excerpt");
             assert!(heading.starts_with(visible), "{rendered:?}");
-            assert!(heading.contains("bytes 5..6"), "{rendered:?}");
+            assert!(heading.contains(&format!("bytes 5..{end}")), "{rendered:?}");
             assert_eq!(excerpt, "if 1:\n     ^");
         }
     }

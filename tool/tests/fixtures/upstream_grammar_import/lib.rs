@@ -2,6 +2,8 @@
 #![cfg(test)]
 
 use adze::document::{AdzeDocument, AdzeNode};
+use adze::ts_compat::{Language, Tree};
+use std::sync::Arc;
 use tree_sitter_language::LanguageFn;
 
 macro_rules! imported {
@@ -96,7 +98,8 @@ fn imported(document: &AdzeDocument) -> Vec<String> {
             } else {
                 (depth, field)
             };
-            walk(node.child(index).unwrap(), depth, field, out);
+            let child = node.child(index).unwrap();
+            walk(child, depth, field.filter(|_| !child.is_extra()), out);
         }
     }
     assert!(
@@ -109,6 +112,29 @@ fn imported(document: &AdzeDocument) -> Vec<String> {
     out
 }
 
+/// The named nodes of the Tree-sitter-shaped view. Hidden tokens stay in it as
+/// anonymous children, so those are left out on both sides.
+fn compatible_named(root: adze::ts_compat::Node<'_>) -> Vec<String> {
+    fn walk(node: adze::ts_compat::Node<'_>, depth: usize, out: &mut Vec<String>) {
+        if depth == 0 || node.is_named() {
+            let (field, range) = (node.field_name(), node.byte_range());
+            out.push(describe(depth, field, node.kind(), true, range));
+        }
+        for index in 0..node.child_count() {
+            walk(node.child(index).unwrap(), depth + 1, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, 0, &mut out);
+    out
+}
+
+fn reference_named(language: LanguageFn, source: &str) -> Vec<String> {
+    let mut lines = reference(language, source);
+    lines.retain(|line| !line.contains("' "));
+    lines
+}
+
 macro_rules! same {
     ($module:ident, $language:expr, $($source:expr),+ $(,)?) => {
         $({
@@ -116,8 +142,85 @@ macro_rules! same {
             let expected = reference($language, source);
             let document = $module::parse_document(source).unwrap();
             assert_eq!(imported(&document), expected, "{source:?}");
+            let compatible = Language::from_generated(
+                $module::GRAMMAR_NAME,
+                &$module::LANGUAGE_DESCRIPTOR_V2,
+                &$module::START_IDENTITY,
+            )
+            .unwrap();
+            let tree = Tree::from_document(Arc::new(compatible), &document);
+            assert_eq!(
+                compatible_named(tree.root_node()),
+                reference_named($language, source),
+                "{source:?}"
+            );
         })+
     };
+}
+
+/// Captured ranges with the capture's name, in match order.
+fn captures(document: &AdzeDocument, pattern: &str) -> Vec<Vec<(u32, std::ops::Range<usize>)>> {
+    let query = adze::query::compile_query_for_document(pattern, document).unwrap();
+    let matches = query.matches_document(document).unwrap();
+    let range = |id| document.tree().node(id).unwrap().byte_range();
+    let mut found: Vec<Vec<_>> = matches
+        .into_iter()
+        .map(|hit| {
+            hit.captures
+                .iter()
+                .map(|c| (c.index, range(c.node_id)))
+                .collect()
+        })
+        .collect();
+    found.sort_by_key(|hit| format!("{hit:?}"));
+    found
+}
+
+fn reference_captures(
+    language: LanguageFn,
+    source: &str,
+    pattern: &str,
+) -> Vec<Vec<(u32, std::ops::Range<usize>)>> {
+    use tree_sitter::StreamingIterator;
+
+    let language: tree_sitter::Language = language.into();
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&language).unwrap();
+    let tree = parser.parse(source, None).unwrap();
+    let query = tree_sitter::Query::new(&language, pattern).unwrap();
+    let mut cursor = tree_sitter::QueryCursor::new();
+    let mut matches = cursor.matches(&query, tree.root_node(), source.as_bytes());
+    let mut found = Vec::new();
+    while let Some(hit) = matches.next() {
+        let captures = hit.captures.iter();
+        found.push(captures.map(|c| (c.index, c.node.byte_range())).collect());
+    }
+    found.sort_by_key(|hit| format!("{hit:?}"));
+    found
+}
+
+/// Every element after the first sits below a helper rule in the document.
+#[test]
+fn queries_see_through_helper_rules() {
+    let source = r#"{"a": 1, "b": [1, "x", 2, null, 3], "c": {"d": []}}"#;
+    let document = json::parse_document(source).unwrap();
+    for pattern in [
+        "(array (number) @n)",
+        "(array . (number) @n)",
+        "(array (number) @n .)",
+        "(array (number) @a (number) @b)",
+        "(array (string) @a . (number) @b)",
+        "(object (pair) @p)",
+        "(object (pair key: (string) @k value: (array)))",
+        "(object (pair)+ @p)",
+        "(pair value: (object (pair key: (string (string_content) @k))))",
+        "(document (object) @o)",
+        "(string) @s",
+    ] {
+        let expected = reference_captures(tree_sitter_json::LANGUAGE, source, pattern);
+        assert_eq!(captures(&document, pattern), expected, "{pattern}");
+        assert!(!expected.is_empty(), "{pattern}");
+    }
 }
 
 #[test]
@@ -249,6 +352,7 @@ fn statements_end_at_newlines() {
         FEATURES,
         "let a = 1\nlet b, c: []T = a\n\n\n  a = b;b += 0x1F",
         "\n// note\nlet a = 1 // trailing\n/* before */ a.b, c %= 1_000\n",
+        "a.b, /* between */ c %= 1_000\n",
         "if a == b { return } else if c { return c\n } else { let d; }\n",
     );
 }
