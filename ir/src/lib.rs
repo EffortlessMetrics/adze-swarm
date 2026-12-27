@@ -962,10 +962,29 @@ impl Grammar {
     /// grammar may still have forward references. Only [`Self::validate`]
     /// requires definitions for them.
     fn validate_reference_categories(&self, require_definitions: bool) -> Result<(), GrammarError> {
-        // Only an actual lhs needs a GOTO column. A bucket may be empty
-        // or contain a rule owned by a different symbol. A token entry can
-        // also supply metadata for a rule without being consumed as input.
-        let owners: std::collections::HashSet<_> = self.all_rules().map(|rule| rule.lhs).collect();
+        // Only a rule's lhs needs a GOTO column. A bucket may be empty
+        // or contain a rule owned by a different symbol. The native builder
+        // also supplies unit rules for declared pattern wrappers with no
+        // productions. Account for both ends of each such rule before
+        // validating references, including nested lexical extras.
+        let wrappers = self
+            .wrapper_token_relations
+            .iter()
+            .filter(|(wrapper, token)| {
+                self.rules.get(*wrapper).is_none_or(Vec::is_empty)
+                    && self.tokens.contains_key(*token)
+            });
+        let mut owners: std::collections::HashSet<_> =
+            self.all_rules().map(|rule| rule.lhs).collect();
+        owners.extend(wrappers.clone().map(|(&wrapper, _)| wrapper));
+        for (wrapper, token) in wrappers {
+            if owners.contains(token) {
+                return Err(GrammarError::ConflictError(format!(
+                    "grammar '{}', wrapper {} consumes token {}, but the same ID belongs to a rule owner. Declare the input with a distinct symbol ID",
+                    self.name, wrapper.0, token.0
+                )));
+            }
+        }
         let mut scanners = std::collections::HashSet::new();
         for external in &self.externals {
             let id = external.symbol_id;
@@ -977,17 +996,7 @@ impl Grammar {
             }
         }
         let is_input = |id| self.tokens.contains_key(&id) || scanners.contains(&id);
-        // The compiler can materialize a missing lexical wrapper rule
-        // from its declared backing token. This defines an extra without
-        // making the wrapper ID itself a consumable terminal.
-        let is_declared_extra = |id| {
-            is_input(id)
-                || owners.contains(&id)
-                || (self.rules.get(&id).is_none_or(Vec::is_empty)
-                    && self
-                        .wrapper_token_for(id)
-                        .is_some_and(|token| self.tokens.contains_key(&token)))
-        };
+        let is_declared_extra = |id| is_input(id) || owners.contains(&id);
         let zero = SymbolId(0);
         if self.extras.contains(&zero) && !is_declared_extra(zero) {
             return Err(GrammarError::ConflictError(format!(

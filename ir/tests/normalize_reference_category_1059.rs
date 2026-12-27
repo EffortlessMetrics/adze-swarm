@@ -199,7 +199,8 @@ fn declared_extra_can_precede_its_wrapper_production() {
                 SymbolId(2),
             )))]);
             g.extras.push(wrapper);
-            g.set_wrapper_token_relation(wrapper, SymbolId(2));
+            g.tokens.insert(SymbolId(5), token(" "));
+            g.set_wrapper_token_relation(wrapper, SymbolId(5));
             if empty_bucket {
                 g.rules.entry(wrapper).or_default();
             }
@@ -210,7 +211,7 @@ fn declared_extra_can_precede_its_wrapper_production() {
             recorded.try_normalize_with_repeat_field_origins().unwrap();
             assert_eq!(g, recorded);
             g.validate().unwrap();
-            assert_eq!(g.wrapper_token_for(wrapper), Some(SymbolId(2)));
+            assert_eq!(g.wrapper_token_for(wrapper), Some(SymbolId(5)));
             assert_eq!(
                 g.rules.get(&wrapper).map(Vec::len),
                 empty_bucket.then_some(0)
@@ -234,7 +235,91 @@ fn extra_relation_requires_a_token_and_does_not_register_an_input() {
     let mut consumed = base(vec![Symbol::Terminal(SymbolId(0))]);
     consumed.extras.push(SymbolId(0));
     consumed.set_wrapper_token_relation(SymbolId(0), SymbolId(2));
-    reject_conflict_before_rewrite(consumed, "unregistered symbol 0");
+    let before = consumed.clone();
+    for error in [
+        consumed.validate().unwrap_err(),
+        consumed.try_normalize().unwrap_err(),
+        consumed
+            .try_normalize_with_repeat_field_origins()
+            .unwrap_err(),
+    ] {
+        assert!(
+            matches!(
+                error,
+                GrammarError::SymbolCategoryMismatch {
+                    symbol: SymbolId(0),
+                    referenced_as: "terminal",
+                    defined_as: "rule",
+                    ..
+                }
+            ),
+            "{error}"
+        );
+        assert_eq!(consumed, before);
+    }
+}
+
+#[test]
+fn a_rule_can_reference_a_declared_pattern_wrapper() {
+    for nested_extra in [true, false] {
+        for empty_bucket in [false, true] {
+            let wrapper = SymbolId(11);
+            let mut g = base(vec![Symbol::NonTerminal(wrapper)]);
+            if nested_extra {
+                g.extras.push(SymbolId(1));
+                g.set_start_symbol(SymbolId(3));
+            }
+            g.tokens.insert(SymbolId(5), token(" "));
+            g.set_wrapper_token_relation(wrapper, SymbolId(5));
+            if empty_bucket {
+                g.rules.entry(wrapper).or_default();
+            }
+            g.validate().expect("the builder supplies the unit rule");
+            g.try_normalize_with_repeat_field_origins().unwrap();
+            g.validate().unwrap();
+            g.add_rule(rule(11, vec![Symbol::Terminal(SymbolId(5))], 2));
+            g.validate().unwrap();
+            FirstFollowSets::compute(&g).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_wrapper_cannot_consume_rule_metadata_as_input() {
+    let mut g = base(vec![Symbol::Terminal(SymbolId(2))]);
+    g.tokens.insert(SymbolId(3), token(" "));
+    g.extras.push(SymbolId(11));
+    g.set_wrapper_token_relation(SymbolId(11), SymbolId(3));
+    reject_conflict_before_rewrite(g.clone(), "rule owner");
+    // A real production means that the builder never creates the latent
+    // terminal reference, even if the relation names a rule owner.
+    g.add_rule(rule(11, vec![Symbol::NonTerminal(SymbolId(3))], 2));
+    g.validate().unwrap();
+    g.try_normalize().unwrap();
+    FirstFollowSets::compute(&g).unwrap();
+}
+
+#[test]
+fn a_scanner_must_not_share_a_wrapper_that_will_gain_a_rule() {
+    let mut g = base(vec![Symbol::Terminal(SymbolId(2))]);
+    g.tokens.insert(SymbolId(5), token(" "));
+    g.extras.push(SymbolId(4));
+    g.set_wrapper_token_relation(SymbolId(4), SymbolId(5));
+    let before = g.clone();
+    for error in [
+        g.validate().unwrap_err(),
+        g.try_normalize().unwrap_err(),
+        g.try_normalize_with_repeat_field_origins().unwrap_err(),
+    ] {
+        assert!(
+            matches!(error, GrammarError::ConflictError(ref message)
+            if message.contains("scanner") && message.contains("symbol 4")),
+            "{error}"
+        );
+        assert_eq!(g, before);
+    }
+    g.add_rule(rule(4, vec![Symbol::Terminal(SymbolId(5))], 2));
+    reject_conflict_before_rewrite(g, "scanner");
 }
 
 #[test]
