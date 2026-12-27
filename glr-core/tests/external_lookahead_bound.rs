@@ -66,20 +66,29 @@ fn scanner_grammar(count: usize) -> Grammar {
 fn public_automaton_checks_the_last_scanner_slot() {
     let good = build(&scanner_grammar(16)).unwrap();
     assert_eq!(good.lex_modes[0].external_lex_state, 0x8000);
-    let Err(GLRError::StateMachine(message)) = build(&scanner_grammar(17)) else {
-        panic!("accepted a seventeenth scanner slot")
+
+    // One slot more does not fit in a mask. The rows still name the slot.
+    let wide = build(&scanner_grammar(17)).unwrap();
+    for (mode, row) in wide.lex_modes.iter().zip(&wide.external_scanner_states) {
+        assert_eq!(row.len(), 17);
+        assert_eq!(mode.external_lex_state != 0, row.contains(&true));
+    }
+    assert!(wide.external_scanner_states[0][16]);
+
+    let mut excessive = scanner_grammar(1);
+    let sets = FirstFollowSets::compute(&excessive).unwrap();
+    excessive.externals = vec![excessive.externals[0].clone(); 65_535];
+    let Err(GLRError::StateMachine(message)) = build_lr1_automaton(&excessive, &sets) else {
+        panic!("accepted more scanner slots than a result can name")
     };
     assert!(
-        message.contains("mask")
-            && message.contains("external")
-            && message.contains("17")
-            && message.contains("16"),
+        message.contains("65535 external scanner slots") && message.contains("65534"),
         "{message}"
     );
 }
 
 #[test]
-fn public_mode_helpers_cannot_wrap_the_seventeenth_bit_to_slot_zero() {
+fn public_mode_helpers_number_the_slot_sets_of_wide_grammars() {
     let row = vec![vec![Action::Shift(StateId(0))]];
     let mut flags = vec![false; 16];
     flags[15] = true;
@@ -90,8 +99,10 @@ fn public_mode_helpers_cannot_wrap_the_seventeenth_bit_to_slot_zero() {
         let modes = assign(std::slice::from_ref(&row), std::slice::from_ref(&flags));
         assert_eq!(modes.len(), 1);
         assert_eq!(modes[0].external_lex_state, 0x8000);
-        let mut wide = flags.clone();
-        wide.push(true);
-        assert!(assign(&[row.clone(), row.clone()], &[flags.clone(), wide]).is_empty());
+        let set = |slots: &[usize]| (0..17).map(|slot| slots.contains(&slot)).collect();
+        let rows: Vec<Vec<bool>> = vec![set(&[16]), set(&[]), set(&[0]), set(&[16])];
+        let modes = assign(&vec![row.clone(); rows.len()], &rows);
+        let numbers: Vec<_> = modes.iter().map(|mode| mode.external_lex_state).collect();
+        assert_eq!(numbers, [1, 0, 2, 1]);
     }
 }
