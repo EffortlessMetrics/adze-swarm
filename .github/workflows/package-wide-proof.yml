@@ -84,10 +84,11 @@ jobs:
         if: ${{ failure() && steps.proof.outcome == 'failure' }}
         shell: bash
         run: |
-          last=$(ls -d "$RUNNER_TEMP"/package-wide/*/ 2>/dev/null | tail -n 1)
-          if [ -n "$last" ] && [ -f "$last/raw-output.log" ]; then
-            echo "$last"
-            tail -n 120 "$last/raw-output.log"
+          # Rows do not run in number order, so take the newest log.
+          log=$(ls -t "$RUNNER_TEMP"/package-wide/*/raw-output.log 2>/dev/null | head -n 1 || true)
+          if [ -n "$log" ]; then
+            echo "$log"
+            tail -n 120 "$log"
           fi
 
       - name: Upload package-wide evidence
