@@ -84,8 +84,6 @@ for publication and install verification.
 - **CLI project handling**: `adze init` refuses a non-empty destination and validates the project name; `adze test` uses the requested project path (#997, #1023, #1024, #1073, #1092)
 
 ### Fixed
-- A precedence level above 32767 is now an error in the native generator. It
-  used to wrap to a negative level and could reverse the grouping (#876).
 - Long lines no longer exhaust memory, time or the call stack. Reparsing with
   a previous tree stopped copying the subtree of every node, tree walkers for
   the pure-Rust runtime no longer recurse, and documents with many errors relate them to nodes in one
@@ -100,6 +98,8 @@ for publication and install verification.
   sibling modules. After the first successful build, a grammar error leaves
   the previous parser in place and the watcher running. `adze doc` follows
   Rust modules from the crate root (#1535, #1580).
+- A precedence level above 32767 is now an error in the native generator. It
+  used to wrap to a negative level and could reverse the grouping (#876).
 - `adze parse` shows the cause of grammar and offline dependency errors
   when Cargo reports them. The
   [`--verbose` flag](./cli/README.md#command-reference) sends debug logs to
