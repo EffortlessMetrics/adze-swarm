@@ -23,6 +23,8 @@ number = r"(?:0|[1-9][0-9]*)"
 label = rf"(?:{number}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
 if not re.fullmatch(rf"{number}(?:\.{number}){{2}}(?:-{label}(?:\.{label})*)?", version):
     sys.exit(f"Not a release version: {version}")
+if any(int(part) >= 2**64 for part in version.split("-")[0].split(".")):
+    sys.exit(f"Version component too large: {version}")
 
 files = subprocess.check_output(["git", "ls-files", "-z", "*Cargo.toml"], text=True)
 manifests = [Path(name) for name in files.split("\0") if name]

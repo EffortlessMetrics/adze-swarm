@@ -10,6 +10,13 @@ export RELEASE_SURFACE_MODE
 export STRICT_PUBLISH_SURFACE="${STRICT_PUBLISH_SURFACE:-0}"
 export PACKAGE_BOUNDARY_RELEASE_GATE="${PACKAGE_BOUNDARY_RELEASE_GATE:-1}"
 
+# Take no arguments. Cargo options such as --no-verify or --list would succeed
+# without building the archives that this script reports on.
+if [[ $# -ne 0 ]]; then
+  echo "Usage: $0" >&2
+  exit 1
+fi
+
 cd "$ROOT_DIR"
 "${SCRIPT_DIR}/validate-release-surface.sh"
 
@@ -41,7 +48,14 @@ export RUSTUP_TOOLCHAIN
 outside="$(mktemp -d)"
 trap 'rm -rf "$outside"' EXIT
 cd "$outside"
+# TMPDIR can point into the checkout, where Cargo would still find that config.
+case "$(pwd -P)/" in
+  "$(cd "$ROOT_DIR" && pwd -P)"/*)
+    echo "Error: set TMPDIR to a directory outside the checkout." >&2
+    exit 1
+    ;;
+esac
 cargo package --locked --registry crates-io \
-  --manifest-path "${ROOT_DIR}/Cargo.toml" "${packages[@]}" "$@"
+  --manifest-path "${ROOT_DIR}/Cargo.toml" "${packages[@]}"
 
 echo "=== Packaged and built $(( ${#packages[@]} / 2 )) crates from their archives ==="

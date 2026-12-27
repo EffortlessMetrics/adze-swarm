@@ -178,7 +178,8 @@ STRICT_PUBLISH_SURFACE=1 PACKAGE_BOUNDARY_RELEASE_GATE=1 ./scripts/validate-rele
 
 The release helper publishes in graph order, then creates and pushes the
 single release tag. It rejects an existing tag, a version that differs from
-the manifests and a checkout whose `origin` is not public `adze`. If a
+the manifests and a checkout that is not the clean tip of public `adze` main.
+It also stops before uploading if GitHub or crates.io cannot be read. If a
 publish fails partway, run it again from the same commit. It skips the crates
 that commit already published. If the fix needs a source change, release a
 new version. Leave tag creation to the
