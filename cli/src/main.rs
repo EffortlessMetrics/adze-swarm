@@ -1237,6 +1237,7 @@ fn run_static_parse_runner(
     }
 
     let selected = static_grammar::StaticGrammar::read(&grammar)?;
+    grammar_source::Source::check_nesting(&grammar)?;
     #[cfg(target_os = "linux")]
     {
         let mode = std::env::var_os(runner_warden::CUSTODY_ENV);

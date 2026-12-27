@@ -2,7 +2,7 @@
 //!
 //! `syn` and every walk over its syntax tree use a call frame per level, so
 //! nesting without a limit aborts the process instead of returning an error.
-use proc_macro2::{Delimiter, TokenStream, TokenTree, token_stream};
+use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree, token_stream};
 
 /// The deepest accepted nesting, counted in unseparated tokens.
 ///
@@ -36,10 +36,21 @@ pub(super) fn with_parser_stack<T: Send>(run: impl FnOnce() -> T + Send) -> T {
 /// own deepest nesting. Source that does not lex is left to the parser, which
 /// lexes first and reports the error.
 pub(super) fn check(text: &str, outer: usize) -> syn::Result<usize> {
-    match text.parse::<TokenStream>() {
-        Ok(tokens) => depth(tokens, LIMIT.saturating_sub(outer)),
-        Err(_) => Ok(0),
-    }
+    let limit = LIMIT.saturating_sub(outer);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    // The parser skips a leading `#!` line unless it is an attribute. Check
+    // both readings, since the line can also fail to lex or open a comment
+    // that hides the code below it. Keep the line break for the positions.
+    let body = text.strip_prefix("#!").map(|rest| {
+        rest.find('\n')
+            .and_then(|end| rest.get(end..))
+            .unwrap_or("")
+    });
+    [Some(text), body]
+        .into_iter()
+        .flatten()
+        .filter_map(|source| source.parse::<TokenStream>().ok())
+        .try_fold(0, |deepest, tokens| Ok(deepest.max(depth(tokens, limit)?)))
 }
 
 struct Level {
@@ -47,7 +58,15 @@ struct Level {
     // Tokens since the last separator. Each could open a nested node, as in
     // `&&&T`, `Box<Box<T>>` or `a = b = c`.
     chain: usize,
+    // The chain at each unclosed `<` and closure bar. A comma between type
+    // arguments or closure parameters leaves everything before them open.
+    marks: Vec<Mark>,
     last: Last,
+}
+
+struct Mark {
+    chain: usize,
+    angle: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -56,6 +75,7 @@ enum Last {
     Braces,
     Hash,
     Attribute,
+    ArrowStart,
 }
 
 // Lexing and dropping a TokenStream do not recurse, and neither does this.
@@ -63,6 +83,7 @@ fn depth(tokens: TokenStream, limit: usize) -> syn::Result<usize> {
     let level = |tokens: TokenStream| Level {
         tokens: tokens.into_iter(),
         chain: 0,
+        marks: Vec::new(),
         last: Last::Other,
     };
     let mut current = level(tokens);
@@ -82,7 +103,11 @@ fn depth(tokens: TokenStream, limit: usize) -> syn::Result<usize> {
         // Items, statements and attributes follow each other without a
         // separator, so a long file must not count as one chain.
         let ended = match (&token, current.last) {
-            (TokenTree::Punct(p), _) if matches!(p.as_char(), ',' | ';') => current.chain,
+            (TokenTree::Punct(p), _) if p.as_char() == ',' => {
+                let kept = current.marks.last().map_or(0, |mark| mark.chain);
+                current.chain.saturating_sub(kept)
+            }
+            (TokenTree::Punct(p), _) if p.as_char() == ';' => current.chain,
             (TokenTree::Ident(word), Last::Braces) if word == "else" || word == "as" => 0,
             (TokenTree::Punct(p), Last::Braces) if p.as_char() != '#' => 0,
             (_, Last::Braces) => current.chain,
@@ -91,6 +116,9 @@ fn depth(tokens: TokenStream, limit: usize) -> syn::Result<usize> {
         };
         current.chain -= ended;
         open -= ended;
+        if current.chain == 0 {
+            current.marks.clear();
+        }
 
         let last = std::mem::replace(&mut current.last, Last::Other);
         match &token {
@@ -100,6 +128,21 @@ fn depth(tokens: TokenStream, limit: usize) -> syn::Result<usize> {
             {
                 current.last = Last::Hash;
                 continue;
+            }
+            TokenTree::Punct(p) if matches!(p.as_char(), '<' | '|') => {
+                current.marks.push(Mark {
+                    chain: current.chain + 1,
+                    angle: p.as_char() == '<',
+                });
+            }
+            TokenTree::Punct(p) if p.as_char() == '>' && last != Last::ArrowStart => {
+                current.marks.pop_if(|mark| mark.angle);
+            }
+            // The `>` of `->` and `=>` closes nothing.
+            TokenTree::Punct(p)
+                if matches!(p.as_char(), '-' | '=') && p.spacing() == Spacing::Joint =>
+            {
+                current.last = Last::ArrowStart;
             }
             TokenTree::Group(group) if group.delimiter() == Delimiter::Brace => {
                 current.last = Last::Braces;
@@ -134,6 +177,7 @@ mod tests {
             ("struct A { b: C }\n", 8),
             ("fn f() { if a { b } else { c } }\n", 16),
             ("const A: [u8; 2] = [1, 2];\n", 16),
+            ("fn f(a: Map<A, B>, b: C) -> Map<A, B> {}\n", 32),
         ] {
             let text = part.repeat(LIMIT * 2);
             assert!(check(&text, 0).unwrap() <= most, "{part}");
@@ -148,6 +192,10 @@ mod tests {
             ("(", "1", ")"),
             ("Box<", "T", ">"),
             ("&", "T", ""),
+            ("Map<A, B, ", "T", ">"),
+            ("Fn(A) -> Map<A, ", "T", ">"),
+            ("|a, b, c| ", "1", ""),
+            ("|a| b > |a, b| ", "1", ""),
             ("a = ", "1", ""),
             ("|x| ", "1", ""),
             ("if a { 1 } else ", "{ 1 }", ""),
@@ -155,9 +203,36 @@ mod tests {
             ("mod a { ", "", "}"),
         ] {
             let text = |n: usize| format!("{}{inner}{}", open.repeat(n), close.repeat(n));
-            assert!(check(&text(LIMIT / 8), 0).unwrap() >= LIMIT / 8, "{open}");
+            assert!(check(&text(LIMIT / 16), 0).unwrap() >= LIMIT / 16, "{open}");
             assert!(check(&text(LIMIT + 1), 0).is_err(), "{open}");
         }
+    }
+
+    #[test]
+    fn a_first_line_for_the_shell_hides_nothing() {
+        let deep = "(".repeat(LIMIT + 1) + &")".repeat(LIMIT + 1);
+        for line in [
+            "#!/usr/bin/env -S a\\_b",
+            "#!/bin/sh",
+            "#!/*",
+            "#!\"",
+            "\u{feff}#!\\",
+        ] {
+            for end in ["", "//*/", "//\""] {
+                let error = check(&format!("{line}\n{deep}{end}"), 0).unwrap_err();
+                assert_eq!(error.span().start().line, 2, "{line}");
+            }
+        }
+        assert!(check("#![allow(dead_code)]\nfn f() {}", 0).unwrap() < 16);
+        assert_eq!(check("#!", 0).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_comma_keeps_what_encloses_the_type_arguments() {
+        let level = format!("{}Map<A, ", "&".repeat(63));
+        let text = |n: usize| format!("{}T{}", level.repeat(n), ">".repeat(n));
+        assert!(check(&text(LIMIT / 65 - 1), 0).unwrap() > LIMIT - 200);
+        assert!(check(&text(LIMIT / 65 + 1), 0).is_err());
     }
 
     #[test]

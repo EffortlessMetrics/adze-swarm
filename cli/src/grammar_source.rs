@@ -60,17 +60,23 @@ impl Source {
             "Grammar file does not exist: {}",
             path.display()
         );
-        let mut loader = Loader {
-            require_all,
-            inputs: Vec::new(),
-            active: Vec::new(),
-        };
+        let mut loader = Loader::new(require_all);
         let file = loader.read(path, directory(path), false)?;
         Ok(Self {
             path: path.to_owned(),
             file,
             inputs: loader.inputs,
         })
+    }
+
+    /// Refuse a grammar whose own file or imported files nest too deeply.
+    /// Cargo reports any other problem when it builds the grammar.
+    pub fn check_nesting(path: &Path) -> Result<()> {
+        let mut loader = Loader::new(false);
+        match loader.read(path, directory(path), false) {
+            Err(error) if loader.too_deep => Err(error),
+            _ => Ok(()),
+        }
     }
 
     pub fn paths(&self) -> impl Iterator<Item = &Path> {
@@ -140,9 +146,19 @@ struct Loader {
     require_all: bool,
     inputs: Vec<Input>,
     active: Vec<ActiveModule>,
+    too_deep: bool,
 }
 
 impl Loader {
+    fn new(require_all: bool) -> Self {
+        Self {
+            require_all,
+            inputs: Vec::new(),
+            active: Vec::new(),
+            too_deep: false,
+        }
+    }
+
     fn read(&mut self, path: &Path, children: &Path, conditional: bool) -> Result<syn::File> {
         ensure!(
             path.is_file(),
@@ -168,8 +184,10 @@ impl Loader {
             .with_context(|| format!("Could not read grammar file: {}", path.display()))?;
         // An imported file is read and later walked below its importers.
         let outer = self.active.iter().map(|module| module.depth).sum();
-        let depth =
-            nesting::check(&text, outer).map_err(|error| syntax_error(path, &text, &error))?;
+        let depth = nesting::check(&text, outer).map_err(|error| {
+            self.too_deep = true;
+            syntax_error(path, &text, &error)
+        })?;
         let mut file = syn::parse_file(&text).map_err(|error| syntax_error(path, &text, &error))?;
         self.inputs.push(Input {
             path: path.to_owned(),

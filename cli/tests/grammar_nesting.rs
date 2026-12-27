@@ -42,6 +42,7 @@ fn deep_source_is_checked_or_refused() {
         ("value", "{", "1", "}"),
         ("value", "a = ", "1", ""),
         ("value", "|x| ", "1", ""),
+        ("value", "|a, b| ", "1", ""),
         ("type", "Box<", "i32", ">"),
         ("type", "(", "i32", ",)"),
         ("type", "&'static ", "i32", ""),
@@ -84,5 +85,38 @@ fn nesting_adds_up_across_module_files() {
     let (code, stderr) = check(&dir.path().join("m0.rs"));
     assert_eq!(code, Some(1), "{stderr}");
     assert!(stderr.contains("m1.rs:1:"), "{stderr}");
+    assert!(stderr.contains("nests too deeply"), "{stderr}");
+}
+
+#[test]
+fn parse_checks_imported_files_before_building() {
+    let dir = tempdir().unwrap();
+    let source = dir.path().join("grammar.rs");
+    fs::write(
+        &source,
+        grammar("v.parse().unwrap()", "i32", "")
+            .replace("pub mod grammar {", "pub mod grammar { mod rules;"),
+    )
+    .unwrap();
+    let rules = dir.path().join("grammar/rules.rs");
+    fs::create_dir(rules.parent().unwrap()).unwrap();
+    let deep = format!(
+        "#!/usr/bin/env -S a\\_b\nconst A: u8 = {}1{};",
+        "(".repeat(20_000),
+        ")".repeat(20_000)
+    );
+    fs::write(&rules, deep).unwrap();
+    let input = dir.path().join("input");
+    fs::write(&input, "1").unwrap();
+    let output = Command::new(assert_cmd::cargo::cargo_bin!("adze"))
+        .arg("parse")
+        .args([&source, &input])
+        // Building would need Cargo.
+        .env("CARGO", dir.path().join("missing"))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("rules.rs:2:"), "{stderr}");
     assert!(stderr.contains("nests too deeply"), "{stderr}");
 }
