@@ -794,27 +794,10 @@ impl Grammar {
         }
     }
 
-    /// Check one visited reference, attributing failures to the
-    /// referencing rule so the diagnostic names where the author must look.
-    fn validate_symbol_in_rule(
-        &self,
-        referencing_rule: SymbolId,
-        symbol: &Symbol,
-    ) -> Result<(), GrammarError> {
-        match symbol {
-            Symbol::Terminal(id) | Symbol::NonTerminal(id)
-                if !self.rules.contains_key(id) && !self.tokens.contains_key(id) =>
-            {
-                Err(self.unresolved_symbol_in_rule(referencing_rule, *id))
-            }
-            Symbol::External(id) if !self.externals.iter().any(|ext| ext.symbol_id == *id) => {
-                Err(self.unresolved_external_in_rule(referencing_rule, *id))
-            }
-            _ => Ok(()),
-        }
-    }
-
-    /// Validate grammar consistency and detect issues
+    /// Check grammar consistency. Rule references and extras must resolve,
+    /// including forward references tolerated by [`Self::try_normalize`].
+    /// Both paths check that input symbols and rule owners have distinct roles.
+    /// Emission may impose additional layout restrictions.
     #[must_use = "validation result must be checked"]
     pub fn validate(&self) -> Result<(), GrammarError> {
         self.validate_declared_start()?;
@@ -857,14 +840,7 @@ impl Grammar {
             return Err(GrammarError::UnresolvedSymbol(start));
         }
 
-        // Validate symbol references
-        for rule in self.all_rules() {
-            for symbol in rule.rhs.iter().flat_map(symbol_walk::walk) {
-                self.validate_symbol_in_rule(rule.lhs, symbol)?;
-            }
-        }
-
-        Ok(())
+        self.validate_reference_categories(true)
     }
 
     /// Apply grammar transformations for better table generation
@@ -982,59 +958,139 @@ impl Grammar {
         symbol_walk::walk(symbol).any(|s| matches!(s, Symbol::Choice(items) if items.is_empty()))
     }
 
-    /// First reference that names a symbol through a category the grammar
-    /// does not define for it (#1059): `Terminal(id)` where `id` is only a
-    /// rule owner, or `NonTerminal(id)` where `id` is only a token or an
-    /// external token. Table construction dispatches on the reference
-    /// variant, so such a reference would be compiled as a token the lexer
-    /// never produces, or as a nonterminal that derives nothing.
-    ///
-    /// An ID that is both a token and a rule owner stays admitted through
-    /// either variant, and a reference to an ID the grammar does not define
-    /// at all is left to [`Self::validate`].
-    fn validate_reference_categories(&self) -> Result<(), GrammarError> {
-        fn mismatch(
-            grammar: &Grammar,
-            owners: &std::collections::HashSet<SymbolId>,
-            symbol: &Symbol,
-        ) -> Option<(SymbolId, &'static str, &'static str)> {
-            match symbol {
-                Symbol::Terminal(id) => (!grammar.tokens.contains_key(id) && owners.contains(id))
-                    .then_some((*id, "terminal", "rule")),
-                Symbol::NonTerminal(id) => {
-                    if owners.contains(id) {
-                        None
-                    } else if grammar.tokens.contains_key(id) {
-                        Some((*id, "nonterminal", "token"))
-                    } else if grammar.externals.iter().any(|ext| ext.symbol_id == *id) {
-                        Some((*id, "nonterminal", "external token"))
-                    } else {
-                        None
-                    }
-                }
-                _ => None,
+    /// Check declared roles before helper expansion (#1059). A partial
+    /// grammar may still have forward references. Only [`Self::validate`]
+    /// requires definitions for them.
+    fn validate_reference_categories(&self, require_definitions: bool) -> Result<(), GrammarError> {
+        // Only a rule's lhs needs a GOTO column. A bucket may be empty
+        // or contain a rule owned by a different symbol. The native builder
+        // also supplies unit rules for declared pattern wrappers with no
+        // productions. Account for both ends of each such rule before
+        // validating references, including nested lexical extras.
+        let mut owners: std::collections::HashSet<_> =
+            self.all_rules().map(|rule| rule.lhs).collect();
+        // Check both the current buckets and the ones normalization will
+        // produce by regrouping on lhs. A foreign rule can move away and
+        // expose a pending wrapper. A second normalization must not be the
+        // first time a conflicting declaration is detected.
+        let pending: IndexMap<_, _> = self
+            .wrapper_token_relations
+            .iter()
+            .filter(|(wrapper, _)| {
+                !owners.contains(*wrapper) || self.rules.get(*wrapper).is_none_or(Vec::is_empty)
+            })
+            .map(|(&id, &token)| (id, token))
+            .collect();
+        owners.extend(pending.keys().copied());
+        let mut scanners = std::collections::HashSet::new();
+        for external in &self.externals {
+            let id = external.symbol_id;
+            if owners.contains(&id) || !scanners.insert(id) {
+                return Err(GrammarError::ConflictError(format!(
+                    "grammar '{}', scanner '{}' uses symbol {}. Give every scanner slot a distinct ID separate from rule owners",
+                    self.name, external.name, id.0
+                )));
             }
         }
-
-        // A rule owner is the `lhs` of an actual rule. A bucket key proves
-        // nothing: the bucket can be empty or hold another owner's rule, and
-        // expansion rebuilds the map from each rule's `lhs`.
-        let owners: std::collections::HashSet<SymbolId> =
-            self.all_rules().map(|rule| rule.lhs).collect();
+        let is_input = |id| self.tokens.contains_key(&id) || scanners.contains(&id);
+        // Preflight of an extra runs before wrapper production synthesis.
+        // Unlike an ordinary syntax rule, a pending wrapper used as an
+        // extra needs a backing token, not just a scanner slot.
+        let is_declared_extra = |id| {
+            is_input(id)
+                || match pending.get(&id) {
+                    Some(token) => self.tokens.contains_key(token),
+                    None => owners.contains(&id),
+                }
+        };
+        let zero = SymbolId(0);
+        if self.extras.contains(&zero) && !is_declared_extra(zero) {
+            return Err(GrammarError::ConflictError(format!(
+                "grammar '{}', extra symbol 0 denotes EOF. Declare the extra with a distinct symbol ID",
+                self.name
+            )));
+        }
         for rule in self.all_rules() {
-            if let Some((symbol, referenced_as, defined_as)) = rule
-                .rhs
-                .iter()
-                .flat_map(symbol_walk::walk)
-                .find_map(|item| mismatch(self, &owners, item))
-            {
-                return Err(GrammarError::SymbolCategoryMismatch {
-                    symbol,
-                    referencing_rule: rule.lhs,
-                    referenced_as,
-                    defined_as,
-                });
+            let mismatch = |id, referenced_as, defined_as| GrammarError::SymbolCategoryMismatch {
+                symbol: id,
+                referencing_rule: rule.lhs,
+                referenced_as,
+                defined_as,
+            };
+            for item in rule.rhs.iter().flat_map(symbol_walk::walk) {
+                let (id, kind) = match item {
+                    Symbol::NonTerminal(id) if !owners.contains(id) => {
+                        if self.tokens.contains_key(id) {
+                            return Err(mismatch(*id, "nonterminal", "token"));
+                        }
+                        if scanners.contains(id) {
+                            return Err(mismatch(*id, "nonterminal", "external token"));
+                        }
+                        if require_definitions {
+                            return Err(self.unresolved_symbol_in_rule(rule.lhs, *id));
+                        }
+                        continue;
+                    }
+                    Symbol::Terminal(id)
+                        if owners.contains(id) && !self.tokens.contains_key(id) =>
+                    {
+                        return Err(mismatch(*id, "terminal", "rule"));
+                    }
+                    Symbol::Terminal(id) => (*id, "a terminal"),
+                    Symbol::External(id) => (*id, "an external token"),
+                    _ => continue,
+                };
+                let reason = if owners.contains(&id) {
+                    "the same ID belongs to a rule owner"
+                } else if id == zero && !is_input(id) {
+                    "unregistered symbol 0 denotes EOF"
+                } else {
+                    if matches!(item, Symbol::External(_))
+                        && !scanners.contains(&id)
+                        && (require_definitions || self.tokens.contains_key(&id))
+                    {
+                        return Err(self.unresolved_external_in_rule(rule.lhs, id));
+                    }
+                    if require_definitions && !is_input(id) {
+                        return Err(self.unresolved_symbol_in_rule(rule.lhs, id));
+                    }
+                    continue;
+                };
+                return Err(GrammarError::ConflictError(format!(
+                    "grammar '{}', rule {} uses symbol {} as {kind}, but {reason}. Declare the input with a distinct symbol ID",
+                    self.name, rule.lhs.0, id.0
+                )));
             }
+        }
+        // A lexical wrapper may be a rule. During partial normalization,
+        // preserve reservations for extras whose definitions are still to come.
+        if require_definitions
+            && let Some(id) = self
+                .extras
+                .iter()
+                .copied()
+                .find(|id| !is_declared_extra(*id))
+        {
+            return Err(GrammarError::ConflictError(format!(
+                "grammar '{}', extra symbol {} has no definition. Declare a token, scanner, rule or token-backed wrapper for it",
+                self.name, id.0
+            )));
+        }
+        for (wrapper, token) in pending {
+            let reason = if owners.contains(&token) {
+                "the same ID belongs to a rule owner"
+            } else if token == zero && !is_input(token) {
+                "unregistered symbol 0 denotes EOF"
+            } else {
+                if require_definitions && !is_input(token) {
+                    return Err(self.unresolved_symbol_in_rule(wrapper, token));
+                }
+                continue;
+            };
+            return Err(GrammarError::ConflictError(format!(
+                "grammar '{}', wrapper {} consumes token {}, but {reason}. Declare the input with a distinct symbol ID",
+                self.name, wrapper.0, token.0
+            )));
         }
         Ok(())
     }
@@ -1064,8 +1120,13 @@ impl Grammar {
     /// start has no production. Grammars without an explicit start are admitted.
     ///
     /// Returns [`GrammarError::SymbolCategoryMismatch`] when a rule names a
-    /// rule owner as a terminal, or a token or external token as a
-    /// nonterminal.
+    /// rule-only ID as a terminal or an input-only ID as a nonterminal.
+    /// Returns [`GrammarError::ConflictError`] for a consumed rule owner with
+    /// token metadata, a rule used as an external token, duplicate scanner IDs,
+    /// scanner slots on rule owners, or undeclared zero as input or an extra.
+    /// Returns [`GrammarError::UnresolvedExternalSymbolInRule`] when a token
+    /// used as an external input has no scanner slot. Forward references to
+    /// unassigned nonzero IDs are left to [`Self::validate`].
     ///
     /// Returns [`GrammarError::EmptyChoice`] when a right-hand side contains
     /// a choice with no alternatives, at any nesting depth.
@@ -1127,7 +1188,7 @@ impl Grammar {
 
         // A reference must name its symbol through a category the grammar
         // defines for it; refuse a mismatch before allocating anything (#1059).
-        self.validate_reference_categories()?;
+        self.validate_reference_categories(false)?;
 
         // A choice with no alternative has no helper rule to stand for it;
         // refuse it before allocating anything (#979).
@@ -1166,11 +1227,8 @@ impl Grammar {
         if production_slots_needed.0 > free_production_slots {
             return Err(GrammarError::ProductionSpaceExhausted);
         }
-        // Note: a pre-existing grammar may assign one numeric ID to both
-        // a rule and a token (the corpus encodes such dual-use grammars
-        // as valid normalization input). Normalization must never create
-        // or worsen such a collision: helpers come only from the
-        // unoccupied set computed above (#978 falsifier 8).
+        // Metadata-only token entries may share a rule's ID. Helpers
+        // avoid every occupied ID, including those entries (#978).
         // Allocation order is a deterministic function of the occupied
         // set: helpers first take the band above the maximum occupied ID
         // (offset by 1000, the historical auxiliary band), and only when
