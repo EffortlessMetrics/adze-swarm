@@ -60,6 +60,10 @@ for publication and install verification.
   `#[adze::external]` token that a rule uses is no longer also an extra; add
   `#[adze::extra]` to keep that. See the
   [scanner guide](./book/src/advanced/external-scanners.md) (#931).
+- On Linux and macOS, `adze parse` keeps its compiled dependencies between
+  runs. It still rebuilds the parser from the current grammar each time. See
+  [static runner builds](./cli/README.md#static-runner-builds-and-cache-admission)
+  for the location, the size limit and how to turn it off (#1067).
 - `GrammarLexer::try_next_token` distinguishes end of input from a byte that
   matches no token. Use `LexError.position` to locate the error (#1511).
 - The [configuration sample](./samples/config-dsl/README.md) walks through a
@@ -147,6 +151,8 @@ for publication and install verification.
 - **Parse-error diagnostics**: GLR CSV parse errors report expected tokens and distinct multi-error diagnostics, and a trailing list delimiter is reported at the delimiter itself (#1097)
 - **CLI build/init**: `adze build` works outside a Cargo build script (no undocumented `OUT_DIR` requirement), `adze-gen init` is retired and points users to `adze init`, and `adze parse` failures surface the runner's root cause instead of an opaque exit code (#1079, #1080, #1099)
 - **Release tooling**: the xtask release-install dry run no longer overflows the Windows main-thread stack (#1098), and the QUICK_START guide's examples compile and are compile-tested (#1100)
+- A grammar field typed `Vec<>`, or another container without an inner type,
+  is reported with its location. Builds and `adze check` used to panic.
 
 ### Known limitations
 - Nested grammar support is bounded: `ALIAS` is rejected rather than implemented, and dynamic precedence (`PREC_DYNAMIC`) is approximated (#1076).
