@@ -13,7 +13,7 @@ owned_seams = [
     "runtime/examples/glr_incremental_simple.rs",
     "runtime/examples/glr_incremental_demo.rs",
 ]
-shared_seams = ["grammars/python/tests/incremental_glr_test.rs"]
+shared_seams = ["grammars/python-subset/tests/incremental_glr_test.rs"]
 forbidden_seams = [
     "runtime/src/glr_parser.rs",
     "runtime/src/pure_incremental.rs",

@@ -69,12 +69,13 @@ The [example grammars](language-support.md#built-in-grammars) are
 **Advisory**. Check the syntax your application needs. For example, the
 [JavaScript fixture](../../grammars/javascript/README.md#tested-syntax)
 requires a semicolon between statements, even when they are on separate lines,
-and does not parse JSX. Arithmetic, JSON and Go examples cover
+and does not parse JSX. The [Python fixture](../../grammars/python/README.md#limits)
+accepts some programs that CPython refuses after parsing. Arithmetic, JSON and Go examples cover
 particular grammar shapes. A complete Rust grammar is outside this set.
 
 [External scanners](../how-to/external-scanners.md) are **Experimental**.
-If you use the Python indentation example as a starting point, test valid
-symbols and token ranges at each indentation change.
+If you use the [Python scanner](../../grammars/python/src/scanner.rs) as a
+starting point, test valid symbols and token ranges at each indentation change.
 
 The [`ts-bridge` utility](language-support.md#importing-tree-sitter-grammars)
 extracts tables from compiled grammars for inspection. Its **Advisory**

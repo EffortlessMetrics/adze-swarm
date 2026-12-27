@@ -12,10 +12,11 @@ reference implementations and integration fixtures:
 
 | Language | Location | Features Demonstrated |
 |----------|----------|-----------------------|
-| **Python** | [`grammars/python`](../../grammars/python) | Indentation scanner and assignment statements |
+| **Python** | [`grammars/python`](../../grammars/python) | [Python 3 syntax with an indentation scanner](../../grammars/python/README.md#tested-syntax) |
 | **JavaScript** | [`grammars/javascript`](../../grammars/javascript) | [Declarators and right-associative assignments](../../grammars/javascript/README.md#tested-syntax) |
 | **Go** | [`grammars/go`](../../grammars/go) | Standard grammar structure |
 | **Python (Simple)** | [`grammars/python-simple`](../../grammars/python-simple) | Simplified subset for testing |
+| **Python (Subset)** | [`grammars/python-subset`](../../grammars/python-subset) | Conflicts for the engine tests |
 | **Vector wrapper** | [`grammars/test-vec-wrapper`](../../grammars/test-vec-wrapper) | [Grammar construction check](../../grammars/test-vec-wrapper/SMOKE_STATUS.md) |
 
 For the local contributor-facing boundary, see

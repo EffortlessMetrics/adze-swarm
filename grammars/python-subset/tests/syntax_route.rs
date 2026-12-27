@@ -3,7 +3,7 @@ use adze::__private::engine_observation::{Event, observe};
 use adze::__private::{EngineDispatch, engine_dispatch_for_language};
 use adze::document::ParseOutcome;
 use adze::errors::ParseError;
-use adze_python::{get_language, grammar as py, parse};
+use adze_python_subset::{get_language, grammar as py, parse};
 
 fn selected<T>(f: impl FnOnce() -> T) -> T {
     let route = engine_dispatch_for_language(get_language());
@@ -162,7 +162,8 @@ fn raw_syntax_keeps_the_selected_engines_extra_policy() {
         assert_eq!(span, 0..9);
         assert_eq!(spaces, [0..1, 1..2, 3..4, 5..6, 7..8, 8..9]);
     } else {
-        assert_eq!(span, 2..7);
+        // The absent newline is empty and sits at the end of the input.
+        assert_eq!(span, 2..9);
         assert!(spaces.is_empty());
     }
     let document = selected(|| py::parse_document(source)).unwrap();

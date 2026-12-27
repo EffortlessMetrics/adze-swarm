@@ -641,7 +641,20 @@ mod tests {
             .token("word", "[a-z]+")
             .token("if", "if")
             .token("text", r"`[^`]*")
-            .rule("s", vec!["minus", "decrement", "word", "if", "text"])
+            .external("newline")
+            .external("indent")
+            .rule(
+                "s",
+                vec![
+                    "minus",
+                    "decrement",
+                    "word",
+                    "if",
+                    "text",
+                    "newline",
+                    "indent",
+                ],
+            )
             .start("s")
             .build();
         let table = table(&mut grammar);
@@ -661,7 +674,13 @@ mod tests {
         assert!(displaces("if", "word"));
         assert!(!displaces("text", "word"));
         assert!(!displaces("word", "minus"));
-        // A scanner token has no known pattern.
-        assert!(overlap.can_displace(table.symbol_count, column("minus")));
+        // The scanner runs before the lexer. What it reads is unknown.
+        let scanned = |name: &str| {
+            let external = grammar.externals.iter().find(|token| token.name == name);
+            table.symbol_to_index[&external.expect("declared external").symbol_id]
+        };
+        assert!(!overlap.can_displace(column("word"), scanned("newline")));
+        assert!(overlap.can_displace(scanned("newline"), column("word")));
+        assert!(overlap.can_displace(scanned("indent"), scanned("newline")));
     }
 }

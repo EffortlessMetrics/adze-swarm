@@ -278,7 +278,7 @@ These are checked by `just ci-supported`:
 ### Other Layers
 
 - [`runtime2/`](runtime2/) — Development-only proving ground. The supported runtime lives in [`runtime/`](runtime/).
-- [`grammars/`](grammars/) — Python, JavaScript, Go, `python-simple` and `test-vec-wrapper` grammars
+- [`grammars/`](grammars/) — Python, JavaScript, Go, `python-simple`, `python-subset` and `test-vec-wrapper` grammars
 - [`crates/`](crates/) — Support crates for [BDD governance](crates/bdd-governance-core/),
   [type operations](crates/common-type-ops-core/), [line and column offsets](crates/linecol-core/)
   and [parse table metadata](crates/parsetable-metadata/)

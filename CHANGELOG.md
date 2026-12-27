@@ -43,6 +43,11 @@ for publication and install verification.
   regular expressions, modules and comments. It still needs a semicolon between
   statements. Its typed nodes changed shape, for example
   `Program.statements` is now `Program.body`.
+- The [Python example grammar](./grammars/python/README.md) parses Python 3
+  source with real indentation. Its trees matched CPython's on 7,134 library
+  files, and `1 + 2 + 3` now groups from the left (#879). Its typed nodes
+  changed shape and `register_scanner()` is gone, because the grammar names its
+  scanner. The earlier small grammar moved to `adze-python-subset`.
 - Parser tables with more than 65,535 action or goto entries are reduced by
   merging compatible states before the build reports them as too large.
 - `GrammarLexer::try_next_token` distinguishes end of input from a byte that

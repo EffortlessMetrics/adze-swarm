@@ -13,7 +13,10 @@ fn tree(path: &str) -> Result<String, String> {
     let source = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
     let module = adze_python::grammar::parse(&source).map_err(|errors| {
         errors.first().map_or("no diagnostic".into(), |error| {
-            let line = source[..error.start.min(source.len())].matches('\n').count() + 1;
+            let line = source[..error.start.min(source.len())]
+                .matches('\n')
+                .count()
+                + 1;
             format!("line {line}: {error}")
         })
     })?;

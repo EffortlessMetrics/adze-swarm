@@ -73,6 +73,7 @@ impl Printer<'_> {
     fn statement(&self, statement: &Statement) -> Vec<String> {
         vec![match statement {
             Statement::Simple(line) => return self.line(line),
+            Statement::Misindented(_) => "(Misindented)".into(),
             Statement::If(s) => self.conditional(&s.condition, &s.body, &s.elifs, &s.orelse),
             Statement::While(s) => node(
                 "While",
@@ -547,9 +548,7 @@ impl Printer<'_> {
                     ],
                 )
             }
-            ClosedPattern::Constant(value) => {
-                node("MatchSingleton", [constant(value).to_owned()])
-            }
+            ClosedPattern::Constant(value) => node("MatchSingleton", [constant(value).to_owned()]),
             ClosedPattern::Number(_) | ClosedPattern::Strings(_) => {
                 node("MatchValue", [self.pattern_key(pattern)])
             }
@@ -850,9 +849,9 @@ impl Printer<'_> {
             }
             Postfix::Subscript(s) => {
                 let index = match &s.index {
-                    SubscriptList::Only(
-                        only @ (Subscript::Index(_) | Subscript::Slice(_)),
-                    ) => self.subscript(only),
+                    SubscriptList::Only(only @ (Subscript::Index(_) | Subscript::Slice(_))) => {
+                        self.subscript(only)
+                    }
                     many => {
                         let items = elements!(many, SubscriptList, subscript);
                         node(

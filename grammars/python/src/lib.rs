@@ -14,6 +14,7 @@ pub mod scanner;
 
 // Include the generated parser
 pub mod grammar_python {
+    use crate::scanner::PythonScanner as Scanner;
     include!(concat!(env!("OUT_DIR"), "/grammar_python/parser_python.rs"));
 }
 
@@ -96,6 +97,14 @@ pub mod grammar {
     #[adze::external]
     pub struct FStringEnd;
 
+    /// A line whose indentation fits no open block.
+    #[adze::external]
+    pub struct UnexpectedIndentation;
+
+    /// The scanner never returns this token.
+    #[adze::external]
+    pub struct ConsistentIndentation;
+
     #[adze::external_scanner]
     type Scanner = crate::scanner::PythonScanner;
 
@@ -121,6 +130,13 @@ pub mod grammar {
         AsyncFunction(AsyncFunction),
         AsyncFor(AsyncFor),
         AsyncWith(AsyncWith),
+        /// Never in a tree. It turns wrong indentation into a syntax error.
+        Misindented(Misindented),
+    }
+
+    pub struct Misindented {
+        pub marker: UnexpectedIndentation,
+        pub expected: ConsistentIndentation,
     }
 
     /// One line of simple statements separated by `;`.
@@ -1732,7 +1748,7 @@ pub mod grammar {
     /// A number in any base, with its separators and imaginary suffix.
     pub struct NumberLiteral {
         #[adze::leaf(
-            pattern = r"0[xX](?:_?[0-9a-fA-F])+|0[oO](?:_?[0-7])+|0[bB](?:_?[01])+|(?:[0-9](?:_?[0-9])*(?:\.(?:[0-9](?:_?[0-9])*)?)?|\.[0-9](?:_?[0-9])*)(?:[eE][+-]?[0-9](?:_?[0-9])*)?[jJ]?"
+            pattern = r"(?:(?:[0-9](?:_?[0-9])*)?\.[0-9](?:_?[0-9])*|[0-9](?:_?[0-9])*\.)(?:[eE][+-]?[0-9](?:_?[0-9])*)?[jJ]?|[0-9](?:_?[0-9])*[eE][+-]?[0-9](?:_?[0-9])*[jJ]?|[0-9](?:_?[0-9])*[jJ]|0[xX](?:_?[0-9a-fA-F])+|0[oO](?:_?[0-7])+|0[bB](?:_?[01])+|[1-9](?:_?[0-9])*|0(?:_?0)*"
         )]
         pub text: String,
     }
@@ -1749,6 +1765,13 @@ pub mod grammar {
     struct Whitespace {
         #[adze::leaf(pattern = r"\s")]
         _whitespace: (),
+    }
+
+    #[adze::extra]
+    #[allow(dead_code)]
+    struct ByteOrderMark {
+        #[adze::leaf(text = "\u{feff}")]
+        _mark: (),
     }
 
     #[adze::extra]

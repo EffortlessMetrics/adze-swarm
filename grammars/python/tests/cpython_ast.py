@@ -80,6 +80,8 @@ class Printer:
                 return f"(Constant {'...' if value.value is ... else value.value})"
             start, end = self.span(value)
             return f"(Constant {self.source[start:end]})"
+        if isinstance(value, ast.MatchSingleton):
+            return f"(MatchSingleton {value.value})"
         if isinstance(value, ast.AST):
             names = [name for name in value._fields if name not in SKIPPED_FIELDS]
             parts = [type(value).__name__]
@@ -144,20 +146,17 @@ class Printer:
                     stack.pop()
                     if not stack or stack[-1] == "spec":
                         text_start = end
-                elif text == ":" and stack[-1] == "field" and self.opens_spec(index):
+                elif text == ":" and stack[-1] == "field":
                     stack[-1] = "spec"
                     text_start = end
             elif text == "lambda" and stack and stack[-1] == "field":
                 raise NotImplementedError("lambda in a field")
             index += 1
 
-    def opens_spec(self, index):
-        return True
-
 
 def render(source):
-    printer = Printer(source)
     tree = ast.parse(source)
+    printer = Printer(source)
     return "\n".join(map(printer.print, tree.body))
 
 

@@ -1,7 +1,7 @@
 // runtime/examples/external_scanner_demo.rs
 use std::panic::{self, AssertUnwindSafe};
 
-use adze_python::grammar_python::LANGUAGE as PY_LANGUAGE;
+use adze_python_subset::grammar_python_subset::LANGUAGE as PY_LANGUAGE;
 
 // Minimal inline surface for the deleted legacy `pure_external_scanner`
 // module (production scanners live in `adze::scanners` + streaming paths).

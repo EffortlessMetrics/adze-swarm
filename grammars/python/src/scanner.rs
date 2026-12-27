@@ -19,15 +19,16 @@ pub enum TokenType {
     FStringText,
     FStringSpecText,
     FStringEnd,
+    UnexpectedIndentation,
+    /// Only named in diagnostics.
+    ConsistentIndentation,
 }
 
 /// Number of scanner slots.
-pub const TOKEN_COUNT: usize = 10;
+pub const TOKEN_COUNT: usize = 12;
 
 /// Words that cannot name a type alias, so `type` before them is a name.
-const OPERATOR_WORDS: [&[u8]; 8] = [
-    b"and", b"as", b"else", b"for", b"if", b"in", b"is", b"or",
-];
+const OPERATOR_WORDS: [&[u8]; 8] = [b"and", b"as", b"else", b"for", b"if", b"in", b"is", b"or"];
 
 /// The open f-string whose text the parser is reading.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,7 +75,7 @@ impl PythonScanner {
         Self::default()
     }
 
-    /// Indent, dedent or neither at the start of a line. The token is empty
+    /// The token for a change of indentation at the start of a line. It is empty
     /// and stands in front of any blank lines and comments.
     fn scan_indentation(
         &mut self,
@@ -88,24 +89,22 @@ impl PythonScanner {
         let current = self.indents.last().copied().unwrap_or(0);
         let at_end = lexer.lookahead_n(line).is_none();
         if indent > current && !at_end {
-            // Without a valid Indent this is a syntax error at this line. The
-            // parser reports it because no action accepts the token.
             if valid(TokenType::Indent) {
                 self.indents.push(indent);
-            }
-            return token(TokenType::Indent, 0);
-        }
-        if indent < current && valid(TokenType::Dedent) {
-            self.indents.pop();
-            let outer = self.indents.last().copied().unwrap_or(0);
-            if indent > outer {
-                // The line matches no open block. Report it like an
-                // unexpected indent.
                 return token(TokenType::Indent, 0);
             }
-            return token(TokenType::Dedent, 0);
+        } else if indent == current || !valid(TokenType::Dedent) {
+            return None;
+        } else {
+            self.indents.pop();
+            if indent <= self.indents.last().copied().unwrap_or(0) {
+                return token(TokenType::Dedent, 0);
+            }
         }
-        None
+        // The line fits no open block.
+        valid(TokenType::UnexpectedIndentation)
+            .then(|| token(TokenType::UnexpectedIndentation, 0))
+            .flatten()
     }
 
     fn scan_text(&self, lexer: &dyn Lexer, spec: bool) -> usize {
@@ -178,7 +177,12 @@ impl ExternalScanner for PythonScanner {
             }
         }
 
-        if (valid(TokenType::Indent) || valid(TokenType::Dedent))
+        let indentation = [
+            TokenType::Indent,
+            TokenType::Dedent,
+            TokenType::UnexpectedIndentation,
+        ];
+        if indentation.into_iter().any(valid)
             && let Some(found) = self.scan_indentation(lexer, valid)
         {
             return Some(found);

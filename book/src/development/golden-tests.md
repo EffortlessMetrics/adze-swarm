@@ -50,12 +50,11 @@ which facts should agree before comparing the results.
 ## Read the result
 
 - A **strict** check fails on a parse error returned by the fixture parser,
-  a missing expected hash or a different hash. The JavaScript and Go examples
-  and the Python empty, simple and Unicode fixtures use this mode.
-- The Python cases for deep nesting, a long expression and a syntax error can
-  print `GOLDEN SKIP [parse-failed]` and return success. Run with
-  `--nocapture` and read those lines before counting a comparison. A
-  successfully parsed input still needs its expected hash.
+  a missing expected hash or a different hash. Every named comparison uses
+  this mode.
+- `python_syntax_error_golden` checks that a broken Python file is refused at
+  the right place. It has no saved tree. The tree of the long expression is
+  compared in the `adze-python` tests instead.
 - `golden_disposition_summary` reports which fixtures parse and have a
   hash file. Its `compared` count does not check the digest contents.
 
