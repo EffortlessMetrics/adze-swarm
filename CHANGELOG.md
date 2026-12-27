@@ -48,6 +48,12 @@ for publication and install verification.
 - **Friendly ABI aliases** for TS-prefixed runtime types and node-types field cardinality derived from grammar structure (#871, #1055, #1032)
 
 ### Changed
+- `StaticLanguageGenerator::generate_language_code` and
+  `LanguageGenerator::generate` in `adze-tablegen` now emit the module that
+  adze's own build uses. The old output held a placeholder parse action and
+  did not compile. A table that the generator refuses for its grammar now gives a
+  `compile_error!` with the reason. See the
+  [migration notes](./tablegen/MIGRATING.md#regenerate-code-from-staticlanguagegenerator).
 - Build scripts now write [diagnostic logs](./tool/README.md#inspect-a-build)
   only when `ADZE_DEBUG_FILE` is `1` or `true`. Look for `adze-debug-*.log`
   in Cargo's `OUT_DIR`. Scripts that read `adze_debug.txt` in the project

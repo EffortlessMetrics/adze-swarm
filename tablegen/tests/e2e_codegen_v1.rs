@@ -5,6 +5,8 @@
 //!
 //! Eight test categories, eight tests each (64 total).
 
+mod support;
+
 use adze_glr_core::{FirstFollowSets, ParseTable, build_lr1_automaton};
 use adze_ir::builder::GrammarBuilder;
 use adze_ir::{Associativity, Grammar};
@@ -319,7 +321,7 @@ fn code_contains_plus_token() {
         .generate_language_code()
         .to_string();
     assert!(
-        slg.contains("plus"),
+        support::has_name(&slg, "plus"),
         "static code should contain 'plus' token"
     );
 }

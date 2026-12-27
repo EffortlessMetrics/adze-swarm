@@ -1,3 +1,5 @@
+mod support;
+
 use adze_glr_core::{Action, GotoIndexing, LexMode, ParseTable, SymbolMetadata};
 use adze_ir::{Grammar, ProductionId, Rule, StateId, Symbol, SymbolId, Token, TokenPattern};
 use adze_tablegen::{LanguageBuilder, StaticLanguageGenerator};
@@ -103,9 +105,20 @@ fn test_language_generation() {
     assert_eq!(language.symbol_count, 2);
 }
 
+/// The same grammar with the table that adze's build would use.
+fn create_built_grammar() -> (Grammar, ParseTable) {
+    support::with_table(
+        adze_ir::builder::GrammarBuilder::new("simple")
+            .token("number", r"\d+")
+            .rule("value", vec!["number"])
+            .start("value")
+            .build(),
+    )
+}
+
 #[test]
 fn test_static_language_generator() {
-    let (grammar, parse_table) = create_simple_grammar();
+    let (grammar, parse_table) = create_built_grammar();
 
     // Test StaticLanguageGenerator
     let generator = StaticLanguageGenerator::new(grammar, parse_table);
@@ -116,8 +129,8 @@ fn test_static_language_generator() {
     let code_str = code.to_string();
 
     // Check that symbol names are included in generated code
-    assert!(code_str.contains("SYMBOL_NAMES"));
-    assert!(code_str.contains("FIELD_NAMES"));
+    assert!(code_str.contains("SYMBOL_NAME_PTRS"));
+    assert!(code_str.contains("FIELD_NAME_PTRS"));
 }
 
 #[test]
@@ -161,15 +174,15 @@ fn test_table_compression() {
 }
 
 #[test]
-fn test_generated_code_compiles() {
-    let (grammar, parse_table) = create_simple_grammar();
+fn test_generated_code_defines_the_language() {
+    let (grammar, parse_table) = create_built_grammar();
 
     let generator = StaticLanguageGenerator::new(grammar, parse_table);
     let code = generator.generate_language_code();
 
     // Check that the generated code contains expected elements
     let code_str = code.to_string();
-    assert!(code_str.contains("SYMBOL_NAMES"));
+    assert!(code_str.contains("SYMBOL_NAME_PTRS"));
     assert!(code_str.contains("SYMBOL_METADATA"));
     assert!(code_str.contains("TSLanguage"));
     assert!(code_str.contains("tree_sitter_simple"));

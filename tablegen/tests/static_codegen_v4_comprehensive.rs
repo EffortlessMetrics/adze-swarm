@@ -3,7 +3,7 @@
 //! Covers construction, output content, node types JSON, determinism,
 //! grammar differentiation, fields/precedence, and edge cases.
 
-mod test_helpers;
+mod support;
 
 use adze_glr_core::ParseTable;
 use adze_ir::builder::GrammarBuilder;
@@ -14,11 +14,7 @@ use adze_tablegen::StaticLanguageGenerator;
 // Helper: build a minimal ParseTable from a Grammar
 // ---------------------------------------------------------------------------
 fn minimal_table(grammar: Grammar) -> ParseTable {
-    test_helpers::create_minimal_parse_table(grammar)
-}
-
-fn table_with_content(grammar: Grammar, states: usize, symbols: usize) -> ParseTable {
-    test_helpers::create_test_parse_table_with_content(grammar, states, symbols)
+    support::table_for(&grammar)
 }
 
 // Shorthand grammar builders
@@ -141,7 +137,7 @@ fn construct_with_empty_name_grammar() {
 #[test]
 fn construct_with_content_table() {
     let g = grammar_arithmetic();
-    let t = table_with_content(g.clone(), 4, 6);
+    let t = minimal_table(g.clone());
     let _slg = StaticLanguageGenerator::new(g, t);
 }
 
@@ -240,7 +236,7 @@ fn code_nonempty_precedence() {
 #[test]
 fn code_nonempty_with_content_table() {
     let g = grammar_arithmetic();
-    let t = table_with_content(g.clone(), 3, 5);
+    let t = minimal_table(g.clone());
     let slg = StaticLanguageGenerator::new(g, t);
     let code = slg.generate_language_code().to_string();
     assert!(!code.is_empty());
@@ -324,18 +320,21 @@ fn code_contains_unsafe_for_ffi() {
 #[test]
 fn code_grows_with_more_tokens() {
     let g1 = grammar_single_token();
-    let t1 = table_with_content(g1.clone(), 1, 3);
+    let t1 = minimal_table(g1.clone());
     let slg1 = StaticLanguageGenerator::new(g1, t1);
     let code1 = slg1.generate_language_code().to_string();
 
     let g2 = grammar_arithmetic();
-    let t2 = table_with_content(g2.clone(), 4, 8);
+    let t2 = minimal_table(g2.clone());
     let slg2 = StaticLanguageGenerator::new(g2, t2);
     let code2 = slg2.generate_language_code().to_string();
 
     assert_ne!(code1, code2, "different table dimensions must differ");
     assert!(
-        code2.contains("symbol_count : 8usize") || code2.contains("symbol_count: 8usize"),
+        code2.contains(&format!(
+            "symbol_count : {}u32",
+            slg2.parse_table.symbol_count
+        )),
         "larger parse table should be reflected in generated code"
     );
 }
@@ -343,7 +342,7 @@ fn code_grows_with_more_tokens() {
 #[test]
 fn code_contains_symbol_count_related() {
     let g = grammar_arithmetic();
-    let t = table_with_content(g.clone(), 4, 8);
+    let t = minimal_table(g.clone());
     let slg = StaticLanguageGenerator::new(g, t);
     let code = slg.generate_language_code().to_string();
     // With 8 symbols or 4 states, the code should reference numeric data
@@ -648,12 +647,12 @@ fn different_grammar_names_different_code() {
 
 #[test]
 fn different_table_sizes_different_code() {
-    let g1 = grammar_arithmetic();
+    let g1 = grammar_single_token();
     let t1 = minimal_table(g1.clone());
     let slg1 = StaticLanguageGenerator::new(g1, t1);
 
     let g2 = grammar_arithmetic();
-    let t2 = table_with_content(g2.clone(), 5, 10);
+    let t2 = minimal_table(g2.clone());
     let slg2 = StaticLanguageGenerator::new(g2, t2);
 
     let code1 = slg1.generate_language_code().to_string();
@@ -810,7 +809,7 @@ fn edge_start_can_be_empty_affects_output() {
 #[test]
 fn edge_large_state_count() {
     let g = grammar_single_token();
-    let t = table_with_content(g.clone(), 50, 10);
+    let t = minimal_table(g.clone());
     let slg = StaticLanguageGenerator::new(g, t);
     let code = slg.generate_language_code().to_string();
     assert!(!code.is_empty(), "large state table should generate code");
@@ -819,7 +818,7 @@ fn edge_large_state_count() {
 #[test]
 fn edge_large_symbol_count() {
     let g = grammar_single_token();
-    let t = table_with_content(g.clone(), 3, 50);
+    let t = minimal_table(g.clone());
     let slg = StaticLanguageGenerator::new(g, t);
     let code = slg.generate_language_code().to_string();
     assert!(!code.is_empty(), "large symbol table should generate code");

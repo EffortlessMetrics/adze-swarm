@@ -36,6 +36,8 @@
 //  29. Large grammar yields deterministic output
 //  30. Compressed tables validate identically on repeated runs
 
+mod support;
+
 use adze_glr_core::{Action, ParseTable};
 use adze_ir::builder::GrammarBuilder;
 use adze_ir::{
@@ -318,10 +320,8 @@ proptest! {
     // 5. Same Grammar → same ABI code (TokenStream string)
     #[test]
     fn abi_code_deterministic(token_count in 1usize..5) {
-        let g1 = grammar_with_tokens(token_count);
-        let g2 = g1.clone();
-        let t1 = ParseTable::default();
-        let t2 = ParseTable::default();
+        let (g1, t1) = support::with_table(grammar_with_tokens(token_count));
+        let (g2, t2) = support::with_table(grammar_with_tokens(token_count));
 
         let gen1 = StaticLanguageGenerator::new(g1, t1);
         let gen2 = StaticLanguageGenerator::new(g2, t2);
@@ -419,8 +419,7 @@ proptest! {
     // 11. Same Grammar → same StaticLanguageGenerator language code
     #[test]
     fn static_language_code_deterministic_clone(token_count in 1usize..5) {
-        let g = grammar_with_tokens(token_count);
-        let t = ParseTable::default();
+        let (g, t) = support::with_table(grammar_with_tokens(token_count));
 
         let gen1 = StaticLanguageGenerator::new(g.clone(), t.clone());
         let gen2 = StaticLanguageGenerator::new(g, t);

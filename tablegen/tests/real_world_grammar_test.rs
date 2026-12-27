@@ -368,7 +368,12 @@ fn test_json_language_generation() {
         .expect("Should build parse table");
 
     let generator = StaticLanguageGenerator::new(grammar, parse_table);
-    let _output = generator.generate_language_code();
+    let output = generator.generate_language_code().to_string();
 
-    // If we get here without panicking, the generation succeeded
+    // The generated lexer cannot match this number pattern yet (#1656).
+    // Once it can, this grammar should produce the language.
+    assert!(
+        output.starts_with("compile_error !") && output.contains("'number'"),
+        "{output}"
+    );
 }

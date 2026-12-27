@@ -18,6 +18,8 @@
 //! 15.  set_start_can_be_empty does not affect generated ABI version
 //! 16.  multiple externals are all counted
 
+mod support;
+
 use adze_glr_core::{FirstFollowSets, LexMode, ParseTable, build_lr1_automaton};
 use adze_ir::builder::GrammarBuilder;
 use adze_ir::{ExternalToken, FieldId, Grammar, StateId, SymbolId, Token, TokenPattern};
@@ -330,8 +332,7 @@ proptest! {
     // 11. generate_language_code output is deterministic
     #[test]
     fn code_generation_deterministic(token_count in 1usize..5) {
-        let grammar = grammar_with_tokens(token_count);
-        let table = ParseTable::default();
+        let (grammar, table) = support::with_table(grammar_with_tokens(token_count));
 
         let b1 = LanguageBuilder::new(grammar.clone(), table.clone());
         let b2 = LanguageBuilder::new(grammar, table);
@@ -339,6 +340,7 @@ proptest! {
         let c1 = b1.generate_language_code().to_string();
         let c2 = b2.generate_language_code().to_string();
 
+        prop_assert!(!c1.contains("compile_error !"), "{}", c1);
         prop_assert_eq!(c1, c2, "code generation must be deterministic");
     }
 

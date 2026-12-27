@@ -295,7 +295,7 @@ fn pipeline_static_language_generator_compress_and_generate() {
     );
 
     let code = slgen.generate_language_code().to_string();
-    assert!(code.contains("SYMBOL_NAMES"));
+    assert!(code.contains("SYMBOL_NAME_PTRS"));
     assert!(code.contains("LANGUAGE_VERSION"));
 }
 

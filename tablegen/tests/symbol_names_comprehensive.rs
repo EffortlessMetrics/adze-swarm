@@ -7,9 +7,11 @@
 //!
 //! Exercises the public API across four code paths:
 //! - `serializer::serialize_language()` → JSON with `symbol_names` array
-//! - `LanguageGenerator::generate()` → TokenStream with SYMBOL_NAMES
+//! - `LanguageGenerator::generate()` → TokenStream with SYMBOL_NAME_PTRS
 //! - `AbiLanguageBuilder::generate()` → TokenStream with SYMBOL_NAME_N byte arrays
 //! - `StaticLanguageGenerator::generate_language_code()` → TokenStream
+
+mod support;
 
 use adze_glr_core::{GotoIndexing, LexMode, ParseTable};
 use adze_ir::{
@@ -88,7 +90,7 @@ fn make_lang_gen_table(grammar: &Grammar, states: usize, symbol_count: usize) ->
         index_to_symbol,
         nonterminal_to_index: BTreeMap::new(),
         symbol_metadata: vec![],
-        token_count: symbol_count.saturating_sub(1),
+        token_count: 1 + grammar.tokens.len(),
         external_token_count: grammar.externals.len(),
         eof_symbol: SymbolId(0),
         start_symbol: SymbolId(0),
@@ -328,7 +330,7 @@ fn serialized_hidden_underscore_tokens() {
 }
 
 // ===========================================================================
-// 2. LanguageGenerator — SYMBOL_NAMES in generated TokenStream
+// 2. LanguageGenerator — SYMBOL_NAME_PTRS in generated TokenStream
 // ===========================================================================
 
 #[test]
@@ -341,8 +343,8 @@ fn lang_gen_named_symbols_appear() {
     );
     let pt = make_lang_gen_table(&grammar, 1, 3);
     let output = LanguageGenerator::new(&grammar, &pt).generate().to_string();
-    assert!(output.contains("number"));
-    assert!(output.contains("expression"));
+    assert!(support::has_name(&output, "number"));
+    assert!(support::has_name(&output, "expression"));
 }
 
 #[test]
@@ -385,7 +387,7 @@ fn lang_gen_symbol_names_array_present() {
     );
     let pt = make_lang_gen_table(&grammar, 1, 2);
     let output = LanguageGenerator::new(&grammar, &pt).generate().to_string();
-    assert!(output.contains("SYMBOL_NAMES"));
+    assert!(output.contains("SYMBOL_NAME_PTRS"));
 }
 
 #[test]
@@ -393,7 +395,7 @@ fn lang_gen_empty_grammar_end_only() {
     let grammar = make_grammar("g", vec![], vec![], vec![]);
     let pt = make_lang_gen_table(&grammar, 1, 1);
     let output = LanguageGenerator::new(&grammar, &pt).generate().to_string();
-    assert!(output.contains("\"end\""));
+    assert!(support::has_name(&output, "end"));
 }
 
 // ===========================================================================
@@ -513,7 +515,7 @@ fn static_gen_token_name_in_output() {
     let pt = make_static_gen_table(&grammar, 1, 2);
     let slg = StaticLanguageGenerator::new(grammar, pt);
     let output = slg.generate_language_code().to_string();
-    assert!(output.contains("identifier"));
+    assert!(support::has_name(&output, "identifier"));
 }
 
 #[test]
@@ -528,7 +530,7 @@ fn static_gen_named_rule_in_output() {
     let slg = StaticLanguageGenerator::new(grammar, pt);
     let output = slg.generate_language_code().to_string();
     // LanguageGenerator (used internally) resolves rule names
-    assert!(output.contains("SYMBOL_NAMES"));
+    assert!(output.contains("SYMBOL_NAME_PTRS"));
 }
 
 #[test]
@@ -557,7 +559,7 @@ fn static_gen_empty_grammar_compiles() {
     let pt = make_static_gen_table(&grammar, 1, 1);
     let slg = StaticLanguageGenerator::new(grammar, pt);
     let output = slg.generate_language_code().to_string();
-    assert!(output.contains("SYMBOL_NAMES"));
+    assert!(output.contains("SYMBOL_NAME_PTRS"));
 }
 
 // ===========================================================================
@@ -581,7 +583,7 @@ fn serialized_and_lang_gen_agree_on_token_names() {
     let ts_output = LanguageGenerator::new(&grammar, &pt).generate().to_string();
     for name in &ser_names {
         assert!(
-            ts_output.contains(name),
+            support::has_name(&ts_output, name),
             "serialized name {:?} missing from LanguageGenerator output",
             name,
         );

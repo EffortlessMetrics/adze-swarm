@@ -564,12 +564,11 @@ mod tests {
             let metadata = AbiLanguageBuilder::new(&grammar, &table)
                 .generate_symbol_metadata()
                 .unwrap();
-            let flags: u8 = metadata[col]
-                .to_string()
-                .trim_end_matches("u8")
-                .parse()
-                .unwrap();
-            assert_ne!(flags & 4, 0, "dropped external extra at column {col}");
+            assert_ne!(
+                metadata[col] & 4,
+                0,
+                "dropped external extra at column {col}"
+            );
         }
     }
 
@@ -1551,8 +1550,7 @@ mod tests {
         // EOF metadata: visible=true(0x01), named=false → 0x01
         let eof_idx = table.symbol_to_index[&table.eof_symbol];
         assert_eq!(
-            metadata[eof_idx].to_string(),
-            "1u8",
+            metadata[eof_idx], 1,
             "EOF metadata must be 0x01 (visible, not named)"
         );
     }

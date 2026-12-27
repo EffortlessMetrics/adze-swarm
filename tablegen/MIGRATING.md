@@ -50,3 +50,20 @@ for a passing test for `TableCompressor::compress`.
 ```sh
 cargo test --locked -p adze-tablegen --doc --features strict_docs compress::TableCompressor::compress
 ```
+
+## Regenerate code from `StaticLanguageGenerator`
+
+`StaticLanguageGenerator::generate_language_code` and
+`LanguageGenerator::generate` used to emit a module of their own that did not
+compile and held one placeholder parse action. They now emit the module that
+`AbiLanguageBuilder` produces for adze's own build. If you inspected or
+post-processed the old text, these are the differences:
+
+- `language()` returns `*const adze::pure_parser::TSLanguage`. Pass it to
+  `adze::pure_parser::Parser::set_language` after dereferencing it.
+- The names are now NUL-terminated byte arrays, listed in `SYMBOL_NAME_PTRS`
+  and `FIELD_NAME_PTRS`.
+- The table must be built from the same grammar. When the generator finds
+  that they disagree, as with `ParseTable::default()`, the output is a
+  `compile_error!` with the reason. To handle the error in Rust, call
+  `AbiLanguageBuilder::try_generate_for_module`.

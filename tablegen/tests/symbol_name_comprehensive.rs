@@ -6,11 +6,13 @@
 //! Comprehensive tests for symbol name handling and generation in the tablegen crate.
 //!
 //! Tests cover three code paths for symbol names:
-//! - `LanguageGenerator::generate()` → TokenStream with SYMBOL_NAMES array
+//! - `LanguageGenerator::generate()` → TokenStream with SYMBOL_NAME_PTRS array
 //! - `AbiLanguageBuilder::generate()` → TokenStream with SYMBOL_NAME_PTRS array
 //! - `LanguageBuilder::generate_language()` → TSLanguage with symbol_names pointer
 //!
 //! All tests exercise the public API only.
+
+mod support;
 
 use adze_glr_core::{Action, GotoIndexing, LexMode, ParseTable};
 use adze_ir::{ExternalToken, Grammar, ProductionId, Rule, StateId, SymbolId, Token, TokenPattern};
@@ -74,7 +76,7 @@ fn make_lang_gen_table(grammar: &Grammar, states: usize, symbol_count: usize) ->
         index_to_symbol,
         nonterminal_to_index: BTreeMap::new(),
         symbol_metadata: vec![],
-        token_count: symbol_count.saturating_sub(1),
+        token_count: 1 + grammar.tokens.len(),
         external_token_count: grammar.externals.len(),
         eof_symbol: SymbolId(0),
         start_symbol: SymbolId(0),
@@ -290,7 +292,7 @@ fn lb_symbol_names(grammar: Grammar, pt: ParseTable) -> Vec<String> {
 }
 
 // ===========================================================================
-// 1. LanguageGenerator — SYMBOL_NAMES in generated TokenStream
+// 1. LanguageGenerator — SYMBOL_NAME_PTRS in generated TokenStream
 // ===========================================================================
 
 #[test]
@@ -304,7 +306,7 @@ fn lang_gen_eof_sentinel_is_end() {
     let pt = make_lang_gen_table(&grammar, 1, 2);
     let output = LanguageGenerator::new(&grammar, &pt).generate().to_string();
     assert!(
-        output.contains("\"end\""),
+        support::has_name(&output, "end"),
         "first symbol name must be \"end\""
     );
 }
@@ -319,7 +321,7 @@ fn lang_gen_single_token_name() {
     );
     let pt = make_lang_gen_table(&grammar, 1, 2);
     let output = LanguageGenerator::new(&grammar, &pt).generate().to_string();
-    assert!(output.contains("identifier"));
+    assert!(support::has_name(&output, "identifier"));
 }
 
 #[test]
@@ -336,9 +338,9 @@ fn lang_gen_multiple_tokens_all_present() {
     );
     let pt = make_lang_gen_table(&grammar, 1, 4);
     let output = LanguageGenerator::new(&grammar, &pt).generate().to_string();
-    assert!(output.contains("plus"));
-    assert!(output.contains("minus"));
-    assert!(output.contains("number"));
+    assert!(support::has_name(&output, "plus"));
+    assert!(support::has_name(&output, "minus"));
+    assert!(support::has_name(&output, "number"));
 }
 
 #[test]
@@ -351,15 +353,27 @@ fn lang_gen_rule_name_from_map() {
     );
     let pt = make_lang_gen_table(&grammar, 1, 3);
     let output = LanguageGenerator::new(&grammar, &pt).generate().to_string();
-    assert!(output.contains("expression"));
+    assert!(support::has_name(&output, "expression"));
 }
 
 #[test]
 fn lang_gen_fallback_to_rule_id() {
-    let grammar = make_grammar("g", vec![], vec![], vec![]);
-    let pt = make_lang_gen_table(&grammar, 1, 2);
+    let grammar = make_grammar(
+        "g",
+        vec![(SymbolId(1), regex_token("tok", "[a-z]+"))],
+        vec![Rule {
+            lhs: SymbolId(2),
+            rhs: vec![adze_ir::Symbol::Terminal(SymbolId(1))],
+            precedence: None,
+            associativity: None,
+            fields: vec![],
+            production_id: ProductionId(0),
+        }],
+        vec![],
+    );
+    let pt = support::table_for(&grammar);
     let output = LanguageGenerator::new(&grammar, &pt).generate().to_string();
-    assert!(output.contains("rule_1"));
+    assert!(support::has_name(&output, "rule_2"));
 }
 
 #[test]
@@ -371,7 +385,7 @@ fn lang_gen_external_token_name() {
     });
     let pt = make_lang_gen_table(&grammar, 1, 2);
     let output = LanguageGenerator::new(&grammar, &pt).generate().to_string();
-    assert!(output.contains("indent"));
+    assert!(support::has_name(&output, "indent"));
 }
 
 #[test]
@@ -388,9 +402,9 @@ fn lang_gen_symbol_names_count_matches() {
     let pt = make_lang_gen_table(&grammar, 1, 3);
     let output = LanguageGenerator::new(&grammar, &pt).generate().to_string();
     // All three names should appear
-    assert!(output.contains("\"end\""));
-    assert!(output.contains("\"a\""));
-    assert!(output.contains("\"b\""));
+    assert!(support::has_name(&output, "end"));
+    assert!(support::has_name(&output, "a"));
+    assert!(support::has_name(&output, "b"));
 }
 
 #[test]
@@ -403,7 +417,7 @@ fn lang_gen_token_over_rule_name() {
     );
     let pt = make_lang_gen_table(&grammar, 1, 2);
     let output = LanguageGenerator::new(&grammar, &pt).generate().to_string();
-    assert!(output.contains("tok_name"));
+    assert!(support::has_name(&output, "tok_name"));
 }
 
 #[test]
@@ -411,7 +425,7 @@ fn lang_gen_has_symbol_names_array() {
     let grammar = make_grammar("g", vec![], vec![], vec![]);
     let pt = make_lang_gen_table(&grammar, 1, 1);
     let output = LanguageGenerator::new(&grammar, &pt).generate().to_string();
-    assert!(output.contains("SYMBOL_NAMES"));
+    assert!(output.contains("SYMBOL_NAME_PTRS"));
 }
 
 #[test]
@@ -419,7 +433,7 @@ fn lang_gen_has_symbol_names_ptrs_and_struct_ref() {
     let grammar = make_grammar("g", vec![], vec![], vec![]);
     let pt = make_lang_gen_table(&grammar, 1, 1);
     let output = LanguageGenerator::new(&grammar, &pt).generate().to_string();
-    assert!(output.contains("SYMBOL_NAMES_PTRS"));
+    assert!(output.contains("SYMBOL_NAME_PTRS"));
     assert!(output.contains("symbol_names"));
 }
 
@@ -428,7 +442,7 @@ fn lang_gen_empty_has_end_only() {
     let grammar = make_grammar("g", vec![], vec![], vec![]);
     let pt = make_lang_gen_table(&grammar, 1, 1);
     let output = LanguageGenerator::new(&grammar, &pt).generate().to_string();
-    assert!(output.contains("\"end\""));
+    assert!(support::has_name(&output, "end"));
 }
 
 #[test]
@@ -441,7 +455,7 @@ fn lang_gen_underscore_prefix() {
     );
     let pt = make_lang_gen_table(&grammar, 1, 2);
     let output = LanguageGenerator::new(&grammar, &pt).generate().to_string();
-    assert!(output.contains("_whitespace"));
+    assert!(support::has_name(&output, "_whitespace"));
 }
 
 #[test]

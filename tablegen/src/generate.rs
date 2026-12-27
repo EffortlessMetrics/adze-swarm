@@ -353,10 +353,7 @@ impl LanguageBuilder {
                     }
                 }
             })
-            .unwrap_or_else(|error| {
-                let message = format!("cannot generate `{}`: {error}", self.grammar.name);
-                quote! { compile_error!(#message); }
-            })
+            .unwrap_or_else(|error| crate::language_gen::refusal(&self.grammar, &error))
     }
 }
 
