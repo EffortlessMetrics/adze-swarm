@@ -68,7 +68,11 @@ pub(super) struct Baseline<'a> {
 }
 
 impl<'a> Baseline<'a> {
-    pub(super) fn load(opts: &'a RunOptions, fixtures: &verify::Fixtures) -> Result<Option<Self>> {
+    pub(super) fn load(
+        profile: super::Profile,
+        opts: &'a RunOptions,
+        fixtures: &verify::Fixtures,
+    ) -> Result<Option<Self>> {
         let Some(path) = opts.compare.as_deref() else {
             return Ok(None);
         };
@@ -76,7 +80,7 @@ impl<'a> Baseline<'a> {
         let bytes =
             fs::read(path).with_context(|| format!("reading baseline {}", path.display()))?;
         let receipt = serde_json::from_slice(&bytes).context("baseline is not JSON")?;
-        verify::receipt(&receipt, fixtures).context("invalid comparison baseline")?;
+        verify::receipt(profile, &receipt, fixtures).context("invalid comparison baseline")?;
         Ok(Some(Self {
             path,
             bytes,

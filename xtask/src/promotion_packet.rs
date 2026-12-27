@@ -26,6 +26,7 @@ use crate::policy;
 use crate::release_graph;
 
 mod evidence;
+mod journey;
 mod receipt_time;
 use receipt_time::{ReceiptTime, parse_timestamp};
 
@@ -89,6 +90,9 @@ pub struct PromotionPacket {
     pub release_graph: Vec<ReleaseCrateEntry>,
     pub cargo_lock_sha256: String,
     pub receipts: Vec<Receipt>,
+    /// Derived only for local package journeys. Remote links remain references.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub local_journeys: Vec<journey::LocalJourney>,
     /// Receipt file arguments (`--receipt <path>`, as supplied), needed to
     /// reproduce this packet. Omitted from JSON when no receipts attached.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -171,7 +175,19 @@ pub fn build_packet(root: &Path, args: &PacketArgs) -> Result<PromotionPacket> {
     let source_time = parse_source_timestamp(&source_time_raw)
         .with_context(|| format!("parsing source commit timestamp {source_time_raw}"))?;
 
+    // Candidate-tree sourcing: versions and Cargo.lock come from the
+    // candidate commit's tree (git show), not the working tree / HEAD.
+    let release_graph = candidate_crate_versions(root, &source_commit)?;
+    ensure_version_matches(&args.version, &release_graph)?;
+
+    let lock_bytes = git_show_bytes(root, &source_commit, "Cargo.lock")?;
+
+    let selected_candidate = CommitTree {
+        commit: source_commit.clone(),
+        tree: source_tree,
+    };
     let generation_time = jiff::Timestamp::now();
+    let mut local_journeys = Vec::new();
     let mut receipts = Vec::new();
     for path in &args.receipts {
         let text = std::fs::read_to_string(path)
@@ -179,18 +195,19 @@ pub fn build_packet(root: &Path, args: &PacketArgs) -> Result<PromotionPacket> {
         let mut receipt: Receipt = serde_json::from_str(&text)
             .with_context(|| format!("parsing receipt {}", path.display()))?;
         validate_receipt_at(&receipt, &source_commit, source_time, generation_time)?;
-        evidence::bind_artifact(root, &mut receipt).with_context(|| {
+        let bytes = evidence::bind_artifact(root, &mut receipt).with_context(|| {
             format!("receipt `{}` artifact {:?}", receipt.name, receipt.artifact)
         })?;
+        if is_journey_receipt(&receipt)
+            && let Some(export) = bytes
+        {
+            local_journeys.push(
+                journey::read(root, &receipt, &export, &selected_candidate, &release_graph)
+                    .with_context(|| format!("local journey artifact {:?}", receipt.artifact))?,
+            );
+        }
         receipts.push(receipt);
     }
-
-    // Candidate-tree sourcing: versions and Cargo.lock come from the
-    // candidate commit's tree (git show), not the working tree / HEAD.
-    let release_graph = candidate_crate_versions(root, &source_commit)?;
-    ensure_version_matches(&args.version, &release_graph)?;
-
-    let lock_bytes = git_show_bytes(root, &source_commit, "Cargo.lock")?;
 
     let mut non_claims = vec![
         "This packet does not authorize promotion or publication; #325 still owns authorization."
@@ -209,10 +226,7 @@ pub fn build_packet(root: &Path, args: &PacketArgs) -> Result<PromotionPacket> {
         claim_boundary:
             "Evidence assembly only; not a selection, promotion, or publication decision."
                 .to_string(),
-        selected_candidate: CommitTree {
-            commit: source_commit,
-            tree: source_tree,
-        },
+        selected_candidate,
         packet_commit,
         public_target: CommitTree {
             commit: public_commit,
@@ -221,6 +235,7 @@ pub fn build_packet(root: &Path, args: &PacketArgs) -> Result<PromotionPacket> {
         release_graph,
         cargo_lock_sha256: sha256_hex(&lock_bytes),
         receipts,
+        local_journeys,
         receipt_files: args
             .receipts
             .iter()
@@ -243,6 +258,12 @@ fn add_journey_non_claim(receipts: &[Receipt], non_claims: &mut Vec<String>) {
         "journey (local-registry package-first install): no durable receipt attached"
     };
     non_claims.push(claim.to_string());
+    if receipts
+        .iter()
+        .any(|r| is_journey_receipt(r) && evidence::is_location(r.artifact.trim()))
+    {
+        non_claims.push("Remote journey links are references only. Their contents and digests were not verified offline.".to_string());
+    }
 }
 
 /// Classify an attached receipt by its explicit kind, or by its exact name
@@ -747,6 +768,9 @@ pub fn render_markdown(packet: &PromotionPacket) -> String {
         }
         out.push('\n');
     }
+    for local in &packet.local_journeys {
+        local.render(&mut out);
+    }
     out.push_str("## Explicit non-claims\n\n");
     for claim in &packet.non_claims {
         out.push_str(&format!("- {claim}\n"));
@@ -979,6 +1003,7 @@ mod tests {
             }],
             cargo_lock_sha256: "f".repeat(64),
             receipts: vec![],
+            local_journeys: vec![],
             receipt_files: vec![],
             non_claims: vec![
                 "journey (local-registry package-first install): no durable receipt attached"

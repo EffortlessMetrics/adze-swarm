@@ -5,15 +5,15 @@ status = "active"
 [[fixture]]
 id = "glr-shift-reduce-expression"
 family = "glr"
-class = "single shift/reduce conflict"
+class = "one or more shift/reduce conflicts"
 grammar = "adze_example::ambiguous_expr"
-input = "1 + 2 * 3"
-selected_tree = "Add(Number(1), Mul(Number(2), Number(3)))"
+input = "1 + 2 + 3"
+selected_tree = "The typed Binary nodes group the three Number operands as 1 + (2 + 3)."
 ambiguity = "conflict cell retained; selected tree deterministic"
 diagnostics = "none"
-ts_compat = "selected tree S-expression matches documented subset"
+ts_compat = "Recursive comparison with the selected document tree. A separate Parser::parse check compares the views for 1 + 2 * 3 without asserting its grouping."
 support_tier = "GLR conflict routing"
-proof = "cargo test -p adze --features \"pure-rust,glr,runtime-e2e\" --test glr_conflict_matrix -- --nocapture; cargo test -p adze --features \"pure-rust,glr,serialization\" --test projection_equivalence glr_ambiguous_expr_parse_document_ast_and_json_agree -- --nocapture; cargo test -p adze --features \"pure-rust,glr,ts-compat,serialization\" --test projection_equivalence glr_ambiguous_expr_tree_sitter glr_ambiguous_expr_parser_parse -- --nocapture"
+proof = "cargo test -p adze --features \"pure-rust,glr,runtime-e2e\" --test glr_conflict_matrix -- --nocapture; cargo test -p adze --features \"pure-rust,glr,serialization,ts-compat\" --test projection_equivalence glr_ambiguous_expr_ -- --nocapture"
 known_gaps = [
   "full serialization matrix across all GLR conflict fixtures deferred",
 ]
@@ -24,15 +24,13 @@ family = "glr"
 class = "single shift/reduce conflict"
 grammar = "adze_example::dangling_else"
 input = "if a then if b then other else other"
-selected_tree = "parse/parse_document AST agree (#964); nearest-else typed structure deferred (#877)"
+selected_tree = "Outer IfThen with inner IfThenElse. Typed parsing and the document select the nearest else (#1301)."
 ambiguity = "else conflict retained; ambiguity summaries proven (#964)"
 diagnostics = "none on clean input (#964)"
-ts_compat = "deferred: ts-compat selected-tree projection not proven (#877)"
+ts_compat = "The recursive selected tree agrees with the document, including field names and ranges (#1438)."
 support_tier = "GLR conflict routing"
-proof = "cargo test -p adze --features \"pure-rust,glr,runtime-e2e\" --test glr_conflict_matrix -- --nocapture; cargo test -p adze --features \"pure-rust,glr,runtime-e2e\" --test test_dangling_else_conflicts verify_conflict_preservation_behavior -- --nocapture; cargo test -p adze --features \"pure-rust,glr,serialization\" --test projection_equivalence glr_dangling_else_parse_document_ast_and_json_agree -- --nocapture"
+proof = "cargo test -p adze --features \"pure-rust,glr,runtime-e2e\" --test glr_conflict_matrix -- --nocapture; cargo test -p adze --features \"pure-rust,glr,runtime-e2e\" --test test_dangling_else_conflicts verify_conflict_preservation_behavior -- --nocapture; cargo test -p adze --features \"pure-rust,glr,runtime-e2e\" --test test_dangling_else_conflicts generated_dangling_else_ -- --nocapture; cargo test -p adze --features \"pure-rust,glr,runtime-e2e\" --test glr_ambiguity_parity_probe dangling_else_alternatives_are_structurally_distinct_and_selected_is_nearest_else -- --exact --nocapture; cargo test -p adze --features \"pure-rust,glr,serialization,ts-compat\" --test projection_equivalence glr_dangling_else_ -- --nocapture"
 known_gaps = [
-  "#877: nearest-else typed AST selection remains #[ignore] in test_dangling_else_conflicts until matrix closeout",
-  "#877: ts-compat selected-tree projection row not proven for dangling_else",
   "full serialization matrix across all GLR conflict fixtures deferred",
   "broader imported grammar dangling-else parity pending",
 ]
@@ -40,15 +38,15 @@ known_gaps = [
 [[fixture]]
 id = "glr-reduce-reduce-minimal"
 family = "glr"
-class = "single reduce/reduce conflict"
+class = "one or more reduce/reduce conflicts"
 grammar = "adze_example::reduce_reduce"
 input = "x"
-selected_tree = "Choice::FromA or Choice::FromB (deterministic selected alternative)"
+selected_tree = "Choice::FromA on x, with an ambiguity summary"
 ambiguity = "retained alternatives reported in parse_document"
 diagnostics = "none on valid input"
 ts_compat = "selected tree only"
 support_tier = "GLR conflict routing"
-proof = "cargo test -p adze --features \"pure-rust,glr,runtime-e2e\" --test generated_reduce_reduce_gap -- --nocapture; cargo test -p adze --features \"pure-rust,glr,serialization\" --test projection_equivalence glr_reduce_reduce_document_ambiguity_matches_json -- --nocapture; cargo test -p adze --features \"pure-rust,glr,ts-compat,serialization\" --test projection_equivalence glr_reduce_reduce_tree_sitter -- --nocapture"
+proof = "cargo test -p adze --features \"pure-rust,glr,runtime-e2e\" --test generated_reduce_reduce_gap -- --nocapture; cargo test -p adze --features \"pure-rust,glr,serialization,ts-compat\" --test projection_equivalence glr_reduce_reduce_ -- --nocapture"
 known_gaps = [
   "full serialization matrix across all GLR conflict fixtures deferred",
 ]
@@ -62,11 +60,11 @@ input = "1+2\n"
 selected_tree = "document-backed selected tree with meaningful newline span"
 ambiguity = "none"
 diagnostics = "none"
-ts_compat = "not in conflict-fixture ts-compat matrix"
+ts_compat = "The adapter tree for the newline fixture matches the document recursively, including ranges and fields."
 support_tier = "GLR conflict routing"
-proof = "cargo test -p adze --features \"pure-rust,glr\" --test glr_streaming_lex_modes -- --nocapture; cargo test -p adze --features \"pure-rust,glr\" --test glr_supported_streaming_route -- --nocapture; cargo test -p adze --features \"pure-rust,glr,serialization\" --test projection_equivalence glr_streaming_lex_modes_parse_document_ast_and_json_agree -- --nocapture"
+proof = "cargo test -p adze --features \"pure-rust,glr,runtime-e2e\" --test glr_streaming_lex_modes -- --nocapture; cargo test -p adze --features \"pure-rust,glr,runtime-e2e\" --test glr_supported_streaming_route -- --nocapture; cargo test -p adze --features \"pure-rust,glr,serialization,ts-compat\" --test projection_equivalence glr_streaming_ -- --nocapture"
 known_gaps = [
-  "#857: production routing and divergent-stack lexical commitment (#928) remain open",
+  "The generated streaming route uses global lexical commitment (#928). This fixture does not qualify stateful external scanners.",
   "full serialization matrix across all GLR conflict fixtures deferred",
 ]
 
