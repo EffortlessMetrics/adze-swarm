@@ -9,9 +9,9 @@ non_goals = ["No separate levels for operators inside one nested rule, no warnin
 return_conditions = ["Rerun the generated nested operator tests and the action table tests when rule numbering, LR item construction or conflict resolution changes."]
 owned_seams = [
     "example/src/nested_operator_precedence.rs",
-    "tool/src/pure_rust_builder/grouping.rs",
 ]
 shared_seams = [
+    "tool/src/pure_rust_builder/grouping.rs",
     "glr-core/src/automaton/precedence.rs",
     "docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md",
 ]

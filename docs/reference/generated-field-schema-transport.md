@@ -57,8 +57,9 @@ identity, table mismatch rejection, and available/unavailable metadata on clean
 and error documents. It does not change the canonical analyzer's treatment of
 optional/repeated/mixed alternatives or aliases, add target/cardinality checking
 to the owner-grant validator, or qualify the remaining #1165 feature matrix.
-ABI-only compatibility adapters need a future explicit descriptor-aware entry
-before they can claim canonical schema availability.
+The `ts_compat` adapter gets the canonical schema from
+`Language::from_generated`. A language built from a raw `TSLanguage` with
+`Language::from_ts_language` still has none.
 
 `GeneratedLanguageDescriptor::validate` exposes structured
 `GeneratedSchemaError` failures. The current private document entry retains its

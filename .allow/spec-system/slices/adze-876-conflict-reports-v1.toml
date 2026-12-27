@@ -1,0 +1,32 @@
+schema_version = "2.0"
+id = "adze.slice.876.conflict-reports.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0012#shared-operator-precedence"
+change_class = "behavior_change"
+claim_boundary = "Name the rules and tokens of each generated table conflict in adze stats. Warn from build scripts about a conflict that no level or grouping warning covers, unless the manifest enables adze/glr."
+non_goals = ["No change to generated tables, conflict resolution or parser output. No report for a conflict that a level already settled. No support tier change."]
+return_conditions = ["Rerun the conflict report tests when table layout, rule expansion or the names of hidden rules change."]
+owned_seams = [
+    "tool/src/pure_rust_builder/conflicts.rs",
+    "tool/src/build_parsers/glr_feature.rs",
+]
+shared_seams = [
+    "tool/src/pure_rust_builder/grouping.rs",
+    "tool/src/pure_rust_builder.rs",
+    "cli/src/main.rs",
+]
+forbidden_seams = ["ir/src", "glr-core/src", "runtime/src", "macro/src", "tablegen/src", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#shared-operator-precedence"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

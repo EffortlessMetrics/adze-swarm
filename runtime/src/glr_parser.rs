@@ -152,6 +152,8 @@ mod reductions;
 #[path = "glr_parser/telemetry.rs"]
 mod telemetry;
 
+#[cfg(all(feature = "glr", feature = "pure-rust"))]
+pub(crate) use ambiguity::compare_subtrees;
 pub use ambiguity::{AlternativeSummary, AmbiguitySummary, SelectionReason};
 pub(crate) use ambiguity::{
     canonicalize_alternative_entries, canonicalize_alternatives, subtree_node_count,

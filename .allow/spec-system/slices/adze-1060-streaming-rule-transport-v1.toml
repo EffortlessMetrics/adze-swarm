@@ -8,18 +8,18 @@ claim_boundary = "Carry each driver reduction and its symbol columns to the sele
 non_goals = ["No changes to GLR dispatch, conflict resolution, stack limits, lexer, generated ABI, support tiers or legacy extraction signatures."]
 return_conditions = ["Recheck the two generated declaration orders, equal-shape reductions, recovery, detached projection, table namespaces and ambiguity summaries after changing the driver or streaming adapters."]
 owned_seams = [
-    "glr-core/src/forest_view.rs",
     "glr-core/tests/streaming_lexer_comprehensive.rs",
-    "runtime/src/glr_parser/ambiguity.rs",
     "runtime/src/glr_parser/reductions.rs",
     "runtime/src/glr_streaming_runtime/forest_symbols.rs",
     "runtime/src/glr_tree_bridge.rs",
     "runtime/src/subtree.rs",
-    "runtime/tests/streaming_forest_document.rs",
     "runtime/tests/support/language_builder.rs",
     "runtime/tests/test_decoder_rules.rs",
 ]
 shared_seams = [
+    "runtime/tests/streaming_forest_document.rs",
+    "runtime/src/glr_parser/ambiguity.rs",
+    "glr-core/src/forest_view.rs",
     "runtime/src/decoder/parse_table.rs",
     "runtime/src/decoder/productions.rs",
     ".allow/spec-system/slices/adze-876-imported-token-identity-v1.toml",
