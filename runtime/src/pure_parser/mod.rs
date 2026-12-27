@@ -28,7 +28,7 @@ mod types;
 #[cfg(test)]
 pub(crate) mod work_budget_tests;
 
-use crate::external_scanner::generated::LanguageScanner;
+use crate::external_scanner::generated::{LanguageScanner, StateError};
 use crate::lex::native_callback::{InvalidToken, LexContext, lex_once};
 use helpers::{advance_point, append_sentinel, subtree_to_node};
 use progress::ProgressBudget;
@@ -495,8 +495,10 @@ impl Parser {
             position: 0,
             external: language.external_scanner.scan.is_some().then(|| {
                 let scanner = LanguageScanner::new(language);
+                let initial = scanner.save();
                 ExternalState {
-                    committed: scanner.save().ok(),
+                    oversized: matches!(initial, Err(StateError::TooLarge(_))),
+                    committed: initial.ok(),
                     scanner,
                     pending: None,
                 }

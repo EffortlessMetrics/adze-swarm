@@ -34,7 +34,8 @@ pub(crate) use forest_symbols::match_rule_id;
 use forest_symbols::root_uses_table_symbols;
 
 use crate::glr_streaming_external_scanner::{
-    GeneratedExternalStreamingScanner, make_generated_external_streaming_scanner,
+    GeneratedExternalStreamingScanner, StreamingExternalScanError,
+    make_generated_external_streaming_scanner,
 };
 
 /// Which engine executed the most recent true-GLR parse.
@@ -520,10 +521,17 @@ where
 {
     if let Some(mut external_scanner) = external_scanner {
         // Clean-state capture (#931): snapshot once at creation so a failed
-        // parse can reset before surfacing the error. `None`
-        // (unserializable state) skips the reset; the per-candidate
-        // fallback already preserves legacy behavior.
-        let clean_snapshot = external_scanner.snapshot().ok();
+        // parse can reset before surfacing the error. `None` (no hooks to
+        // save the state) skips the reset; the per-candidate fallback
+        // already preserves legacy behavior.
+        let clean_snapshot = match external_scanner.snapshot() {
+            Ok(state) => Some(state),
+            // The hooks exist, so sharing one state would hide the problem.
+            Err(error @ StreamingExternalScanError::SnapshotTooLarge { .. }) => {
+                return Err(GlrError::Lex(error.to_string()));
+            }
+            Err(_) => None,
+        };
         let outcome = if clean_snapshot.is_some() {
             // Per-branch threading (#931): driver clones snapshot on fork
             // and commits post-scan state only to shifting branches.

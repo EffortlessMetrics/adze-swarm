@@ -729,9 +729,28 @@ impl<'t> Driver<'t> {
         let mut zero_width_shifts = 0;
         let mut eof_expected = None;
         let mut checkpoint: Option<InsertionCheckpoint> = None;
+        // Stacks at other positions. An empty token after padding moves only
+        // the stacks that take it. The stacks furthest behind always go next.
+        let mut ahead: Vec<(usize, ParseStack)> = Vec::new();
 
         // Main parse loop - lex at each position based on active stacks
-        while pos <= input.len() && !state.stacks.is_empty() {
+        while pos <= input.len() && !(state.stacks.is_empty() && ahead.is_empty()) {
+            if let Some(first) = ahead.iter().map(|(at, _)| *at).min()
+                && (first <= pos || state.stacks.is_empty())
+            {
+                if first != pos {
+                    ahead.extend(state.stacks.drain(..).map(|stack| (pos, stack)));
+                    pos = first;
+                    zero_width_shifts = 0;
+                    inserts_at_pos = 0;
+                }
+                let (here, later): (Vec<_>, Vec<_>) =
+                    ahead.into_iter().partition(|(at, _)| *at == pos);
+                state
+                    .stacks
+                    .extend(here.into_iter().map(|(_, stack)| stack));
+                ahead = later;
+            }
             self.last_token_end = pos;
             let mut branch_posts: std::collections::HashMap<
                 usize,
@@ -775,7 +794,7 @@ impl<'t> Driver<'t> {
                                 self.scan_branch(ext, stk, top, mode, input, pos)
                         {
                             branch_posts.insert(idx, (token, post));
-                            if token.start as usize == pos && token.end as usize == pos {
+                            if token.start as usize >= pos && token.start == token.end {
                                 zero_width.get_or_insert(token);
                             }
                             if !candidates.contains(&(token, true)) {
@@ -828,6 +847,11 @@ impl<'t> Driver<'t> {
 
                 // Choose best candidate using the documented global lexical commitment policy (#928)
                 if candidates.is_empty() {
+                    if !ahead.is_empty() {
+                        // These stacks fail while others can still continue.
+                        state.stacks.clear();
+                        continue;
+                    }
                     if let Some(original) = checkpoint.take() {
                         original.restore(&mut state, &mut pos);
                         if self.try_skip_character(&mut state, input, &mut pos) {
@@ -919,6 +943,11 @@ impl<'t> Driver<'t> {
                 // The trailing extras have already been consumed here.
                 self.last_token_end = pos;
                 inserts_at_pos = 0;
+                if !ahead.is_empty() {
+                    // Stacks before the end of the input go first.
+                    state.stacks.append(&mut waiting);
+                    continue;
+                }
             }
 
             // Beside a branch scanner, the lexer returns extras one by one
@@ -1024,6 +1053,9 @@ impl<'t> Driver<'t> {
                 state.stacks = waiting;
                 continue;
             }
+            if !has_any_real_action && new_stacks.is_empty() && !ahead.is_empty() {
+                continue;
+            }
             if !has_any_real_action && new_stacks.is_empty() {
                 // Restore previous stacks for recovery, with pre-scan
                 // snapshots: the lookahead was not shifted by any stack, so
@@ -1096,7 +1128,7 @@ impl<'t> Driver<'t> {
                     t.inc_fork_by((new_stacks.len() - 1) as u64);
                 }
                 // Commit the new frontier
-                if new_stacks.len() > Self::MAX_ACTIVE_STACKS {
+                if new_stacks.len() + waiting.len() + ahead.len() > Self::MAX_ACTIVE_STACKS {
                     self.stack_limit_byte = Some(pos);
                     return Err(GlrError::Parse(format!(
                         "parse aborted: active stack limit ({}) exceeded while processing byte {}",
@@ -1105,6 +1137,14 @@ impl<'t> Driver<'t> {
                     )));
                 }
                 state.stacks = new_stacks;
+                if token_end > pos && !waiting.is_empty() {
+                    ahead.extend(state.stacks.drain(..).map(|stack| (token_end, stack)));
+                    // The others still have to read what the scanner skipped.
+                    state.stacks = waiting;
+                    checkpoint = None;
+                    inserts_at_pos = 0;
+                    continue;
+                }
                 state.stacks.append(&mut waiting);
                 // Leave the shared scanner at a surviving frontier state,
                 // not a rejected/dead branch's snapshot.
