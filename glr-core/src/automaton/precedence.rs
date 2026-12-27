@@ -155,7 +155,7 @@ pub(super) fn build_prec_tables(
             tok_prec_by_index[idx].map(|level| (idx, level))
         });
         if let Some((idx, derived)) = ranked
-            && !overloaded.contains(&idx)
+           .contains(&idx)
         {
             rule_prec[rid] = RulePrec {
                 prec: Some(derived.prec),
@@ -194,7 +194,8 @@ pub(super) fn decide_with_precedence(
     let rulep = prec.rule_prec[reduce_rule_id as usize];
 
     // An unranked rule shifts at the terminal's default level, if it has one.
-    let default = if prec.overloaded.contains(&lookahead_tok_idx) {
+    let overloaded = prec.overloaded.contains(&lookahead_tok_idx);
+    let default = if overloaded {
         None
     } else {
         prec.tok_prec_by_index
@@ -231,9 +232,10 @@ pub(super) fn decide_with_precedence(
 
     use core::cmp::Ordering::*;
     match (shift.cmp(&reduce), rulep.assoc) {
-        // A shift without any level cannot lose to the reduction just because
-        // a ranked rule shares its column.
-        (Less | Equal, _) if unranked && default.is_none() => PrecDecision::NoInfo,
+        // A shift of a token that no rule ranks cannot lose to the reduction
+        // just because a ranked rule shares its column. An overloaded token
+        // has levels, so the viable one still decides.
+        (Less | Equal, _) if unranked && default.is_none() && !overloaded => PrecDecision::NoInfo,
         (Greater, _) => PrecDecision::PreferShift,
         (Less, _) => PrecDecision::PreferReduce,
         (Equal, Assoc::Left) => PrecDecision::PreferReduce,
@@ -1155,6 +1157,42 @@ mod tests {
             // With no default to compare, both readings stay.
             assert_eq!(mixed_shift_levels(true, false, reverse), (true, true));
             assert_eq!(mixed_shift_levels(false, false, reverse), (false, true));
+        }
+    }
+
+    #[test]
+    fn overloaded_token_still_compares_the_viable_level() {
+        // E -> E - E [left 1] | - E [right 3] | E - E : E | n
+        let [minus, colon, n, e] = [1, 2, 3, 4].map(SymbolId);
+        for reverse in [false, true] {
+            let mut g = Grammar::new("overloaded".into());
+            for (id, text) in [(minus, "-"), (colon, ":"), (n, "n")] {
+                g.tokens.insert(id, make_token(text));
+            }
+            let rank = |level| Some(PrecedenceKind::Static(level));
+            let (left, right) = (Some(Associativity::Left), Some(Associativity::Right));
+            let choice = vec![Nt(e), T(minus), Nt(e), T(colon), Nt(e)];
+            let mut rules = vec![
+                make_rule(e, vec![Nt(e), T(minus), Nt(e)], rank(1), left, 0),
+                make_rule(e, vec![T(minus), Nt(e)], rank(3), right, 1),
+                make_rule(e, choice, None, None, 2),
+                make_rule(e, vec![T(n)], None, None, 3),
+            ];
+            if reverse {
+                rules.reverse();
+            }
+            g.rules.insert(e, rules);
+            let table = build_lr1_automaton(&g, &FirstFollowSets::compute(&g).unwrap()).unwrap();
+            let start = table.initial_state;
+            let left_operand = table.goto(start, e).unwrap();
+            for operator in [
+                shift(&table, left_operand, minus),
+                shift(&table, start, minus),
+            ] {
+                let operand = table.goto(operator, e).unwrap();
+                let actions = table.actions(operand, minus);
+                assert!(matches!(actions, [Action::Reduce(_)]), "{actions:?}");
+            }
         }
     }
 
