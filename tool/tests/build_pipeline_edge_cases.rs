@@ -539,15 +539,13 @@ fn file_builder_preserves_static_arguments_even_if_the_helper_stops_using_them()
             &actual.node_types_json,
         );
     }
-    for invalid in ["PREC.rank()"] {
-        let text = source.replace("mark(2)", &format!("mark({invalid})"));
-        let err = build_from_grammar_js(&text).expect_err("invalid argument");
-        let message = format!("{err:#}");
-        assert!(
-            message.contains("inline helper mark") && message.contains(invalid),
-            "{message}"
-        );
-    }
+    let text = source.replace("mark(2)", "mark(PREC.rank())");
+    let err = build_from_grammar_js(&text).expect_err("invalid argument");
+    let message = format!("{err:#}");
+    assert!(
+        message.contains("inline helper mark") && message.contains("PREC.rank()"),
+        "{message}"
+    );
 }
 
 #[test]

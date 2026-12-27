@@ -197,7 +197,7 @@ impl<'a> Parser<'a> {
         found
     }
 
-    fn expect(&mut self, punct: &str) -> Result<()> {
+    fn require(&mut self, punct: &str) -> Result<()> {
         if !self.eat(punct) {
             bail!(
                 "line {}: expected `{punct}`, found {}",
@@ -248,7 +248,7 @@ impl<'a> Parser<'a> {
     }
 
     fn block(&mut self) -> Result<Vec<Statement>> {
-        self.expect("{")?;
+        self.require("{")?;
         let mut statements = Vec::new();
         while !self.eat("}") {
             if matches!(self.kind(), TokenKind::End) {
@@ -328,9 +328,9 @@ impl<'a> Parser<'a> {
             }
             "if" => {
                 self.position += 1;
-                self.expect("(")?;
+                self.require("(")?;
                 let condition = self.expression()?;
-                self.expect(")")?;
+                self.require(")")?;
                 let consequence = Box::new(self.nested_statement()?);
                 let alternative = if self.eat_word("else") {
                     Some(Box::new(self.nested_statement()?))
@@ -342,7 +342,7 @@ impl<'a> Parser<'a> {
             }
             "for" => {
                 self.position += 1;
-                self.expect("(")?;
+                self.require("(")?;
                 let constant = self.is_word("const");
                 if !(self.eat_word("const") || self.eat_word("let") || self.eat_word("var")) {
                     bail!("line {line}: only `for (const item of list)` loops are supported");
@@ -352,7 +352,7 @@ impl<'a> Parser<'a> {
                     bail!("line {line}: only `for (const item of list)` loops are supported");
                 }
                 let iterable = self.expression()?;
-                self.expect(")")?;
+                self.require(")")?;
                 let body = Box::new(self.nested_statement()?);
                 out.push(Statement::ForOf {
                     constant,
@@ -406,12 +406,12 @@ impl<'a> Parser<'a> {
                     }
                     if this.eat("...") {
                         rest = Some(Box::new(this.pattern()?));
-                        this.expect("]")?;
+                        this.require("]")?;
                         break;
                     }
                     items.push(Some(this.binding()?));
                     if !this.eat(",") {
-                        this.expect("]")?;
+                        this.require("]")?;
                         break;
                     }
                 }
@@ -436,7 +436,7 @@ impl<'a> Parser<'a> {
                     };
                     members.push((key, binding));
                     if !this.eat(",") {
-                        this.expect("}")?;
+                        this.require("}")?;
                         break;
                     }
                 }
@@ -447,17 +447,17 @@ impl<'a> Parser<'a> {
     }
 
     fn parameters(&mut self) -> Result<(Vec<Binding>, Option<Pattern>)> {
-        self.expect("(")?;
+        self.require("(")?;
         let mut parameters = Vec::new();
         while !self.eat(")") {
             if self.eat("...") {
                 let rest = self.pattern()?;
-                self.expect(")")?;
+                self.require(")")?;
                 return Ok((parameters, Some(rest)));
             }
             parameters.push(self.binding()?);
             if !self.eat(",") {
-                self.expect(")")?;
+                self.require(")")?;
                 break;
             }
         }
@@ -478,7 +478,7 @@ impl<'a> Parser<'a> {
         if self.token().after_newline {
             bail!("line {}: a line break cannot come before `=>`", self.line());
         }
-        self.expect("=>")?;
+        self.require("=>")?;
         self.descend(|this| {
             if this.is("{") {
                 Ok(Body::Block(this.block()?))
@@ -563,7 +563,7 @@ impl<'a> Parser<'a> {
             return Ok(condition);
         }
         let consequence = self.expression()?;
-        self.expect(":")?;
+        self.require(":")?;
         let alternative = self.expression()?;
         Ok(Expr {
             line,
@@ -635,7 +635,7 @@ impl<'a> Parser<'a> {
                 ExprKind::Member(Box::new(value), name.clone())
             } else if self.eat("[") {
                 let index = self.expression()?;
-                self.expect("]")?;
+                self.require("]")?;
                 ExprKind::Index(Box::new(value), Box::new(index))
             } else if self.eat("(") {
                 ExprKind::Call(Box::new(value), self.items(")")?)
@@ -660,7 +660,7 @@ impl<'a> Parser<'a> {
             let value = self.expression()?;
             items.push(Item { spread, value });
             if !self.eat(",") {
-                self.expect(close)?;
+                self.require(close)?;
                 break;
             }
         }
@@ -724,7 +724,7 @@ impl<'a> Parser<'a> {
             TokenKind::Punct("(") => {
                 self.position += 1;
                 let value = self.expression()?;
-                self.expect(")")?;
+                self.require(")")?;
                 return Ok(value);
             }
             TokenKind::Punct("[") => {
@@ -755,8 +755,8 @@ impl<'a> Parser<'a> {
                 properties.push(Property::Spread(self.expression()?));
             } else if self.eat("[") {
                 let key = self.expression()?;
-                self.expect("]")?;
-                self.expect(":")?;
+                self.require("]")?;
+                self.require(":")?;
                 properties.push(Property::Computed(key, self.expression()?));
             } else {
                 let (key, shorthand): (Rc<str>, bool) = match self.kind() {
@@ -787,7 +787,7 @@ impl<'a> Parser<'a> {
                 properties.push(Property::Named(key, value));
             }
             if !self.eat(",") {
-                self.expect("}")?;
+                self.require("}")?;
                 break;
             }
         }

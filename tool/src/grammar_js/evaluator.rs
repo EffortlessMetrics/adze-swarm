@@ -80,7 +80,7 @@ enum Children {
 }
 
 impl Node {
-    fn new(
+    fn rule(
         kind: &'static str,
         attributes: Vec<(&'static str, Json)>,
         children: Children,
@@ -743,7 +743,7 @@ impl Machine {
                 {
                     return Ok(Value::Undeclared(name.into()));
                 }
-                Node::new("SYMBOL", vec![("name", name.into())], Children::None)?
+                Node::rule("SYMBOL", vec![("name", name.into())], Children::None)?
             }
             Value::Record(record) => record
                 .members
@@ -892,11 +892,11 @@ impl Machine {
             Ok(())
         };
         let content = |kind, attributes, value: &Value| {
-            Node::new(kind, attributes, Children::Content(rule(value)?))
+            Node::rule(kind, attributes, Children::Content(rule(value)?))
         };
         let members = |kind, values: &[Value]| {
             let members = values.iter().map(rule).collect::<Result<_>>()?;
-            Node::new(kind, vec![], Children::Members(members))
+            Node::rule(kind, vec![], Children::Members(members))
         };
         let text = |index: usize, role: &str| match argument(index) {
             Value::Str(value) => Ok(value.clone()),
@@ -907,12 +907,12 @@ impl Machine {
             "choice" => members("CHOICE", &arguments),
             "optional" => {
                 at_most(1)?;
-                let blank = Node::new("BLANK", vec![], Children::None)?;
+                let blank = Node::rule("BLANK", vec![], Children::None)?;
                 members("CHOICE", &[argument(0).clone(), blank])
             }
             "blank" => {
                 at_most(0)?;
-                Node::new("BLANK", vec![], Children::None)
+                Node::rule("BLANK", vec![], Children::None)
             }
             "repeat" | "repeat1" | "token" | "token.immediate" => {
                 at_most(1)?;
@@ -1206,13 +1206,13 @@ fn names(values: Vec<Value>, role: &str) -> Result<Vec<String>> {
 fn rule(value: &Value) -> Result<Rc<Node>> {
     let node = match value {
         Value::Rule(node) => return Ok(node.clone()),
-        Value::Str(text) => Node::new("STRING", vec![("value", json!(&**text))], Children::None)?,
+        Value::Str(text) => Node::rule("STRING", vec![("value", json!(&**text))], Children::None)?,
         Value::Regex { source, flags } => {
             let mut attributes = vec![("value", json!(&**source))];
             if !flags.is_empty() {
                 attributes.push(("flags", json!(&**flags)));
             }
-            Node::new("PATTERN", attributes, Children::None)?
+            Node::rule("PATTERN", attributes, Children::None)?
         }
         Value::Undeclared(name) => {
             bail!("`$.{name}` is not a rule or an external token of this grammar")

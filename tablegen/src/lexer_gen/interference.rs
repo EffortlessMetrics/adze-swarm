@@ -88,14 +88,10 @@ fn can_win(added: &DfaPattern, added_rank: i16, present: &DfaPattern, present_ra
                 DfaPattern::is_dead(next_left),
                 DfaPattern::is_dead(next_right),
             );
-            if (left_dead && !next.2)
-                || (right_dead && !next.3)
-                || (left_dead && added_band == present_band)
-                || (left_dead && right_dead)
-            {
-                continue;
-            }
-            if seen.insert(next) {
+            // Skip a path on which `added` can no longer win.
+            let settled = left_dead && (right_dead || !next.2 || added_band == present_band);
+            let reachable = !right_dead || next.3;
+            if !settled && reachable && seen.insert(next) {
                 pending.push(next);
             }
         }
