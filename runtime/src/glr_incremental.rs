@@ -74,96 +74,6 @@ pub struct IncrementalParseStatus {
     pub fallback_reason: Option<&'static str>,
 }
 
-/// Helper function to tokenize source code for arithmetic grammar
-#[allow(dead_code)]
-fn tokenize_source(source: &[u8], _grammar: &Grammar) -> Vec<GLRToken> {
-    // Basic tokenization for arithmetic expressions
-    let mut tokens = Vec::new();
-    let mut position = 0;
-
-    while position < source.len() {
-        // Skip whitespace
-        while position < source.len() && source[position].is_ascii_whitespace() {
-            position += 1;
-        }
-
-        if position >= source.len() {
-            break;
-        }
-
-        let start = position;
-
-        // Number
-        if source[position].is_ascii_digit() {
-            while position < source.len() && source[position].is_ascii_digit() {
-                position += 1;
-            }
-            tokens.push(GLRToken {
-                symbol: SymbolId(1), // number
-                text: source[start..position].to_vec(),
-                start_byte: start,
-                end_byte: position,
-            });
-        }
-        // Plus
-        else if source[position] == b'+' {
-            position += 1;
-            tokens.push(GLRToken {
-                symbol: SymbolId(2), // plus
-                text: vec![b'+'],
-                start_byte: start,
-                end_byte: position,
-            });
-        }
-        // Mult
-        else if source[position] == b'*' {
-            position += 1;
-            tokens.push(GLRToken {
-                symbol: SymbolId(3), // mult
-                text: vec![b'*'],
-                start_byte: start,
-                end_byte: position,
-            });
-        }
-        // Minus
-        else if source[position] == b'-' {
-            position += 1;
-            tokens.push(GLRToken {
-                symbol: SymbolId(2), // treating as plus for simplicity
-                text: vec![b'-'],
-                start_byte: start,
-                end_byte: position,
-            });
-        }
-        // Left paren
-        else if source[position] == b'(' {
-            position += 1;
-            tokens.push(GLRToken {
-                symbol: SymbolId(4), // lparen
-                text: vec![b'('],
-                start_byte: start,
-                end_byte: position,
-            });
-        }
-        // Right paren
-        else if source[position] == b')' {
-            position += 1;
-            tokens.push(GLRToken {
-                symbol: SymbolId(5), // rparen
-                text: vec![b')'],
-                start_byte: start,
-                end_byte: position,
-            });
-        }
-        // Unknown - skip
-        else {
-            position += 1;
-        }
-    }
-
-    tokens
-}
-
 /// Experimental reparse hook for the `parser_v4` tree substrate.
 ///
 /// This helper is not selected by generated parser dispatch. It currently
@@ -283,19 +193,15 @@ pub struct ForkAlternative {
 /// prove that joining the corresponding subtrees is safe.
 #[derive(Debug)]
 pub struct ChunkIdentifier {
-    /// The previous forest for potential reuse
-    #[allow(dead_code)]
-    previous_forest: Option<Arc<ForestNode>>,
     /// Byte range of the edit
     edit_range: Range<usize>,
 }
 
 impl ChunkIdentifier {
-    pub fn new(previous_forest: Option<Arc<ForestNode>>, edit: &GLREdit) -> Self {
-        let edit_range = edit.old_range.clone();
+    /// The previous forest is not read. Only the edited range matters.
+    pub fn new(_previous_forest: Option<Arc<ForestNode>>, edit: &GLREdit) -> Self {
         Self {
-            previous_forest,
-            edit_range,
+            edit_range: edit.old_range.clone(),
         }
     }
 
@@ -438,9 +344,6 @@ pub struct IncrementalGLRParser {
 struct ForkTracker {
     /// Maps fork IDs to their parent forks
     fork_parents: HashMap<usize, usize>,
-    /// Maps fork IDs to their merge points
-    #[allow(dead_code)]
-    fork_merges: HashMap<usize, Vec<usize>>,
     /// Active fork IDs
     active_forks: HashSet<usize>,
     /// Next fork ID to assign
@@ -451,7 +354,6 @@ impl ForkTracker {
     pub(crate) fn new() -> Self {
         Self {
             fork_parents: HashMap::new(),
-            fork_merges: HashMap::new(),
             active_forks: HashSet::new(),
             next_fork_id: 0,
         }
@@ -468,20 +370,6 @@ impl ForkTracker {
 
         self.active_forks.insert(fork_id);
         fork_id
-    }
-
-    /// Record a fork merge
-    #[allow(dead_code)]
-    pub(crate) fn merge_forks(&mut self, fork1: usize, fork2: usize, merge_point: usize) {
-        self.fork_merges.entry(fork1).or_default().push(merge_point);
-        self.fork_merges.entry(fork2).or_default().push(merge_point);
-    }
-
-    /// Get all forks affected by an edit
-    #[allow(dead_code)]
-    pub(crate) fn get_affected_forks(&self, _edit: &GLREdit) -> HashSet<usize> {
-        // For now, conservatively mark all active forks as potentially affected
-        self.active_forks.clone()
     }
 }
 
@@ -942,10 +830,5 @@ mod tests {
 
         assert_eq!(tracker.fork_parents[&fork1], fork0);
         assert_eq!(tracker.fork_parents[&fork2], fork0);
-
-        // Record a merge
-        tracker.merge_forks(fork1, fork2, 100);
-        assert!(tracker.fork_merges[&fork1].contains(&100));
-        assert!(tracker.fork_merges[&fork2].contains(&100));
     }
 }

@@ -1,0 +1,31 @@
+schema_version = "2.0"
+id = "adze.slice.897.uncalled-private-code.v1"
+generation = 1
+source_issue = "issue:897"
+design_reference = "ADZE-SPEC-0012#single-engine-dispatch"
+change_class = "behavior_change"
+claim_boundary = "Delete private code in the legacy GLR parser that nothing calls, a resolver it built and never read, and a WebAssembly file that was never compiled."
+non_goals = ["No change to a public item, to dispatch or to parser output."]
+return_conditions = ["Rerun the legacy parser tests when GLRParser or IncrementalGLRParser changes."]
+owned_seams = ["runtime/src/glr_parser/parse_stack.rs"]
+shared_seams = [
+    "runtime/src/glr_incremental.rs",
+    "runtime/src/glr_lexer.rs",
+    "runtime/src/glr_parser.rs",
+    "runtime/src/glr_parser/recovery.rs",
+    "runtime/src/wasm_support.rs",
+]
+forbidden_seams = ["ir/src", "glr-core/src", "tool/src", "macro/src", "tablegen/src", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#single-engine-dispatch"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
