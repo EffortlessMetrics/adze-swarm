@@ -11,7 +11,8 @@ All notable changes to this project will be documented in this file.
   automata over 4,096 states are still refused during generation.
 - **Upstream `grammar.js` files**: `build_parser_from_grammar_js` and
   `adze-gen generate` evaluate the JavaScript in the file, including
-  constants, helper functions and array methods. The JSON, Go, JavaScript and
+  constants, helper functions and array methods. A grammar can require other
+  `.js` files and extend a base grammar, as TypeScript and PHP do. The JSON, Go, JavaScript and
   Python grammars published by the Tree-sitter project now generate parsers.
   Named precedences, `conflicts`, `prec.dynamic`, `inline` and supertypes
   follow Tree-sitter. External scanners are not called, so Python and much

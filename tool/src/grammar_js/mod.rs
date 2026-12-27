@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail};
 use indexmap::{IndexMap, IndexSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::path::Path;
 
 pub mod converter;
 pub mod evaluator;
@@ -24,7 +25,7 @@ pub mod parser_v2_test;
 pub mod parser_v3;
 
 pub use converter::GrammarJsConverter;
-pub use evaluator::evaluate_grammar_js;
+pub use evaluator::{EvaluatedGrammar, evaluate_grammar_js, evaluate_grammar_js_file};
 pub use helpers::hidden_pattern_token_name;
 pub use imported_identity::infer_imported_compiler_identity;
 pub use parser::parse_grammar_js;
@@ -349,15 +350,16 @@ pub(crate) enum Imported {
     Declarations(adze_ir::Grammar),
 }
 
-/// Read `grammar.js` source and lower it for the parser generator.
+/// Read `grammar.js` source and lower it for the parser generator. The path is
+/// where the source came from, and its modules are found from there.
 ///
 /// The evaluator follows the grammar's own constants and helper functions.
 /// Source it cannot evaluate goes to the older declaration readers, which
 /// also know a few helpers that a grammar may use without defining them.
-pub(crate) fn import_grammar_js(source: &str) -> Result<Imported> {
-    let unevaluated = match evaluate_grammar_js(source) {
-        Ok(document) => {
-            return import_grammar_json(document)
+pub(crate) fn import_grammar_js(source: &str, path: &Path) -> Result<Imported> {
+    let unevaluated = match evaluator::evaluate(source, Some(path)) {
+        Ok(grammar) => {
+            return import_grammar_json(grammar.document)
                 .map(Imported::Flat)
                 .context("Failed to convert grammar.js to IR");
         }
@@ -386,9 +388,9 @@ pub(crate) fn import_grammar_json(document: Value) -> Result<FlatGrammar> {
 }
 
 /// Read the declarations of `grammar.js` without converting them.
-pub(crate) fn read_grammar_js(source: &str) -> Result<GrammarJs> {
-    match evaluate_grammar_js(source) {
-        Ok(document) => from_evaluated(document).map(|(grammar, _)| grammar),
+pub(crate) fn read_grammar_js(source: &str, path: &Path) -> Result<GrammarJs> {
+    match evaluator::evaluate(source, Some(path)) {
+        Ok(grammar) => from_evaluated(grammar.document).map(|(grammar, _)| grammar),
         Err(_) => parse_grammar_js_v2(source),
     }
 }

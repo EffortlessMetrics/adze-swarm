@@ -212,7 +212,7 @@ pub fn run_info(path: &PathBuf, node_types: bool, rules: bool) -> Result<()> {
     if path.extension().is_some_and(|ext| ext == "js") {
         // Parse grammar.js
         let content = fs::read_to_string(path)?;
-        let grammar = read_grammar_js(&content)?;
+        let grammar = read_grammar_js(&content, path)?;
 
         println!("Grammar: {}", grammar.name);
         println!("Rules: {}", grammar.rules.len());

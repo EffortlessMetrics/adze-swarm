@@ -259,6 +259,12 @@ fn desugar_pattern_wrappers(grammar: &mut Grammar) -> Result<()> {
 }
 
 /// Build a parser from a grammar.js file
+///
+/// The file may require other `.js` files, which
+/// [`evaluate_grammar_js_file`](crate::grammar_js::evaluate_grammar_js_file)
+/// describes. This function prints nothing for Cargo. A build script should
+/// print `cargo::rerun-if-changed` for the grammar, and for each of the `files`
+/// that `evaluate_grammar_js_file` returns if the grammar has modules.
 pub fn build_parser_from_grammar_js(
     grammar_js_path: &Path,
     options: BuildOptions,
@@ -268,15 +274,16 @@ pub fn build_parser_from_grammar_js(
         .with_context(|| format!("Failed to read grammar.js file at {:?}", grammar_js_path))?;
 
     let context = || format!("building grammar from {}", grammar_js_path.display());
-    let grammar =
-        match crate::grammar_js::import_grammar_js(&grammar_js_content).with_context(context)? {
-            crate::grammar_js::Imported::Flat(flat) => {
-                return build_pipeline::BuildPipeline::from_flat(flat, options)
-                    .and_then(build_pipeline::BuildPipeline::run)
-                    .with_context(context);
-            }
-            crate::grammar_js::Imported::Declarations(grammar) => grammar,
-        };
+    let grammar = match crate::grammar_js::import_grammar_js(&grammar_js_content, grammar_js_path)
+        .with_context(context)?
+    {
+        crate::grammar_js::Imported::Flat(flat) => {
+            return build_pipeline::BuildPipeline::from_flat(flat, options)
+                .and_then(build_pipeline::BuildPipeline::run)
+                .with_context(context);
+        }
+        crate::grammar_js::Imported::Declarations(grammar) => grammar,
+    };
 
     // TODO: Re-enable optimization after fixing unit rule elimination.
     //
