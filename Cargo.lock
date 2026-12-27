@@ -27,8 +27,8 @@ dependencies = [
  "adze-ir",
  "adze-linecol-core",
  "adze-macro",
- "adze-python",
  "adze-python-simple",
+ "adze-python-subset",
  "adze-tablegen",
  "anyhow",
  "criterion",
@@ -292,8 +292,6 @@ version = "0.1.0"
 dependencies = [
  "adze",
  "adze-tool",
- "insta",
- "serde_json",
 ]
 
 [[package]]
@@ -302,6 +300,15 @@ version = "0.1.0"
 dependencies = [
  "adze",
  "adze-tool",
+]
+
+[[package]]
+name = "adze-python-subset"
+version = "0.1.0"
+dependencies = [
+ "adze",
+ "adze-tool",
+ "serde_json",
 ]
 
 [[package]]

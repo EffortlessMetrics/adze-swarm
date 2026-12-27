@@ -16,10 +16,11 @@ and [`docs/reference/known-limitations.md`](../docs/reference/known-limitations.
 
 | Crate | Role | Stability boundary |
 |-------|------|--------------------|
-| `adze-python` | External-scanner and indentation-sensitive fixture. | Advisory; external scanner API is experimental. |
+| `adze-python` | [Python 3 with indentation and f-strings](python/README.md#tested-syntax). | Advisory; external scanner API is experimental. |
 | `adze-javascript` | [Everyday JavaScript with explicit semicolons](javascript/README.md#tested-syntax). | Advisory fixture without newline semicolon insertion or JSX. |
 | `adze-go` | Standard grammar-shape smoke fixture. | Advisory; see `grammars/go/STATUS.md` for current blockers. |
 | `adze-python-simple` | Small Python-like subset for parser experiments. | Advisory fixture only. |
+| `adze-python-subset` | Python-like grammar with parse conflicts, for the engine tests. | Advisory fixture only. It ignores indentation. |
 | `test-vec-wrapper` | Tiny parser smoke and recovery canary. | Canary-level proof; see `grammars/test-vec-wrapper/SMOKE_STATUS.md`. |
 
 ## Claim Rules
@@ -40,6 +41,7 @@ cargo test -p adze-go
 cargo test -p adze-javascript
 cargo test -p adze-python
 cargo test -p adze-python-simple
+cargo test -p adze-python-subset
 cargo test -p test-vec-wrapper
 ```
 

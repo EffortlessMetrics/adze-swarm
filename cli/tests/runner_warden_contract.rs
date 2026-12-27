@@ -431,21 +431,37 @@ fn test_observed_leader_spawn_preserves_os_error_and_source() {
 
 #[test]
 fn test_observed_overflow_retains_raw_prefixes_and_natural_status() {
-    let request = shell_request(r"printf '\377ABC!'; printf 'e\376' >&2; exit 23");
+    // The overflow stop races with the shell's own exit. A shell stopped first
+    // has no natural status, so repeat until one run exits by itself.
+    let request = shell_request(r"printf 'e\376' >&2; printf '\377ABC!'; exit 23");
     let policy = WardenPolicy {
         stdout_bytes: 4,
         ..policy()
     };
-    let failure =
-        runner_warden::capture_observed(&request, policy, Duration::from_secs(1), &warden_exe())
-            .unwrap_err();
-    assert!(matches!(&failure.cause, WardenError::Limit(s) if s == "stdout"));
-    let observation = failure.observation;
-    assert_eq!(observation.natural_status.unwrap().code(), Some(23));
-    assert_eq!(observation.stdout.bytes, b"\xffABC");
-    assert_eq!(observation.stderr.bytes, b"e\xfe");
-    assert!(observation.stdout.overflow && !observation.stderr.overflow);
-    assert!(observation.stdout.eof && observation.stderr.eof);
+    for _ in 0..20 {
+        let failure = runner_warden::capture_observed(
+            &request,
+            policy,
+            Duration::from_secs(1),
+            &warden_exe(),
+        )
+        .unwrap_err();
+        assert!(matches!(&failure.cause, WardenError::Limit(s) if s == "stdout"));
+        let observation = failure.observation;
+        assert_eq!(observation.stdout.bytes, b"\xffABC");
+        assert_eq!(observation.stderr.bytes, b"e\xfe");
+        assert!(observation.stdout.overflow && !observation.stderr.overflow);
+        assert!(observation.stdout.eof && observation.stderr.eof);
+        if let Some(status) = observation.natural_status {
+            assert_eq!(
+                status.code(),
+                Some(23),
+                "a forced stop is not a natural exit"
+            );
+            return;
+        }
+    }
+    panic!("no run exited before the overflow stop");
 }
 
 #[test]

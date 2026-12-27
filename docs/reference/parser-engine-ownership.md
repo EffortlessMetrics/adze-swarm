@@ -375,7 +375,7 @@ structure and shared storage. Its timings are advisory.
 | `grammar::parse_document` | canonical production | Checked descriptor and start identity. Projects the selected tree and diagnostics into `AdzeDocument`. |
 | Raw `__private::parse` and `__private::parse_document` | compatibility adapters | Older callers can supply a raw language without the checked start identity. |
 | `ts_compat::Parser::parse` | compatibility adapter | A language from `Language::from_generated` uses the checked descriptor and start identity. One from `from_ts_language` uses raw document dispatch. A grammar/table pair uses `parser_v4`. The optional old tree does not imply reuse. |
-| `adze_python::parse` and Python in `golden-tests` | advisory syntax adapter | Uses generated start identity and dispatch. Returns the selected raw node and checks statement boundaries. The boxed error carries the first native diagnostic on parser failure. |
+| `adze_python::parse`, `adze_python_subset::parse` and Python in `golden-tests` | advisory syntax adapters | Use generated start identity and dispatch. Return the selected raw node. The subset also checks statement boundaries. The boxed error carries the first native diagnostic on parser failure. |
 | JavaScript and Go in `golden-tests` | advisory LR callers | These fixture readers still call the raw LR parser. |
 | `pure_parser::Parser` | canonical deterministic LR engine | The `DeterministicLr` engine. Every entry, such as `parse_string`, runs `parse_bytes_observing`. It is also the tree-sitter-shaped `Parser`/`Language` compat surface in `tree_sitter` module aliases. |
 | `adze_glr_core::Driver` | canonical GLR engine | `parse_streaming` handles conflicted tables with a generated lexer. `parse_tokens` handles synthetic conflicted tables without one. |
@@ -501,12 +501,12 @@ when reverting a change and reopen the corresponding acceptance item.
 | #1548 and #1640 preserved selected fields and emitted modes | Review vector and enum identity separately from mode preservation. Recheck optional carriers, repeated fields and operators after either revert. |
 | #896 and #1030 added scoped execution tests and native refusal facts | Keep the driver query, runtime reason, document projection and native API snapshot consistent. Reverting restores false token reports for resource and configuration failures. |
 | #1060 carries reductions to the selected tree | Keep driver history and projection together. Reverting can assign one rule's fields to a different alternative of equal width. |
-| Python syntax and edit callers (#897, #879) | Revert the standalone feature default, syntax adapter and Python golden caller together. Keep the raw-node newline check. The fixed-token verifier is independent of generated dispatch. |
+| Python subset syntax and edit callers (#897, #879) | Revert the standalone feature default and syntax adapter together. Keep the raw-node newline check. The fixed-token verifier is independent of generated dispatch. |
 | Remaining #897 migrations | Preserve the compatibility adapter's document facts. Migrate each caller separately before retiring its implementation. Keep the synthetic no-lexer route explicit while its callers remain. |
 
 ### Python syntax and edits
 
-The standalone `adze-python` crate enables GLR by default. Its conflicted
+The standalone `adze-python-subset` crate enables GLR by default. Its conflicted
 table can keep both interpretations of the semicolon in
 `def hello(): pass;\n`. The selected inline suite has one statement and
 a trailing semicolon. A pure-Rust build without GLR returns the LR error
@@ -526,8 +526,8 @@ also checks that a simple statement inside the file ends at a newline.
 Its extra check reports the missing newline before intervening spaces,
 tabs, carriage returns, form feeds or vertical tabs.
 The generated typed and document APIs alone can still read `pass pass`
-as two statements. These examples do not qualify Python syntax in general
-or the indentation scanner.
+as two statements. The separate `adze-python` crate has the
+[full grammar and its indentation scanner](../../grammars/python/README.md).
 
 The edit examples obtain terminal kinds and byte ranges from complete
 generated documents. Each document is a fresh parse. The separate
@@ -541,15 +541,14 @@ The tests compare edited results, including all alternatives,
 with a fresh fixed-token parser.
 
 ```bash
-cargo test --locked -p adze-python --test inline_suite_test --test syntax_route --test incremental_glr_test --test smoke_test
-cargo test --locked -p adze-python --no-default-features --features pure-rust --test syntax_route --test incremental_glr_test --test smoke_test
+cargo test --locked -p adze-python-subset --test inline_suite_test --test syntax_route --test incremental_glr_test
+cargo test --locked -p adze-python-subset --no-default-features --features pure-rust --test syntax_route --test incremental_glr_test
 cargo test --locked -p adze --no-default-features --features pure-rust,glr,incremental_glr --test glr_edit_oracle
 cargo test --locked -p adze-golden-tests --lib --features python-grammar python_
 ```
 
 The [Python fixture guide](../../golden-tests/README.md#inspect-python-fixture-coverage)
-lists the strict goldens and their comparison commands. Legacy parse skips
-do not count as successful parses. Within delimiters, whitespace is a grammar
+lists the strict goldens and their comparison commands. Within delimiters, whitespace is a grammar
 extra. For example, at the end of `def foo(\n` the parser expects a closing
 parenthesis or a parameter name.
 
@@ -578,7 +577,7 @@ cargo test --locked -p adze-glr-core --test parser_driver_tests
 ```
 
 
-The `generated_streaming_modes` cases use the advisory Python grammar to
+The `generated_streaming_modes` cases use the `adze-python-subset` grammar to
 exercise a genuinely conflicted generated parser with external token
 declarations. They check both typed paths, the selected tree, optional
 punctuation, exact invalid suffix bytes and reuse after failure. They do
