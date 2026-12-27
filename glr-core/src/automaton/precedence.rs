@@ -100,14 +100,17 @@ pub(super) fn build_prec_tables(
         if let Some(level) = explicit {
             let mut last_terminal = None;
             for (pos, sym) in rule.rhs.iter().enumerate() {
-                if let Symbol::Terminal(id) = sym
+                // An external token can share a column with a regular one.
+                if let Symbol::Terminal(id) | Symbol::External(id) = sym
                     && let Some(&tok_idx) = symbol_to_index.get(id)
                 {
                     shift_levels
                         .entry(tok_idx)
                         .or_default()
                         .insert((rule_id, pos + 1), level);
-                    last_terminal = Some(tok_idx);
+                    if matches!(sym, Symbol::Terminal(_)) {
+                        last_terminal = Some(tok_idx);
+                    }
                 }
             }
 
@@ -1041,6 +1044,60 @@ mod tests {
         let complete = table.goto(prefix, e).unwrap();
         // The prefix rule declares nothing, so `*` stays open.
         assert_eq!(table.actions(complete, star).len(), 2);
+    }
+
+    #[test]
+    fn extra_self_loop_does_not_borrow_a_level_from_its_state() {
+        let [t, q, z, s, a] = [1, 2, 3, 4, 5].map(SymbolId);
+        let mut g = Grammar::new("extra".into());
+        for (id, text) in [(t, "t"), (q, "q"), (z, "z")] {
+            g.tokens.insert(id, make_token(text));
+        }
+        g.extras.push(t);
+        g.rules.insert(
+            s,
+            vec![
+                make_rule(s, vec![Nt(a), T(t), T(q)], None, None, 0),
+                priority_rule(s, vec![T(t), T(z)], 3, 1),
+            ],
+        );
+        g.rules.insert(a, vec![priority_rule(a, vec![T(t)], 2, 2)]);
+        let table = build_lr1_automaton(&g, &FirstFollowSets::compute(&g).unwrap()).unwrap();
+        // `S -> t . z` waits here, but skipping an extra `t` does not
+        // advance it. `t t q` needs the reduction.
+        let state = shift(&table, table.initial_state, t);
+        assert_eq!(table.actions(state, t), &[Action::Reduce(RuleId(2))]);
+    }
+
+    #[test]
+    fn external_items_contribute_to_a_shared_shift_level() {
+        let [plus, x, close, paren, n, e] = [1, 2, 3, 4, 5, 6].map(SymbolId);
+        for external_first in [false, true] {
+            let mut g = Grammar::new("external".into());
+            for (id, text) in [(plus, "+"), (x, "x"), (close, "]"), (paren, ")"), (n, "n")] {
+                g.tokens.insert(id, make_token(text));
+            }
+            g.externals.push(adze_ir::ExternalToken {
+                name: "x".into(),
+                symbol_id: x,
+            });
+            let mut suffixes = vec![
+                priority_rule(e, vec![Nt(e), T(x), Nt(e), T(close)], 1, 1),
+                priority_rule(e, vec![Nt(e), Symbol::External(x), Nt(e), T(paren)], 3, 2),
+            ];
+            if external_first {
+                suffixes.reverse();
+            }
+            let mut rules = vec![priority_rule(e, vec![Nt(e), T(plus), Nt(e)], 2, 0)];
+            rules.extend(suffixes);
+            rules.push(make_rule(e, vec![T(n)], None, None, 3));
+            g.rules.insert(e, rules);
+            let table = build_lr1_automaton(&g, &FirstFollowSets::compute(&g).unwrap()).unwrap();
+            let expr = table.goto(table.initial_state, e).unwrap();
+            let sum = table.goto(shift(&table, expr, plus), e).unwrap();
+            let actions = table.actions(sum, x);
+            assert!(matches!(actions, [Action::Shift(_)]), "{actions:?}");
+        }
     }
 
     // S -> A d x | B d y | C d z [| E d w]. A and B have equal
