@@ -147,6 +147,82 @@ fn test_every_derivation_is_counted() {
 }
 
 #[test]
+fn test_zero_width_token_counts_as_a_shift() {
+    // start -> marker | gap marker;  gap -> <empty>
+    let table = table(
+        "marker",
+        &[(1, "marker")],
+        &[
+            (2, "start", vec![vec![t(1)], vec![n(3), t(1)]]),
+            (3, "gap", vec![vec![]]),
+        ],
+    );
+    let marker = Token {
+        kind: 1,
+        start: 0,
+        end: 0,
+    };
+    let forest = GLREngine::new(table, GLRConfig::default())
+        .parse(&[marker, Token { kind: 0, ..marker }])
+        .unwrap();
+    let children = |strategy| {
+        let tree = ForestConverter::new(strategy)
+            .to_tree(&forest, b"")
+            .unwrap();
+        tree.root_node().child_count()
+    };
+    assert_eq!(forest.root_count(), 2);
+    assert_eq!(children(DisambiguationStrategy::PreferShift), 1);
+    assert_eq!(children(DisambiguationStrategy::PreferReduce), 2);
+}
+
+#[test]
+fn test_fork_limit_counts_branches_that_only_reduce() {
+    let mut forked = table(
+        "reductions",
+        &[(1, "a")],
+        &[
+            (2, "start", vec![vec![n(3)], vec![n(4)]]),
+            (3, "left", vec![vec![t(1)]]),
+            (4, "right", vec![vec![t(1)]]),
+        ],
+    )
+    .clone();
+    // The table builder resolves this conflict, so put both reductions back.
+    let shifted = forked
+        .action_table
+        .iter()
+        .position(|row| {
+            row.iter()
+                .flatten()
+                .any(|action| matches!(action, Action::Reduce(rule) if forked.rules[rule.0 as usize].lhs.0 > 2))
+        })
+        .unwrap();
+    let eof = forked.symbol_to_index[&forked.eof_symbol];
+    let reductions = (0..forked.rules.len())
+        .filter(|&rule| forked.rules[rule].lhs.0 == 3 || forked.rules[rule].lhs.0 == 4)
+        .map(|rule| Action::Reduce(adze_ir::RuleId(rule as u16)))
+        .collect::<Vec<_>>();
+    assert_eq!(reductions.len(), 2);
+    forked.action_table[shifted][eof] = vec![Action::Fork(reductions)];
+    let forked: &'static ParseTable = Box::leak(Box::new(forked));
+
+    let tokens = Tokenizer::new(vec![literal(1, "a")], WhitespaceMode::Skip)
+        .scan(b"a")
+        .unwrap();
+    let parse = |max_forks| {
+        let config = GLRConfig {
+            max_forks,
+            ..Default::default()
+        };
+        GLREngine::new(forked, config).parse(&tokens)
+    };
+    assert_eq!(parse(2).unwrap().root_count(), 2);
+    let error = parse(1).unwrap_err();
+    assert!(error.to_string().contains("Fork limit"), "{error}");
+}
+
+#[test]
 fn test_precedence_strategy_refuses_a_choice_it_cannot_make() {
     let precedence = DisambiguationStrategy::Precedence;
     let error = convert("1-2-3", precedence).unwrap_err();

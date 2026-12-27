@@ -8,8 +8,6 @@ use crate::{deadline::Deadline, error::ParseError, language::Language};
 
 #[cfg(feature = "glr")]
 use adze_glr_core::{Driver, Forest as CoreForest};
-#[cfg(feature = "glr")]
-use std::cell::Cell;
 
 /// Parse forest representation containing all valid parse trees.
 ///
@@ -121,20 +119,16 @@ pub fn parse_full(
         })?;
         // The driver cannot be interrupted, but it pulls one token at a time.
         // End the stream at the deadline and discard what the driver returns.
-        let timed_out = Cell::new(false);
         let mut tokens = tok_fn(input);
         let toks = std::iter::from_fn(|| {
             let token = tokens.next();
-            timed_out.set(deadline.expired());
             token
-                .filter(|_| !timed_out.get())
+                .filter(|_| !deadline.expired())
                 .map(|t| (t.kind, t.start, t.end))
         });
 
         let result = drv.parse_tokens(toks);
-        if timed_out.get() {
-            return Err(ParseError::timeout());
-        }
+        deadline.check()?;
         Ok(Forest::Glr(result?))
     }
 

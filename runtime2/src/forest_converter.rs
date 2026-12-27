@@ -320,10 +320,8 @@ fn first_difference(
     right: ForestNodeId,
     forest: &ParseForest,
 ) -> Result<Option<ParserAction>, ConversionError> {
-    // The forest does not mark tokens. A node without children and without
-    // text is a rule that matched nothing.
     let action = |node: &ForestNode| {
-        if node.children.is_empty() && !node.range.is_empty() {
+        if node.is_token {
             ParserAction::Shift
         } else {
             ParserAction::Reduce
@@ -378,6 +376,7 @@ mod tests {
         ParseForest {
             nodes: vec![ForestNode {
                 symbol: SymbolId(symbol),
+                is_token: true,
                 children: vec![],
                 range,
             }],
@@ -428,11 +427,13 @@ mod tests {
             nodes: vec![
                 ForestNode {
                     symbol: SymbolId(1),
+                    is_token: true,
                     children: vec![],
                     range: 0..1,
                 },
                 ForestNode {
                     symbol: SymbolId(2),
+                    is_token: true,
                     children: vec![],
                     range: 0..1,
                 },
@@ -457,11 +458,13 @@ mod tests {
             nodes: vec![
                 ForestNode {
                     symbol: SymbolId(7),
+                    is_token: true,
                     children: vec![],
                     range: 0..1,
                 },
                 ForestNode {
                     symbol: SymbolId(8),
+                    is_token: true,
                     children: vec![],
                     range: 1..2,
                 },
@@ -485,6 +488,7 @@ mod tests {
         let forest = ParseForest {
             nodes: vec![ForestNode {
                 symbol: SymbolId(9),
+                is_token: false,
                 children: vec![ForestNodeId(99)],
                 range: 0..1,
             }],
@@ -512,11 +516,13 @@ mod tests {
             nodes: vec![
                 ForestNode {
                     symbol: SymbolId(1),
+                    is_token: true,
                     children: vec![],
                     range: 0..1,
                 },
                 ForestNode {
                     symbol: SymbolId(2),
+                    is_token: true,
                     children: vec![],
                     range: 0..1,
                 },

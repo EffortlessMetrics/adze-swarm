@@ -18,6 +18,8 @@ use std::ops::Range;
 pub struct GLRConfig {
     /// Maximum number of parallel parser stacks
     ///
+    /// Counts stacks that wait for the next token, stacks that still have to
+    /// reduce for this one, and accepted parses.
     /// Stacks with different derivations are kept apart, so long ambiguous
     /// input reaches this limit and is refused instead of losing derivations.
     pub max_forks: usize,
@@ -81,6 +83,11 @@ pub struct ForestNodeId(pub usize);
 pub struct ForestNode {
     /// Symbol produced by this node
     pub symbol: SymbolId,
+    /// Whether the parser shifted this node as a token
+    ///
+    /// The other nodes are reductions. Children and range do not show this: a
+    /// token can be zero-width, and a rule can match nothing.
+    pub is_token: bool,
     /// Children of this node
     pub children: Vec<ForestNodeId>,
     /// Byte range in input
@@ -221,15 +228,10 @@ impl GLREngine {
             while let Some(action) = actions.pop() {
                 match action {
                     Action::Shift(next_state) => {
-                        if new_stacks.len() >= self.config.max_forks {
-                            return Err(ParseError::with_msg(&format!(
-                                "Fork limit exceeded: more than {} stacks at position {}",
-                                self.config.max_forks, token.start
-                            )));
-                        }
                         let mut new_stack = stack.clone();
                         let node_id = self.add_node(ForestNode {
                             symbol: SymbolId(token.kind as u16),
+                            is_token: true,
                             children: vec![],
                             range: (token.start as usize)..(token.end as usize),
                         })?;
@@ -248,6 +250,13 @@ impl GLREngine {
                     Action::Fork(branches) => actions.extend(branches.iter().rev()),
                     // Error and Recover cells do not continue this parse
                     _ => {}
+                }
+                let branches = pending.len() + new_stacks.len() + self.forest.roots.len();
+                if branches > self.config.max_forks {
+                    return Err(ParseError::with_msg(&format!(
+                        "Fork limit exceeded: more than {} stacks at position {}",
+                        self.config.max_forks, token.start
+                    )));
                 }
             }
             // Continue with the first reduction in table order
@@ -331,6 +340,7 @@ impl GLREngine {
         // Add nonterminal node to forest
         let node_id = self.add_node(ForestNode {
             symbol: lhs,
+            is_token: false,
             children,
             range,
         })?;

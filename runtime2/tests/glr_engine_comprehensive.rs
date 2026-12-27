@@ -483,6 +483,7 @@ fn forest_node_id_is_debug() {
 fn forest_node_is_debug_and_clone() {
     let node = ForestNode {
         symbol: SymbolId(3),
+        is_token: false,
         children: vec![ForestNodeId(0)],
         range: 0..5,
     };

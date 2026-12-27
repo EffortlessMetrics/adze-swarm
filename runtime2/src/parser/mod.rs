@@ -121,7 +121,8 @@ impl Parser {
     /// Set a timeout for each later call to [`parse`](Self::parse).
     ///
     /// A parse that runs out of time returns [`ParseErrorKind::Timeout`]. The
-    /// clock is read between tokens, so work on one token can overrun it. A zero
+    /// clock is read between tokens and before a tree is returned, so the parser
+    /// can stop late but never returns a tree after the timeout. A zero
     /// timeout has already expired and makes every parse time out.
     ///
     /// [`ParseErrorKind::Timeout`]: crate::ParseErrorKind::Timeout

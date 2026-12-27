@@ -51,6 +51,7 @@ impl Parser {
         ));
         tree.set_source(input.to_vec());
 
+        deadline.check()?;
         Ok(tree)
     }
 

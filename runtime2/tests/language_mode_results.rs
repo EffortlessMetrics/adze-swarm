@@ -131,6 +131,29 @@ fn test_timeout_stops_a_slow_tokenizer() {
 }
 
 #[test]
+fn test_timeout_that_expires_after_the_last_token_is_reported() {
+    // `parse` stops the clock after the driver has taken the end of input: the
+    // tokenizer is dropped only once the driver has returned.
+    struct SlowDrop;
+    impl Drop for SlowDrop {
+        fn drop(&mut self) {
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    }
+    let mut parser = Parser::new();
+    let slow = list_language(|input| {
+        let guard = SlowDrop;
+        Box::new(tokens(input).inspect(move |_| {
+            let _ = &guard;
+        }))
+    });
+    parser.set_language(slow).unwrap();
+    parser.set_timeout(Duration::from_millis(200));
+    let error = parser.parse("a", None).unwrap_err();
+    assert!(matches!(error.kind, ParseErrorKind::Timeout), "{error:?}");
+}
+
+#[test]
 fn test_generous_timeout_does_not_change_the_result() {
     let mut parser = Parser::new();
     parser

@@ -40,6 +40,7 @@ impl Parser {
             {
                 tree.language_id = self.language_id;
             }
+            deadline.check()?;
             Ok(tree)
         }
 
