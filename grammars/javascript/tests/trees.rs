@@ -1,0 +1,309 @@
+//! Checks the typed tree, not only acceptance. The expected trees were printed
+//! by an independent JavaScript parser (acorn 8.19.2) in the format of
+//! `support::render`.
+
+mod support;
+
+use adze_javascript::grammar::parse;
+
+fn assert_trees(cases: &[(&str, &str)]) {
+    for (source, expected) in cases {
+        let program = parse(source).unwrap_or_else(|errors| panic!("{source:?}: {errors:?}"));
+        assert_eq!(support::render(&program), *expected, "{source:?}");
+    }
+}
+
+#[test]
+fn test_realistic_source_files_match_the_expected_trees() {
+    assert_trees(&[
+        (
+            include_str!("fixtures/cart.js"),
+            include_str!("fixtures/cart.tree").trim_end(),
+        ),
+        (
+            include_str!("fixtures/browser.js"),
+            include_str!("fixtures/browser.tree").trim_end(),
+        ),
+        (
+            include_str!("fixtures/server.js"),
+            include_str!("fixtures/server.tree").trim_end(),
+        ),
+        (
+            include_str!("fixtures/component.js"),
+            include_str!("fixtures/component.tree").trim_end(),
+        ),
+    ]);
+}
+
+#[test]
+fn test_member_and_assignment_targets_match_the_expected_tree() {
+    assert_trees(&[
+        ("x.y = 2;", "(= (. x y) 2)"),
+        ("a[0].b = c = d;", "(= (. ([] a 0) b) (= c d))"),
+        (
+            r#"a.b += 1, c["k"] ||= 2;"#,
+            r#"(, (+= (. a b) 1) (||= ([] c "k") 2))"#,
+        ),
+        ("let z = x = 2;", "(let (= z (= x 2)))"),
+        ("[a, b] = [b, a];", "(= (array a b) (array b a))"),
+        (
+            "({ a, b: c.d } = source);",
+            "(= (object (prop a a) (prop b (. c d))) source)",
+        ),
+        ("x.default = y.class;", "(= (. x default) (. y class))"),
+    ]);
+}
+
+#[test]
+fn test_arrow_functions_match_the_expected_tree() {
+    assert_trees(&[
+        (
+            "const inc = x => x + 1;",
+            "(const (= inc (=> (params x) (+ x 1))))",
+        ),
+        (
+            "(a, b = 2, ...rest) => { return a; };",
+            "(=> (params a (= b 2) (... rest)) (block (return a)))",
+        ),
+        (
+            "const f = () => ({ ok: true });",
+            "(const (= f (=> (params) (object (prop ok true)))))",
+        ),
+        (
+            "items.map(async ({ id }) => await load(id));",
+            "(call (. items map) (async=> (params (object (prop id id))) (await (call load id))))",
+        ),
+        (
+            "const add = a => b => a + b;",
+            "(const (= add (=> (params a) (=> (params b) (+ a b)))))",
+        ),
+        (
+            "f(x => x ? 1 : 2, 3);",
+            "(call f (=> (params x) (? x 1 2)) 3)",
+        ),
+    ]);
+}
+
+#[test]
+fn test_operator_grouping_match_the_expected_tree() {
+    assert_trees(&[
+        ("a + b * c - d / e;", "(- (+ a (* b c)) (/ d e))"),
+        ("a ** b ** c;", "(** a (** b c))"),
+        (
+            "a || b && c | d ^ e & f;",
+            "(|| a (&& b (| c (^ d (& e f)))))",
+        ),
+        ("a === b < c << 2 + 1;", "(=== a (< b (<< c (+ 2 1))))"),
+        (
+            r#"!a.b && typeof c === "x";"#,
+            r#"(&& (! (. a b)) (=== (typeof c) "x"))"#,
+        ),
+        ("a ? b : c ? d : e;", "(? a b (? c d e))"),
+        ("x = a ? b = 1 : c;", "(= x (? a (= b 1) c))"),
+        ("a ?? b;", "(?? a b)"),
+        (
+            "- -a + +b - --c + d++;",
+            "(+ (- (+ (neg (neg a)) (pos b)) (--pre c)) (post++ d))",
+        ),
+        (r#""k" in o === true;"#, r#"(=== (in "k" o) true)"#),
+        ("new Foo(1).bar(2);", "(call (. (new Foo 1) bar) 2)"),
+        ("new a.b.C;", "(new (. (. a b) C))"),
+        (
+            "x = delete a[b], void 0;",
+            "(, (= x (delete ([] a b))) (void 0))",
+        ),
+    ]);
+}
+
+#[test]
+fn test_calls_and_optional_chains_match_the_expected_tree() {
+    assert_trees(&[
+        ("a?.b?.[c]?.(d);", "(?.call (?.[] (?. a b) c) d)"),
+        (
+            "f(...args, 1)(2)`t${x}u`;",
+            "(tag (call (call f (... args) 1) 2) (template «t» x «u»))",
+        ),
+        (
+            r#"import("m").then(m => m.default);"#,
+            r#"(call (. (call import "m") then) (=> (params m) (. m default)))"#,
+        ),
+        (
+            "module.exports.run.call(this);",
+            "(call (. (. (. module exports) run) call) this)",
+        ),
+    ]);
+}
+
+#[test]
+fn test_statement_bodies_match_the_expected_tree() {
+    assert_trees(&[
+        ("if (a) b; else if (c) d; else e;", "(if a b (if c d e))"),
+        ("if (a) if (b) c; else d;", "(if a (if b c d))"),
+        (
+            "for (let i = 0, n = 3; i < n; i++) {}",
+            "(for (let (= i 0) (= n 3)) (< i n) (post++ i) (block))",
+        ),
+        ("for (;;) break;", "(for _ _ _ (break))"),
+        (
+            "for (const [k, v] of Object.entries(o)) f(k);",
+            "(for-of (const (array k v)) (call (. Object entries) o) (call f k))",
+        ),
+        (
+            "for (k in o) delete o[k];",
+            "(for-in k o (delete ([] o k)))",
+        ),
+        ("do x--; while (x > 0);", "(do (post-- x) (> x 0))"),
+        (
+            "outer: while (1) { continue outer; }",
+            "(label outer (while 1 (block (continue outer))))",
+        ),
+        (
+            "switch (x) { case 1: case 2: f(); break; default: g(); }",
+            "(switch x (case 1) (case 2 (call f) (break)) (case default (call g)))",
+        ),
+        (
+            "try { a(); } catch { b(); } finally { c(); }",
+            "(try (block (call a)) (catch (block (call b))) (finally (block (call c))))",
+        ),
+    ]);
+}
+
+#[test]
+fn test_omitted_last_semicolons_match_the_expected_tree() {
+    assert_trees(&[
+        ("a = 1", "(= a 1)"),
+        (
+            "function f() { return 1 }",
+            "(function f (params) (block (return 1)))",
+        ),
+        (
+            "const g = () => { h() };",
+            "(const (= g (=> (params) (block (call h)))))",
+        ),
+        ("if (a) { throw b }", "(if a (block (throw b)))"),
+    ]);
+}
+
+#[test]
+fn test_literals_and_comments_match_the_expected_tree() {
+    assert_trees(&[
+        (
+            r#"a = /[/\]]+\/x/gi.test(b) / 2 / c;"#,
+            r#"(= a (/ (/ (call (. /[/\]]+\/x/gi test) b) 2) c))"#,
+        ),
+        (
+            r#"`a${`b${c}`}\`d`;"#,
+            r#"(template «a» (template «b» c «») «\`d»)"#,
+        ),
+        ("`$5 {x}`;", "(template «$5 {x}»)"),
+        (
+            "x = 0xFF + 0b11 + 0o17 + 1_000 + .5e-3;",
+            "(= x (+ (+ (+ (+ 0xFF 0b11) 0o17) 1_000) .5e-3))",
+        ),
+        ("// line\na; /* block * / */ b; // end", "a\nb"),
+        (r#""it's" + 'a"b';"#, r#"(+ "it's" 'a"b')"#),
+    ]);
+}
+
+#[test]
+fn test_classes_and_objects_match_the_expected_tree() {
+    assert_trees(&[
+        (
+            "class A extends B.C { #n = 1; static s; static { f(); } constructor(x) { super(x); } get v() { return this.#n; } async *g() { yield* h(); } }",
+            "(class A (. B C) (field #n 1) (static-field s) (static (block (call f))) (method constructor (params x) (block (call super x))) (get v (params) (block (return (. this #n)))) (async-method* g (params) (block (yield* (call h)))))",
+        ),
+        (
+            r#"x = { a, "b-c": 1, [k]: 2, get d() { return 1; }, async e() {}, *f() {}, ...rest, };"#,
+            r#"(= x (object (prop a a) (prop "b-c" 1) (prop (computed k) 2) (get d (params) (block (return 1))) (async-method e (params) (block)) (method* f (params) (block)) (... rest)))"#,
+        ),
+        (
+            "x = class { get = 1; static async() {} };",
+            "(= x (class _ _ (field get 1) (static-method async (params) (block))))",
+        ),
+        (
+            "const { a, b: { c = 1 }, ...others } = o;",
+            "(const (= (object (prop a a) (prop b (object (prop c (= c 1)))) (... others)) o))",
+        ),
+    ]);
+}
+
+#[test]
+fn test_modules_match_the_expected_tree() {
+    assert_trees(&[
+        (
+            r#"import a, { b as c, d } from "m";"#,
+            r#"(import (default a) (name b c) (name d d) "m")"#,
+        ),
+        (r#"import * as ns from "m";"#, r#"(import (* ns) "m")"#),
+        (r#"import "side-effect";"#, r#"(import "side-effect")"#),
+        (
+            "let a, c; export { a as b, c };",
+            "(let a c)\n(export (name a b) (name c c))",
+        ),
+        (r#"export * from "m";"#, r#"(export* "m")"#),
+        (
+            "export default function () {}",
+            "(export-default (function _ (params) (block)))",
+        ),
+        ("export const x = 1;", "(export (const (= x 1)))"),
+    ]);
+}
+
+#[test]
+fn test_malformed_programs_are_rejected() {
+    for source in [
+        "a b;",
+        "a = ;",
+        "a. ;",
+        "a + ;",
+        "f(a, , b);",
+        "f(a;",
+        "(a, b;",
+        "x => ;",
+        "if a) b;",
+        "for (let i = 0; i < 3) {}",
+        "function () {}",
+        "class { }",
+        "switch (x) { f(); }",
+        "try { }",
+        "let { a: } = b;",
+        "x = { a: };",
+        "`a${b`;",
+        "a = /b;",
+        "/* open",
+        "import a from b;",
+        "-a = 1;",
+        "a++ = 1;",
+        "break a b;",
+        "}",
+    ] {
+        assert!(parse(source).is_err(), "accepted {source:?}");
+    }
+}
+
+/// The README lists these forms as unsupported. Move one to a tree test when
+/// the grammar learns it.
+#[test]
+fn test_documented_unsupported_forms_are_rejected() {
+    for source in [
+        "a = new.target;",
+        "a = 10n;",
+        "async = 1;",
+        "var é = 1;",
+        "x = {} + 1;",
+        "a = class {} || b;",
+        "import { \"a\" as b } from \"m\";",
+        "a = <b>c</b>;",
+    ] {
+        assert!(parse(source).is_err(), "accepted {source:?}");
+    }
+}
+
+/// A newline does not end a statement here. The input is refused rather than
+/// joined into the wrong tree.
+#[test]
+fn test_newline_without_semicolon_is_rejected() {
+    for source in ["a = 1\nb = 2\n", "let a\nlet b\n", "f()\ng()\n"] {
+        assert!(parse(source).is_err(), "accepted {source:?}");
+    }
+}
