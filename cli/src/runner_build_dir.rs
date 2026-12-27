@@ -36,11 +36,14 @@ impl RunnerBuildDir {
         Self::claim_within(root, package, MAX_BYTES)
     }
 
-    /// Whether the user's environment leaves the target directory to us.
-    pub(crate) fn is_unclaimed_by_environment() -> bool {
+    /// Whether the user has not already told Cargo where to build.
+    pub(crate) fn is_unclaimed_by_user() -> bool {
         TARGET_DIR_VARIABLES
             .iter()
             .all(|name| std::env::var_os(name).is_none())
+            && !cargo_config_files()
+                .iter()
+                .any(|path| may_set_target_dir(path))
     }
 
     fn claim_within(root: &Path, package: &str, max_bytes: u64) -> Option<Self> {
@@ -49,6 +52,10 @@ impl RunnerBuildDir {
         let target = home.join("target");
         let claimed = (|| -> std::io::Result<Option<File>> {
             std::fs::create_dir_all(&home)?;
+            if !allows_execution(&home) {
+                // Cargo runs build scripts and the parser from its target.
+                return Err(std::io::Error::other("the filesystem is mounted noexec"));
+            }
             let lock = OpenOptions::new()
                 .create(true)
                 .truncate(false)
@@ -94,7 +101,12 @@ impl RunnerBuildDir {
     /// incremental state make up most of an ordinary target directory, and a
     /// runner that is compiled once and discarded uses neither.
     pub(crate) fn environment(&self) -> Vec<(OsString, OsString)> {
-        let mut environment = vec![("CARGO_TARGET_DIR".into(), self.target.clone().into())];
+        let mut environment = vec![
+            ("CARGO_TARGET_DIR".into(), self.target.clone().into()),
+            // Cargo can be configured to put intermediate files elsewhere,
+            // where neither the cleanup nor the size limit would reach them.
+            ("CARGO_BUILD_BUILD_DIR".into(), self.target.clone().into()),
+        ];
         for (name, value) in [("CARGO_INCREMENTAL", "0"), ("CARGO_PROFILE_DEV_DEBUG", "0")] {
             if std::env::var_os(name).is_none() {
                 environment.push((name.into(), value.into()));
@@ -138,6 +150,51 @@ impl Drop for RunnerBuildDir {
             }
         }
     }
+}
+
+/// Configuration files Cargo reads for this process: the working directory, its
+/// ancestors and Cargo home. The runner inherits that working directory.
+fn cargo_config_files() -> Vec<PathBuf> {
+    let Ok(cwd) = std::env::current_dir() else {
+        return Vec::new();
+    };
+    let cargo_home = match std::env::var_os("CARGO_HOME") {
+        Some(home) => Some(cwd.join(home)),
+        None => std::env::var_os("HOME").map(|home| Path::new(&home).join(".cargo")),
+    };
+    cwd.ancestors()
+        .map(|dir| dir.join(".cargo"))
+        .chain(cargo_home)
+        .flat_map(|dir| [dir.join("config"), dir.join("config.toml")])
+        .filter(|path| path.is_file())
+        .collect()
+}
+
+/// A file we cannot interpret, or one that includes other files, counts as
+/// setting the directory. Cargo then builds exactly where the user's own
+/// configuration says.
+fn may_set_target_dir(config: &Path) -> bool {
+    let Some(config) = std::fs::read_to_string(config)
+        .ok()
+        .and_then(|text| text.parse::<toml::Table>().ok())
+    else {
+        return true;
+    };
+    config.contains_key("include")
+        || config
+            .get("build")
+            .is_some_and(|build| build.get("target-dir").is_some())
+}
+
+#[cfg(target_os = "linux")]
+fn allows_execution(dir: &Path) -> bool {
+    rustix::fs::statvfs(dir)
+        .is_ok_and(|stat| !stat.f_flag.contains(rustix::fs::StatVfsMountFlags::NOEXEC))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn allows_execution(_dir: &Path) -> bool {
+    true
 }
 
 fn subdirectories(dir: &Path) -> Vec<PathBuf> {
@@ -214,6 +271,39 @@ mod tests {
         let emptied = RunnerBuildDir::claim_within(root.path(), "runner", 10).unwrap();
         assert!(!dependency.exists());
         drop(emptied);
+    }
+
+    #[test]
+    fn test_only_an_explicit_or_unreadable_target_dir_counts_as_configured() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = temp.path().join("config.toml");
+        for (text, expected) in [
+            ("", false),
+            ("[build]\njobs = 2\nbuild-dir = \"/elsewhere\"\n", false),
+            ("[build]\ntarget-dir = \"/scratch\"\n", true),
+            ("build.target-dir = \"/scratch\"\n", true),
+            ("include = [\"other.toml\"]\n", true),
+            ("not toml", true),
+        ] {
+            std::fs::write(&config, text).unwrap();
+            assert_eq!(super::may_set_target_dir(&config), expected, "{text:?}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_noexec_mount_is_refused() {
+        let temp = tempfile::tempdir().unwrap();
+        assert!(super::allows_execution(temp.path()));
+        // Use whichever noexec mount this machine has; /proc normally is one.
+        let mounts = std::fs::read_to_string("/proc/mounts").unwrap();
+        let noexec = mounts.lines().find_map(|line| {
+            let fields: Vec<_> = line.split(' ').collect();
+            let is_noexec = fields.get(3)?.split(',').any(|option| option == "noexec");
+            (is_noexec && !fields[1].contains('\\')).then(|| fields[1].to_owned())
+        });
+        let noexec = noexec.expect("a noexec mount");
+        assert!(!super::allows_execution(noexec.as_ref()), "{noexec}");
     }
 
     #[test]

@@ -1350,7 +1350,7 @@ fn run_static_parse_runner_uncached(
     fs::create_dir_all(&src_dir)?;
     // Keep compiled dependencies for the next parse. The runner itself is
     // rebuilt from the current grammar on every run.
-    let build_dir = runner_build_dir::RunnerBuildDir::is_unclaimed_by_environment()
+    let build_dir = runner_build_dir::RunnerBuildDir::is_unclaimed_by_user()
         .then(runner_cache::cache_root)
         .flatten()
         .and_then(|root| runner_build_dir::RunnerBuildDir::claim(&root, spec.package));

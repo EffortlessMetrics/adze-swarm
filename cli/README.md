@@ -396,13 +396,16 @@ later parses, and Cargo checks that each one is current before using it.
 - **Location:** `$XDG_CACHE_HOME/adze`, or `~/.cache/adze` on Linux and
   `~/Library/Caches/adze` on macOS. Set `ADZE_RUNNER_CACHE_DIR` to move it.
   The directory must be private to you, and other users must not be able to
-  write to its parents. Otherwise the CLI compiles everything on each parse.
+  write to its parents. On Linux it must also allow programs to run.
+  Otherwise the CLI compiles everything on each parse.
 - **Size:** about 400 MB for one toolchain. The CLI empties the directory
   before a parse if it holds more than 2 GiB and no other parse is using it.
   You can delete it whenever no parse is running.
 - **Turning it off:** set `ADZE_RUNNER_CACHE=off`.
-- **Your own target directory:** if you set `CARGO_TARGET_DIR` or
-  `CARGO_BUILD_TARGET_DIR`, the CLI builds there instead.
+- **Your own target directory:** if you set `CARGO_TARGET_DIR`,
+  `CARGO_BUILD_TARGET_DIR` or `build.target-dir` in a Cargo configuration
+  file, the CLI builds there instead. A configuration file that uses `include`
+  also turns the kept dependencies off.
 
 Windows compiles the dependencies on each parse, because the CLI cannot yet
 check that a Windows directory is private. `CARGO_TARGET_DIR` works there too.

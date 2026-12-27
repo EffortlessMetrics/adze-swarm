@@ -5,6 +5,11 @@ use predicates::prelude::*;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+/// Never written: the CLI must keep intermediate files in its own directory.
+fn external_build_dir(cache: &Path) -> PathBuf {
+    cache.with_file_name("external build")
+}
+
 fn parse(grammar: &Path, input: &Path, cache: &Path) -> assert_cmd::assert::Assert {
     let mut command = cargo_bin_cmd!("adze");
     command
@@ -12,6 +17,7 @@ fn parse(grammar: &Path, input: &Path, cache: &Path) -> assert_cmd::assert::Asse
         .env_remove("CARGO_BUILD_TARGET_DIR")
         .env_remove("ADZE_RUNNER_CACHE")
         .env("ADZE_RUNNER_CACHE_DIR", cache)
+        .env("CARGO_BUILD_BUILD_DIR", external_build_dir(cache))
         .arg("parse")
         .arg(grammar)
         .arg(input)
@@ -141,4 +147,31 @@ fn test_repeated_parse_keeps_dependencies_and_follows_every_grammar_edit() {
         runners.is_empty(),
         "compiled parsers must not be kept: {runners:?}"
     );
+    assert!(!external_build_dir(&cache).exists());
+
+    // A target directory set only in the caller's Cargo configuration wins.
+    let project = temp.path().join("configured");
+    let configured = temp.path().join("configured-target");
+    std::fs::create_dir_all(project.join(".cargo")).unwrap();
+    std::fs::write(
+        project.join(".cargo/config.toml"),
+        format!("[build]\ntarget-dir = {configured:?}\n"),
+    )
+    .unwrap();
+    let unused = temp.path().join("unused-cache");
+    // The directory is chosen before Cargo starts, so a missing compiler keeps
+    // this check from building everything again.
+    cargo_bin_cmd!("adze")
+        .current_dir(&project)
+        .env_remove("CARGO_TARGET_DIR")
+        .env_remove("CARGO_BUILD_TARGET_DIR")
+        .env_remove("ADZE_RUNNER_CACHE")
+        .env("ADZE_RUNNER_CACHE_DIR", &unused)
+        .env("RUSTC", temp.path().join("no-compiler"))
+        .arg("parse")
+        .arg(&grammar)
+        .arg(&input)
+        .assert()
+        .failure();
+    assert!(files_below(&unused).is_empty());
 }
