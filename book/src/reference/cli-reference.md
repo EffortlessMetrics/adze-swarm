@@ -356,8 +356,11 @@ for each grammar that the parser builder constructs.
 adze stats src/lib.rs
 ```
 
+Under the conflict count, each line names the rules that compete and the
+tokens where they do. See [Find conflicts](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/how-to/handle-precedence.md#find-conflicts).
+
 The counts depend on your grammar and the generator version. A conflict
-count alone does not tell you how an ambiguous input will parse. Test the
+alone does not tell you how an ambiguous input will parse. Test the
 expected tree for a specific expression.
 
 ### `version`
