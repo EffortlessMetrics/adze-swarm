@@ -109,18 +109,14 @@ Try a token the grammar doesn't accept:
 cargo run --quiet --example parse -- "1 + @"
 ```
 
-The example exits with status 1 and prints two diagnostics on standard error.
-The first points to `@` at bytes `4..5`. The parser then reaches the end of
-the input still needing a number, so it reports that position too. Fix the
-first diagnostic and the second usually goes away.
+The example exits with status 1 and prints one diagnostic on standard error.
+It points to `@` at bytes `4..5`. The parser treats `@` as standing where a
+number belongs, so it doesn't report the missing number separately.
 
 ```text
 unexpected token "@", expected one of: number at 1:5 (bytes 4..5)
 1 + @
     ^
-unexpected end of input, expected one of: number at 1:6 (bytes 5..5)
-1 + @
-     ^
 ```
 
 The generated tests check the first span using the typed parser:

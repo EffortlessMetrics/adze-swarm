@@ -83,7 +83,7 @@ impl LexContext {
 /// `token.immediate(...)` in a grammar allows no whitespace in front of the
 /// token. The engines skip extras, so only they know, and they tell a lexer
 /// that has such tokens through its mode.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Adjacency {
     immediate_tokens: bool,
     separator_end: Option<usize>,

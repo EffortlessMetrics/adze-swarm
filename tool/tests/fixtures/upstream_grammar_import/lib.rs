@@ -16,6 +16,7 @@ macro_rules! imported {
 imported!(features, "/grammar_features/parser_features.rs");
 imported!(tokens, "/grammar_tokens/parser_tokens.rs");
 imported!(json, "/grammar_json/parser_json.rs");
+imported!(joined, "/grammar_joined/parser_joined.rs");
 imported!(scanned, "/grammar_scanned/parser_scanned.rs");
 imported!(trivia, "/grammar_trivia/parser_trivia.rs");
 imported!(wrapped, "/grammar_wrapped/parser_wrapped.rs");
@@ -369,6 +370,44 @@ fn immediate_tokens_allow_no_whitespace_in_front() {
         "#define f\n",
         "#define f()\n f (x)",
     );
+}
+
+/// One mistake must not change whether a later token has whitespace in front.
+#[test]
+fn a_mistake_does_not_join_or_separate_immediate_tokens() {
+    use adze::pure_parser::{ParsedNode, Parser};
+
+    fn items(node: &ParsedNode, out: &mut Vec<String>) {
+        if ["call", "apply", "group"].contains(&node.kind()) {
+            out.push(node.kind().to_owned());
+        }
+        for child in node.children() {
+            items(child, out);
+        }
+    }
+    let mut parser = Parser::new();
+    parser.set_language(&joined::LANGUAGE).unwrap();
+    for (source, error, expected) in [
+        ("a ! (b);", 2, "apply group"),
+        ("a) (b);", 1, "apply group"),
+        // The space is before the mistake, not before the parenthesis.
+        ("a !(b);", 2, "call"),
+        ("a; ! (b); f(x);", 3, "group call"),
+        ("f(! x); g(y);", 2, "call call"),
+        ("f(x x) ; g (y);", 4, "call apply group"),
+        // One error covers both signs and the space between them.
+        ("f ! ! (x); g(y);", 2, "apply group call"),
+        ("= = f (x); g(y);", 0, "apply group call"),
+        ("f(x; g (y); h(z);", 3, "call apply group call"),
+        ("f ( ( x); g(y); h (z);", 4, "apply group call apply group"),
+    ] {
+        let result = parser.parse_string(source);
+        let errors: Vec<_> = result.errors.iter().map(|error| error.position).collect();
+        assert_eq!(errors, [error], "{source:?}");
+        let mut found = Vec::new();
+        items(result.root.as_ref().unwrap(), &mut found);
+        assert_eq!(found.join(" "), expected, "{source:?}");
+    }
 }
 
 #[test]

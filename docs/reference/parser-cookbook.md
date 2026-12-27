@@ -232,8 +232,12 @@ let recovered = object_like_contract::grammar::parse_document("{ answer: 42, }")
 assert_eq!(recovered.outcome(), ParseOutcome::Recovered);
 assert!(!recovered.diagnostics().is_empty());
 
-// This grammar retains only a synthetic missing node for "1 +".
-let failed = grammar::parse_document("1 +").expect("document with a missing operand");
+// Unfinished input keeps what came before its end.
+let unfinished = grammar::parse_document("1 +").expect("document with a missing operand");
+assert_eq!(unfinished.outcome(), ParseOutcome::Recovered);
+
+// Nothing here is a token.
+let failed = grammar::parse_document("@").expect("document without usable text");
 assert_eq!(failed.outcome(), ParseOutcome::Failed);
 assert!(!failed.diagnostics().is_empty());
 ```

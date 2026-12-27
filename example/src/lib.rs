@@ -43,6 +43,7 @@ pub mod regex_grammar;
 pub mod repetitions;
 pub mod right_associative_power;
 pub mod shared_literals;
+pub mod statements;
 pub mod streaming_lex_modes;
 pub mod test_precedence;
 pub mod test_whitespace;

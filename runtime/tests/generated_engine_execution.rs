@@ -466,11 +466,14 @@ fn test_generated_documents_share_one_source_index() {
         check("1 +\n 2", &LR, arithmetic::parse_document),
         ParseOutcome::Complete
     );
-    for input in ["", "1 +\n", "1 +\né", "1+\0"] {
-        assert_eq!(
-            check(input, &LR, arithmetic::parse_document),
-            ParseOutcome::Failed
-        );
+    // The first operand survives each of the later mistakes.
+    for (input, outcome) in [
+        ("", ParseOutcome::Failed),
+        ("1 +\n", ParseOutcome::Recovered),
+        ("1 +\né", ParseOutcome::Recovered),
+        ("1+\0", ParseOutcome::Recovered),
+    ] {
+        assert_eq!(check(input, &LR, arithmetic::parse_document), outcome);
     }
     #[cfg(feature = "glr")]
     for (input, outcome) in [

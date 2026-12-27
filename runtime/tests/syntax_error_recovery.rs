@@ -1,0 +1,210 @@
+//! #875: one mistake produces one error, and the text around it stays usable.
+
+#![cfg(feature = "pure-rust")]
+
+use adze::document::{AdzeDocument, AdzeNode, ParseOutcome};
+use adze_example::statements::{
+    far_reading,
+    grammar::{self, Statement, Value},
+};
+use std::ops::Range;
+
+/// What one mistake must report: where, the source text there and the choices.
+type Expected<'a> = (Range<usize>, &'a str, &'a [&'a str]);
+
+const END: &str = "end of input";
+const VALUE: &[&str] = &["number"];
+
+/// Check the typed errors and the document against the same facts.
+fn check(source: &str, expected: &[Expected<'_>]) -> AdzeDocument {
+    let errors = grammar::parse(source).expect_err("invalid input has no typed value");
+    let document = grammar::parse_document(source).expect("invalid input still has a document");
+    let typed: Vec<Expected<'_>> = errors
+        .iter()
+        .zip(document.diagnostics())
+        .map(|(error, diagnostic)| {
+            assert_eq!(error.byte_span(), diagnostic.byte_span(), "{source:?}");
+            assert_eq!(error.expected, diagnostic.expected, "{source:?}");
+            let found = diagnostic.found.as_deref().expect("found text");
+            assert_eq!(
+                found,
+                if error.byte_span().is_empty() {
+                    END
+                } else {
+                    &source[error.byte_span()]
+                },
+                "{source:?}"
+            );
+            (error.byte_span(), found, &[][..])
+        })
+        .collect();
+    let places: Vec<Expected<'_>> = expected
+        .iter()
+        .map(|(span, found, _)| (span.clone(), *found, &[][..]))
+        .collect();
+    assert_eq!(typed, places, "{source:?}");
+    assert_eq!(errors.len(), document.diagnostics().len(), "{source:?}");
+    assert_eq!(errors.len(), document.metadata().error_count, "{source:?}");
+    for (error, (_, _, choices)) in errors.iter().zip(expected) {
+        assert_eq!(error.expected, *choices, "{source:?}");
+    }
+    document
+}
+
+/// The source text of every statement that contains no error.
+fn intact<'a>(document: &AdzeDocument, source: &'a str) -> Vec<&'a str> {
+    fn visit<'a>(node: AdzeNode<'_>, source: &'a str, found: &mut Vec<&'a str>) {
+        let statement = matches!(node.kind_name(), Some("Statement"));
+        if statement && !node.has_error() {
+            found.push(&source[node.byte_range()]);
+            return;
+        }
+        for index in 0..node.child_count() {
+            visit(node.child(index).expect("child"), source, found);
+        }
+    }
+    let mut found = Vec::new();
+    visit(document.tree().root(), source, &mut found);
+    found
+}
+
+#[test]
+fn valid_statements_have_no_errors() {
+    let program = grammar::parse("let a = 1; print 2 + 3;").expect("valid input");
+    assert_eq!(program.statements.len(), 2);
+    assert!(matches!(&program.statements[0], Statement::Let(_, name, ..) if name == "a"));
+    assert!(matches!(
+        &program.statements[1],
+        Statement::Print(_, Value::Add(..), _)
+    ));
+}
+
+#[test]
+fn one_mistake_gives_one_error_and_keeps_the_other_statements() {
+    let first = "let a = 1; ";
+    let last = " print 3;";
+    let after_value: &[&str] = &["+", ";"];
+    let cases: &[(&str, Range<usize>, &str, &[&str])] = &[
+        // Left out: a value, a separator, a name, an operand.
+        ("let b = ;", 8..9, ";", VALUE),
+        ("let b = 2", 10..15, "print", after_value),
+        ("let = 2;", 4..5, "=", &["identifier"]),
+        ("print 2 + ;", 10..11, ";", VALUE),
+        // Written twice or in the wrong place.
+        ("print 2 + + 4;", 10..11, "+", VALUE),
+        ("let b == 2;", 7..8, "=", VALUE),
+        ("print 2 4;", 8..9, "4", after_value),
+        // Text that is no token at all is reported whole.
+        ("print @@@@;", 6..10, "@@@@", VALUE),
+        ("print \u{3bb};", 6..8, "\u{3bb}", VALUE),
+    ];
+    for (middle, span, found, choices) in cases {
+        let source = format!("{first}{middle}{last}");
+        let span = span.start + first.len()..span.end + first.len();
+        let document = check(&source, &[(span, found, choices)]);
+        assert_eq!(document.outcome(), ParseOutcome::Recovered, "{source:?}");
+        assert_eq!(
+            intact(&document, &source),
+            ["let a = 1;", "print 3;"],
+            "{source:?}"
+        );
+    }
+}
+
+#[test]
+fn a_word_that_starts_no_statement_is_reported_whole() {
+    let source = "let a = 1; prnt 2; print 3;";
+    let document = check(
+        source,
+        &[(11..15, "prnt", &["end of input", "let", "print"])],
+    );
+    assert_eq!(document.outcome(), ParseOutcome::Recovered);
+    let kept = intact(&document, source);
+    assert_eq!(
+        (kept.first(), kept.last()),
+        (Some(&"let a = 1;"), Some(&"print 3;"))
+    );
+}
+
+#[test]
+fn separate_mistakes_are_reported_separately_and_in_order() {
+    let source = "let a = ; print 2 +; print 3;";
+    let document = check(source, &[(8..9, ";", VALUE), (19..20, ";", VALUE)]);
+    assert_eq!(document.outcome(), ParseOutcome::Recovered);
+    assert_eq!(intact(&document, source), ["print 3;"]);
+}
+
+#[test]
+fn unfinished_input_keeps_what_came_before() {
+    for (source, choices) in [
+        ("let a = 1; print 2", &["+", ";"][..]),
+        ("let a = 1; print 2 +", VALUE),
+        ("let a = 1; let b =", VALUE),
+        ("let a = 1; let", &["identifier"]),
+    ] {
+        let end = source.len();
+        let document = check(source, &[(end..end, END, choices)]);
+        assert_eq!(document.outcome(), ParseOutcome::Recovered, "{source:?}");
+        assert_eq!(intact(&document, source), ["let a = 1;"], "{source:?}");
+    }
+}
+
+#[test]
+fn input_without_any_usable_text_fails() {
+    let choices = &["let", "print"][..];
+    let document = check("", &[(0..0, END, choices)]);
+    assert_eq!(document.outcome(), ParseOutcome::Failed);
+    for source in ["@", "@@@ ??? "] {
+        let document = grammar::parse_document(source).expect("document");
+        assert_eq!(document.outcome(), ParseOutcome::Failed, "{source:?}");
+        assert_eq!(document.diagnostics()[0].start_byte, 0, "{source:?}");
+    }
+}
+
+/// The search for repairs has a fixed allowance for one parse. Past it, bad
+/// input costs more errors but no more time per byte.
+#[test]
+fn long_broken_input_stays_within_the_repair_allowance() {
+    let source = "print 1 2 ".repeat(4_000);
+    let document = grammar::parse_document(&source).expect("document");
+    assert!(document.metadata().error_count >= 4_000);
+    for (index, diagnostic) in document.diagnostics().iter().enumerate().skip(1) {
+        let previous = &document.diagnostics()[index - 1];
+        assert!(previous.end_byte <= diagnostic.start_byte, "{index}");
+        // Errors name whole words, also after the allowance is spent.
+        let found = diagnostic.found.as_deref();
+        assert!(
+            matches!(found, Some("print" | "1" | "2" | "end of input")),
+            "{index}: {found:?}"
+        );
+    }
+    let mut mixed = "print 1; ".repeat(2_000);
+    mixed.push_str(&"@ ) ".repeat(20_000));
+    let document = grammar::parse_document(&mixed).expect("document");
+    assert_eq!(document.outcome(), ParseOutcome::Recovered);
+}
+
+/// A failed read of `a+b` covers the rest of the input. Starting one at every
+/// byte took minutes in total.
+#[test]
+fn unreadable_text_is_not_read_again_from_every_byte() {
+    assert_eq!(far_reading::parse("x aab").expect("valid").tail, "aab");
+    let started = std::time::Instant::now();
+    let word = "a".repeat(100_000);
+    let document = far_reading::parse_document(&word).expect("document");
+    assert_eq!(document.outcome(), ParseOutcome::Failed);
+    assert_eq!(document.diagnostics()[0].byte_span(), 0..word.len());
+    let words = "a ".repeat(30_000);
+    let document = far_reading::parse_document(&words).expect("document");
+    assert_eq!(document.diagnostics()[0].byte_span(), 0..1);
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+}
+
+#[test]
+fn a_number_outside_its_type_is_a_conversion_error() {
+    let errors = grammar::parse("print 4294967296;").expect_err("too large");
+    assert!(matches!(
+        errors[0].reason,
+        adze::errors::ParseErrorReason::ConversionFailed(_)
+    ));
+}

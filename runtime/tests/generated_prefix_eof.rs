@@ -382,7 +382,8 @@ fn test_interior_and_sequential_errors_preserve_tokens_and_order() {
         ("17\0+2", vec![(2..3, "\0")], 4..5),
         (
             "17xλ\0+2",
-            vec![(2..3, "x"), (3..5, "λ"), (5..6, "\0")],
+            // Neighbouring text that no token matches is one mistake.
+            vec![(2..6, "xλ\0")],
             7..8,
         ),
     ] {
