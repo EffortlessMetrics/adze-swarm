@@ -104,7 +104,7 @@ serde_json = "1"
             "visibility::hoisted_binding_keeps_the_inner_slot",
             "visibility::external_subtype_keeps_ordinary_sibling_handles",
             "visibility::compound_declaration_keeps_its_nominal_edge_and_sibling",
-            "visibility::omitted_field_with_an_opaque_alternative_keeps_its_sibling",
+            "visibility::normalized_alternatives_keep_nominal_fields_and_siblings",
             "test_mixed_field_bindings",
             "test_mixed_field_rejections",
             "test_mixed_lexical_selection",
