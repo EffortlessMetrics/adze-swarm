@@ -71,7 +71,6 @@ indexmap = { workspace = true }
 once_cell = "1.19"
 thiserror = { workspace = true }
 rayon = { workspace = true }
-ahash = { version = "0.8.12", default-features = false, features = ["std"] }
 log = "0.4.27"
 smallvec.workspace = true
 unicode-width.workspace = true
