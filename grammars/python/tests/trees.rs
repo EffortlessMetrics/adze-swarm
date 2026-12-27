@@ -40,11 +40,21 @@ fn everyday_source_files_match_cpython() {
 #[test]
 fn rare_syntax_matches_cpython() {
     assert_trees(&[
+        fixture!("joined_lines"),
         fixture!("rare_syntax"),
         fixture!("soft_keywords"),
         fixture!("strings"),
         fixture!("with_items"),
     ]);
+}
+
+#[test]
+fn joined_lines_may_end_in_a_carriage_return() {
+    for name in [fixture!("joined_lines"), fixture!("with_items")] {
+        let source = name.0.replace('\n', "\r\n");
+        let module = grammar::parse(&source).unwrap_or_else(|errors| panic!("{errors:?}"));
+        assert_eq!(ast::render(&source, &module), name.1);
+    }
 }
 
 #[test]
@@ -222,6 +232,7 @@ fn malformed_programs_are_refused_where_they_go_wrong() {
         ("x = 1\n    y = 2\n", 10),
         ("if a:\n        b\n    c\n", 20),
         ("if a:\n    b\n        c\n", 20),
+        ("if a:\n    b\n  \\\n    c\n", 20),
     ];
     let mut found = Vec::new();
     for (source, _) in cases {
@@ -246,6 +257,7 @@ fn some_programs_that_cpython_refuses_are_accepted() {
         "f(a=1, b)\n",
         "def f(a=1, b): pass\n",
         "return\n",
+        "x\n\\\n",
     ] {
         assert!(grammar::parse(source).is_ok(), "{source:?}");
     }

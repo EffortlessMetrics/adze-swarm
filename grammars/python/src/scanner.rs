@@ -68,6 +68,9 @@ pub struct PythonScanner {
     /// as one byte gives the same blocks.
     indents: Vec<u16>,
     quotes: Vec<Quote>,
+    /// Indentation of the next code if a backslash joins lines in front of it.
+    /// Behind the backslash, the text no longer shows it.
+    joined_indent: Option<u16>,
 }
 
 impl PythonScanner {
@@ -85,7 +88,10 @@ impl PythonScanner {
         if lexer.column() != 0 && lexer.lookahead().is_some() {
             return None;
         }
-        let (line, indent) = next_line(lexer, 0);
+        let Line {
+            at: line, indent, ..
+        } = next_line(lexer, 0);
+        let indent = self.joined_indent.unwrap_or(indent);
         let current = self.indents.last().copied().unwrap_or(0);
         let at_end = lexer.lookahead_n(line).is_none();
         if indent > current && !at_end {
@@ -105,6 +111,14 @@ impl PythonScanner {
         valid(TokenType::UnexpectedIndentation)
             .then(|| token(TokenType::UnexpectedIndentation, 0))
             .flatten()
+    }
+
+    /// The end of a logical line, `at` bytes ahead.
+    fn scan_newline(&mut self, lexer: &mut dyn Lexer, at: usize, end: usize) -> Option<ScanResult> {
+        let line = next_line(lexer, end);
+        self.joined_indent = line.joined.then_some(line.indent);
+        lexer.skip_bytes(at);
+        token(TokenType::Newline, end)
     }
 
     fn scan_text(&self, lexer: &dyn Lexer, spec: bool) -> usize {
@@ -165,14 +179,8 @@ impl ExternalScanner for PythonScanner {
         if valid(TokenType::Newline) {
             let at = skip_blanks(lexer, 0);
             match lexer.lookahead_n(at) {
-                Some(b'\n') => {
-                    lexer.skip_bytes(at);
-                    return token(TokenType::Newline, at + 1);
-                }
-                None => {
-                    lexer.skip_bytes(at);
-                    return token(TokenType::Newline, at);
-                }
+                Some(b'\n') => return self.scan_newline(lexer, at, at + 1),
+                None => return self.scan_newline(lexer, at, at),
                 _ => {}
             }
         }
@@ -215,6 +223,10 @@ impl ExternalScanner for PythonScanner {
     }
 
     fn serialize(&self, buffer: &mut Vec<u8>) {
+        let joined = self
+            .joined_indent
+            .map_or(0, |indent| indent.saturating_add(1));
+        buffer.extend_from_slice(&joined.to_le_bytes());
         buffer.push(u8::try_from(self.quotes.len()).unwrap_or(u8::MAX));
         buffer.extend(self.quotes.iter().map(|quote| quote.encode()));
         for indent in &self.indents {
@@ -224,9 +236,10 @@ impl ExternalScanner for PythonScanner {
 
     fn deserialize(&mut self, buffer: &[u8]) {
         *self = Self::default();
-        let Some((&quotes, rest)) = buffer.split_first() else {
+        let &[low, high, quotes, ref rest @ ..] = buffer else {
             return;
         };
+        self.joined_indent = u16::from_le_bytes([low, high]).checked_sub(1);
         let (quotes, indents) = rest.split_at(rest.len().min(usize::from(quotes)));
         self.quotes = quotes.iter().map(|&bits| Quote::decode(bits)).collect();
         self.indents = indents
@@ -254,6 +267,27 @@ fn skip_blanks(lexer: &dyn Lexer, mut at: usize) -> usize {
     at
 }
 
+/// Width of a backslash that joins two lines, with the line end.
+fn join_width(lexer: &dyn Lexer, at: usize) -> Option<usize> {
+    if lexer.lookahead_n(at) != Some(b'\\') {
+        return None;
+    }
+    match (lexer.lookahead_n(at + 1), lexer.lookahead_n(at + 2)) {
+        (Some(b'\n'), _) => Some(2),
+        (Some(b'\r'), Some(b'\n')) => Some(3),
+        _ => None,
+    }
+}
+
+/// Skip spaces inside a logical line, which can span joined lines.
+fn skip_joined_blanks(lexer: &dyn Lexer, at: usize) -> usize {
+    let mut at = skip_blanks(lexer, at);
+    while let Some(width) = join_width(lexer, at) {
+        at = skip_blanks(lexer, at + width);
+    }
+    at
+}
+
 fn skip_comment(lexer: &dyn Lexer, mut at: usize) -> usize {
     if lexer.lookahead_n(at) == Some(b'#') {
         while !matches!(lexer.lookahead_n(at), Some(b'\n') | None) {
@@ -263,26 +297,58 @@ fn skip_comment(lexer: &dyn Lexer, mut at: usize) -> usize {
     at
 }
 
-/// Offset of the first line with code and its indentation. `at` must be the
-/// start of a line. The indentation is zero at the end of the input.
-fn next_line(lexer: &dyn Lexer, mut at: usize) -> (usize, u16) {
+/// A line with code.
+struct Line {
+    /// Offset of the first code byte, or of the end of the input.
+    at: usize,
+    /// Zero at the end of the input.
+    indent: u16,
+    /// A backslash joins lines in front of the code.
+    joined: bool,
+}
+
+/// The first line with code. `at` must be the start of a line.
+fn next_line(lexer: &dyn Lexer, mut at: usize) -> Line {
     loop {
         let mut indent = 0u16;
+        // Like Python, count on across joined lines, but prefer the first
+        // count in front of a backslash that is not zero.
+        let mut before_join = 0;
+        let mut joined = false;
         loop {
             match lexer.lookahead_n(at) {
                 Some(b' ' | b'\t') => indent = indent.saturating_add(1),
                 // Python restarts the count at a form feed.
                 Some(b'\x0c') => indent = 0,
                 Some(b'\r') => {}
-                _ => break,
+                _ => {
+                    let Some(width) = join_width(lexer, at) else {
+                        break;
+                    };
+                    joined = true;
+                    if before_join == 0 {
+                        before_join = indent;
+                    }
+                    at += width;
+                    continue;
+                }
             }
             at += 1;
+        }
+        if before_join != 0 {
+            indent = before_join;
         }
         at = skip_comment(lexer, at);
         match lexer.lookahead_n(at) {
             Some(b'\n') => at += 1,
-            None => return (at, 0),
-            Some(_) => return (at, indent),
+            None => {
+                return Line {
+                    at,
+                    indent: 0,
+                    joined: false,
+                };
+            }
+            Some(_) => return Line { at, indent, joined },
         }
     }
 }
@@ -307,7 +373,7 @@ fn starts_type_alias(lexer: &dyn Lexer, at: usize) -> bool {
     let Some(end) = word_end(lexer, at, b"type") else {
         return false;
     };
-    let name = skip_blanks(lexer, end);
+    let name = skip_joined_blanks(lexer, end);
     let first = lexer.lookahead_n(name);
     is_word(first)
         && !first.is_some_and(|byte| byte.is_ascii_digit())
@@ -332,8 +398,8 @@ fn starts_match(lexer: &dyn Lexer, at: usize) -> bool {
         true
     });
     end.is_some_and(|end| {
-        let (line, _) = next_line(lexer, end + 1);
-        last == b':' && word_end(lexer, line, b"case").is_some()
+        let line = next_line(lexer, end + 1);
+        last == b':' && word_end(lexer, line.at, b"case").is_some()
     })
 }
 
@@ -344,11 +410,13 @@ fn starts_parenthesized_with(lexer: &dyn Lexer, at: usize) -> bool {
     let Some(at) = word_end(lexer, at, b"with") else {
         return false;
     };
-    let open = skip_blanks(lexer, at);
+    let open = skip_joined_blanks(lexer, at);
     if lexer.lookahead_n(open) != Some(b'(') {
         return false;
     }
     let (mut alias, mut comma, mut only_expression) = (false, false, false);
+    // Each `lambda` owns the commas and stars up to its colon.
+    let mut open_lambdas = 0usize;
     let mut element_start = true;
     let mut in_word = false;
     let close = walk(lexer, open, |at, depth, byte| {
@@ -358,20 +426,28 @@ fn starts_parenthesized_with(lexer: &dyn Lexer, at: usize) -> bool {
         if depth == 1 && at != open {
             let word_start = !in_word && is_word(Some(byte));
             alias |= word_start && word_end(lexer, at, b"as").is_some();
-            comma |= byte == b',';
+            comma |= byte == b',' && open_lambdas == 0;
             only_expression |= element_start && byte == b'*'
-                || byte == b':' && lexer.lookahead_n(at + 1) == Some(b'=')
                 || word_start
-                    && [b"for".as_slice(), b"yield", b"lambda"]
+                    && [b"for".as_slice(), b"yield"]
                         .iter()
                         .any(|word| word_end(lexer, at, word).is_some());
+            if word_start && word_end(lexer, at, b"lambda").is_some() {
+                open_lambdas += 1;
+            } else if byte == b':' {
+                if open_lambdas > 0 {
+                    open_lambdas -= 1;
+                } else {
+                    only_expression |= lexer.lookahead_n(at + 1) == Some(b'=');
+                }
+            }
         }
-        element_start = byte == b',' || at == open;
+        element_start = byte == b',' && open_lambdas == 0 || at == open;
         in_word = is_word(Some(byte)) && is_word(lexer.lookahead_n(at + 1));
         true
     });
     close.is_some_and(|close| {
-        lexer.lookahead_n(skip_blanks(lexer, close + 1)) == Some(b':')
+        lexer.lookahead_n(skip_joined_blanks(lexer, close + 1)) == Some(b':')
             && (alias || comma && !only_expression)
     })
 }

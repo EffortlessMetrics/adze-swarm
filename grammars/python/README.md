@@ -54,6 +54,7 @@ the source text of literals. It does not compare source positions.
   (`a + 1 = 2`), the order of arguments (`f(a=1, b)`), the order of parameter
   defaults, or the place of `return` and `yield`. It also takes a reserved word
   for a name where no keyword fits, as in `x = if`.
+- A backslash at the very end of the file is accepted.
 - Mixed tabs and spaces that CPython reports as a `TabError` are not detected.
 - Names keep their spelling. CPython normalizes them, so that `ª` becomes `a`.
 - The input is UTF-8. An encoding declaration has no effect. A carriage return

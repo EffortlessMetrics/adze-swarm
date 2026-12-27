@@ -23,3 +23,13 @@ with (
     a.b(x for x in y),
     c
 ): pass
+with (a, lambda: b): pass
+with (lambda a, *b: c, d): pass
+with (lambda a, *b: c): pass
+with (lambda a, b=lambda x, y: 1: c, d as e): pass
+with (lambda: a for a in b): pass
+with \
+(a() as b, c) \
+: pass
+with (a, b) \
+: pass
