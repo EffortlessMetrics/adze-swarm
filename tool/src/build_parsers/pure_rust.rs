@@ -134,10 +134,7 @@ fn uses_glr() -> bool {
         return false;
     };
     // Cargo reruns the build script by itself when a feature changes.
-    super::glr_feature::enabled(Path::new(&directory), |feature| {
-        let feature = feature.to_uppercase().replace('-', "_");
-        std::env::var_os(format!("CARGO_FEATURE_{feature}")).is_some()
-    })
+    super::glr_feature::enabled(Path::new(&directory), |name| std::env::var(name).ok())
 }
 
 /// Source-directory watches observe the existing resolver's candidate topology

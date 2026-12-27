@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// right without telling the author. Other conflicts, such as a declaration
 /// that looks like an expression, are not reported. Neither is a tie between
 /// two ranked rules, because plain `prec` leaves that open on purpose.
-/// The table cells behind the description come with it.
+/// The table cells that the description fully explains come with it.
 pub(super) fn undecided(
     grammar: &Grammar,
     table: &ParseTable,
@@ -34,6 +34,28 @@ pub(super) fn undecided(
         _ => false,
     };
 
+    // Undecided operators that follow the rule `ended` at `token`.
+    let pairs = |ended: RuleId, token: SymbolId| -> Vec<_> {
+        let Some(ended) = rules.get(&ended).filter(|rule| rule.rhs.len() > 1) else {
+            return Vec::new();
+        };
+        let Some(Symbol::NonTerminal(operand)) = ended.rhs.last() else {
+            return Vec::new();
+        };
+        let same_level = unit_closure(grammar, *operand);
+        if !same_level.contains(&ended.lhs) {
+            return Vec::new();
+        }
+        let next = continuing.get(operand).into_iter().flatten();
+        next.filter(|next| {
+            same_level.contains(&next.lhs)
+                && next.rhs.get(1).is_some_and(|symbol| begins(symbol, token))
+                && !(ranked(ended) && ranked(next))
+        })
+        .map(|next| (ended.lhs, next.lhs, token))
+        .collect()
+    };
+
     let mut found = BTreeSet::new();
     let mut cells = BTreeSet::new();
     for (column, &token) in table.index_to_symbol.iter().enumerate() {
@@ -50,27 +72,15 @@ pub(super) fn undecided(
             if !actions().any(|action| matches!(action, Action::Shift(_))) {
                 continue;
             }
+            let mut explained = true;
             for action in actions() {
                 let Action::Reduce(id) = action else { continue };
-                let Some(ended) = rules.get(id).filter(|rule| rule.rhs.len() > 1) else {
-                    continue;
-                };
-                let Some(Symbol::NonTerminal(operand)) = ended.rhs.last() else {
-                    continue;
-                };
-                let same_level = unit_closure(grammar, *operand);
-                if !same_level.contains(&ended.lhs) {
-                    continue;
-                }
-                for next in continuing.get(operand).into_iter().flatten() {
-                    if same_level.contains(&next.lhs)
-                        && next.rhs.get(1).is_some_and(|symbol| begins(symbol, token))
-                        && !(ranked(ended) && ranked(next))
-                    {
-                        found.insert((ended.lhs, next.lhs, token));
-                        cells.insert((state, column));
-                    }
-                }
+                let known = pairs(*id, token);
+                explained &= !known.is_empty();
+                found.extend(known);
+            }
+            if explained {
+                cells.insert((state, column));
             }
         }
     }
