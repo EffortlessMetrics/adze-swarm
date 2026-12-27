@@ -159,7 +159,7 @@ pub const MANIFEST: &[ManifestCase] = &[
         command: "-",
         oracle: "-",
         claim_boundary: "non-claim: no real edit-aware API measured",
-        status: "deferred: incremental_bench is full-reparse comparison, not a product claim",
+        status: "deferred: runtime/benches/incremental_*.rs measure a separate adapter, not generated parsers",
     },
 ];
 
