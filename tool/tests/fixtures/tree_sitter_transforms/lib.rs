@@ -376,11 +376,67 @@ mod mixed_reference {
     }
 }
 
+#[adze::grammar("span_opt")]
+mod span_opt {
+    use adze::Spanned;
+    #[adze::language]
+    #[derive(Debug)]
+    pub struct Row {
+        #[adze::leaf(text = "#")]
+        pub start: (),
+        #[adze::field("v")]
+        #[adze::leaf(text="x",transform=|s| s.to_string())]
+        pub opt: Spanned<Option<String>>,
+        #[adze::leaf(text = "@")]
+        pub middle: Option<()>,
+        #[adze::field("v")]
+        #[adze::leaf(text = "!")]
+        pub end: (),
+    }
+    #[adze::extra]
+    pub struct Note(#[adze::leaf(text = "~")] ());
+}
+
 #[cfg(test)]
 mod tests {
     use super::{CALLS, Unit, grammar};
     use adze::errors::{ParseError, ParseErrorReason};
     use adze::tree_sitter::{Language, Parser};
+
+    #[test]
+    fn optional_matcher_spans_advance_past_named_extras() {
+        use super::span_opt;
+        let mut parser = Parser::new();
+        parser.set_language(&span_opt::language()).unwrap();
+        for (s, start, val) in [
+            ("#@!", 1, None),
+            ("#~x@!", 2, Some("x")),
+            ("#~@!", 2, None),
+            ("#~~@!", 3, None),
+            ("#~!", 2, None),
+            ("#~~!", 3, None),
+            ("#~x!", 2, Some("x")),
+        ] {
+            let tree = parser.parse(s, None).unwrap();
+            assert!(!tree.root_node().has_error());
+            let mut extra = 0usize;
+            let mut nodes = vec![tree.root_node()];
+            while let Some(n) = nodes.pop() {
+                if n.is_extra() {
+                    extra += 1;
+                }
+                nodes.extend(n.children(&mut n.walk()));
+            }
+            let row = span_opt::parse(s).unwrap();
+            assert_eq!(extra, s.matches('~').count());
+            assert_eq!(row.opt.value.as_deref(), val);
+            assert_eq!(
+                row.opt.span,
+                (start, start + usize::from(val.is_some())),
+                "{s}"
+            );
+        }
+    }
 
     #[test]
     fn alias_cannot_supply_a_mandatory_field_before_an_optional_reference() {

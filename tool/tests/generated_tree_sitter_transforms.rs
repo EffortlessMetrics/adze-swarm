@@ -122,7 +122,7 @@ cc = "1"
         assert!(output.status.success(), "{backend}: {stdout}\n{stderr}");
         assert!(
             stdout.contains(
-                "test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
+                "test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
             ),
             "{backend}: {stdout}"
         );
@@ -137,6 +137,7 @@ cc = "1"
             "repeated_matchers_have_positional_helpers_in_both_orders",
             "alias_cannot_supply_a_mandatory_field_before_an_optional_reference",
             "reference_does_not_occupy_a_helper_name",
+            "optional_matcher_spans_advance_past_named_extras",
             "enum_and_hidden_roots",
             "root_contract",
             "tuple_labels_and_skips",

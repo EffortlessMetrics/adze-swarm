@@ -864,23 +864,26 @@ fn bind_optional_c_matcher(label: &str, symbol: &str, extract: Expr) -> Expr {
     let missing = Ident::new("__adze_missing", Span::mixed_site());
     let probe = Ident::new("__adze_probe", Span::mixed_site());
     let child = Ident::new("__adze_child", Span::mixed_site());
+    let absent = Ident::new("__adze_absent", Span::mixed_site());
     syn::parse_quote!({
-        let mut #missing = ::core::option::Option::None;
-        let cursor = if #provider && cursor.as_ref().cloned().is_some_and(|mut #probe| {
-            loop {
-                let #child = #probe.node();
-                if !#child.is_extra() && (#probe.field_name().is_some() || #child.kind() == #label) {
-                    break #child.kind() != #symbol || #child.kind_id() != #child.grammar_id();
-                }
-                if !#probe.goto_next_sibling() {
-                    break false;
-                }
+        // Move the actual cursor past trivia, just like extract_field_with.
+        // Spanned<Option<_>> uses this byte position when the slot is absent.
+        let #absent = #provider && loop {
+            let ::core::option::Option::Some(#probe) = cursor.as_mut() else {
+                break false;
+            };
+            let #child = #probe.node();
+            if !#child.is_extra() && (#probe.field_name().is_some() || #child.kind() == #label) {
+                break #child.kind() != #symbol || #child.kind_id() != #child.grammar_id();
             }
-        }) {
-            &mut #missing
-        } else {
-            &mut *cursor
+            *last_idx = #child.end_byte();
+            if !#probe.goto_next_sibling() {
+                *cursor = ::core::option::Option::None;
+                break false;
+            }
         };
+        let mut #missing = ::core::option::Option::None;
+        let cursor = if #absent { &mut #missing } else { &mut *cursor };
         #extract
     })
 }
