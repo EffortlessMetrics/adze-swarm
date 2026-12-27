@@ -27,6 +27,9 @@ BOUNDARY = (
     "reference and cannot authenticate evidence. No product proof execution, implementation "
     "closure, support promotion or release authorization."
 )
+# Two pull requests can each be right and still overlap once both have landed,
+# and no pull request check reports it. Blocking here would only turn main red.
+ADVISORY = {"seam_overlap"}
 
 
 def sources(root: Path) -> tuple[dict, dict, dict, list]:
@@ -173,8 +176,9 @@ def inspect(root: Path, adapter: Path, revision: str) -> tuple[dict, dict]:
             referenced_by[req].append(name)
     # Do not treat a stale, duplicate or malformed edge as implementation coverage.
     work = [{"kind": "repair", **finding} for finding in findings]
+    sound = all(finding["code"] in ADVISORY for finding in findings)
     for name, node in compiled["requirements"].items():
-        if not findings and node["status"] == "accepted":
+        if sound and node["status"] == "accepted":
             work.append({
                 "kind": "implementation_outstanding" if referenced_by[name] else "unreferenced_requirement",
                 "requirement_id": name, "generation": node["generation"],
@@ -241,7 +245,10 @@ def main() -> int:
         print("Adze spec graph", " ".join(f"{key}={n}" for key, n in report["summary"].items()))
     for finding in report["findings"]:
         print(f"{finding['code']} in {finding['subject']}: {finding['message']}", file=sys.stderr)
-    if report["findings"]:
+    # An overlap does not change what a requirement or slice says.
+    if args.explain is None and report["findings"]:
+        return 1
+    if any(finding["code"] not in ADVISORY for finding in report["findings"]):
         return 1
     if args.explain is not None:
         native = json.load(sys.stdin) if args.artifact else None

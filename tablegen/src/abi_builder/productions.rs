@@ -56,9 +56,11 @@ impl<'a> AbiLanguageBuilder<'a> {
                 table.state_count, table.external_token_count
             )));
         }
-        // Slots fit in u16. Widen so a full 16-slot mask shifts safely.
+        // Up to 16 slots, the mode is a mask. Widen it so that a full mask
+        // shifts safely. With more slots it only tells whether one is usable.
+        let masked = table.external_token_count <= u16::BITS as usize;
         for (state, mode) in table.lex_modes.iter().take(table.state_count).enumerate() {
-            if (u32::from(mode.external_lex_state) >> table.external_token_count) != 0 {
+            if masked && (u32::from(mode.external_lex_state) >> table.external_token_count) != 0 {
                 return Err(invalid(format!(
                     "state {state}: external lex mode enables an undeclared scanner slot. Rebuild the scanner masks and lex modes"
                 )));
@@ -206,16 +208,15 @@ impl<'a> AbiLanguageBuilder<'a> {
                     )));
                 }
                 let requires_lookahead = leaves.iter().any(Action::uses_lookahead);
-                let enabled = table
-                    .lex_modes
-                    .get(state)
-                    .is_some_and(|mode| mode.external_lex_state & (1u16 << slot) != 0);
-                let valid = table
-                    .external_scanner_states
-                    .get(state)
-                    .and_then(|mask| mask.get(slot))
-                    .copied()
-                    .unwrap_or(false);
+                let row = table.external_scanner_states.get(state);
+                let valid = row.and_then(|row| row.get(slot)).copied().unwrap_or(false);
+                let enabled = table.lex_modes.get(state).is_some_and(|mode| {
+                    if masked {
+                        mode.external_lex_state & (1u16 << slot) != 0
+                    } else {
+                        valid && mode.external_lex_state != 0
+                    }
+                });
                 if requires_lookahead != enabled || requires_lookahead != valid {
                     return Err(invalid(format!(
                         "state {state}: external '{}' in scanner slot {slot} has lookahead={requires_lookahead}, mask={valid}, lex mode={enabled}. Rebuild the scanner masks and lex modes",

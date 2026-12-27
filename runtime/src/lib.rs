@@ -92,8 +92,10 @@
 //! Both names denote the same type; new code may prefer the friendly names.
 
 /// Private implementation details exposed for macro use only.
+#[doc(hidden)]
 pub mod __private;
 /// Concurrency caps for thread pools and parallel operations
+#[doc(hidden)]
 pub mod concurrency_caps;
 /// Formatting helpers for parser diagnostics.
 pub(crate) mod diagnostic_format;
@@ -105,31 +107,34 @@ pub mod extract_budget;
 /// FFI bindings and types for Tree-sitter compatibility.
 pub mod ffi;
 /// Field mapping support for parse trees.
+#[doc(hidden)]
 pub mod field_tree;
 /// Lexer abstraction for TokenSource trait
+#[doc(hidden)]
 pub mod lex;
 /// Line and column position tracking utilities.
 pub mod linecol;
 /// Memory pool for efficient allocation and reuse
+#[doc(hidden)]
 pub mod pool;
 /// Tree-sitter format constants and helpers
 pub mod ts_format;
 
-// Stable, documented entry points for public API
-// These re-exports are guaranteed stable across minor versions
+// Compatibility names for the C-shaped symbol type.
 pub use ffi::TSSymbol;
 /// Type alias for symbol identifiers.
 pub type SymbolId = TSSymbol;
 
+// These report which Cargo features were enabled. Generated parsers pick
+// their engine from the decoded table, so these are not a way to learn or
+// choose the engine. Hidden for 0.10.0, still callable (#871).
 /// Parser backend selection, feature profiles, and governance utilities.
+#[doc(hidden)]
 pub use parser_selection::{
     ParserBackend, ParserFeatureProfile, bdd_progress_report_for_current_profile,
     bdd_status_line_for_current_profile, current_backend_for, parser_feature_profile_for_runtime,
     runtime_governance_snapshot,
 };
-
-// Stable re-exports for core functionality
-// Note: ts_compat is already declared below as a module, not a re-export
 
 /// GLR incremental parsing types (requires `pure-rust` feature).
 #[cfg(feature = "pure-rust")]
@@ -168,10 +173,8 @@ pub use glr_incremental::{Edit, GLRToken, IncrementalGLRParser};
 #[cfg(feature = "pure-rust")]
 pub use pure_parser::{ParsedNode, ParsedNodeBuilder};
 
-// Additional stable re-exports can be added here as needed
-// DO NOT move or remove existing re-exports
-
 /// Lexer implementation and token types.
+#[doc(hidden)]
 pub mod lexer;
 /// Registry for managing external scanners.
 pub mod scanner_registry;
@@ -186,37 +189,50 @@ pub mod parser {
     pub use super::parser_v4::*;
 }
 /// Error recovery strategies for parsing.
+#[doc(hidden)]
 pub mod error_recovery;
 /// Error reporting utilities.
+#[doc(hidden)]
 pub mod error_reporting;
 /// GLR parse forest representation.
 #[cfg(feature = "pure-rust")]
+#[doc(hidden)]
 pub mod glr_forest;
 /// Incremental parsing support for GLR.
 #[cfg(feature = "pure-rust")]
 pub mod glr_incremental;
 /// Lexer specialized for GLR parsing.
+#[doc(hidden)]
 pub mod glr_lexer;
 /// Legacy GLR parser for direct and incremental callers. Generated
 /// entry points use the core driver, including for synthetic languages
 /// without a generated lexer.
+#[doc(hidden)]
 pub mod glr_parser;
 /// Query support for GLR parse forests.
+#[doc(hidden)]
 pub mod glr_query;
 #[cfg(all(feature = "glr", feature = "pure-rust"))]
+#[doc(hidden)]
 pub mod glr_streaming_external_scanner;
 #[cfg(all(feature = "glr", feature = "pure-rust"))]
+#[doc(hidden)]
 pub mod glr_streaming_internal_lexer;
 #[cfg(all(feature = "glr", feature = "pure-rust"))]
+#[doc(hidden)]
 pub mod glr_streaming_lex_contract;
 #[cfg(all(feature = "glr", feature = "pure-rust"))]
+#[doc(hidden)]
 pub mod glr_streaming_runtime;
 /// Bridge between GLR parser and Tree-sitter trees.
+#[doc(hidden)]
 pub mod glr_tree_bridge;
 /// Validation utilities for GLR parsing.
+#[doc(hidden)]
 pub mod glr_validation;
 /// Bridge for converting between parse representations.
 #[cfg(feature = "pure-rust")]
+#[doc(hidden)]
 pub mod tree_bridge;
 // pub mod glr_visualization; // TODO: Update for new GLRStack structure
 /// Decoder for compressed parse tables.
@@ -228,8 +244,10 @@ pub mod document;
 
 /// Authoritative native identity for checked generated entrypoints.
 #[cfg(feature = "pure-rust")]
+#[doc(hidden)]
 pub mod generated_identity;
 /// Co-generated Rust language metadata outside the native ABI.
+#[doc(hidden)]
 pub mod generated_schema;
 /// JSON grammar format support.
 #[cfg(feature = "pure-rust")]
@@ -239,10 +257,12 @@ pub mod optimizations;
 
 // Current parser version
 /// Arena allocator for parse tree nodes.
+#[doc(hidden)]
 pub mod arena_allocator;
 /// Arena-allocated parse tree node.
 pub mod node;
 /// Parser backend selection logic.
+#[doc(hidden)]
 pub mod parser_selection;
 /// Version 4 parser: document/`ParseNode` substrate and adapter, not
 /// the canonical GLR engine (that is `adze_glr_core::Driver`, #895).
@@ -262,22 +282,24 @@ pub mod pure_parser;
 #[cfg(feature = "pure-rust")]
 pub mod query;
 /// Stack pooling for efficient parsing.
+#[doc(hidden)]
 pub mod stack_pool;
 /// Tree node data structure for arena allocation.
+#[doc(hidden)]
 pub mod tree_node_data;
 // #[cfg(feature = "serialization")]
 /// Tree serialization utilities.
 #[cfg(feature = "serialization")]
 pub mod serialization;
+/// SIMD-accelerated lexer module.
+#[doc(hidden)]
+#[path = "simd_lexer_v2.rs"]
+pub mod simd_lexer;
 /// Subtree representation and utilities.
+#[doc(hidden)]
 pub mod subtree;
 /// Tree visitor pattern implementations.
 pub mod visitor;
-/// SIMD-accelerated lexer module.
-pub mod simd_lexer {
-    pub use super::simd_lexer_v2::*;
-}
-mod simd_lexer_v2;
 
 // Tree-sitter compatibility API
 #[cfg(feature = "ts-compat")]
@@ -1923,6 +1945,10 @@ impl_extract_for_primitive!(bool);
 pub mod errors {
     // Note: All tree_sitter types are accessed via crate::tree_sitter::
     // The crate-level re-exports handle the feature-gated backend selection.
+
+    /// Payload of [`ParseErrorReason::InvalidLanguageIdentity`].
+    #[cfg(feature = "pure-rust")]
+    pub use crate::generated_identity::NativeIdentityError;
 
     /// The deterministic LR parser exhausted its credit without admitted progress.
     ///

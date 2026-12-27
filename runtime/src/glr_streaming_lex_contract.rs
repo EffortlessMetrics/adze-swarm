@@ -171,6 +171,9 @@ pub fn audit_fixed_mode_pretokenization_bridge(
 }
 
 /// Union external-scanner validity masks across active stacks.
+///
+/// Lex modes hold masks only in a grammar with at most 16 external tokens.
+/// With more, read [`ParseTable::external_scanner_states`] instead.
 pub fn union_external_scanner_mask(parse_table: &ParseTable, stack_states: &[StateId]) -> u16 {
     stack_states.iter().fold(0u16, |mask, state| {
         mask | parse_table.lex_mode(*state).external_lex_state
