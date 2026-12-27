@@ -24,6 +24,8 @@ owned_seams = [
     "tool/tests/fixtures/upstream_grammar_import/features.json",
     "tool/tests/fixtures/upstream_grammar_import/lib.rs",
     "tool/tests/fixtures/upstream_grammar_import/sample.go",
+    "tool/tests/fixtures/upstream_grammar_import/scanned.js",
+    "tool/tests/fixtures/upstream_grammar_import/scanner.c",
     "tool/tests/fixtures/upstream_grammar_import/trivia.js",
     "tool/tests/fixtures/upstream_grammar_import/wrapped.js",
     "tool/tests/grammar_js_evaluation.rs",

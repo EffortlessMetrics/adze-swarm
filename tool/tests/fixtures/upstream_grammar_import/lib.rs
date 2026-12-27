@@ -15,6 +15,7 @@ macro_rules! imported {
 
 imported!(features, "/grammar_features/parser_features.rs");
 imported!(json, "/grammar_json/parser_json.rs");
+imported!(scanned, "/grammar_scanned/parser_scanned.rs");
 imported!(trivia, "/grammar_trivia/parser_trivia.rs");
 imported!(wrapped, "/grammar_wrapped/parser_wrapped.rs");
 #[cfg(feature = "go")]
@@ -22,6 +23,7 @@ imported!(go, "/grammar_go/parser_go.rs");
 
 unsafe extern "C" {
     fn tree_sitter_features() -> *const ();
+    fn tree_sitter_scanned() -> *const ();
     fn tree_sitter_trivia() -> *const ();
 }
 
@@ -156,6 +158,24 @@ fn an_extra_can_also_be_required() {
     );
     for bad in ["()", "!", "! a # late", "^"] {
         let document = trivia::parse_document(bad).unwrap();
+        assert!(!document.diagnostics().is_empty(), "{bad:?} must fail");
+    }
+}
+
+/// The driver sees each comment when a scanner could follow it.
+#[test]
+fn comments_stay_beside_an_external_scanner() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_scanned) };
+    same!(
+        scanned,
+        language,
+        "<Some text>",
+        "# one\na: # two\nb ( # three\n ) # four",
+        "a # one\n( <X> # two\n # three\n <Y # text> ) # four\n",
+        "< # before\n Text ># after",
+    );
+    for bad in ["<lower>", "< >", "a <X>"] {
+        let document = scanned::parse_document(bad).unwrap();
         assert!(!document.diagnostics().is_empty(), "{bad:?} must fail");
     }
 }

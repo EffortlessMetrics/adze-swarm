@@ -29,6 +29,7 @@ mod types;
 #[cfg(test)]
 pub(crate) mod work_budget_tests;
 
+use crate::external_scanner::generated::{LanguageScanner, StateError};
 use crate::lex::native_callback::{InvalidToken, LexContext, lex_once};
 use helpers::{advance_point, append_sentinel, subtree_to_node_with};
 use progress::ProgressBudget;
@@ -36,7 +37,7 @@ pub(crate) use reuse::NodeReuse;
 use reuse::{Cursor, Goal};
 use timeout::ParseTimeout;
 pub(crate) use types::Subtree;
-use types::{Lexer, StackEntry};
+use types::{ExternalState, Lexer, StackEntry};
 pub use types::{ParseError, ParseResult, ParsedNode, ParsedNodeBuilder};
 
 use std::ffi::{CStr, c_char, c_void};
@@ -543,6 +544,9 @@ impl Parser {
             crate::__private::engine_observation::Event::LrInput,
         );
         self.reset();
+        let scanned = self
+            .language
+            .filter(|language| language.external_scanner.scan.is_some());
         // Initialize lexer with sentinel byte to prevent OOB reads. `source`
         // is arbitrary bytes, so a real trailing 0x00 must not be mistaken
         // for the sentinel (see `append_sentinel`).
@@ -550,7 +554,16 @@ impl Parser {
             input: append_sentinel(source),
             context,
             position: 0,
-            external_scanner: None,
+            external: scanned.map(|language| {
+                let scanner = LanguageScanner::new(language);
+                let initial = scanner.save();
+                ExternalState {
+                    oversized: matches!(initial, Err(StateError::TooLarge(_))),
+                    committed: initial.ok(),
+                    scanner,
+                    pending: None,
+                }
+            }),
         });
     }
 
@@ -706,7 +719,7 @@ impl Parser {
             }
 
             // Lex next token
-            let token = self.lex_token(language, current_state, position, &mut point);
+            let token = self.lex_token(language, current_state, position);
             if self.invalid_lexer_result.is_some() {
                 errors.push(ParseError {
                     work_limit: None,
@@ -717,6 +730,13 @@ impl Parser {
                 });
                 break;
             }
+
+            // An external scanner may skip padding before its token.
+            // A reused node can end past the source, which the checks below refuse.
+            let token_start = position.saturating_add(token.padding);
+            let token_point = source
+                .get(position..token_start)
+                .map_or(point, |padding| advance_point(point, padding));
 
             // Handle extra tokens (like whitespace)
             if token.is_extra {
@@ -735,12 +755,13 @@ impl Parser {
                 // Create a subtree for the extra token
                 let token_end = position + token.length;
                 let end_point = advance_point(point, &source[position..token_end]);
+                self.commit_external_state(&token);
                 let extra = Subtree {
                     symbol: token.symbol,
                     children: Vec::new(),
-                    start_byte: position,
+                    start_byte: token_start,
                     end_byte: token_end,
-                    start_point: point,
+                    start_point: token_point,
                     end_point,
                     is_extra: true,
                     is_error: false,
@@ -836,12 +857,13 @@ impl Parser {
                     // Create leaf node
                     let token_end = position + token.length;
                     let end_point = advance_point(point, &source[position..token_end]);
+                    self.commit_external_state(&token);
                     let subtree = Subtree {
                         symbol: token.symbol,
                         children: Vec::new(),
-                        start_byte: position,
+                        start_byte: token_start,
                         end_byte: token_end,
-                        start_point: point,
+                        start_point: token_point,
                         end_point,
                         is_extra: token.is_extra,
                         is_error: false,
@@ -1008,14 +1030,22 @@ impl Parser {
         }
     }
 
+    /// Keep the scanner's state once its token is on the stack. A reduction
+    /// scans the same token again, which must start from the earlier state.
+    fn commit_external_state(&mut self, token: &Token) {
+        if token.is_external
+            && let Some(external) = self
+                .lexer
+                .as_mut()
+                .and_then(|lexer| lexer.external.as_mut())
+            && let Some(state) = external.pending.take()
+        {
+            external.committed = Some(state);
+        }
+    }
+
     /// Lex a token at the current position
-    fn lex_token(
-        &mut self,
-        language: &TSLanguage,
-        state: TSStateId,
-        position: usize,
-        point: &mut Point,
-    ) -> Token {
+    fn lex_token(&mut self, language: &TSLanguage, state: TSStateId, position: usize) -> Token {
         let lexer = match self.lexer.as_mut() {
             Some(l) => l,
             None => {
@@ -1025,32 +1055,9 @@ impl Parser {
                     language.eof_symbol,
                     language.token_count
                 );
-                return Token {
-                    symbol: language.eof_symbol,
-                    length: 0,
-                    is_extra: false,
-                    is_invalid: false,
-                    settled: usize::MAX,
-                };
+                return Token::internal(language.eof_symbol, 0, false);
             }
         };
-
-        // Check for EOF (accounting for sentinel byte)
-        if position >= lexer.input.len() - 1 {
-            debug_assert!(
-                language.eof_symbol < language.token_count as u16,
-                "EOF symbol {} must be within token range [0, {})",
-                language.eof_symbol,
-                language.token_count
-            );
-            return Token {
-                symbol: language.eof_symbol,
-                length: 0,
-                is_extra: false,
-                is_invalid: false,
-                settled: lexer.input.len(),
-            }; // EOF
-        }
 
         // Get lex state for current parser state with null pointer check
         // SAFETY: `language.lex_modes` is a raw pointer to an array of TSLexState.
@@ -1066,75 +1073,58 @@ impl Parser {
             }
         };
 
-        // Try external scanner first if available
+        // The scanner goes first, and the lexer covers what it declines. It
+        // also runs at the end of the input, where it can close open blocks.
         if lex_mode.external_lex_state != 0
-            && let Some(scan_fn) = language.external_scanner.scan
+            && let Some(external) = lexer.external.as_mut()
         {
-            // SAFETY: raw pointer dereference on a TSLanguage/TSLexer field;
-            // null/bounds checks are performed at the call site where applicable.
-            unsafe {
-                // Build valid symbols array from external_lex_state bitset.
-                // Tree-sitter's external scanners expect a 1-based array of flags
-                // with index 0 unused, so allocate an extra slot and shift bits.
-                // `Vec<bool>` is bitpacked and unsuitable for FFI; use `u8`.
-                let external_count = language.external_token_count as usize;
-                let mut valid_symbols = vec![0u8; external_count + 1];
-                for i in 0..external_count.min(u16::BITS as usize) {
-                    if (lex_mode.external_lex_state >> i) & 1 != 0 {
-                        valid_symbols[i + 1] = 1;
+            // The parser's sentinel is not part of the scanner's source.
+            let source = &lexer.input[..lexer.input.len() - 1];
+            match external.scan(source, position, lex_mode.external_lex_state) {
+                Ok(None) => {}
+                Ok(Some(token)) => {
+                    let symbol = external.scanner.column(token.slot);
+                    let splits_character = !matches!(lexer.context, LexContext::RawBytes)
+                        && [token.start, token.end]
+                            .iter()
+                            .any(|&at| matches!(source.get(at), Some(0x80..=0xbf)));
+                    let is_invalid =
+                        token.start < position || token.end > source.len() || splits_character;
+                    if is_invalid {
+                        self.invalid_lexer_result = Some(InvalidToken::Range);
                     }
-                }
-
-                // Create scanner instance if provided
-                let scanner_instance = if let Some(create_fn) = language.external_scanner.create {
-                    create_fn()
-                } else {
-                    std::ptr::null_mut()
-                };
-
-                // Prepare lexer adapter
-                let mut ext_lexer = ExternalLexer::new(
-                    &lexer.input[position..],
-                    point.row as usize,
-                    point.column as usize,
-                );
-                let mut ts_lexer = create_ts_lexer(&mut ext_lexer);
-
-                let success = scan_fn(
-                    scanner_instance,
-                    &mut ts_lexer as *mut _ as *mut c_void,
-                    valid_symbols.as_ptr().cast::<bool>(),
-                );
-                ext_lexer.result_symbol = ts_lexer.result_symbol;
-
-                if !scanner_instance.is_null()
-                    && let Some(destroy_fn) = language.external_scanner.destroy
-                {
-                    destroy_fn(scanner_instance);
-                }
-
-                if success
-                    && ext_lexer.result_symbol > 0
-                    && (ext_lexer.result_symbol as usize) <= external_count
-                {
-                    let symbol = if !language.external_scanner.symbol_map.is_null() {
-                        *language
-                            .external_scanner
-                            .symbol_map
-                            .add(ext_lexer.result_symbol as usize)
-                    } else {
-                        ext_lexer.result_symbol
-                    };
-
                     return Token {
                         symbol,
-                        length: ext_lexer.token_end,
-                        is_extra: self.is_extra_symbol(language, symbol),
-                        is_invalid: false,
+                        length: token.end.saturating_sub(position),
+                        padding: token.start.saturating_sub(position),
+                        is_extra: !is_invalid && self.is_extra_symbol(language, symbol),
+                        is_invalid,
+                        is_external: true,
                         settled: usize::MAX,
                     };
                 }
+                Err(error) => {
+                    self.invalid_lexer_result = Some(error);
+                    return Token {
+                        is_invalid: true,
+                        ..Token::internal(language.eof_symbol, 0, false)
+                    };
+                }
             }
+        }
+
+        // Check for EOF (accounting for sentinel byte)
+        if position >= lexer.input.len() - 1 {
+            debug_assert!(
+                language.eof_symbol < language.token_count as u16,
+                "EOF symbol {} must be within token range [0, {})",
+                language.eof_symbol,
+                language.token_count
+            );
+            return Token {
+                settled: lexer.input.len(),
+                ..Token::internal(language.eof_symbol, 0, false)
+            }; // EOF
         }
 
         if let Some(lex_fn) = language.lex_fn {
@@ -1147,20 +1137,17 @@ impl Parser {
             if let Err(error) = lexer.context.check(language, source, position, symbol, end) {
                 self.invalid_lexer_result = Some(error);
                 return Token {
-                    symbol,
-                    length: 0,
-                    is_extra: false,
                     is_invalid: true,
-                    settled: usize::MAX,
+                    ..Token::internal(symbol, 0, false)
                 };
             }
-            let settled = crate::lex::lookahead::settled(end, source.len());
             return Token {
-                symbol,
-                length: end - position,
-                is_extra: self.is_extra_symbol(language, symbol),
-                is_invalid: false,
-                settled,
+                settled: crate::lex::lookahead::settled(end, source.len()),
+                ..Token::internal(
+                    symbol,
+                    end - position,
+                    self.is_extra_symbol(language, symbol),
+                )
             };
         }
         // Fallback: simple character-by-character lexing
@@ -1174,11 +1161,8 @@ impl Parser {
                 language.token_count
             );
             return Token {
-                symbol: language.eof_symbol, // EOF column index from language
-                length: 0,
-                is_extra: false,
-                is_invalid: false,
                 settled: lexer.input.len(),
+                ..Token::internal(language.eof_symbol, 0, false)
             };
         }
 
@@ -1194,21 +1178,15 @@ impl Parser {
                 len += 1;
             }
             return Token {
-                symbol: 1,
-                length: len,
-                is_extra: true,
-                is_invalid: false,
                 settled: position + len + 1,
+                ..Token::internal(1, len, true)
             };
         }
 
         // Single character tokens
         Token {
-            symbol: ch as u16,
-            length: 1,
-            is_extra: false,
-            is_invalid: false,
             settled: position + 1,
+            ..Token::internal(ch as u16, 1, false)
         }
     }
 
@@ -2006,26 +1984,39 @@ impl Parser {
 #[derive(Debug, Clone, Copy)]
 struct Token {
     symbol: TSSymbol,
+    /// Bytes from the lexing position to the end of the token.
     length: usize,
+    /// Bytes an external scanner skipped before the token.
+    padding: usize,
     is_extra: bool,
     is_invalid: bool,
+    is_external: bool,
     /// One past the last byte that decided this token. The input's end counts
     /// as a byte. `usize::MAX` when the lexer did not say.
     settled: usize,
 }
 
 impl Token {
+    fn internal(symbol: TSSymbol, length: usize, is_extra: bool) -> Self {
+        Self {
+            symbol,
+            length,
+            padding: 0,
+            is_extra,
+            is_invalid: false,
+            is_external: false,
+            settled: usize::MAX,
+        }
+    }
+
     fn invalid(eof_symbol: TSSymbol, source: &[u8]) -> Self {
         let length = crate::lex::native_callback::recovery_width(source);
         Self {
+            is_invalid: true,
             // The public diagnostic adapter already resolves a non-EOF source
             // position to its actual character. The invalid flag prevents this
             // diagnostic symbol from entering grammar ACTION lookup.
-            symbol: eof_symbol,
-            length,
-            is_extra: false,
-            is_invalid: true,
-            settled: usize::MAX,
+            ..Self::internal(eof_symbol, length, false)
         }
     }
 }
@@ -2294,172 +2285,6 @@ impl Default for Parser {
     }
 }
 
-/// Minimal lexer implementation passed to external scanners
-struct ExternalLexer<'a> {
-    input: &'a [u8],
-    position: usize,
-    token_end: usize,
-    row: usize,
-    column: usize,
-    result_symbol: TSSymbol,
-}
-
-impl<'a> ExternalLexer<'a> {
-    fn new(input: &'a [u8], row: usize, column: usize) -> Self {
-        Self {
-            input,
-            position: 0,
-            token_end: 0,
-            row,
-            column,
-            result_symbol: 0,
-        }
-    }
-
-    // The following `unsafe extern "C"` functions implement the Tree-sitter
-    // lexer callback ABI. Each receives a `TsLexer*` whose `data` field points
-    // to a valid `ExternalLexer` allocated by the caller. All pointer
-    // dereferences are guarded by null checks.
-
-    unsafe extern "C" fn lookahead(lexer: *mut crate::lex::TsLexer) -> u32 {
-        if lexer.is_null() {
-            return 0;
-        }
-
-        // SAFETY: `lexer` is non-null (checked above).
-        let data = unsafe { (*lexer).data };
-        if data.is_null() {
-            return 0;
-        }
-
-        // SAFETY: `data` was set to point to a valid `ExternalLexer` by the caller.
-        let ext_lexer = unsafe { &*(data as *const ExternalLexer) };
-        ext_lexer
-            .input
-            .get(ext_lexer.position)
-            .copied()
-            .map(u32::from)
-            .unwrap_or(0)
-    }
-
-    unsafe extern "C" fn advance(lexer: *mut crate::lex::TsLexer, skip: bool) {
-        if lexer.is_null() {
-            return;
-        }
-
-        // SAFETY: `lexer` is non-null (checked above).
-        let data = unsafe { (*lexer).data };
-        if data.is_null() {
-            return;
-        }
-
-        // SAFETY: `data` points to a valid `ExternalLexer`. Mutable reference
-        // is safe because no other references exist during this callback.
-        let ext_lexer = unsafe { &mut *(data as *mut ExternalLexer) };
-        if ext_lexer.position < ext_lexer.input.len() {
-            let byte = ext_lexer.input[ext_lexer.position];
-            ext_lexer.position += 1;
-
-            // Update row/column information
-            if byte == b'\n' {
-                ext_lexer.row += 1;
-                ext_lexer.column = 0;
-            } else if byte == b'\r' {
-                // Handle CRLF by consuming the following LF if present
-                if ext_lexer.position < ext_lexer.input.len()
-                    && ext_lexer.input[ext_lexer.position] == b'\n'
-                {
-                    ext_lexer.position += 1;
-                }
-                ext_lexer.row += 1;
-                ext_lexer.column = 0;
-            } else {
-                ext_lexer.column += 1;
-            }
-
-            if !skip {
-                ext_lexer.token_end = ext_lexer.position;
-            }
-        }
-    }
-
-    unsafe extern "C" fn mark_end(lexer: *mut crate::lex::TsLexer) {
-        if lexer.is_null() {
-            return;
-        }
-
-        // SAFETY: `lexer` is non-null (checked above).
-        let data = unsafe { (*lexer).data };
-        if data.is_null() {
-            return;
-        }
-
-        // SAFETY: `data` points to a valid `ExternalLexer`.
-        let ext_lexer = unsafe { &mut *(data as *mut ExternalLexer) };
-        ext_lexer.token_end = ext_lexer.position;
-    }
-
-    // Additional methods for external scanner compatibility (required for C ABI)
-    #[allow(dead_code)]
-    unsafe extern "C" fn get_column(lexer: *mut crate::lex::TsLexer) -> u32 {
-        if lexer.is_null() {
-            return 0;
-        }
-        // SAFETY: `lexer` is non-null. `data` points to a valid `ExternalLexer`.
-        let data = unsafe { (*lexer).data };
-        if data.is_null() {
-            return 0;
-        }
-        // SAFETY: raw pointer dereference on a TSLanguage/TSLexer field;
-        // null/bounds checks are performed at the call site where applicable.
-        let ext_lexer = unsafe { &*(data as *const ExternalLexer) };
-        ext_lexer.column as u32
-    }
-
-    #[allow(dead_code)]
-    unsafe extern "C" fn is_at_included_range_start(lexer: *mut crate::lex::TsLexer) -> bool {
-        if lexer.is_null() {
-            return false;
-        }
-        // SAFETY: `lexer` is non-null. `data` points to a valid `ExternalLexer`.
-        let data = unsafe { (*lexer).data };
-        if data.is_null() {
-            return false;
-        }
-        // SAFETY: raw pointer dereference on a TSLanguage/TSLexer field;
-        // null/bounds checks are performed at the call site where applicable.
-        let ext_lexer = unsafe { &*(data as *const ExternalLexer) };
-        ext_lexer.position == 0
-    }
-
-    #[allow(dead_code)]
-    unsafe extern "C" fn eof(lexer: *mut crate::lex::TsLexer) -> bool {
-        if lexer.is_null() {
-            return true;
-        }
-        // SAFETY: `lexer` is non-null. `data` points to a valid `ExternalLexer`.
-        let data = unsafe { (*lexer).data };
-        if data.is_null() {
-            return true;
-        }
-        // SAFETY: raw pointer dereference on a TSLanguage/TSLexer field;
-        // null/bounds checks are performed at the call site where applicable.
-        let ext_lexer = unsafe { &*(data as *const ExternalLexer) };
-        ext_lexer.position >= ext_lexer.input.len()
-    }
-}
-
-/// Create a TSLexer adapter for external scanners
-fn create_ts_lexer(ext_lexer: &mut ExternalLexer) -> crate::lex::TsLexer {
-    crate::lex::TsLexer {
-        lookahead: ExternalLexer::lookahead,
-        advance: ExternalLexer::advance,
-        mark_end: ExternalLexer::mark_end,
-        result_symbol: 0,
-        data: ext_lexer as *mut _ as *mut c_void,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2648,12 +2473,11 @@ mod tests {
                 input: append_sentinel(source.as_bytes()),
                 context: LexContext::GeneratedDriver,
                 position: 0,
-                external_scanner: None,
+                external: None,
             });
 
-            let mut point = Point { row: 0, column: 0 };
             for position in [0, 1] {
-                let prefix = parser.lex_token(language, 0, position, &mut point);
+                let prefix = parser.lex_token(language, 0, position);
                 assert!(
                     !prefix.is_invalid,
                     "eof column {eof_symbol}: `1` at {position} is a valid token"
@@ -2665,7 +2489,7 @@ mod tests {
                 );
             }
 
-            let two_byte = parser.lex_token(language, 0, 2, &mut point);
+            let two_byte = parser.lex_token(language, 0, 2);
             assert!(
                 two_byte.is_invalid,
                 "eof column {eof_symbol}: two-byte scalar is not a token"
@@ -2675,7 +2499,7 @@ mod tests {
                 "eof column {eof_symbol}: whole two-byte scalar"
             );
 
-            let four_byte = parser.lex_token(language, 0, 4, &mut point);
+            let four_byte = parser.lex_token(language, 0, 4);
             assert!(
                 four_byte.is_invalid,
                 "eof column {eof_symbol}: four-byte scalar is not a token"
@@ -2685,7 +2509,7 @@ mod tests {
                 "eof column {eof_symbol}: whole four-byte scalar"
             );
 
-            let physical_eof = parser.lex_token(language, 0, source.len(), &mut point);
+            let physical_eof = parser.lex_token(language, 0, source.len());
             assert!(
                 !physical_eof.is_invalid,
                 "eof column {eof_symbol}: physical EOF is not an invalid token"
@@ -2881,11 +2705,10 @@ mod tests {
                 .set_language(&LANGUAGE)
                 .expect("language should validate");
             parser.parse_bytes(source);
-            let mut point = Point { row: 0, column: 0 };
-            let first = parser.lex_token(&LANGUAGE, 0, 0, &mut point);
+            let first = parser.lex_token(&LANGUAGE, 0, 0);
             assert_eq!(first.symbol, b'a' as u16);
             assert_eq!(first.length, 1);
-            parser.lex_token(&LANGUAGE, 0, 1, &mut point)
+            parser.lex_token(&LANGUAGE, 0, 1)
         };
 
         let without_nul = second_token(b"a");
@@ -3184,70 +3007,6 @@ mod tests {
         let parser = Parser::new();
         // Symbol 1 is the lone non-terminal; with no table entry this should return 0.
         assert_eq!(parser.get_goto_state(&LANGUAGE, 0, 1), 0);
-    }
-
-    #[test]
-    fn test_external_lexer_column_tracking() {
-        let input = b"hello\nworld";
-        let mut ext = ExternalLexer::new(input, 0, 0);
-        let mut ts = create_ts_lexer(&mut ext);
-
-        // Initial column at start
-        // SAFETY: raw pointer dereference on a TSLanguage/TSLexer field;
-        // null/bounds checks are performed at the call site where applicable.
-        assert_eq!(unsafe { ExternalLexer::get_column(&mut ts) }, 0);
-
-        // Advance over "hello"
-        for _ in 0..5 {
-            // SAFETY: raw pointer dereference on a TSLanguage/TSLexer field;
-            // null/bounds checks are performed at the call site where applicable.
-            unsafe { ExternalLexer::advance(&mut ts, false) };
-        }
-        // SAFETY: raw pointer dereference on a TSLanguage/TSLexer field;
-        // null/bounds checks are performed at the call site where applicable.
-        assert_eq!(unsafe { ExternalLexer::get_column(&mut ts) }, 5);
-
-        // Advance over newline
-        // SAFETY: raw pointer dereference on a TSLanguage/TSLexer field;
-        // null/bounds checks are performed at the call site where applicable.
-        unsafe { ExternalLexer::advance(&mut ts, false) };
-        // SAFETY: raw pointer dereference on a TSLanguage/TSLexer field;
-        // null/bounds checks are performed at the call site where applicable.
-        assert_eq!(unsafe { ExternalLexer::get_column(&mut ts) }, 0);
-    }
-
-    #[test]
-    fn test_external_lexer_included_range_start() {
-        let input = b"abc";
-        let mut ext = ExternalLexer::new(input, 0, 0);
-        let mut ts = create_ts_lexer(&mut ext);
-
-        // SAFETY: raw pointer dereference on a TSLanguage/TSLexer field;
-        // null/bounds checks are performed at the call site where applicable.
-        assert!(unsafe { ExternalLexer::is_at_included_range_start(&mut ts) });
-        // SAFETY: raw pointer dereference on a TSLanguage/TSLexer field;
-        // null/bounds checks are performed at the call site where applicable.
-        unsafe { ExternalLexer::advance(&mut ts, true) };
-        // SAFETY: raw pointer dereference on a TSLanguage/TSLexer field;
-        // null/bounds checks are performed at the call site where applicable.
-        assert!(!unsafe { ExternalLexer::is_at_included_range_start(&mut ts) });
-    }
-
-    #[test]
-    fn test_external_lexer_eof() {
-        let input = b"a";
-        let mut ext = ExternalLexer::new(input, 0, 0);
-        let mut ts = create_ts_lexer(&mut ext);
-
-        // SAFETY: raw pointer dereference on a TSLanguage/TSLexer field;
-        // null/bounds checks are performed at the call site where applicable.
-        assert!(!unsafe { ExternalLexer::eof(&mut ts) });
-        // SAFETY: raw pointer dereference on a TSLanguage/TSLexer field;
-        // null/bounds checks are performed at the call site where applicable.
-        unsafe { ExternalLexer::advance(&mut ts, true) };
-        // SAFETY: raw pointer dereference on a TSLanguage/TSLexer field;
-        // null/bounds checks are performed at the call site where applicable.
-        assert!(unsafe { ExternalLexer::eof(&mut ts) });
     }
 
     #[test]

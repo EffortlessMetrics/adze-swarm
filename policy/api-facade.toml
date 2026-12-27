@@ -129,6 +129,13 @@ owner = "#871"
 note = "External scanner authoring and registration."
 
 [[surface]]
+path = "adze::external_scanner::generated"
+class = "macro-only"
+desired = "macro-only"
+owner = "#931"
+note = "Callbacks that generated parsers install through `__private`."
+
+[[surface]]
 path = "adze::scanners"
 class = "intended"
 desired = "intended"
@@ -389,6 +396,13 @@ note = "Parser-engine implementation module with no user contract."
 
 [[surface]]
 path = "adze::lexer"
+class = "accidental"
+desired = "not-public"
+owner = "#897"
+note = "Parser-engine implementation module with no user contract."
+
+[[surface]]
+path = "adze::glr_streaming_external_scanner"
 class = "accidental"
 desired = "not-public"
 owner = "#897"

@@ -22,14 +22,24 @@ fn main() {
     import(Path::new("features.js"), &out);
     import(Path::new("wrapped.js"), &out);
     import(Path::new("trivia.js"), &out);
+    // This also compiles and links the scanner beside the grammar.
+    import(Path::new("scanned.js"), &out);
 
     println!("cargo::rerun-if-changed=features.json");
     let features = std::fs::read_to_string("features.json").unwrap();
-    let trivia = std::fs::read_to_string("trivia.js").unwrap();
-    let trivia = adze_tool::grammar_js::evaluate_grammar_js(&trivia).unwrap();
+    let evaluate = |path: &str| {
+        let source = std::fs::read_to_string(path).unwrap();
+        let document = adze_tool::grammar_js::evaluate_grammar_js(&source).unwrap();
+        document.to_string()
+    };
+    let documents = [
+        ("features", features),
+        ("trivia", evaluate("trivia.js")),
+        ("scanned", evaluate("scanned.js")),
+    ];
     std::fs::create_dir_all(out.join("tree_sitter")).unwrap();
     std::fs::write(out.join("tree_sitter/parser.h"), tree_sitter::PARSER_HEADER).unwrap();
-    for (name, document) in [("features", features), ("trivia", trivia.to_string())] {
+    for (name, document) in documents {
         let (_, c) =
             tree_sitter_generate::generate_parser_for_grammar(&document, Some((0, 25, 10)))
                 .unwrap();

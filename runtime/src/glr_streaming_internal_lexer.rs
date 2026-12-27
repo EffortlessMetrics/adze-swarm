@@ -93,15 +93,18 @@ pub fn lex_generated_internal_at(
     pos: usize,
     mode: LexMode,
 ) -> Result<Option<NextToken>, StreamingInternalLexError> {
-    checked_internal_at(
-        language,
-        input,
-        pos,
-        mode,
-        LexContext::SingleStep,
-        |_, _| {},
-    )
-    .map_err(CandidateError::public_error)
+    let context = LexContext::SingleStep;
+    checked_internal_at(language, input, pos, mode, context, Extras::Skip, |_, _| {})
+        .map_err(CandidateError::public_error)
+}
+
+/// What to do with an extra in front of the next token.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Extras {
+    /// Step over it.
+    Skip,
+    /// Return it, so that an external scanner can look at what follows it.
+    Return,
 }
 
 fn checked_internal_at(
@@ -110,6 +113,7 @@ fn checked_internal_at(
     pos: usize,
     mode: LexMode,
     context: LexContext,
+    extras: Extras,
     mut skipped: impl FnMut(u16, std::ops::Range<usize>),
 ) -> Result<Option<NextToken>, CandidateError> {
     let lex_fn = language
@@ -145,7 +149,7 @@ fn checked_internal_at(
                     reason: other.detail(),
                 },
             })?;
-        if is_extra_symbol(language, symbol) {
+        if extras == Extras::Skip && is_extra_symbol(language, symbol) {
             skipped(symbol, start..end);
             cursor = end;
             continue;
@@ -161,22 +165,23 @@ fn checked_internal_at(
 
 /// Successful exhaustion after recognized extras proves physical EOF.
 /// A no-match, including at a NUL byte, cannot produce this candidate.
-/// `skipped` receives each extra before the token.
+/// `skipped` receives each extra, whether it is stepped over or returned.
 pub(crate) fn driver_candidate(
     language: &TSLanguage,
     input: &str,
     pos: usize,
     mode: LexMode,
-    skipped: impl FnMut(u16, std::ops::Range<usize>),
+    extras: Extras,
+    mut skipped: impl FnMut(u16, std::ops::Range<usize>),
 ) -> Result<NextToken, CandidateError> {
-    let token = checked_internal_at(
-        language,
-        input,
-        pos,
-        mode,
-        LexContext::GeneratedDriver,
-        skipped,
-    )?;
+    let context = LexContext::GeneratedDriver;
+    let token = checked_internal_at(language, input, pos, mode, context, extras, &mut skipped)?;
+    if let Some(token) = &token
+        && let Ok(symbol) = u16::try_from(token.kind)
+        && is_extra_symbol(language, symbol)
+    {
+        skipped(symbol, token.start as usize..token.end as usize);
+    }
     let end = input.len() as u32; // checked_internal_at checked the full range
     Ok(token.unwrap_or(NextToken {
         kind: u32::from(language.eof_symbol),
@@ -205,6 +210,7 @@ pub fn make_generated_internal_streaming_lexer(
         input,
         pos,
         mode,
+        Extras::Skip,
         |_, _| {},
     ) {
         Ok(token) => {

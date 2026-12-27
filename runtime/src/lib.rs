@@ -203,7 +203,7 @@ pub mod glr_lexer;
 pub mod glr_parser;
 /// Query support for GLR parse forests.
 pub mod glr_query;
-#[cfg(all(feature = "glr", feature = "pure-rust", feature = "external_scanners"))]
+#[cfg(all(feature = "glr", feature = "pure-rust"))]
 pub mod glr_streaming_external_scanner;
 #[cfg(all(feature = "glr", feature = "pure-rust"))]
 pub mod glr_streaming_internal_lexer;
@@ -1503,7 +1503,7 @@ fn repeat_inputs(
         let c = cursor.as_mut()?;
         while more {
             let child = c.node();
-            let keep = c.field_name().is_some() || child.is_named();
+            let keep = !child.is_extra() && (c.field_name().is_some() || child.is_named());
             let at = last_idx;
             last_idx = child.end_byte();
             more = c.goto_next_sibling();

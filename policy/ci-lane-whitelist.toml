@@ -977,6 +977,27 @@ review_after = "2027-05-27"
 expires = "2027-06-27"
 
 [[lane]]
+id = "pr-gate-queue-admission"
+workflow = ".github/workflows/pr-gate.yml"
+job = "queue-admission"
+display_name = "Queue Admission (observed)"
+kind = "control"
+tier = "advisory"
+default_pr = false
+blocking = false
+runner = "ubuntu_latest"
+base_lem = 1
+owner = "release/ci"
+intent = "Compare each merge group with the live pull request it claims to integrate (#1026)."
+failure_mode = "A merge group is trusted although its content or review state differs from the current pull request head."
+proof_obligation = "Rebuild the merge of the live head into the group's base and require the same tree. Refuse closed, draft or fork pull requests, unresolved review threads, requested changes and unreadable state."
+evidence = ["queue-admission/observation.json", "queue-admission/live-state.json"]
+allowed_triggers = ["merge_group"]
+duplicate_of = []
+review_after = "2027-03-20"
+expires = "2027-05-07"
+
+[[lane]]
 id = "pr-gate-docs"
 workflow = ".github/workflows/pr-gate.yml"
 job = "docs-gate"
