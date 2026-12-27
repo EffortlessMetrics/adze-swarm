@@ -215,9 +215,10 @@ pub fn validate(grammar: &crate::Grammar) -> Result<(), OptionalOriginError> {
         let valid = grammar.rules.get(helper).is_some_and(|rules| {
             rules.len() == 2
                 && origin.present_alternative != origin.empty_alternative
-                && rules
-                    .get(origin.present_alternative)
-                    .is_some_and(|rule| rule.rhs == [origin.present.clone()])
+                && rules.get(origin.present_alternative).is_some_and(|rule| {
+                    matches!(rule.rhs.as_slice(), [item]
+                        if crate::symbol_walk::same_tree(item, &origin.present))
+                })
                 && rules
                     .get(origin.empty_alternative)
                     .is_some_and(|rule| rule.rhs.is_empty() || rule.rhs == [Symbol::Epsilon])

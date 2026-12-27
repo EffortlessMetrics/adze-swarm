@@ -1,6 +1,20 @@
 # Adze-swarm forge endpoint audit
 
-Status: current audit
+**Historical audit.** The standby decision, work order, check names and
+commit references below describe earlier handoffs in 2026.
+The [retired goal model](../reference/SPEC_SYSTEM.md#retired-active-goal-model)
+explains why its manifest and checker no longer exist.
+
+Choose work from the [0.10.0 roadmap](https://github.com/EffortlessMetrics/adze-swarm/issues/853)
+and check [open pull requests](https://github.com/EffortlessMetrics/adze-swarm/pulls)
+for overlapping changes. Follow the
+[candidate receipt plan](../release/candidate-receipt-plan-0.10.0.md)
+for current proof. Only a separate [maintainer decision](https://github.com/EffortlessMetrics/adze-swarm/issues/325)
+can authorize public promotion.
+
+<details>
+<summary>Earlier forge assessment, decisions and receipts</summary>
+
 Owner: repo governance
 Updated: 2026-06-05
 Scope: `EffortlessMetrics/adze-swarm` development/proof forge endpoint
@@ -551,3 +565,5 @@ release work remains blocked on explicit authorization tracked by #325, whose
 latest packet records current swarm/public commits, current drift, a missing
 `adze-cli` crates.io metadata receipt, #652 Product Proof, and post-merge main
 CI Policy receipts.
+
+</details>

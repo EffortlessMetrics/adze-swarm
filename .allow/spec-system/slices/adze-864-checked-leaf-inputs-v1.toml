@@ -1,0 +1,37 @@
+schema_version = "2.0"
+id = "adze.slice.864.checked-leaf-inputs.v1"
+generation = 1
+source_issue = "issue:864"
+design_reference = "ADZE-SPEC-0004#fallible-typed-extraction"
+change_class = "behavior_change"
+claim_boundary = "Refuse missing WithLeaf transforms and undecodable present token bytes on checked extraction. Preserve the selected token span, including trailing extras, before invoking ordinary and fallible converters."
+non_goals = ["No change to downstream trait defaults, direct infallible String, WithLeaf or primitive adapters, user closures, syntax, dispatch or support classification."]
+return_conditions = ["Run the generated Rust and both C extraction consumers on changes to token trimming, macro-generated adapters or open Extract dispatch."]
+owned_seams = [
+    "macro/tests/extraction_depth_backends.rs",
+    "macro/tests/fixtures/depth_backends/lib.rs",
+]
+shared_seams = [
+    ".allow/spec-system/slices/adze-864-primitive-conversion-v1.toml",
+    "runtime/tests/fallible_transforms.rs",
+    "runtime/src/lib.rs",
+    "docs/reference/api.md",
+]
+forbidden_seams = ["macro/src", "tool/src", "glr-core", "ir", "tablegen", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0004#fallible-typed-extraction"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0003#parse-document-diagnostics"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

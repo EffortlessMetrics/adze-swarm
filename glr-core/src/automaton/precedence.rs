@@ -222,25 +222,39 @@ pub(super) fn decide_with_precedence(
     }
 }
 
-#[inline]
-pub(super) fn decide_reduce_reduce(a: u16, b: u16, prec: &PrecTables) -> Option<u16> {
-    let pa = prec
-        .rule_prec
-        .get(a as usize)
-        .and_then(|r| r.prec)
-        .unwrap_or(0);
-    let pb = prec
-        .rule_prec
-        .get(b as usize)
-        .and_then(|r| r.prec)
-        .unwrap_or(0);
-    if pa > pb {
-        Some(a)
-    } else if pb > pa {
-        Some(b)
-    } else {
-        None
+/// Any tie leaves this cell unresolved. Comparing only the running
+/// winner misses a lower tie when a stronger rule appears between its
+/// two members. Rule order can change when normalization emits helpers.
+pub(super) fn decide_reduce_reduce(
+    reductions: impl IntoIterator<Item = u16>,
+    prec: &PrecTables,
+) -> Option<u16> {
+    let mut ranked = reductions.into_iter().map(|id| {
+        let level = prec
+            .rule_prec
+            .get(usize::from(id))
+            .and_then(|r| r.prec)
+            .unwrap_or(0);
+        (level, id)
+    });
+    let first = ranked.next()?;
+    let Some(second) = ranked.next() else {
+        return Some(first.1);
+    };
+    if first.0 == second.0 {
+        return None;
     }
+    // The common one- and two-reduction cells need no allocation.
+    let mut best = first.max(second);
+    let mut seen = std::collections::BTreeSet::new();
+    for candidate in ranked {
+        let level = candidate.0;
+        if level == first.0 || level == second.0 || !seen.insert(level) {
+            return None;
+        }
+        best = best.max(candidate);
+    }
+    Some(best.1)
 }
 
 #[cfg(test)]
@@ -398,26 +412,49 @@ mod tests {
     #[test]
     fn decide_reduce_reduce_higher_a_wins() {
         let prec = tables_for_decision(vec![(3, Assoc::Left), (1, Assoc::Left)], vec![]);
-        assert_eq!(decide_reduce_reduce(0, 1, &prec), Some(0));
+        assert_eq!(decide_reduce_reduce([0, 1], &prec), Some(0));
     }
 
     #[test]
     fn decide_reduce_reduce_higher_b_wins() {
         let prec = tables_for_decision(vec![(1, Assoc::Left), (3, Assoc::Left)], vec![]);
-        assert_eq!(decide_reduce_reduce(0, 1, &prec), Some(1));
+        assert_eq!(decide_reduce_reduce([0, 1], &prec), Some(1));
     }
 
     #[test]
     fn decide_reduce_reduce_equal_preserves_conflict() {
         let prec = tables_for_decision(vec![(2, Assoc::Left), (2, Assoc::Left)], vec![]);
-        assert_eq!(decide_reduce_reduce(0, 1, &prec), None);
+        assert_eq!(decide_reduce_reduce([0, 1], &prec), None);
     }
 
     #[test]
     fn decide_reduce_reduce_out_of_bounds_preserves_conflict() {
         // Both ids out of range -> both default precs are 0 -> tie -> no resolution.
         let prec = tables_for_decision(vec![], vec![]);
-        assert_eq!(decide_reduce_reduce(7, 4, &prec), None);
+        assert_eq!(decide_reduce_reduce([7, 4], &prec), None);
+    }
+
+    #[test]
+    fn signed_reduce_precedence_preserves_every_tie_regardless_of_order() {
+        let prec = tables_for_decision(
+            [-3, 2, -3, 0, 1].map(|level| (level, Assoc::Left)).to_vec(),
+            vec![],
+        );
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            assert_eq!(decide_reduce_reduce(order, &prec), None);
+            assert_eq!(
+                decide_reduce_reduce(order.map(|id| if id == 2 { 3 } else { id }), &prec),
+                Some(1)
+            );
+        }
+        assert_eq!(decide_reduce_reduce([1, 3, 0, 4, 2], &prec), None);
     }
 
     // ---- build_prec_tables --------------------------------------------

@@ -740,7 +740,7 @@ mod tests {
     #[test]
     fn classify_areas_treats_goal_manifests_as_docs() {
         let files = vec![
-            ".adze/goals/active.toml".to_string(),
+            ".adze/goals/adze-0.10-core-product-completion.toml".to_string(),
             ".adze/goals/archive/2026-05-16-0.9-contract-convergence.toml".to_string(),
         ];
         let areas = classify_areas(&files);

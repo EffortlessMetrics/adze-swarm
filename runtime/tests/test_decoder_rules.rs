@@ -18,7 +18,15 @@ fn test_decoder_reconstructs_rules() {
 
     let decoded = decoder::decode_grammar(lang);
 
-    // Compare rules including RHS sequences and precedence metadata
+    // This fixture has a sparse nonterminal ID outside the column domain.
+    // Check its alias after column decoding as well as the complete RHSs.
+    let expr = adze_ir::SymbolId(10);
+    assert!(u32::from(expr.0) >= lang.symbol_count);
+    let table = decoder::decode_parse_table(lang);
+    assert_eq!(table.alias_sequences[0][0], Some(expr));
+    assert_eq!(table.alias_sequences[0][2], Some(expr));
+
+    // Compare all RHS sequences in the public grammar namespace.
     let mut original_rules: Vec<_> = grammar
         .rules
         .values()

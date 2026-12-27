@@ -1,9 +1,116 @@
-# Public API snapshots (`adze`, #1072)
+# Public API snapshots and release inventory (#1072)
 
-Each file records the documented public API of `adze` for one Cargo feature
-profile. The tool runs rustdoc on the runtime library with a locked dependency
-graph. It uses the host platform of the pinned nightly, independently of the
-workspace's stable toolchain.
+The six `adze-*.json` files record the documented public runtime API for
+individual Cargo profiles. The [release index](release-index.json) also
+covers the other release libraries and hidden public items. Both commands
+use locked dependencies and the host of the pinned nightly.
+
+## Check release packages
+
+Install the [pinned compiler](#check-a-profile), then run the comparison
+from the workspace root. To see a full diff, generate a separate copy.
+
+```bash
+cargo xtask api-inventory --check
+cargo xtask api-inventory --output target/release-index.json
+git diff --no-index docs/status/api-snapshot/release-index.json target/release-index.json
+```
+
+The last command returns 1 for differences. Review both additions and
+removals, check the affected consumers and update the disposition of each
+changed path. To replace the reviewed baseline, run `cargo xtask api-inventory`
+without arguments and repeat the read-only check. Keep the six documented
+comparisons separate. Each compiler invocation uses its own output directory.
+When comparing worktrees, give each one separate Cargo target and build
+directories too.
+
+### Which packages and profiles run
+
+The current [release graph](../../../policy/release-graph.toml) selects
+12 packages. The tool rejects a stale graph. Eleven packages supply a
+library, including the procedural macro. `adze-cli` has a binary named
+`adze` and no library. Check its commands through the CLI reference and
+the executable journeys. A binary has no Rust item count here.
+
+The index contains 18 library selections.
+
+* Compile the runtime in each of the [six profiles](#profiles) and
+  independently with `--no-default-features --features pure-rust,glr,serialization,ts-compat,query`.
+  The latter records the document query surface. It shares the native GLR
+  facade decisions for the pure-Rust node aliases.
+* Compile the other ten libraries with their individual manifest defaults.
+  Compile `adze-macro` again with `--features pure-rust`.
+
+Each selection records the actual Cargo feature set alongside the requested
+arguments. Before reading the fresh rustdoc file the extractor checks the
+package ID, manifest, source file, target kind and crate types, output path
+and unique artifact. It checks the library name, version, public visibility
+and rustdoc format. The committed host is `x86_64-unknown-linux-gnu`. Other
+targets and unselected feature combinations need their own comparisons.
+
+### How to read a change
+
+In `packages.PACKAGE.items`, a comma-separated key lists every selection
+exposing an identical row. A row records the present and desired class,
+owner and matched rule, followed by the item path and compiler facts.
+`item_count` counts rows for that selection. An alias and its local
+definition have separate rows. A local trait implementation can appear
+under both a trait and a type. Hidden markers on individual declarations
+and implementations describe the compiler attribute at that location.
+Children may inherit the enclosing module's documentation visibility.
+
+The [runtime facade](../../../policy/api-facade.toml) owns documented
+runtime paths. [Additional rules](../../../policy/release-api.toml)
+distinguish hidden extraction hooks and classify the other libraries by
+their most specific matching path. Hidden local re-exports without a more
+specific rule inherit the resolved target's class. New signatures still
+change the baseline under an existing rule. An unclassified runtime path,
+a duplicate or an unused additional rule fails generation.
+
+Review explicit local trait implementations and associated bindings,
+named and glob re-exports, field and variant order, type references,
+`repr`, `non_exhaustive`, `must_use` and deprecation changes. This
+comparison excludes private code, inferred auto-trait and compiler
+blanket implementations, prose documentation, method bodies and CLI
+behavior. It cannot establish source compatibility, runtime semantics,
+platform coverage or support tiers on its own.
+
+### Exercise the extractor
+
+```bash
+cargo test --locked -p xtask --bin xtask -- release_api::
+cargo test --locked -p xtask --bin xtask -- --ignored --exact release_api::tests::isolated_compiler_mutations
+```
+
+The second command runs the opt-in pinned compiler test. It changes a
+temporary package's exported paths, associated type, visibility, attributes,
+field type, traits and a feature-gated function. A private rename leaves
+the inventory unchanged. A public compilation error must fail extraction
+even after a successful run.
+
+### Check a standalone consumer
+
+Prepare the Cargo cache for the host, then run the following command with
+a temporary directory outside the repository.
+
+```bash
+cargo test --locked -p xtask --test api_consumer -- --ignored --exact isolated_generated_consumer --nocapture
+```
+
+The [test](../../../xtask/tests/api_consumer.rs) copies the downstream demo's
+grammar and build script into an independent Cargo root. Its only direct
+dependencies are the current source paths for `adze` and `adze-tool`.
+Cargo resolves a fresh offline lockfile once. The test builds both default
+and native GLR with that lock, checks the runtime features Cargo reports,
+and runs each [application](../../../xtask/tests/api_consumer/app.rs).
+Check that the test reports a passing application for each profile.
+
+The checks cover the open `Extract` default, a fallible override, typed
+and document results, exact conversion spans and caller names that shadow
+`Result` and `Vec`. The GLR feature selection tests compilation and use
+of that public API. The arithmetic grammar has a deterministic parse.
+Engine execution, the [preserved consumer upgrade](../../how-to/upgrade-a-parser.md#3-reproduce-the-checked-example)
+and installation from archives require separate proof.
 
 ## Check a profile
 
@@ -98,10 +205,12 @@ cargo run --locked -q -p xtask -- api-snapshot --all-profiles --check
 cargo check --locked -p adze --lib --no-default-features
 ```
 
-The first command runs rustdoc separately for each profile. It prints the item count
-for each match and continues after a difference or an extraction error.
-The command exits unsuccessfully if any profile fails. Review the listed
-profiles and the individual errors above the summary.
+The first command starts with the [facade classification](#classify-the-facade)
+of the checked-in files. It then runs rustdoc separately for each profile,
+prints the item count for each match and continues after a difference or
+an extraction error. The command exits unsuccessfully if the classification
+or any profile fails. Review the listed checks and the individual errors
+above the summary.
 
 The second command compiles the compatibility module used when the
 runtime has no backend features. Checking the library alone matters
@@ -167,10 +276,92 @@ Within each profile, all re-export lines stayed the same. The changes fall into 
   `RecursionLimit { depth, limit }` variant to the non-exhaustive
   `ParseErrorReason`.
 
+The four pure-Rust profiles later gained two root re-export lines each,
+`adze::ParsedNode` and `adze::ParsedNodeBuilder`. They give handwritten
+`Extract` implementations a [node path outside `pure_parser`](../API_STABILITY.md#feature-gated-re-exports).
+The two backend profiles stayed at 1,254 lines at that point.
+
+The standard and c2rust profiles now also include the generated C helpers
+`adze::__private::extract_field_c_try` and `adze::__private::parse_generated`.
+Both are [macro-only](../../../policy/api-facade.toml) across the crate
+boundary. Generated parsers use them for fallible extraction and parsing.
+After the visibility change below, each backend snapshot has 1,227 items.
+
+### Hidden runtime helpers
+
+The first visibility change under #871 hides `adze::optimizations` from
+rustdoc. Each documented profile loses the same 29 lines. The release
+inventory keeps 34 rows across all seven runtime selections. Only the
+module gains the `hidden-` marker. The classifier looks up the enclosing
+module in each selection so a public re-export elsewhere still needs its
+own facade review. See the [signature review](../API_SURFACE_0.10.0.md#optimization-helper-visibility)
+and [upgrade note](../../how-to/upgrade-a-parser.md#runtime-optimization-helpers).
+
 These files cover the documented runtime API. The
 [package inventory](../API_SURFACE_0.10.0.md) has a separate source and
 scope. The [stability matrix](../API_STABILITY.md) and
 [support tiers](../SUPPORT_TIERS.md) still govern the corresponding claims.
+
+## Classify the facade
+
+[`policy/api-facade.toml`](../../../policy/api-facade.toml) gives every line
+of the six files a class, a desired 0.10.0 disposition and an owning issue.
+The check reads the checked-in files and needs no nightly compiler.
+
+```bash
+cargo xtask api-snapshot --classification
+cargo test --locked -p xtask --test api_facade
+```
+
+The command prints the line count of each class for each profile. It fails
+for a public path with no entry and for an entry that decides no line in
+any profile. An entry covers its path and everything below it unless a
+longer entry covers the item. The entry for the crate root covers root
+lines alone, so a new root module or re-export needs its own entry in the
+same change that adds it to a snapshot.
+
+Each file must declare the profile selected by its filename. The checker
+rejects duplicate profiles. A rule with a `profiles` list applies only to
+those profiles. Elsewhere, the closest matching parent applies. For example,
+the four pure-Rust profiles expose `adze::ParsedNode` and
+`adze::ParsedNodeBuilder`. In the two backend-only profiles those root
+aliases are absent. Their engine definitions inherit the macro-only
+`pure_parser` classification.
+
+Each profile listed in a rule must contain that exact path. The
+`reexport_target` entries check both links from a root alias through
+`pure_parser` to its definition. Removing or redirecting either link in
+one profile fails even if the other profiles are unchanged. Repeated
+item lines fail before counting or snapshot comparison. Different items
+such as a field and a method can still share a path.
+
+| `class` | Exposure today | Allowed `desired` |
+| --- | --- | --- |
+| `intended` | A published entry point that users are expected to name | `intended` |
+| `experimental` | Deliberately reachable experimentation | `intended`, `experimental`, `not-public` |
+| `compat` | Kept so existing source and C-shaped layouts keep working | `compat`, `not-public` |
+| `macro-only` | Public because generated code names it across the crate boundary | `macro-only` |
+| `accidental` | Reachable with no user contract and no expected caller | `intended`, `experimental`, `macro-only`, `not-public` |
+
+`desired` records a reviewed proposal for the [0.10.0 facade](https://github.com/EffortlessMetrics/adze-swarm/issues/871).
+An entry changes no visibility, promotes no support tier and makes no
+item Stable. The owning issue decides each move. Entries with a class
+other than `intended` carry a note with the reason.
+
+An intended item must not name a type outside the intended facade in
+its signature. A user who names the item would then have to name that
+type too. The check reads the crate-local definition paths in each
+intended line. It fails for a named type of another class unless a
+`[[signature_exception]]` entry covers the pair with an owning issue and
+a note. An exception that excuses nothing also fails. The current entries
+record existing cases, such as error reporting taking the GLR engine type. Types from other crates and re-export targets
+stay outside this check.
+
+The manifest separates `macro-only` from `accidental`. The
+[package inventory](../API_SURFACE_0.10.0.md#31-class-definitions-applied-identically-to-every-package)
+counted both as accidental, and it counted names once where these files
+count every member line. The two sets of counts are therefore not comparable.
+Hidden items stay outside the snapshots and outside this manifest.
 
 ## Historical `tree-sitter-standard` baseline
 

@@ -21,8 +21,7 @@
 #![cfg(feature = "pure-rust")]
 
 use adze::errors::{ParseError, ParseErrorReason};
-use adze::pure_parser::{ParsedNode, ParsedNodeBuilder};
-use adze::{Extract, ExtractDefault, WithTryLeaf};
+use adze::{Extract, ExtractDefault, ParsedNode, ParsedNodeBuilder, WithTryLeaf};
 
 /// A type declared outside `adze`, exactly like a downstream user's type.
 struct FallibleLeaf;

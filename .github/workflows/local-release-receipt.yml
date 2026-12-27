@@ -247,8 +247,9 @@ jobs:
             ${{ steps.starter.outputs.parent }}/packages/preparation.json
             ${{ steps.starter.outputs.parent }}/check/rehearsal.json
             ${{ steps.starter.outputs.parent }}/packages/seed/Cargo.lock
-            ${{ steps.starter.outputs.parent }}/check/starter λ/calc/Cargo.lock
-            ${{ steps.starter.outputs.parent }}/check/starter λ/calc/Cargo.toml
+            ${{ steps.starter.outputs.parent }}/check/starter λ's/Cargo.toml
+            ${{ steps.starter.outputs.parent }}/check/starter λ's/calc/Cargo.lock
+            ${{ steps.starter.outputs.parent }}/check/starter λ's/calc/Cargo.toml
             ${{ steps.starter.outputs.parent }}/check/*.rs
             ${{ steps.starter.outputs.parent }}/check/*.txt
             ${{ steps.starter.outputs.parent }}/check/*/command.json

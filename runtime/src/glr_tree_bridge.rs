@@ -417,8 +417,8 @@ mod tests {
                 byte_range: 0..10,
             },
             vec![
-                crate::subtree::ChildEdge {
-                    subtree: Arc::new(Subtree::new(
+                crate::subtree::ChildEdge::new(
+                    Arc::new(Subtree::new(
                         SubtreeNode {
                             symbol_id: SymbolId(2),
                             is_error: false,
@@ -426,10 +426,10 @@ mod tests {
                         },
                         vec![],
                     )),
-                    field_id: 0, // Field "left"
-                },
-                crate::subtree::ChildEdge {
-                    subtree: Arc::new(Subtree::new(
+                    0, // Field "left"
+                ),
+                crate::subtree::ChildEdge::new(
+                    Arc::new(Subtree::new(
                         SubtreeNode {
                             symbol_id: SymbolId(3),
                             is_error: false,
@@ -437,8 +437,8 @@ mod tests {
                         },
                         vec![],
                     )),
-                    field_id: 1, // Field "right"
-                },
+                    1, // Field "right"
+                ),
             ],
         ));
 

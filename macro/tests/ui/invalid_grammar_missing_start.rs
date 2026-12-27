@@ -1,14 +1,11 @@
-//! Test case: Grammar without a start symbol should fail
+use adze_macro as adze;
 
-#[adze::grammar("test")]
-pub struct Grammar {
-    // Missing #[adze::language] attribute
-    pub expr: Expr,
-}
-
-pub enum Expr {
-    Number(String),
-    Add(Box<Expr>, Box<Expr>),
+#[adze::grammar("policy")]
+mod policy {
+    pub struct Decision {
+        #[adze::leaf(text = "go")]
+        token: (),
+    }
 }
 
 fn main() {}

@@ -471,7 +471,7 @@ impl IncrementalGLRParser {
         self.previous_forest = None;
         self.layout = None;
         let forest = self.parse_fresh(tokens)?;
-        self.layout = terminal_layout(&forest, tokens);
+        self.layout = terminal_layout(&forest, tokens, &self.table);
         self.previous_forest = Some(Arc::clone(&forest));
         Ok(forest)
     }
@@ -566,12 +566,42 @@ impl IncrementalGLRParser {
 fn terminal_layout(
     forest: &ForestNode,
     tokens: &[GLRToken],
+    table: &ParseTable,
 ) -> Option<Vec<(SymbolId, Range<usize>)>> {
     let mut layout = Vec::with_capacity(tokens.len());
+    let empty_rules = std::cell::OnceCell::new();
     let mut stack = vec![forest];
     while let Some(node) = stack.pop() {
-        let children = &node.alternatives.first()?.children;
+        let selected = node.alternatives.first()?;
+        let children = &selected.children;
         if children.is_empty() {
+            // Empty reductions are leaves too. They occupy no token slot
+            // and occur at the next lookahead (or EOF). A zero-width
+            // terminal still has a slot and must pass the full check below.
+            let index = layout.len();
+            if node.token_range == (index..index) {
+                let position = tokens.get(index).map_or_else(
+                    || tokens.last().map_or(0, |t| t.end_byte),
+                    |next| next.start_byte,
+                );
+                if node.byte_range != (position..position)
+                    || selected.subtree.node.is_error
+                    || table.is_terminal(node.symbol)
+                    || !empty_rules
+                        .get_or_init(|| {
+                            table
+                                .rules
+                                .iter()
+                                .filter(|rule| rule.rhs_len == 0)
+                                .map(|rule| rule.lhs)
+                                .collect::<HashSet<_>>()
+                        })
+                        .contains(&node.symbol)
+                {
+                    return None;
+                }
+                continue;
+            }
             let token = tokens.get(layout.len())?;
             if node.symbol != token.symbol
                 || node.byte_range != (token.start_byte..token.end_byte)

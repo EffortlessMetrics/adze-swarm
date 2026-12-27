@@ -42,15 +42,35 @@ can still prevent the group from merging after the PR checks pass.
 
 ### Receipts — `policy/no-panic-allowlist.toml`
 
-Exceptions are recorded per call shape. Identity is
-`(path, family, kind, container, callee, receiver_fingerprint)`. Line numbers can change. Every identity field must match, including the
-presence or absence of a receiver fingerprint.
+A receipt identifies one occurrence in one source file. Its identity includes
+the path, panic family, kind of call, enclosing container, callee and both
+optional fingerprints. Line and column changes leave the identity intact.
 
-The fingerprint uses the receiver's Rust tokens. Formatting between tokens
-can change, while spaces inside string literals remain significant. For
-expressions longer than 80 characters or containing control characters,
-the checker writes `sha256:` followed by the digest of the complete token
-text. Re-propose and review any old truncated fingerprint before reuse.
+- `receiver_fingerprint` records the receiver of a method or indexed expression.
+- `call_fingerprint` records the complete tokens of a macro, qualified call,
+  index, slice or method with arguments or explicit generic parameters.
+  A plain `x.unwrap()` needs only its receiver and method name.
+
+Both use the Rust token printer. Formatting between tokens can change, while
+spaces inside string literals remain significant. For expressions longer
+than 80 characters or containing control characters, the checker writes
+`sha256:` followed by the digest of the complete token text. An absent
+fingerprint matches only another absent fingerprint.
+
+A changed call leaves its previous receipt stale. When the full selector
+matches multiple occurrences in one file, the checker reports each occurrence
+as unreceipted and includes `selector_occurrences` in the JSON findings.
+The proposal command skips those calls. The replay command also checks the
+whole file before it can associate a receipt with a reported location.
+Make the calls distinguishable or remove the panic before proposing an
+exception. The separate per-file and per-family ceiling still counts all
+unreceipted production findings.
+
+An executed panic header can identify the exact column of two nested
+indexes. In that case the replay lists both candidates without assigning
+a receipt. The scanner also requires each source path to round-trip through
+its UTF-8 spelling with slash separators. For example, a literal backslash
+in a Unix filename fails scan integrity because it can alias another file.
 
 The checker rejects duplicate or blank receipt IDs, unknown classifications,
 and missing review details. Replace the generated owner and explanation
@@ -184,6 +204,19 @@ Production prefixes come from published packages marked `production_use` in
 `policy/package-boundary.toml`. The production file count uses paths. It
 excludes `tests/`, `benches/`, `examples/`, `tests.rs`, `*_test.rs` and
 `*_tests.rs`. Files outside the published prefixes stay `out_of_scope`.
+A package nested below a production package, such as `runtime/fuzz`, has its
+own `Cargo.toml`. Its files stay `out_of_scope` unless the ledger marks that
+nested path as a published production package too.
+
+The checker reads the arguments of function-like macros as ordinary Rust
+where they parse that way. It first tries a comma-separated expression list
+(`format!`, `assert_eq!`, `write!`), then statements (`vec![value; len]`,
+`thread_local!`), and otherwise keeps each top-level `,` or `;` segment that
+is an expression (`matches!(value, Pattern if guard)`). A call such as
+`println!("{}", items[0])` therefore counts in the enclosing function. The
+checker skips `quote!`, `quote_spanned!`, `parse_quote!`,
+`parse_quote_spanned!`, `stringify!` and `macro_rules!` bodies, because
+those tokens are not evaluated at the call site.
 
 Within a production file, the checker marks findings as `test_only` when
 `#![cfg(test)]` gates the file or an enclosing item requires `test`. This
@@ -217,6 +250,53 @@ types or prove that replacing any particular call with `?` would compile.
 The mode is chosen via `--mode` on the command line. `just policy-no-panic`
 defaults to `blocking-ceiling`.
 
+## Linking an executed panic to the ledgers
+
+The scan is static. When a replay, fuzz or test run does panic, pass its log
+to the classifier.
+
+```bash
+cargo run -q -p xtask -- no-panic-classify-log "$work/campaign/replay.log"
+```
+
+It reads each `panicked at path:line:column` report, scans that source file
+and writes `target/policy/no-panic-sites.json`. Use a separate input file.
+The classifier clears the previous output before reading a new log.
+Each distinct location has its count, scope, matching findings and one
+ledger state. Site columns use the compiler's one-based display positions.
+The nested findings keep the scanner's one-based character positions.
+Tabs, combining marks and wide characters can make those numbers differ.
+The classifier matches at the reported position and uses the same package
+and conditional compilation boundaries as the scanner. For example, a
+receipt for an adjacent `unwrap` cannot cover a failed assertion.
+Several indexes in one expression can start at the same column. When the
+log cannot identify which operation failed, the report lists the candidates
+and leaves the receipt unset. The static scan still checks each operation.
+Invalid UTF-8 in a panic header makes that report malformed. The classifier
+accepts Windows separators on Unix only when the path with literal
+backslashes can be ruled out.
+
+| State | Meaning |
+| --- | --- |
+| `receipted` | A reviewed exception in the allowlist covers this call. |
+| `ambiguous_location` | Multiple findings share a position. No individual receipt or debt can be inferred. |
+| `ceiling_debt` | An unreceipted production finding counted by the ceiling. |
+| `advisory` | A finding in test-only or development-only code. |
+| `unscanned_family` | No finding at that position, as can happen with `assert!` or overflow. |
+| `external` | A Rust standard-library source path or a package in the Cargo registry or Git checkout layout under `.cargo` or the current `CARGO_HOME`. Read the backtrace for the caller. |
+| `unresolved_source` | A missing or invalid location, a parent traversal, a symlink or an absolute path from another checkout. |
+
+The command fails when any location is in published production code. A
+receipt or a ceiling row records known debt and does not excuse a panic that
+executed. Repair the call and keep the input as a regression test
+(#879). The command also fails on `unresolved_source`, because a log from
+another revision or another checkout root cannot be classified. Run the
+classifier in the checkout that produced the log. An incomplete panic header
+also fails and increments `malformed_reports`, even alongside valid locations.
+The total `panic_reports` includes those malformed reports. A log without panic reports exits 0
+and says so. That is no evidence that the run completed or was clean, so
+check the runner's own result first.
+
 ## Coverage limits
 
 The gate proves the scanned classes did not regress against the audited
@@ -237,8 +317,13 @@ ceiling. It does not prove panic-freedom. Known limits:
   alone does not change scope. This can overcount test code.
 - **Source boundaries.** The checker scans each file independently. It does
   not follow out-of-line module declarations or `include!` calls, expand
-  macros, follow symlinks, or inspect generated code under `target/`. Each
+  macros, follow symlinks, or inspect generated code under `target/`. Macro
+  arguments are read only where they parse as Rust expressions or
+  statements. Arguments in a macro's own grammar, the code a macro expands
+  to and quoted tokens for generated code are not scanned. Each
   source file takes its own path and gates. A `build.rs` under a production
   prefix counts as production by default.
 - **Static only.** Passing this gate is not runtime evidence. Scoped executed
   evidence is tracked separately (#879/#1071).
+  [The classifier](#linking-an-executed-panic-to-the-ledgers) connects a
+  panic from such a run to this ledger.

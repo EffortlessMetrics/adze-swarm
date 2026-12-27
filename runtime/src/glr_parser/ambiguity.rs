@@ -63,17 +63,31 @@ pub(super) struct SelectedCompleteStack {
 /// A comparison only needs the prefix through the first difference.
 fn selection_entries(node: &Subtree) -> impl Iterator<Item = SelectionEntry> + '_ {
     enum Step<'a> {
-        Edge(u16),
+        Edge(&'a crate::subtree::ChildEdge),
         Node(&'a Subtree),
     }
     let mut pending = vec![Step::Node(node)];
+    // Compare display aliases only after the complete structural prefix.
+    // Equivalent syntax can result from two different aliased reductions.
+    // Public IDs and preorder edge positions are stable across rule order.
+    let mut aliases = std::collections::VecDeque::new();
+    let mut position = 0;
     std::iter::from_fn(move || {
-        Some(match pending.pop()? {
-            Step::Edge(field_id) => (usize::MAX, usize::MAX, field_id, 0, 0),
+        let Some(step) = pending.pop() else {
+            return aliases.pop_front();
+        };
+        Some(match step {
+            Step::Edge(edge) => {
+                if let Some(alias) = edge.display_alias() {
+                    aliases.push_back((usize::MAX, position, alias.0, 2, 0));
+                }
+                position += 1;
+                (usize::MAX, usize::MAX, edge.field_id, 0, 0)
+            }
             Step::Node(current) => {
                 for edge in current.children.iter().rev() {
                     pending.push(Step::Node(&edge.subtree));
-                    pending.push(Step::Edge(edge.field_id));
+                    pending.push(Step::Edge(edge));
                 }
                 (
                     current.node.byte_range.start,

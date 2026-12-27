@@ -1,13 +1,10 @@
 //! Gate B consumer equivalence oracle.
 //!
-//! One source is read through three public surfaces — generated typed
-//! `parse`, generated `parse_document`, and the document query matcher —
-//! and the node-types `children` facts consumed by the document must
-//! agree with the emitted node-types JSON for the same language.
-//! Stacking note: the `children`/`subtypes` emission this consumes is
-//! also carried by PR #1302 (`swarm/next-compiler-13`); when this branch
-//! is stacked on that PR, keep its producer hunk and retain only the
-//! document/query consumers here.
+//! The generated cases compare annotated fields across the checked query,
+//! typed CST, document and compatibility APIs. The builder independently
+//! checks its emitted JSON against the same source expectations.
+//! The two original arithmetic controls use a synthesized query grammar
+//! and a hand-built compatibility language respectively.
 
 #![cfg(all(test, feature = "pure-rust", feature = "ts-compat", feature = "query"))]
 
@@ -15,6 +12,11 @@ use adze::parser_v4::Parser as CoreParser;
 use adze::query::matcher_v2::QueryMatcher;
 use adze_example::fielded_precedence_typed_cst_contract::grammar::{self, Expr};
 use std::sync::Arc;
+
+#[path = "../../example/tests/fixtures/annotated_fields.rs"]
+mod expected;
+#[path = "gate_b_node_types_consumers/generated.rs"]
+mod generated;
 
 #[test]
 fn parse_parse_document_and_query_agree_on_one_source() {

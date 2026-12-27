@@ -1,6 +1,5 @@
 use adze_ir::FieldId;
 use indexmap::IndexMap;
-use std::collections::HashMap;
 use std::ffi::{CStr, c_char};
 
 use crate::pure_parser::TSLanguage;
@@ -57,43 +56,6 @@ pub(super) fn decode_rule_fields(lang: &TSLanguage, rule_index: usize) -> Vec<(F
     let start = slices[slice_idx] as usize;
     let len = slices[slice_idx + 1] as usize;
     read_field_entries(lang, start, len, 10_000)
-}
-
-pub(super) fn decode_fields_by_rule(lang: &TSLanguage) -> HashMap<u16, Vec<(FieldId, usize)>> {
-    let mut fields_by_rule = HashMap::new();
-    if lang.field_map_slices.is_null()
-        || lang.field_map_entries.is_null()
-        || lang.production_count == 0
-    {
-        return fields_by_rule;
-    }
-
-    let production_count = lang.production_count as usize;
-    let slice_array_size = production_count.saturating_mul(2);
-    if slice_array_size == 0 || slice_array_size > usize::MAX / 4 {
-        return fields_by_rule;
-    }
-
-    // SAFETY: `lang.field_map_slices` is non-null (branch guard) and
-    // `slice_array_size = production_count * 2`. Bounded by `usize::MAX / 4` check.
-    let slices_array =
-        unsafe { std::slice::from_raw_parts(lang.field_map_slices, slice_array_size) };
-
-    for pid in 0..production_count {
-        let slice_base = pid.saturating_mul(2);
-        if slice_base + 1 >= slices_array.len() {
-            continue;
-        }
-
-        let start = slices_array[slice_base] as usize;
-        let len = slices_array[slice_base + 1] as usize;
-        let entries = read_field_entries(lang, start, len, 1_000);
-        if !entries.is_empty() {
-            fields_by_rule.insert(pid as u16, entries);
-        }
-    }
-
-    fields_by_rule
 }
 
 fn read_field_entries(

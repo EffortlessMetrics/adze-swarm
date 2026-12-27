@@ -1,15 +1,19 @@
-# Non-Publish Preflight Receipts
+# Non-Publish Preflight Receipts for May 29, 2026
 
 Artifact ID: `plans/release-candidate-bundle/non-publish-preflight-receipts.md`
-Status: current receipt
+Status: complete
 Owner: release/product
 Updated: 2026-05-29
 Linked proposal: ../../docs/proposals/ADZE-PROP-0017-release-candidate-bundle.md
 Linked checklist: ../../docs/reference/RELEASE_CANDIDATE_BUNDLE.md
-Linked active goal: ../../.adze/goals/active.toml
+Historical campaign: [release candidate bundle](./closeout.md)
 Release authorization tracker: https://github.com/EffortlessMetrics/adze-swarm/issues/325
 
-## Scope
+## Historical scope
+
+This record covers the May 29 revision only. The
+[0.10.0 candidate plan](../../docs/release/candidate-receipt-plan-0.10.0.md)
+requires fresh evidence for one exact candidate.
 
 These receipts were captured from `EffortlessMetrics/adze-swarm` for the
 release-candidate bundle lane. They are non-publish evidence only.

@@ -1,4 +1,7 @@
 //! Performance optimizations and caching strategies.
+// Keep existing source paths available while removing these implementation
+// helpers from generated documentation for the 0.10.0 facade (#871).
+#![doc(hidden)]
 #![cfg_attr(feature = "strict_docs", allow(missing_docs))]
 
 // Performance optimizations for pure-Rust parser

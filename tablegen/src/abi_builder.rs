@@ -29,6 +29,7 @@ macro_rules! debug_trace {
 // They are declared after `debug_trace!` so the macro is in scope.
 mod code_pieces;
 mod counts;
+mod dense;
 #[cfg(debug_assertions)]
 mod diagnostics;
 mod fields;
@@ -111,7 +112,10 @@ impl<'a> AbiLanguageBuilder<'a> {
     ///
     /// Returns [`crate::TableGenError::InvalidTable`] if the alias row width
     /// or a row start exceeds 65,535 cells, or if a production ID needs
-    /// more than 65,535 metadata slots (including gaps).
+    /// more than 65,535 metadata slots (including gaps). Native table
+    /// counts, columns, field offsets, field counts and child positions are
+    /// checked before emission. Each field must refer to a declared field
+    /// ID and an existing syntax child.
     ///
     /// The generated library exports `tree_sitter_<name>` with C calling
     /// convention. It returns Adze's native `TSLanguage`. Each export must
@@ -123,6 +127,10 @@ impl<'a> AbiLanguageBuilder<'a> {
 
     /// Generate a Rust module with a module-scoped language entry point.
     /// Identically named grammars in separate modules can then coexist.
+    ///
+    /// Without a compressed stream, fully materialized deterministic
+    /// leading states use indexed native actions. The first branching
+    /// state and every state after it keep the ordered pair representation.
     pub fn try_generate_for_module(&self) -> crate::Result<TokenStream> {
         self.generate_language(false)
     }
@@ -158,6 +166,12 @@ impl<'a> AbiLanguageBuilder<'a> {
         // Embedded modules keep Rust symbol mangling to avoid collisions.
         let export = export_symbol.then(|| quote! { #[unsafe(no_mangle)] });
 
+        // Retain the more specific alias diagnostics before general bounds
+        // checks. Validate dimensions before allocating the generated tables.
+        let aliases = self.generate_alias_tables()?;
+        crate::abi_limits::check_native_indices(self.grammar, self.parse_table)?;
+        self.check_rule_binding()?;
+
         // Generate lexer function with symbol mapping
         let lexer_code = crate::lexer_gen::try_generate_lexer_with_table(
             self.grammar,
@@ -171,8 +185,6 @@ impl<'a> AbiLanguageBuilder<'a> {
             self.log_state0_actions();
         }
 
-        // Check the alias layout before the independent u8 syntax RHS limit.
-        let aliases = self.generate_alias_tables()?;
         let counts = self.calculate_counts();
         // Sparse IDs can require more slots than there are syntax rules.
         // The native ABI advertises the same dense allocation in both
@@ -190,17 +202,20 @@ impl<'a> AbiLanguageBuilder<'a> {
         // Generate all static data with deterministic ordering.
         let (symbol_names, symbol_name_ptrs) = self.generate_symbol_names();
         let (field_names, field_name_ptrs) = self.generate_field_names();
-        let symbol_metadata = self.generate_symbol_metadata();
-        let (parse_table_data, small_parse_table_map) = self.generate_parse_tables();
-        let parse_actions = self.generate_parse_actions()?;
+        let symbol_metadata = self.generate_symbol_metadata()?;
+        let native = self.generate_parse_actions(!export_symbol)?;
+        let (parse_table_data, small_parse_table_map) =
+            self.generate_small_tables(native.states)?;
+        let parse_actions = native.records;
+        let dense_cells = native.cells;
         let lex_modes = self.generate_lex_modes();
-        let (field_map_slices, field_map_entries) = self.generate_field_maps();
+        let (field_map_slices, field_map_entries) = self.generate_field_maps()?;
         let public_symbol_map = self.generate_public_symbol_map();
         let primary_state_ids = self.generate_primary_state_ids();
         let production_id_map = self.generate_production_id_map();
         let production_lhs_index = self.generate_production_lhs_index()?;
         let ts_rules = self.generate_ts_rules()?;
-        let variant_symbol_map = self.generate_variant_symbol_map();
+        let variant_symbol_map = self.generate_variant_symbol_map()?;
 
         // Build conditional fragments via the SRP-decomposed helpers.
         let (external_scanner_code, external_scanner_struct) = self.build_external_scanner_pieces();
@@ -217,7 +232,8 @@ impl<'a> AbiLanguageBuilder<'a> {
         let token_count = counts.token_count;
         let external_token_count = counts.external_token_count;
         let state_count = counts.state_count;
-        let large_state_count = counts.large_state_count;
+        let large_state_count = u32::try_from(native.states)
+            .map_err(|_| crate::TableGenError::InvalidInput("large state count overflow"))?;
         let production_id_count = counts.production_id_count;
         let field_count = counts.field_count;
         let max_alias_sequence_length = aliases.stride;
@@ -254,7 +270,7 @@ impl<'a> AbiLanguageBuilder<'a> {
             static SYMBOL_METADATA: &[u8] = &[#(#symbol_metadata),*];
 
             // Parse table (for large states - empty if all states are compressed)
-            static PARSE_TABLE: &[u16] = &[];
+            static PARSE_TABLE: &[u16] = &[#(#dense_cells),*];
 
             // Small parse table (compressed states data)
             pub static SMALL_PARSE_TABLE: &[u16] = &[#(#parse_table_data),*];
@@ -360,7 +376,6 @@ pub(super) struct LanguageCounts {
     pub(super) token_count: u32,
     pub(super) external_token_count: u32,
     pub(super) state_count: u32,
-    pub(super) large_state_count: u32,
     pub(super) production_id_count: u32,
     pub(super) field_count: u32,
 }
@@ -373,6 +388,800 @@ mod tests {
 
     fn token_stream_u16(token: &TokenStream) -> u16 {
         token.to_string().trim_end_matches("u16").parse().unwrap()
+    }
+
+    fn assert_invalid<T>(result: crate::Result<T>, expected: &str) -> String {
+        match result {
+            Err(crate::TableGenError::InvalidTable(message)) => {
+                assert!(message.contains(expected), "{message}");
+                message
+            }
+            Err(error) => panic!("expected InvalidTable containing {expected}, got {error}"),
+            Ok(_) => panic!("expected InvalidTable containing {expected}, got success"),
+        }
+    }
+
+    fn alternative_rows() -> (Grammar, ParseTable) {
+        let grammar = adze_ir::builder::GrammarBuilder::new("ordered_alternatives")
+            .token("a", "a")
+            .token("b", "b")
+            .rule("root", vec!["a"])
+            .rule("root", vec!["b"])
+            .start("root")
+            .build();
+        let sets = adze_glr_core::FirstFollowSets::compute(&grammar).unwrap();
+        let table = adze_glr_core::build_lr1_automaton(&grammar, &sets).unwrap();
+        assert_eq!(table.rules.len(), 2);
+        AbiLanguageBuilder::new(&grammar, &table)
+            .try_generate_for_module()
+            .unwrap();
+        (grammar, table)
+    }
+
+    #[test]
+    fn small_binding_refuses_swapped_compressed_alternatives() {
+        let (grammar, table) = alternative_rows();
+        let mut compressed = crate::compress::TableCompressor::new()
+            .compress(
+                &table,
+                &crate::collect_token_indices(&grammar, &table),
+                crate::eof_accepts_or_reduces(&table),
+            )
+            .unwrap();
+        let actions = &mut compressed.action_table.data;
+        let target = actions
+            .iter_mut()
+            .find(|entry| matches!(entry.action, Action::Reduce(RuleId(0))))
+            .unwrap();
+        // The two reductions have the same LHS and width, and both
+        // rule IDs are in range. They select different alternatives.
+        target.action = Action::Reduce(RuleId(1));
+        let builder = AbiLanguageBuilder::new(&grammar, &table).with_compressed_tables(&compressed);
+        assert_invalid(builder.try_generate_for_module(), "compressed actions");
+        assert_invalid(builder.try_generate(), "compressed actions");
+    }
+
+    #[test]
+    fn executable_rows_cannot_lose_terminal_cells() {
+        let (grammar, table) = alternative_rows();
+        let empty = table.symbol_to_index[&table.eof_symbol];
+        let mut missing = table.clone();
+        missing.action_table[0].clear();
+        let mut extended = table.clone();
+        extended.action_table[0].push(vec![Action::Accept]);
+        let mut zero = table;
+        zero.action_table[0][empty] = vec![Action::Shift(StateId(0))];
+        for (case, broken) in [
+            ("short", missing),
+            ("wide", extended),
+            ("unbound zero", zero),
+        ] {
+            let builder = AbiLanguageBuilder::new(&grammar, &broken);
+            for result in [builder.try_generate_for_module(), builder.try_generate()] {
+                let Err(crate::TableGenError::InvalidTable(message)) = result else {
+                    panic!("accepted {case} state 0");
+                };
+                assert!(message.contains("state 0"), "{case}: {message}");
+            }
+        }
+    }
+
+    #[test]
+    fn binding_refuses_stale_external_order_and_short_mask_storage() {
+        let (mut grammar, _) = native_external_table();
+        grammar.externals.push(ExternalToken {
+            name: "DEDENT".into(),
+            symbol_id: SymbolId(100),
+        });
+        let sets = adze_glr_core::FirstFollowSets::compute(&grammar).unwrap();
+        let table = adze_glr_core::build_lr1_automaton(&grammar, &sets).unwrap();
+        assert_eq!(table.external_scanner_states[0], [false, false]);
+        let mut surplus = table.clone();
+        surplus.external_scanner_states[0] = vec![true, false];
+        AbiLanguageBuilder::new(&grammar, &table)
+            .try_generate_for_module()
+            .unwrap();
+        let mut reordered = grammar.clone();
+        reordered.externals.reverse();
+        let mut missing = table.clone();
+        missing.external_scanner_states.pop();
+        let mut short = table.clone();
+        short.external_scanner_states[0].pop();
+        let mut long = table.clone();
+        long.external_scanner_states[0].push(true);
+        for (g, t) in [
+            (&grammar, &missing),
+            (&grammar, &short),
+            (&grammar, &long),
+            (&grammar, &surplus),
+            (&reordered, &table),
+        ] {
+            let builder = AbiLanguageBuilder::new(g, t);
+            assert_invalid(builder.try_generate_for_module(), "external");
+            assert_invalid(builder.try_generate(), "external");
+        }
+    }
+
+    #[test]
+    fn binding_refuses_a_permuted_eof_even_with_matching_column_maps() {
+        let (grammar, mut table) = alternative_rows();
+        let eof = table.eof_symbol;
+        let token = *grammar.tokens.keys().next().unwrap();
+        let column = table.symbol_to_index[&token];
+        assert_ne!(eof.0, 0);
+        assert_eq!(table.symbol_to_index[&eof], 0);
+        table.symbol_to_index.insert(eof, column);
+        table.symbol_to_index.insert(token, 0);
+        table.index_to_symbol.swap(0, column);
+        for row in &mut table.action_table {
+            row.swap(0, column);
+        }
+        let builder = AbiLanguageBuilder::new(&grammar, &table);
+        assert_invalid(builder.try_generate_for_module(), "EOF column");
+        assert_invalid(builder.try_generate(), "EOF column");
+    }
+
+    #[test]
+    fn binding_refuses_to_treat_each_part_of_a_comment_as_a_complete_extra() {
+        let grammar = adze_ir::builder::GrammarBuilder::new("compound_extra")
+            .token("a", "a")
+            .token("slash", "/")
+            .token("star", "*")
+            .rule("root", vec!["a"])
+            .rule("comment", vec!["slash", "star"])
+            .extra("comment")
+            .start("root")
+            .build();
+        let sets = adze_glr_core::FirstFollowSets::compute(&grammar).unwrap();
+        let table = adze_glr_core::build_lr1_automaton(&grammar, &sets).unwrap();
+        let builder = AbiLanguageBuilder::new(&grammar, &table);
+        assert_invalid(builder.try_generate_for_module(), "single-token extra");
+        assert_invalid(builder.try_generate(), "single-token extra");
+    }
+
+    #[test]
+    fn binding_refuses_to_clear_an_external_extras_metadata() {
+        for reserved in [false, true] {
+            let mut grammar = adze_ir::builder::GrammarBuilder::new("external_extra")
+                .token("a", "a")
+                .external("trivia")
+                .extra("trivia")
+                .rule("root", vec!["a"])
+                .start("root")
+                .build();
+            if reserved {
+                grammar
+                    .rules
+                    .entry(grammar.externals[0].symbol_id)
+                    .or_default();
+            }
+            let sets = adze_glr_core::FirstFollowSets::compute(&grammar).unwrap();
+            let table = adze_glr_core::build_lr1_automaton(&grammar, &sets).unwrap();
+            let external = grammar.externals[0].symbol_id;
+            assert_eq!(grammar.extras, [external]);
+            let col = table.symbol_to_index[&external];
+            assert_eq!(table.action_table[0][col], [Action::Shift(StateId(0))]);
+            let metadata = AbiLanguageBuilder::new(&grammar, &table)
+                .generate_symbol_metadata()
+                .unwrap();
+            let flags: u8 = metadata[col]
+                .to_string()
+                .trim_end_matches("u8")
+                .parse()
+                .unwrap();
+            assert_ne!(flags & 4, 0, "dropped external extra at column {col}");
+        }
+    }
+
+    #[test]
+    fn external_extra_retains_its_metadata_in_static_and_serialized_languages() {
+        for wrapped in [false, true] {
+            let builder = adze_ir::builder::GrammarBuilder::new("static_extra")
+                .token("a", "a")
+                .external("trivia")
+                .rule("root", vec!["a"])
+                .start("root");
+            let grammar = if wrapped {
+                builder.rule("comment", vec!["trivia"]).extra("comment")
+            } else {
+                builder.extra("trivia")
+            }
+            .try_build()
+            .unwrap();
+            let sets = adze_glr_core::FirstFollowSets::compute(&grammar).unwrap();
+            let table = adze_glr_core::build_lr1_automaton(&grammar, &sets).unwrap();
+            let external = grammar.externals[0].symbol_id;
+            let col = table.symbol_to_index[&external];
+            let static_flags = crate::language_gen::LanguageGenerator::new(&grammar, &table)
+                .generate_symbol_metadata_public();
+            let json = crate::serializer::serialize_language(&grammar, &table, None).unwrap();
+            let language: crate::serializer::SerializableLanguage =
+                serde_json::from_str(&json).unwrap();
+            let pos = language
+                .symbol_names
+                .iter()
+                .position(|n| n == "trivia")
+                .unwrap();
+            assert_eq!(
+                (static_flags[col] & 7, language.symbol_metadata[pos] & 7),
+                (7, 7)
+            );
+        }
+    }
+
+    #[test]
+    fn binding_refuses_shadow_goto_entries_even_when_no_leaf_is_emitted() {
+        let (grammar, table) = alternative_rows();
+        let start = table.start_symbol;
+        let col = table.symbol_to_index[&start] as u16;
+        assert_ne!(table.goto(StateId(0), start).unwrap().0, 0);
+        let mut compressed = crate::compress::TableCompressor::new()
+            .compress(
+                &table,
+                &crate::collect_token_indices(&grammar, &table),
+                crate::eof_accepts_or_reduces(&table),
+            )
+            .unwrap();
+        let rows = &mut compressed.action_table;
+        let at = usize::from(rows.row_offsets[1]);
+        rows.data.insert(
+            at,
+            crate::compress::CompressedActionEntry::new(col, Action::Error),
+        );
+        for offset in rows.row_offsets.iter_mut().skip(1) {
+            *offset += 1;
+        }
+        let builder = AbiLanguageBuilder::new(&grammar, &table).with_compressed_tables(&compressed);
+        assert_invalid(builder.try_generate_for_module(), "GOTO column");
+        assert_invalid(builder.try_generate(), "GOTO column");
+    }
+
+    #[test]
+    fn binding_refuses_orphaned_or_duplicated_columns_and_incomplete_gotos() {
+        let (grammar, table) = alternative_rows();
+        let mut tokens = grammar.tokens.keys().copied();
+        let first = tokens.next().unwrap();
+        let second = tokens.next().unwrap();
+        let mut missing = table.clone();
+        missing.symbol_to_index.remove(&first);
+        let mut duplicate = table.clone();
+        duplicate
+            .symbol_to_index
+            .insert(first, table.symbol_to_index[&second]);
+        let mut reversed = table.clone();
+        reversed.index_to_symbol.swap(
+            table.symbol_to_index[&first],
+            table.symbol_to_index[&second],
+        );
+        let mut short = table.clone();
+        short.goto_table[0].clear();
+        let mut direct = table.clone().remap_goto_to_direct_symbol_id();
+        direct.goto_table[0].clear();
+        let mut absent = table;
+        absent.goto_table.pop();
+        for (case, broken) in [
+            ("missing", missing),
+            ("duplicate", duplicate),
+            ("reverse", reversed),
+            ("GOTO", short),
+            ("direct", direct),
+            ("absent", absent),
+        ] {
+            let builder = AbiLanguageBuilder::new(&grammar, &broken);
+            for result in [builder.try_generate_for_module(), builder.try_generate()] {
+                assert!(
+                    matches!(result, Err(crate::TableGenError::InvalidTable(_))),
+                    "accepted {case}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn small_binding_refuses_a_missing_action_row() {
+        let (grammar, mut table) = alternative_rows();
+        table.action_table.pop();
+        let builder = AbiLanguageBuilder::new(&grammar, &table);
+        assert_invalid(builder.try_generate_for_module(), "action row");
+        assert_invalid(builder.try_generate(), "action row");
+    }
+
+    #[test]
+    fn small_binding_refuses_shadowed_or_unavailable_actions() {
+        let (grammar, table) = alternative_rows();
+        let column = table.symbol_to_index[&table.eof_symbol];
+        for action in [
+            Action::Shift(StateId(0)),
+            Action::Shift(StateId(table.state_count as u16)),
+            Action::Shift(StateId(0x8000)),
+            Action::Reduce(RuleId(table.rules.len() as u16)),
+            Action::Reduce(RuleId(0x7ffc)),
+            Action::Reduce(RuleId(u16::MAX)),
+        ] {
+            let mut bad = table.clone();
+            bad.action_table[0][column] = vec![Action::Accept, action.clone()];
+            let builder = AbiLanguageBuilder::new(&grammar, &bad);
+            for generated in [builder.try_generate_for_module(), builder.try_generate()] {
+                let detail = assert_invalid(generated, "state 0");
+                assert!(detail.contains(&format!("column {column}")), "{detail}");
+            }
+        }
+    }
+
+    #[test]
+    fn small_binding_refuses_compressed_out_of_domain_entries() {
+        let (grammar, table) = alternative_rows();
+        let mut compressed = crate::compress::TableCompressor::new()
+            .compress(
+                &table,
+                &crate::collect_token_indices(&grammar, &table),
+                crate::eof_accepts_or_reduces(&table),
+            )
+            .unwrap();
+        let builder = AbiLanguageBuilder::new(&grammar, &table);
+        builder
+            .with_compressed_tables(&compressed)
+            .try_generate_for_module()
+            .unwrap();
+        for action in [
+            Action::Shift(StateId(0x8000)),
+            Action::Shift(StateId(0)),
+            Action::Shift(StateId(table.state_count as u16)),
+            Action::Reduce(RuleId(table.rules.len() as u16)),
+            Action::Reduce(RuleId(0x7ffe)),
+            Action::Reduce(RuleId(u16::MAX)),
+        ] {
+            compressed.action_table.data[0].action = action;
+            let bad = AbiLanguageBuilder::new(&grammar, &table).with_compressed_tables(&compressed);
+            assert_invalid(bad.try_generate_for_module(), "column");
+        }
+    }
+
+    #[test]
+    fn metadata_only_grammar_may_omit_reductions_until_an_action_is_supplied() {
+        let (grammar, mut table) = alternative_rows();
+        table.rules.clear();
+        for cell in table.action_table.iter_mut().flatten() {
+            cell.clear();
+        }
+        AbiLanguageBuilder::new(&grammar, &table)
+            .try_generate()
+            .unwrap();
+        table.action_table[0][1].push(Action::Shift(StateId(1)));
+        let builder = AbiLanguageBuilder::new(&grammar, &table);
+        assert_invalid(builder.try_generate_for_module(), "rule count");
+        assert_invalid(builder.try_generate(), "rule count");
+    }
+
+    #[test]
+    fn small_binding_refuses_a_missing_reduction_array_in_an_automaton() {
+        let (grammar, mut table) = alternative_rows();
+        table.rules.clear();
+        let builder = AbiLanguageBuilder::new(&grammar, &table);
+        assert_invalid(builder.try_generate_for_module(), "rule count");
+        assert_invalid(builder.try_generate(), "rule count");
+    }
+
+    #[test]
+    fn rule_binding_rejects_reordered_same_shape_alternatives() {
+        let (mut grammar, table) = alternative_rows();
+        let start = grammar.start_symbol().unwrap();
+        grammar.rules.get_mut(&start).unwrap().swap(0, 1);
+        grammar.refresh_production_ids().unwrap();
+        let builder = AbiLanguageBuilder::new(&grammar, &table);
+        assert_invalid(builder.try_generate_for_module(), "rule 0");
+        assert_invalid(builder.try_generate(), "rule 0");
+    }
+
+    #[test]
+    fn rule_binding_rejects_stale_or_incomplete_reduction_rows() {
+        let (grammar, mut table) = alternative_rows();
+        table.rules[1].rhs_len = 0;
+        assert_invalid(
+            AbiLanguageBuilder::new(&grammar, &table).try_generate_for_module(),
+            "rule 1",
+        );
+        table.rules.pop();
+        assert_invalid(
+            AbiLanguageBuilder::new(&grammar, &table).try_generate_for_module(),
+            "rule count",
+        );
+    }
+
+    #[test]
+    fn rule_binding_rejects_stale_metadata_maps_on_either_side() {
+        let (grammar, mut table) = alternative_rows();
+        let mut stale = grammar.clone();
+        stale.production_ids.insert(RuleId(0), ProductionId(51));
+        assert_invalid(
+            AbiLanguageBuilder::new(&stale, &table).try_generate_for_module(),
+            "production",
+        );
+        table
+            .grammar
+            .production_ids
+            .insert(RuleId(1), ProductionId(51));
+        assert_invalid(
+            AbiLanguageBuilder::new(&grammar, &table).try_generate_for_module(),
+            "production",
+        );
+    }
+
+    #[test]
+    fn abi_bounds_non_alias_columns_are_checked_in_both_builders() {
+        for nonterminal in [false, true] {
+            let grammar = Grammar::new("column_bounds".into());
+            let mut table = crate::empty_table!(states: 1, terms: 1, nonterms: 1);
+            let columns = if nonterminal {
+                &mut table.nonterminal_to_index
+            } else {
+                &mut table.symbol_to_index
+            };
+            columns.insert(SymbolId(9), 65_536);
+            let generated = assert_invalid(
+                AbiLanguageBuilder::new(&grammar, &table).try_generate_for_module(),
+                "65536",
+            );
+            let direct = assert_invalid(
+                crate::LanguageBuilder::new(grammar, table).generate_language(),
+                "65536",
+            );
+            assert_eq!(generated, direct);
+            assert!(generated.contains("column_bounds") && generated.contains("symbol 9"));
+        }
+    }
+
+    fn native_external_table() -> (Grammar, ParseTable) {
+        let mut grammar = adze_ir::builder::GrammarBuilder::new("external_columns")
+            .token("t", "t")
+            .rule("root", vec!["t"])
+            .start("root")
+            .build();
+        grammar.externals.push(ExternalToken {
+            name: "INDENT".into(),
+            symbol_id: SymbolId(200),
+        });
+        grammar.validate().unwrap();
+        let sets = adze_glr_core::FirstFollowSets::compute(&grammar).unwrap();
+        let table = adze_glr_core::build_lr1_automaton(&grammar, &sets).unwrap();
+        assert_eq!(
+            (
+                table.symbol_count,
+                table.token_count,
+                table.external_token_count
+            ),
+            (4, 2, 1)
+        );
+        (grammar, table)
+    }
+
+    #[test]
+    fn abi_bounds_refuse_representable_columns_past_actual_table() {
+        let (grammar, mut table) = native_external_table();
+        let token = *grammar.tokens.keys().next().unwrap();
+        for column in [table.symbol_count, usize::from(u16::MAX)] {
+            table.symbol_to_index.insert(token, column);
+            let expected = format!("column {column}");
+            let generated = assert_invalid(
+                AbiLanguageBuilder::new(&grammar, &table).try_generate_for_module(),
+                &expected,
+            );
+            let direct = assert_invalid(
+                crate::LanguageBuilder::new(grammar.clone(), table.clone()).generate_language(),
+                &expected,
+            );
+            assert_eq!(generated, direct);
+            assert!(generated.contains("4 columns"), "{generated}");
+        }
+    }
+
+    #[test]
+    fn abi_bounds_refuse_nonempty_goto_without_a_mapped_column() {
+        let (grammar, mut table) = native_external_table();
+        let root = table.start_symbol;
+        let column = table.symbol_to_index[&root];
+        let initial = table.initial_state;
+        let target = table.goto(initial, root).unwrap();
+        assert_ne!(target.0, 0);
+        let compressed = crate::compress::TableCompressor::new()
+            .compress(
+                &table,
+                &crate::collect_token_indices(&grammar, &table),
+                crate::eof_accepts_or_reduces(&table),
+            )
+            .unwrap();
+        let mut direct = table.clone().remap_goto_to_direct_symbol_id();
+        direct.nonterminal_to_index.remove(&root);
+        assert_eq!(direct.goto(initial, root), Some(target));
+        AbiLanguageBuilder::new(&grammar, &direct)
+            .try_generate_for_module()
+            .unwrap();
+
+        assert_eq!(table.nonterminal_to_index.remove(&root), Some(column));
+        assert_eq!(table.goto(initial, root), None);
+        let expected = format!("symbol {} has no GOTO mapping", root.0);
+        let builder = AbiLanguageBuilder::new(&grammar, &table);
+        let error = assert_invalid(builder.try_generate_for_module(), &expected);
+        assert_eq!(
+            error,
+            assert_invalid(
+                builder
+                    .with_compressed_tables(&compressed)
+                    .try_generate_for_module(),
+                &expected,
+            )
+        );
+        assert_eq!(
+            error,
+            assert_invalid(
+                crate::LanguageBuilder::new(grammar.clone(), table.clone()).generate_language(),
+                &expected,
+            )
+        );
+        for empty in [0, u16::MAX] {
+            for row in &mut table.goto_table {
+                row[column] = StateId(empty);
+            }
+            crate::abi_limits::check_native_indices(&grammar, &table).unwrap();
+        }
+    }
+
+    #[test]
+    fn abi_bounds_refuse_external_token_as_rule_lhs() {
+        let (grammar, mut table) = native_external_table();
+        let root = table.start_symbol;
+        let external = table.symbol_to_index[&SymbolId(200)];
+        assert_eq!(external, 2);
+        let original = table.symbol_to_index[&root];
+        assert_eq!(original, 3);
+        AbiLanguageBuilder::new(&grammar, &table)
+            .try_generate_for_module()
+            .unwrap();
+        crate::LanguageBuilder::new(grammar.clone(), table.clone())
+            .generate_language()
+            .unwrap();
+        table.nonterminal_to_index.insert(root, external);
+        for primary in [original, external] {
+            table.symbol_to_index.insert(root, primary);
+            let generated = assert_invalid(
+                AbiLanguageBuilder::new(&grammar, &table).try_generate_for_module(),
+                "column 2",
+            );
+            assert!(
+                generated.contains(&format!("symbol {}", root.0)),
+                "{generated}"
+            );
+        }
+    }
+
+    #[test]
+    fn abi_bounds_refuse_incomplete_or_invalid_compressed_rows() {
+        let (grammar, table) = native_external_table();
+        let compressed = || {
+            crate::compress::TableCompressor::new()
+                .compress(
+                    &table,
+                    &crate::collect_token_indices(&grammar, &table),
+                    crate::eof_accepts_or_reduces(&table),
+                )
+                .unwrap()
+        };
+        let generate = |tables: &crate::compress::CompressedTables| {
+            AbiLanguageBuilder::new(&grammar, &table)
+                .with_compressed_tables(tables)
+                .try_generate_for_module()
+        };
+        generate(&compressed()).unwrap();
+        for bounds in [vec![], vec![1, 0], vec![0, u16::MAX]] {
+            let mut invalid = compressed();
+            invalid.action_table.row_offsets = bounds;
+            assert_invalid(generate(&invalid), "compressed action offsets");
+        }
+        let mut invalid = compressed();
+        invalid.action_table.row_offsets[1] = u16::MAX;
+        assert_invalid(
+            generate(&invalid),
+            "state 0 has invalid compressed action offsets",
+        );
+        // A monotone set of in-range offsets must still cover every entry.
+        for first in [true, false] {
+            let mut invalid = compressed();
+            let bounds = &mut invalid.action_table.row_offsets;
+            if first {
+                bounds[0] = bounds[1];
+            } else {
+                *bounds.last_mut().unwrap() -= 1;
+            }
+            assert_invalid(generate(&invalid), "compressed action offsets");
+        }
+        let mut invalid = compressed();
+        invalid.action_table.data[0].symbol = table.symbol_count.try_into().unwrap();
+        assert_invalid(generate(&invalid), "action column 4 outside");
+    }
+
+    #[test]
+    fn abi_bounds_native_columns_are_independent_of_direct_goto_layout() {
+        let mut grammar = adze_ir::builder::GrammarBuilder::new("goto_layout")
+            .token("t", "t")
+            .rule("root", vec!["item"])
+            .rule("item", vec!["t"])
+            .start("root")
+            .build();
+        grammar.externals.push(ExternalToken {
+            name: "INDENT".into(),
+            symbol_id: SymbolId(200),
+        });
+        grammar.validate().unwrap();
+        let sets = adze_glr_core::FirstFollowSets::compute(&grammar).unwrap();
+        let normal = adze_glr_core::build_lr1_automaton(&grammar, &sets).unwrap();
+        let direct = normal.clone().remap_goto_to_direct_symbol_id();
+        assert_ne!(
+            normal.symbol_to_index[&normal.start_symbol],
+            usize::from(normal.start_symbol.0)
+        );
+        let tables = |table: &ParseTable, compress: bool| {
+            let compressed = crate::compress::TableCompressor::new()
+                .compress(
+                    table,
+                    &crate::collect_token_indices(&grammar, table),
+                    crate::eof_accepts_or_reduces(table),
+                )
+                .unwrap();
+            let builder = AbiLanguageBuilder::new(&grammar, table);
+            let builder = if compress {
+                builder.with_compressed_tables(&compressed)
+            } else {
+                builder
+            };
+            let (data, index) = builder.generate_parse_tables().unwrap();
+            let values = data.iter().map(token_stream_u16).collect::<Vec<_>>();
+            let rows = builder.generate_ts_rules().unwrap();
+            let lhs = builder.generate_production_lhs_index().unwrap();
+            let variant = builder.generate_variant_symbol_map().unwrap();
+            (
+                values,
+                quote! { #(#index)* #(#rows)* #(#lhs)* #variant }.to_string(),
+            )
+        };
+        for compress in [false, true] {
+            let mapped = tables(&normal, compress);
+            let remapped = tables(&direct, compress);
+            assert_eq!(remapped, mapped, "compressed = {compress}");
+            for (&symbol, &column) in &normal.nonterminal_to_index {
+                let target = normal.goto(normal.initial_state, symbol).unwrap();
+                assert!(
+                    mapped
+                        .0
+                        .chunks_exact(2)
+                        .any(|pair| pair == [column as u16, target.0])
+                );
+            }
+            assert!(
+                !mapped.0.chunks_exact(2).any(|pair| pair[0] == 2),
+                "external token has no transitions"
+            );
+        }
+    }
+
+    fn field_layout(start: SymbolId, widths: impl IntoIterator<Item = usize>) -> Grammar {
+        let mut grammar = Grammar::new("field_bounds".into());
+        grammar.fields.insert(FieldId(0), "value".into());
+        for (id, width) in (0..=u16::MAX).zip(widths) {
+            grammar.add_rule(Rule {
+                lhs: start,
+                rhs: vec![Symbol::Terminal(SymbolId(1)); width],
+                precedence: None,
+                associativity: None,
+                fields: (0..width).map(|pos| (FieldId(0), pos)).collect(),
+                production_id: ProductionId(id),
+            });
+        }
+        grammar
+    }
+
+    #[test]
+    fn abi_bounds_accept_last_field_row_at_65535_with_a_trailing_empty_slot() {
+        let table = crate::empty_table!(states: 1, terms: 1, nonterms: 1);
+        let grammar = field_layout(table.start_symbol, [255; 258].into_iter().chain([0]));
+        let (slices, entries) = AbiLanguageBuilder::new(&grammar, &table)
+            .generate_field_maps()
+            .unwrap();
+        let end = &slices[257 * 2..];
+        assert_eq!(
+            end.iter().map(token_stream_u16).collect::<Vec<_>>(),
+            [65535, 255, 0, 0]
+        );
+        assert_eq!(entries.len(), (65535 + 255) * 2);
+        assert_eq!(token_stream_u16(entries.last().unwrap()), 254);
+    }
+
+    #[test]
+    fn abi_bounds_match_at_the_reader_count_boundary() {
+        for domain in ["symbol", "state", "token", "external token"] {
+            let grammar = Grammar::new("reader_bounds".into());
+            let mut table = crate::empty_table!(states: 1, terms: 1, nonterms: 1);
+            let set_count = |table: &mut adze_glr_core::ParseTable, count| match domain {
+                "symbol" => table.symbol_count = count,
+                "state" => table.state_count = count,
+                "token" => table.token_count = count,
+                _ => table.external_token_count = count,
+            };
+            set_count(&mut table, 65_535);
+            crate::abi_limits::check_native_indices(&grammar, &table).unwrap();
+            set_count(&mut table, 65_536);
+            let expected = format!("{domain} count 65536");
+            let generated = assert_invalid(
+                AbiLanguageBuilder::new(&grammar, &table).try_generate_for_module(),
+                &expected,
+            );
+            let direct = assert_invalid(
+                crate::LanguageBuilder::new(grammar, table).generate_language(),
+                &expected,
+            );
+            assert_eq!(generated, direct);
+        }
+    }
+
+    #[test]
+    fn abi_bounds_reject_unknown_fields_instead_of_naming_an_unrelated_field() {
+        let table = crate::empty_table!(states: 1, terms: 1, nonterms: 1);
+        let mut grammar = field_layout(table.start_symbol, [1]);
+        grammar.fields.clear();
+        grammar.fields.insert(FieldId(9), "unrelated".into());
+        let error = assert_invalid(
+            AbiLanguageBuilder::new(&grammar, &table).try_generate_for_module(),
+            "undeclared field 0",
+        );
+        assert!(error.contains("production 0"));
+    }
+
+    #[test]
+    fn abi_bounds_reject_a_field_past_the_end_of_the_production() {
+        let table = crate::empty_table!(states: 1, terms: 1, nonterms: 1);
+        let mut grammar = field_layout(table.start_symbol, [1]);
+        grammar.rules[&table.start_symbol][0].fields[0].1 = 1;
+        let error = assert_invalid(
+            AbiLanguageBuilder::new(&grammar, &table).try_generate_for_module(),
+            "field 0 at child position 1",
+        );
+        assert!(error.contains("production 0"));
+    }
+
+    #[test]
+    fn abi_bounds_reject_a_wrapped_field_map_row_start() {
+        let table = crate::empty_table!(states: 1, terms: 1, nonterms: 1);
+        // 257 full rows of 255 entries end at 65,535. One more entry makes
+        // the next nonempty row point back at production zero if narrowed.
+        let grammar = field_layout(table.start_symbol, [255; 257].into_iter().chain([1, 1]));
+        let error = assert_invalid(
+            AbiLanguageBuilder::new(&grammar, &table).try_generate_for_module(),
+            "field-map offset 65536",
+        );
+        assert!(error.contains("field_bounds") && error.contains("production 258"));
+    }
+
+    #[test]
+    fn abi_bounds_reject_a_wrapped_field_map_entry_count() {
+        let table = crate::empty_table!(states: 1, terms: 1, nonterms: 1);
+        let mut grammar = field_layout(table.start_symbol, [1]);
+        grammar.rules[&table.start_symbol][0].fields = vec![(FieldId(0), 0); 65_536];
+        let error = assert_invalid(
+            AbiLanguageBuilder::new(&grammar, &table).try_generate_for_module(),
+            "field-map length 65536",
+        );
+        assert!(error.contains("production 0"));
+    }
+
+    #[test]
+    fn abi_bounds_reject_a_wrapped_field_child_position() {
+        let table = crate::empty_table!(states: 1, terms: 1, nonterms: 1);
+        let mut grammar = field_layout(table.start_symbol, [1]);
+        grammar.rules[&table.start_symbol][0].fields[0].1 = 256;
+        let error = assert_invalid(
+            AbiLanguageBuilder::new(&grammar, &table).try_generate_for_module(),
+            "field 0 at child position 256",
+        );
+        assert!(error.contains("production 0"));
     }
 
     /// One grammar, both authorities: an out-of-range alias-map offset must
@@ -731,7 +1540,7 @@ mod tests {
 
         let table = crate::empty_table!(states: 1, terms: 1, nonterms: 1);
         let builder = AbiLanguageBuilder::new(&grammar, &table);
-        let metadata = builder.generate_symbol_metadata();
+        let metadata = builder.generate_symbol_metadata().unwrap();
 
         assert_eq!(
             metadata.len(),
@@ -777,7 +1586,7 @@ mod tests {
 
         let table = crate::empty_table!(states: 2, terms: 2, nonterms: 1);
         let builder = AbiLanguageBuilder::new(&grammar, &table);
-        let metadata = builder.generate_symbol_metadata();
+        let metadata = builder.generate_symbol_metadata().unwrap();
 
         assert_eq!(metadata.len(), table.symbol_count);
     }
@@ -919,7 +1728,7 @@ mod tests {
         });
 
         let builder = AbiLanguageBuilder::new(&grammar, &table);
-        let (table_data, table_map) = builder.generate_parse_tables();
+        let (table_data, table_map) = builder.generate_parse_tables().unwrap();
         let values: Vec<u16> = table_data.iter().map(token_stream_u16).collect();
         let offsets: Vec<u32> = table_map
             .iter()
@@ -975,7 +1784,7 @@ mod tests {
         });
 
         let builder = AbiLanguageBuilder::new(&grammar, &table);
-        let (table_data, table_map) = builder.generate_parse_tables();
+        let (table_data, table_map) = builder.generate_parse_tables().unwrap();
         let values: Vec<u16> = table_data.iter().map(token_stream_u16).collect();
         let offsets: Vec<u32> = table_map
             .iter()
@@ -1028,7 +1837,7 @@ mod tests {
         });
 
         let builder = AbiLanguageBuilder::new(&grammar, &table);
-        let (table_data, table_map) = builder.generate_parse_tables();
+        let (table_data, table_map) = builder.generate_parse_tables().unwrap();
         let values: Vec<u16> = table_data.iter().map(token_stream_u16).collect();
         let offsets: Vec<u32> = table_map
             .iter()
@@ -1124,7 +1933,7 @@ mod tests {
         });
 
         let builder = AbiLanguageBuilder::new(&grammar, &table);
-        let (slices, entries) = builder.generate_field_maps();
+        let (slices, entries) = builder.generate_field_maps().unwrap();
         let slices: Vec<String> = slices.iter().map(ToString::to_string).collect();
 
         assert_eq!(
@@ -1180,12 +1989,12 @@ mod tests {
         });
 
         let builder = AbiLanguageBuilder::new(&grammar, &table);
-        let (_, entries) = builder.generate_field_maps();
-        let entries: Vec<String> = entries.iter().map(ToString::to_string).collect();
+        let (_, entries) = builder.generate_field_maps().unwrap();
 
         assert_eq!(
-            entries[0], "3u32 as u16",
-            "field map entries must use the FIELD_NAME_PTRS ABI index for value"
+            entries.iter().map(token_stream_u16).collect::<Vec<_>>(),
+            [3, 0],
+            "the ABI field name index for value is 3 and its child index is 0"
         );
     }
 
@@ -1215,7 +2024,7 @@ mod tests {
         });
 
         let builder = AbiLanguageBuilder::new(&grammar, &table);
-        let (slices, entries) = builder.generate_field_maps();
+        let (slices, entries) = builder.generate_field_maps().unwrap();
         let slices: Vec<String> = slices.iter().map(ToString::to_string).collect();
         let entries: Vec<String> = entries.iter().map(ToString::to_string).collect();
 

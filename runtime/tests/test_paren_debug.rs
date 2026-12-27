@@ -1,22 +1,11 @@
 // Debug test for parentheses parsing issue
 
+use adze::glr_lexer::GLRLexer;
+use adze::glr_parser::GLRParser;
+use adze::subtree::Subtree;
 use adze_glr_core::{FirstFollowSets, build_lr1_automaton};
 use adze_ir::{Grammar, ProductionId, Rule, Symbol, SymbolId, Token, TokenPattern};
-
-// Import internal modules for testing
-#[path = "../src/error_recovery.rs"]
-mod error_recovery;
-#[path = "../src/glr_lexer.rs"]
-mod glr_lexer;
-#[path = "../src/glr_parser.rs"]
-mod glr_parser;
-#[path = "../src/subtree.rs"]
-mod subtree;
-
-use glr_lexer::GLRLexer;
-use glr_parser::GLRParser;
 use std::sync::Arc;
-use subtree::Subtree;
 
 fn create_simple_grammar() -> Grammar {
     let mut grammar = Grammar::new("simple".to_string());
@@ -108,8 +97,6 @@ fn test_paren_debug() {
         parse_table.state_count
     );
 
-    let mut parser = GLRParser::new(parse_table, grammar.clone());
-
     // Test cases
     let test_cases = vec![
         ("1", "single number"),
@@ -121,7 +108,7 @@ fn test_paren_debug() {
     for (input, desc) in test_cases {
         println!("\n\n=== Testing: {} ({}) ===", input, desc);
 
-        // parser.reset(); // Not available in current API
+        let mut parser = GLRParser::new(parse_table.clone(), grammar.clone());
         let mut lexer = GLRLexer::new(&grammar, input.to_string()).unwrap();
         let tokens = lexer.tokenize_all();
 
@@ -155,15 +142,13 @@ fn test_paren_debug() {
         println!("\n--- Processing EOF ---");
         parser.process_eof(total_bytes);
 
-        match parser.finish() {
-            Ok(tree) => {
-                println!("\n✓ Parse succeeded!");
-                print_tree(&tree, 0);
-            }
-            Err(e) => {
-                println!("\n✗ Parse failed: {:?}", e);
-            }
-        }
+        let tree = parser
+            .finish()
+            .unwrap_or_else(|err| panic!("{input}: {err:?}"));
+        assert_eq!(tree.node.symbol_id, SymbolId(10), "{input}");
+        assert_eq!(tree.node.byte_range, 0..input.len(), "{input}");
+        assert!(!tree.node.is_error, "{input}");
+        print_tree(&tree, 0);
     }
 }
 
@@ -173,4 +158,17 @@ fn print_tree(tree: &Arc<Subtree>, indent: usize) {
     for edge in &tree.children {
         print_tree(&edge.subtree, indent + 2);
     }
+}
+
+// A source copy or stub in the integration crate would miss this library event.
+#[cfg(all(feature = "pure-rust", feature = "runtime-e2e"))]
+#[test]
+fn test_glr_legacy_constructor_reports_to_the_runtime_observer() {
+    use adze::__private::engine_observation::{Event, observe};
+
+    let grammar = create_simple_grammar();
+    let sets = FirstFollowSets::compute(&grammar).unwrap();
+    let table = build_lr1_automaton(&grammar, &sets).unwrap();
+    let (_, events) = observe(|| GLRParser::new(table, grammar));
+    assert_eq!(events, [Event::LegacyCreated]);
 }

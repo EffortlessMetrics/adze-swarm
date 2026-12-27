@@ -8,11 +8,11 @@ claim_boundary = "Show how to call a generated grammar and inspect a document. R
 non_goals = ["No change to parser behavior, signatures, feature selection, dependencies or support tiers."]
 return_conditions = ["Recheck the grammar build step, document ranges, table dispatch and node lifetimes when generated entry points or parser examples change."]
 owned_seams = [
-    "runtime/src/glr_parser.rs",
     "runtime/README.md",
 ]
 shared_seams = [
     ".allow/spec-system/slices/adze-879-node-metadata-v1.toml",
+    "runtime/src/glr_parser.rs",
     "runtime/src/node.rs",
     "runtime/src/parser_v4.rs",
     "runtime/src/lib.rs",

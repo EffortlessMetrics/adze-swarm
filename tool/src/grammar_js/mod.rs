@@ -33,7 +33,9 @@ pub struct GrammarJs {
     /// The name of the language
     pub name: String,
 
-    /// The word token (typically identifier)
+    /// The word token (typically an identifier). Point this at the
+    /// lexical declaration itself. A syntax rule with several alternatives
+    /// or a nonterminal alias cannot supply a single keyword boundary.
     pub word: Option<String>,
 
     /// Rules that should be made inline
@@ -79,12 +81,20 @@ pub struct GrammarJs {
 
 /// A rule expression as declared in the source grammar.
 ///
-/// The variants describe the author's intent. Conversion to Adze IR can
-/// lose details. For example, a nested `token.immediate` can lose its
-/// adjacency requirement, `token(seq(...))` can expand to several symbols,
-/// and dynamic precedence can become static or disappear. Check the
-/// converted grammar and test representative inputs before relying on these
-/// constructs.
+/// The variants describe the author's intent. The converter preserves
+/// `token` priority and `token.immediate` metadata on strings, patterns,
+/// `repeat1` of a single ASCII character, flat string or pattern
+/// sequences and literal choices. Each alternative must fit one supported
+/// native matcher. With a declared word, the lexer checks each literal in
+/// a keyword choice against the full word. An explicit regex retains its
+/// own match boundaries. For example, `token(seq(/[0-9]+/, '.', /[0-9]+/))`
+/// consumes `12.5` as one token. The literal dot cannot match `x`, and
+/// grammar extras cannot split the token. More complex wrappers fail
+/// conversion if the lexer cannot match the whole expression.
+///
+/// Check representative inputs with the generated parser. Preserving
+/// metadata alone does not establish how each engine handles extras.
+/// Dynamic precedence can become static or disappear during conversion.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum Rule {

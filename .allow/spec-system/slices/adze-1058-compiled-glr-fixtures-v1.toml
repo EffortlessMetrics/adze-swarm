@@ -1,0 +1,29 @@
+schema_version = "2.0"
+id = "adze.slice.1058.compiled-glr-fixtures.v1"
+generation = 1
+source_issue = "issue:1058"
+design_reference = "ADZE-SPEC-0012#single-engine-dispatch"
+change_class = "behavior_change"
+claim_boundary = "Exercise the compiled legacy parser in the three direct GLR fixtures. Observe its constructor through the same library instance under runtime-e2e and require a complete expression root for each short parenthesis case."
+non_goals = ["No change to parser behavior, engine selection, streaming dispatch, instrumentation, feature profiles, support tiers or package-wide proof commands."]
+return_conditions = ["Recheck the three test targets with defaults and with pure-rust, glr and runtime-e2e. Rerun the package-wide runtime-glr group when the observer or legacy parser interface changes."]
+owned_seams = [
+    "runtime/tests/test_deep_paren.rs",
+    "runtime/tests/test_glr_fork_merge.rs",
+    "runtime/tests/test_paren_debug.rs",
+]
+shared_seams = []
+forbidden_seams = ["runtime/src", "cli", "xtask", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#single-engine-dispatch"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

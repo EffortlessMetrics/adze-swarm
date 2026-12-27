@@ -336,7 +336,11 @@ fn alias_abi_emits_non_null_pointers_when_counters_nonzero() {
     );
     grammar.max_alias_sequence_length = 1;
 
-    let table = make_empty_table(1, 1, 1, 0);
+    // The synthetic fixture puts EOF at the actual grammar's start symbol.
+    // Build the grammar's own table so both native writers see the same IDs.
+    let sets = adze_glr_core::FirstFollowSets::compute(&grammar).expect("FIRST/FOLLOW");
+    let table = adze_glr_core::build_lr1_automaton(&grammar, &sets).expect("LR(1) table");
+    assert_ne!(table.start_symbol, table.eof_symbol);
     assert_eq!(direct_alias_column(&grammar, &table), 1);
 
     let generated = AbiLanguageBuilder::new(&grammar, &table)

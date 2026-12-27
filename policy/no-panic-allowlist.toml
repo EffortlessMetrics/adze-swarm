@@ -3,9 +3,8 @@ schema_version = "0.3"
 # Semantic allowlist for panic-family debt.
 #
 # Identity = full key (path, family, kind, container, callee,
-# receiver_fingerprint). Line/column drift does not invalidate an entry;
-# every other field does. A receipt for one call shape never authorizes a
-# second distinct call.
+# receiver_fingerprint, call_fingerprint). Line and column can move.
+# Exactly one call must match. Indistinguishable occurrences remain debt.
 #
 # Mode contract (enforced by `cargo xtask check-no-panic-family --mode ..`):
 #   advisory          — report everything, fail only on unreadable/unparseable
@@ -36,8 +35,10 @@ schema_version = "0.3"
 #                   "index_expr" | "slice_expr"
 #   selector.container = enclosing fn / impl / mod path
 #   selector.callee = method or macro name ("[]" for index/slice)
-#   selector.receiver_fingerprint = textual receiver fingerprint for method
-#                   calls (load-bearing: None never matches Some(..)).
+#   selector.receiver_fingerprint = method or index receiver tokens
+#   selector.call_fingerprint = full call for macros, qualified calls, indexes,
+#                   slices and methods with arguments or explicit generics
+# Both fingerprints are optional. None never matches Some(..).
 #
 # Known false-positive class (classify, do not suppress): `[]` on
 # `serde_json::Value` never panics (missing key yields Null); the scanner
@@ -52,13 +53,10 @@ schema_version = "0.3"
 # for PR #1184. This records the existing legacy C build-script failure
 # boundary; it does not make the advisory checker a blocking gate.
 #
-# Re-reviewed 2026-12-14 at 955319cee6dd (#867): the call is still present at
-# line 44 and still the only failure channel for `build_parsers`, which is a
-# public unit-returning helper invoked from generated `build.rs` files. Any
-# downstream `#[adze::grammar]` expansion failure reaches it during a build.
-# It is not repairable inside this policy slice: the entry point and the
-# generated build-script contract live in `tool/`, and the reviewed fallible
-# builder interface is the #985-owned replacement.
+# The 2026-12-14 review at 955319cee6dd covered the legacy C expansion
+# failure in build_parsers. Since #1710, new callers can propagate that
+# error through try_build_parsers. This receipt follows only the original
+# unit-returning wrapper's prepare_c failure and keeps its review window.
 [[allow]]
 id = "panic-3452"
 path = "tool/src/build_parsers/mod.rs"
@@ -72,10 +70,11 @@ expires = "2027-06-14"
 kind = "macro_call"
 container = "build_parsers"
 callee = "panic"
+call_fingerprint = 'panic ! ("{error:#}")'
 
 [allow.last_seen]
-line = 44
-column = 9
+line = 28
+column = 61
 
 # Reviewed 2026-11-02 for #985/#1207. Only these two compatibility boundaries
 # are adopted from the generated proposal; the workspace baseline is not.
@@ -101,6 +100,7 @@ expires = "2027-03-31"
 kind = "macro_call"
 container = "impl SymbolRegistry::register"
 callee = "panic"
+call_fingerprint = 'panic ! ("symbol registry exhausted: cannot register {name:?}: {error}")'
 
 [allow.last_seen]
 line = 152
@@ -125,7 +125,8 @@ expires = "2027-03-31"
 kind = "macro_call"
 container = "impl Grammar::build_registry"
 callee = "panic"
+call_fingerprint = 'panic ! ("symbol registry construction failed: {error}")'
 
 [allow.last_seen]
-line = 412
+line = 433
 column = 37

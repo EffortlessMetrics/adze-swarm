@@ -72,20 +72,25 @@ impl GrammarBuilder {
         }
     }
 
+    fn take_symbol_id(next: &mut u32) -> Result<SymbolId, GrammarError> {
+        let value = u16::try_from(*next).map_err(|_| GrammarError::SymbolSpaceExhausted)?;
+        if value == 0 {
+            return Err(GrammarError::SymbolSpaceExhausted);
+        }
+        *next += 1;
+        Ok(SymbolId(value))
+    }
+
     /// Get or create a symbol ID for a given name
     fn get_or_create_symbol(&mut self, name: &str) -> SymbolId {
         if let Some(&id) = self.symbol_ids.get(name) {
             id
         } else {
             // Checked allocation (#985): never wrap into EOF/occupied ids.
-            let id = match u16::try_from(self.next_symbol_id) {
-                Ok(value) if value != 0 => {
-                    self.next_symbol_id += 1;
-                    SymbolId(value)
-                }
-                _ => {
-                    self.capacity_error
-                        .get_or_insert(GrammarError::SymbolSpaceExhausted);
+            let id = match Self::take_symbol_id(&mut self.next_symbol_id) {
+                Ok(id) => id,
+                Err(error) => {
+                    self.capacity_error.get_or_insert(error);
                     SymbolId(0)
                 }
             };
@@ -307,7 +312,11 @@ impl GrammarBuilder {
         self
     }
 
-    /// Add an external scanner token
+    /// Add an external scanner token. An explicit rule with the same name
+    /// keeps its ID and references. The scanner retains its declaration
+    /// name and position with a distinct ID allocated after the named
+    /// symbols. Its syntax kind is private. An explicit extra of the same
+    /// name still requests the scanner, not the rule's component tokens.
     pub fn external(mut self, name: &str) -> Self {
         let symbol_id = self.get_or_create_symbol(name);
         self.externals.push(ExternalToken {
@@ -388,11 +397,38 @@ impl GrammarBuilder {
         if total_rules > usize::from(u16::MAX) + 1 {
             return Err(GrammarError::RuleSpaceExhausted);
         }
+        // Resolve same-name declarations only after all rule owners are known.
+        // The scanner mask is indexed by declaration order. Deleting an unused
+        // declaration would silently renumber every scanner token after it.
+        let mut shadowed = IndexMap::new();
+        for external in &mut self.externals {
+            if self.rules.contains_key(&external.symbol_id) {
+                let id = external.symbol_id;
+                external.symbol_id = if let Some(&input) = shadowed.get(&id) {
+                    input
+                } else {
+                    let input = Self::take_symbol_id(&mut self.next_symbol_id)?;
+                    // The scanner still has its original declaration name
+                    // and slot. Only the rule owns the public syntax kind.
+                    let mut private = ExternalToken::private_kind(input);
+                    while self.symbol_ids.contains_key(&private) {
+                        private.push('_');
+                    }
+                    self.rule_names.insert(input, private);
+                    shadowed.insert(id, input);
+                    input
+                };
+            }
+        }
+        for extra in &mut self.extras {
+            if let Some(&scanner) = shadowed.get(extra) {
+                *extra = scanner;
+            }
+        }
         let external_ids: indexmap::IndexSet<_> = self
             .externals
             .iter()
             .map(|external| external.symbol_id)
-            .filter(|id| !self.rules.contains_key(id))
             .collect();
         let terminals: indexmap::IndexSet<_> = self
             .tokens

@@ -67,16 +67,17 @@ use adze::ts_compat::{Language, Tree};
 use downstream_demo::grammar;
 use std::sync::Arc;
 
-fn selected_tree(document: &AdzeDocument) -> Tree {
-    let language = Arc::new(Language::from_ts_language(
-        document.language().name(),
-        grammar::language(),
-    ));
-    Tree::from_document(language, document)
+fn selected_tree(document: &AdzeDocument) -> Result<Tree, String> {
+    let language = Arc::new(Language::from_generated(
+        grammar::GRAMMAR_NAME,
+        &grammar::LANGUAGE_DESCRIPTOR_V2,
+        &grammar::START_IDENTITY,
+    )?);
+    Ok(Tree::from_document(language, document))
 }
 ```
 
-Call `selected_tree(&document)` and keep the result in `tree`. Start at
+Call `selected_tree(&document)?` and keep the result in `tree`. Start at
 `tree.root_node()`. Use `child(i)` for all children or `named_child(i)`
 for named ones. Use `document.source_slice(node.byte_range())` to read a
 token. Ranges are half-open UTF-8 byte offsets. The S-expression describes
@@ -96,10 +97,11 @@ use std::sync::Arc;
 
 fn main() -> Result<(), String> {
     let mut parser = Parser::new();
-    parser.set_language(Arc::new(Language::from_ts_language(
-        "downstream_arithmetic",
-        grammar::language(),
-    )))?;
+    parser.set_language(Arc::new(Language::from_generated(
+        grammar::GRAMMAR_NAME,
+        &grammar::LANGUAGE_DESCRIPTOR_V2,
+        &grammar::START_IDENTITY,
+    )?))?;
     let tree = parser.parse("1 + 2 * 3", None).ok_or("no syntax tree")?;
     let root = tree.root_node();
     assert_eq!(root.byte_range(), 0..9);

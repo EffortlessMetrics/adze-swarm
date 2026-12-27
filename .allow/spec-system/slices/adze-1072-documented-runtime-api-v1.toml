@@ -4,7 +4,7 @@ generation = 1
 source_issue = "issue:1072"
 design_reference = "ADZE-SPEC-0010#shared-language-schema"
 change_class = "spec_or_policy_change"
-claim_boundary = "Compare the six documented runtime profiles with one pinned extractor and describe the source change for direct users of the generated field projection metadata."
+claim_boundary = "Compare the six documented runtime profiles with one pinned extractor and describe the source change for direct users of the generated field projection metadata. Own both backend snapshots, including generated C call signatures and the documented visibility of the optimization module, alongside the release API inventory."
 non_goals = ["No change to generated code, runtime, support tiers or public release status. No hidden-item inventory or new compatibility guarantee."]
 return_conditions = ["Recheck affected profiles and consumers when the compiler, extractor, selected features or reachable signatures change."]
 owned_seams = [
@@ -12,6 +12,7 @@ owned_seams = [
     "docs/status/api-snapshot/adze-tree-sitter-standard.json",
 ]
 shared_seams = [
+    ".allow/spec-system/slices/adze-1072-release-api-inventory-v1.toml",
     "docs/status/api-snapshot/adze-default.json",
     "docs/status/api-snapshot/adze-native-glr.json",
     "docs/status/api-snapshot/adze-serialization.json",

@@ -2,6 +2,108 @@
 use adze_ir::{Associativity, Symbol, builder::GrammarBuilder};
 
 #[test]
+fn shadowed_scanner_preserves_rule_identity_and_scanner_order() {
+    for early in [true, false] {
+        let mut b = GrammarBuilder::new("binding").external("before");
+        if early {
+            b = b.external("x");
+        }
+        b = b
+            .rule("root", vec!["x", "after"])
+            .rule("x", vec!["n"])
+            .token("n", "1");
+        if !early {
+            b = b.external("x");
+        }
+        let g = b.external("after").start("root").try_build().unwrap();
+        let root = g.start_symbol().unwrap();
+        let rule = g.find_symbol_by_name("x").unwrap();
+        assert_eq!(rule.0, if early { 2 } else { 3 });
+        assert_eq!(
+            g.rules[&root][0].rhs,
+            [
+                Symbol::NonTerminal(rule),
+                Symbol::External(g.externals[2].symbol_id)
+            ]
+        );
+        assert_eq!(
+            g.externals
+                .iter()
+                .map(|e| e.name.as_str())
+                .collect::<Vec<_>>(),
+            ["before", "x", "after"]
+        );
+        assert_eq!(g.externals[1].symbol_id.0, 6);
+        assert!(!g.rules.contains_key(&g.externals[1].symbol_id));
+        let private = &g.rule_names[&g.externals[1].symbol_id];
+        assert!(private.starts_with('_'));
+        let registry = g.try_build_registry().unwrap();
+        let metadata = |name| {
+            registry
+                .get_metadata(registry.get_id(name).unwrap())
+                .unwrap()
+        };
+        assert!(!metadata("x").terminal);
+        assert!(metadata(private).terminal && !metadata(private).visible);
+    }
+}
+
+#[test]
+fn unrelated_rule_label_does_not_replace_a_scanner_declaration() {
+    for label in ["root", "_unused"] {
+        let mut grammar = GrammarBuilder::new("label")
+            .external("scan")
+            .rule("root", vec!["scan"])
+            .start("root")
+            .try_build()
+            .unwrap();
+        let scan = grammar.externals[0].symbol_id;
+        grammar.rule_names.insert(scan, label.into());
+        let registry = grammar.try_build_registry().unwrap();
+        let metadata = |name| {
+            registry
+                .get_metadata(registry.get_id(name).unwrap())
+                .unwrap()
+        };
+        assert!(!metadata("root").terminal);
+        assert!(metadata("scan").terminal && metadata("scan").visible);
+        assert!(registry.get_id("_unused").is_none());
+    }
+}
+
+#[test]
+fn a_private_scanner_kind_cannot_steal_a_user_name() {
+    let g = GrammarBuilder::new("collision")
+        .external("item")
+        .extra("item")
+        .rule("root", vec!["item"])
+        .rule("item", vec!["_adze_external_4"])
+        .token("_adze_external_4", "x")
+        .start("root")
+        .try_build()
+        .unwrap();
+    let scanner = g.externals[0].symbol_id;
+    assert_eq!(scanner.0, 4);
+    assert_eq!(g.extras, [scanner]);
+    assert_ne!(g.rule_names[&scanner], "_adze_external_4");
+    assert_eq!(g.find_symbol_by_name("_adze_external_4").unwrap().0, 3);
+}
+
+#[test]
+fn a_shadowed_scanner_must_fit_after_the_last_user_id() {
+    let mut builder = GrammarBuilder::new("capacity")
+        .rule("root", vec![])
+        .external("root");
+    for n in 1..u16::MAX {
+        builder = builder.token(&format!("n{n}"), "n");
+    }
+    assert!(matches!(
+        builder.try_build(),
+        Err(adze_ir::GrammarError::SymbolSpaceExhausted)
+    ));
+}
+
+#[test]
 fn test_builder_symbols_ignore_declaration_order_and_preserve_external_kind() {
     for early in [true, false] {
         let declare = |b: GrammarBuilder| b.token("word", "[a-z]+").external("indent");

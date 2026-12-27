@@ -1,5 +1,7 @@
-error: expected `mod`
- --> tests/ui/invalid_grammar_missing_start.rs:4:5
+error: Each parser must have the root type annotated with `#[adze::language]`
+ --> tests/ui/invalid_grammar_missing_start.rs:3:1
   |
-4 | pub struct Grammar {
-  |     ^^^^^^
+3 | #[adze::grammar("policy")]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: this error originates in the attribute macro `adze::grammar` (in Nightly builds, run with -Z macro-backtrace for more info)

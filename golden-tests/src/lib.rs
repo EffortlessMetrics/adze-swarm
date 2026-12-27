@@ -62,33 +62,10 @@ mod tests {
     /// Parse Python source code and return S-expression
     #[cfg(feature = "python-grammar")]
     fn parse_python(source: &str) -> Result<String> {
-        use adze::pure_parser::Parser;
-
         adze_python::register_scanner();
-        let mut parser = Parser::new();
-        parser
-            .set_language(adze_python::get_language())
-            .map_err(|e| anyhow::anyhow!(e))?;
-        let result = parser.parse_string(source);
-        // A recovered root with error nodes is a parse failure, not a tree.
-        if let Some(root) = result.root
-            && result.errors.is_empty()
-            && !root.has_error()
-        {
-            Ok(tree_to_sexp(&root, source))
-        } else {
-            let err = result
-                .errors
-                .first()
-                .map(|e| {
-                    format!(
-                        "pos {} expected {:?} found {}",
-                        e.position, e.expected, e.found
-                    )
-                })
-                .unwrap_or_else(|| "unknown error".to_string());
-            anyhow::bail!("parse failed: {}", err)
-        }
+        let root =
+            adze_python::parse(source).map_err(|error| anyhow::anyhow!("parse failed: {error}"))?;
+        Ok(tree_to_sexp(&root, source))
     }
 
     #[cfg(not(feature = "python-grammar"))]
@@ -503,10 +480,48 @@ mod tests {
     #[test]
     #[cfg(feature = "python-grammar")]
     fn python_deeply_nested_golden() -> Result<()> {
-        run_golden_test(GoldenTest {
+        run_golden_test_strict(GoldenTest {
             language: "python",
             fixture_name: "deeply_nested.py",
         })
+    }
+
+    #[test]
+    #[cfg(feature = "python-grammar")]
+    fn python_nested_list_native_ranges() {
+        // The saved projection quotes the anonymous list contents. Visit
+        // the unflattened nodes as well to verify the inner operator.
+        let source = include_str!("../python/fixtures/deeply_nested.py");
+        adze_python::register_scanner();
+        let root = adze_python::parse(source).expect("nested list expression");
+        assert_eq!(root.kind(), "Module");
+        assert_eq!(root.start_byte()..root.end_byte(), 0..401);
+        let mut pending = vec![&root];
+        let mut selected = Vec::new();
+        while let Some(node) = pending.pop() {
+            assert!(!node.is_error() && !node.is_missing());
+            if matches!(
+                node.kind(),
+                "Assignment" | "ListExpression" | "BinaryExpression" | "AddOp" | "ReturnStatement"
+            ) {
+                selected.push((node.kind(), node.start_byte()..node.end_byte()));
+            }
+            pending.extend(node.children().iter().rev());
+        }
+        assert_eq!(
+            selected,
+            [
+                ("Assignment", 332..351),
+                ("ListExpression", 336..351),
+                ("ListExpression", 337..350),
+                ("ListExpression", 338..349),
+                ("ListExpression", 339..348),
+                ("ListExpression", 340..347),
+                ("BinaryExpression", 341..346),
+                ("AddOp", 343..344),
+                ("ReturnStatement", 392..400),
+            ]
+        );
     }
 
     #[test]
@@ -520,11 +535,24 @@ mod tests {
 
     #[test]
     #[cfg(feature = "python-grammar")]
-    fn python_syntax_error_golden() -> Result<()> {
-        run_golden_test(GoldenTest {
-            language: "python",
-            fixture_name: "syntax_error.py",
-        })
+    fn python_syntax_error_golden() {
+        use adze::errors::{ParseError, ParseErrorReason};
+
+        let source = include_str!("../python/fixtures/syntax_error.py");
+        adze_python::register_scanner();
+        let failure = adze_python::parse(source).expect_err("unfinished function header");
+        let error = failure.downcast_ref::<ParseError>().unwrap();
+        assert_eq!(error.byte_span(), 17..18);
+        assert_eq!(&source[error.byte_span()], "=");
+        assert_eq!(error.expected, [")", ","]);
+        assert!(
+            matches!(&error.reason, ParseErrorReason::UnexpectedToken(token)
+            if token == "=; expected one of: ), ,")
+        );
+        assert_eq!(
+            error.to_string(),
+            r#"unexpected token "=", expected one of: ")", "," at bytes 17..18"#
+        );
     }
 
     // ===== JavaScript golden tests =====

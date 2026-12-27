@@ -5,7 +5,7 @@ Owner: release/product
 Updated: 2026-05-29
 Linked proposal: ../proposals/ADZE-PROP-0017-release-candidate-bundle.md
 Linked plan: ../../plans/release-candidate-bundle/implementation-plan.md
-Linked active goal: ../../.adze/goals/active.toml
+Linked historical goal: ../../.adze/goals/release-candidate-bundle.toml
 Release authorization tracker: https://github.com/EffortlessMetrics/adze-swarm/issues/325
 
 This checklist defines the bundle that `adze-swarm` should produce before a
@@ -22,7 +22,7 @@ Before opening or reviewing a bundle PR, classify the work:
 
 | Action | Where it belongs | Authorization |
 | --- | --- | --- |
-| collect proof receipts for a selected swarm state | `adze-swarm` | allowed by a non-release active goal |
+| collect proof receipts for a selected swarm state | `adze-swarm` | allowed by a non-release owning issue |
 | update support tiers, proof maps, and claim boundaries for proven facts | `adze-swarm` | allowed when backed by receipts |
 | freeze a promotion bundle for maintainer review | `adze-swarm` | allowed when it remains non-publish |
 | open a public promotion PR | public `adze` | requires explicit #325 direction |
@@ -82,8 +82,8 @@ Treat any non-empty public drift as a promotion blocker. Do not publish from
 Every bundle update should keep the source-of-truth checks green:
 
 ```bash
-cargo run -q -p xtask -- check-active-goal --mode blocking
 cargo run -q -p xtask -- check-doc-artifacts --mode blocking
+cargo run -q -p xtask -- check-spec-system --mode blocking
 git diff --check
 ```
 

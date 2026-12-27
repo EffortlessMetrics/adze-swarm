@@ -42,6 +42,7 @@ adze-tablegen = { version = "0.10.0", path = "../tablegen" }
 regex = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
+unicode-normalization.workspace = true
 indexmap = { workspace = true }
 clap = { workspace = true }
 glob = "0.3"

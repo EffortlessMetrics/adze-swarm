@@ -29,7 +29,7 @@ Other artifacts own:
 - exception ledgers: `policy/*.toml`
 
 There is no checked-in repository-global active goal. PR-local scope lives in
-PR prose until schema-v2 slices land under `.allow/spec-system/slices/` (#918).
+schema-v2 slices under `.allow/spec-system/slices/` (#918).
 
 ## Naming
 

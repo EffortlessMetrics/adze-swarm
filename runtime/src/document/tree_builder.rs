@@ -39,18 +39,17 @@ pub(super) fn build_flat_tree(
 
 pub(super) fn build_vector_tree(
     root: &mut ParseNode,
-    source: &str,
+    positions: &SourceLineIndex,
     language: &LanguageMetadata,
     program: &crate::generated_schema::GeneratedFieldProjectionV1,
 ) -> SyntaxTree {
-    let positions = SourceLineIndex::new(source);
-    let vectors = vector_fields::prepare(root, program, language, &positions);
-    let mut tree = build_from_index(root, &positions, language, 0);
+    let vectors = vector_fields::prepare(root, program, language, positions);
+    let mut tree = build_from_index(root, positions, language, 0);
     tree.vectors = vectors;
     tree
 }
 
-fn build_from_index(
+pub(super) fn build_from_index(
     root: &ParseNode,
     positions: &SourceLineIndex,
     language: &LanguageMetadata,
@@ -141,6 +140,7 @@ std::thread_local! {
 
 #[cfg(test)]
 mod tests {
+    mod phases;
     use super::*;
     use crate::document::source_position::index_build_stats;
 

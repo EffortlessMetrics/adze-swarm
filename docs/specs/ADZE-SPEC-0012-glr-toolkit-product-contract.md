@@ -410,13 +410,14 @@ This spec PR is docs/policy only:
 
 ```bash
 cargo run -q -p xtask -- check-doc-artifacts --mode blocking
-cargo run -q -p xtask -- check-active-goal --mode blocking
+cargo run -q -p xtask -- check-spec-system --mode blocking
 git diff --check
 ```
 
-At the 2026-12-14 readback these checks run in the push-to-main/dispatch
-`Source of Truth` job in `.github/workflows/ci-policy.yml`, not on PRs. #919/#920
-own their replacement and the retirement of `check-active-goal` after parity.
+These checks run in the push-to-main/dispatch `Source of Truth` job in
+`.github/workflows/ci-policy.yml`, not on PRs. #920 retired the former
+`check-active-goal` command with its manifest. #919 owns the replacement of
+the native registry check.
 
 Future implementation PRs should cite their narrower proof commands from the
 owning issue/PR slice and the accepted spec, and avoid defaulting to broad CI

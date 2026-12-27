@@ -5,13 +5,17 @@ use adze::ts_compat::{Language, Tree};
 use downstream_demo::grammar::{self, Expr};
 use std::{env, process::ExitCode, sync::Arc};
 
-fn selected_tree(document: &AdzeDocument) -> Tree {
+fn language() -> Result<Arc<Language>, String> {
     // Use the same generated language that produced the document.
-    let language = Arc::new(Language::from_ts_language(
-        document.language().name(),
-        grammar::language(),
-    ));
-    Tree::from_document(language, document)
+    Ok(Arc::new(Language::from_generated(
+        grammar::GRAMMAR_NAME,
+        &grammar::LANGUAGE_DESCRIPTOR_V2,
+        &grammar::START_IDENTITY,
+    )?))
+}
+
+fn selected_tree(document: &AdzeDocument) -> Result<Tree, String> {
+    Ok(Tree::from_document(language()?, document))
 }
 
 fn main() -> ExitCode {
@@ -33,7 +37,13 @@ fn main() -> ExitCode {
         }
     };
 
-    let tree = selected_tree(&document);
+    let tree = match selected_tree(&document) {
+        Ok(tree) => tree,
+        Err(error) => {
+            eprintln!("Cannot read generated language metadata: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let root = tree.root_node();
     println!("syntax  {}", document.outcome().as_str());
     println!("root    {}  bytes {:?}", root.kind(), root.byte_range());
@@ -69,12 +79,7 @@ mod tests {
     #[test]
     fn both_entry_points_preserve_the_documented_syntax_and_ranges() {
         let mut parser = Parser::new();
-        parser
-            .set_language(Arc::new(Language::from_ts_language(
-                "downstream_arithmetic",
-                grammar::language(),
-            )))
-            .unwrap();
+        parser.set_language(language().unwrap()).unwrap();
         for (source, outcome, diagnostic) in [
             ("1 + 2 * 3", ParseOutcome::Complete, None),
             ("1 +", ParseOutcome::Failed, Some(3..3)),
@@ -94,7 +99,7 @@ mod tests {
                 assert_eq!(errors.len(), 1);
                 assert_eq!(errors[0].start..errors[0].end, 4..14);
             }
-            let projected = selected_tree(&document);
+            let projected = selected_tree(&document).unwrap();
             let direct = parser.parse(source, None).unwrap();
             for tree in [&projected, &direct] {
                 let root = tree.root_node();

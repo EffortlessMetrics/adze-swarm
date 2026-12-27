@@ -53,9 +53,10 @@ Create `build.rs`:
 ```rust
 use std::path::PathBuf;
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo::rustc-check-cfg=cfg(adze_unsafe_attrs)");
-    adze_tool::build_parsers(&PathBuf::from("src/lib.rs"));
+    adze_tool::try_build_parsers(&PathBuf::from("src/lib.rs"))?;
+    Ok(())
 }
 ```
 
@@ -234,7 +235,8 @@ through these choices.
 
 - **Generation reports a duplicate language root.** Leave `#[adze::language]`
   on the return type only. In `services` that is `Services`. Remove the
-  attribute from `Service` and rerun `cargo test --lib`.
+  attribute from `Service`. If the same type has two root annotations,
+  remove the second one. Rerun `cargo test --lib`.
 - **Generation rejects a regular expression.** Find the token and pattern
   in the [lexer error](../reference/diagnostics-and-recovery.md#lexer-errors-during-generation).
   Use a supported character class or split the shape into smaller tokens.

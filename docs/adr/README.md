@@ -4,7 +4,7 @@ ADRs record durable architecture decisions. Use an ADR when a choice should keep
 guiding future work after the immediate PR sequence is complete.
 
 Do not use ADRs for ordinary tasks, status updates, or temporary execution
-state. Those belong in implementation plans, handoffs, or active goal manifests.
+state. Those belong in implementation plans, handoffs, or the owning GitHub issue.
 
 ## Source Of Truth
 
@@ -21,7 +21,8 @@ Other artifacts own:
 - product or repo motivation: `docs/proposals/`
 - behavior contracts: `docs/specs/`
 - implementation sequencing: `plans/<milestone>/`
-- current agent/operator state: `.adze/goals/active.toml`
+- live coordination and current work selection: GitHub issues and PRs
+- PR-local scope and seam ownership: `.allow/spec-system/slices/`
 - product claim proof mapping: `docs/status/SUPPORT_TIERS.md`
 
 ## Naming

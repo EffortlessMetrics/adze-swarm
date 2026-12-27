@@ -1,0 +1,40 @@
+schema_version = "2.0"
+id = "adze.slice.1059.nested-symbol-admission.v1"
+generation = 1
+source_issue = "issue:1059"
+design_reference = "ADZE-SPEC-0010#shared-language-schema"
+change_class = "behavior_change"
+claim_boundary = "Preserve the ID demand, field positions and order of errors for composite grammar symbols. Validate and normalize the selected 4096-level sequence and report exhausted symbol space for the 8192-level RepeatOne input on both FIRST/FOLLOW paths and in the native builder. Release private snapshots and allow explicit Grammar::drop_iterative cleanup at 32768 levels."
+non_goals = ["No change to existing public IR layout or signatures, ID space, host stack size, support tiers, generic serialization or generated AST extraction. All LR alternatives must be normalized. The optional grammar.ir.json check covers retained origins at the default JSON reader depth."]
+return_conditions = ["Recheck bounded-stack admission, shape and parser preservation on normalization and FIRST/FOLLOW edits. Recheck field and alias remapping, error order and weighted demand when adding a symbol variant."]
+owned_seams = ["ir/src/symbol_walk.rs", "tool/tests/nested_symbol_admission.rs"]
+shared_seams = [
+    ".allow/spec-system/slices/adze-1072-release-api-inventory-v1.toml",
+    "docs/explanations/symbol-normalization.md",
+    "docs/status/API_SURFACE_0.10.0.md",
+    "docs/status/api-snapshot/release-index.json",
+    "glr-core/src/automaton/augmentation.rs",
+    "glr-core/src/automaton/mod.rs",
+    "glr-core/src/first_follow.rs",
+    "glr-core/src/lib_v2.rs",
+    "glr-core/src/lr_items.rs",
+    "ir/src/field_origin.rs",
+    "ir/src/lib.rs",
+    "tablegen/src/abi_builder/code_pieces.rs",
+    "tablegen/src/external_scanner_v2.rs",
+    "tool/src/pure_rust_builder/build_pipeline.rs",
+]
+forbidden_seams = [".github/workflows", "policy", "docs/status/SUPPORT_TIERS.md", "runtime/src", "tablegen/src/compress.rs"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#shared-language-schema"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

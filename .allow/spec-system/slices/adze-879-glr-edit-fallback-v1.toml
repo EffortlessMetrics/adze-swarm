@@ -6,14 +6,14 @@ design_reference = "ADZE-SPEC-0009#current-attempt-edit-status"
 change_class = "behavior_change"
 claim_boundary = "Report full fallback whenever the experimental fixed-token GLR adapter cannot reuse a verified forest. Compare each edited result with a fresh parse and check terminal spans."
 non_goals = ["No generated dispatch or document change, partial reuse guarantee, speed claim or support promotion."]
-return_conditions = ["Repeat the edit oracle if GLR consumes token text beyond its length, the stored forest representation changes, or new forms of reuse are added."]
+return_conditions = ["Repeat the edit oracle, including empty reductions next to zero-width terminals and edits to generated Python token streams, if GLR uses token text beyond its length, the forest changes or new forms of reuse are added."]
 owned_seams = [
     "runtime/src/glr_incremental.rs",
     "runtime/tests/glr_edit_oracle.rs",
     "runtime/examples/glr_incremental_simple.rs",
     "runtime/examples/glr_incremental_demo.rs",
 ]
-shared_seams = []
+shared_seams = ["grammars/python/tests/incremental_glr_test.rs"]
 forbidden_seams = [
     "runtime/src/glr_parser.rs",
     "runtime/src/pure_incremental.rs",

@@ -135,6 +135,39 @@ pub use parser_selection::{
 #[cfg(feature = "pure-rust")]
 pub use glr_incremental::{Edit, GLRToken, IncrementalGLRParser};
 
+/// The syntax node that [`Extract`] and the [`visitor`] traits receive in
+/// the pure-Rust profiles, and a builder for constructing one in tests.
+///
+/// Import these from the crate root when you implement [`Extract`] by hand.
+/// `pure_parser::ParsedNode` and `tree_sitter::Node` name the same type and
+/// keep working.
+///
+/// ```
+/// use adze::{Extract, ParsedNode, ParsedNodeBuilder};
+///
+/// struct Number;
+///
+/// impl Extract<u32> for Number {
+///     type LeafFn = ();
+///
+///     fn extract(
+///         node: Option<&ParsedNode>,
+///         source: &[u8],
+///         _last_idx: usize,
+///         _leaf_fn: Option<&Self::LeafFn>,
+///     ) -> u32 {
+///         node.and_then(|node| node.utf8_text(source).ok())
+///             .and_then(|text| text.parse().ok())
+///             .unwrap_or_default()
+///     }
+/// }
+///
+/// let node = ParsedNodeBuilder::new(1, Vec::new(), 4, 6).build();
+/// assert_eq!(Number::extract(Some(&node), b"1 + 42", 0, None), 42);
+/// ```
+#[cfg(feature = "pure-rust")]
+pub use pure_parser::{ParsedNode, ParsedNodeBuilder};
+
 // Additional stable re-exports can be added here as needed
 // DO NOT move or remove existing re-exports
 
@@ -164,9 +197,9 @@ pub mod glr_forest;
 pub mod glr_incremental;
 /// Lexer specialized for GLR parsing.
 pub mod glr_lexer;
-/// Legacy GLR parser for lex-fn-less languages (the explicitly
-/// dispatched `LegacyGlrWithoutLexFn` route, #895); not the canonical
-/// streaming GLR engine.
+/// Legacy GLR parser for direct and incremental callers. Generated
+/// entry points use the core driver, including for synthetic languages
+/// without a generated lexer.
 pub mod glr_parser;
 /// Query support for GLR parse forests.
 pub mod glr_query;
@@ -493,6 +526,23 @@ pub struct WithLeaf<L> {
 impl<L> Extract<L> for WithLeaf<L> {
     type LeafFn = dyn Fn(&str) -> L;
 
+    fn try_extract(
+        node: Option<crate::__private::extraction::Node<'_>>,
+        source: &[u8],
+        last_idx: usize,
+        leaf_fn: Option<&Self::LeafFn>,
+    ) -> Result<L, crate::errors::ParseError> {
+        let (text, start, end) = checked_leaf(node, source, last_idx)?;
+        match leaf_fn {
+            Some(f) => Ok(f(text)),
+            None => Err(conversion_error(
+                "no transform function provided for type that requires one".to_string(),
+                start,
+                end,
+            )),
+        }
+    }
+
     #[cfg(not(feature = "pure-rust"))]
     fn extract(
         node: Option<crate::tree_sitter::Node>,
@@ -639,62 +689,13 @@ impl<L> Extract<L> for WithTryLeaf<L> {
         })
     }
 
-    #[cfg(not(feature = "pure-rust"))]
     fn try_extract(
-        node: Option<crate::tree_sitter::Node>,
+        node: Option<crate::__private::extraction::Node<'_>>,
         source: &[u8],
         last_idx: usize,
         leaf_fn: Option<&Self::LeafFn>,
     ) -> Result<L, crate::errors::ParseError> {
-        let (text, start, end) = match node {
-            Some(node) => {
-                let start = node.start_byte();
-                let end = node.end_byte();
-                // A present node with undecodable leaf text must fail here:
-                // substituting "" would let an empty-accepting converter
-                // report success for bytes that are not valid UTF-8.
-                let text = node.utf8_text(source).map_err(|_| {
-                    conversion_error("leaf token text is not valid UTF-8".to_string(), start, end)
-                })?;
-                (text, start, end)
-            }
-            None => ("", last_idx, last_idx),
-        };
-        match leaf_fn {
-            Some(f) => f(text).map_err(|message| conversion_error(message, start, end)),
-            None => Err(conversion_error(
-                "no try_transform function provided for type that requires one".to_string(),
-                start,
-                end,
-            )),
-        }
-    }
-
-    #[cfg(feature = "pure-rust")]
-    fn try_extract(
-        node: Option<&crate::pure_parser::ParsedNode>,
-        source: &[u8],
-        last_idx: usize,
-        leaf_fn: Option<&Self::LeafFn>,
-    ) -> Result<L, crate::errors::ParseError> {
-        let (text, start, end) = match node {
-            Some(node) => {
-                let (start, end) = pure_node_leaf_span(node);
-                // A present node with undecodable leaf text must fail here:
-                // substituting "" would let an empty-accepting converter
-                // report success for bytes that are missing or not valid
-                // UTF-8.
-                let text = pure_node_leaf_text(node, source).ok_or_else(|| {
-                    conversion_error(
-                        "leaf token text is not valid UTF-8 or is out of source range".to_string(),
-                        start,
-                        end,
-                    )
-                })?;
-                (text, start, end)
-            }
-            None => ("", last_idx, last_idx),
-        };
+        let (text, start, end) = checked_leaf(node, source, last_idx)?;
         match leaf_fn {
             Some(f) => f(text).map_err(|message| conversion_error(message, start, end)),
             None => Err(conversion_error(
@@ -706,19 +707,86 @@ impl<L> Extract<L> for WithTryLeaf<L> {
     }
 }
 
+/// Read the same token bytes for all checked leaf adapters. Absence has
+/// historically supplied empty text. A present node must decode successfully.
+fn checked_leaf<'a>(
+    node: Option<crate::__private::extraction::Node<'_>>,
+    source: &'a [u8],
+    last_idx: usize,
+) -> Result<(&'a str, usize, usize), crate::errors::ParseError> {
+    let Some(node) = node else {
+        return Ok(("", last_idx, last_idx));
+    };
+    #[cfg(feature = "pure-rust")]
+    {
+        let start = node.start_byte;
+        let mut end = node.end_byte;
+        let invalid = || {
+            conversion_error(
+                "leaf token or trailing extra is outside its source range".to_string(),
+                start,
+                node.end_byte,
+            )
+        };
+        if start > end || end > source.len() {
+            return Err(invalid());
+        }
+        // Every removed byte must belong to an ordered, contiguous suffix.
+        // A minimum start alone lets a broken extra hide invalid token bytes.
+        let mut saw_content = false;
+        for child in node.children.iter().rev() {
+            if child.is_extra {
+                if saw_content
+                    || child.end_byte != end
+                    || !(start..=end).contains(&child.start_byte)
+                {
+                    return Err(invalid());
+                }
+                end = child.start_byte;
+            } else {
+                if end != node.end_byte && child.end_byte > end {
+                    return Err(invalid());
+                }
+                saw_content = true;
+            }
+        }
+        let text = source
+            .get(start..end)
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .ok_or_else(|| {
+                conversion_error(
+                    "leaf token text is not valid UTF-8 or is out of source range".to_string(),
+                    start,
+                    end,
+                )
+            })?;
+        Ok((text, start, end))
+    }
+    #[cfg(not(feature = "pure-rust"))]
+    {
+        let start = node.start_byte();
+        let end = node.end_byte();
+        let bytes = source.get(start..end).ok_or_else(|| {
+            conversion_error(
+                "leaf token is outside the source range".to_string(),
+                start,
+                end,
+            )
+        })?;
+        let text = std::str::from_utf8(bytes).map_err(|_| {
+            conversion_error("leaf token text is not valid UTF-8".to_string(), start, end)
+        })?;
+        Ok((text, start, end))
+    }
+}
+
 #[cfg(feature = "pure-rust")]
 fn pure_node_leaf_text<'a>(
     node: &crate::pure_parser::ParsedNode,
     source: &'a [u8],
 ) -> Option<&'a str> {
-    let end = node
-        .children
-        .iter()
-        .filter(|child| child.is_extra)
-        .map(|child| child.start_byte)
-        .min()
-        .unwrap_or(node.end_byte);
-    let text = source.get(node.start_byte..end)?;
+    let (start, end) = pure_node_leaf_span(node);
+    let text = source.get(start..end)?;
     std::str::from_utf8(text).ok()
 }
 
@@ -927,6 +995,7 @@ mod tests {
             is_missing: false,
             is_named: false,
             field_id: None,
+            display_alias: None,
             language: None,
         };
 
@@ -957,6 +1026,7 @@ mod tests {
             is_missing: true,
             is_named: false,
             field_id: None,
+            display_alias: None,
             language: None,
         };
 
@@ -994,6 +1064,7 @@ mod tests {
             is_missing: false,
             is_named: true,
             field_id: None,
+            display_alias: None,
             language: None,
         };
 
@@ -1689,6 +1760,15 @@ impl<T> std::ops::IndexMut<Spanned<T>> for str {
 impl Extract<String> for String {
     type LeafFn = ();
 
+    fn try_extract(
+        node: Option<crate::__private::extraction::Node<'_>>,
+        source: &[u8],
+        last_idx: usize,
+        _leaf_fn: Option<&Self::LeafFn>,
+    ) -> Result<String, crate::errors::ParseError> {
+        checked_leaf(node, source, last_idx).map(|(text, _, _)| text.to_owned())
+    }
+
     #[cfg(not(feature = "pure-rust"))]
     fn extract(
         node: Option<tree_sitter::Node>,
@@ -1718,6 +1798,27 @@ macro_rules! impl_extract_for_primitive {
     ($t:ty) => {
         impl Extract<$t> for $t {
             type LeafFn = ();
+
+            // Preserve the legacy infallible adapter below. Generated typed
+            // paths use try_extract, including through the default stack
+            // hook. Give built-in FromStr the same checked token range and
+            // diagnostic boundary as an explicit try_transform.
+            fn try_extract(
+                node: Option<crate::__private::extraction::Node<'_>>,
+                source: &[u8],
+                last_idx: usize,
+                _leaf_fn: Option<&Self::LeafFn>,
+            ) -> Result<$t, crate::errors::ParseError> {
+                WithTryLeaf::<$t>::try_extract(
+                    node,
+                    source,
+                    last_idx,
+                    Some(&|text| {
+                        text.parse::<$t>()
+                            .map_err(|err| format!("expected {}: {err}", stringify!($t)))
+                    }),
+                )
+            }
 
             #[cfg(not(feature = "pure-rust"))]
             fn extract(
@@ -1792,6 +1893,26 @@ pub mod errors {
     pub enum ParseErrorReason {
         /// Parsing stopped at a work limit rather than an unexpected input token.
         ParserWorkLimit(ParserWorkLimit),
+        /// A generated LR callback reported success with an invalid terminal
+        /// or byte range. The zero-width checkpoint marks the invocation.
+        #[cfg(feature = "pure-rust")]
+        InvalidLexerResult(&'static str),
+        /// Streaming GLR refused to grow its active stack set. The span
+        /// is a zero-width byte checkpoint. The input may be valid.
+        #[cfg(all(feature = "pure-rust", feature = "glr"))]
+        GlrStackLimit {
+            /// Maximum number of active stacks allowed by the driver.
+            limit: usize,
+        },
+        /// The conflicted language has a lexer but no compatible streaming
+        /// configuration. No parser was started and no input was consumed.
+        #[cfg(all(feature = "pure-rust", feature = "glr"))]
+        UnsupportedConflictedTable,
+        /// The streaming lexer, driver or forest could not produce a
+        /// trustworthy syntax result. The zero-width span marks the last
+        /// input checkpoint. The source itself may be valid.
+        #[cfg(all(feature = "pure-rust", feature = "glr"))]
+        GlrRuntimeFailure(String),
         /// Constructing the next generated value would exceed the typed
         /// [depth limit](crate::extract_budget). The syntax may still be valid.
         RecursionLimit {
@@ -1885,6 +2006,16 @@ pub mod errors {
     }
 
     impl ParseError {
+        #[cfg(all(feature = "pure-rust", feature = "glr"))]
+        pub(crate) fn glr_stack_limit(byte: usize, limit: usize) -> Self {
+            Self {
+                reason: ParseErrorReason::GlrStackLimit { limit },
+                start: byte,
+                end: byte,
+                expected: Vec::new(),
+            }
+        }
+
         /// Return the byte span covered by this parse error.
         #[must_use]
         pub fn byte_span(&self) -> std::ops::Range<usize> {
@@ -1928,6 +2059,22 @@ pub mod errors {
                     "parser work limit reached after {} LR iterations without input-frontier or stack-minimum progress (limit {})",
                     limit.completed_iterations, limit.limit
                 ),
+                #[cfg(all(feature = "pure-rust", feature = "glr"))]
+                ParseErrorReason::GlrStackLimit { limit } => {
+                    write!(f, "GLR active stack limit ({limit}) exceeded")
+                }
+                #[cfg(all(feature = "pure-rust", feature = "glr"))]
+                ParseErrorReason::UnsupportedConflictedTable => {
+                    f.write_str("conflicted generated grammar requires a compatible streaming lexer configuration")
+                }
+                #[cfg(all(feature = "pure-rust", feature = "glr"))]
+                ParseErrorReason::GlrRuntimeFailure(detail) => {
+                    write!(f, "streaming GLR failed: {detail}")
+                }
+                #[cfg(feature = "pure-rust")]
+                ParseErrorReason::InvalidLexerResult(detail) => {
+                    write!(f, "invalid generated lexer result ({detail})")
+                }
                 #[cfg(feature = "pure-rust")]
                 ParseErrorReason::InvalidLanguageIdentity(error) => {
                     std::fmt::Display::fmt(error, f)
@@ -1967,19 +2114,53 @@ pub mod errors {
         }
     }
 
+    pub(crate) fn needs_quoted_names(expected: &[String]) -> bool {
+        expected.iter().any(|name| {
+            name.is_empty()
+                || name.trim() != name
+                || name.contains(',')
+                || name.chars().any(char::is_control)
+        })
+    }
+
     impl ParseError {
-        pub(crate) fn write_summary(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            let reason = self.reason.to_string();
-            f.write_str(&reason)?;
-            if matches!(
-                self.reason,
-                ParseErrorReason::UnexpectedToken(_) | ParseErrorReason::UnexpectedEof
-            ) && !self.expected.is_empty()
-                && !reason.contains("expected one of:")
-            {
-                write!(f, ", expected one of: {}", self.expected.join(", "))?;
+        fn summary(&self) -> String {
+            if self.expected.is_empty() {
+                return self.reason.to_string();
             }
-            Ok(())
+            let joined = self.expected.join(", ");
+            let unexpected = match &self.reason {
+                ParseErrorReason::UnexpectedToken(token) => {
+                    // The native reason can carry the legacy flattened list.
+                    // Only strip a suffix that matches the structured names.
+                    let found = token
+                        .strip_suffix(&format!("; expected one of: {joined}"))
+                        .unwrap_or(token);
+                    if found == "end of input" {
+                        "unexpected end of input".to_owned()
+                    } else {
+                        format!("unexpected token {found:?}")
+                    }
+                }
+                ParseErrorReason::UnexpectedEof => self.reason.to_string(),
+                _ => return self.reason.to_string(),
+            };
+            // Keep ordinary names readable. Quote the entire list if a name
+            // could be mistaken for a separator or disappear in the output.
+            let names = if needs_quoted_names(&self.expected) {
+                self.expected
+                    .iter()
+                    .map(|name| format!("{name:?}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            } else {
+                joined
+            };
+            format!("{unexpected}, expected one of: {names}")
+        }
+
+        pub(crate) fn write_summary(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(&self.summary())
         }
     }
 
@@ -2001,17 +2182,7 @@ pub mod errors {
     impl std::fmt::Display for ParseErrorWithSource<'_> {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             let span = self.error.source_span(self.source.as_bytes());
-            let reason_text = if matches!(self.error.reason, ParseErrorReason::UnexpectedEof)
-                && !self.error.expected.is_empty()
-            {
-                format!(
-                    "{}, expected one of: {}",
-                    self.error.reason,
-                    self.error.expected.join(", ")
-                )
-            } else {
-                self.error.reason.to_string()
-            };
+            let reason_text = self.error.summary();
             let heading = format!(
                 "{} at {} (bytes {}..{})",
                 reason_text, span.start, self.error.start, self.error.end

@@ -157,6 +157,7 @@ pub(super) fn flat_subtree_to_parsed_node(
                         is_error: false,
                         is_missing: false,
                         field_id: Some(field),
+                        display_alias: None,
                         language: Some(parsed_language as *const _),
                     },
                 );
@@ -205,6 +206,7 @@ pub(super) fn flat_subtree_to_parsed_node(
                         .field_name_for_id(id.get())
                         .and_then(|name| field_id_for_name(parsed_language, name))
                 }),
+                display_alias: None,
                 language: Some(parsed_language as *const _),
             },
         ));

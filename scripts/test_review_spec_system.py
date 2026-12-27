@@ -19,7 +19,10 @@ class PolicyJob(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/ci-policy.yml").read_text()
         steps = workflow.split("  source-of-truth:", 1)[1].split("  glr-invariants:", 1)[0]
         self.assertIn("check-doc-artifacts --mode blocking", steps)
-        self.assertIn("check-active-goal --mode blocking", steps)
+        self.assertIn("check-spec-system --mode blocking", steps)
+        # #920 retired the singleton check. No step may bring it back.
+        self.assertNotIn("active-goal", workflow)
+        self.assertNotIn("active_goal", workflow)
         self.assertIn("scripts/review_spec_system.py", steps)
         legacy, advisory = steps.split("id: spec_review", 1)
         self.assertNotIn("continue-on-error", legacy)

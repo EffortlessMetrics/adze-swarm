@@ -1,12 +1,12 @@
 //! Public driver that runs the GLR engine and returns a trait-object forest.
 
-use crate::debug_trace;
 use crate::forest_view::{Forest, ForestView, Span};
 use crate::lexical_commitment::{CandidateOrigin, TokenCandidate, select_global_lexical_candidate};
 use crate::parse_forest::{ERROR_SYMBOL, ForestAlternative, ForestNode, ParseForest};
 use crate::{Action, ParseTable, RuleId, StateId, SymbolId};
 use smallvec::SmallVec;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
 #[cfg(feature = "perf_counters")]
 use crate::perf;
@@ -166,9 +166,14 @@ pub struct Driver<'t> {
     /// LR tables used by the driver
     #[allow(dead_code)]
     tables: &'t ParseTable,
-    /// End of the last token-stream token, for EOF failure positions
-    /// when the forest carries no source text.
+    /// Only needed when a declared extra shifts to the current state.
+    required_extra_loops: OnceLock<HashSet<(StateId, SymbolId)>>,
+    /// Last committed input boundary. Also used for token-stream EOF
+    /// failure positions when the forest carries no source text.
     last_token_end: usize,
+    // Kept per invocation so the public GlrError::Parse(String) contract
+    // can remain intact without making downstream adapters parse prose.
+    stack_limit_byte: Option<usize>,
     /// Telemetry instance for performance monitoring
     #[cfg(feature = "glr_telemetry")]
     telemetry: Option<&'t Telemetry>,
@@ -242,14 +247,70 @@ impl ReductionPath {
 struct GlrState {
     stacks: Vec<ParseStack>,
     forest: ParseForest,
+    // Indexed by forest node ID. Terminals (including skipped chunks)
+    // occupy no entry until the next reduction fills the gap.
+    reductions: Vec<Option<RuleId>>,
     tried_insertions: bool,
+    // One branch can reach EOF with an incomplete stack while its sibling
+    // reduces the entire input. Keep the first rejection until all branches
+    // at that lookahead have had a chance to supply a complete root.
+    rejected_accept: Option<String>,
 }
 
 impl GlrState {
-    /// Insertion explores several candidates. Do not expose repairs from
-    /// rejected branches as diagnostics or charge them to accepted parses.
-    fn into_accepted_forest(mut self) -> ParseForest {
-        if self.tried_insertions {
+    /// An accept action must consume a complete start tree. A top node
+    /// alone can hide a discarded prefix, and a non-EOF accept can drop
+    /// the entire remaining suffix. Reject malformed table/stack pairs
+    /// equally in debug and optimized builds.
+    fn accept(
+        &mut self,
+        stack: &ParseStack,
+        tables: &ParseTable,
+        lookahead: SymbolId,
+    ) -> Result<(), GlrError> {
+        if lookahead != tables.eof_symbol {
+            return Err(GlrError::Parse("accept action before EOF".into()));
+        }
+        let [root_id] = stack.nodes.as_slice() else {
+            self.rejected_accept.get_or_insert_with(|| {
+                format!(
+                    "accepting stack has {} nodes instead of one start tree",
+                    stack.nodes.len()
+                )
+            });
+            return Ok(());
+        };
+        let root =
+            self.forest.nodes.get(root_id).ok_or_else(|| {
+                GlrError::Parse("accepting stack references an absent root".into())
+            })?;
+        if root.symbol != tables.start_symbol() {
+            self.rejected_accept.get_or_insert_with(|| {
+                format!(
+                    "accepted symbol {:?} does not match start {:?}",
+                    root.symbol,
+                    tables.start_symbol()
+                )
+            });
+            return Ok(());
+        }
+        self.forest.roots.push(root.clone());
+        Ok(())
+    }
+
+    /// An invalid Accept alone cannot trigger recovery or produce a prefix.
+    fn check_accepts(&mut self) -> Result<(), GlrError> {
+        if self.forest.roots.is_empty()
+            && let Some(reason) = self.rejected_accept.take()
+        {
+            return Err(GlrError::Parse(reason));
+        }
+        Ok(())
+    }
+
+    /// Remove unreachable repairs and reductions from rejected branches.
+    fn into_accepted_forest(mut self, tables: &ParseTable) -> Forest {
+        if self.tried_insertions || self.rejected_accept.is_some() {
             // The driver allocates dense IDs. Walk every alternative of every
             // root iteratively, visiting shared prefixes only once.
             let mut reachable = vec![false; self.forest.next_node_id];
@@ -264,8 +325,24 @@ impl GlrState {
                 }
             }
             self.forest.nodes.retain(|&id, _| reachable[id]);
+            for (rule, keep) in self.reductions.iter_mut().zip(reachable) {
+                if !keep {
+                    *rule = None;
+                }
+            }
         }
-        self.forest
+        let mut forest = Driver::wrap_forest(self.forest);
+        forest.reductions = self.reductions;
+        forest.columns = Some(
+            tables
+                .symbol_to_index
+                .iter()
+                .filter_map(|(&symbol, &column)| {
+                    (usize::from(symbol.0) != column).then_some((symbol, column))
+                })
+                .collect(),
+        );
+        forest
     }
 }
 
@@ -285,6 +362,7 @@ impl InsertionCheckpoint {
         for id in self.next_node_id..state.forest.next_node_id {
             state.forest.nodes.remove(&id);
         }
+        state.reductions.truncate(self.next_node_id);
         state.forest.next_node_id = self.next_node_id;
         *pos = self.token_start;
     }
@@ -296,7 +374,7 @@ impl<'t> Driver<'t> {
     /// Bound a scanner that repeatedly emits a marker without advancing.
     const MAX_ZERO_WIDTH_SHIFTS_PER_POS: usize = 1024;
     /// Hard cap on the number of active stacks to prevent exponential GLR blow-ups.
-    const MAX_ACTIVE_STACKS: usize = 1024;
+    pub const MAX_ACTIVE_STACKS: usize = 1024;
 
     /// Create a new driver with the given parse tables
     pub fn new(tables: &'t ParseTable) -> Self {
@@ -317,15 +395,148 @@ impl<'t> Driver<'t> {
 
         Self {
             tables,
+            required_extra_loops: OnceLock::new(),
             last_token_end: 0,
+            stack_limit_byte: None,
             #[cfg(feature = "glr_telemetry")]
             telemetry: None,
         }
     }
 
-    /// Terminals with a real action on at least one of the given stack
-    /// tops. Extras are excluded: they are always lexable and listing them
-    /// as expected tokens would mislead diagnostics.
+    /// Return `(byte_checkpoint, limit)` when the last parse refused an
+    /// additional active stack. The checkpoint is the candidate stack's
+    /// input cursor. It does not identify an offending input token.
+    ///
+    /// Every streaming or token parse clears this fact before it starts.
+    /// The returned error remains [`GlrError::Parse`] for existing callers.
+    #[must_use]
+    pub fn active_stack_limit_failure(&self) -> Option<(usize, usize)> {
+        self.stack_limit_byte
+            .map(|byte| (byte, Self::MAX_ACTIVE_STACKS))
+    }
+
+    /// Last byte boundary committed by this invocation, before any
+    /// uncommitted lookahead. This is a progress checkpoint for driver
+    /// failures, distinct from an offending token's own source range.
+    /// Both streaming and token parsing reset it at entry.
+    #[must_use]
+    pub fn input_checkpoint(&self) -> usize {
+        self.last_token_end
+    }
+
+    fn declared_extra(&self, symbol: SymbolId) -> bool {
+        self.tables.extras.contains(&symbol) || self.tables.grammar.extras.contains(&symbol)
+    }
+
+    /// The builders add a same-state shift for trivia only where no
+    /// grammar shift exists. Remapped tables (including older v2 bytes)
+    /// retain nonterminal GOTOs but discard terminal transitions.
+    ///
+    /// Recover just the relevant LR items from the start. An active
+    /// A → α • B β predicts every B production if FIRST(β a) is nonempty.
+    /// Emptiness is independent of the particular lookahead a, so each
+    /// (state, nonterminal) needs expansion at most once. Follow shifts
+    /// only where an active item requires that terminal. A later action
+    /// or precedence decision cannot cancel an earlier required shift.
+    fn collect_required_extra_loops(&self) -> HashSet<(StateId, SymbolId)> {
+        use adze_ir::Symbol::{External, NonTerminal, Terminal};
+
+        let table = self.tables;
+        let mut required = HashSet::new();
+        // A genuine self-shift must advance an item at dot zero,
+        // otherwise the minimum dot in its kernel would increase.
+        if !table.grammar.all_rules().any(|rule| {
+            matches!(rule.rhs.first(), Some(Terminal(t) | External(t)) if self.declared_extra(*t))
+        }) {
+            return required;
+        }
+
+        // Match RuleIndex even when callers have grouped productions
+        // differently in the IR's public storage.
+        let mut alternatives = HashMap::new();
+        for rule in table.grammar.all_rules() {
+            alternatives
+                .entry(rule.lhs)
+                .or_insert_with(Vec::new)
+                .push(rule);
+        }
+        let first = OnceLock::new();
+        let predicts = |tail: &[adze_ir::Symbol]| {
+            !matches!(tail.first(), Some(NonTerminal(_)))
+                || first
+                    .get_or_init(|| crate::FirstFollowSets::compute(&table.grammar))
+                    .as_ref()
+                    .is_ok_and(|sets| {
+                        sets.first_with_lookahead(tail, table.eof_symbol)
+                            .is_ok_and(|lookaheads| lookaheads.ones().next().is_some())
+                    })
+        };
+        let start = (table.initial_state, table.start_symbol);
+        let mut seen = HashSet::from([start]);
+        let mut pending = vec![start];
+        while let Some((from, lhs)) = pending.pop() {
+            let Some(rules) = alternatives.get(&lhs) else {
+                continue;
+            };
+            for rule in rules {
+                let mut state = from;
+                let mut suffix = rule.rhs.iter();
+                while let Some(symbol) = suffix.next() {
+                    match *symbol {
+                        NonTerminal(nt) => {
+                            let Some(next) = table.goto(state, nt).filter(|s| s.0 != 0) else {
+                                break;
+                            };
+                            if !seen.contains(&(state, nt)) && predicts(suffix.as_slice()) {
+                                seen.insert((state, nt));
+                                pending.push((state, nt));
+                            }
+                            state = next;
+                        }
+                        Terminal(t) | External(t) => {
+                            let Some(to) =
+                                leaf_actions(table.actions(state, t)).find_map(|a| match a {
+                                    Action::Shift(to) => Some(*to),
+                                    _ => None,
+                                })
+                            else {
+                                break;
+                            };
+                            if to == state && self.declared_extra(t) {
+                                required.insert((state, t));
+                            }
+                            state = to;
+                        }
+                        _ => break,
+                    }
+                }
+            }
+        }
+        required
+    }
+
+    fn automatic_extra_shift(&self, state: StateId, symbol: SymbolId, to: StateId) -> bool {
+        to == state
+            && self.declared_extra(symbol)
+            && (state.0 == 0
+                || !self
+                    .required_extra_loops
+                    .get_or_init(|| self.collect_required_extra_loops())
+                    .contains(&(state, symbol)))
+    }
+
+    fn expects_lookahead(&self, state: StateId, symbol: SymbolId, action: &Action) -> bool {
+        match action {
+            Action::Shift(to) => !self.automatic_extra_shift(state, symbol, *to),
+            Action::Fork(actions) => actions
+                .iter()
+                .any(|branch| self.expects_lookahead(state, symbol, branch)),
+            _ => action.uses_lookahead(),
+        }
+    }
+
+    /// Require a real action on at least one stack top. Automatic extras
+    /// alone would mislead diagnostics. A required shift is still expected.
     fn expected_terminals_for_tops(&self, tops: &[StateId]) -> Vec<SymbolId> {
         let mut expected = Vec::new();
         // Symbol ids can be sparse in hand-built tables, so visit the
@@ -333,17 +544,14 @@ impl<'t> Driver<'t> {
         let mut symbols: Vec<SymbolId> = self.tables.symbol_to_index.keys().copied().collect();
         symbols.sort_unstable();
         for sym in symbols {
-            if sym == ERROR_SYMBOL
-                || self.tables.nonterminal_to_index.contains_key(&sym)
-                || self.tables.extras.contains(&sym)
-            {
+            if sym == ERROR_SYMBOL || self.tables.nonterminal_to_index.contains_key(&sym) {
                 continue;
             }
             let actionable = tops.iter().any(|top| {
                 self.tables
                     .actions(*top, sym)
                     .iter()
-                    .any(Action::uses_lookahead)
+                    .any(|action| self.expects_lookahead(*top, sym, action))
             });
             if actionable {
                 expected.push(sym);
@@ -450,6 +658,8 @@ impl<'t> Driver<'t> {
     where
         L: FnMut(&str, usize, crate::LexMode) -> Option<crate::ts_lexer::NextToken>,
     {
+        self.stack_limit_byte = None;
+        self.last_token_end = 0;
         let branch_capable = external_scanner
             .as_ref()
             .map(|s| s.snapshot().is_some())
@@ -461,7 +671,9 @@ impl<'t> Driver<'t> {
         };
         let estimated_nodes = (input.len() / 10).max(64);
         let mut state = GlrState {
+            reductions: Vec::new(),
             tried_insertions: false,
+            rejected_accept: None,
             stacks: vec![ParseStack {
                 states: vec![self.tables.initial_state],
                 nodes: vec![],
@@ -486,6 +698,7 @@ impl<'t> Driver<'t> {
 
         // Main parse loop - lex at each position based on active stacks
         while pos <= input.len() && !state.stacks.is_empty() {
+            self.last_token_end = pos;
             let mut branch_posts: std::collections::HashMap<
                 usize,
                 (crate::ts_lexer::NextToken, ExternalScannerSnapshot),
@@ -646,6 +859,9 @@ impl<'t> Driver<'t> {
                 && token_start > pos
             {
                 pos = token_start;
+                // Reductions can fail before the EOF acceptance check.
+                // The trailing extras have already been consumed here.
+                self.last_token_end = pos;
                 inserts_at_pos = 0;
             }
 
@@ -683,8 +899,12 @@ impl<'t> Driver<'t> {
             let mut new_stacks = Vec::new();
             let mut has_any_real_action = false;
 
-            let phase2_stacks =
-                self.prepare_token_action_stacks(&mut state, prev_stacks.clone(), token_sym)?;
+            let phase2_stacks = self.prepare_token_action_stacks(
+                &mut state,
+                prev_stacks.clone(),
+                token_sym,
+                token_start,
+            )?;
 
             for stk in phase2_stacks {
                 // The reduction closure has already forked the reduced
@@ -704,30 +924,25 @@ impl<'t> Driver<'t> {
                         Action::Shift(ns) => {
                             #[cfg(feature = "perf_counters")]
                             perf::inc_shifts(1);
-                            let node_id =
-                                self.push_terminal(&mut state, token_sym, (token_start, token_end));
-                            let mut s2 = stk.clone();
-                            s2.states.push(ns);
-                            s2.nodes.push(node_id);
-                            s2.pos = token_end;
+                            let s2 = self.shift_token(
+                                &mut state,
+                                &stk,
+                                ns,
+                                token_sym,
+                                (token_start, token_end),
+                            )?;
                             self.push_limited_stack(&mut new_stacks, s2, "shifting a token")?;
                         }
                         Action::Accept => {
-                            if let Some(&root_id) = stk.nodes.last()
-                                && let Some(root) = state.forest.nodes.get(&root_id).cloned()
-                            {
-                                state.forest.roots.push(root);
-                            }
-                            if token_sym == self.tables.eof_symbol {
-                                break;
-                            }
-                            return Ok(Self::wrap_forest(state.into_accepted_forest()));
+                            state.accept(&stk, self.tables, token_sym)?;
+                            break;
                         }
                         _ => {}
                     }
                 }
             }
 
+            state.check_accepts()?;
             // If no stack had any real action, try recovery
             if !has_any_real_action && new_stacks.is_empty() {
                 // Restore previous stacks for recovery, with pre-scan
@@ -802,6 +1017,7 @@ impl<'t> Driver<'t> {
                 }
                 // Commit the new frontier
                 if new_stacks.len() > Self::MAX_ACTIVE_STACKS {
+                    self.stack_limit_byte = Some(pos);
                     return Err(GlrError::Parse(format!(
                         "parse aborted: active stack limit ({}) exceeded while processing byte {}",
                         Self::MAX_ACTIVE_STACKS,
@@ -856,18 +1072,24 @@ impl<'t> Driver<'t> {
     }
 
     fn push_limited_stack(
-        &self,
+        &mut self,
         stacks: &mut Vec<ParseStack>,
         stack: ParseStack,
         context: &str,
     ) -> Result<(), GlrError> {
-        Self::check_stack_capacity(stacks.len(), context)?;
+        self.check_stack_capacity(stacks.len(), stack.pos, context)?;
         stacks.push(stack);
         Ok(())
     }
 
-    fn check_stack_capacity(active: usize, context: &str) -> Result<(), GlrError> {
+    fn check_stack_capacity(
+        &mut self,
+        active: usize,
+        checkpoint: usize,
+        context: &str,
+    ) -> Result<(), GlrError> {
         if active >= Self::MAX_ACTIVE_STACKS {
+            self.stack_limit_byte = Some(checkpoint);
             return Err(GlrError::Parse(format!(
                 "parse aborted: active stack limit ({}) exceeded while {}",
                 Self::MAX_ACTIVE_STACKS,
@@ -879,7 +1101,8 @@ impl<'t> Driver<'t> {
 
     /// Parse from a token stream.
     ///
-    /// The token stream should already have extras (whitespace/comments) filtered out.
+    /// Filter whitespace and comments before parsing. A synthetic extra
+    /// shift consumes no grammar slot. Required recursive shifts do.
     /// For Tree-sitter compatibility, use parse_streaming instead which handles per-position lexing.
     pub fn parse_tokens<I>(&mut self, tokens: I) -> Result<Forest, GlrError>
     where
@@ -891,11 +1114,14 @@ impl<'t> Driver<'t> {
             ),
         >,
     {
+        self.stack_limit_byte = None;
         self.last_token_end = 0;
         // Initialize state with grammar from parse table
         // Use initial_state from ParseTable (default 0, Tree-sitter uses 1)
         let mut state = GlrState {
+            reductions: Vec::new(),
             tried_insertions: false,
+            rejected_accept: None,
             stacks: vec![ParseStack {
                 states: vec![self.tables.initial_state],
                 nodes: vec![],
@@ -936,8 +1162,12 @@ impl<'t> Driver<'t> {
             // state.stacks is now empty, ready for filling with new_stacks
             let mut new_stacks = Vec::with_capacity(prev_stacks.len());
 
-            let phase2_stacks =
-                self.prepare_token_action_stacks(&mut state, prev_stacks.clone(), lookahead)?;
+            let phase2_stacks = self.prepare_token_action_stacks(
+                &mut state,
+                prev_stacks.clone(),
+                lookahead,
+                start as usize,
+            )?;
 
             for stk in phase2_stacks {
                 // The reduction closure has already forked the reduced
@@ -954,32 +1184,17 @@ impl<'t> Driver<'t> {
                         Action::Shift(ns) => {
                             #[cfg(feature = "perf_counters")]
                             perf::inc_shifts(1);
-                            let node_id = self.push_terminal(
+                            let s2 = self.shift_token(
                                 &mut state,
+                                &stk,
+                                ns,
                                 lookahead,
                                 (start as usize, end as usize),
-                            );
-                            let mut s2 = stk.clone();
-                            s2.states.push(ns);
-                            s2.nodes.push(node_id);
-                            s2.pos = end as usize; // Update position to token end
+                            )?;
                             self.push_limited_stack(&mut new_stacks, s2, "shifting a token")?;
                         }
                         Action::Accept => {
-                            // Accept on lookahead (rare, usually on EOF)
-                            if let Some(&root_id) = stk.nodes.last()
-                                && let Some(root) = state.forest.nodes.get(&root_id).cloned()
-                            {
-                                // Assert the accepted root is the start symbol (catches table/config drift)
-                                debug_assert_eq!(
-                                    root.symbol,
-                                    self.tables.start_symbol(),
-                                    "accepted non-start symbol: {:?} != {:?}",
-                                    root.symbol,
-                                    self.tables.start_symbol()
-                                );
-                                state.forest.roots.push(root);
-                            }
+                            state.accept(&stk, self.tables, lookahead)?;
                             break;
                         }
                         _ => {}
@@ -989,8 +1204,9 @@ impl<'t> Driver<'t> {
 
             // Collect every accepting branch, including nested forks, before
             // returning a forest for an explicitly supplied EOF.
+            state.check_accepts()?;
             if !state.forest.roots.is_empty() {
-                return Ok(Self::wrap_forest(state.into_accepted_forest()));
+                return Ok(state.into_accepted_forest(self.tables));
             }
             if new_stacks.is_empty() {
                 // Restore previous stacks for recovery
@@ -1021,6 +1237,7 @@ impl<'t> Driver<'t> {
                 })));
             } else {
                 if new_stacks.len() > Self::MAX_ACTIVE_STACKS {
+                    self.stack_limit_byte = Some(start as usize);
                     return Err(GlrError::Parse(format!(
                         "parse aborted: active stack limit ({}) exceeded at byte {}",
                         Self::MAX_ACTIVE_STACKS,
@@ -1038,120 +1255,28 @@ impl<'t> Driver<'t> {
         self.complete_eof_phase(state)
     }
 
-    /// Collect complete parse roots from surviving stacks at EOF.
+    /// Finish an implicit EOF with the same reduction and acceptance
+    /// rules as an explicit token. A start reduction is not an Accept.
     fn complete_eof_phase(&mut self, mut state: GlrState) -> Result<Forest, GlrError> {
         let eof = self.tables.eof();
-        #[cfg(feature = "debug_glr")]
-        debug_trace!(
-            "DEBUG: EOF phase starting with {} stack(s)",
-            state.stacks.len()
-        );
-
-        let eof_tops = Self::stack_tops(&state.stacks);
-        let stacks = std::mem::take(&mut state.stacks);
-        for stk in stacks {
-            for stk in self.reduce_closure_stacks(&mut state, vec![stk], eof)? {
-                let _top_after_reduce = stk.top_state()?;
-                debug_trace!(
-                    "DEBUG: After reduce_closure, checking actions for state {} on EOF",
-                    _top_after_reduce.0
-                );
-
-                // Check if we have the start symbol on top of the stack
-                if let Some(&root_id) = stk.nodes.last()
-                    && let Some(root) = state.forest.nodes.get(&root_id)
-                {
-                    debug_trace!("DEBUG: Top node has symbol {}", root.symbol.0);
-                    if root.symbol == self.tables.start_symbol() {
-                        debug_trace!("DEBUG: Found start symbol! Adding as root");
-                        state.forest.roots.push(root.clone());
-                    }
-                }
-
-                let top_state = stk.states.last().expect("GLR stack must never be empty");
-                for action in leaf_actions(self.tables.actions(*top_state, eof)) {
-                    debug_trace!("DEBUG: EOF action: {:?}", action);
-                    match *action {
-                        Action::Accept => {
-                            debug_trace!("DEBUG: Accept action found");
-                            if let Some(&root_id) = stk.nodes.last()
-                                && let Some(root) = state.forest.nodes.get(&root_id).cloned()
-                            {
-                                // Assert the accepted root is the start symbol (catches table/config drift)
-                                debug_assert_eq!(
-                                    root.symbol,
-                                    self.tables.start_symbol(),
-                                    "accepted non-start symbol: {:?} != {:?}",
-                                    root.symbol,
-                                    self.tables.start_symbol()
-                                );
-                                state.forest.roots.push(root);
-                            }
-                            break;
-                        }
-                        Action::Reduce(rid) => {
-                            debug_trace!("DEBUG: Reduce action found, rule {}", rid.0);
-                            let s2 = self.reduce_once(&mut state, stk.clone(), rid)?;
-
-                            // Check if reduction produced start symbol
-                            if let Some(&root_id) = s2.nodes.last()
-                                && let Some(root) = state.forest.nodes.get(&root_id)
-                            {
-                                #[cfg(feature = "debug_glr")]
-                                debug_trace!(
-                                    "DEBUG: After reduction, top symbol is {}",
-                                    root.symbol.0
-                                );
-                                if root.symbol == self.tables.start_symbol() {
-                                    #[cfg(feature = "debug_glr")]
-                                    debug_trace!("DEBUG: Reduced to start symbol! Adding as root");
-                                    state.forest.roots.push(root.clone());
-                                }
-                            }
-
-                            // Try accept after reduce
-                            let s2_top = s2.states.last().expect("GLR stack must never be empty");
-                            for a2 in leaf_actions(self.tables.actions(*s2_top, eof)) {
-                                if let Action::Accept = *a2 {
-                                    if let Some(&root_id) = s2.nodes.last()
-                                        && let Some(root) =
-                                            state.forest.nodes.get(&root_id).cloned()
-                                    {
-                                        // Assert the accepted root is the start symbol (catches table/config drift)
-                                        debug_assert_eq!(
-                                            root.symbol,
-                                            self.tables.start_symbol(),
-                                            "accepted non-start symbol: {:?} != {:?}",
-                                            root.symbol,
-                                            self.tables.start_symbol()
-                                        );
-                                        state.forest.roots.push(root);
-                                    }
-                                    break;
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-
-        // If we found any roots with the start symbol, accept the parse
-        if !state.forest.roots.is_empty() {
-            debug_trace!(
-                "DEBUG: Accepting parse with {} root(s)",
-                state.forest.roots.len()
-            );
-            return Ok(Self::wrap_forest(state.into_accepted_forest()));
-        }
-
         let eof_byte = if state.forest.source.is_empty() {
             // Token-stream parses carry no source text in the forest.
             self.last_token_end
         } else {
             state.forest.source.len()
         };
+        let eof_tops = Self::stack_tops(&state.stacks);
+        let stacks = std::mem::take(&mut state.stacks);
+        for stack in self.prepare_token_action_stacks(&mut state, stacks, eof, eof_byte)? {
+            let actions = self.tables.actions(stack.top_state()?, eof);
+            if leaf_actions(actions).any(|action| matches!(action, Action::Accept)) {
+                state.accept(&stack, self.tables, eof)?;
+            }
+        }
+        state.check_accepts()?;
+        if !state.forest.roots.is_empty() {
+            return Ok(state.into_accepted_forest(self.tables));
+        }
         Err(GlrError::UnexpectedToken(Box::new(GlrUnexpectedToken {
             byte_start: eof_byte,
             byte_end: eof_byte,
@@ -1162,8 +1287,24 @@ impl<'t> Driver<'t> {
     }
 
     #[inline]
-    fn push_terminal(&self, st: &mut GlrState, sym: SymbolId, span: (usize, usize)) -> usize {
-        Self::push_terminal_with_meta_static(st, sym, span, Default::default())
+    fn shift_token(
+        &self,
+        state: &mut GlrState,
+        stack: &ParseStack,
+        target: StateId,
+        symbol: SymbolId,
+        span: (usize, usize),
+    ) -> Result<ParseStack, GlrError> {
+        let mut next = stack.clone();
+        next.pos = span.1;
+        // Preserve the scanner update and cursor even without an RHS child.
+        if self.automatic_extra_shift(stack.top_state()?, symbol, target) {
+            return Ok(next);
+        }
+        let node = Self::push_terminal_with_meta_static(state, symbol, span, Default::default());
+        next.states.push(target);
+        next.nodes.push(node);
+        Ok(next)
     }
 
     #[inline]
@@ -1288,6 +1429,10 @@ impl<'t> Driver<'t> {
         // Build nonterminal node
         let id = st.forest.next_node_id;
         st.forest.next_node_id += 1;
+        // Index by the allocated ID, independent of how many tokens,
+        // speculative insertions or discarded bytes precede this node.
+        st.reductions.resize(id, None);
+        st.reductions.push(Some(rid));
         st.forest.nodes.insert(
             id,
             ForestNode {
@@ -1319,10 +1464,11 @@ impl<'t> Driver<'t> {
     /// viable, retain the unreduced stack for the shift path and fork reduced stacks for
     /// the reduce path so shift/reduce ambiguity survives through EOF materialization.
     fn prepare_token_action_stacks(
-        &self,
+        &mut self,
         state: &mut GlrState,
         stacks: Vec<ParseStack>,
         lookahead: SymbolId,
+        lookahead_start: usize,
     ) -> Result<Vec<ParseStack>, GlrError> {
         use std::collections::{HashSet, VecDeque};
 
@@ -1333,7 +1479,11 @@ impl<'t> Driver<'t> {
         let mut seen_tops = HashSet::<(u16, usize, Option<ExternalScannerSnapshot>)>::new();
         let mut worklist = VecDeque::new();
 
-        for stk in stacks {
+        for mut stk in stacks {
+            // Empty reductions occur at the pending token, including
+            // physical EOF after skipped trivia. Nonempty reductions still
+            // take their span exclusively from their children.
+            stk.pos = lookahead_start;
             let top = stk.top_state()?.0;
             let top_node = stk.nodes.last().copied().unwrap_or(usize::MAX);
             // A skipped character is recorded once for all branches. That
@@ -1370,8 +1520,9 @@ impl<'t> Driver<'t> {
             path.observe(&stk, lookahead)?;
             let mut any_reduction_applied = false;
             for rid in reduce_rules {
-                Self::check_stack_capacity(
+                self.check_stack_capacity(
                     worklist.len() + saturated.len() + preserved.len(),
+                    stk.pos,
                     "expanding reduction branches",
                 )?;
                 let reduced = self.reduce_once(state, stk.clone(), rid)?;
@@ -1395,53 +1546,6 @@ impl<'t> Driver<'t> {
         Ok(phase2_stacks)
     }
 
-    /// Keep reducing as long as there is at least one reduce for (top, lookahead).
-    ///
-    /// When multiple reduce actions are available (reduce/reduce), fork into one stack
-    /// per reduction so ambiguity survives through EOF materialization.
-    fn reduce_closure_stacks(
-        &self,
-        st: &mut GlrState,
-        stacks: Vec<ParseStack>,
-        lookahead: SymbolId,
-    ) -> Result<Vec<ParseStack>, GlrError> {
-        let mut frontier: Vec<_> = stacks
-            .into_iter()
-            .map(|stack| (stack, ReductionPath::default()))
-            .collect();
-        loop {
-            let mut next = Vec::new();
-            let mut progressed = false;
-
-            let mut pending = frontier.into_iter();
-            while let Some((stk, mut path)) = pending.next() {
-                let state = stk.top_state()?;
-                let mut reduce_rules =
-                    reduce_actions_for(self.tables.actions(state, lookahead)).peekable();
-
-                if reduce_rules.peek().is_none() {
-                    next.push((stk, path));
-                    continue;
-                }
-
-                path.observe(&stk, lookahead)?;
-                progressed = true;
-                for rid in reduce_rules {
-                    Self::check_stack_capacity(
-                        pending.len() + next.len(),
-                        "expanding reduction branches",
-                    )?;
-                    next.push((self.reduce_once(st, stk.clone(), rid)?, path.clone()));
-                }
-            }
-
-            if !progressed {
-                return Ok(next.into_iter().map(|(stack, _)| stack).collect());
-            }
-            frontier = next;
-        }
-    }
-
     /// Recovery beam width - keep stacks within best_cost + RECOVERY_BEAM
     pub const RECOVERY_BEAM: u32 = 3;
 
@@ -1449,7 +1553,7 @@ impl<'t> Driver<'t> {
     /// lookahead for several reductions before any state can shift it.
     /// These reductions must see the original stack, including its last
     /// real token. The next driver iteration re-lexes the real lookahead.
-    fn try_insertion(&self, state: &mut GlrState, pos: usize) -> Result<bool, GlrError> {
+    fn try_insertion(&mut self, state: &mut GlrState, pos: usize) -> Result<bool, GlrError> {
         let stacks = std::mem::take(&mut state.stacks);
         let mut next = Vec::new();
         for stack in &stacks {
@@ -1458,7 +1562,8 @@ impl<'t> Driver<'t> {
                 if symbol == self.tables.eof_symbol {
                     continue;
                 }
-                let ready = self.prepare_token_action_stacks(state, vec![stack.clone()], symbol)?;
+                let ready =
+                    self.prepare_token_action_stacks(state, vec![stack.clone()], symbol, pos)?;
                 for candidate in ready {
                     for action in leaf_actions(self.tables.actions(candidate.top_state()?, symbol))
                     {
@@ -1543,6 +1648,8 @@ impl<'t> Driver<'t> {
         let view = Box::new(ParseForestView::new(forest));
         Forest {
             view,
+            reductions: Vec::new(),
+            columns: None,
             #[cfg(any(test, feature = "test-api", feature = "test_helpers"))]
             test_hooks: Some(crate::forest_view::ForestTestHooks { error_stats }),
         }

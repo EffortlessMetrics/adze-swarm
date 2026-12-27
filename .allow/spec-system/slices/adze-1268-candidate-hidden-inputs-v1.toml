@@ -1,0 +1,25 @@
+schema_version = "2.0"
+id = "adze.slice.1268.candidate-hidden-inputs.v1"
+generation = 1
+source_issue = "issue:1268"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "The dormant runner-cache candidate scan refuses a grammar whose module is declared inside a block, whose attribute arguments name an include macro, or which contains syntax the scanner keeps as unparsed tokens. Ordinary modules, mod.rs modules and literal raw includes keep their existing candidate identity. The candidate key also covers every rustc -vV line and the compiler, flag, profile and target environment variables Cargo reads. Production cache admission stays disabled."
+non_goals = ["No cache enablement, no Rust path resolver, no change to the cache store, process custody, public formats, supported platforms, CI selection or release qualification."]
+return_conditions = ["Recheck the rustc-backed fixture and the refusal controls after changing the candidate module or include scan, or before any proposal to admit a cached runner."]
+owned_seams = ["cli/src/runner_cache.rs"]
+shared_seams = ["cli/README.md"]
+forbidden_seams = ["cli/src/runner_cache_store.rs", "cli/src/runner_warden.rs", "runtime", "tool", "tablegen", "glr-core", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

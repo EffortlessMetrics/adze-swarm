@@ -8,6 +8,10 @@ Proposals are not behavior specs and are not PR queues. A proposal can link to
 many specs, ADRs, and implementation plans, but it should not duplicate their
 contracts or task lists.
 
+Earlier proposals preserve references to the [retired goal model](../reference/SPEC_SYSTEM.md#retired-active-goal-model).
+For current ownership, use the [0.10.0 roadmap](https://github.com/EffortlessMetrics/adze-swarm/issues/853)
+and the [open pull requests](https://github.com/EffortlessMetrics/adze-swarm/pulls).
+
 ## Source Of Truth
 
 Proposals own:
@@ -24,7 +28,8 @@ Other artifacts own:
 - behavior contracts: `docs/specs/`
 - durable architecture decisions: `docs/adr/`
 - PR sequencing and proof commands: `plans/<milestone>/`
-- current agent/operator state: `.adze/goals/active.toml`
+- live coordination and current work selection: GitHub issues and PRs
+- PR-local scope and seam ownership: `.allow/spec-system/slices/`
 - product claim proof mapping: `docs/status/SUPPORT_TIERS.md`
 - policy exceptions and CI ledgers: `policy/*.toml`
 

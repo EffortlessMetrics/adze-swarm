@@ -65,8 +65,11 @@ fn test_records_actual_bracketed_item_producer_without_changing_native_or_wire_d
     );
     assert_eq!(site.helper(), SymbolId(1011));
     assert_eq!(site.item(), &named(11)); // The target is the item, not its letter (token 1).
-    assert_eq!(g.production_id_for_rule(RuleId(0)), Some(ProductionId(2)));
-    assert_eq!(g.production_id_for_rule(RuleId(1)), Some(ProductionId(3)));
+    // Source rules keep their dense RuleIds; helper rules follow them (#979).
+    assert_eq!(g.production_id_for_rule(RuleId(0)), Some(ProductionId(0)));
+    assert_eq!(g.production_id_for_rule(RuleId(1)), Some(ProductionId(1)));
+    assert_eq!(g.production_id_for_rule(RuleId(2)), Some(ProductionId(2)));
+    assert_eq!(g.production_id_for_rule(RuleId(3)), Some(ProductionId(3)));
     let helper_rules = &g.rules[&site.helper()];
     assert_eq!(
         helper_rules[site.recursive_alternative()].rhs,
@@ -270,7 +273,6 @@ fn test_no_origin_for_epsilon_only_composite_items() {
         Symbol::Sequence(vec![Symbol::Epsilon]),
         Symbol::Sequence(vec![Symbol::Sequence(vec![Symbol::Epsilon])]),
         Symbol::Choice(vec![Symbol::Epsilon]),
-        Symbol::Choice(vec![]),
         Symbol::Optional(Box::new(Symbol::Epsilon)),
     ] {
         for wrap_repeatone in [false, true] {
@@ -289,6 +291,31 @@ fn test_no_origin_for_epsilon_only_composite_items() {
                 "epsilon-only item {item:?} cannot designate an occurrence"
             );
         }
+    }
+}
+
+#[test]
+fn test_no_origin_escapes_a_refused_empty_choice_item() {
+    // An empty choice is not an epsilon-only item: it has no alternative at
+    // all, so its helper would have no rule and the repeat helper would
+    // reference an undefined symbol. Normalization refuses it (#979), and a
+    // refused normalization records nothing.
+    for wrap_repeatone in [false, true] {
+        let mut g = Grammar::new("empty-choice-item".into());
+        g.fields.insert(FieldId(1), "xs".into());
+        let item = Symbol::Choice(vec![]);
+        let wrapped = if wrap_repeatone {
+            Symbol::RepeatOne(Box::new(item))
+        } else {
+            repeat(item)
+        };
+        add(&mut g, 10, vec![wrapped], vec![(FieldId(1), 0)], 0);
+        let before = g.clone();
+        assert!(matches!(
+            g.try_normalize_with_repeat_field_origins(),
+            Err(adze_ir::GrammarError::EmptyChoice { lhs }) if lhs == SymbolId(10)
+        ));
+        assert_eq!(g, before);
     }
 }
 

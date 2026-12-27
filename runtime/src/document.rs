@@ -29,10 +29,10 @@ use json_projection::{
 };
 pub(crate) use runtime_metadata::{DocumentFieldSchema, DocumentRuntime};
 pub use runtime_metadata::{IncrementalFallbackReason, ParseMetadata};
-pub(crate) use source_position::SourceLineIndex;
-#[cfg(test)]
+#[cfg(any(test, all(feature = "runtime-e2e", feature = "pure-rust")))]
 pub(crate) use source_position::index_build_stats;
 pub use source_position::{DocumentPoint, PointRange};
+pub(crate) use source_position::{IndexedSource, SourceLineIndex};
 use tree_builder::build_flat_tree;
 use typed_ast::TypedAstExtractionTarget;
 pub use typed_ast::{Provenance, SyntheticReason, TypedAst};
@@ -97,6 +97,17 @@ pub struct AdzeDocument {
     pure_language: Option<&'static crate::pure_parser::TSLanguage>,
 }
 
+/// A failed streaming invocation has exactly one native diagnostic. Its
+/// token text, span and expected symbols live in that diagnostic. Preserve
+/// the discriminator so user token spelling cannot change its meaning.
+#[cfg(all(feature = "pure-rust", feature = "glr"))]
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum StreamingRejection {
+    StackLimit(usize),
+    Token,
+    Eof,
+}
+
 #[derive(Clone, Debug)]
 struct DocumentSnapshot {
     source: String,
@@ -104,6 +115,8 @@ struct DocumentSnapshot {
     language: LanguageMetadata,
     projection: field_projection::ProjectionIndex,
     diagnostics: Vec<ParseDiagnostic>,
+    #[cfg(all(feature = "pure-rust", feature = "glr"))]
+    streaming_rejection: Option<StreamingRejection>,
     ambiguities: Vec<crate::glr_parser::AmbiguitySummary>,
 }
 
@@ -143,7 +156,7 @@ impl AdzeDocument {
     }
 
     pub(crate) fn from_parse_result_with_diagnostics(
-        source: &str,
+        source: &IndexedSource<'_>,
         root: ParseNode,
         error_count: usize,
         runtime: DocumentRuntime<'_>,
@@ -160,7 +173,7 @@ impl AdzeDocument {
     }
 
     pub(crate) fn from_parse_result_with_diagnostics_and_ambiguities(
-        source: &str,
+        source: &IndexedSource<'_>,
         mut root: ParseNode,
         error_count: usize,
         runtime: DocumentRuntime<'_>,
@@ -191,13 +204,13 @@ impl AdzeDocument {
                     && error_count == 0
                     && diagnostics.is_empty() =>
             {
-                tree_builder::build_vector_tree(&mut root, source, &language, program)
+                tree_builder::build_vector_tree(&mut root, source.positions(), &language, program)
             }
-            _ => build_flat_tree(&root, source, &language, error_count),
+            _ => tree_builder::build_from_index(&root, source.positions(), &language, error_count),
         };
         drop(root);
         Self::from_parse_result_with_built_parts(
-            source,
+            source.text(),
             error_count,
             runtime,
             language,
@@ -225,15 +238,23 @@ impl AdzeDocument {
                 syntax,
                 language,
                 diagnostics,
+                #[cfg(all(feature = "pure-rust", feature = "glr"))]
+                streaming_rejection: None,
                 ambiguities,
             }),
             metadata: ParseMetadata::new(error_count),
             pure_language: runtime.pure_language,
         };
         if matches!(runtime.field_schema, DocumentFieldSchema::CompleteIr) {
-            document.bind_complete_ir_projection(runtime.grammar);
+            document.bind_complete_ir_projection(runtime.grammar, runtime.parse_table);
         }
         document
+    }
+
+    #[cfg(all(feature = "pure-rust", feature = "glr"))]
+    pub(crate) fn with_streaming_rejection(mut self, kind: StreamingRejection) -> Self {
+        Arc::make_mut(&mut self.snapshot).streaming_rejection = Some(kind);
+        self
     }
 
     pub(crate) fn matches_native_language(
@@ -629,6 +650,33 @@ impl AdzeDocument {
     fn typed_ast_language(
         &self,
     ) -> Result<&'static crate::pure_parser::TSLanguage, Vec<crate::errors::ParseError>> {
+        #[cfg(all(feature = "pure-rust", feature = "glr"))]
+        if let Some(kind) = self.snapshot.streaming_rejection
+            && let [diagnostic] = self.snapshot.diagnostics.as_slice()
+        {
+            use crate::errors::{ParseError, ParseErrorReason};
+            let reason = match kind {
+                StreamingRejection::StackLimit(limit) => ParseErrorReason::GlrStackLimit { limit },
+                StreamingRejection::Eof => ParseErrorReason::UnexpectedEof,
+                StreamingRejection::Token => match &diagnostic.found {
+                    Some(found) => ParseErrorReason::UnexpectedToken(
+                        crate::diagnostic_format::unexpected_token_message(
+                            found.clone(),
+                            diagnostic.expected.clone(),
+                        ),
+                    ),
+                    None => ParseErrorReason::GlrRuntimeFailure(
+                        "missing native token identity in streaming document".into(),
+                    ),
+                },
+            };
+            return Err(vec![ParseError {
+                reason,
+                start: diagnostic.start_byte,
+                end: diagnostic.end_byte,
+                expected: diagnostic.expected.clone(),
+            }]);
+        }
         if !self.snapshot.diagnostics.is_empty() {
             return Err(self
                 .snapshot
@@ -1501,6 +1549,19 @@ impl LanguageMetadata {
         self.field_semantics.get(&owner)?.get(field_name)
     }
 
+    /// Canonical grants for checked queries. A complete IR analysis table
+    /// can supply these without any physical field names or numeric slots.
+    pub(crate) fn query_owner_fields(
+        &self,
+        owner: SymbolId,
+    ) -> impl Iterator<Item = (&str, &FieldSemantics)> {
+        self.field_semantics
+            .get(&owner)
+            .into_iter()
+            .flatten()
+            .map(|(name, facts)| (name.as_str(), facts))
+    }
+
     /// Return whether canonical facts are available and how they were obtained.
     pub fn field_schema_availability(&self) -> FieldSchemaAvailability {
         self.field_schema_availability
@@ -1839,11 +1900,41 @@ impl ParseDiagnostic {
             expected: self.expected.clone(),
         }
     }
+
+    // Keep the complete native message in JSON, but print the location
+    // once. Only an exact native rendering at this checkpoint qualifies.
+    // Typed extraction uses the retained driver fact, never this test.
+    fn display_error(&self) -> Option<crate::errors::ParseError> {
+        // LR stores the flattened token and list, without a location. Preserve
+        // that field and custom notes, but render an ambiguous list from the
+        // structured names when the stored text matches exactly.
+        if crate::errors::needs_quoted_names(&self.expected)
+            && let Some(found) = &self.found
+            && self.message
+                == crate::diagnostic_format::unexpected_token_message(
+                    found.clone(),
+                    self.expected.clone(),
+                )
+        {
+            return Some(self.to_parse_error());
+        }
+        #[cfg(all(feature = "pure-rust", feature = "glr"))]
+        if self.found.is_none() && self.expected.is_empty() && self.start_byte == self.end_byte {
+            let refusal = crate::errors::ParseError::glr_stack_limit(
+                self.start_byte,
+                adze_glr_core::Driver::MAX_ACTIVE_STACKS,
+            );
+            if self.message == refusal.to_string() {
+                return Some(refusal);
+            }
+        }
+        self.native_error()
+    }
 }
 
 impl std::fmt::Display for ParseDiagnostic {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if let Some(error) = self.native_error() {
+        if let Some(error) = self.display_error() {
             error.write_summary(f)?;
         } else {
             f.write_str(&self.message)?;
@@ -2521,7 +2612,7 @@ mod tests {
         let mut table = ParseTable::default();
         table.symbol_metadata = vec![
             symbol_metadata("ERROR", SymbolId(0), true),
-            symbol_metadata("a", SymbolId(1), false),
+            symbol_metadata("a", SymbolId(1), true),
             symbol_metadata("b", SymbolId(2), false),
             symbol_metadata("doc", SymbolId(10), true),
             symbol_metadata("repeat_helper", helper, true),
@@ -2550,6 +2641,26 @@ mod tests {
             1,
             vec![node(helper, 0, 1, vec![node(SymbolId(1), 0, 1, vec![])])],
         );
+        #[cfg(feature = "query")]
+        for errors in [0, 1] {
+            use crate::query::compile_query_for_document;
+            let doc = AdzeDocument::from_parse_result(
+                source,
+                root.clone(),
+                errors,
+                "nested-repeat",
+                &grammar,
+                &table,
+            );
+            assert_eq!(doc.outcome() == ParseOutcome::Complete, errors == 0);
+            for pattern in ["(doc xs: (a @v)*)", "(doc xs: (a @v)?)"] {
+                let query = compile_query_for_document(pattern, &doc).unwrap();
+                assert!(
+                    query.matches_document(&doc).unwrap().is_empty(),
+                    "{errors}: {pattern}"
+                );
+            }
+        }
         let document =
             AdzeDocument::from_parse_result(source, root, 0, "nested-repeat", &grammar, &table);
         let owner = (0..document.tree().node_count())
@@ -2801,7 +2912,7 @@ mod tests {
         // Latent state: error_count > 0 alone makes the outcome
         // non-Complete, with empty diagnostics and no error/missing nodes.
         let document = AdzeDocument::from_parse_result_with_diagnostics(
-            source,
+            &IndexedSource::new(source),
             root,
             2,
             DocumentRuntime {

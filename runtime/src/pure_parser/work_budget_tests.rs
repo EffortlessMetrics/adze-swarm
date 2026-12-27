@@ -454,6 +454,8 @@ fn test_selected_rule_keeps_its_observed_fields_before_unary_elision() {
     let result = parser.parse_bytes_observing(
         b"aa",
         None,
+        LexContext::RawBytes,
+        |_| {},
         |rule, metadata, lhs, span, children, elided| {
             events.push((
                 rule.0,
@@ -524,6 +526,8 @@ fn test_selected_empty_reduction_is_not_an_elided_present_reduction() {
         let result = parser.parse_bytes_observing(
             bytes,
             None,
+            LexContext::RawBytes,
+            |_| {},
             |rule, metadata, _lhs, span, children, elided| {
                 events.push((rule.0, metadata.0, span, elided, children.len()));
             },

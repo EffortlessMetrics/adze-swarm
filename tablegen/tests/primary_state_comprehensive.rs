@@ -186,23 +186,21 @@ fn count_primary_state_entries(code: &str) -> usize {
 
 /// Parse numeric values out of the PRIMARY_STATE_IDS entries.
 fn parse_primary_state_values(code: &str) -> Vec<u16> {
-    let body = match extract_primary_state_body(code) {
-        Some(b) if !b.trim().is_empty() => b,
-        _ => return vec![],
-    };
+    let body = extract_primary_state_body(code).expect("missing PRIMARY_STATE_IDS");
+    if body.trim().is_empty() {
+        return vec![];
+    }
     body.split(',')
-        .filter_map(|entry| {
-            // Entries look like "0 as u16", "1 as u16", "TSStateId (0 as u16)", etc.
-            let s = entry.trim();
-            // Extract the number before "as" (if present), otherwise leading digits
-            let num_part = if let Some(pos) = s.find("as") {
-                s[..pos].trim()
-            } else {
-                s
-            };
-            // Strip non-digit wrappers like "TSStateId(" or trailing ")"
-            let digits: String = num_part.chars().filter(|c| c.is_ascii_digit()).collect();
-            digits.parse::<u16>().ok()
+        .map(|entry| {
+            let literal = entry.trim();
+            let digits = literal.strip_suffix("u16").unwrap_or(literal);
+            assert!(
+                digits.bytes().all(|byte| byte.is_ascii_digit()),
+                "invalid primary state literal: {literal}"
+            );
+            digits
+                .parse::<u16>()
+                .expect("invalid primary state literal")
         })
         .collect()
 }
@@ -210,6 +208,12 @@ fn parse_primary_state_values(code: &str) -> Vec<u16> {
 // ===========================================================================
 // 1. Primary state IDs for each symbol/state
 // ===========================================================================
+
+#[test]
+#[should_panic(expected = "invalid primary state literal")]
+fn abi_bounds_primary_state_values_reject_arithmetic_expressions() {
+    parse_primary_state_values("PRIMARY_STATE_IDS = &[0u16 + 1u16, 1u16]");
+}
 
 #[test]
 fn single_state_has_primary_id_zero() {

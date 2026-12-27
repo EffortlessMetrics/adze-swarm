@@ -384,15 +384,14 @@ fn public_symbol_map_is_identity_for_no_aliases() {
     // Entries: 0, 1, 2, 3, 4 each as u16.
     let (g, t) = build_grammar_and_table("psm_id", 2, 1, 0, 0, 2);
     let code = generate_code(&g, &t);
-    // The generated array should contain sequential indices as u16 casts.
-    // proc-macro2 prints usize literals with suffix: `0usize as u16`.
-    for i in 0..5 {
-        let needle = format!("{i}usize as u16");
-        assert!(
-            code.contains(&needle),
-            "public_symbol_map must contain {needle}"
-        );
-    }
+    let entries = code
+        .split_once("static PUBLIC_SYMBOL_MAP : & [u16] = & [")
+        .expect("native public symbol map")
+        .1
+        .split_once(']')
+        .unwrap()
+        .0;
+    assert_eq!(entries, "0u16 , 1u16 , 2u16 , 3u16 , 4u16");
 }
 
 // ===========================================================================

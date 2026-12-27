@@ -51,9 +51,10 @@ git worktree add -b swarm/<task> ../adze-wt-<task> origin/main
 
 Use an existing owning branch when one already exists. Do not move or clean
 another worker's checkout. #915–#920 govern migration to requirements and PR-local
-slices; legacy `.adze/goals` state does not govern scheduling. Still-enforced
-legacy checks remain real qualification dependencies until their reviewed
-replacement lands; do not bypass them.
+slices. #920 retired the active-goal file and its checker, and the remaining
+`.adze/goals` files are historical. Lanes with non-overlapping owned seams run
+concurrently. A check that is still enforced remains a real qualification
+dependency until its reviewed replacement lands; do not bypass it.
 
 ## Proof before expensive integration
 

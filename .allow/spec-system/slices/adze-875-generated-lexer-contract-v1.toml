@@ -1,0 +1,49 @@
+schema_version = "2.0"
+id = "adze.slice.875.generated-lexer-contract.v1"
+generation = 1
+source_issue = "issue:875"
+design_reference = "ADZE-SPEC-0005#invalid-input-diagnostics"
+change_class = "behavior_change"
+claim_boundary = "Native LR and streaming internal lexers share success validation. Generated LR refuses invalid callbacks before extraction or document construction. Syntax no-match keeps source diagnostics."
+non_goals = ["No scanner callback qualification, dispatch change, raw byte UTF-8 requirement or general recovery guarantee."]
+return_conditions = ["Run both generated engine profiles with mandatory named tests, malformed callback controls and raw byte reuse when changing lexer invocation or LR error projection."]
+owned_seams = [
+    "runtime/src/lex/native_callback.rs",
+]
+shared_seams = [
+    ".allow/spec-system/slices/adze-1030-native-failure-views-v1.toml",
+    "docs/reference/parser-engine-ownership.md",
+    "docs/status/API_STABILITY.md",
+    "docs/status/api-snapshot/adze-default.json",
+    "docs/status/api-snapshot/adze-native-glr.json",
+    "docs/status/api-snapshot/adze-serialization.json",
+    "docs/status/api-snapshot/adze-ts-compat.json",
+    "runtime/src/__private.rs",
+    "runtime/src/glr_streaming_internal_lexer.rs",
+    "runtime/src/lex/mod.rs",
+    "runtime/src/lib.rs",
+    "runtime/src/pure_parser/mod.rs",
+    "runtime/src/pure_parser/types.rs",
+    "runtime/src/pure_parser/work_budget_tests.rs",
+    "runtime/tests/generated_engine_execution.rs",
+    "scripts/required-test-suites.json",
+    "scripts/test_generated_views.py",
+]
+forbidden_seams = ["grammars", "macro", "tablegen", "glr-core", "tool", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0005#invalid-input-diagnostics"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0003#parse-document-diagnostics"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

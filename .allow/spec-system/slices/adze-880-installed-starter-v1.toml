@@ -9,9 +9,9 @@ non_goals = ["No public installation, support promotion or independent rederivat
 return_conditions = ["Recheck the installation lock, compiler image and starter cases when the receipt schema or first-use contract changes."]
 owned_seams = [
     "scripts/prepare-starter-vendor.py",
-    "scripts/test_installed_starter.py",
 ]
 shared_seams = [
+    "scripts/test_installed_starter.py",
     "scripts/check-installed-starter.py",
     "scripts/fixtures/package-starter/README.md",
     ".github/workflows/local-release-receipt.yml",

@@ -41,7 +41,7 @@ simd = ["pure-rust"]
 serialization = ["serde", "serde_json", "adze-glr-core/serialization"] # Enable tree serialization
 incremental_glr = [] # Enable GLR incremental parsing support
 debug_glr = [] # Enable debug output for GLR parser
-ts-compat = ["pure-rust", "adze-example/ts-compat"] # Enable Tree-sitter compatibility API (document-backed; requires the pure-Rust document substrate)
+ts-compat = ["pure-rust", "adze-example/ts-compat", "serde_json"] # Selected document views and generated node-types metadata
 debug_incremental = [] # Enable debug output for incremental parsing
 experimental_examples = [] # Enable experimental examples that use internal APIs
 json_example = [] # Enable JSON parser example (separate from other examples)
@@ -92,7 +92,9 @@ ts_bridge = { package = "ts-bridge", path = "../tools/ts-bridge" }
 glr-test-support = { path = "../glr-test-support" }
 adze-example = { path = "../example" }
 adze-python-simple = { path = "../grammars/python-simple" }
-adze-python = { path = "../grammars/python" }
+# Leave engine selection to the runtime profile under test. The standalone
+# Python example enables GLR by default because its grammar has conflicts.
+adze-python = { path = "../grammars/python", default-features = false, features = ["pure-rust"] }
 
 [[bench]]
 name = "simple_bench"

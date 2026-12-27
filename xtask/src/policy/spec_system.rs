@@ -3,13 +3,14 @@
 //! Validates the cargo-allow current-v2 bootstrap under `.allow/` against the
 //! legacy `policy/doc-artifacts.toml` registry without replacing it:
 //! - `.allow/profiles/spec-system.toml` declares `generation = "current-v2"`;
-//! - no live goal root, `active_goal_required`, or `.allow/goals/active.toml`;
+//! - no live goal root, `active_goal_required`, or `active.toml` goal file;
 //! - `.allow/artifacts/doc-artifacts.toml` preserves every legacy artifact
 //!   identity (id/kind/path/status/owner) exactly;
 //! - artifact paths exist and no mutable Git/session/CI state is stored.
 //!
-//! Legacy `check-doc-artifacts` and `check-active-goal` remain enforced until
-//! #920 retires them after cargo-allow parity (#919).
+//! #920 retired `check-active-goal` and its live manifest. The native
+//! `check-doc-artifacts` registry check stays enforced until #919 moves its
+//! retained structural contract.
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
@@ -58,9 +59,7 @@ pub fn run(mode: &str) -> Result<()> {
         .with_context(|| format!("reading {PROFILE_PATH}"))?;
     errors.extend(validate_profile(&profile_raw));
 
-    if root.join(".allow/goals/active.toml").exists() {
-        errors.push("live goal file .allow/goals/active.toml must not exist".into());
-    }
+    errors.extend(live_goal_files(&root));
 
     let legacy_raw = std::fs::read_to_string(root.join(LEGACY_LEDGER_PATH))
         .with_context(|| format!("reading {LEGACY_LEDGER_PATH}"))?;
@@ -103,6 +102,19 @@ pub fn run(mode: &str) -> Result<()> {
     } else {
         anyhow::bail!("spec-system: {} errors found", errors.len())
     }
+}
+
+/// #920 retired the repository-global manifest. Neither the legacy location
+/// nor the cargo-allow layout may hold one again.
+const LIVE_GOAL_PATHS: &[&str] = &[".adze/goals/active.toml", ".allow/goals/active.toml"];
+
+fn live_goal_files(root: &std::path::Path) -> Vec<String> {
+    LIVE_GOAL_PATHS
+        .iter()
+        // A dangling symlink is still a checked-in live goal entry.
+        .filter(|path| root.join(path).symlink_metadata().is_ok())
+        .map(|path| format!("live goal file {path} must not exist"))
+        .collect()
 }
 
 fn validate_profile(raw: &str) -> Vec<String> {
@@ -309,6 +321,25 @@ mod tests {
         let drifted = "[[artifact]]\nid=\"A\"\nkind=\"spec\"\npath=\"docs/specs/x.md\"\nstatus=\"accepted\"\nowner=\"runtime/api\"\nlinks_to=[\"C\"]\n";
         assert_eq!(validate_full_parity(legacy, drifted).len(), 1);
         assert!(validate_full_parity(legacy, legacy).is_empty());
+    }
+
+    #[test]
+    fn test_live_goal_file_rejected_in_either_layout() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(live_goal_files(dir.path()).is_empty());
+        for path in LIVE_GOAL_PATHS {
+            let file = dir.path().join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "status = \"active\"\n").unwrap();
+            assert_eq!(
+                live_goal_files(dir.path()),
+                vec![format!("live goal file {path} must not exist")]
+            );
+            std::fs::remove_file(&file).unwrap();
+        }
+        // Historical records beside the retired path stay permitted.
+        std::fs::write(dir.path().join(".adze/goals/archived.toml"), "").unwrap();
+        assert!(live_goal_files(dir.path()).is_empty());
     }
 
     #[test]

@@ -221,7 +221,7 @@ fn print_plan(plan: &LocalReleasePlan) {
     println!("  adze init calc");
     println!("  cargo test");
     println!("  cargo run --example parse -- \"1 + 2 * 3\"");
-    println!("  cargo run --example parse -- \"1 + @\"");
+    println!("  cargo run --quiet --example parse -- \"1 + @\"");
     println!();
     println!("receipt:");
     println!(

@@ -10,15 +10,13 @@ return_conditions = ["Recheck the separate documentation outputs, downstream tra
 owned_seams = [
     "glr-core/tests/trace_macro.rs",
     "glr-core/src/lexical_commitment.rs",
-    "tablegen/src/compress.rs",
     "tool/src/cli.rs",
     "tool/src/error.rs",
-    "tool/src/grammar_js/mod.rs",
-    "tool/src/grammar_js/parser_v3.rs",
     "tool/src/scanner_build.rs",
     "tool/src/visualization.rs",
 ]
 shared_seams = [
+    "tablegen/src/compress.rs",
     "CONTRIBUTING.md",
     "cli/Cargo.toml",
     "cli/README.md",
@@ -30,6 +28,8 @@ shared_seams = [
     "tablegen/src/field_projection.rs",
     "tablegen/src/helpers.rs",
     "tool/src/grammar_js/converter.rs",
+    "tool/src/grammar_js/mod.rs",
+    "tool/src/grammar_js/parser_v3.rs",
     "tool/src/pure_rust_builder.rs",
 ]
 forbidden_seams = ["runtime/src", "macro/src", "policy/release-graph.toml", "docs/status/API_STABILITY.md", "docs/status/SUPPORT_TIERS.md"]

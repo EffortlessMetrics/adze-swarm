@@ -202,6 +202,75 @@ fn test_split_repeat_projection_zero_one_several_and_absent_optional() {
     }
 }
 
+#[cfg(feature = "query")]
+#[test]
+fn checked_queries_over_optimized_ir_bind_each_prepared_slot_once() {
+    use adze::query::compile_query_for_document;
+
+    for repetition in [
+        Symbol::Repeat(Box::new(Symbol::Terminal(SymbolId(1)))),
+        Symbol::RepeatOne(Box::new(Symbol::Terminal(SymbolId(1)))),
+    ] {
+        let mut parser = parser(mixed_grammar(repetition));
+        for source in ["[z]", "[abc!?]"] {
+            let document = parser.parse_document(source).unwrap();
+            assert_complete(&document, source);
+            let query = compile_query_for_document(
+                r#"(source_file . "[" . items: (letter @x)+ . note: (note @n)? . "]" .)"#,
+                &document,
+            )
+            .unwrap();
+            let matches = query.matches_document(&document).unwrap();
+            let [selected] = matches.as_slice() else {
+                panic!("one selected root for {source}, got {matches:?}");
+            };
+            let actual: Vec<_> = selected
+                .captures
+                .iter()
+                .map(|capture| node_text(&document, capture.node_id))
+                .collect();
+            let expected = if source == "[z]" {
+                vec![("z".to_owned(), 1, 2)]
+            } else {
+                vec![
+                    ("a".to_owned(), 1, 2),
+                    ("b".to_owned(), 2, 3),
+                    ("c".to_owned(), 3, 4),
+                    ("!?".to_owned(), 4, 6),
+                ]
+            };
+            assert_eq!(actual, expected);
+        }
+    }
+}
+
+#[cfg(feature = "query")]
+#[test]
+fn grant_changes_are_detected_even_without_a_physical_field_table() {
+    use adze::query::{QuerySchemaError, compile_query_for_document};
+
+    let original = parser(repeating_grammar())
+        .parse_document("[abc!?]")
+        .unwrap();
+    let mut changed = repeating_grammar();
+    changed.fields.insert(FieldId(1), "others".into());
+    let other = parser(changed).parse_document("[abc!?]").unwrap();
+    for doc in [&original, &other] {
+        assert_complete(doc, "[abc!?]");
+        assert!(doc.language().fields().is_empty());
+    }
+    let pattern = "(source_file items: (letter @x)+)";
+    let query = compile_query_for_document(pattern, &original).unwrap();
+    assert_eq!(query.matches_document(&original).unwrap().len(), 1);
+    assert!(compile_query_for_document(pattern, &other).is_err());
+    assert!(matches!(
+        query.matches_document(&other),
+        Err(QuerySchemaError::SchemaMismatch { .. })
+    ));
+    let query = compile_query_for_document("(source_file others: (letter @x)+)", &other).unwrap();
+    assert_eq!(query.matches_document(&other).unwrap()[0].captures.len(), 3);
+}
+
 #[test]
 fn test_split_repeat_one_projection_requires_at_least_one_occurrence() {
     let grammar = mixed_grammar(Symbol::RepeatOne(Box::new(Symbol::Terminal(SymbolId(1)))));

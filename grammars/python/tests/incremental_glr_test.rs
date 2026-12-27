@@ -1,153 +1,160 @@
-use adze::parser_v4::Parser;
+//! Exercise the generated Python parser across edits. Document calls are
+//! full parses. Only the separate fixed-token API can reuse a parse forest.
+use adze::decoder::{decode_grammar, decode_parse_table};
+use adze::document::ParseOutcome;
+use adze::glr_incremental::GLREdit;
+use adze::{GLRToken, IncrementalGLRParser};
+use adze_python::{get_language, grammar as py};
+use std::ops::Range;
+use std::sync::Arc;
 
-// `from_language` is the `parser_v4` equivalent of the retired unified
-// `Parser::new` + `set_language`: it decodes the tables and binds them.
-// The `"unknown"` name preserves the old default-name wiring exactly
-// (unified `set_language` used it), so scanner-registry effects are
-// preserved at the constructor boundary. These ignored scenarios provide no
-// executed scanner, selected-tree or incremental-reuse parity evidence (#897).
-fn python_parser() -> Parser {
-    Parser::from_language(adze_python::get_language(), "unknown".to_string())
-}
-
-#[test]
-#[ignore = "Python grammar expression parsing fails via parser_v4 (tracking: GH-74); reparse assertions not yet satisfiable"]
-fn test_incremental_edit_simple() {
-    // Register the Python scanner for indentation tracking
-    adze_python::register_scanner();
-
-    let mut parser = python_parser();
-
-    // Start with simple assignment - parse then let old tree go out of scope
-    let old_source = "x = 1";
-    {
-        let _old_tree = parser
-            .parse(old_source)
-            .expect("Failed to parse original source");
-    }
-
-    // Edit to add an incomplete expression: "x = 1 + 2"
-    let new_source = "x = 1 + 2";
-
-    // The old `parse_with_old_tree(bytes, None, Some(&edit))` ignored its
-    // old-tree/edit arguments and fell back to a full reparse; `parse` is
-    // the same full-reparse mechanism. This ignored scenario does not prove
-    // selected-result equivalence or incremental reuse; the Edit construction
-    // is no longer passed to this adapter.
-    let new_tree = parser
-        .parse(new_source)
-        .expect("Failed to reparse with edit");
-
-    // Verify the new tree is valid
-    assert!(new_tree.error_count() == 0 || new_tree.error_count() == 1); // May have incomplete expression
-}
-
-#[test]
-#[ignore = "Python grammar expression parsing fails via parser_v4 (tracking: GH-74); reparse assertions not yet satisfiable"]
-fn test_incremental_edit_into_ambiguity() {
-    // Register the Python scanner
-    adze_python::register_scanner();
-
-    let mut parser = python_parser();
-
-    // Start with simple expression - parse then let old tree go out of scope
-    let old_source = "x = 1 + 2";
-    {
-        let _old_tree = parser
-            .parse(old_source)
-            .expect("Failed to parse original source");
-    }
-
-    // Edit to create potential ambiguity: "x = 1 + 2 * 3"
-    // This tests operator precedence handling
-    let new_source = "x = 1 + 2 * 3";
-
-    // Full reparse API mapping only; this scenario remains ignored and does
-    // not qualify ambiguity, recovery, scanner state or incremental reuse.
-    let new_tree = parser
-        .parse(new_source)
-        .expect("Failed to reparse with edit");
-
-    // The reparse should succeed
+fn tokens(source: &str) -> (Vec<GLRToken>, usize) {
+    let doc = py::parse_document(source).unwrap();
     assert_eq!(
-        new_tree.error_count(),
-        0,
-        "Should parse expression without errors"
+        doc.outcome(),
+        ParseOutcome::Complete,
+        "{source:?} {:?}",
+        doc.diagnostics()
     );
-}
-
-#[test]
-#[ignore = "Python grammar expression parsing fails via parser_v4 (tracking: GH-74); reparse assertions not yet satisfiable"]
-fn test_incremental_edit_multi_line() {
-    // Register the Python scanner
-    adze_python::register_scanner();
-
-    let mut parser = python_parser();
-
-    // Start with a function - parse then let old tree go out of scope
-    let old_source = "def foo():\n    return 1";
-    {
-        let _old_tree = parser
-            .parse(old_source)
-            .expect("Failed to parse original source");
+    assert_eq!(doc.source_bytes(), source.as_bytes());
+    assert_eq!(doc.ast::<py::Module>().unwrap().statements.len(), 1);
+    assert_eq!(py::parse(source).unwrap().statements.len(), 1);
+    assert_eq!(adze_python::parse(source).unwrap().end_byte(), source.len());
+    let grammar = decode_grammar(get_language());
+    let mut pending = vec![doc.tree().root()];
+    let mut tokens = Vec::new();
+    while let Some(node) = pending.pop() {
+        if node.is_extra() {
+            continue;
+        }
+        if node.child_count() == 0 && grammar.tokens.contains_key(&node.grammar_id()) {
+            let span = node.byte_range();
+            tokens.push(GLRToken {
+                symbol: node.grammar_id(),
+                text: source.as_bytes()[span.clone()].to_vec(),
+                start_byte: span.start,
+                end_byte: span.end,
+            });
+        }
+        for i in (0..node.child_count()).rev() {
+            pending.push(node.child(i).unwrap());
+        }
     }
-
-    // Edit to add a parameter: "def foo(x):\n    return 1"
-    let new_source = "def foo(x):\n    return 1";
-
-    // Full reparse API mapping only; this scenario remains ignored and does
-    // not qualify ambiguity, recovery, scanner state or incremental reuse.
-    let new_tree = parser
-        .parse(new_source)
-        .expect("Failed to reparse with edit");
-
-    // Should successfully parse the modified function
-    assert_eq!(
-        new_tree.error_count(),
-        0,
-        "Should parse function without errors"
-    );
+    let mut end = 0;
+    for t in &tokens {
+        assert!(source[end..t.start_byte].trim().is_empty());
+        assert!(t.start_byte < t.end_byte);
+        end = t.end_byte;
+    }
+    assert_eq!(end, source.len());
+    let count = doc
+        .ambiguities()
+        .first()
+        .map_or(1, |summary| summary.alternatives.len());
+    (tokens, count)
 }
 
-#[test]
-#[ignore = "Python grammar parser needs lexer/tokenizer fixes - cannot parse expressions (tracking: GH-74)"]
-fn test_incremental_glr_fork_tracking() {
-    // Register the Python scanner
-    adze_python::register_scanner();
+fn parser() -> IncrementalGLRParser {
+    IncrementalGLRParser::new(
+        decode_grammar(get_language()),
+        decode_parse_table(get_language()),
+    )
+}
 
-    let mut parser = python_parser();
-
-    // Parse a complex expression that might trigger GLR forks
-    let source = "x = 1 + 2 * 3 + 4";
-    let error_count = {
-        let tree = parser.parse(source).expect("Failed to parse");
-        tree.error_count()
+fn compare(old: &str, range: Range<usize>, replacement: &str, reuse: bool, forks: usize) {
+    let mut edited = old.to_owned();
+    edited.replace_range(range.clone(), replacement);
+    let (old_tokens, _) = tokens(old);
+    let (new_tokens, document_forks) = tokens(&edited);
+    let streaming = adze::__private::engine_dispatch_for_language(get_language())
+        == adze::__private::EngineDispatch::StreamingGlr;
+    assert_eq!(document_forks, if streaming { forks } else { 1 });
+    let mut incremental = parser();
+    let prior = incremental.parse_incremental(&old_tokens, &[]).unwrap();
+    let begin = old_tokens.partition_point(|t| t.end_byte <= range.start);
+    let finish = old_tokens.partition_point(|t| t.start_byte < range.end);
+    let end = new_tokens.partition_point(|t| t.start_byte < range.start + replacement.len());
+    let edit = GLREdit {
+        old_range: range.clone(),
+        new_text: replacement.as_bytes().to_vec(),
+        old_token_range: begin..finish,
+        new_tokens: new_tokens[begin..end].to_vec(),
+        old_tokens,
+        old_forest: Some(prior.clone()),
     };
-
-    // `parser_v4::get_glr_stats` returns the stats by reference (always
-    // present); the old `Option` existed only on the retired adapter, so
-    // the `is_some` assertion retires with it — availability is structural.
-    let stats = parser.get_glr_stats();
-
-    // For debugging: print stats
-    println!("GLR Stats for complex expression:");
-    println!("  Total forks: {}", stats.total_forks);
-    println!("  Total merges: {}", stats.total_merges);
-    println!("  Max active heads: {}", stats.max_active_heads);
-
-    // Debug: print error count
-    println!("  Error count: {}", error_count);
-
-    // For now, just check that parsing completed (Python expression parsing may have issues)
-    // TODO: Fix Python grammar to properly parse simple expressions
-    assert!(error_count <= 3, "Should have minimal errors");
-
-    // GLR stats are always available by reference from `parser_v4`
-    // (forks/merges may be 0 for deterministic input); touching the
-    // counters keeps the availability claim executable.
-    let _ = (
-        stats.total_forks,
-        stats.total_merges,
-        stats.max_active_heads,
+    let result = incremental.parse_incremental(&new_tokens, &[edit]).unwrap();
+    let fresh = parser().parse_incremental(&new_tokens, &[]).unwrap();
+    let status = incremental.last_parse_status();
+    // For these short examples, compare the complete retained subtrees
+    // (including every fork, edge, symbol and range) to a new parser.
+    assert_eq!(format!("{result:?}"), format!("{fresh:?}"));
+    assert_eq!(result.alternatives.len(), forks);
+    for alternative in &result.alternatives {
+        let mut pending: Vec<_> = alternative.children.iter().rev().collect();
+        let mut seen = 0;
+        while let Some(node) = pending.pop() {
+            let children = &node.alternatives[0].children;
+            if children.is_empty() {
+                if node.token_range.is_empty() {
+                    assert!(node.byte_range.is_empty());
+                    assert_eq!(node.token_range, seen..seen);
+                } else {
+                    let expected = &new_tokens[seen];
+                    assert_eq!(node.symbol, expected.symbol);
+                    assert_eq!(node.token_range, seen..seen + 1);
+                    assert_eq!(node.byte_range, expected.start_byte..expected.end_byte);
+                    seen += 1;
+                }
+            }
+            pending.extend(children.iter().rev());
+        }
+        assert_eq!(seen, new_tokens.len());
+    }
+    assert_eq!(result.byte_range, 0..edited.len());
+    assert_eq!(result.token_range, 0..new_tokens.len());
+    assert_eq!(status.invalidated_ranges, [range]);
+    assert_eq!(Arc::ptr_eq(&result, &prior), reuse);
+    assert_eq!(status.full_reparse_fallback, !reuse);
+    assert_eq!(
+        status.fallback_reason,
+        (!reuse).then_some("token_layout_changed")
     );
+    assert_eq!(
+        status.reused_node_count,
+        if reuse { new_tokens.len() } else { 0 }
+    );
+}
+
+#[test]
+fn test_incremental_edit_simple() {
+    compare("x = 1", 5..5, " + 2", false, 1);
+}
+#[test]
+fn test_incremental_edit_into_ambiguity() {
+    compare("x = 1 + 2", 9..9, " * 3", false, 2);
+}
+#[test]
+fn test_incremental_edit_multi_line() {
+    compare("def foo():\n    return 1", 8..8, "x", false, 3);
+}
+#[test]
+fn test_incremental_glr_fork_tracking() {
+    compare("x = 1 + 2 * 3 + 4", 16..17, "5", true, 5);
+}
+#[test]
+fn test_incremental_unicode() {
+    compare("π = 1", 0..2, "λ", true, 1);
+}
+
+#[test]
+fn legacy_adapter_refuses_the_conflict() {
+    adze_python::register_scanner();
+    // This was the only caller in the old ignored edit examples. Its
+    // deliberate refusal is separate from the generated parser's success.
+    let mut legacy = adze::parser_v4::Parser::from_language(get_language(), "unknown".to_owned());
+    let Err(error) = legacy.parse("x = 1") else {
+        panic!("legacy path unexpectedly accepted a conflicted table");
+    };
+    assert!(error.to_string().contains("GLR conflict"), "{error}");
+    assert_eq!(legacy.get_glr_stats().total_forks, 0);
 }

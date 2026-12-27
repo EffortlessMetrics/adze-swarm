@@ -9,6 +9,7 @@
 //! validating completed bytes does not bound their capture or processing cost.
 
 use anyhow::{Context, Result, ensure};
+use serde::de::{Deserializer, Error, MapAccess, Visitor};
 use serde_json::{Value, value::RawValue};
 use std::collections::BTreeMap;
 
@@ -45,7 +46,33 @@ impl RunnerOutput {
 }
 
 fn object(raw: &RawValue) -> Result<Object<'_>> {
-    serde_json::from_str(raw.get()).context("expected an object")
+    // A map decoded directly by Serde keeps only the final occurrence.
+    // Check decoded names before forwarding the original bytes to clients
+    // that may keep the first occurrence instead. Keep values borrowed, so
+    // the depth of the selected tree never determines Rust call depth.
+    struct UniqueObject;
+
+    impl<'de> Visitor<'de> for UniqueObject {
+        type Value = Object<'de>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a JSON object with unique member names")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut object = Object::new();
+            while let Some((key, value)) = map.next_entry()? {
+                if object.insert(key, value).is_some() {
+                    return Err(A::Error::custom("duplicate JSON member in runner output"));
+                }
+            }
+            Ok(object)
+        }
+    }
+
+    serde_json::Deserializer::from_str(raw.get())
+        .deserialize_map(UniqueObject)
+        .context("expected an object with unique member names")
 }
 
 fn array(raw: &RawValue) -> Result<Vec<&RawValue>> {

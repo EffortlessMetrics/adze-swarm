@@ -6,6 +6,7 @@ use adze_common::*;
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 use syn::{parse::Parse, punctuated::Punctuated, spanned::Spanned, *};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::error::{Result as ToolResult, ToolError};
 use crate::grammar_js::hidden_pattern_token_name;
@@ -16,12 +17,109 @@ use crate::grammar_js::hidden_pattern_token_name;
 struct LexicalExpansion {
     wrappers: IndexMap<String, String>,
     validation: Option<ToolError>,
+    // Structs and enums declared in the grammar module. A field without a
+    // leaf attribute can only refer to one of these.
+    declared_types: Option<HashSet<String>>,
 }
 
 fn record_wrapper_token_relation(lexical: &mut LexicalExpansion, wrapper: &str, token: &str) {
     lexical
         .wrappers
         .insert(wrapper.to_string(), token.to_string());
+}
+
+// Match the macro's named_leaf_binding at the producer. Only a new
+// matcher emitted by this variant can be its discriminant. A reference
+// to another type, including a transform-only leaf, declares no matcher.
+fn variant_leaf_binding<'a>(
+    variant: &Variant,
+    member: &'a Value,
+    lexical: &'a LexicalExpansion,
+    first_new_wrapper: usize,
+) -> Option<(&'a str, &'a str, &'a str)> {
+    let Fields::Named(fields) = &variant.fields else {
+        return None;
+    };
+    if fields.named.len() != 1 || member.get("type")? != "FIELD" {
+        return None;
+    }
+    let content = member.get("content")?;
+    if content.get("type")? != "SYMBOL" {
+        return None;
+    }
+    let field = member.get("name")?.as_str()?;
+    let wrapper = content.get("name")?.as_str()?;
+    let (index, _, token) = lexical.wrappers.get_full(wrapper)?;
+    (index >= first_new_wrapper).then_some((field, wrapper, token))
+}
+
+// A bare named token used more than once stays a syntax rule in the
+// C generator. All reductions of the same terminal in this choice must
+// be declared together. A direct tuple leaf reduces as the choice itself.
+// Keep the matcher distinct from its displayed name (a literal can spell
+// exactly the same thing as a hidden pattern).
+fn variant_leaf_conflicts(
+    choice: &str,
+    members: &[Value],
+    rules: &Map<String, Value>,
+    bindings: &HashMap<(String, String), Vec<String>>,
+    conflicts: &mut Vec<Value>,
+) {
+    let named: HashSet<_> = bindings.values().flatten().map(String::as_str).collect();
+    let mut reductions = IndexMap::<_, indexmap::IndexSet<_>>::new();
+    for member in members {
+        let arm = member
+            .get("content")
+            .filter(|_| member.get("type").is_some_and(|kind| kind == "FIELD"))
+            .unwrap_or(member);
+        let (owner, leaf) = match arm.get("type").and_then(Value::as_str) {
+            Some("SYMBOL") => {
+                let Some(name) = arm.get("name").and_then(Value::as_str) else {
+                    continue;
+                };
+                let Some(body) = rules.get(name) else {
+                    continue;
+                };
+                (name, body)
+            }
+            _ => (choice, arm),
+        };
+        if let Some(kind @ ("STRING" | "PATTERN")) = leaf.get("type").and_then(Value::as_str)
+            && let Some(value) = leaf.get("value").and_then(Value::as_str)
+        {
+            reductions.entry((kind, value)).or_default().insert(owner);
+        }
+    }
+    for group in reductions.into_values() {
+        if group.len() > 1 && group.iter().any(|name| named.contains(name)) {
+            conflicts.push(json!(group));
+        }
+    }
+}
+
+// If both field and displayed kind are shared, the generated extractor
+// needs the wrapper as a discriminant. A unique word token must remain
+// lexical for the C generator. The pure converter retains its wrapper
+// at the ambiguous choice site.
+fn preserve_variant_fields(
+    bindings: HashMap<(String, String), Vec<String>>,
+    rules: &mut Map<String, Value>,
+    word: Option<&str>,
+) {
+    for group in bindings.into_values().filter(|group| group.len() > 1) {
+        for wrapper in group {
+            if Some(wrapper.as_str()) != word
+                && let Some(body) = rules.get_mut(&wrapper)
+                && matches!(
+                    body.get("type").and_then(Value::as_str),
+                    Some("STRING" | "PATTERN")
+                )
+            {
+                let leaf = body.take();
+                *body = json!({"type":"SEQ", "members":[leaf]});
+            }
+        }
+    }
 }
 
 #[cfg(not(debug_assertions))]
@@ -42,21 +140,79 @@ macro_rules! debug_trace {
     };
 }
 
+const MISSING_MATCHER: &str = "this #[adze::leaf] needs a string literal for `text` or `pattern`";
+
 // A present but malformed leaf cannot be treated like an unannotated
 // field. That fallback turns the Rust type (e.g. i32) into a rule name.
 fn leaf_parameters(
     attrs: &[Attribute],
+    validation: &mut Option<ToolError>,
 ) -> ToolResult<Option<Punctuated<NameValueExpr, Token![,]>>> {
-    attrs
+    let Some(attr) = attrs
         .iter()
         .find(|attr| attr.path() == &syn::parse_quote!(adze::leaf))
-        .map(|attr| {
-            attr.parse_args_with(Punctuated::<NameValueExpr, Token![,]>::parse_terminated)
-                .map_err(|error| {
-                    syn::Error::new(error.span(), format!("invalid #[adze::leaf]: {error}")).into()
-                })
-        })
-        .transpose()
+    else {
+        return Ok(None);
+    };
+    let params = attr
+        .parse_args_with(Punctuated::<NameValueExpr, Token![,]>::parse_terminated)
+        .map_err(|error| {
+            syn::Error::new(error.span(), format!("invalid #[adze::leaf]: {error}"))
+        })?;
+    if params.is_empty() {
+        return Err(syn::Error::new_spanned(attr, MISSING_MATCHER).into());
+    }
+    // An outer annotation on a tuple variant and a field annotation
+    // both describe a token. A malformed matcher must not fall through
+    // to the branch that resolves a non-leaf Rust type.
+    let has_pattern = params.iter().any(|param| param.path == "pattern");
+    for param in &params {
+        let key = &param.path;
+        if key == "text" || key == "pattern" {
+            let Expr::Lit(literal) = &param.expr else {
+                return Err(syn::Error::new_spanned(
+                    &param.expr,
+                    format!("`{key}` in #[adze::leaf] requires a string literal"),
+                )
+                .into());
+            };
+            // In a pattern leaf the historical "text = true" option
+            // requests the matched spelling. The pattern is still
+            // validated below, independent of parameter order.
+            if key == "text"
+                && has_pattern
+                && matches!(&literal.lit, Lit::Bool(flag) if flag.value())
+            {
+                continue;
+            }
+            if !matches!(literal.lit, Lit::Str(_)) {
+                *validation = Some(ToolError::ExpectedStringLiteral {
+                    context: key.to_string(),
+                    actual: format!("{:?}", literal.lit),
+                });
+                return Err(syn::Error::new_spanned(
+                    &param.expr,
+                    format!("invalid `{key}` matcher in #[adze::leaf]"),
+                )
+                .into());
+            }
+        } else if key != "transform" && key != "try_transform" {
+            return Err(syn::Error::new(
+                key.span(),
+                format!("unknown #[adze::leaf] parameter `{key}`. Use `text`, `pattern`, `transform` or `try_transform`"),
+            ).into());
+        }
+    }
+    Ok(Some(params))
+}
+
+// A leaf with only `transform` or `try_transform` takes its token from a
+// grammar type declared in the module. Anywhere else it needs a matcher.
+fn missing_matcher_error(attrs: &[Attribute]) -> Option<ToolError> {
+    let attr = attrs
+        .iter()
+        .find(|attr| attr.path() == &syn::parse_quote!(adze::leaf))?;
+    Some(syn::Error::new_spanned(attr, MISSING_MATCHER).into())
 }
 
 fn delimiter_field(attrs: &[Attribute]) -> Option<FieldThenParams> {
@@ -85,7 +241,7 @@ fn gen_field(
         *word_rule = Some(path.clone());
     }
 
-    let leaf_params = leaf_parameters(&leaf_attrs)?;
+    let leaf_params = leaf_parameters(&leaf_attrs, &mut lexical.validation)?;
 
     let pattern_param = leaf_params.as_ref().and_then(|p| {
         p.iter()
@@ -176,8 +332,43 @@ fn gen_field(
         } else {
             let symbol_name = match filter_inner_type(&leaf_type, &skip_over) {
                 Type::Path(p) => {
-                    if p.path.segments.len() == 1 {
-                        p.path.segments[0].ident.to_string()
+                    if let [segment] = p.path.segments.iter().collect::<Vec<_>>().as_slice() {
+                        let name = segment.ident.to_string();
+                        if let Some(declared) = &lexical.declared_types
+                            && !declared.contains(&name)
+                        {
+                            // Expansion matches authored grammar names exactly.
+                            // Rust also understands Self, raw identifiers and
+                            // Unicode-equivalent spellings. Avoid suggesting a
+                            // duplicate or invalid Rust type in those cases.
+                            let spelling = name.strip_prefix("r#").unwrap_or(&name);
+                            if spelling == "Self"
+                                || declared.iter().any(|ty| {
+                                    let candidate = ty.strip_prefix("r#").unwrap_or(ty);
+                                    candidate.nfc().eq(spelling.nfc())
+                                })
+                            {
+                                return Err(syn::Error::new(
+                                    segment.ident.span(),
+                                    format!("cannot resolve grammar type `{name}`. Use the exact spelling of a struct or enum in this grammar module"),
+                                ).into());
+                            }
+                            // Check Rust-equivalent spellings before treating
+                            // a conversion as a leaf missing its matcher.
+                            if let Some(error) = missing_matcher_error(&leaf_attrs) {
+                                return Err(error);
+                            }
+                            return Err(syn::Error::new(
+                                segment.ident.span(),
+                                format!(
+                                    "type `{name}` is not declared as a struct or enum in this grammar module. \
+                                     Use the exact name of a grammar struct or enum, \
+                                     or set `text` or `pattern` in a single `#[adze::leaf(...)]` to read this field from a token"
+                                ),
+                            )
+                            .into());
+                        }
+                        name
                     } else {
                         return Err(ToolError::ExpectedSingleSegmentPath {
                             actual: format!("{}", p.path.segments.len()),
@@ -185,6 +376,9 @@ fn gen_field(
                     }
                 }
                 Type::Tuple(t) if t.elems.is_empty() => {
+                    if let Some(error) = missing_matcher_error(&leaf_attrs) {
+                        return Err(error);
+                    }
                     // Unit type () - generate a synthetic name
                     format!("{path}_unit")
                 }
@@ -564,7 +758,7 @@ fn repeated_field_labels(fields: &Fields) -> Vec<String> {
 fn gen_struct_or_variant(
     path: String,
     attrs: Vec<Attribute>,
-    fields: Fields,
+    mut fields: Fields,
     out: &mut Map<String, Value>,
     word_rule: &mut Option<String>,
     inline: bool, // If true, return rule instead of inserting into out
@@ -574,10 +768,19 @@ fn gen_struct_or_variant(
     let precedence = Precedence::from_attrs(&attrs)?;
 
     // Check if this is a single-leaf variant (enum variant with a single leaf field)
-    if let Fields::Unnamed(fields_unnamed) = &fields
+    if let Fields::Unnamed(fields_unnamed) = &mut fields
         && fields_unnamed.unnamed.len() == 1
     {
-        let field = &fields_unnamed.unnamed[0];
+        let field = &mut fields_unnamed.unnamed[0];
+        // As in macro expansion the field annotation takes precedence.
+        // Preserve the outer attribute's span for gen_field when only a
+        // conversion was specified and the grammar type must be resolved.
+        let is_leaf = |attr: &Attribute| attr.path() == &syn::parse_quote!(adze::leaf);
+        if !field.attrs.iter().any(is_leaf)
+            && let Some(outer) = attrs.iter().find(|attr| is_leaf(attr))
+        {
+            field.attrs.push(outer.clone());
+        }
         let inline_leaf = |leaf: Value| -> ToolResult<Option<Value>> {
             let label = declared_field_name(&field.attrs)?;
             Ok(Some(match label {
@@ -588,60 +791,56 @@ fn gen_struct_or_variant(
         // The leaf attribute may be on the field or on the variant itself
         // (e.g. `#[adze::leaf(text = "true")] Literal(bool)`); both declare
         // the variant's single token.
-        for candidate in [&field.attrs, &attrs] {
-            if let Some(params) = leaf_parameters(candidate)? {
-                if let Some(pattern) = params
-                    .iter()
-                    .find(|param| param.path == "pattern")
-                    .map(|p| p.expr.clone())
-                {
-                    if let Expr::Lit(ExprLit {
-                        lit: Lit::Str(s), ..
-                    }) = pattern
-                    {
-                        // For single-leaf variants with pattern
-                        let pattern_rule = json!({
-                            "type": "PATTERN",
-                            "value": s.value(),
-                        });
-
-                        if inline {
-                            return inline_leaf(pattern_rule);
-                        } else {
-                            // Not inline: create named rule
-                            out.insert(path.clone(), pattern_rule);
-                            record_wrapper_token_relation(
-                                lexical,
-                                &path,
-                                &hidden_pattern_token_name(&s.value()),
-                            );
-                            return Ok(None);
-                        }
-                    }
-                } else if let Some(Expr::Lit(ExprLit {
+        if let Some(params) = leaf_parameters(&field.attrs, &mut lexical.validation)? {
+            if let Some(pattern) = params
+                .iter()
+                .find(|param| param.path == "pattern")
+                .map(|p| p.expr.clone())
+            {
+                if let Expr::Lit(ExprLit {
                     lit: Lit::Str(s), ..
-                })) = params
-                    .iter()
-                    .find(|param| param.path == "text")
-                    .map(|p| p.expr.clone())
+                }) = pattern
                 {
-                    // For single-leaf variants with text
-                    let string_rule = json!({
-                        "type": "STRING",
+                    // For single-leaf variants with pattern
+                    let pattern_rule = json!({
+                        "type": "PATTERN",
                         "value": s.value(),
                     });
 
                     if inline {
-                        return inline_leaf(string_rule);
+                        return inline_leaf(pattern_rule);
                     } else {
                         // Not inline: create named rule
-                        out.insert(path.clone(), string_rule);
-                        record_wrapper_token_relation(lexical, &path, &s.value());
+                        out.insert(path.clone(), pattern_rule);
+                        record_wrapper_token_relation(
+                            lexical,
+                            &path,
+                            &hidden_pattern_token_name(&s.value()),
+                        );
                         return Ok(None);
                     }
                 }
-                // A field annotation takes precedence over the variant.
-                break;
+            } else if let Some(Expr::Lit(ExprLit {
+                lit: Lit::Str(s), ..
+            })) = params
+                .iter()
+                .find(|param| param.path == "text")
+                .map(|p| p.expr.clone())
+            {
+                // For single-leaf variants with text
+                let string_rule = json!({
+                    "type": "STRING",
+                    "value": s.value(),
+                });
+
+                if inline {
+                    return inline_leaf(string_rule);
+                } else {
+                    // Not inline: create named rule
+                    out.insert(path.clone(), string_rule);
+                    record_wrapper_token_relation(lexical, &path, &s.value());
+                    return Ok(None);
+                }
             }
         }
     }
@@ -702,7 +901,7 @@ fn gen_struct_or_variant(
 
                 // Try to inline operator fields for precedence (only if this variant has precedence)
                 let inlined_operator = if has_precedence {
-                    let params = match leaf_parameters(&field.attrs) {
+                    let params = match leaf_parameters(&field.attrs, &mut lexical.validation) {
                         Ok(params) => params,
                         Err(err) => return Some(Err(err)),
                     };
@@ -942,7 +1141,7 @@ fn matching_literals<'a>(
     attrs: &[Attribute],
     pattern: &'a str,
 ) -> impl Iterator<Item = proc_macro2::Span> + use<'a> {
-    leaf_parameters(attrs)
+    leaf_parameters(attrs, &mut None)
         .ok()
         .flatten()
         .into_iter()
@@ -1091,41 +1290,54 @@ fn expand_module(
         )
     })?;
 
-    let mut language_roots: Vec<(&syn::Ident, &syn::Attribute)> = Vec::new();
-    for item in contents.iter() {
+    lexical.declared_types = Some(
+        contents
+            .iter()
+            .filter_map(|item| match item {
+                Item::Enum(ItemEnum { ident, .. }) | Item::Struct(ItemStruct { ident, .. }) => {
+                    Some(ident.to_string())
+                }
+                _ => None,
+            })
+            .collect(),
+    );
+
+    let mut root = None;
+    for item in contents {
         let (ident, attrs) = match item {
             Item::Enum(ItemEnum { ident, attrs, .. })
             | Item::Struct(ItemStruct { ident, attrs, .. }) => (ident, attrs),
             _ => continue,
         };
-        if let Some(language) = attrs
+        for language in attrs
             .iter()
-            .find(|attr| attr.path() == &syn::parse_quote!(adze::language))
+            .filter(|attr| attr.path() == &syn::parse_quote!(adze::language))
         {
-            language_roots.push((ident, language));
+            if let Some(first) = root {
+                let message = if first == ident {
+                    format!(
+                        "duplicate `#[adze::language]` on `{ident}`. Keep the first attribute and remove this one"
+                    )
+                } else {
+                    format!(
+                        "duplicate `#[adze::language]` on `{ident}`; `{first}` is already the grammar root. Annotate only one type as the parse entry point"
+                    )
+                };
+                return Err(declaration_error(
+                    syn::Error::new_spanned(language, message).into(),
+                    root_file,
+                    item.span(),
+                    &Fields::Unit,
+                    format_args!("grammar `{grammar_name}`, `{ident}`"),
+                ));
+            }
+            root = Some(ident);
         }
     }
-    let root_type = match language_roots.as_slice() {
-        [] => {
-            return Err(syn::Error::new_spanned(
-                module,
-                "Each parser must have the root type annotated with `#[adze::language]`; add `#[adze::language]` to the enum or struct that is the parse entry point",
-            )
-            .into());
-        }
-        [(ident, _)] => (*ident).clone(),
-        [(first, _), (second, language), ..] => {
-            return Err(syn::Error::new_spanned(
-                language,
-                format!(
-                    "duplicate `#[adze::language]` on `{second}`; `{first}` is already the grammar root. \
-                     Annotate only one type as the parse entry point"
-                ),
-            )
-            .into());
-        }
-    }
-    .to_string();
+    let root_type = root.ok_or_else(|| syn::Error::new_spanned(
+        module,
+        "Each parser must have the root type annotated with `#[adze::language]`; add `#[adze::language]` to the enum or struct that is the parse entry point",
+    ))?.to_string();
 
     // Insert source_file rule that references the root type
     rules_map.insert(
@@ -1138,11 +1350,13 @@ fn expand_module(
 
     // Optionally locate the rule annotated with `#[adze::word]`.
     let mut word_rule = None;
+    let mut variant_bindings = Vec::new();
     for c in contents.iter() {
         let (symbol, attrs) = match c {
             Item::Enum(e) => {
                 let mut members: Vec<Value> = vec![];
                 let mut wrapper_conflict_set = vec![];
+                let mut variant_leaves = HashMap::new();
 
                 for v in e.variants.iter() {
                     let variant_path = format!("{}_{}", e.ident, v.ident);
@@ -1156,7 +1370,7 @@ fn expand_module(
                         );
                     }
 
-                    // Generate the variant rule
+                    let first_new_wrapper = lexical.wrappers.len();
                     let inline_rule = gen_struct_or_variant(
                         variant_path.clone(),
                         v.attrs.clone(),
@@ -1188,9 +1402,20 @@ fn expand_module(
                         })
                     };
 
+                    if let Some((field, wrapper, token)) =
+                        variant_leaf_binding(v, &variant_member, lexical, first_new_wrapper)
+                    {
+                        variant_leaves
+                            .entry((field.to_owned(), token.to_owned()))
+                            .or_insert_with(Vec::new)
+                            .push(wrapper.to_owned());
+                    }
                     members.push(variant_member);
                 }
 
+                if !variant_leaves.is_empty() {
+                    variant_bindings.push((e.ident.to_string(), variant_leaves));
+                }
                 if wrapper_conflict_set.len() > 1 {
                     conflicts_list.push(json!(wrapper_conflict_set));
                 }
@@ -1287,7 +1512,21 @@ fn expand_module(
         }
     }
 
-    // source_file rule already inserted above - don't overwrite it!
+    // A third arm may refer to a terminal type declared after the enum.
+    // Resolve every choice against the complete, unmodified matcher map
+    // before turning any of its bindings into syntax wrappers.
+    for (choice, bindings) in &variant_bindings {
+        if let Some(members) = rules_map
+            .get(choice)
+            .and_then(|rule| rule.get("members"))
+            .and_then(Value::as_array)
+        {
+            variant_leaf_conflicts(choice, members, &rules_map, bindings, &mut conflicts_list);
+        }
+    }
+    for (_, bindings) in variant_bindings {
+        preserve_variant_fields(bindings, &mut rules_map, word_rule.as_deref());
+    }
 
     // Add all external tokens to the extras list as well
     // This makes them behave like implicit tokens that can appear anywhere
@@ -1355,6 +1594,214 @@ mod tests {
             Err(other) => panic!("expected a spanned syntax error, got: {other}"),
             Ok(_) => panic!("malformed grammar unexpectedly expanded without error"),
         }
+    }
+
+    #[test]
+    fn test_field_type_missing_from_the_module_is_refused_through_every_wrapper() {
+        // Direct, optional, repeated, boxed and spanned references all name
+        // a grammar type. None of these is declared in the module.
+        for field in [
+            quote::quote!(pub backoff: MissingType),
+            quote::quote!(pub backoff: Option<MissingType>),
+            quote::quote!(pub backoff: Vec<MissingType>),
+            quote::quote!(pub backoff: Option<Box<MissingType>>),
+            quote::quote!(pub backoff: Vec<adze::Spanned<MissingType>>),
+        ] {
+            let module: syn::ItemMod = parse_quote! {
+                #[adze::grammar("policy")]
+                mod grammar {
+                    #[adze::language]
+                    pub struct Policy {
+                        #[adze::leaf(text = "retry")]
+                        _keyword: (),
+                        #field,
+                    }
+                }
+            };
+            match generate_grammar(&module) {
+                Err(ToolError::SynError { syn_error }) => {
+                    let message = syn_error.to_string();
+                    assert!(
+                        message.contains("`MissingType` is not declared as a struct or enum in this grammar module"),
+                        "{message}"
+                    );
+                }
+                Err(other) => panic!("expected a located error, got: {other}"),
+                Ok(_) => panic!("undeclared type expanded for {field}"),
+            }
+        }
+    }
+
+    #[test]
+    fn test_enum_variant_type_missing_from_the_module_is_refused() {
+        let module: syn::ItemMod = parse_quote! {
+            #[adze::grammar("policy")]
+            mod grammar {
+                #[adze::language]
+                pub enum Value {
+                    Known(Known),
+                    Other(Box<Elsewhere>),
+                }
+                pub struct Known {
+                    #[adze::leaf(text = "known")]
+                    _keyword: (),
+                }
+            }
+        };
+        expect_syn_error(
+            &module,
+            "`Elsewhere` is not declared as a struct or enum in this grammar module",
+        );
+    }
+
+    #[test]
+    fn test_transform_only_leaf_on_a_declared_type_still_expands() {
+        // The matcher comes from the declared type, so the field needs
+        // neither `text` nor `pattern`.
+        for leaf in [
+            quote::quote!(#[adze::leaf(transform = |v| v)]),
+            quote::quote!(#[adze::leaf(try_transform = |v| Ok(v))]),
+        ] {
+            let module: syn::ItemMod = parse_quote! {
+                #[adze::grammar("policy")]
+                mod grammar {
+                    #[adze::language]
+                    pub struct Policy {
+                        #leaf
+                        pub token: Token,
+                        #leaf
+                        pub rest: Vec<Token>,
+                    }
+                    pub struct Token {
+                        #[adze::leaf(text = "token")]
+                        _keyword: (),
+                    }
+                }
+            };
+            if let Err(error) = generate_grammar(&module) {
+                panic!("{leaf} on a declared type was refused: {error}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_leaf_without_a_matcher_on_a_rust_type_names_the_leaf() {
+        let field: syn::ItemMod = parse_quote! {
+            #[adze::grammar("policy")]
+            mod grammar {
+                #[adze::language]
+                pub struct Policy {
+                    #[adze::leaf(transform = |v| v.parse().unwrap())]
+                    pub count: i32,
+                }
+            }
+        };
+        let variant: syn::ItemMod = parse_quote! {
+            #[adze::grammar("policy")]
+            mod grammar {
+                #[adze::language]
+                pub enum Expr {
+                    #[adze::leaf(transform = |v| v.parse().unwrap())]
+                    Num(i32),
+                }
+            }
+        };
+        for module in [&field, &variant] {
+            match generate_grammar(module) {
+                Err(ToolError::SynError { syn_error }) => {
+                    let message = syn_error.to_string();
+                    assert!(
+                        message.contains("needs a string literal for `text` or `pattern`")
+                            && !message.contains("not declared"),
+                        "{message}"
+                    );
+                }
+                Err(other) => panic!("expected a located error, got: {other}"),
+                Ok(_) => panic!("a leaf without a matcher expanded"),
+            }
+        }
+    }
+
+    #[test]
+    fn test_unrelated_unicode_declaration_does_not_hide_a_missing_type() {
+        let module: syn::ItemMod = parse_quote! {
+            #[adze::grammar("policy")]
+            mod grammar {
+                #[adze::language]
+                pub struct Policy {
+                    pub first: Café,
+                    pub second: MissingBackoff,
+                }
+                pub struct Café {
+                    #[adze::leaf(text = "café")]
+                    _keyword: (),
+                }
+            }
+        };
+        expect_syn_error(
+            &module,
+            "type `MissingBackoff` is not declared as a struct or enum in this grammar module",
+        );
+    }
+
+    #[test]
+    fn test_kelvin_sign_twin_of_an_ascii_type_is_a_spelling_error() {
+        // U+212A KELVIN SIGN normalizes to ASCII `K`, so Rust treats the
+        // two names as one. Declaring the ASCII name would be a duplicate.
+        // The raw form of that declaration is the same name again.
+        for declared in ["\u{212A}", "r#\u{212A}"] {
+            let module: syn::ItemMod = syn::parse_str(&format!(
+                "#[adze::grammar(\"policy\")]
+                mod grammar {{
+                    #[adze::language]
+                    pub struct Policy {{
+                        pub unit: K,
+                    }}
+                    pub struct {declared} {{
+                        #[adze::leaf(text = \"kelvin\")]
+                        _keyword: (),
+                    }}
+                }}"
+            ))
+            .expect("module parses");
+            match generate_grammar(&module) {
+                Err(ToolError::SynError { syn_error }) => {
+                    let message = syn_error.to_string();
+                    assert!(
+                        message.contains("cannot resolve grammar type `K`")
+                            && !message.contains("not declared"),
+                        "{declared}: {message}"
+                    );
+                }
+                Err(other) => panic!("expected a located error, got: {other}"),
+                Ok(_) => panic!("a differently spelled type expanded"),
+            }
+        }
+    }
+
+    #[test]
+    fn test_declared_external_and_later_types_are_accepted_as_field_types() {
+        let module: syn::ItemMod = parse_quote! {
+            #[adze::grammar("policy")]
+            mod grammar {
+                #[adze::language]
+                pub struct Policy {
+                    pub first: Later,
+                    pub indent: Option<Indent>,
+                    pub rest: Vec<Choice>,
+                }
+                #[adze::external]
+                pub struct Indent;
+                pub enum Choice {
+                    Later(Box<Later>),
+                }
+                pub struct Later {
+                    #[adze::leaf(text = "later")]
+                    _keyword: (),
+                }
+            }
+        };
+        generate_grammar(&module).expect("every referenced type is declared");
     }
 
     #[test]

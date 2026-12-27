@@ -1,0 +1,561 @@
+#![cfg(all(
+    feature = "pure-rust",
+    feature = "ts-compat",
+    feature = "with-grammars"
+))]
+
+use adze::document::{AdzeDocument, AdzeNode, ParseOutcome};
+use adze::ts_compat::{Language, Node, Parser, Tree};
+use adze_example::json_like::grammar;
+use std::sync::Arc;
+use tree_sitter_runtime_standard as upstream;
+
+fn parse_upstream(source: &str) -> upstream::Tree {
+    let mut parser = upstream::Parser::new();
+    parser
+        .set_language(&tree_sitter_json::LANGUAGE.into())
+        .unwrap();
+    parser.parse(source, None).unwrap()
+}
+
+fn json_language() -> Arc<Language> {
+    Arc::new(
+        Language::from_generated(
+            grammar::GRAMMAR_NAME,
+            &grammar::LANGUAGE_DESCRIPTOR_V2,
+            &grammar::START_IDENTITY,
+        )
+        .unwrap(),
+    )
+}
+
+// Exercise the public navigation surface, including edges that are absent
+// from the S-expression. These are bounded fixtures (at most six levels).
+fn same_node(a: Option<AdzeNode<'_>>, b: Option<Node<'_>>) {
+    assert_eq!(
+        a.map(|n| (n.kind_id().0, n.grammar_id().0, n.byte_range())),
+        b.map(|n| (n.kind_id(), n.grammar_id(), n.byte_range())),
+    );
+}
+
+fn assert_subtree(native: AdzeNode<'_>, node: Node<'_>, text: &str) -> usize {
+    same_node(Some(native), Some(node));
+    assert_eq!(native.kind_name(), Some(node.kind()));
+    assert_eq!(native.grammar_name(), Some(node.grammar_name()));
+    assert_eq!(node.start_position(), native.point_range().start.into());
+    assert_eq!(node.end_position(), native.point_range().end.into());
+    assert_eq!(
+        node.utf8_text(text.as_bytes()).unwrap(),
+        native.utf8_text().unwrap()
+    );
+    assert_eq!(node.is_named(), native.is_named(), "{}", node.kind());
+    assert_eq!(node.is_extra(), native.is_extra());
+    assert_eq!(node.is_error(), native.is_error());
+    assert_eq!(node.is_missing(), native.is_missing());
+    assert_eq!(node.has_error(), native.has_error());
+    assert_eq!(node.field_name(), native.field_name());
+    same_node(native.parent(), node.parent());
+    same_node(native.next_sibling(), node.next_sibling());
+    same_node(native.prev_sibling(), node.prev_sibling());
+    assert_eq!(node.child_count(), native.child_count());
+    let mut cursor = node.walk();
+    assert_eq!(cursor.goto_first_child(), node.child_count() != 0);
+    let mut named = 0;
+    let mut size = 1;
+    for i in 0..native.child_count() {
+        let child = native.child(i).unwrap();
+        same_node(Some(child), Some(cursor.node()));
+        assert_eq!(cursor.descendant_index(), size);
+        assert_eq!(cursor.field_name(), native.field_name_for_child(i));
+        assert_eq!(node.field_name_for_child(i), child.field_name());
+        assert_eq!(cursor.field_id(), node.field_id_for_child(i));
+        assert_eq!(
+            cursor.field_id().map(|id| id.get()),
+            child.field_id().map(|id| id.get())
+        );
+        if let Some(field) = child.field_name() {
+            let id = node.language().field_id_for_name(field).unwrap();
+            assert_eq!(cursor.field_id(), Some(id));
+            assert_eq!(node.language().field_name_for_id(id.get()), Some(field));
+            let first = native.child_by_field_name(field);
+            same_node(first, node.child_by_field_name(field));
+            same_node(first, node.child_by_field_id(id.get()));
+        }
+        if child.is_named() {
+            same_node(Some(child), node.named_child(named));
+            named += 1;
+        }
+        size += assert_subtree(child, node.child(i).unwrap(), text);
+        assert_eq!(cursor.goto_next_sibling(), i + 1 < node.child_count());
+    }
+    assert_eq!(node.named_child_count(), named);
+    assert!(node.named_child(named).is_none());
+    assert!(node.child(native.child_count()).is_none());
+    assert_eq!(cursor.goto_parent(), native.child_count() != 0);
+    same_node(Some(native), Some(cursor.node()));
+    assert_eq!(node.descendant_count(), size);
+    size
+}
+
+fn compare_paths(
+    language: Arc<Language>,
+    document: &AdzeDocument,
+    source: &str,
+    old: &str,
+) -> Tree {
+    let projected = Tree::from_document(language.clone(), document);
+    let mut parser = Parser::new();
+    parser.set_language(language.clone()).unwrap();
+    assert!(Arc::ptr_eq(parser.language().unwrap(), &language));
+    let previous = parser.parse(old, None).unwrap();
+    let fresh = parser.parse(source, None).unwrap();
+    let with_old = parser.parse(source, Some(&previous)).unwrap();
+    for tree in [&projected, &fresh, &with_old] {
+        assert!(std::ptr::eq(tree.language(), &*language));
+        assert_eq!(tree.has_errors(), document.tree().has_errors());
+        let root = tree.root_node();
+        assert_eq!(root.to_sexp(), projected.root_node().to_sexp());
+        assert_subtree(document.tree().root(), root, source);
+    }
+    fresh
+}
+
+// Positions are byte columns on both sides (including after non-ASCII keys).
+fn same_span(
+    source: &str,
+    adze: Node<'_>,
+    ts: upstream::Node<'_>,
+    expected: std::ops::Range<usize>,
+) {
+    assert_eq!(adze.byte_range(), expected);
+    assert_eq!(ts.byte_range(), expected);
+    let bytes = source.as_bytes();
+    assert_eq!(adze.utf8_text(bytes).unwrap(), ts.utf8_text(bytes).unwrap());
+    for (byte, a, b) in [
+        (expected.start, adze.start_position(), ts.start_position()),
+        (expected.end, adze.end_position(), ts.end_position()),
+    ] {
+        let prefix = &source[..byte];
+        let point = (
+            prefix.matches('\n').count(),
+            prefix.rsplit('\n').next().unwrap().len(),
+        );
+        assert_eq!((a.row as usize, a.column as usize), point);
+        assert_eq!((b.row, b.column), point);
+    }
+}
+
+#[test]
+fn repeated_fields_keep_both_edges_even_for_equal_text() {
+    let pair = "(pair key: (string (string_content)) value: (number))";
+    for (source, data, extras) in [
+        ("{}", vec![], 0),
+        (
+            "{\"a\":1,\"a\":1}",
+            vec![("a", 1, 1..4, 5..6), ("a", 1, 7..10, 11..12)],
+            0,
+        ),
+        (
+            "{\n \"é\": 1,\n \"東京\": 22\n}",
+            vec![("é", 1, 3..7, 9..10), ("東京", 22, 13..21, 23..25)],
+            7,
+        ),
+    ] {
+        let reference = parse_upstream(source);
+        let document = grammar::parse_document(source).unwrap();
+        let tree = compare_paths(json_language(), &document, source, "{\"old\":0}");
+        assert_eq!(document.outcome(), ParseOutcome::Complete);
+        assert!(document.diagnostics().is_empty());
+        let ad = tree.root_node();
+        let ts = reference.root_node();
+        assert!(!ad.has_error() && !ts.has_error());
+        let ad_sexp = format!(
+            "(source_file (Object{}))",
+            " entries: (Entry)".repeat(data.len())
+        );
+        let ts_sexp = format!(
+            "(document (object{}))",
+            format!(" {pair}").repeat(data.len())
+        );
+        assert_eq!(ad.to_sexp(), ad_sexp);
+        assert_eq!(ts.to_sexp(), ts_sexp);
+        same_span(source, ad, ts, 0..source.len());
+        let object = ad.named_child(0).unwrap();
+        let other = ts.named_child(0).unwrap();
+        same_span(source, object, other, 0..source.len());
+        assert_eq!(object.named_child_count(), data.len());
+        assert_eq!(other.named_child_count(), data.len());
+        assert_eq!(
+            object
+                .child_by_field_name("entries")
+                .map(|n| n.byte_range()),
+            data.first().map(|(_, _, k, v)| k.start..v.end)
+        );
+        let mut extra_count = 0;
+        let mut stack = vec![ad];
+        while let Some(node) = stack.pop() {
+            if node.is_extra() {
+                assert!(!node.is_named());
+                assert!(matches!(
+                    node.utf8_text(source.as_bytes()).unwrap(),
+                    " " | "\n"
+                ));
+                extra_count += 1;
+            }
+            stack.extend((0..node.child_count()).map(|i| node.child(i).unwrap()));
+        }
+        assert_eq!(extra_count, extras);
+        // Braces, commas, and the entry order are shared. The Adze grammar
+        // keeps whitespace extras and gives names to punctuation fields.
+        let shared: Vec<_> = (0..object.child_count())
+            .map(|i| object.child(i).unwrap())
+            .filter(|n| !n.is_extra())
+            .collect();
+        assert_eq!(shared.len(), other.child_count());
+        for (i, child) in shared.iter().copied().enumerate() {
+            let sibling = other.child(i).unwrap();
+            assert_eq!(child.is_named(), sibling.is_named());
+            if !child.is_named() {
+                assert_eq!(child.kind(), sibling.kind());
+                same_span(source, child, sibling, sibling.byte_range());
+            }
+        }
+        let ast = grammar::parse(source).unwrap();
+        assert_eq!(ast.entries.len(), data.len());
+        for (i, (key, value, k, v)) in data.into_iter().enumerate() {
+            assert_eq!(
+                (ast.entries[i].key.as_str(), ast.entries[i].value),
+                (key, value)
+            );
+            let entry = object.named_child(i).unwrap();
+            let pair = other.named_child(i).unwrap();
+            let bytes = k.start..v.end;
+            assert_eq!((entry.kind(), pair.kind()), ("Entry", "pair"));
+            assert_eq!(entry.field_name(), Some("entries"));
+            assert!(entry.is_named() && pair.is_named());
+            same_span(source, entry, pair, bytes.clone());
+            for (node, expected) in [(entry, "Entry"), (object, "Object")] {
+                let lang = node.language();
+                assert_eq!(lang.node_kind_for_id(node.kind_id()), Some(expected));
+                assert_eq!(lang.id_for_node_kind(expected, true), node.kind_id());
+                assert!(lang.node_kind_is_named(node.kind_id()));
+                assert!(lang.node_kind_is_visible(node.kind_id()));
+                assert!(!lang.node_kind_is_supertype(node.kind_id()));
+            }
+            let is_next = |node: Option<Node<'_>>| node.map(|n| n.byte_range());
+            assert_eq!(
+                is_next(entry.next_named_sibling()),
+                pair.next_named_sibling().map(|n| n.byte_range())
+            );
+            assert_eq!(
+                is_next(entry.prev_named_sibling()),
+                pair.prev_named_sibling().map(|n| n.byte_range())
+            );
+            assert_eq!(
+                is_next(ad.named_descendant_for_byte_range(bytes.start, bytes.end)),
+                Some(bytes.clone())
+            );
+            assert_eq!(
+                is_next(ad.named_descendant_for_point_range(
+                    entry.start_position(),
+                    entry.end_position()
+                )),
+                Some(bytes.clone())
+            );
+            assert_eq!(
+                ts.named_descendant_for_byte_range(bytes.start, bytes.end)
+                    .unwrap(),
+                pair
+            );
+            assert_eq!(
+                ts.named_descendant_for_point_range(pair.start_position(), pair.end_position())
+                    .unwrap(),
+                pair
+            );
+            let mut cursor = pair.walk();
+            assert!(cursor.goto_first_child());
+            for (field, expected_kind, span) in
+                [("key", "string", k.clone()), ("value", "number", v)]
+            {
+                let leaf = entry.child_by_field_name(field).unwrap();
+                let ts_leaf = pair.child_by_field_name(field).unwrap();
+                let id = pair.language().field_id_for_name(field).unwrap();
+                assert_eq!(pair.child_by_field_id(id.get()), Some(ts_leaf));
+                assert_eq!(cursor.field_name(), Some(field));
+                assert_eq!(cursor.field_id(), Some(id));
+                assert_eq!(cursor.node(), ts_leaf);
+                assert_eq!(ts_leaf.kind(), expected_kind);
+                // The generated Adze grammar uses anonymous regex leaves.
+                assert!(!leaf.is_named() && ts_leaf.is_named());
+                same_span(source, leaf, ts_leaf, span);
+                if field == "key" {
+                    assert!(cursor.goto_next_sibling());
+                    let colon = entry.child_by_field_name("_colon").unwrap();
+                    assert_eq!((colon.kind(), cursor.node().kind()), (":", ":"));
+                    assert!(!cursor.node().is_named() && !colon.is_named());
+                    same_span(source, colon, cursor.node(), k.end..k.end + 1);
+                    assert!(cursor.goto_next_sibling());
+                }
+            }
+            assert!(!cursor.goto_next_sibling());
+            assert!(cursor.goto_parent());
+            assert_eq!(cursor.node(), pair);
+        }
+    }
+}
+
+#[test]
+fn missing_and_unexpected_tokens_have_explicit_recovery_differences() {
+    for (source, missing, spans, up, selected) in [
+        (
+            r#"{"a":1"#,
+            true,
+            std::iter::once(6..6).collect(),
+            r#"(document (object (pair key: (string (string_content)) value: (number)) (MISSING "}")))"#,
+            "(source_file (MISSING))",
+        ),
+        (
+            r#"{"a":@}"#,
+            false,
+            vec![5..6, 6..7, 7..7],
+            "(document (object (ERROR (string (string_content)) (UNEXPECTED '@'))))",
+            "(source_file (ERROR))",
+        ),
+    ] {
+        let ts = parse_upstream(source);
+        let document = grammar::parse_document(source).unwrap();
+        let tree = compare_paths(json_language(), &document, source, "{}");
+        assert_eq!(document.outcome(), ParseOutcome::Failed);
+        assert_eq!(
+            document
+                .diagnostics()
+                .iter()
+                .map(|e| e.byte_span())
+                .collect::<Vec<_>>(),
+            spans
+        );
+        assert!(grammar::parse(source).is_err());
+        let root = tree.root_node();
+        assert!(root.has_error() && ts.root_node().has_error());
+        assert_eq!(root.to_sexp(), selected);
+        assert_eq!(ts.root_node().to_sexp(), up);
+        let error = root.child(0).unwrap();
+        assert!(error.is_error());
+        assert_eq!(error.is_missing(), missing);
+        assert_eq!(error.byte_range(), spans[0]);
+        let object = ts.root_node().named_child(0).unwrap();
+        // Upstream retains the pair or its error context. Adze's failed
+        // owner exposes only the first diagnostic as a selected child.
+        if missing {
+            let close = object.child(object.child_count() - 1).unwrap();
+            assert_eq!(close.kind(), "}");
+            assert!(close.is_missing());
+            same_span(source, error, close, 6..6);
+        } else {
+            let context = object.named_child(0).unwrap();
+            assert!(context.is_error());
+            let token = context.child(context.child_count() - 1).unwrap();
+            assert!(token.is_error());
+            same_span(source, error, token, 5..6);
+        }
+    }
+}
+
+#[test]
+fn comment_extra_is_an_upstream_only_grammar_capability() {
+    let source = r#"{"a":1/*note*/}"#;
+    let reference = parse_upstream(source);
+    let root = reference.root_node();
+    assert!(!root.has_error());
+    assert_eq!(
+        root.to_sexp(),
+        "(document (object (pair key: (string (string_content)) value: (number)) (comment)))"
+    );
+    let comment = root.named_child(0).unwrap().named_child(1).unwrap();
+    assert!(comment.is_extra() && comment.is_named());
+    assert_eq!(comment.byte_range(), 6..14);
+    let document = grammar::parse_document(source).unwrap();
+    let tree = compare_paths(json_language(), &document, source, "{}");
+    assert_eq!(document.outcome(), ParseOutcome::Recovered);
+    assert_eq!(
+        document
+            .diagnostics()
+            .iter()
+            .map(|e| e.byte_span())
+            .collect::<Vec<_>>(),
+        (6..14).map(|i| i..i + 1).collect::<Vec<_>>()
+    );
+    assert!(tree.has_errors());
+    assert!(grammar::parse(source).is_err());
+}
+
+#[test]
+fn generated_metadata_requires_the_correct_versions_and_language() {
+    let desc = &grammar::LANGUAGE_DESCRIPTOR_V2;
+    let identity = &grammar::START_IDENTITY;
+    let mut invalid = *identity;
+    invalid.version = u32::MAX;
+    assert!(
+        Language::from_generated("json_like", desc, &invalid)
+            .unwrap_err()
+            .contains("UnsupportedVersion")
+    );
+    let unrelated = &adze_example::arithmetic::grammar::START_IDENTITY;
+    assert!(
+        Language::from_generated("json_like", desc, unrelated)
+            .unwrap_err()
+            .contains("LanguageMismatch")
+    );
+    static INVALID: adze::generated_schema::GeneratedLanguageDescriptorV2 = {
+        let mut descriptor = grammar::LANGUAGE_DESCRIPTOR_V2;
+        descriptor.field_schema.format_version = u32::MAX;
+        descriptor
+    };
+    assert!(
+        Language::from_generated("json_like", &INVALID, identity)
+            .unwrap_err()
+            .contains("field-schema format")
+    );
+    static INVALID_PROJECTION: adze::generated_schema::GeneratedLanguageDescriptorV2 = {
+        let mut descriptor = grammar::LANGUAGE_DESCRIPTOR_V2;
+        let mut projection = descriptor.field_projection.unwrap();
+        projection.projection_revision = u32::MAX;
+        descriptor.field_projection = Some(projection);
+        descriptor
+    };
+    assert!(Language::from_generated("json_like", &INVALID_PROJECTION, identity).is_err());
+    // The root and its child are both present in the public symbol map,
+    // but that does not make the root a declared supertype.
+    static FALSE_SUPERTYPE: adze::generated_schema::GeneratedLanguageDescriptorV2 = {
+        let mut descriptor = grammar::LANGUAGE_DESCRIPTOR_V2;
+        const ROOT: adze::generated_schema::GeneratedChildFact =
+            grammar::LANGUAGE_DESCRIPTOR_V2.field_schema.children[0];
+        descriptor.field_schema.subtypes = &[adze::generated_schema::GeneratedSubtypeFact {
+            supertype: ROOT.owner,
+            targets: ROOT.targets,
+        }];
+        descriptor
+    };
+    assert!(
+        Language::from_generated("json_like", &FALSE_SUPERTYPE, identity)
+            .unwrap_err()
+            .contains("supertype")
+    );
+    let mut invalid = *identity;
+    invalid.document_start = invalid.public_symbols[0];
+    assert!(
+        Language::from_generated("json_like", desc, &invalid)
+            .unwrap_err()
+            .contains("InvalidStart")
+    );
+    // Older callers still have native lexing from the raw ABI.
+    let raw = Arc::new(Language::from_ts_language("json_like", grammar::language()));
+    let mut parser = Parser::new();
+    parser.set_language(raw).unwrap();
+    assert_eq!(
+        parser.parse("{}", None).unwrap().root_node().to_sexp(),
+        "(source_file (Object))"
+    );
+}
+
+#[test]
+fn generated_arithmetic_respects_the_typed_precedence_tree() {
+    use adze_example::arithmetic::grammar::{
+        self as arithmetic,
+        Expression::{Mul, Number, Sub},
+    };
+    let language = Arc::new(
+        Language::from_generated(
+            arithmetic::GRAMMAR_NAME,
+            &arithmetic::LANGUAGE_DESCRIPTOR_V2,
+            &arithmetic::START_IDENTITY,
+        )
+        .unwrap(),
+    );
+    let text = "1 - 2 * 3";
+    let document = arithmetic::parse_document(text).unwrap();
+    assert_eq!(document.outcome(), ParseOutcome::Complete);
+    let tree = compare_paths(language, &document, text, "4");
+    assert_eq!(
+        arithmetic::parse(text).unwrap(),
+        Sub(
+            Box::new(Number(1)),
+            (),
+            Box::new(Mul(Box::new(Number(2)), (), Box::new(Number(3))))
+        )
+    );
+    let product = tree
+        .root_node()
+        .named_descendant_for_byte_range(4, 9)
+        .unwrap();
+    assert_eq!(product.byte_range(), 4..9);
+    assert_eq!(product.utf8_text(text.as_bytes()).unwrap(), "2 * 3");
+}
+
+#[cfg(feature = "glr")]
+#[test]
+fn selected_glr_path_matches_the_native_winner_without_exposing_the_forest() {
+    use adze_example::reduce_reduce::grammar as rr;
+    let language = Arc::new(
+        Language::from_generated(
+            rr::GRAMMAR_NAME,
+            &rr::LANGUAGE_DESCRIPTOR_V2,
+            &rr::START_IDENTITY,
+        )
+        .unwrap(),
+    );
+    let document = rr::parse_document("x").unwrap();
+    assert_eq!(document.outcome(), ParseOutcome::Complete);
+    assert!(!document.ambiguities().is_empty());
+    let tree = compare_paths(language, &document, "x", "");
+    assert_eq!(tree.root_node().byte_range(), 0..1);
+    let sexp = tree.root_node().to_sexp();
+    assert_ne!(sexp.contains("FromA"), sexp.contains("FromB"), "{sexp}");
+    assert_eq!(
+        document.ast::<rr::Choice>().unwrap(),
+        rr::parse("x").unwrap()
+    );
+}
+
+#[test]
+fn generated_node_types_use_the_same_owner_fields_and_children() {
+    use serde_json::{Value, json};
+    let language = json_language();
+    let types = language.node_types_json();
+    assert_eq!(language.clone().node_types_json(), types);
+    let nodes: Vec<Value> = serde_json::from_str(&types).unwrap();
+    let row = |name: &str| {
+        nodes
+            .iter()
+            .find(|v| v["type"] == name)
+            .unwrap_or_else(|| panic!("no {name} in {types}"))
+    };
+    let object = row("Object");
+    assert_eq!(
+        object["fields"]["entries"],
+        json!({
+            "required":false,"multiple":true,"types":[{"type":"Entry","named":true}]
+        })
+    );
+    assert_eq!(
+        row("source_file")["children"],
+        json!({
+            "required":true,"multiple":false,"types":[{"type":"Object","named":true}]
+        })
+    );
+    let schema = &grammar::LANGUAGE_DESCRIPTOR_V2.field_schema;
+    for fact in schema.facts {
+        if !language.node_kind_is_visible(fact.owner) {
+            continue;
+        }
+        let owner = language.node_kind_for_id(fact.owner).unwrap();
+        let rendered = &row(owner)["fields"][fact.name];
+        assert_eq!(rendered["multiple"], fact.multiple);
+        assert_eq!(rendered["required"], fact.required);
+        let targets = rendered["types"].as_array().unwrap();
+        assert_eq!(targets.len(), fact.targets.len());
+        for &id in fact.targets {
+            assert!(targets.contains(&json!({"type":language.node_kind_for_id(id).unwrap(),"named":language.node_kind_is_named(id)})));
+        }
+    }
+}

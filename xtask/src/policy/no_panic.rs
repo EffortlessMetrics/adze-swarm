@@ -2,10 +2,9 @@
 //!
 //! Walks every `*.rs` file under the workspace root, parses it with `syn`,
 //! and records every panic-family call shape together with its enclosing
-//! container (function / impl / module path). Identity is the full key
-//! `(path, family, kind, container, callee, receiver_fingerprint)` — we
-//! deliberately do not key on line/column, but every other field must match:
-//! a receipt for one call shape never authorizes a different call.
+//! container (function / impl / module path). A receipt requires exactly
+//! one match on path, family, kind, container, callee and the receiver and
+//! call fingerprints. Line and column are for locating a finding only.
 //!
 //! ## Supported syntactic shapes (honest coverage)
 //!
@@ -160,13 +159,15 @@ impl Family {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Selector {
     pub kind: String,
     pub container: String,
     pub callee: String,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub receiver_fingerprint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub call_fingerprint: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -180,6 +181,9 @@ pub struct Finding {
     pub path: String,
     pub family: Family,
     pub selector: Selector,
+    /// If set, the selector is ambiguous in this file and cannot be receipted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selector_occurrences: Option<usize>,
     pub last_seen: LastSeen,
     /// `production` | `test_only` | `out_of_scope` (see module docs).
     pub scope: String,
@@ -462,6 +466,393 @@ fn ensure_scan_integrity(failed: &[FailedFile], production_files: usize) -> Resu
     if production_files == 0 {
         anyhow::bail!(
             "no-panic scan failed: empty production denominator (no scanned production-scope files)"
+        );
+    }
+    Ok(())
+}
+
+// ---------- executed panic sites ----------
+
+/// One distinct panic location reported by an executed run, linked to the
+/// static ledgers.
+#[derive(Debug, Serialize)]
+struct PanicSite {
+    path: String,
+    line: usize,
+    column: usize,
+    /// How many panic reports in the log named this location.
+    occurrences: usize,
+    /// `production` | `test_only` | `out_of_scope` | `external` | `unknown`.
+    scope: String,
+    /// `receipted` | `ceiling_debt` | `advisory` | `unscanned_family` |
+    /// `ambiguous_location` | `external` | `unresolved_source`.
+    ledger: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    receipt: Option<String>,
+    /// Scanner findings at this exact caller location.
+    findings: Vec<Finding>,
+}
+
+#[derive(Debug, Serialize)]
+struct PanicSiteReport {
+    log: String,
+    panic_reports: usize,
+    malformed_reports: usize,
+    production_sites: usize,
+    unresolved_sites: usize,
+    sites: Vec<PanicSite>,
+}
+
+/// Extract a location from Rust's current or older quoted panic header.
+fn panic_location(rest: &str) -> Option<(&str, usize, usize)> {
+    let rest = rest.trim_end();
+    let location = if rest.starts_with('\'') {
+        rest.rsplit_once("', ")?.1
+    } else {
+        rest.strip_suffix(':').unwrap_or(rest)
+    };
+    let mut parts = location.rsplitn(3, ':');
+    let column = parts.next()?.parse().ok()?;
+    let line = parts.next()?.parse().ok()?;
+    let path = parts.next()?;
+    (!path.is_empty()).then_some((path, line, column))
+}
+
+/// rustc's caller locations use display columns. proc_macro2 spans use
+/// character offsets. Keep the original scanner coordinates in findings.
+fn display_width(chars: impl Iterator<Item = char>) -> usize {
+    use unicode_width::UnicodeWidthChar;
+    chars
+        .map(|ch| match ch {
+            '\t' => 4,
+            _ => ch.width().unwrap_or(1),
+        })
+        .sum()
+}
+
+fn is_absolute_source(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    path.starts_with('/') || (bytes.len() > 2 && bytes[1] == b':' && bytes[2] == b'/')
+}
+
+/// Whether an absolute path names the Rust toolchain or a fetched dependency.
+/// Any other absolute path may be this repository at another checkout root,
+/// so it must not be waved through as external.
+fn is_toolchain_or_dependency(path: &str) -> bool {
+    fn revision(value: &str) -> bool {
+        (7..=40).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_hexdigit())
+    }
+    if let Some(rest) = path.strip_prefix("/rustc/")
+        && let Some((rev, source)) = rest.split_once('/')
+        && revision(rev)
+        && source.starts_with("library/")
+    {
+        return true;
+    }
+    if path.contains("/lib/rustlib/src/rust/library/") {
+        return true;
+    }
+    let cargo_home = std::env::var_os("CARGO_HOME").map(|home| {
+        format!(
+            "{}/",
+            home.to_string_lossy()
+                .replace('\\', "/")
+                .trim_end_matches('/')
+        )
+    });
+    let Some(tail) = path
+        .rsplit_once("/.cargo/")
+        .map(|(_, rest)| rest)
+        .or_else(|| cargo_home.as_ref().and_then(|home| path.strip_prefix(home)))
+    else {
+        return false;
+    };
+    let parts = tail.split('/').collect::<Vec<_>>();
+    match parts.as_slice() {
+        ["registry", "src", index, package, _, ..] => {
+            !index.is_empty()
+                && package.split('-').skip(1).any(|suffix| {
+                    suffix.split_once('.').is_some_and(|(major, rest)| {
+                        major.parse::<u64>().is_ok()
+                            && rest.starts_with(|ch: char| ch.is_ascii_digit())
+                    })
+                })
+        }
+        ["git", "checkouts", repository, rev, _, ..] => {
+            revision(rev)
+                && repository
+                    .rsplit_once('-')
+                    .is_some_and(|(_, hash)| revision(hash))
+        }
+        _ => false,
+    }
+}
+
+/// Link panic locations from an executed run (a replay or test log) to the
+/// no-panic ledgers. A static ceiling records debt; a location in this
+/// report is debt that actually fired. Any site in published production
+/// code fails, receipted or not, and so does a site this checkout cannot
+/// resolve. A log without panic reports proves nothing about the run.
+pub fn run_classify_log(log: &Path) -> Result<()> {
+    let root = workspace_root()?;
+    let report_dir = ensure_report_dir(&root)?;
+    let json_path = report_dir.join("no-panic-sites.json");
+    // Preserve the input on an output collision. No early return on
+    // a failed input lookup may leave a separate previous success.
+    if log == json_path
+        || same_file::is_same_file(log, &json_path).unwrap_or(false)
+        || matches!((log.canonicalize(), json_path.canonicalize()), (Ok(a), Ok(b)) if a == b)
+    {
+        anyhow::bail!("Use a separate input log and output report.");
+    }
+    if let Err(error) = std::fs::remove_file(&json_path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(error)
+            .with_context(|| format!("clearing previous report {}", json_path.display()));
+    }
+    let allowlist = load_allowlist(&root)?;
+    let prefixes = production_prefixes(&root)?;
+    let bytes = std::fs::read(log).with_context(|| format!("reading {}", log.display()))?;
+    let root_prefix = format!("{}/", root.to_string_lossy().replace('\\', "/"));
+
+    let mut occurrences: BTreeMap<(String, usize, usize), usize> = BTreeMap::new();
+    let mut malformed_reports = 0;
+    // Match a complete thread header before the delimiter. Both the name
+    // and pre-1.73 quoted message can contain "panicked at". Permit runner
+    // prefixes but not quotes that introduce a stringified assertion value.
+    let headers = regex::Regex::new(
+        r#"^\s*(?:[^"'\r\n]*?\bthread '.*?'(?: \([0-9]+\))? )?panicked at(?: (.*))?$"#,
+    )?;
+    for bytes in bytes.split(|b| *b == b'\n') {
+        // Ignore arbitrary bytes in the replay payload. A repaired header
+        // could borrow a real file's U+FFFD spelling and its receipt.
+        let text = String::from_utf8_lossy(bytes);
+        let Some(captures) = headers.captures(text.trim_end_matches('\r')) else {
+            continue;
+        };
+        if matches!(text, std::borrow::Cow::Owned(_)) {
+            malformed_reports += 1;
+            continue;
+        }
+        let header = captures.get(1).map_or("", |m| m.as_str());
+        let Some((path, line, column)) = panic_location(header) else {
+            malformed_reports += 1;
+            continue;
+        };
+        // On Unix a backslash can be a literal filename byte. If this
+        // spelling exists or cannot be ruled out, keep it separate from
+        // Windows log paths and mark it unresolved before source lookup.
+        if cfg!(unix)
+            && path.contains('\\')
+            && !matches!(
+                std::fs::symlink_metadata(root.join(path)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound
+            )
+        {
+            *occurrences
+                .entry((path.to_owned(), line, column))
+                .or_default() += 1;
+            continue;
+        }
+        let path = path.replace('\\', "/");
+        let raw = path.strip_prefix(&root_prefix).unwrap_or(&path);
+        let rel = if is_absolute_source(raw) {
+            raw.to_owned()
+        } else {
+            // Cargo can emit paths such as ./runtime/./src/lib.rs. Match
+            // the same workspace spelling used by the static scanner.
+            raw.split('/')
+                .filter(|part| !matches!(*part, "" | "."))
+                .collect::<Vec<_>>()
+                .join("/")
+        };
+        *occurrences.entry((rel, line, column)).or_default() += 1;
+    }
+
+    struct Source {
+        findings: Vec<(usize, Finding)>,
+        columns: Vec<usize>,
+        test_ranges: Vec<std::ops::Range<(usize, usize)>>,
+    }
+    let mut scanned: BTreeMap<String, Option<Source>> = BTreeMap::new();
+    let real_root = root.canonicalize()?;
+    let mut sites = Vec::new();
+    for ((path, line, column), count) in occurrences {
+        let mut site = PanicSite {
+            path: path.clone(),
+            line,
+            column,
+            occurrences: count,
+            scope: "external".into(),
+            ledger: "external".into(),
+            receipt: None,
+            findings: Vec::new(),
+        };
+        if path.contains('\\')
+            || path.split('/').any(|part| part == "..")
+            || line == 0
+            || column == 0
+        {
+            site.scope = "unknown".into();
+            site.ledger = "unresolved_source".into();
+            sites.push(site);
+            continue;
+        }
+        if is_absolute_source(&path) {
+            if !is_toolchain_or_dependency(&path) {
+                site.scope = "unknown".into();
+                site.ledger = "unresolved_source".into();
+            }
+            sites.push(site);
+            continue;
+        }
+        let file_scope = workspace_scope(&root, &path, &prefixes);
+        let source = scanned.entry(path.clone()).or_insert_with(|| {
+            // The static walk does not follow file or directory symlinks.
+            let file = real_root.join(&path);
+            if file.canonicalize().ok()? != file {
+                return None;
+            }
+            let text = std::fs::read_to_string(file).ok()?;
+            let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+            let lines: Vec<_> = text.lines().collect();
+            let columns = lines
+                .iter()
+                .map(|line| display_width(line.chars()))
+                .collect();
+            let mut spans = Vec::new();
+            let findings = scan_source_with_scopes(&path, text, file_scope, Some(&mut spans))
+                .ok()?
+                .into_iter()
+                .filter_map(|finding| {
+                    let row = lines.get(finding.last_seen.line - 1)?;
+                    let at = 1 + display_width(row.chars().take(finding.last_seen.column - 1));
+                    Some((at, finding))
+                })
+                .collect();
+            let point = |at: proc_macro2::LineColumn| {
+                let row = lines.get(at.line.checked_sub(1)?)?;
+                Some((at.line, 1 + display_width(row.chars().take(at.column))))
+            };
+            let test_ranges = spans
+                .into_iter()
+                .filter_map(|span| Some(point(span.start())?..point(span.end())?))
+                .collect();
+            Some(Source {
+                findings,
+                columns,
+                test_ranges,
+            })
+        });
+        let Some(source) = source
+            .as_ref()
+            .filter(|src| src.columns.get(line - 1).is_some_and(|len| column <= *len))
+        else {
+            site.scope = "unknown".into();
+            site.ledger = "unresolved_source".into();
+            sites.push(site);
+            continue;
+        };
+        let matched: Vec<&Finding> = source
+            .findings
+            .iter()
+            .filter_map(|(at, f)| (f.last_seen.line == line && *at == column).then_some(f))
+            .collect();
+        // For unscanned families, use only the containing cfg range.
+        // A test-only finding on the same line may describe another call.
+        site.scope = match matched.first() {
+            Some(finding) => finding.scope.clone(),
+            None if source
+                .test_ranges
+                .iter()
+                .any(|range| range.contains(&(line, column))) =>
+            {
+                Scope::TestOnly.as_str().to_owned()
+            }
+            None => file_scope.as_str().to_owned(),
+        };
+        // Nested indexes can start at the same source column. A panic
+        // header cannot tell which access failed, even if only one of the
+        // candidates has a matching receipt.
+        site.receipt = match matched.as_slice() {
+            [finding] => allowlist
+                .match_finding(finding)
+                .map(|entry| entry.id.clone()),
+            _ => None,
+        };
+        site.ledger = if matched.is_empty() {
+            "unscanned_family"
+        } else if matched.len() > 1 {
+            "ambiguous_location"
+        } else if site.receipt.is_some() {
+            "receipted"
+        } else if site.scope == "production" {
+            "ceiling_debt"
+        } else {
+            "advisory"
+        }
+        .into();
+        site.findings = matched.into_iter().cloned().collect();
+        sites.push(site);
+    }
+
+    let report = PanicSiteReport {
+        log: log.to_string_lossy().replace('\\', "/"),
+        panic_reports: sites.iter().map(|site| site.occurrences).sum::<usize>() + malformed_reports,
+        malformed_reports,
+        production_sites: sites.iter().filter(|s| s.scope == "production").count(),
+        unresolved_sites: sites
+            .iter()
+            .filter(|s| s.ledger == "unresolved_source")
+            .count(),
+        sites,
+    };
+    std::fs::write(&json_path, serde_json::to_string_pretty(&report)?)
+        .with_context(|| format!("writing {}", json_path.display()))?;
+
+    println!("no-panic executed sites ({})", report.log);
+    if report.panic_reports == 0 {
+        println!(
+            "  no panic location found. This log is not evidence that the run completed or was clean."
+        );
+        return Ok(());
+    }
+    for site in &report.sites {
+        let family = site
+            .findings
+            .iter()
+            .map(|f| f.family.as_str())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+            .join(",");
+        println!(
+            "  {}:{}:{} x{} scope={} ledger={}{}{}",
+            site.path,
+            site.line,
+            site.column,
+            site.occurrences,
+            site.scope,
+            site.ledger,
+            site.receipt
+                .as_ref()
+                .map(|id| format!(" receipt={id}"))
+                .unwrap_or_default(),
+            if family.is_empty() {
+                String::new()
+            } else {
+                format!(" family={family}")
+            }
+        );
+    }
+    if report.production_sites > 0 || report.unresolved_sites > 0 || report.malformed_reports > 0 {
+        anyhow::bail!(
+            "{} production panic site(s), {} unresolved site(s), {} malformed report(s) in {}. Check incomplete reports against the original log. Repair any production panic and keep the input as a regression. A receipt or ceiling row does not excuse it.",
+            report.production_sites,
+            report.unresolved_sites,
+            report.malformed_reports,
+            report.log
         );
     }
     Ok(())
@@ -1021,13 +1412,11 @@ pub fn run_propose(baseline: bool) -> Result<()> {
     let allowlist = load_allowlist(&root)?;
     let mut entries = Vec::new();
     let mut id_counter = next_id_seed(&allowlist);
-    // Dedup on the same full key the matcher enforces, so two distinct
-    // calls never collapse into one proposed receipt.
-    let mut seen_keys: BTreeSet<ProposeKey> = BTreeSet::new();
+    let mut ambiguous = 0;
 
     for finding in &findings {
-        let key = propose_key(finding);
-        if !seen_keys.insert(key) {
+        if finding.selector_occurrences.is_some() {
+            ambiguous += 1;
             continue;
         }
         if !baseline && allowlist.match_finding(finding).is_some() {
@@ -1047,26 +1436,11 @@ pub fn run_propose(baseline: bool) -> Result<()> {
         .with_context(|| format!("writing proposal to {}", proposed.display()))?;
 
     println!(
-        "wrote {} proposed entries to {}",
+        "wrote {} proposed entries to {} (skipped {ambiguous} calls with non-unique selectors)",
         entries.len(),
         proposed.display()
     );
     Ok(())
-}
-
-/// Full identity key enforced by [`Allowlist::match_finding`]: a receipt
-/// covers exactly one call shape, never a second distinct call.
-type ProposeKey = (String, String, String, String, String, String);
-
-fn propose_key(f: &Finding) -> ProposeKey {
-    (
-        f.path.clone(),
-        f.family.as_str().to_string(),
-        f.selector.kind.clone(),
-        f.selector.container.clone(),
-        f.selector.callee.clone(),
-        f.selector.receiver_fingerprint.clone().unwrap_or_default(),
-    )
 }
 
 const PROPOSED_OWNER: &str = "TODO";
@@ -1082,6 +1456,13 @@ fn propose_entry(id: String, f: &Finding) -> String {
             toml_string_literal(&receiver)
         )
     };
+    let call_field = f
+        .selector
+        .call_fingerprint
+        .as_deref()
+        .map_or_else(String::new, |value| {
+            format!("call_fingerprint = {}\n", toml_string_literal(value))
+        });
     let expires = default_expiry();
     format!(
         r#"[[allow]]
@@ -1097,7 +1478,7 @@ expires = "{expires}"
 kind = "{kind}"
 container = {container}
 callee = "{callee}"
-{receiver_field}
+{receiver_field}{call_field}
 [allow.last_seen]
 line = {line}
 column = {column}
@@ -1186,17 +1567,14 @@ struct Allowlist {
 }
 
 impl Allowlist {
-    /// Match on the full key (path, family, kind, container, callee,
-    /// receiver_fingerprint). A receipt for one call shape must never
-    /// silently authorize a second distinct call.
+    /// A receipt must identify one occurrence in this file. If two calls
+    /// are indistinguishable, both stay visible and the receipt is stale.
     fn match_finding(&self, f: &Finding) -> Option<&AllowEntry> {
+        if f.selector_occurrences.is_some() {
+            return None;
+        }
         self.entries.iter().find(|entry| {
-            entry.path == f.path
-                && entry.family == f.family
-                && entry.selector.kind == f.selector.kind
-                && entry.selector.container == f.selector.container
-                && entry.selector.callee == f.selector.callee
-                && entry.selector.receiver_fingerprint == f.selector.receiver_fingerprint
+            entry.path == f.path && entry.family == f.family && entry.selector == f.selector
         })
     }
 }
@@ -1501,8 +1879,26 @@ fn scan_workspace(root: &Path, prefixes: &[String]) -> Result<(Vec<Finding>, Sca
         if path.extension().and_then(|s| s.to_str()) != Some("rs") {
             continue;
         }
+        stats.selected += 1;
         let rel = match path.strip_prefix(root) {
-            Ok(rel) => rel.to_string_lossy().replace('\\', "/"),
+            Ok(rel) => {
+                // Ledger paths use UTF-8 and slash separators. A lossy
+                // conversion or a literal Unix backslash could otherwise
+                // assign two physical files the same approved path.
+                let Some(name) = rel
+                    .to_str()
+                    .map(|name| name.replace('\\', "/"))
+                    .filter(|name| Path::new(name) == rel)
+                else {
+                    stats.failed.push(FailedFile {
+                        path: format!("{rel:?}"),
+                        reason: "source cannot be represented by a unique UTF-8 receipt path"
+                            .into(),
+                    });
+                    continue;
+                };
+                name
+            }
             Err(err) => {
                 stats.failed.push(FailedFile {
                     path: path.to_string_lossy().replace('\\', "/"),
@@ -1511,9 +1907,8 @@ fn scan_workspace(root: &Path, prefixes: &[String]) -> Result<(Vec<Finding>, Sca
                 continue;
             }
         };
-        stats.selected += 1;
         stats.paths.push(rel.clone());
-        let scope = classify_file(&rel, prefixes);
+        let scope = workspace_scope(root, &rel, prefixes);
         match scan_file(path, &rel, scope) {
             Ok(mut file_findings) => {
                 stats.scanned += 1;
@@ -1590,6 +1985,14 @@ fn production_prefixes(root: &Path) -> Result<Vec<String>> {
     Ok(prefixes)
 }
 
+fn workspace_scope(root: &Path, rel: &str, prefixes: &[String]) -> Scope {
+    match classify_file(rel, prefixes) {
+        Scope::OutOfScope => Scope::OutOfScope,
+        _ if in_nested_unpublished_package(root, rel, prefixes) => Scope::OutOfScope,
+        scope => scope,
+    }
+}
+
 fn classify_file(rel: &str, prefixes: &[String]) -> Scope {
     let in_production = prefixes
         .iter()
@@ -1602,6 +2005,24 @@ fn classify_file(rel: &str, prefixes: &[String]) -> Scope {
     } else {
         Scope::Production
     }
+}
+
+/// A package nested below a published production package (for example a
+/// `fuzz/` crate) has its own manifest and its own ledger identity. Unless
+/// that nested directory is itself a production prefix, its sources do not
+/// inherit the outer package's production scope.
+fn in_nested_unpublished_package(root: &Path, rel: &str, prefixes: &[String]) -> bool {
+    let mut dir = rel;
+    while let Some((parent, _)) = dir.rsplit_once('/') {
+        if prefixes.iter().any(|p| p.trim_end_matches('/') == parent) {
+            return false;
+        }
+        if root.join(parent).join("Cargo.toml").is_file() {
+            return true;
+        }
+        dir = parent;
+    }
+    false
 }
 
 /// Cargo-conventional test-only locations inside a production prefix.
@@ -1646,16 +2067,40 @@ fn scan_source(
     text: &str,
     scope: Scope,
 ) -> std::result::Result<Vec<Finding>, syn::Error> {
+    scan_source_with_scopes(rel, text, scope, None)
+}
+
+fn scan_source_with_scopes(
+    rel: &str,
+    text: &str,
+    scope: Scope,
+    test_spans: Option<&mut Vec<proc_macro2::Span>>,
+) -> std::result::Result<Vec<Finding>, syn::Error> {
     let file = syn::parse_file(text)?;
     let mut out = Vec::new();
     let mut visitor = Visitor {
         path: rel.to_string(),
         scope,
+        test_spans,
         out: &mut out,
         container_stack: Vec::new(),
         result_stack: Vec::new(),
     };
     syn::visit::Visit::visit_file(&mut visitor, &file);
+    // Count on the complete file, before filtering scope or looking up one
+    // executed span. Static checks, proposals and log replay must agree.
+    let mut positions = BTreeMap::<_, Vec<usize>>::new();
+    for (index, finding) in out.iter().enumerate() {
+        positions
+            .entry((finding.family, finding.selector.clone()))
+            .or_default()
+            .push(index);
+    }
+    for indices in positions.into_values().filter(|group| group.len() > 1) {
+        for &index in &indices {
+            out[index].selector_occurrences = Some(indices.len());
+        }
+    }
     Ok(out)
 }
 
@@ -1732,6 +2177,7 @@ fn requires_test(attr: &syn::Attribute) -> bool {
 struct Visitor<'a> {
     path: String,
     scope: Scope,
+    test_spans: Option<&'a mut Vec<proc_macro2::Span>>,
     out: &'a mut Vec<Finding>,
     container_stack: Vec<String>,
     /// Tracks whether each enclosing fn returns a `Result` (name-based).
@@ -1739,9 +2185,17 @@ struct Visitor<'a> {
 }
 
 impl<'a> Visitor<'a> {
-    fn visit_scoped(&mut self, attrs: &[syn::Attribute], visit: impl FnOnce(&mut Self)) {
+    fn visit_scoped(
+        &mut self,
+        node: &impl syn::spanned::Spanned,
+        attrs: &[syn::Attribute],
+        visit: impl FnOnce(&mut Self),
+    ) {
         let inherited = self.scope;
         if inherited == Scope::Production && attrs.iter().any(requires_test) {
+            if let Some(spans) = &mut self.test_spans {
+                spans.push(node.span());
+            }
             self.scope = Scope::TestOnly;
         }
         visit(self);
@@ -1768,6 +2222,7 @@ impl<'a> Visitor<'a> {
         callee: &str,
         span: proc_macro2::Span,
         fp: Option<String>,
+        call_fingerprint: Option<String>,
     ) {
         let (line, column) = self.line_col(span);
         self.out.push(Finding {
@@ -1778,7 +2233,9 @@ impl<'a> Visitor<'a> {
                 container: self.current_container(),
                 callee: callee.to_string(),
                 receiver_fingerprint: fp,
+                call_fingerprint,
             },
+            selector_occurrences: None,
             last_seen: LastSeen { line, column },
             scope: self.scope.as_str().to_owned(),
         });
@@ -1801,7 +2258,7 @@ impl<'a> Visitor<'a> {
 
 impl<'ast, 'a> syn::visit::Visit<'ast> for Visitor<'a> {
     fn visit_file(&mut self, node: &'ast syn::File) {
-        self.visit_scoped(&node.attrs, |v| syn::visit::visit_file(v, node));
+        self.visit_scoped(node, &node.attrs, |v| syn::visit::visit_file(v, node));
     }
 
     fn visit_item(&mut self, node: &'ast syn::Item) {
@@ -1824,7 +2281,7 @@ impl<'ast, 'a> syn::visit::Visit<'ast> for Visitor<'a> {
             Item::Use(i) => &i.attrs,
             _ => &[],
         };
-        self.visit_scoped(attrs, |v| syn::visit::visit_item(v, node));
+        self.visit_scoped(node, attrs, |v| syn::visit::visit_item(v, node));
     }
 
     fn visit_impl_item(&mut self, node: &'ast syn::ImplItem) {
@@ -1836,7 +2293,7 @@ impl<'ast, 'a> syn::visit::Visit<'ast> for Visitor<'a> {
             ImplItem::Type(i) => &i.attrs,
             _ => &[],
         };
-        self.visit_scoped(attrs, |v| syn::visit::visit_impl_item(v, node));
+        self.visit_scoped(node, attrs, |v| syn::visit::visit_impl_item(v, node));
     }
 
     fn visit_trait_item(&mut self, node: &'ast syn::TraitItem) {
@@ -1848,7 +2305,7 @@ impl<'ast, 'a> syn::visit::Visit<'ast> for Visitor<'a> {
             TraitItem::Type(i) => &i.attrs,
             _ => &[],
         };
-        self.visit_scoped(attrs, |v| syn::visit::visit_trait_item(v, node));
+        self.visit_scoped(node, attrs, |v| syn::visit::visit_trait_item(v, node));
     }
 
     fn visit_foreign_item(&mut self, node: &'ast syn::ForeignItem) {
@@ -1860,7 +2317,7 @@ impl<'ast, 'a> syn::visit::Visit<'ast> for Visitor<'a> {
             ForeignItem::Type(i) => &i.attrs,
             _ => &[],
         };
-        self.visit_scoped(attrs, |v| syn::visit::visit_foreign_item(v, node));
+        self.visit_scoped(node, attrs, |v| syn::visit::visit_foreign_item(v, node));
     }
 
     fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) {
@@ -1918,7 +2375,9 @@ impl<'ast, 'a> syn::visit::Visit<'ast> for Visitor<'a> {
         };
         if let Some(family) = family {
             let fp = receiver_fingerprint(&node.receiver);
-            self.emit(family, "method_call", &method, node.method.span(), fp);
+            let call = (!node.args.is_empty() || node.turbofish.is_some())
+                .then(|| token_fingerprint(node));
+            self.emit(family, "method_call", &method, node.method.span(), fp, call);
         }
         syn::visit::visit_expr_method_call(self, node);
     }
@@ -1926,7 +2385,14 @@ impl<'ast, 'a> syn::visit::Visit<'ast> for Visitor<'a> {
     fn visit_expr_macro(&mut self, node: &'ast syn::ExprMacro) {
         if let Some(family) = macro_family(&node.mac.path) {
             let callee = path_last_segment(&node.mac.path);
-            self.emit(family, "macro_call", &callee, node.mac.path.span(), None);
+            self.emit(
+                family,
+                "macro_call",
+                &callee,
+                node.mac.path.span(),
+                None,
+                Some(token_fingerprint(&node.mac)),
+            );
         }
         syn::visit::visit_expr_macro(self, node);
     }
@@ -1934,9 +2400,37 @@ impl<'ast, 'a> syn::visit::Visit<'ast> for Visitor<'a> {
     fn visit_stmt_macro(&mut self, node: &'ast syn::StmtMacro) {
         if let Some(family) = macro_family(&node.mac.path) {
             let callee = path_last_segment(&node.mac.path);
-            self.emit(family, "macro_call", &callee, node.mac.path.span(), None);
+            self.emit(
+                family,
+                "macro_call",
+                &callee,
+                node.mac.path.span(),
+                None,
+                Some(token_fingerprint(&node.mac)),
+            );
         }
         syn::visit::visit_stmt_macro(self, node);
+    }
+
+    /// Macro arguments are opaque tokens to `syn`, so a panic-family call
+    /// written inside `format!`, `vec!`, `assert_eq!` and similar invocations
+    /// is only visible when the tokens are parsed here.
+    fn visit_macro(&mut self, node: &'ast syn::Macro) {
+        if quotes_tokens(&node.path) {
+            return;
+        }
+        match parse_macro_arguments(node.tokens.clone()) {
+            MacroArguments::Exprs(exprs) => {
+                for expr in &exprs {
+                    syn::visit::Visit::visit_expr(self, expr);
+                }
+            }
+            MacroArguments::Stmts(stmts) => {
+                for stmt in &stmts {
+                    syn::visit::Visit::visit_stmt(self, stmt);
+                }
+            }
+        }
     }
 
     fn visit_expr_index(&mut self, node: &'ast syn::ExprIndex) {
@@ -1948,7 +2442,14 @@ impl<'ast, 'a> syn::visit::Visit<'ast> for Visitor<'a> {
             syn::Expr::Range(_) => (Family::StringSlice, "slice_expr"),
             _ => (Family::Indexing, "index_expr"),
         };
-        self.emit(family, kind, "[]", node.span(), fp);
+        self.emit(
+            family,
+            kind,
+            "[]",
+            node.span(),
+            fp,
+            Some(token_fingerprint(node)),
+        );
         syn::visit::visit_expr_index(self, node);
     }
 
@@ -1964,7 +2465,14 @@ impl<'ast, 'a> syn::visit::Visit<'ast> for Visitor<'a> {
                 _ => None,
             };
             if let Some(family) = family {
-                self.emit(family, "qualified_call", &last, path_expr.path.span(), None);
+                self.emit(
+                    family,
+                    "qualified_call",
+                    &last,
+                    path_expr.path.span(),
+                    None,
+                    Some(token_fingerprint(node)),
+                );
             }
         }
         syn::visit::visit_expr_call(self, node);
@@ -1994,6 +2502,61 @@ fn macro_family(path: &syn::Path) -> Option<Family> {
     }
 }
 
+/// Macros whose arguments are tokens for later expansion elsewhere, not
+/// expressions evaluated at the call site.
+fn quotes_tokens(path: &syn::Path) -> bool {
+    matches!(
+        path_last_segment(path).as_str(),
+        "macro_rules"
+            | "quote"
+            | "quote_spanned"
+            | "parse_quote"
+            | "parse_quote_spanned"
+            | "stringify"
+    )
+}
+
+enum MacroArguments {
+    Exprs(Vec<syn::Expr>),
+    Stmts(Vec<syn::Stmt>),
+}
+
+/// Best-effort reading of macro arguments as ordinary Rust. The whole stream
+/// is tried as a comma-separated expression list (`format!`, `assert_eq!`),
+/// then as statements (`vec![value; len]`, `thread_local!`). Otherwise each
+/// top-level `,`/`;` segment that parses as an expression is kept, which
+/// covers `matches!(value, Pattern if guard)`. Segments in any other grammar
+/// are skipped; nothing is expanded.
+fn parse_macro_arguments(tokens: proc_macro2::TokenStream) -> MacroArguments {
+    use syn::parse::Parser;
+    use syn::punctuated::Punctuated;
+
+    let list = Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated;
+    if let Ok(exprs) = list.parse2(tokens.clone()) {
+        return MacroArguments::Exprs(exprs.into_iter().collect());
+    }
+    if let Ok(stmts) = syn::Block::parse_within.parse2(tokens.clone()) {
+        return MacroArguments::Stmts(stmts);
+    }
+    let mut exprs = Vec::new();
+    let mut segment = proc_macro2::TokenStream::new();
+    let mut flush = |segment: &mut proc_macro2::TokenStream| {
+        if let Ok(expr) = syn::parse2::<syn::Expr>(std::mem::take(segment)) {
+            exprs.push(expr);
+        }
+    };
+    for tree in tokens {
+        match &tree {
+            proc_macro2::TokenTree::Punct(p) if matches!(p.as_char(), ',' | ';') => {
+                flush(&mut segment);
+            }
+            _ => segment.extend([tree]),
+        }
+    }
+    flush(&mut segment);
+    MacroArguments::Exprs(exprs)
+}
+
 fn is_get_call(expr: &syn::Expr) -> bool {
     if let syn::Expr::MethodCall(call) = expr {
         return call.method == "get";
@@ -2016,6 +2579,10 @@ fn receiver_fingerprint(expr: &syn::Expr) -> Option<String> {
 }
 
 fn expr_fingerprint(expr: &syn::Expr) -> String {
+    token_fingerprint(expr)
+}
+
+fn token_fingerprint(expr: &impl quote::ToTokens) -> String {
     use sha2::{Digest, Sha256};
 
     // The token printer already normalizes spacing between tokens. Splitting
@@ -2141,6 +2708,7 @@ mod tests {
                 container: "fn_a".into(),
                 callee: "unwrap".into(),
                 receiver_fingerprint: Some("rx".into()),
+                call_fingerprint: None,
             },
             last_seen: None,
         };
@@ -2155,7 +2723,9 @@ mod tests {
                 container: "fn_a".into(),
                 callee: "unwrap".into(),
                 receiver_fingerprint: Some("rx".into()),
+                call_fingerprint: None,
             },
+            selector_occurrences: None,
             last_seen: LastSeen { line: 1, column: 1 },
             scope: "production".into(),
         };
@@ -2181,7 +2751,7 @@ mod tests {
     }
 
     #[test]
-    fn test_propose_key_distinguishes_distinct_calls() {
+    fn test_selector_distinguishes_args_and_ignores_locations() {
         let mut first = Finding {
             path: "foo.rs".into(),
             family: Family::Unwrap,
@@ -2190,18 +2760,23 @@ mod tests {
                 container: "f".into(),
                 callee: "unwrap".into(),
                 receiver_fingerprint: Some("a".into()),
+                call_fingerprint: None,
             },
+            selector_occurrences: None,
             last_seen: LastSeen { line: 1, column: 1 },
             scope: "production".into(),
         };
         let mut second = first.clone();
         second.selector.receiver_fingerprint = Some("b".into());
-        assert_ne!(propose_key(&first), propose_key(&second));
-        // Identical shapes dedup (line drift is not identity).
+        assert_ne!(first.selector, second.selector);
+        second.selector = first.selector.clone();
+        second.selector.call_fingerprint = Some("b".into());
+        assert_ne!(first.selector, second.selector);
+        // Source locations are diagnostic context only.
         first.last_seen.line = 999;
-        let mut twin = second.clone();
+        let mut twin = first.clone();
         twin.last_seen.line = 888;
-        assert_eq!(propose_key(&second), propose_key(&twin));
+        assert_eq!(first.selector, twin.selector);
     }
 
     #[test]
@@ -2240,6 +2815,85 @@ fn expecting(x: Option<i32>) -> i32 { x.expect("boom") }
         }
         assert!(findings.iter().any(|f| f.selector.kind == "qualified_call"));
         assert!(findings.iter().all(|f| f.scope == "production"));
+    }
+
+    #[test]
+    fn test_macro_arguments_are_scanned_with_the_enclosing_selector() {
+        let src = r#"
+fn formatted(v: &[i32], x: Option<i32>, s: &str) -> String {
+    println!("{}", x.unwrap());
+    let list = vec![v[0], v[1]];
+    let repeated = vec![x.expect("count"); v[2] as usize];
+    assert_eq!(Option::unwrap(x), 1, "context {}", &s[1..2]);
+    let _ = matches!(v.get(0).unwrap(), 1 | 2);
+    let _ = (list, repeated);
+    format!("{}", format!("{}", v[3]))
+}
+fn fallible(f: &mut String, x: Option<i32>) -> Result<(), std::fmt::Error> {
+    use std::fmt::Write;
+    write!(f, "{}", x.unwrap())
+}
+fn closure_argument(v: &[(i32, i32)]) {
+    debug_assert!(v.iter().all(|&(a, b)| a < b), "{}", v[4].0);
+}
+"#;
+        let findings = scan_source("demo.rs", src, Scope::Production).expect("fixture parses");
+        let count = |family: Family, container: &str| {
+            findings
+                .iter()
+                .filter(|f| f.family == family && f.selector.container == container)
+                .count()
+        };
+        assert_eq!(count(Family::Unwrap, "formatted"), 2);
+        assert_eq!(count(Family::Indexing, "formatted"), 4);
+        assert_eq!(count(Family::Expect, "formatted"), 1);
+        assert_eq!(count(Family::StringSlice, "formatted"), 1);
+        assert_eq!(count(Family::GetUnwrap, "formatted"), 1);
+        assert_eq!(count(Family::UnwrapInResult, "fallible"), 1);
+        assert_eq!(count(Family::Indexing, "closure_argument"), 1);
+        assert_eq!(findings.len(), 11, "{findings:#?}");
+
+        let qualified = findings
+            .iter()
+            .find(|f| f.selector.kind == "qualified_call")
+            .expect("qualified call inside assert_eq!");
+        assert_eq!(qualified.last_seen.line, 6);
+        let printed = findings
+            .iter()
+            .find(|f| f.last_seen.line == 3)
+            .expect("call inside println!");
+        assert_eq!(printed.selector.receiver_fingerprint.as_deref(), Some("x"));
+    }
+
+    #[test]
+    fn test_macro_scan_keeps_scope_and_skips_quoted_or_unparseable_tokens() {
+        let src = r#"
+fn generated(x: u8) -> proc_macro2::TokenStream {
+    let _ = quote::quote! { value.unwrap()[0] };
+    let _ = quote_spanned! { span => value.unwrap() };
+    let _: syn::Expr = syn::parse_quote!(value.unwrap());
+    custom_dsl!(key => x; then @ x);
+    custom_dsl!(key => x, v[0]);
+    stringify!(v[0].unwrap());
+    quote! {}
+}
+macro_rules! helper { ($x:expr) => { $x.unwrap() }; }
+#[cfg(test)]
+mod tests {
+    fn checks(x: Option<u8>) { assert_eq!(x.unwrap(), 1); }
+}
+"#;
+        let findings = scan_source("demo.rs", src, Scope::Production).expect("fixture parses");
+        let production: Vec<_> = findings
+            .iter()
+            .filter(|f| f.scope == "production")
+            .collect();
+        assert_eq!(production.len(), 1, "{production:#?}");
+        assert_eq!(production[0].family, Family::Indexing);
+        assert_eq!(production[0].last_seen.line, 7);
+        let test_only: Vec<_> = findings.iter().filter(|f| f.scope == "test_only").collect();
+        assert_eq!(test_only.len(), 1, "{test_only:#?}");
+        assert_eq!(test_only[0].selector.container, "tests::checks");
     }
 
     #[test]
@@ -2383,6 +3037,43 @@ fn expecting(x: Option<i32>) -> i32 { x.expect("boom") }
             stats.failed
         );
         assert!(ensure_scan_integrity(&stats.failed, stats.production_files).is_err());
+    }
+
+    #[test]
+    fn test_nested_unpublished_package_does_not_inherit_production_scope() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let write = |rel: &str, text: &str| {
+            let path = dir.path().join(rel);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+            std::fs::write(path, text).expect("write fixture");
+        };
+        let body = "fn f(x: Option<i32>) { let _ = x.unwrap(); }\n";
+        write("runtime/Cargo.toml", "[package]\nname = \"prod\"\n");
+        write("runtime/src/lib.rs", body);
+        write(
+            "runtime/fuzz/Cargo.toml",
+            "[package]\nname = \"prod-fuzz\"\n",
+        );
+        write("runtime/fuzz/fuzz_targets/target.rs", body);
+        write("runtime/fuzz/nested/src/deep.rs", body);
+        write("runtime/derive/Cargo.toml", "[package]\nname = \"peer\"\n");
+        write("runtime/derive/src/lib.rs", body);
+
+        let prefixes = ["runtime/".to_string(), "runtime/derive/".to_string()];
+        let (findings, stats) = scan_workspace(dir.path(), &prefixes).expect("scan");
+        assert!(stats.failed.is_empty(), "{:?}", stats.failed);
+        assert_eq!(stats.production_files, 2);
+        assert_eq!(stats.excluded, 2);
+        let scope = |path: &str| {
+            let found = findings.iter().find(|f| f.path == path);
+            found
+                .map(|f| f.scope.clone())
+                .expect("finding stays reported")
+        };
+        assert_eq!(scope("runtime/src/lib.rs"), "production");
+        assert_eq!(scope("runtime/derive/src/lib.rs"), "production");
+        assert_eq!(scope("runtime/fuzz/fuzz_targets/target.rs"), "out_of_scope");
+        assert_eq!(scope("runtime/fuzz/nested/src/deep.rs"), "out_of_scope");
     }
 
     #[test]

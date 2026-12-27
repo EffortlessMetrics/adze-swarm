@@ -438,6 +438,11 @@ most 16 bytes to bound ambiguous growth. Each runs in a fresh test process
 with a two-second deadline and 1 GiB of address space. The full test
 phase has 180 seconds. With `pure-rust,glr,runtime-e2e` enabled and
 `ADZE_1071_CASE` unset, the mutation test runs only seven smoke inputs.
+
+If a case panics, link the location to the
+[no-panic ledgers](../NO_PANIC_POLICY.md#linking-an-executed-panic-to-the-ledgers)
+with `cargo run -q -p xtask -- no-panic-classify-log "$work/campaign/replay.log"`.
+It fails for a panic in published production code.
 These are seeded mutations without coverage feedback or a requested
 sanitizer.
 
@@ -454,6 +459,14 @@ the observed and distinct counts, separate route outcomes and the final
 in a new directory on the same checkout. Use `--case ''` for empty input.
 Preserve the original bytes and reduce a reproducible failure to a
 regression test with an independent expectation.
+
+The [scheduled lane](../../.github/workflows/generated-replay.yml) runs both
+recipes nightly and on manual dispatch, never for a pull request. It uses
+the run ID as the seed unless a dispatch supplies one. Download the
+`generated-replay-<run id>-<attempt>` artifact and read `receipt.md` for
+the seed, source and final lines. The two `replay.log` files hold the
+evidence. A missing or different final line does not qualify, and a run
+without a finding does not show the absence of defects.
 
 ## Check an install receipt
 

@@ -6,12 +6,10 @@
 
 #![cfg(all(feature = "glr", feature = "pure-rust"))]
 
+use crate::lex::native_callback::{InvalidToken, LexContext, lex_once};
+use crate::pure_parser::{TSLanguage, TSLexState};
 use adze_glr_core::LexMode;
 use adze_glr_core::ts_lexer::NextToken;
-use core::ffi::c_void;
-
-use crate::lex::TsLexer;
-use crate::pure_parser::{TSLanguage, TSLexState};
 
 /// Structured failure from a single generated-lexer invocation.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -48,12 +46,44 @@ fn lex_mode_to_ts_lex_state(mode: LexMode) -> TSLexState {
 }
 
 fn is_extra_symbol(language: &TSLanguage, symbol: u16) -> bool {
-    if symbol >= language.symbol_count as u16 || language.symbol_metadata.is_null() {
+    if u32::from(symbol) >= language.symbol_count || language.symbol_metadata.is_null() {
         return false;
     }
     // SAFETY: `symbol < symbol_count` and generated languages expose a
     // `symbol_metadata` array with `symbol_count` entries.
     unsafe { (*language.symbol_metadata.add(symbol as usize) & 0x04) != 0 }
+}
+
+/// The public single-step adapter predates invalid ABI output as a
+/// separate class. Keep that API, but let generated parsing retain the
+/// specific contract fault instead of inventing an offending token.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum CandidateError {
+    #[error(transparent)]
+    Lex(#[from] StreamingInternalLexError),
+    #[error("generated lexer returned an invalid {reason} at byte {pos}")]
+    Invalid { pos: usize, reason: &'static str },
+}
+
+impl CandidateError {
+    /// A valid token from another mode can advance the driver after
+    /// this fault. Keep the location observed by the failing callback.
+    pub(crate) fn checkpoint(&self, requested: usize) -> usize {
+        match self {
+            Self::Invalid { pos, .. }
+            | Self::Lex(StreamingInternalLexError::NoProgress { pos })
+            | Self::Lex(StreamingInternalLexError::ZeroWidth { pos }) => *pos,
+            Self::Lex(StreamingInternalLexError::MissingLexerFn)
+            | Self::Lex(StreamingInternalLexError::ExtraSkipBudgetExceeded { .. }) => requested,
+        }
+    }
+
+    fn public_error(self) -> StreamingInternalLexError {
+        match self {
+            Self::Lex(error) => error,
+            Self::Invalid { pos, .. } => StreamingInternalLexError::NoProgress { pos },
+        }
+    }
 }
 
 /// Lex the next non-extra token at `pos` using the generated internal lexer.
@@ -63,39 +93,56 @@ pub fn lex_generated_internal_at(
     pos: usize,
     mode: LexMode,
 ) -> Result<Option<NextToken>, StreamingInternalLexError> {
+    checked_internal_at(language, input, pos, mode, LexContext::SingleStep)
+        .map_err(CandidateError::public_error)
+}
+
+fn checked_internal_at(
+    language: &TSLanguage,
+    input: &str,
+    pos: usize,
+    mode: LexMode,
+    context: LexContext,
+) -> Result<Option<NextToken>, CandidateError> {
     let lex_fn = language
         .lex_fn
         .ok_or(StreamingInternalLexError::MissingLexerFn)?;
     let source = input.as_bytes();
     let mut cursor = pos;
 
+    // Positions use the driver's u32 vocabulary. Do not wrap an offset
+    // or feed the lexer the middle of a source character.
+    if !input.is_char_boundary(pos) || u32::try_from(input.len()).is_err() {
+        return Err(CandidateError::Invalid {
+            pos,
+            reason: "input range",
+        });
+    }
     // Every skipped extra must advance by at least one byte. The remaining
     // input bounds the number of calls even for single-character extras.
     while cursor < source.len() {
         let start = cursor;
-        let token = lex_once(
-            language,
-            lex_fn,
-            source,
-            start,
-            lex_mode_to_ts_lex_state(mode),
-        )?;
-
-        let Some((symbol, end)) = token else {
-            return Err(StreamingInternalLexError::NoProgress { pos: start });
+        let Some((symbol, end)) = lex_once(lex_fn, source, start, lex_mode_to_ts_lex_state(mode))
+        else {
+            return Err(StreamingInternalLexError::NoProgress { pos: start }.into());
         };
-
-        if end <= start {
-            return Err(StreamingInternalLexError::ZeroWidth { pos: start });
-        }
-
+        context
+            .check(language, source, start, symbol, end)
+            .map_err(|error| match error {
+                InvalidToken::ZeroWidth => {
+                    StreamingInternalLexError::ZeroWidth { pos: start }.into()
+                }
+                other => CandidateError::Invalid {
+                    pos: start,
+                    reason: other.detail(),
+                },
+            })?;
         if is_extra_symbol(language, symbol) {
             cursor = end;
             continue;
         }
-
         return Ok(Some(NextToken {
-            kind: symbol as u32,
+            kind: u32::from(symbol),
             start: start as u32,
             end: end as u32,
         }));
@@ -103,83 +150,21 @@ pub fn lex_generated_internal_at(
     Ok(None)
 }
 
-fn lex_once(
-    _language: &TSLanguage,
-    lex_fn: unsafe extern "C" fn(*mut c_void, TSLexState) -> bool,
-    source: &[u8],
+/// Successful exhaustion after recognized extras proves physical EOF.
+/// A no-match, including at a NUL byte, cannot produce this candidate.
+pub(crate) fn driver_candidate(
+    language: &TSLanguage,
+    input: &str,
     pos: usize,
-    lex_mode: TSLexState,
-) -> Result<Option<(u16, usize)>, StreamingInternalLexError> {
-    #[repr(C)]
-    struct Backing<'a> {
-        input: &'a [u8],
-        pos: usize,
-        mark: usize,
-    }
-
-    unsafe extern "C" fn lookahead(lex: *mut TsLexer) -> u32 {
-        unsafe {
-            if lex.is_null() || (*lex).data.is_null() {
-                return 0;
-            }
-            let backing = &*((*lex).data as *const Backing);
-            if backing.pos < backing.input.len() {
-                backing.input[backing.pos] as u32
-            } else {
-                0
-            }
-        }
-    }
-
-    unsafe extern "C" fn advance(lex: *mut TsLexer, _skip: bool) {
-        unsafe {
-            if lex.is_null() || (*lex).data.is_null() {
-                return;
-            }
-            let backing = &mut *((*lex).data as *mut Backing);
-            if backing.pos < backing.input.len() {
-                backing.pos += 1;
-            }
-        }
-    }
-
-    unsafe extern "C" fn mark_end(lex: *mut TsLexer) {
-        unsafe {
-            if lex.is_null() || (*lex).data.is_null() {
-                return;
-            }
-            let backing = &mut *((*lex).data as *mut Backing);
-            backing.mark = backing.pos;
-        }
-    }
-
-    let mut backing = Backing {
-        input: source,
-        pos,
-        mark: pos,
-    };
-    let mut ts_lexer = TsLexer {
-        lookahead,
-        advance,
-        mark_end,
-        result_symbol: u16::MAX,
-        data: &mut backing as *mut _ as *mut c_void,
-    };
-
-    // SAFETY: `lex_fn` is the generated language lexer. `ts_lexer` uses the
-    // same `TsLexer` ABI layout that generated lexers expect.
-    let ok = unsafe { lex_fn(&mut ts_lexer as *mut _ as *mut c_void, lex_mode) };
-    if !ok || ts_lexer.result_symbol == u16::MAX {
-        return Ok(None);
-    }
-
-    let end = if backing.mark > pos {
-        backing.mark
-    } else {
-        backing.pos
-    };
-
-    Ok(Some((ts_lexer.result_symbol, end)))
+    mode: LexMode,
+) -> Result<NextToken, CandidateError> {
+    let token = checked_internal_at(language, input, pos, mode, LexContext::GeneratedDriver)?;
+    let end = input.len() as u32; // checked_internal_at checked the full range
+    Ok(token.unwrap_or(NextToken {
+        kind: u32::from(language.eof_symbol),
+        start: end,
+        end,
+    }))
 }
 
 type LexFailurePosition = std::rc::Rc<std::cell::Cell<Option<usize>>>;
@@ -197,41 +182,19 @@ pub fn make_generated_internal_streaming_lexer(
     // instead of the pre-extras position the driver reports.
     let failure_pos = std::rc::Rc::new(std::cell::Cell::new(None));
     let recorded = std::rc::Rc::clone(&failure_pos);
-    let lexer = move |input: &str, pos: usize, mode: LexMode| match lex_generated_internal_at(
+    let lexer = move |input: &str, pos: usize, mode: LexMode| match driver_candidate(
         language, input, pos, mode,
     ) {
         Ok(token) => {
-            // None is successful exhaustion, including after recognized grammar
-            // extras. Preserve that proof for Driver instead of making it look
-            // like a failed candidate at the pre-extras request position.
-            let token = match token {
-                Some(token) => Some(token),
-                None if pos <= input.len() => {
-                    u32::try_from(input.len()).ok().map(|end| NextToken {
-                        kind: u32::from(language.eof_symbol),
-                        start: end,
-                        end,
-                    })
-                }
-                None => None,
-            };
-            // A successful lex in any mode clears an earlier mode's stall
-            // so a later diagnostic cannot reuse a stale byte.
-            if token.is_some() {
-                recorded.set(None);
-            }
-            token
+            recorded.set(None);
+            Some(token)
         }
         Err(error) => {
-            // Only an actual lexical failure identifies an offending byte.
-            let stall = match error {
+            match error.public_error() {
                 StreamingInternalLexError::NoProgress { pos }
-                | StreamingInternalLexError::ZeroWidth { pos } => Some(pos),
+                | StreamingInternalLexError::ZeroWidth { pos } => recorded.set(Some(pos)),
                 StreamingInternalLexError::ExtraSkipBudgetExceeded { .. }
-                | StreamingInternalLexError::MissingLexerFn => None,
-            };
-            if stall.is_some() {
-                recorded.set(stall);
+                | StreamingInternalLexError::MissingLexerFn => recorded.set(None),
             }
             None
         }
@@ -242,7 +205,9 @@ pub fn make_generated_internal_streaming_lexer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lex::TsLexer;
     use crate::pure_parser::{ExternalScanner, SyncPtr, TSParseAction, TSRule};
+    use core::ffi::c_void;
     use core::ptr;
 
     unsafe extern "C" fn stub_lex_fn(state_ptr: *mut c_void, _lex_mode: TSLexState) -> bool {

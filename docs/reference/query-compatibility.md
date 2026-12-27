@@ -32,6 +32,8 @@ shows how to turn captured node IDs into byte ranges.
 | Named node patterns | Supported subset | Unknown node kinds should fail during compilation. |
 | Captures | Supported subset | Captures are returned by capture index. |
 | Child sequences | Supported subset | Ordered child patterns are matched. |
+| Match enumeration | Divergent | For each parent and pattern, Adze selects at most one structural match before testing predicates. Upstream Tree-sitter can yield separate matches for multiple children that fit the same pattern. |
+| Wildcard, `ERROR` and `MISSING` patterns | Not supported | Adze looks up `(_)`, `(ERROR)` and `(MISSING)` as ordinary node kinds. Checked compilation rejects each name absent from the schema. These spellings have no special matching behavior. |
 | Child quantifiers | Supported subset | `?`, `*`, and `+` have targeted backtracking canaries. |
 | Anonymous token patterns | Source-aware only | Literal text must match a terminal. Missing source or terminal metadata yields no match. |
 | Field constraints | Supported subset | Covered by matcher canaries for matching and missing/wrong-field rejection. |
@@ -56,6 +58,12 @@ unknown node kinds and multiple captures on the same node. To collect both
 operands under one name, put `@side` on each child, as in
 `(Expr_Add (Expr) @side (Expr) @side)`. Each match retains both occurrences.
 
+On `1+2`, the single-child pattern `(Expr_Add (Expr) @side)` captures
+`1`. A following `(#eq? @side "2")` filters out that match. It does
+not cause the matcher to try the other operand. Use
+`(Expr_Add right: (Expr) @side)` to select `2`. The two operands are
+separate fields, so checked compilation rejects `(Expr_Add (Expr)+ @side)`.
+
 ### Child sequences and quantifiers
 
 ```scheme
@@ -74,7 +82,16 @@ The covered quantifiers are:
 Checked compilation allows a single quantifier on a child or field when the
 schema admits it. Applying a quantifier to the pattern root or writing two
 suffixes such as `+*` raises a syntax error at the offending byte. Quantified
-children can backtrack to leave input for later siblings.
+children can backtrack to leave input for later siblings. Checked
+compilation requires a repeated child or field for `+` and `*`.
+The matcher tries the earliest nonempty run that satisfies the remaining
+pattern. For `*`, it tries an empty run at the original position only after
+the nonempty choices fail. Extras do not interrupt a run. An intervening
+non-extra child that does not match ends the run, even if it is punctuation.
+For example, on a two-entry JSON-like object, `(Object entries: (Entry @e)*)`
+captures the first entry after the opening brace. The comma ends the run.
+To select both entries, write
+`(Object . entries: (Entry @e) . entries: (Entry @e) .)`.
 
 ### Cursor filtering
 
@@ -198,9 +215,72 @@ Field constraints and anchors are part of the covered subset:
   . (identifier) @first)
 ```
 
-These are covered behavior, not a Stable support-tier claim. They still need
-upstream Tree-sitter differential fixtures before broader Tree-sitter query
-parity promotion.
+The dot constrains the first, last or consecutive **named** children.
+It ignores extras and anonymous punctuation, so the opening brace in a
+JSON-like object does not prevent a leading anchor from finding its first
+entry. A pattern may still match the brace explicitly as a quoted token.
+On the recursive compatibility path, a metadata row belongs to its symbol
+ID even if the automaton emitted the rows in declaration order. A named
+alias counts as a named sibling. If an alias has no metadata row, both
+matchers use the grammar symbol's named and extra flags. When neither
+row is available, anchors keep strict adjacency.
+
+A parenthesized kind pattern uses the grammar symbol and its own named
+flag. A quoted token matches the source text of a grammar terminal. A
+display alias cannot turn an anonymous token into a named grammar kind
+or make its enclosing rule match the token literal.
+
+The independent JSON matrix compares punctuation, anchors and quantified
+captures with Tree-sitter. The [generated sum comparison](tree-sitter-compatibility.md)
+checks two aliases that reuse real rule names. Adze captures the owner
+of each anonymous letter and reads its field. Tree-sitter captures the
+aliased child directly. Both can capture the named operands of the outer
+sum, but choose different groupings for `x+y+x`.
+
+### Fields behind generated helper nodes
+
+For a complete document, a checked field pattern can select the same
+occurrences as a typed CST accessor even when a generated helper holds
+the elements. For example, the optimized list fixture parses `[abc!?]`.
+The following pattern captures the three existing `letter` nodes in order
+and the existing `note` at bytes `4..6`.
+
+```scheme
+(source_file items: (letter @item)+ note: (note @suffix)?)
+```
+
+Only fields named in this parent pattern use their verified occurrences.
+For example, when two fields are hoisted from one hidden helper, a
+pattern that requests both sees their targets in inner slot order. A
+pattern that requests one sees only that field from the helper. A
+verified absent occurrence contributes no child.
+The physical parent of each capture stays unchanged. Unchecked matching,
+ordinary traversal and patterns that name no fields on that parent keep
+the physical structure. A query for `(letter @item)` still visits each letter once.
+On a complete document a failed projection cannot authorize a field
+match, even with `?` or `*`. A recovered document still exposes its
+direct physical fields. A repeated, optional or hidden-helper transition
+stays unavailable during recovery, including when only an unselected
+alternative declares that transition. A direct target with the same
+field name is still visible at the selected rule's tagged slot. Neither case
+searches descendants to guess a missing binding. Facts-only owners keep
+their physical field behavior.
+
+For older generated descriptors, the declared slot order determines the
+order of captures and typed targets. Revision 1 positions can supply a
+field even without a numeric tag. A tag on an unrelated sibling cannot
+override those positions. Before revision 4, two names cannot own the
+same slot. Newer programs can share a hidden wrapper when they identify
+distinct inner edges.
+
+Field validation and schema comparison use the canonical facts for the
+owner. A complete IR document can use the selected rule's positions when
+its LR analysis table retains the same grammar and has neither a field name
+table nor a field map. A partial table cannot use that fallback. The
+physical tree stays untagged, and a field omitted by the selected alternative
+stays absent. The table remains a separate part of the schema
+comparison. Inspect the [generated field contract](generated-field-schema-transport.md)
+for the supported production shapes.
 
 ## Runnable Cookbook Example
 
@@ -226,6 +306,8 @@ cargo test -p adze --features query --example query_highlighting -- --nocapture
 These features are not product claims yet:
 
 - full Tree-sitter query parity;
+- one match per satisfying child for unquantified child and field patterns;
+- wildcard, `ERROR` and `MISSING` node patterns;
 - directive-driven highlighting and injection semantics;
 - alternation parity across imported grammar fixtures;
 - query matching over every GLR forest alternative;
@@ -250,9 +332,16 @@ cargo test -p adze --features "pure-rust,ts-compat,query" --test query_different
 ```
 
 Despite the test target name, this is a local fixture canary over
-Tree-sitter-shaped `ParseNode` fixtures. A future upstream Tree-sitter
-differential corpus must compare an explicit grammar, input, and query slice
-against upstream Tree-sitter behavior before broader parity promotion.
+Tree-sitter-shaped `ParseNode` fixtures. To exercise independent parses,
+the following matrix runs Adze's generated `json_like` grammar and
+upstream `tree-sitter-json` on the same inputs. It compares the names,
+byte ranges and text of captures for the covered queries. The shared
+subset includes flat objects with integer values. Nested objects have
+separate expected outcomes.
+
+```bash
+cargo test --locked -p adze --features "pure-rust,query,with-grammars" --test upstream_query_independent_matrix
+```
 
 Execution-time schema binding:
 

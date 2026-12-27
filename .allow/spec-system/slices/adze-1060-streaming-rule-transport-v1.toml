@@ -1,0 +1,59 @@
+schema_version = "2.0"
+id = "adze.slice.1060.streaming-rule-transport.v1"
+generation = 1
+source_issue = "issue:1060"
+design_reference = "ADZE-SPEC-0012#streaming-glr"
+change_class = "behavior_change"
+claim_boundary = "Carry each driver reduction and its symbol columns to the selected tree. Use the exact syntax rule for fields, display aliases and signed precedence. Keep rule indices when a metadata slot is absent, preserve legacy GLR aliases, rank complete roots by recovery and precedence before structural ties, and refuse an ambiguous constructed projection."
+non_goals = ["No changes to GLR dispatch, conflict resolution, stack limits, lexer, generated ABI, support tiers or legacy extraction signatures."]
+return_conditions = ["Recheck the two generated declaration orders, equal-shape reductions, recovery, detached projection, table namespaces and ambiguity summaries after changing the driver or streaming adapters."]
+owned_seams = [
+    "glr-core/src/forest_view.rs",
+    "glr-core/tests/streaming_lexer_comprehensive.rs",
+    "runtime/src/glr_parser/ambiguity.rs",
+    "runtime/src/glr_parser/reductions.rs",
+    "runtime/src/glr_streaming_runtime/forest_symbols.rs",
+    "runtime/src/glr_tree_bridge.rs",
+    "runtime/src/subtree.rs",
+    "runtime/tests/streaming_forest_document.rs",
+    "runtime/tests/support/language_builder.rs",
+    "runtime/tests/test_decoder_rules.rs",
+]
+shared_seams = [
+    "runtime/src/decoder/parse_table.rs",
+    "runtime/src/decoder/productions.rs",
+    ".allow/spec-system/slices/adze-876-imported-token-identity-v1.toml",
+    ".allow/spec-system/slices/adze-896-native-dispatch-v1.toml",
+    "docs/reference/parser-engine-ownership.md",
+    "docs/status/API_STABILITY.md",
+    "docs/status/api-snapshot/adze-native-glr.json",
+    "glr-core/src/driver.rs",
+    "glr-core/tests/parser_driver_tests.rs",
+    "runtime/src/__private.rs",
+    "runtime/src/glr_streaming_runtime.rs",
+    "tool/tests/fixtures/native_start_identity/build.rs",
+    "tool/tests/fixtures/native_start_identity/lib.rs",
+    "tool/tests/native_start_identity.rs",
+]
+forbidden_seams = ["grammars", "ir", "macro", "tablegen", "tool/src", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#streaming-glr"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#shared-language-schema"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0007#canonical-ambiguity-summary"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

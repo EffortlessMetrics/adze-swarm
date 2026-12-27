@@ -27,17 +27,29 @@ macro_rules! debug_trace {
 /// Enhanced external scanner generator that computes state-based validity
 pub struct ExternalScannerGenerator {
     external_tokens: Vec<ExternalToken>,
-    /// Parse table for computing valid external tokens
-    parse_table: ParseTable,
+    symbol_to_index: std::collections::BTreeMap<adze_ir::SymbolId, usize>,
+    external_scanner_states: Vec<Vec<bool>>,
 }
 
 impl ExternalScannerGenerator {
     pub fn new(grammar: Grammar, parse_table: ParseTable) -> Self {
         let external_tokens = grammar.externals.clone();
-
+        grammar.drop_iterative();
+        parse_table.grammar.drop_iterative();
         Self {
             external_tokens,
-            parse_table,
+            symbol_to_index: parse_table.symbol_to_index,
+            external_scanner_states: parse_table.external_scanner_states,
+        }
+    }
+
+    // The scanner needs column and validity data, never the two full
+    // grammar snapshots or their retained source expressions.
+    pub(crate) fn for_table(grammar: &Grammar, table: &ParseTable) -> Self {
+        Self {
+            external_tokens: grammar.externals.clone(),
+            symbol_to_index: table.symbol_to_index.clone(),
+            external_scanner_states: table.external_scanner_states.clone(),
         }
     }
 
@@ -57,7 +69,6 @@ impl ExternalScannerGenerator {
 
         for (token_index, token) in self.external_tokens.iter().enumerate() {
             let symbol_col = self
-                .parse_table
                 .symbol_to_index
                 .get(&token.symbol_id)
                 .copied()
@@ -142,8 +153,7 @@ impl ExternalScannerGenerator {
     /// row width matches the grammar's external token count.
     fn normalized_state_validity(&self) -> Vec<Vec<bool>> {
         let expected_width = self.external_tokens.len();
-        self.parse_table
-            .external_scanner_states
+        self.external_scanner_states
             .iter()
             .map(|row| {
                 if row.len() == expected_width {

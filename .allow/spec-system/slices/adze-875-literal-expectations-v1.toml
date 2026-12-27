@@ -1,0 +1,38 @@
+schema_version = "2.0"
+id = "adze.slice.875.literal-expectations.v1"
+generation = 1
+source_issue = "issue:875"
+design_reference = "ADZE-SPEC-0005#invalid-input-diagnostics"
+change_class = "behavior_change"
+claim_boundary = "Render structured expected names consistently in ParseError and source excerpts. Require the saved malformed Python header to fail on its unexpected equals sign, verify its repair and distinguish the long fixture's streaming limit from LR recovery under issue 879."
+non_goals = ["No parser, lexer, token order, input, grammar, recovery policy, resource limit, golden inventory count or support tier change."]
+return_conditions = ["Recheck both generated Python routes, the negative golden assertion, public error display and document diagnostics when the error shape or rendering changes."]
+owned_seams = [
+    "grammars/python/tests/support/refusal.rs",
+    "runtime/tests/error_display_tests.rs",
+]
+shared_seams = [
+    "golden-tests/README.md",
+    "golden-tests/src/lib.rs",
+    "grammars/python/tests/syntax_route.rs",
+    "runtime/src/document.rs",
+    "runtime/src/lib.rs",
+]
+forbidden_seams = ["glr-core", "tablegen", "tool", "golden-tests/python/fixtures", "golden-tests/python/expected", "golden-tests/javascript", "golden-tests/go", ".github/workflows", "docs/status/SUPPORT_TIERS.md", "policy"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0005#invalid-input-diagnostics"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0003#canonical-parse-product"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

@@ -19,7 +19,7 @@ schema_version = "1.0"
 policy = "ci-lane-whitelist"
 owner = "release/ci"
 status = "advisory"
-updated = "2026-12-20"
+updated = "2026-12-25"
 
 [budget]
 # All values in LEM (Linux-equivalent minutes).
@@ -416,10 +416,10 @@ blocking = false
 runner = "ubuntu_latest"
 base_lem = 2
 owner = "docs/release"
-intent = "Validate the native artifact ledger and active goal manifest. Compare pinned spec-system coverage."
+intent = "Validate the native artifact ledger, its current-v2 import and the absence of a repository-wide goal manifest. Compare pinned spec-system coverage."
 failure_mode = "Agent-operable docs drift from their machine-readable ledgers."
-proof_obligation = "Run check-doc-artifacts and check-active-goal in blocking mode. Upload their receipts and a separate advisory comparison with fresh reports and worklists."
-evidence = ["target/policy/doc-artifacts.log", "target/policy/active-goal.log", "spec-system-review/review.json", "spec-system-review/review-worklist.json"]
+proof_obligation = "Run check-doc-artifacts and check-spec-system in blocking mode. Upload their receipts, a separate advisory comparison with fresh reports and worklists, and an advisory rehearsal of each candidate blocking rule."
+evidence = ["target/policy/doc-artifacts.log", "target/policy/spec-system-bootstrap.log", "spec-system-review/review.json", "spec-system-review/review-worklist.json", "spec-system-rehearsal/rehearsal.json"]
 allowed_triggers = ["push", "workflow_dispatch"]
 duplicate_of = []
 review_after = "2026-09-20"
@@ -651,6 +651,27 @@ allowed_triggers = ["schedule", "workflow_dispatch"]
 duplicate_of = []
 review_after = "2026-09-20"
 expires = "2026-11-07"
+
+[[lane]]
+id = "generated-replay"
+workflow = ".github/workflows/generated-replay.yml"
+job = "replay"
+display_name = "Generated Replay (bounded)"
+kind = "rust"
+tier = "advisory"
+default_pr = false
+blocking = false
+runner = "self_hosted"
+base_lem = 20
+owner = "core/runtime"
+intent = "Replay the five #1071 generated-route suites and one seeded mutation campaign of at most 2048 cases outside PR and merge-group CI (#879)."
+failure_mode = "A generated LR, streaming GLR or document regression on mutated input is found only by a manual local run."
+proof_obligation = "python3 fuzz/replay_generated.py for the fixed suites and for --mutations with the recorded seed; final lines `complete suites=5 passed=36` and `complete cases=<count>`."
+evidence = ["generated-replay-<run id>-<attempt> artifact: receipt.md, replay/ and campaign/ with replay.log and build.jsonl"]
+allowed_triggers = ["schedule", "workflow_dispatch"]
+duplicate_of = []
+review_after = "2027-03-25"
+expires = "2027-06-25"
 
 [[lane]]
 id = "ts-bridge-matrix-setup"

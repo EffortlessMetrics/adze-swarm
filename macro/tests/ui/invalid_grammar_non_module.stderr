@@ -1,0 +1,5 @@
+error: expected `mod`
+ --> tests/ui/invalid_grammar_non_module.rs:4:5
+  |
+4 | pub struct Decision;
+  |     ^^^^^^

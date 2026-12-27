@@ -130,15 +130,16 @@ scripts/spec-system.sh explain ADZE-SPEC-0011
 python3 scripts/test_spec_graph.py
 python3 -B scripts/test_review_spec_system.py
 python3 -B scripts/review_spec_system.py
+python3 -B scripts/test_rehearse_spec_system.py
+python3 -B scripts/rehearse_spec_system.py
 cargo run -q --locked -p xtask -- check-doc-artifacts --mode blocking
-cargo run -q --locked -p xtask -- check-active-goal --mode blocking
 cargo run -q --locked -p xtask -- check-spec-system --mode blocking
 ```
 
 The native controls run independently of `scripts/spec-system.sh`.
-The job retains the existing blocking `check-doc-artifacts` and
-`check-active-goal` commands. The additional `check-spec-system` command
-remains a local check.
+The job runs `check-doc-artifacts` and `check-spec-system` as blocking
+steps. The second one compares the two registries, rejects mutable work
+state and fails if a repository-wide goal manifest reappears.
 
 The script fetches the fixed revision into `target/cargo-allow/` and builds
 the binary with `cargo build --locked -p cargo-allow --bin cargo-allow`.
@@ -236,6 +237,42 @@ per checkout because the wrapper also refreshes `target/cargo-allow/`.
 Review the [parity criteria](GOVERNANCE_PARITY_0.10.0.md#current-comparison-and-retirement-criteria)
 before changing either gate. No artifact here runs product proof.
 
+### Rehearse the candidate blocking rules
+
+A rule can become blocking only after an invalid input has been shown to
+fail. Run `python3 -B scripts/rehearse_spec_system.py` in a clean checkout,
+or download **spec-system-rehearsal** from the Source of Truth job. The
+command builds the pinned tool through `scripts/spec-system.sh`, copies the
+committed source into a scratch repository and sets only that copy's
+profile to blocking. The checked-in profile stays advisory. Run outside
+Git hooks or operations that redirect a repository or index. Before editing,
+the collector compares the archive to every tracked file's name, mode and
+blob ID, including files matched by ignore rules. Submodule contents are
+outside this check.
+
+Each case injects one fault for a rule listed in #919. The pinned check
+covers profile and ledger syntax, duplicate IDs, missing paths, kind and
+status vocabulary, unknown links and a file without its ID. The graph
+command covers requirement and slice schema, unknown requirements, claim
+transitions and two slices owning one path. Both commands must first pass
+on clean inputs. Each fault must produce a real exit of 1, a fresh report
+with the expected diagnostic and a clean exit of 0 with fresh evidence
+after restoration. The collector verifies the clean pinned inventory and
+compares both graph reports to a separate inspection. An absent tool is
+recorded separately and never counts as a pass.
+
+Read `rehearsal.md` for the commit, the pin and one row per case with its
+exit status, finding and replay. `rehearsed` means every case was named,
+failed and cleared. For `review`, read the listed repairs and
+`bootstrap.log`. `rehearsal.json` adds the matched diagnostic line and the
+named repair for each case. A moved anchor stops the run instead of
+rehearsing nothing. Run `python3 -B scripts/test_rehearse_spec_system.py`
+for the offline checks of the harness itself.
+
+Lifecycle, freshness, closeout and support-proof judgments have no case
+and stay advisory. A passing rehearsal is evidence for a promotion
+decision. It changes no gate.
+
 ### Registering an artifact
 
 1. Update the native `policy/doc-artifacts.toml` registry and its lossless
@@ -249,21 +286,20 @@ before changing either gate. No artifact here runs product proof.
    from implementation plans. The native registry retains all links,
    milestones, owners, claims and original statuses.
 3. Run the checks above. The profile is advisory. Review every finding and
-   repair item. The existing xtask controls stay enforced pending verified
-   parity and the #920 cutover. `check-doc-artifacts` validates the native
-   registry, including its historical goals.
-   `check-spec-system` checks the derived view against that registry and
-   rejects mutable work state. `check-active-goal` intentionally has no
-   cargo-allow equivalent because its singleton premise is being removed. The
+   repair item. `check-doc-artifacts` stays enforced pending verified
+   parity under #919. It validates the native registry, including its
+   historical goals. `check-spec-system` checks the derived view against
+   that registry and rejects mutable work state. The former
+   `check-active-goal` command has no replacement because #920 removed its
+   singleton premise. The
    audit reads document structure only. Product proof still needs the recorded
    commands and their outcomes.
 
 Legacy goals are excluded from the current graph and imported only as
 historical evidence under `.adze/goals/`. The pinned current-v2 parser rejects
 `roots.goals` and `active_goal_required`, so there is no live goal root or
-active manifest in `.allow/`. One legacy file, `.adze/goals/active.toml`, is
-still read by `check-active-goal` in the push-to-main `Source of Truth` job; it
-is migration evidence, not work-selection authority.
+active manifest in `.allow/`. #920 removed the last one,
+`.adze/goals/active.toml`, together with the command that read it.
 
 ## Selected 0.10 requirements
 
@@ -315,25 +351,28 @@ does not validate embedded requirements or their implementation.
 See [the authoring rules](../specs/README.md#normative-requirement-blocks)
 for how to revise an obligation.
 
-## Legacy migration boundary
+## Retired active-goal model
 
-`.adze/goals/active.toml`, its archives, older active-goal references and the
-`check-active-goal` xtask command are legacy migration artifacts. Their
-paused/complete/missing state is not current work-selection authority and does
-not stop independent eligible work. Older plans/specs that point at that file
-must be read with this migration rule.
+#920 removed `.adze/goals/active.toml` and the `check-active-goal` command,
+its workflow step and its receipt. Nothing in the repository selects one
+current task. The other `.adze/goals` files and the older plans, proposals
+and closeouts that cite the removed file or command are historical. Their
+paused, active or complete states carry no authority, and a proof command
+they list may no longer exist. #883, #902 and #913 belong to that earlier
+model.
 
-A missing or malformed `active.toml` still fails `check-active-goal`, and that
-job still runs on push to `main` and manual dispatch. Until #920 retires the
-file, the checker, its workflow step and its receipt, treat the file as a real
-qualification dependency even though it does not select work.
+Work is selected by issue, accepted requirement and slice. For example,
+[query captures](../../.allow/spec-system/slices/adze-870-query-captures-v1.toml)
+and [typed diagnostics](../../.allow/spec-system/slices/adze-875-typed-diagnostics-v1.toml)
+proceed at the same time under one requirement with separate owned files.
+Declare an overlap as a shared seam and coordinate it on the issues. No
+lane waits for a repository-wide position.
 
-#920 owns retirement after structural parity. Do not delete or bypass an enforced
-check, fabricate an active-goal row, or introduce a replacement singleton to get
-a PR through. Record the exact affected check and migration owner. An unresolved
-qualification blocker remains real for that lane; other useful lanes continue.
-The 0.10.0 parity audit and the per-point retirement blockers are recorded in
-[GOVERNANCE_PARITY_0.10.0.md](GOVERNANCE_PARITY_0.10.0.md).
+Do not introduce a replacement singleton under `.adze/`, `.allow/` or any
+other root. `check-spec-system` fails when `active.toml` returns in either
+goal layout. The native registry check stays enforced until #919 moves its
+contract. See the [parity audit](GOVERNANCE_PARITY_0.10.0.md) for the
+retirement record.
 
 ## Evidence and claims
 

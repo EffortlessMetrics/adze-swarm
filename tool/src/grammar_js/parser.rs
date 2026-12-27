@@ -29,15 +29,16 @@ impl SimpleGrammarJsParser {
     }
 
     fn parse(&self) -> Result<GrammarJs> {
+        if let Some(grammar) = super::parser_v2::legacy_inline_grammar(&self.content)? {
+            grammar.validate()?;
+            return Ok(grammar);
+        }
         // Extract the grammar name
         let name = self.extract_name()?;
         let mut grammar = GrammarJs::new(name);
 
         // Extract word token
         grammar.word = self.extract_word();
-
-        // Extract inline rules
-        grammar.inline = self.extract_inline();
 
         // Extract conflicts
         grammar.conflicts = self.extract_conflicts();
@@ -70,19 +71,6 @@ impl SimpleGrammarJsParser {
         word_regex
             .captures(&self.content)
             .map(|caps| caps[1].to_string())
-    }
-
-    fn extract_inline(&self) -> Vec<String> {
-        let inline_regex = Regex::new(r#"inline:\s*\$\s*=>\s*\[([\s\S]*?)\]"#).ok();
-
-        if let Some(regex) = inline_regex
-            && let Some(caps) = regex.captures(&self.content)
-        {
-            let inline_content = &caps[1];
-            return self.parse_array_of_symbols(inline_content);
-        }
-
-        Vec::new()
     }
 
     fn extract_conflicts(&self) -> Vec<Vec<String>> {
