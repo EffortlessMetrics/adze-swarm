@@ -251,6 +251,19 @@ fn an_unreadable_word_keeps_the_scanner_in_step() {
 }
 
 #[test]
+fn unfinished_blocks_are_completed_with_the_scanner() {
+    // The inner block lacks its body, which the end of the input shows.
+    let document = super::indents::parse_document("a\n@b\n  c\n  @d").unwrap();
+    assert_eq!(document.outcome(), adze::document::ParseOutcome::Recovered);
+    let errors: Vec<_> = document
+        .diagnostics()
+        .iter()
+        .map(|error| error.byte_span())
+        .collect();
+    assert_eq!(errors, [13..13]);
+}
+
+#[test]
 fn registered_scanner_is_found_by_grammar_name() {
     assert!(registered::parse("a\nb\n").is_err());
     adze::scanner_registry::register_rust_scanner::<Indentation>("registered");

@@ -217,9 +217,9 @@ A repair is a guess about the tree, not a suggested fix. Use the `expected`
 list for suggestions. The search has a fixed limit for each parse, so a long
 file full of mistakes can produce more errors per mistake near its end.
 
-A grammar with an external scanner reports whole words, but leaves out each
-unexpected token without trying another repair. The scanner's answer depends
-on what it read before, so the parser does not run it ahead.
+An external scanner takes part in the search if it can save its state. For a
+scanner that cannot, the parser still reports whole words, but leaves out each
+unexpected token without trying another repair.
 
 With `glr`, a grammar with conflicts uses a different parser. It stops at the
 first unexpected token and keeps no tree. At the end of the input it adds one

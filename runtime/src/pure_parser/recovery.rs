@@ -261,6 +261,7 @@ impl Parser {
         let token = self.lex_token(language, state, position);
         let furthest = match crate::lex::lookahead::settled(position, self.source_len()) {
             usize::MAX => position + token.length,
+            _ if token.is_external || position >= self.source_len() => position + token.length,
             furthest => furthest,
         };
         *steps = steps.saturating_sub(furthest.saturating_sub(position) / BYTES_PER_STEP);
@@ -268,7 +269,10 @@ impl Parser {
             return Err(BrokenLexer);
         }
         let stays_inside = position + token.length <= self.source_len();
-        Ok((!token.is_invalid && token.length > 0 && stays_inside).then_some(token))
+        Ok(
+            (!token.is_invalid && (token.length > 0 || token.is_external) && stays_inside)
+                .then_some(token),
+        )
     }
 
     /// Choose the repair for `token`, which ends at `end`.
@@ -281,9 +285,17 @@ impl Parser {
         end: usize,
         point: Point,
     ) -> Repair {
-        // Reading ahead would run an external scanner out of turn: it keeps
-        // state, and it can read tokens of no length and tokens at the end.
-        if language.lex_fn.is_none() || language.external_scanner.scan.is_some() {
+        // A scanner that cannot save its state must not run ahead. Its token
+        // without length belongs to the text after it, which is still unread.
+        let fixed_scanner = self
+            .lexer
+            .as_ref()
+            .and_then(|lexer| lexer.external.as_ref())
+            .is_some_and(|external| external.committed.is_none());
+        if language.lex_fn.is_none()
+            || fixed_scanner
+            || (end == position && position < self.source_len())
+        {
             return if end > position {
                 Repair::Skip
             } else {
@@ -485,6 +497,7 @@ impl Parser {
         let state = self.stack.last().map_or(0, |entry| entry.state);
         let length = self
             .try_lex(language, state, position, steps)?
+            .filter(|token| token.length > 0)
             .map_or_else(|| self.unreadable_width(position), |token| token.length);
         Ok(position + length.max(1))
     }
@@ -673,6 +686,28 @@ impl Parser {
     fn advance(
         &mut self,
         language: &TSLanguage,
+        trial: Trial,
+        from: (usize, Point),
+        limit: usize,
+        steps: &mut usize,
+    ) -> Advance {
+        // A scanner reads each trial from the state it has now.
+        let scanned = self.external_state().cloned();
+        let read = self.read_on(language, trial, from, limit, steps);
+        if let Some(state) = self.external_state() {
+            *state = scanned.unwrap_or_default();
+        }
+        read
+    }
+
+    /// What the external scanner has kept of the text before.
+    fn external_state(&mut self) -> Option<&mut Vec<u8>> {
+        self.lexer.as_mut()?.external.as_mut()?.committed.as_mut()
+    }
+
+    fn read_on(
+        &mut self,
+        language: &TSLanguage,
         mut trial: Trial,
         (position, point): (usize, Point),
         limit: usize,
@@ -692,10 +727,17 @@ impl Parser {
                 break;
             }
             *steps -= 1;
-            let (symbol, length) = if read.position >= self.source_len() {
+            let at_end = read.position >= self.source_len();
+            // A scanner can still close open parts at the end.
+            let (symbol, length) = if at_end && language.external_scanner.scan.is_none() {
                 (language.eof_symbol, 0)
             } else {
-                match self.try_lex(language, state, read.position, steps) {
+                let found = self.try_lex(language, state, read.position, steps);
+                if let Ok(Some(token)) = &found {
+                    // Only this trial sees the new state.
+                    self.commit_external_state(token);
+                }
+                match found {
                     Ok(Some(token)) if token.is_extra => {
                         let end = read.position + token.length;
                         read.point = self.point_after(read.point, read.position, end);
@@ -703,6 +745,7 @@ impl Parser {
                         continue;
                     }
                     Ok(Some(token)) => (token.symbol, token.length),
+                    Ok(None) if at_end => (language.eof_symbol, 0),
                     Ok(None) | Err(BrokenLexer) => break,
                 }
             };
