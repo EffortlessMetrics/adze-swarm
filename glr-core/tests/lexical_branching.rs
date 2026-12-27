@@ -375,3 +375,100 @@ fn random_grammars_match_one_stack_at_a_time() {
     // One token for all stacks loses parses in 24 of these inputs.
     assert!(compared > 1_000, "{compared}");
 }
+
+/// Parse `aba` repeated `items` times. Each item reads its last `a` as `a`, or
+/// as `L`, which takes all the items after it too.
+fn parse_items(items: usize) -> Result<Forest, String> {
+    let table = table(
+        &["a", "b", "L"],
+        &[
+            ("S", &["I"]),
+            ("S", &["S", "I"]),
+            ("I", &["P", "b", "a"]),
+            ("I", &["Q", "b", "L"]),
+            ("P", &["a"]),
+            ("Q", &["a"]),
+        ],
+    );
+    let lexer = Lexer::new(&table);
+    let mut tokens = table.grammar.tokens.iter();
+    let long = tokens.find(|(_, token)| token.name == "L").unwrap().0;
+    let long = u32::from(long.0);
+    Driver::new(&table)
+        .parse_streaming(
+            &"aba".repeat(items),
+            |input: &str, at: usize, mode: LexMode| {
+                let expects = &lexer.modes[&mode.lex_state];
+                if at % 3 == 2 && expects.iter().any(|(_, kind)| *kind == long) {
+                    return Some(NextToken {
+                        kind: long,
+                        start: at as u32,
+                        end: input.len() as u32,
+                    });
+                }
+                lexer.next(input, at, mode)
+            },
+            None::<fn(&str, usize, &[bool], LexMode) -> Option<NextToken>>,
+        )
+        .map_err(|error| error.to_string())
+}
+
+#[test]
+fn stacks_that_wait_at_one_position_count_once() {
+    assert_eq!(show(&parse_items(4).unwrap()).len(), 5);
+    // More tokens end at the end of the input than stacks may be active.
+    let forest = parse_items(Driver::MAX_ACTIVE_STACKS + 100).unwrap();
+    assert_eq!(forest.view().roots().len(), 1);
+}
+
+/// A lexer may offer a token that its stack cannot use. No stack reads it if
+/// the scanner has a better one, so it must not be the token that goes first.
+#[test]
+fn a_token_that_no_stack_reads_never_goes_first() {
+    let mut grammar = GrammarBuilder::new("unread")
+        .token("p", "p")
+        .token("c", "c")
+        .token("n", "n")
+        .token("k", "k")
+        .external("m")
+        .rule("S", vec!["P", "c", "m"])
+        .rule("S", vec!["Q", "c", "n"])
+        .rule("S", vec!["Q", "c", "k"])
+        .rule("P", vec!["p"])
+        .rule("Q", vec!["p"])
+        .start("S")
+        .build();
+    let sets = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+    let table = build_lr1_automaton(&grammar, &sets).unwrap();
+    let kind = |name: &str| {
+        let mut tokens = table.grammar.tokens.iter();
+        let token = tokens.find(|(_, token)| token.name == name);
+        let id = token.map_or_else(|| table.grammar.externals[0].symbol_id, |(id, _)| *id);
+        u32::from(id.0)
+    };
+    let (p, c, n, k, m) = (kind("p"), kind("c"), kind("n"), kind("k"), kind("m"));
+    assert!(n < k);
+    let eof = u32::from(table.eof_symbol.0);
+    let token = |kind, at: usize, length: usize| {
+        let (start, end) = (at as u32, (at + length) as u32);
+        Some(NextToken { kind, start, end })
+    };
+    let forest = Driver::new(&table)
+        .parse_streaming(
+            "pcx",
+            |_: &str, at: usize, mode: LexMode| match at {
+                0 => token(p, at, 1),
+                1 => token(c, at, 1),
+                2 if mode.external_lex_state != 0 => token(n, at, 1),
+                2 => token(k, at, 1),
+                _ => token(eof, at, 0),
+            },
+            Some(|_: &str, at: usize, valid: &[bool], _: LexMode| {
+                (at == 2 && valid == [true])
+                    .then(|| token(m, at, 1))
+                    .flatten()
+            }),
+        )
+        .unwrap();
+    assert_eq!(show(&forest).len(), 2);
+}

@@ -5,7 +5,7 @@ use crate::lexical_commitment::{CandidateOrigin, TokenCandidate, select_global_l
 use crate::parse_forest::{ERROR_SYMBOL, ParseForest};
 use crate::{Action, ParseTable, RuleId, StateId, SymbolId};
 use smallvec::SmallVec;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::OnceLock;
 
 mod graph;
@@ -355,6 +355,14 @@ impl GlrState {
         );
         Ok(forest)
     }
+}
+
+/// Stacks that wait for the others to reach their position.
+struct Parked {
+    heads: Vec<Head>,
+    /// Vertices from before this may belong to other stacks as well. Joining
+    /// copies such a vertex once and then extends the copy in place.
+    mark: Mark,
 }
 
 /// Insertion is speculative until the real lookahead shifts. A retry
@@ -739,41 +747,27 @@ impl<'t> Driver<'t> {
         let mut checkpoint: Option<InsertionCheckpoint> = None;
         // Stacks at other positions. An empty token after padding moves only
         // the stacks that take it. The stacks furthest behind always go next.
-        let mut ahead: Vec<(usize, Head)> = Vec::new();
+        let mut ahead: BTreeMap<usize, Parked> = BTreeMap::new();
         // Stacks that could not use their own token here, with the first such
         // token. Recovery sees all of them if no other token fits either.
         let mut rejected: Option<(crate::ts_lexer::NextToken, Vec<Head>)> = None;
 
         // Main parse loop - lex at each position based on active stacks
         while pos <= input.len() && !(state.heads.is_empty() && ahead.is_empty()) {
-            if let Some(first) = ahead.iter().map(|(at, _)| *at).min()
+            if let Some(first) = ahead.keys().next().copied()
                 && (first <= pos || state.heads.is_empty())
             {
+                let heads = std::mem::take(&mut state.heads);
+                self.park(&mut state, &mut ahead, pos, &heads)?;
                 if first != pos {
-                    ahead.extend(state.heads.drain(..).map(|head| (pos, head)));
                     pos = first;
                     zero_width_shifts = 0;
                     inserts_at_pos = 0;
                     rejected = None;
                 }
-                let (here, later): (Vec<_>, Vec<_>) =
-                    ahead.into_iter().partition(|(at, _)| *at == pos);
-                ahead = later;
-                // Different tokens can lead stacks to one state again.
-                let heads = std::mem::take(&mut state.heads);
-                let mark = state.graph.mark(&state.forest);
-                let mut joined = Vec::with_capacity(heads.len() + here.len());
-                for head in heads.iter().chain(here.iter().map(|(_, head)| head)) {
-                    self.advance(
-                        &mut state,
-                        &mut joined,
-                        mark,
-                        (head, Arrival::Unchanged),
-                        pos,
-                        "joining stacks that read different tokens",
-                    )?;
+                if let Some(parked) = ahead.remove(&pos) {
+                    state.heads = parked.heads;
                 }
-                state.heads = joined;
             }
             self.last_token_end = pos;
             let mut branch_posts: std::collections::HashMap<
@@ -930,24 +924,15 @@ impl<'t> Driver<'t> {
                             _ => waiting.push(head),
                         }
                     }
-                    candidates = vec![(token, true)];
                 }
 
-                let token_candidates: Vec<TokenCandidate> = candidates
-                    .iter()
-                    .map(|&(token, external)| candidate(token, external))
-                    .collect();
-                let first =
-                    select_global_lexical_candidate(self.tables, &token_candidates, &tops)?.token;
-
                 // Each stack reads exactly the token of its own mode (#928).
-                // Stacks with another token than the first wait their turn.
-                let same =
-                    token_candidates.len() == 1 && by_mode.iter().all(|(_, own)| !own.is_empty());
-                if zero_width.is_none() && !same {
-                    let mut own_tokens: SmallVec<
-                        [(crate::LexMode, crate::ts_lexer::NextToken); 2],
-                    > = SmallVec::new();
+                let mut own_tokens: SmallVec<[Option<TokenCandidate>; 4]> = SmallVec::new();
+                let first = if zero_width.is_some() {
+                    zero_width
+                } else {
+                    let mut own_by_mode: SmallVec<[(crate::LexMode, TokenCandidate); 2]> =
+                        SmallVec::new();
                     for (mode, own) in &by_mode {
                         let users: Vec<_> = tops
                             .iter()
@@ -955,21 +940,43 @@ impl<'t> Driver<'t> {
                             .filter(|&top| self.tables.lex_mode(top) == *mode)
                             .collect();
                         if !own.is_empty() {
-                            let own = select_global_lexical_candidate(self.tables, own, &users)?;
-                            own_tokens.push((*mode, own.token));
+                            let best = select_global_lexical_candidate(self.tables, own, &users)?;
+                            let best = own.iter().find(|known| known.token == best.token);
+                            own_by_mode.extend(best.map(|own| (*mode, *own)));
                         }
                     }
+                    own_tokens.extend(tops.iter().enumerate().map(|(idx, &top)| {
+                        let scanned = branch_posts.get(&idx);
+                        scanned
+                            .map(|(token, _)| candidate(*token, true))
+                            .or_else(|| {
+                                let mode = self.tables.lex_mode(top);
+                                let mut known = own_by_mode.iter();
+                                known.find(|(known, _)| *known == mode).map(|(_, own)| *own)
+                            })
+                    }));
+                    // Only a token that some stack reads can go first. The
+                    // others would leave every stack waiting.
+                    let mut distinct: Vec<TokenCandidate> = Vec::new();
+                    for own in own_tokens.iter().flatten() {
+                        if !distinct.contains(own) {
+                            distinct.push(*own);
+                        }
+                    }
+                    Some(select_global_lexical_candidate(self.tables, &distinct, &tops)?.token)
+                };
+                let first = first.ok_or_else(|| GlrError::Lex("no token was read".into()))?;
+
+                // Stacks with another token than the first wait their turn.
+                if own_tokens
+                    .iter()
+                    .any(|own| own.is_none_or(|own| own.token != first))
+                {
                     let heads = std::mem::take(&mut state.heads);
                     let posts = std::mem::take(&mut branch_posts);
-                    for (idx, (head, &top)) in heads.into_iter().zip(&tops).enumerate() {
-                        let post = posts.get(&idx);
-                        let mode = self.tables.lex_mode(top);
-                        let own = post.map(|(token, _)| *token).or_else(|| {
-                            let known = own_tokens.iter().find(|(known, _)| *known == mode);
-                            known.map(|&(_, token)| token)
-                        });
+                    for (idx, (head, own)) in heads.into_iter().zip(own_tokens).enumerate() {
                         match own {
-                            Some(own) if own == first => {}
+                            Some(own) if own.token == first => {}
                             Some(_) => {
                                 waiting.push(head);
                                 continue;
@@ -982,7 +989,7 @@ impl<'t> Driver<'t> {
                                 continue;
                             }
                         }
-                        if let Some(post) = post {
+                        if let Some(post) = posts.get(&idx) {
                             branch_posts.insert(state.heads.len(), post.clone());
                         }
                         state.heads.push(head);
@@ -1171,7 +1178,7 @@ impl<'t> Driver<'t> {
                 state.heads = next;
                 state.shifted_tokens += 1;
                 rejected = None;
-                if state.heads.len() + waiting.len() + ahead.len() > Self::MAX_ACTIVE_STACKS {
+                if state.heads.len() + waiting.len() > Self::MAX_ACTIVE_STACKS {
                     return Err(self.refuse_stacks(
                         pos,
                         Self::MAX_ACTIVE_STACKS,
@@ -1179,7 +1186,8 @@ impl<'t> Driver<'t> {
                     ));
                 }
                 if token_end > pos && !waiting.is_empty() {
-                    ahead.extend(state.heads.drain(..).map(|head| (token_end, head)));
+                    let heads = std::mem::take(&mut state.heads);
+                    self.park(&mut state, &mut ahead, token_end, &heads)?;
                     // The others still have to read what the scanner skipped.
                     state.heads = waiting;
                     checkpoint = None;
@@ -1283,6 +1291,40 @@ impl<'t> Driver<'t> {
             return Err(self.refuse_stacks(checkpoint, Self::MAX_ACTIVE_STACKS, context));
         }
         self.retain_links(state, joined, checkpoint, context)
+    }
+
+    /// Set stacks aside until the parser reaches `at`. Different tokens can
+    /// lead stacks to one state there, and those join at once. So the limit
+    /// counts each configuration of a position once.
+    fn park(
+        &mut self,
+        state: &mut GlrState,
+        ahead: &mut BTreeMap<usize, Parked>,
+        at: usize,
+        heads: &[Head],
+    ) -> Result<(), GlrError> {
+        if heads.is_empty() {
+            return Ok(());
+        }
+        let parked = ahead.entry(at).or_insert_with(|| Parked {
+            heads: Vec::new(),
+            mark: state.graph.mark(&state.forest),
+        });
+        for head in heads {
+            let known = parked.heads.len();
+            self.advance(
+                state,
+                &mut parked.heads,
+                parked.mark,
+                (head, Arrival::Unchanged),
+                at,
+                "joining stacks that read different tokens",
+            )?;
+            if parked.heads.len() > known {
+                parked.mark = state.graph.mark(&state.forest);
+            }
+        }
+        Ok(())
     }
 
     /// Reduce on `symbol`, then shift or accept it on every head. Returns the
