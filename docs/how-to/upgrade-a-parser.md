@@ -200,6 +200,12 @@ let flag = Arc::new(AtomicBool::new(false));
 parser.set_cancellation_flag(Some(Arc::clone(&flag)));
 ```
 
+#### Fields of an incremental forest node
+
+`adze::glr_incremental::ForestNode` now implements `Drop`. Code that moves a
+field out of an owned node, such as `let alternatives = node.alternatives;`,
+no longer compiles. Clone the field, or use `std::mem::take` on `alternatives`.
+
 #### JSON tree helpers
 
 In `adze::serialization`, `tree_to_json`, `node_to_json` and

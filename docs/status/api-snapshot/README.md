@@ -53,7 +53,8 @@ targets and unselected feature combinations need their own comparisons.
 In `packages.PACKAGE.items`, a comma-separated key lists every selection
 exposing an identical row. A row records the present and desired class,
 owner and matched rule, followed by the item path and compiler facts.
-`item_count` counts rows for that selection. An alias and its local
+The command prints the row count for each selection. The file leaves the
+counts out, so two changes that each add an item merge correctly. An alias and its local
 definition have separate rows. A local trait implementation can appear
 under both a trait and a type. Hidden markers on individual declarations
 and implementations describe the compiler attribute at that location.
@@ -198,10 +199,13 @@ An all-features run is not a substitute for these per-profile snapshots.
 
 Install the [pinned nightly](#check-a-profile) and run `just check-api`
 from the repository root. To run the checks without Just, run these
-commands in order and check both exit codes.
+commands in order and check each exit code. The merge queue runs the same
+recipe, so a pull request that changes the public API without updating these
+files doesn't land.
 
 ```sh
 cargo run --locked -q -p xtask -- api-snapshot --all-profiles --check
+cargo run --locked -q -p xtask -- api-inventory --check
 cargo check --locked -p adze --lib --no-default-features
 ```
 
@@ -212,7 +216,9 @@ an extraction error. The command exits unsuccessfully if the classification
 or any profile fails. Review the listed checks and the individual errors
 above the summary.
 
-The second command compiles the compatibility module used when the
+The second command compares the [release index](#check-release-packages).
+
+The third command compiles the compatibility module used when the
 runtime has no backend features. Checking the library alone matters
 because test dependencies can enable `pure-rust`. This build check adds
 no snapshot or support tier. Applications that use generated grammars

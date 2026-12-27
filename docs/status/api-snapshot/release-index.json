@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "compiler": "rustc 1.102.0-nightly (3ef0c22cd 2026-11-11)",
   "host": "x86_64-unknown-linux-gnu",
   "rustdoc_format": 61,
@@ -51,8 +51,7 @@
           "effective_features": [
             "default",
             "pure-rust"
-          ],
-          "item_count": 2945
+          ]
         },
         "document-query": {
           "args": [
@@ -68,8 +67,7 @@
             "serde_json",
             "serialization",
             "ts-compat"
-          ],
-          "item_count": 3350
+          ]
         },
         "native-glr": {
           "args": [
@@ -80,8 +78,7 @@
             "default",
             "glr",
             "pure-rust"
-          ],
-          "item_count": 3056
+          ]
         },
         "serialization": {
           "args": [
@@ -94,8 +91,7 @@
             "serde",
             "serde_json",
             "serialization"
-          ],
-          "item_count": 3055
+          ]
         },
         "tree-sitter-c2rust": {
           "args": [
@@ -106,8 +102,7 @@
           "effective_features": [
             "tree-sitter-c2rust",
             "tree-sitter-runtime-c2rust"
-          ],
-          "item_count": 1733
+          ]
         },
         "tree-sitter-standard": {
           "args": [
@@ -117,8 +112,7 @@
           ],
           "effective_features": [
             "tree-sitter-standard"
-          ],
-          "item_count": 1733
+          ]
         },
         "ts-compat": {
           "args": [
@@ -130,8 +124,7 @@
             "pure-rust",
             "serde_json",
             "ts-compat"
-          ],
-          "item_count": 3090
+          ]
         }
       },
       "items": {
@@ -1137,6 +1130,7 @@
           "experimental -> not-public #897 (adze::glr_incremental) | impl adze::glr_incremental::Edit {\"trait\":{\"path\":\"core::fmt::Debug\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze::glr_incremental::Edit\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
           "experimental -> not-public #897 (adze::glr_incremental) | impl adze::glr_incremental::ForestNode {\"trait\":{\"path\":\"core::clone::Clone\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze::glr_incremental::ForestNode\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
           "experimental -> not-public #897 (adze::glr_incremental) | impl adze::glr_incremental::ForestNode {\"trait\":{\"path\":\"core::fmt::Debug\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze::glr_incremental::ForestNode\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
+          "experimental -> not-public #897 (adze::glr_incremental) | impl adze::glr_incremental::ForestNode {\"trait\":{\"path\":\"core::ops::drop::Drop\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze::glr_incremental::ForestNode\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
           "experimental -> not-public #897 (adze::glr_incremental) | impl adze::glr_incremental::ForkAlternative {\"trait\":{\"path\":\"core::clone::Clone\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze::glr_incremental::ForkAlternative\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
           "experimental -> not-public #897 (adze::glr_incremental) | impl adze::glr_incremental::ForkAlternative {\"trait\":{\"path\":\"core::fmt::Debug\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze::glr_incremental::ForkAlternative\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
           "experimental -> not-public #897 (adze::glr_incremental) | impl adze::glr_incremental::GLREdit {\"trait\":{\"path\":\"core::clone::Clone\",\"args\":null},\"for\":{\"resolved_path\":{\"path\":\"adze::glr_incremental::GLREdit\",\"args\":null}},\"generics\":{\"params\":[],\"where_predicates\":[]},\"negative\":false,\"unsafe\":false,\"bindings\":{}}",
@@ -3643,8 +3637,7 @@
           "args": [],
           "effective_features": [
             "default"
-          ],
-          "item_count": 215
+          ]
         }
       },
       "items": {
@@ -3900,8 +3893,7 @@
       "selections": {
         "default": {
           "args": [],
-          "effective_features": [],
-          "item_count": 56
+          "effective_features": []
         }
       },
       "items": {
@@ -3986,8 +3978,7 @@
           "args": [],
           "effective_features": [
             "default"
-          ],
-          "item_count": 7
+          ]
         }
       },
       "items": {
@@ -4038,8 +4029,7 @@
           "args": [],
           "effective_features": [
             "default"
-          ],
-          "item_count": 817
+          ]
         }
       },
       "items": {
@@ -4885,8 +4875,7 @@
           "args": [],
           "effective_features": [
             "default"
-          ],
-          "item_count": 660
+          ]
         }
       },
       "items": {
@@ -5575,8 +5564,7 @@
           "args": [],
           "effective_features": [
             "default"
-          ],
-          "item_count": 20
+          ]
         }
       },
       "items": {
@@ -5622,8 +5610,7 @@
       "selections": {
         "default": {
           "args": [],
-          "effective_features": [],
-          "item_count": 15
+          "effective_features": []
         },
         "pure-rust": {
           "args": [
@@ -5632,8 +5619,7 @@
           ],
           "effective_features": [
             "pure-rust"
-          ],
-          "item_count": 15
+          ]
         }
       },
       "items": {
@@ -5674,8 +5660,7 @@
       "selections": {
         "default": {
           "args": [],
-          "effective_features": [],
-          "item_count": 128
+          "effective_features": []
         }
       },
       "items": {
@@ -5840,8 +5825,7 @@
           "effective_features": [
             "default",
             "tree-sitter-c2rust"
-          ],
-          "item_count": 580
+          ]
         }
       },
       "items": {
@@ -6460,8 +6444,7 @@
             "cli",
             "default",
             "pure_rust_parsers"
-          ],
-          "item_count": 307
+          ]
         }
       },
       "items": {

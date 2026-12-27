@@ -4,14 +4,19 @@ generation = 1
 source_issue = "issue:1072"
 design_reference = "ADZE-SPEC-0010#shared-language-schema"
 change_class = "behavior_change"
-claim_boundary = "Compare each documented runtime feature profile against its own baseline with a single read-only invocation. Run the offline API tool controls in the contributor checks."
-non_goals = ["No change to runtime or extractor behavior, snapshot content, support tiers, compatibility guarantees or release authorization."]
+claim_boundary = "Compare each documented runtime feature profile against its own baseline with a single read-only invocation. Compare the release API inventory in the same recipe and run that recipe in the merge queue. Run the offline API tool controls in the contributor checks."
+non_goals = ["No change to runtime behavior, item extraction or documented snapshot content, and no change to support tiers, compatibility guarantees or release authorization."]
 return_conditions = ["Recheck the profile set, argument conflicts, write protection, independent compiler selections and failure summary when the profile inventory or CLI changes."]
 owned_seams = ["xtask/tests/api_snapshot.rs"]
 shared_seams = [
     "xtask/src/api_snapshot.rs",
     "xtask/src/main.rs",
     "justfile",
+    ".github/workflows/em-ci-routed-rust.yml",
+    "policy/ci-lane-whitelist.toml",
+    "xtask/src/release_api.rs",
+    "docs/status/api-snapshot/release-index.json",
+    "docs/how-to/upgrade-a-parser.md",
     "CONTRIBUTING.md",
     "docs/status/api-snapshot/README.md",
     "docs/status/API_STABILITY.md",
@@ -22,7 +27,6 @@ forbidden_seams = [
     "tool/src",
     "docs/status/SUPPORT_TIERS.md",
     "policy/release-graph.toml",
-    ".github/workflows",
 ]
 
 [[requirement_delta]]

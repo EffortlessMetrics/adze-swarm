@@ -38,9 +38,10 @@ check-fast:
 check-book:
     python3 -B scripts/check_book.py
 
-# Classify the facade, compare the six API snapshots and compile the runtime without backend features
+# Classify the facade, compare the six API snapshots and the release inventory, and compile the runtime without backend features
 check-api:
     cargo run --locked -q -p xtask -- api-snapshot --all-profiles --check
+    cargo run --locked -q -p xtask -- api-inventory --check
     cargo check --locked -p adze --lib --no-default-features
 
 # Check contributor tools, book navigation, lint results and package preview
