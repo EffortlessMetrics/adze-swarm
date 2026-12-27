@@ -1,0 +1,31 @@
+schema_version = "2.0"
+id = "adze.slice.1067.parse-crate-root.v1"
+generation = 1
+source_issue = "issue:1067"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "adze parse compiles a src/lib.rs file with a public grammar module as the root of its own library, so that its modules can use crate paths. Any other file is compiled as a module, as before. The library is removed from the shared build directory after the parse. An unresolved import names the difference from the author's crate."
+non_goals = ["No use of the author's manifest, features or other dependencies. No change to output formats, dependency reuse, cache admission or support tiers."]
+return_conditions = ["Rerun the crate root test when the runner manifest, its generated program or grammar module selection changes."]
+owned_seams = ["cli/tests/parse_crate_root.rs"]
+shared_seams = [
+    "cli/src/main.rs",
+    "cli/src/static_grammar.rs",
+    "cli/src/generated_runner_argv_tests.rs",
+    "cli/README.md",
+    "CHANGELOG.md",
+]
+forbidden_seams = ["tool/src", "macro/src", "runtime/src", "tablegen/src", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

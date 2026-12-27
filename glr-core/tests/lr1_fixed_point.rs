@@ -125,7 +125,7 @@ fn compare(g: &Grammar, start: u16, eof: u16, augmented: bool) {
             }
         }
         index += 1;
-        assert!(sets.len() < 150, "bound the reference fixture");
+        assert!(sets.len() < 400, "bound the reference fixture");
     }
 
     let actual = if augmented {
@@ -192,6 +192,55 @@ fn test_lr1_recursive_nullable_external_and_shared_rules_agree_with_reference() 
         add(&mut g, 44, vec![nt(10)]);
         compare(&g, 44, 99, true);
     }
+}
+
+#[test]
+fn test_lr1_generated_grammars_agree_with_reference() {
+    // A fixed sequence of small grammars with recursion, empty alternatives,
+    // unproductive rules and lookaheads that arrive along several paths.
+    let mut state = 0x2545_f491_u32;
+    let mut below = |limit: u32| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        ((state >> 16) % limit) as u16
+    };
+    for _ in 0..150 {
+        let mut g = base();
+        for lhs in 10..14 {
+            for _ in 0..=below(2) {
+                let rhs = (0..below(4))
+                    .map(|_| match below(10) {
+                        0..=4 => nt(10 + below(4)),
+                        9 => External(SymbolId(90)),
+                        _ => term(1 + below(3)),
+                    })
+                    .collect();
+                add(&mut g, lhs, rhs);
+            }
+        }
+        compare(&g, 10, 0, false);
+        add(&mut g, 44, vec![nt(10)]);
+        compare(&g, 44, 99, true);
+    }
+}
+
+#[test]
+fn test_lr1_many_lookaheads_agree_with_reference() {
+    let mut g = base();
+    for id in 100..240 {
+        let mut token = g.tokens[&SymbolId(1)].clone();
+        token.name = format!("t{id}");
+        g.tokens.insert(SymbolId(id), token);
+        // Each token follows the same nonterminal, in one or both contexts.
+        add(&mut g, 12, vec![nt(11), term(id)]);
+        if id % 3 == 0 {
+            add(&mut g, 13, vec![nt(11), term(id)]);
+        }
+    }
+    add(&mut g, 10, vec![term(1), nt(12)]);
+    add(&mut g, 10, vec![term(2), nt(13)]);
+    add(&mut g, 11, vec![term(3)]);
+    add(&mut g, 11, vec![]);
+    compare(&g, 10, 0, false);
 }
 
 #[test]
