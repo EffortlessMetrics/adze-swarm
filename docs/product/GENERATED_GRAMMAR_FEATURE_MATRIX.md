@@ -132,13 +132,48 @@ downstream controls with `pure-rust` and `glr`. The sparse-ID case supplies
 token boundaries. Scanner callbacks and branch-local state remain Experimental
 under [#931](https://github.com/EffortlessMetrics/adze-swarm/issues/931).
 
+## Selected annotation diagnostics
+
+The compiler checks the following five errors through the real grammar
+attribute. The [UI cases](../../macro/tests/ui.rs) compare both the diagnostic
+and the marked source text. The fixtures import `adze_macro` directly
+because these errors must stop expansion before the runtime is needed.
+
+| Input | Required result |
+| --- | --- |
+| Grammar on a struct | Require a module at the struct declaration. |
+| Grammar module without a root | Require a type marked `#[adze::language]`. |
+| Two root attributes on one enum | Point to the second attribute and tell the author to remove it. |
+| A struct and an enum marked as roots | Name both declarations and point to the second annotation. |
+| `transform` and `try_transform` on the same field | Identify the conflicting transforms on that leaf. |
+
+The [build test](../../tool/tests/undeclared_type_location.rs) repeats the
+same-type error for a struct and an enum. It checks the file, line and
+column, verifies that a rejected edit leaves the parser unchanged, then
+repairs the grammar and requires a new parser. The [corrected
+grammar](../../macro/tests/ui/valid_grammar_simple.rs) compiles with the
+runtime and native generator. Both typed parse and document extraction
+return `Decision::Go` for `go` and `Decision::Stop` for `stop`. The
+typed parser rejects `go!`.
+
+```bash
+cargo test --locked -p adze-macro --test ui --test pattern_leaf_native -- --nocapture
+cargo test --locked -p adze-tool --test undeclared_type_location -- a_second_language_annotation_on_one_type_stops_generation_at_that_attribute --exact
+```
+
+The first command runs one UI suite and one downstream consumer with
+21 native tests. The second selects the single edit and repair test.
+Both targets also run in Supported Proof. The separate IR check for
+an unresolved declared start remains in `normalization_start_admission`
+and `compiler_identity_v1` under #1426. These cases cover the listed
+mistakes only.
+
 ## Gap and blocked rows (not supported claims)
 
 | Construct | Status | Evidence / blocker |
 | --- | --- | --- |
 | General field and alias cardinality in the node schema | Open under #863 | The rows above cover a leaf `RepeatOne` and one explicit IR sequence with a following alias. Check each additional owner, alternative and nested carrier against its own generated schema and projected children before relying on it. |
 | Numeric transform overflow | Proved via fallible transforms row | Digit strings beyond `i32` range return a structured `ConversionFailed` diagnostic when the leaf uses `try_transform`; unwrapping `transform` closures remain the caller's responsibility. |
-| Invalid annotation diagnostics | Gap (partial: unresolved declared-start refusal landed in #1426) | Unresolved declared starts are refused with bounded diagnostics (4 `normalization_start_admission` + 7 `compiler_identity_v1` tests via `cargo test -p adze-ir -p adze-glr-core --test compiler_identity_v1 --test normalization_start_admission`); the trybuild-style proof for broader invalid annotation combinations is still not wired as a blocking harness. |
 | External scanner callbacks | Excluded from the 0.10 core contract (#931) | See [external tokens in generated tables](#external-tokens-in-generated-tables) for the boundary between emitted tables and scanner execution. |
 | Hidden and inline rules, supertypes | Gap | The nullable controls above cover empty roots only. |
 

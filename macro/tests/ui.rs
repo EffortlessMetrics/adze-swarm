@@ -1,15 +1,16 @@
-//! Compile-fail tests for adze macros
-//!
-//! These tests ensure that invalid grammar definitions produce
-//! helpful error messages at compile time.
-
+//! Compile the actual attribute macro. Invalid grammars must stop before
+//! expansion needs a runtime. The corrected grammar goes through runtime
+//! and tool in the existing pattern_leaf_native consumer.
 #[test]
-#[ignore = "UI test infrastructure needs adze crate dependency configuration in trybuild environment"]
-fn ui() {
+fn invalid_grammar_annotations() {
     let t = trybuild::TestCases::new();
-
-    // Tests for invalid grammar definitions
-    t.compile_fail("tests/ui/invalid_grammar_*.rs");
-    // TODO: Re-enable valid grammar tests once macros stabilize
-    // t.pass("tests/ui/valid_grammar_*.rs");
+    for case in [
+        "invalid_grammar_missing_start",
+        "invalid_grammar_non_module",
+        "invalid_grammar_repeated_root",
+        "invalid_grammar_second_root",
+        "invalid_grammar_conflicting_transforms",
+    ] {
+        t.compile_fail(format!("tests/ui/{case}.rs"));
+    }
 }

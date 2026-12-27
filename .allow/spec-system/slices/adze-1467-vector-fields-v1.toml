@@ -9,7 +9,6 @@ non_goals = ["No dynamic engine override, nullable element promotion, arbitrary 
 return_conditions = ["Recheck list spans, selected values, diagnostic tails and first stalls when the grammar, field projection revision, generated extractors or dispatch rules change."]
 owned_seams = [
     "example/src/csv_list.rs",
-    "macro/tests/pattern_leaf_native.rs",
     "macro/tests/fixtures/pattern_leaf_native/build.rs",
     "macro/tests/fixtures/pattern_leaf_native/lib.rs",
     "runtime/src/document/runtime_metadata.rs",
@@ -27,6 +26,7 @@ owned_seams = [
     "tool/src/snapshots/adze_tool__tests__spanned_in_vec.snap",
 ]
 shared_seams = [
+    "macro/tests/pattern_leaf_native.rs",
     "common/src/lib.rs",
     "runtime/src/document/tree_builder.rs",
     "runtime/src/document/typed_conversion.rs",

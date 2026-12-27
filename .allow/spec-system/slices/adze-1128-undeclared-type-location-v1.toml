@@ -9,10 +9,10 @@ non_goals = ["No change to accepted grammars, generated symbols, importer valida
 return_conditions = ["Rerun the starter, configuration sample and installed-starter break controls when changing grammar expansion, declaration lookup or source attribution."]
 owned_seams = [
     "grammars/test-vec-wrapper/tests/text_capture.rs",
-    "tool/tests/undeclared_type_location.rs",
     "samples/config-dsl/tests/support/edit_debug_contract.rs",
 ]
 shared_seams = [
+    "tool/tests/undeclared_type_location.rs",
     "Cargo.lock",
     "tool/Cargo.toml",
     "example/Cargo.lock",

@@ -32,6 +32,57 @@ pub mod grammar {
 "#;
 
 #[test]
+fn a_second_language_annotation_on_one_type_stops_generation_at_that_attribute()
+-> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("policy λ.rs");
+    let out = dir.path().join("output");
+    for ty in [
+        "struct Decision { #[adze::leaf(text = \"go\")] token: () }",
+        "enum Decision { #[adze::leaf(text = \"go\")] Go }",
+    ] {
+        let source = format!(
+            "#[adze::grammar(\"policy\")]\npub mod grammar {{\n    #[adze::language]\n    pub {ty}\n}}\n"
+        );
+        fs::write(&root, &source)?;
+        let built = build_parser_for_crate(&root, options(&out))?;
+        let [parser] = built.as_slice() else {
+            anyhow::bail!("expected one parser for {ty}")
+        };
+        let original = fs::read(&parser.parser_path)?;
+        assert!(!original.is_empty());
+        // Changing the literal makes an accidental rewrite observable.
+        let broken = source.replace("go", "stop").replace(
+            "    pub ",
+            "    #[derive(Debug)]\n    #[adze::language]\n    pub ",
+        );
+        fs::write(&root, &broken)?;
+        let Err(error) = build_parser_for_crate(&root, options(&out)) else {
+            anyhow::bail!("a second root annotation generated a parser for {ty}");
+        };
+        let message = format!("{error:#}");
+        for part in [
+            format!("{}:5:5:", root.display()),
+            "duplicate".into(),
+            "#[adze::language]".into(),
+            "Decision".into(),
+            "remove".into(),
+        ] {
+            assert!(message.contains(&part), "missing {part} in {message}");
+        }
+        let error = adze_tool::generate_grammars(&root).unwrap_err();
+        assert!(error.to_string().contains("duplicate"), "{error}");
+        assert_eq!(fs::read(&parser.parser_path)?, original);
+
+        fs::write(&root, source.replace("go", "stop"))?;
+        let repaired = build_parser_for_crate(&root, options(&out))?;
+        assert_eq!(repaired.len(), 1);
+        assert_ne!(fs::read(&repaired[0].parser_path)?, original);
+    }
+    Ok(())
+}
+
+#[test]
 fn legacy_text_capture_still_requires_a_pattern_matcher() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("rules λ.rs");

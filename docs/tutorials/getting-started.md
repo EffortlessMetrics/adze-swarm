@@ -235,7 +235,8 @@ through these choices.
 
 - **Generation reports a duplicate language root.** Leave `#[adze::language]`
   on the return type only. In `services` that is `Services`. Remove the
-  attribute from `Service` and rerun `cargo test --lib`.
+  attribute from `Service`. If the same type has two root annotations,
+  remove the second one. Rerun `cargo test --lib`.
 - **Generation rejects a regular expression.** Find the token and pattern
   in the [lexer error](../reference/diagnostics-and-recovery.md#lexer-errors-during-generation).
   Use a supported character class or split the shape into smaller tokens.

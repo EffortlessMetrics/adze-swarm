@@ -1137,38 +1137,40 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
         )
     })?;
 
-    let mut language_roots: Vec<(&Ident, &Attribute)> = Vec::new();
+    let mut root = None;
     for item in &new_contents {
         let (ident, attrs) = match item {
             Item::Enum(ItemEnum { ident, attrs, .. })
             | Item::Struct(ItemStruct { ident, attrs, .. }) => (ident, attrs),
             _ => continue,
         };
-        if let Some(language) = attrs
+        for language in attrs
             .iter()
-            .find(|attr| attr.path() == &syn::parse_quote!(adze::language))
+            .filter(|attr| attr.path() == &syn::parse_quote!(adze::language))
         {
-            language_roots.push((ident, language));
+            if let Some(first) = root {
+                let message = if first == ident {
+                    format!(
+                        "duplicate `#[adze::language]` on `{ident}`. Keep the first attribute and remove this one"
+                    )
+                } else {
+                    format!(
+                        "duplicate `#[adze::language]` on `{ident}`; `{first}` is already the grammar root. Annotate only one type as the parse entry point"
+                    )
+                };
+                return Err(syn::Error::new_spanned(language, message));
+            }
+            root = Some(ident);
         }
     }
-    let root_type = match language_roots.as_slice() {
-        [] => {
-            return Err(syn::Error::new(
+    let root_type = root
+        .ok_or_else(|| {
+            syn::Error::new(
                 Span::call_site(),
                 "Each parser must have the root type annotated with `#[adze::language]`",
-            ));
-        }
-        [(ident, _)] => (*ident).clone(),
-        [(first, _), (second, language), ..] => {
-            return Err(syn::Error::new_spanned(
-                language,
-                format!(
-                    "duplicate `#[adze::language]` on `{second}`; `{first}` is already the grammar root. \
-                     Annotate only one type as the parse entry point"
-                ),
-            ));
-        }
-    };
+            )
+        })?
+        .clone();
 
     validate_leaf_attrs(&new_contents)?;
     let lexical: HashMap<_, _> = new_contents.iter().filter_map(lexical_newtype).collect();

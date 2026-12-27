@@ -1302,41 +1302,42 @@ fn expand_module(
             .collect(),
     );
 
-    let mut language_roots: Vec<(&syn::Ident, &syn::Attribute)> = Vec::new();
-    for item in contents.iter() {
+    let mut root = None;
+    for item in contents {
         let (ident, attrs) = match item {
             Item::Enum(ItemEnum { ident, attrs, .. })
             | Item::Struct(ItemStruct { ident, attrs, .. }) => (ident, attrs),
             _ => continue,
         };
-        if let Some(language) = attrs
+        for language in attrs
             .iter()
-            .find(|attr| attr.path() == &syn::parse_quote!(adze::language))
+            .filter(|attr| attr.path() == &syn::parse_quote!(adze::language))
         {
-            language_roots.push((ident, language));
+            if let Some(first) = root {
+                let message = if first == ident {
+                    format!(
+                        "duplicate `#[adze::language]` on `{ident}`. Keep the first attribute and remove this one"
+                    )
+                } else {
+                    format!(
+                        "duplicate `#[adze::language]` on `{ident}`; `{first}` is already the grammar root. Annotate only one type as the parse entry point"
+                    )
+                };
+                return Err(declaration_error(
+                    syn::Error::new_spanned(language, message).into(),
+                    root_file,
+                    item.span(),
+                    &Fields::Unit,
+                    format_args!("grammar `{grammar_name}`, `{ident}`"),
+                ));
+            }
+            root = Some(ident);
         }
     }
-    let root_type = match language_roots.as_slice() {
-        [] => {
-            return Err(syn::Error::new_spanned(
-                module,
-                "Each parser must have the root type annotated with `#[adze::language]`; add `#[adze::language]` to the enum or struct that is the parse entry point",
-            )
-            .into());
-        }
-        [(ident, _)] => (*ident).clone(),
-        [(first, _), (second, language), ..] => {
-            return Err(syn::Error::new_spanned(
-                language,
-                format!(
-                    "duplicate `#[adze::language]` on `{second}`; `{first}` is already the grammar root. \
-                     Annotate only one type as the parse entry point"
-                ),
-            )
-            .into());
-        }
-    }
-    .to_string();
+    let root_type = root.ok_or_else(|| syn::Error::new_spanned(
+        module,
+        "Each parser must have the root type annotated with `#[adze::language]`; add `#[adze::language]` to the enum or struct that is the parse entry point",
+    ))?.to_string();
 
     // Insert source_file rule that references the root type
     rules_map.insert(
