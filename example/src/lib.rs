@@ -29,6 +29,7 @@ pub mod json_like;
 pub mod lambda_calculus;
 pub mod native_failure_facts_1030;
 pub mod object_like_contract;
+pub mod optional_sign;
 pub mod optionals;
 pub mod performance_test;
 pub mod reduce_reduce;

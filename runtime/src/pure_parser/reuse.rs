@@ -192,9 +192,13 @@ impl Change {
     /// Whether the text that decided this node is unchanged. Lexers only read
     /// forward, so a node after the edit saw the same bytes to the end.
     fn spares(&self, node: &ParsedNode, reuse: &NodeReuse) -> bool {
-        node.start_byte >= self.old_end
-            || (reuse.ahead != u32::MAX
-                && node.end_byte.saturating_add(reuse.ahead as usize) <= self.start)
+        node.start_byte >= self.old_end || self.decided_before(node, reuse)
+    }
+
+    /// Whether only text before the edit decided this node. An empty node at
+    /// an insertion starts after the old text, but the new text comes next.
+    fn decided_before(&self, node: &ParsedNode, reuse: &NodeReuse) -> bool {
+        reuse.ahead != u32::MAX && node.end_byte.saturating_add(reuse.ahead as usize) <= self.start
     }
 
     fn move_node(&self, node: &mut ParsedNode) {
@@ -495,7 +499,7 @@ fn pieces<'a>(root: &'a ParsedNode, change: &Change) -> Vec<(&'a ParsedNode, usi
             if !child
                 .reuse
                 .as_deref()
-                .is_some_and(|reuse| change.spares(child, reuse))
+                .is_some_and(|reuse| change.decided_before(child, reuse))
             {
                 break 'down;
             }

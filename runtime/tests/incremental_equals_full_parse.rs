@@ -192,6 +192,8 @@ edits! {
         "1 2 34 5\n6 78 9 10 11", ["1", " ", "\n", " 2", "3 ", "a"];
     optional_numbers: adze_example::repetitions::grammar3::language(),
         "1,, 2,3,\n,4", ["1", ",", " ", "\n", ",,", ",5"];
+    optional_parts: adze_example::optional_sign::grammar::language(),
+        "-word", ["d", "o", "do", "-", "a", "do", " "];
     named_fields: &adze_example::fielded_repeat_left_recursion_contract::grammar::LANGUAGE,
         "[abc]", ["a", "b", "xyz", "!", "?", "!?", "[", "]", " "];
 }
@@ -265,6 +267,20 @@ fn a_tree_that_does_not_match_its_source_or_language_is_not_used() {
         assert_same(&result, &full(language, "1 - 2 * 3"), name);
         assert!(parser.last_parse_status().full_reparse_fallback, "{name}");
         assert_eq!(parser.last_parse_status().reused_node_count, 0, "{name}");
+    }
+}
+
+/// Text inserted right after an empty node decides whether that node belongs.
+#[test]
+fn an_empty_node_at_the_edit_is_decided_again() {
+    let language = adze_example::optional_sign::grammar::language();
+    let mut parser = incremental(language);
+    for (before, after) in [("oab", "doab"), ("o", "do"), ("do", "o"), ("o", "-o")] {
+        let root = parser.parse(before, None).root.unwrap();
+        let tree = Tree::new(root, language, before.as_bytes());
+        let result = parser.parse(after, Some(&tree));
+        let context = format!("{before} -> {after}");
+        assert_same(&result, &full(language, after), &context);
     }
 }
 
