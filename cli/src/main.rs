@@ -1543,9 +1543,10 @@ fn runner_root_cause(output: &str) -> Option<String> {
             && let Some(cause) = lines
                 .clone()
                 .take_while(|line| !line.starts_with("error"))
-                .find_map(|line| line.find("fatal error LNK").map(|at| line[at..].trim()))
+                .find_map(|line| line.split_once("fatal error LNK"))
+                .map(|(_, code)| code.trim())
         {
-            return Some(format!("{trimmed}: {cause}"));
+            return Some(format!("{trimmed}: fatal error LNK{cause}"));
         }
         // Only the immediately following line can be this diagnostic's
         // location. Looking further can borrow a later diagnostic's span.
