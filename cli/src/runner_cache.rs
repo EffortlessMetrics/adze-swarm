@@ -481,12 +481,15 @@ fn collect_closure(
         .strip_prefix(root_base)
         .map(path_suffix_rooted)
         .unwrap_or_else(|_| canonical.display().to_string());
-    let parsed = syn::parse_file(&String::from_utf8_lossy(&bytes)).map_err(|error| {
-        CacheSkip(format!(
-            "cannot parse {} for module closure: {error}",
-            canonical.display()
-        ))
-    })?;
+    let text = String::from_utf8_lossy(&bytes);
+    let parsed = crate::nesting::check(&text, 0)
+        .and_then(|_| syn::parse_file(&text))
+        .map_err(|error| {
+            CacheSkip(format!(
+                "cannot parse {} for module closure: {error}",
+                canonical.display()
+            ))
+        })?;
     closure.push((relative, bytes));
     // Keep the scan order deterministic: sort before hashing at the end.
     let base_dir = canonical

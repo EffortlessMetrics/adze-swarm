@@ -317,6 +317,11 @@ the next line points to the module declaration. For instance, a missing
 enum name produces `expected identifier`. Restore the name in
 `pub enum Expr` and repeat the check.
 
+All commands that read a grammar refuse source nested more than 4,096 levels
+deep, counting module files inside the files that import them. The error gives
+the position. A long run of tokens without a comma, semicolon or closing brace
+counts as nested, so split a very long expression into several.
+
 If `src/lib.rs` declares `mod rules;` and neither candidate exists,
 the error lists `src/rules.rs` and `src/rules/mod.rs`. Restore the intended file
 or correct the declaration. With `#[path = "custom.rs"]`, check the named
