@@ -166,6 +166,15 @@ There is no `_value` handle to return and the two children do not
 denote a single concrete subtype. Strict projection returns `Incomplete`
 for that selection. Streaming GLR retains the nominal edge in this
 fixture. Both engines accept the alternative that omits the field.
+The consumer exercises named and literal pairs. Only the declared
+production identities include both, since child metadata excludes
+anonymous literals.
+
+An unrelated hidden helper can have the same leaves as the original
+alternative. If the selected edge and all document facts agree, a
+document can retain its nominal projection. A generated cast that
+promises concrete accessors also checks that the projection delivered
+concrete nodes. Regenerate the descriptor and bindings together.
 
 ## Reading generated list and enum fields
 

@@ -51,6 +51,23 @@ impl<'a> TypedCstGenerator<'a> {
         let root_fn = self.root_constructor(&specs);
 
         let wrappers = specs.iter().map(|(symbol_id, spec)| {
+            // The document also accepts nominal compound declarations.
+            // A producer with concrete getters cannot use such an edge:
+            // even a different helper with the same leaves would make
+            // every generated getter miss the selected field.
+            let concrete_fields = schema.get(symbol_id).into_iter().flatten().filter_map(|(name, field)| {
+                let nominal: Vec<_> = field.targets.iter().filter_map(|target| match target {
+                    Symbol::NonTerminal(id) if subtypes.contains_key(id) => Some(id.0),
+                    _ => None,
+                }).collect();
+                (!nominal.is_empty()).then(|| quote! {
+                    if projection.nodes(#name).any(|value|
+                        matches!(value.grammar_id().map(|kind| kind.0), #(Some(#nominal))|*)
+                    ) {
+                        return Err(FieldProjectionError::Incomplete { node: id });
+                    }
+                })
+            });
             let symbol_id = symbol_id.0;
             let ident = &spec.ident;
             let required_fields: BTreeSet<_> = accessors.get(&spec.ident.to_string())
@@ -62,7 +79,10 @@ impl<'a> TypedCstGenerator<'a> {
                 projection: ::adze::document::FieldProjectionView<'doc>,
             });
             let checked_projection = if retains_projection {
-                quote! { let projection = document.field_projection_view(id, &[#(#required_fields),*])?; }
+                quote! {
+                    let projection = document.field_projection_view(id, &[#(#required_fields),*])?;
+                    #(#concrete_fields)*
+                }
             } else {
                 quote! { let _ = document.field_projection_view(id, &[])?; }
             };

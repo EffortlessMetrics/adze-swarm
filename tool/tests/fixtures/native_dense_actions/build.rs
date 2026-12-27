@@ -439,6 +439,7 @@ fn hidden_supertypes() {
     #[derive(Clone, Copy)]
     enum Shape {
         Wrapped,
+        Siblings,
         Hoisted,
         Two,
         Maybe,
@@ -450,6 +451,7 @@ fn hidden_supertypes() {
         ("paired_super", true, 0, Wrapped),
         ("dense_super_glr", false, 1, Wrapped),
         ("paired_super_glr", true, 1, Wrapped),
+        ("paired_siblings", true, 1, Siblings),
         ("dense_hoisted", false, 0, Hoisted),
         ("paired_hoisted", true, 1, Hoisted),
         ("dense_super_many", false, 0, Two),
@@ -460,7 +462,7 @@ fn hidden_supertypes() {
         ("paired_super_plus", true, 3, NonEmpty),
     ] {
         let rhs = match shape {
-            Wrapped => vec!["_wrapped", "bang"],
+            Wrapped | Siblings => vec!["_wrapped", "bang"],
             Hoisted => vec!["_wrapped"],
             Two => vec!["_wrapped", "bang", "_value"],
             Maybe | NonEmpty => vec!["_value", "bang"],
@@ -470,7 +472,7 @@ fn hidden_supertypes() {
             .token("letters", "/[a-z]+/")
             .token("bang", "!")
             .rule("source_file", rhs);
-        if matches!(shape, Wrapped | Two) {
+        if matches!(shape, Wrapped | Siblings | Two) {
             builder = builder.rule("_wrapped", vec!["_value"]);
         } else if matches!(shape, Hoisted) {
             builder = builder.rule("_wrapped", vec!["_value", "bang"]);
@@ -482,6 +484,13 @@ fn hidden_supertypes() {
             .rule("name", vec!["letters"])
             .supertype("_value")
             .start("source_file");
+        if matches!(shape, Siblings) {
+            builder = builder
+                .rule("source_file", vec!["bang", "_also_number", "bang"])
+                .rule("source_file", vec!["bang", "_also_name", "bang"])
+                .rule("_also_number", vec!["number"])
+                .rule("_also_name", vec!["name"]);
+        }
         if conflicts > 0 {
             // A real reduce/reduce conflict keeps the streaming route active.
             builder = builder.rule("number", vec!["digits"]);
@@ -498,7 +507,7 @@ fn hidden_supertypes() {
         let owner = &mut grammar.rules.get_mut(&field_owner).unwrap()[0];
         owner.fields.push((FieldId(1), 0));
         match shape {
-            Wrapped | Hoisted => {}
+            Wrapped | Siblings | Hoisted => {}
             Two => owner.fields.push((FieldId(1), 2)),
             Maybe | NonEmpty => {
                 let value = Box::new(owner.rhs[0].clone());
@@ -535,7 +544,7 @@ fn hidden_supertypes() {
             })
         );
         let many = matches!(shape, Two | NonEmpty);
-        let required = !matches!(shape, Maybe);
+        let required = !matches!(shape, Maybe | Siblings);
         assert_eq!(
             row("source_file")["fields"],
             serde_json::json!({
@@ -574,32 +583,43 @@ fn external_supertype() {
 }
 
 fn compound_supertypes() {
-    for (name, conflict, nested) in [
-        ("dense_compound", false, false),
-        ("paired_compound", true, false),
-        ("dense_nested", false, true),
-        ("paired_nested", true, true),
+    for (name, conflict, nested, literal) in [
+        ("dense_compound", false, false, false),
+        ("paired_compound", true, false, false),
+        ("dense_nested", false, true, false),
+        ("paired_nested", true, true, false),
+        ("dense_anonymous", false, true, true),
+        ("paired_anonymous", true, true, true),
     ] {
         let mut builder = adze_ir::builder::GrammarBuilder::new(name)
-            .token("digits", "/[0-9]+/")
-            .token("letters", "/[a-z]+/")
+            .token("digits", if literal { "1" } else { "/[0-9]+/" })
+            .token("letters", if literal { "a" } else { "/[a-z]+/" })
             .token("bang", "!")
             .rule("source_file", vec!["_value", "bang"])
             .rule("source_file", vec!["bang"]);
-        builder = if nested {
+        builder = if literal {
+            builder
+                .rule("_value", vec!["_inner"])
+                .rule("_inner", vec!["digits", "letters"])
+        } else if nested {
             builder
                 .rule("_value", vec!["_inner"])
                 .rule("_inner", vec!["number", "name"])
         } else {
             builder.rule("_value", vec!["number", "name"])
         };
-        builder = builder
-            .rule("number", vec!["digits"])
-            .rule("name", vec!["letters"])
-            .supertype("_value")
-            .start("source_file");
+        if !literal {
+            builder = builder
+                .rule("number", vec!["digits"])
+                .rule("name", vec!["letters"]);
+        }
+        builder = builder.supertype("_value").start("source_file");
         if conflict {
-            builder = builder.rule("number", vec!["digits"]);
+            builder = if literal {
+                builder.rule("_inner", vec!["digits", "letters"])
+            } else {
+                builder.rule("number", vec!["digits"])
+            };
         }
         let mut grammar = builder.build();
         grammar.fields.insert(FieldId(1), "part".into());

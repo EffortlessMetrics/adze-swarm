@@ -570,6 +570,8 @@ struct Programs<'a> {
     owners: BTreeMap<adze_ir::SymbolId, &'a OwnerProjection>,
     // Empty sets represent a declared but unproved transition.
     hidden: BTreeMap<adze_ir::SymbolId, BTreeSet<adze_ir::SymbolId>>,
+    // Admitted one-slot nested declarations retain the physical field.
+    nominal: BTreeMap<adze_ir::SymbolId, BTreeSet<adze_ir::SymbolId>>,
 }
 
 impl<'a> Programs<'a> {
@@ -577,6 +579,7 @@ impl<'a> Programs<'a> {
         let mut programs = Self {
             owners: owners.iter().map(|owner| (owner.owner, owner)).collect(),
             hidden: BTreeMap::new(),
+            nominal: BTreeMap::new(),
         };
         if matches!(source, FieldSource::Generated { .. })
             || document.outcome() != ParseOutcome::Complete
@@ -594,27 +597,87 @@ impl<'a> Programs<'a> {
                 programs.hidden.entry(id).or_default();
                 continue;
             };
+            // Widths and field bindings are independently checked on
+            // descriptor admission. Preserve a compound or fielded node.
+            if owner
+                .alternatives
+                .iter()
+                .any(|rule| rule.rhs.len() != 1 || !rule.fields.is_empty())
+            {
+                continue;
+            }
             let targets: BTreeSet<_> = language.subtypes(id).iter().copied().collect();
-            if nominal_supertype(owner, language, &targets) {
+            let children: BTreeSet<_> = owner
+                .alternatives
+                .iter()
+                .flat_map(|rule| rule.rhs.iter().copied())
+                .collect();
+            let direct = children.iter().all(|child| {
+                language
+                    .symbol(*child)
+                    .is_some_and(|kind| kind.is_visible() && !kind.is_supertype())
+            });
+            // A declared helper expands in subtype facts. Keep its
+            // nominal edge only when *all* leaves agree, including literals.
+            if (direct && children == targets && owner.alternatives.len() != children.len())
+                || (!direct
+                    && programs.nested_targets(language, id, &children).as_ref() == Some(&targets))
+            {
+                programs.nominal.insert(id, children);
                 continue;
             }
             // LR elides a hidden unary production. Streaming GLR keeps
-            // its node. The same concrete child is eligible in both only
-            // when the producer's full set of alternatives proves it.
+            // its node. Both must agree with the complete direct set.
             let admitted = programs.hidden.entry(id).or_default();
-            let mut observed = BTreeSet::new();
-            if owner.alternatives.len() == targets.len()
-                && owner.alternatives.iter().all(|rule| {
-                    matches!(rule.rhs.as_slice(), [child]
-                        if language.symbol(*child).is_some_and(|kind| kind.is_visible() && !kind.is_supertype())
-                        && observed.insert(*child))
-                })
-                && targets == observed
-            {
-                *admitted = observed;
+            if direct && owner.alternatives.len() == children.len() && children == targets {
+                *admitted = children;
             }
         }
         programs
+    }
+
+    /// Check declarations, never search the selected tree for a matching
+    /// descendant. Named-only children metadata omits anonymous literals.
+    /// Visit each helper once, even for shared or recursive productions.
+    fn nested_targets(
+        &self,
+        language: &super::LanguageMetadata,
+        owner: adze_ir::SymbolId,
+        children: &BTreeSet<adze_ir::SymbolId>,
+    ) -> Option<BTreeSet<adze_ir::SymbolId>> {
+        let mut leaves = BTreeSet::new();
+        let mut pending: Vec<_> = children.iter().copied().collect();
+        let mut visited = BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            if !visited.insert(id) {
+                continue;
+            }
+            let kind = language.symbol(id)?;
+            if kind.is_supertype() {
+                if id == owner {
+                    return None;
+                }
+                leaves.insert(id);
+                leaves.extend(
+                    language
+                        .subtypes(id)
+                        .iter()
+                        .copied()
+                        .filter(|target| *target != owner),
+                );
+            } else if kind.is_visible() || kind.is_terminal() {
+                leaves.insert(id);
+            } else {
+                for rule in &self.owners.get(&id)?.alternatives {
+                    let fielded: BTreeSet<_> =
+                        rule.fields.iter().map(|field| field.position).collect();
+                    pending.extend(rule.rhs.iter().enumerate().filter_map(|(index, child)| {
+                        (!fielded.contains(&index)).then_some(*child)
+                    }));
+                }
+            }
+        }
+        Some(leaves)
     }
 
     fn matches(&self, expected: adze_ir::SymbolId, actual: adze_ir::SymbolId) -> bool {
@@ -624,45 +687,6 @@ impl<'a> Programs<'a> {
                 .get(&expected)
                 .is_some_and(|allowed| allowed.contains(&actual))
     }
-}
-
-/// Preserve a field on the original node where the producer declares
-/// more than a single, unfielded concrete child. Widths and field
-/// bindings are checked independently on descriptor admission. A hidden
-/// name in either the subtype list or a production alone is insufficient.
-fn nominal_supertype(
-    owner: &OwnerProjection,
-    language: &super::LanguageMetadata,
-    targets: &BTreeSet<adze_ir::SymbolId>,
-) -> bool {
-    owner.alternatives.iter().any(|rule| {
-        let [child] = rule.rhs.as_slice() else {
-            return true;
-        };
-        if !rule.fields.is_empty() {
-            return true;
-        }
-        let Some(kind) = language.symbol(*child) else {
-            return false;
-        };
-        if kind.is_supertype() || !kind.is_visible() && kind.is_terminal() {
-            return targets.contains(child);
-        }
-        // A transparent helper expands to its children in both sets of
-        // language facts. In particular a cycle back to this supertype
-        // cannot justify treating a contradictory alternative as nominal.
-        !kind.is_visible()
-            && language.child_semantics(*child).is_some_and(|inner| {
-                !inner.target_kinds.is_empty()
-                    && language.child_semantics(owner.owner).is_some_and(|outer| {
-                        (!inner.multiple || outer.multiple)
-                            && inner
-                                .target_kinds
-                                .iter()
-                                .all(|id| targets.contains(id) && outer.target_kinds.contains(id))
-                    })
-            })
-    })
 }
 
 fn single_rule<'a>(
@@ -836,7 +860,7 @@ fn project_owner(
                 targets.push(child.node_id());
             }
         }
-        validate_observed_fields(document, id, &fields, programs)?;
+        validate_observed_fields(document, id, &fields, programs, source)?;
         if !alternative_matches(alternative, &children, programs)
             || !direct_bindings_match(alternative, &children, programs)
         {
@@ -1062,7 +1086,7 @@ fn project_owner(
             });
         }
     }
-    validate_observed_fields(document, id, &fields, programs)?;
+    validate_observed_fields(document, id, &fields, programs, source)?;
     #[cfg(feature = "query")]
     // Preserve inner slot order for a shared hidden helper.
     carriers.sort_by_key(|slot| slot.child);
@@ -1078,6 +1102,7 @@ fn validate_observed_fields(
     node: NodeId,
     fields: &BTreeMap<String, Vec<NodeId>>,
     programs: &Programs<'_>,
+    source: FieldSource,
 ) -> Result<(), FieldProjectionError> {
     let owner = document
         .tree()
@@ -1102,11 +1127,19 @@ fn validate_observed_fields(
             .get(name)
             .ok_or(FieldProjectionError::Incomplete { node })?;
         for target in targets {
-            let actual = document
+            let selected = document
                 .tree()
                 .node(*target)
-                .ok_or(FieldProjectionError::Incomplete { node })?
-                .grammar_id();
+                .ok_or(FieldProjectionError::Incomplete { node })?;
+            let actual = selected.grammar_id();
+            if let Some(allowed) = programs.nominal.get(&actual) {
+                let children = rhs_children(selected, source)
+                    .ok_or(FieldProjectionError::Incomplete { node })?;
+                if !matches!(children.as_slice(), [child] if allowed.contains(&child.grammar_id()))
+                {
+                    return Err(FieldProjectionError::Incomplete { node });
+                }
+            }
             if !fact
                 .target_kinds
                 .iter()

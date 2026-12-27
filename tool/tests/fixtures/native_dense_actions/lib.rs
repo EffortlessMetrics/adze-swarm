@@ -29,6 +29,8 @@ generated!(paired_super);
 generated!(dense_super_glr);
 #[cfg(feature = "glr")]
 generated!(paired_super_glr);
+#[cfg(feature = "glr")]
+generated!(paired_siblings);
 generated!(dense_super_many);
 #[cfg(feature = "glr")]
 generated!(paired_super_many);
@@ -44,6 +46,9 @@ generated!(paired_hoisted);
 generated!(scanner_super);
 generated!(dense_compound);
 generated!(dense_nested);
+generated!(dense_anonymous);
+#[cfg(feature = "glr")]
+generated!(paired_anonymous);
 #[cfg(feature = "glr")]
 generated!(paired_nested);
 #[cfg(feature = "glr")]

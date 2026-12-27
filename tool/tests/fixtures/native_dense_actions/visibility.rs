@@ -254,7 +254,7 @@ fn external_subtype_keeps_ordinary_sibling_handles() {
 #[test]
 fn compound_declaration_keeps_its_nominal_edge_and_sibling() {
     macro_rules! check {
-        ($module:ident, $engine:expr, $nested:literal) => {{
+        ($module:ident, $engine:expr, $nested:literal, $literal:literal) => {{
             assert_eq!(
                 engine_dispatch_for_language($module::START_IDENTITY.language),
                 $engine
@@ -300,20 +300,33 @@ fn compound_declaration_keeps_its_nominal_edge_and_sibling() {
                         part
                     };
                     assert_eq!(body.child_count(), 2);
-                    assert_eq!(body.child(0).unwrap().kind_name(), Some("number"));
-                    assert_eq!(body.child(1).unwrap().kind_name(), Some("name"));
+                    assert_eq!(
+                        body.child(0).unwrap().kind_name(),
+                        Some(if $literal { "digits" } else { "number" })
+                    );
+                    assert_eq!(
+                        body.child(1).unwrap().kind_name(),
+                        Some(if $literal { "letters" } else { "name" })
+                    );
                     assert_eq!(projected.next().unwrap().node_id(), part.node_id());
                 }
                 assert!(projected.next().is_none());
             }
         }};
     }
-    check!(dense_compound, EngineDispatch::DeterministicLr, false);
-    check!(dense_nested, EngineDispatch::DeterministicLr, true);
+    check!(
+        dense_compound,
+        EngineDispatch::DeterministicLr,
+        false,
+        false
+    );
+    check!(dense_nested, EngineDispatch::DeterministicLr, true, false);
+    check!(dense_anonymous, EngineDispatch::DeterministicLr, true, true);
     #[cfg(feature = "glr")]
     {
-        check!(paired_compound, EngineDispatch::StreamingGlr, false);
-        check!(paired_nested, EngineDispatch::StreamingGlr, true);
+        check!(paired_compound, EngineDispatch::StreamingGlr, false, false);
+        check!(paired_nested, EngineDispatch::StreamingGlr, true, false);
+        check!(paired_anonymous, EngineDispatch::StreamingGlr, true, true);
     }
 }
 
@@ -321,8 +334,18 @@ fn compound_declaration_keeps_its_nominal_edge_and_sibling() {
 #[test]
 fn stale_subtype_facts_and_alternatives_do_not_select_nominal_fields() {
     use adze::__private::parse_document_with_descriptor_v2_and_identity;
-    for change_targets in [true, false] {
-        let mut descriptor = paired_super_glr::LANGUAGE_DESCRIPTOR_V2;
+    // Change one independent input at a time. A wrapper pointing
+    // back to the owner, an unrelated helper that loses the name
+    // arm, and an unrelated helper with the same visible leaf each
+    // have the correct width.
+    for (input, change_targets, replacement) in [
+        ("123!", true, 5u16),
+        ("123!", false, 5),
+        ("123!", false, 9),
+        ("abc!", false, 10),
+        ("123!", false, 10),
+    ] {
+        let mut descriptor = paired_siblings::LANGUAGE_DESCRIPTOR_V2;
         if change_targets {
             let mut facts = descriptor.field_schema.subtypes.to_vec();
             let fact = facts.iter_mut().find(|f| f.supertype == 6).unwrap();
@@ -335,23 +358,30 @@ fn stale_subtype_facts_and_alternatives_do_not_select_nominal_fields() {
             let owner = owners.iter_mut().find(|o| o.owner == 6).unwrap();
             let mut rules = owner.alternatives.to_vec();
             assert_eq!(rules[1].rhs, [8]);
-            rules[1].rhs = &[5];
+            rules[1].rhs = Box::leak(Box::new([replacement]));
             owner.alternatives = Box::leak(rules.into_boxed_slice());
             program.owners = Box::leak(owners.into_boxed_slice());
         }
         let doc = parse_document_with_descriptor_v2_and_identity(
-            "123!",
+            input,
             Box::leak(Box::new(descriptor)),
-            Some(&paired_super_glr::START_IDENTITY),
-            "paired_super_glr",
+            Some(&paired_siblings::START_IDENTITY),
+            "paired_siblings",
         )
         .unwrap();
         assert_eq!(doc.outcome(), adze::document::ParseOutcome::Complete);
         let root = doc.tree().root_id();
         let err = adze::document::FieldProjectionError::Incomplete { node: root };
-        assert_eq!(doc.validate_fields_strict_at(root), Err(err.clone()));
+        // For a different arm with the same leaves and the same
+        // observed number edge, the document facts are coherent.
+        // The generated binding still promises a concrete getter.
+        if replacement == 10 && input == "123!" {
+            doc.validate_fields_strict_at(root).unwrap();
+        } else {
+            assert_eq!(doc.validate_fields_strict_at(root), Err(err.clone()));
+        }
         assert_eq!(
-            paired_super_glr::syntax::SourceFile::try_cast(&doc, root).unwrap_err(),
+            paired_siblings::syntax::SourceFile::try_cast(&doc, root).unwrap_err(),
             err
         );
     }
