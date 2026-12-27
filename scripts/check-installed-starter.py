@@ -37,6 +37,8 @@ CONSUMER = (
 )
 PRECEDENCE = b"Add(Number(1), (), Mul(Number(2), (), Number(3)))\n"
 SUBTRACTION = b"Sub(Number(9), (), Number(2))\n"
+STARTER_PARENT = "starter λ's"
+PARENT_MANIFEST = b'[workspace]\nmembers = []\nresolver = "3"\n'
 
 
 def require(ok, message):
@@ -47,6 +49,14 @@ def require(ok, message):
 def fingerprint(path):
     with path.open("rb") as source:
         return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def check_parent(parent):
+    """Inspect the enclosing workspace after each expected exit, including failures."""
+    manifest = parent / "Cargo.toml"
+    require({path.name for path in parent.iterdir()} <= {"Cargo.toml", "calc"}
+            and manifest.is_file() and not manifest.is_symlink()
+            and manifest.read_bytes() == PARENT_MANIFEST, "starter changed the parent workspace")
 
 
 def expected_tests(stdout, tests):
@@ -273,6 +283,7 @@ def check_lock(project, metadata, vendor, packages):
 
 def check_resolution(project, metadata, vendor, packages, lock, manifest_path):
     """Match the package and lock records using the producing host's path rules."""
+    require(manifest_path(metadata["workspace_root"]) == project, "wrong workspace root")
     root = metadata["resolve"]["root"]
     require(root and metadata["workspace_members"] == [root]
             and sum(p["id"] == root for p in metadata["packages"]) == 1,
@@ -496,10 +507,13 @@ def run(args):
                CARGO_PROFILE_DEV_DEBUG="0", CARGO_PROFILE_TEST_DEBUG="0",
                CARGO_INCREMENTAL="0", RUSTUP_TOOLCHAIN=toolchain, CARGO_TERM_COLOR="never")
     target = out / "target"
-    parent = out / "starter λ"
+    parent = out / STARTER_PARENT
     parent.mkdir()
+    outer = parent / "Cargo.toml"
+    outer.write_bytes(PARENT_MANIFEST)
     project = parent / "calc"
     receipt = {"candidate": args.candidate, "version": version, "package_first_qualified": False,
+               "parent_workspace": fingerprint(outer),
                "packages": {name: checksum for name, (_, checksum) in packages.items()},
                "commands": [], "consumer_fixture": fingerprint(FIXTURE),
                "driver": fingerprint(Path(__file__)), "platform": sys.platform}
@@ -538,6 +552,7 @@ def run(args):
         require(result.returncode == status, f"{label}: exit {result.returncode}, expected {status}. See {folder}")
         require(max(stdout.stat().st_size, stderr.stat().st_size) <= 16 * 1024 * 1024,
                 f"unexpectedly large output in {folder}")
+        check_parent(parent)
         for file, original in files.items():
             require(file.read_bytes() == original, f"{label} changed {file}")
         return stdout.read_bytes(), stderr.read_bytes()

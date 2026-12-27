@@ -38,9 +38,12 @@ serialization dependencies for that parser (for example, `postcard`).
    checks package versions and records member and archive checksums. A throwaway
    project uses paths to these extracted packages **only to vendor third-party
    dependencies**. No checkout dependency or patch is added to the starter.
-2. The installed CLI created `starter λ/calc`. Cargo resolved its version-only
-   dependencies from the directory source. The script checks the selected
-   library paths and checksums against the consumer lockfile.
+2. The installed CLI created `starter λ's/calc` under a separate Cargo
+   workspace. Cargo selected `calc` as the workspace root and resolved its
+   version-only dependencies from the directory source. The script checks
+   the selected library paths and checksums against the consumer lockfile.
+   At each expected command exit the enclosing manifest must retain its
+   original bytes, with no outer lockfile, target or other new sibling.
 3. The original three tests passed before the script added `consumer.rs`.
    The example printed the exact precedence tree and rejected invalid input
    with a byte range, source line and caret. Three new tests compare typed

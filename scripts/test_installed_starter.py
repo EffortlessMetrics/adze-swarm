@@ -11,6 +11,39 @@ proof = runpy.run_path(str(Path(__file__).with_name("check-installed-starter.py"
 
 
 class StarterTests(unittest.TestCase):
+    def test_upload_retains_both_manifests_and_the_child_lock(self):
+        name = proof["STARTER_PARENT"]
+        self.assertEqual(name, "starter λ's")
+        workflow = Path(__file__).resolve().parents[1] / ".github/workflows/local-release-receipt.yml"
+        paths = [line.strip() for line in workflow.read_text("utf-8").splitlines()]
+        for suffix in ("Cargo.toml", "calc/Cargo.toml", "calc/Cargo.lock"):
+            path = "${{ steps.starter.outputs.parent }}/check/" + name + "/" + suffix
+            self.assertEqual(paths.count(path), 1, path)
+
+    def test_outer_workspace_survives_each_command(self):
+        with tempfile.TemporaryDirectory() as temp:
+            outer = Path(temp) / "starter λ's"
+            outer.mkdir()
+            workspace = outer / "Cargo.toml"
+            original = b'[workspace]\nmembers = []\nresolver = "3"\n'
+            workspace.write_bytes(original)
+            verify = proof["check_parent"]
+            verify(outer)
+            (outer / "calc").mkdir()
+            verify(outer)
+            workspace.write_bytes(original + b"# edited\n")
+            with self.assertRaisesRegex(ValueError, "parent workspace"):
+                verify(outer)
+            workspace.write_bytes(original)
+            for extra in ("Cargo.lock", "target"):
+                with self.subTest(extra=extra):
+                    changed = outer / extra
+                    changed.touch()
+                    with self.assertRaisesRegex(ValueError, "parent workspace"):
+                        verify(outer)
+                    changed.unlink()
+            verify(outer)
+
     def test_installed_cli_checks_the_repaired_token_and_both_diagnostics(self):
         def point(column):
             return {"row": 0, "column": column}
@@ -184,10 +217,13 @@ class StarterTests(unittest.TestCase):
             dep = {"name": "adze", "id": "runtime", "source": proof["CRATES_IO"],
                    "manifest_path": str(runtime / "Cargo.toml")}
             metadata = {"resolve": {"root": "project"}, "workspace_members": ["project"],
+                        "workspace_root": str(root),
                         "packages": [{"id": "project", "source": None,
                                       "manifest_path": str(root / "Cargo.toml")}, dep]}
             check = proof["check_lock"]
             check(root, metadata, vendor, selected)
+            with self.assertRaisesRegex(ValueError, "workspace root"):
+                check(root, {**metadata, "workspace_root": str(root.parent)}, vendor, selected)
             for changed in [
                 {**dep, "source": None},
                 {**dep, "source": "registry+unexpected"},

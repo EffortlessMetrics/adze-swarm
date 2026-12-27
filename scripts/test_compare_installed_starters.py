@@ -156,7 +156,7 @@ class ComparisonTests(unittest.TestCase):
 
     def test_host_local_images_may_differ_but_sources_and_results_must_match(self):
         left = {"platform": "linux", "installed_cli": "native-image-a"}
-        for key in ("packages", "tools", "grammar", "policy_sources", "documents"):
+        for key in ("packages", "tools", "parent_workspace", "grammar", "policy_sources", "documents"):
             left[key] = {key: "original"}
         right = dict(left, platform="win32", installed_cli="native-image-b")
         compare = reader["compare"]
@@ -164,7 +164,7 @@ class ComparisonTests(unittest.TestCase):
         self.assertNotIn("package_first_qualified", summary)
         with self.assertRaisesRegex(ValueError, "both native hosts"):
             compare({}, left, left)
-        for key in ("packages", "tools", "grammar", "policy_sources", "documents"):
+        for key in ("packages", "tools", "parent_workspace", "grammar", "policy_sources", "documents"):
             changed = copy.deepcopy(right)
             changed[key][key] = "altered"
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
@@ -172,7 +172,7 @@ class ComparisonTests(unittest.TestCase):
 
     def resolutions(self, root):
         outputs = {}
-        for label, project in (("dependencies", "starter λ/calc"), ("sample-metadata", "config/sample"),
+        for label, project in (("dependencies", "starter λ's/calc"), ("sample-metadata", "config/sample"),
                                ("edit-metadata", "config/edit")):
             path = self.base / project
             path.mkdir(parents=True, exist_ok=True)
@@ -195,6 +195,24 @@ class ComparisonTests(unittest.TestCase):
             outputs[label] = (encode(data), b"")
         return outputs
 
+    def test_unrelated_parent_or_changed_parent_is_not_a_nested_starter(self):
+        parent = self.base / "starter λ's"
+        parent.mkdir()
+        manifest = parent / "Cargo.toml"
+        original = b'[workspace]\nmembers = []\nresolver = "3"\n'
+        verify = reader["parent_workspace"]
+        with self.assertRaises((ValueError, OSError)):
+            verify(self.base, digest(original))
+        manifest.write_bytes(original)
+        self.assertEqual(verify(self.base, digest(original)), digest(original))
+        with self.assertRaises(ValueError):
+            verify(self.base, digest(b""))
+        changed = original.replace(b"[]", b'["calc"]')
+        manifest.write_bytes(changed)
+        for reported in (digest(original), digest(changed)):
+            with self.subTest(reported=reported), self.assertRaises(ValueError):
+                verify(self.base, reported)
+
     def test_cargo_records_use_producer_paths_and_require_the_complete_closure(self):
         for root in (PurePosixPath("/local build/check"), PureWindowsPath("D:/local build/check")):
             outputs = self.resolutions(root)
@@ -204,7 +222,7 @@ class ComparisonTests(unittest.TestCase):
 
             verify()
             for label, (raw, stderr) in list(outputs.items()):
-                for fault in ("outside", "version", "path", "empty", "disconnected", "alternate"):
+                for fault in ("outside", "version", "path", "empty", "disconnected", "alternate", "parent"):
                     data = json.loads(raw)
                     if fault == "outside":
                         data["packages"][1]["manifest_path"] = str(root / "Cargo.toml")
@@ -218,6 +236,8 @@ class ComparisonTests(unittest.TestCase):
                         data["resolve"]["nodes"][0]["dependencies"] = []
                     elif fault == "alternate":
                         data["build_directory"] = str(root.parent / "target")
+                    elif fault == "parent":
+                        data["workspace_root"] = str(type(root)(data["workspace_root"]).parent)
                     outputs[label] = (encode(data), stderr)
                     with self.subTest(root=root, label=label, fault=fault), self.assertRaises(ValueError):
                         verify()

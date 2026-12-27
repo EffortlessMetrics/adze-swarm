@@ -23,6 +23,11 @@ files and local Git objects. It never launches a downloaded executable.
 | Windows registry | `receipt.json` and `adze-release-evidence/` |
 | Each starter | `packages/preparation.json`, `check/rehearsal.json`, and the recorded streams and fixtures under `check/` |
 
+Keep the directory `check/starter λ's/` intact, including both its own
+`Cargo.toml` and the child manifest and lock under `calc/`. The enclosing
+workspace is deliberate. The child must remain its own Cargo root on both
+hosts. Older runs without that parent workspace cannot supply this evidence.
+
 ## Run the comparison
 
 From the reviewed checkout with Python 3.11 or later, use the full candidate
@@ -50,8 +55,8 @@ for each host. It verifies the 25 starter and 15 policy command records,
 including stream hashes, exit codes, Cargo dependency roots and selected lock
 checksums. It checks the generated tests, typed answers, two deliberate build
 failures and repairs, and six document projections. Both hosts must agree
-on the original package digests, toolchain revisions, grammar stages, policy
-sources and document semantics. Field names, child positions, diagnostic
+on the original package digests, toolchain revisions, parent manifest,
+grammar stages, policy sources and document semantics. Field names, child positions, diagnostic
 targets, source ranges and flags remain observable when local IDs differ.
 
 The output keeps image, registry, stream journal and installation digests

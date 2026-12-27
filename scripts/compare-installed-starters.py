@@ -20,6 +20,7 @@ CHECK = runpy.run_path(str(SCRIPTS / "check-installed-starter.py"))
 CONFIG = runpy.run_path(str(SCRIPTS / "fixtures/package-starter/config.py"))
 require = CHECK["require"]
 evidence_file = CHECK["evidence_file"]
+PARENT = CHECK["STARTER_PARENT"]
 TARGETS = {"linux": "x86_64-unknown-linux-gnu", "win32": "x86_64-pc-windows-msvc"}
 STARTER = """rustc cargo version init lock dependencies doctor generated precedence invalid
 cli-precedence cli-invalid public-api baseline extend subtraction alias-before cli-alias-before
@@ -120,7 +121,7 @@ def check_invocations(report):
     windows = report["platform"] == "win32"
     root = (PureWindowsPath if windows else PurePosixPath)(report["commands"][0]["cwd"])
     require(root.is_absolute(), "expected an absolute producer directory")
-    starter = root / "starter λ" / "calc"
+    starter = root / PARENT / "calc"
     sample, edit = root / "config/sample", root / "config/edit"
     binary = root / "install/bin" / ("adze.exe" if windows else "adze")
     helper = root / ("config-fixture.exe" if windows else "config-fixture")
@@ -232,13 +233,12 @@ def check_resolutions(check, root, version, packages, outputs):
     root = producer_path(str(root))
     vendor = root.parent / "packages/vendor"
     expected = {name: (vendor / f"{name}-{version}", sha) for name, sha in packages.items()}
-    for label, project in (("dependencies", "starter λ/calc"), ("sample-metadata", "config/sample"),
+    for label, project in (("dependencies", f"{PARENT}/calc"), ("sample-metadata", "config/sample"),
                            ("edit-metadata", "config/edit")):
         metadata = decode(outputs[label][0])
         lock = tomllib.loads(evidence_file(check, project + "/Cargo.lock").read_text("utf-8"))
-        require(producer_path(metadata["workspace_root"]) == root / project
-                and all(producer_path(metadata[k]) == root / "target"
-                        for k in ("target_directory", "build_directory")), f"{label}: unexpected Cargo roots")
+        require(all(producer_path(metadata[k]) == root / "target"
+                    for k in ("target_directory", "build_directory")), f"{label}: unexpected Cargo roots")
         CHECK["check_resolution"](root / project, metadata, vendor, expected, lock, producer_path)
         rows = metadata["packages"]
         nodes = metadata["resolve"]["nodes"]
@@ -257,6 +257,13 @@ def check_resolutions(check, root, version, packages, outputs):
         locked = sorted((r["name"], r["version"], r.get("source", "")) for r in lock["package"])
         require(resolved == locked and all(r["version"] == version for r in rows if r["name"] in packages),
                 f"{label}: metadata and lock versions differ")
+
+
+def parent_workspace(check, reported):
+    outer = evidence_file(check, f"{PARENT}/Cargo.toml").read_bytes()
+    require(outer == CHECK["PARENT_MANIFEST"] and digest(outer) == reported,
+            "wrong parent workspace manifest")
+    return reported
 
 
 def check_starter(check, report, outputs):
@@ -281,9 +288,9 @@ def check_starter(check, report, outputs):
             "starter edit hashes differ")
     for name, data in stages.items():
         require(evidence_file(check, name + ".rs").read_bytes() == data, f"{name}: wrong grammar")
-    lock = evidence_file(check, "starter λ/calc/Cargo.lock")
+    lock = evidence_file(check, f"{PARENT}/calc/Cargo.lock")
     require(CHECK["fingerprint"](lock) == report["starter_lock"], "starter lock differs")
-    manifest = tomllib.loads(evidence_file(check, "starter λ/calc/Cargo.toml").read_text("utf-8"))
+    manifest = tomllib.loads(evidence_file(check, f"{PARENT}/calc/Cargo.toml").read_text("utf-8"))
     release = {"version": report["version"]}
     require(manifest["dependencies"]["adze"] == manifest["build-dependencies"]["adze-tool"] == release
             and manifest["workspace"] == {}, "expected version-only starter")
@@ -486,6 +493,7 @@ def read_host(platform, registry, starter, source):
     outputs = commands(check, report["commands"], STARTER)
     outputs.update(commands(check, policy["commands"], POLICY))
     root = check_invocations(report)
+    parent = parent_workspace(check, report["parent_workspace"])
     check_resolutions(check, root, source["version"], packages, outputs)
     versions = tools(report, source, outputs, native)
     documents = check_starter(check, report, outputs)
@@ -497,6 +505,7 @@ def read_host(platform, registry, starter, source):
         commands(check, timing["commands"], TIMING)
     return {
         "platform": platform, "native": link, "installed_cli": image, "tools": versions,
+        "parent_workspace": parent,
         "registry": records, "workspace_lock": preparation["workspace_lock"],
         "consumer_fixture": report["consumer_fixture"],
         "preparation_sha256": digest(prepared), "rehearsal_sha256": digest(raw),
@@ -508,7 +517,7 @@ def read_host(platform, registry, starter, source):
 
 def compare(source, linux, windows):
     require((linux["platform"], windows["platform"]) == ("linux", "win32"), "expected both native hosts")
-    for key in ("packages", "tools", "grammar", "policy_sources", "documents"):
+    for key in ("packages", "tools", "parent_workspace", "grammar", "policy_sources", "documents"):
         require(canonical(linux[key]) == canonical(windows[key]), f"platforms disagree on {key}")
     return {
         "schema": "adze.installed-comparison.v1", "source": source,
