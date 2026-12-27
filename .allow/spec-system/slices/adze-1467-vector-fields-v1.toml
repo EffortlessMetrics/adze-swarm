@@ -11,7 +11,6 @@ owned_seams = [
     "example/src/csv_list.rs",
     "macro/tests/fixtures/pattern_leaf_native/build.rs",
     "macro/tests/fixtures/pattern_leaf_native/lib.rs",
-    "runtime/src/document/runtime_metadata.rs",
     "runtime/tests/generated_parse_errors.rs",
     "runtime/tests/generated_schema_transport.rs",
     "runtime/tests/generated_streaming_extra_eof.rs",
@@ -27,6 +26,7 @@ owned_seams = [
 shared_seams = [
     "macro/tests/pattern_leaf_native.rs",
     "common/src/lib.rs",
+    "runtime/src/document/runtime_metadata.rs",
     "runtime/src/document/tree_builder.rs",
     "runtime/src/document/vector_fields.rs",
     "runtime/src/document/typed_conversion.rs",

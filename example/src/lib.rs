@@ -33,6 +33,7 @@ pub mod named_separators;
 pub mod native_failure_facts_1030;
 pub mod nested_operator_precedence;
 pub mod object_like_contract;
+pub mod operator_levels;
 pub mod optionals;
 pub mod performance_test;
 pub mod postfix_precedence;

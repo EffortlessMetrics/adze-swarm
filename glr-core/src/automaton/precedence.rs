@@ -1,4 +1,4 @@
-use crate::ItemSet;
+use crate::canonical::Core;
 use crate::lr_items::RuleIndex;
 use adze_ir::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -190,8 +190,8 @@ pub(super) enum PrecDecision {
 /// Items on both sides of one shift.
 #[derive(Copy, Clone)]
 pub(super) struct ShiftItems<'a> {
-    pub(super) source: &'a ItemSet,
-    pub(super) shifted: &'a ItemSet,
+    pub(super) source: &'a [(Core, usize)],
+    pub(super) shifted: &'a [(Core, usize)],
     pub(super) rules: &'a RuleIndex<'a>,
 }
 
@@ -213,17 +213,17 @@ impl ShiftItems<'_> {
             if !seen.insert(lhs) {
                 continue;
             }
-            for item in &self.source.items {
-                let Some(parent) = self.rules.get(item.rule_id) else {
+            for &((rule_id, position), _) in self.source {
+                let Some(parent) = self.rules.get(rule_id) else {
                     continue;
                 };
-                if parent.rhs.get(item.position) != Some(&Symbol::NonTerminal(lhs)) {
+                if parent.rhs.get(position) != Some(&Symbol::NonTerminal(lhs)) {
                     continue;
                 }
-                if item.position == 0 {
+                if position == 0 {
                     pending.push(parent.lhs);
                 } else {
-                    found.insert(item.rule_id);
+                    found.insert(rule_id);
                 }
             }
         }
@@ -268,17 +268,17 @@ pub(super) fn decide_with_precedence(
         None => unranked = true,
     };
     if let Some(shift) = shift {
-        for item in &shift.shifted.items {
-            if item.position == 0 {
+        for &((rule_id, position), _) in shift.shifted {
+            if position == 0 {
                 continue;
             }
             let own = levels
-                .and_then(|levels| levels.get(&(item.rule_id, item.position)))
+                .and_then(|levels| levels.get(&(rule_id, position)))
                 .copied();
             // A rule that starts at this token competes for the rule in
             // progress, so its own level counts only if that one has none.
-            let enclosing = if item.position == 1 {
-                shift.enclosing(item.rule_id)
+            let enclosing = if position == 1 {
+                shift.enclosing(rule_id)
             } else {
                 BTreeSet::new()
             };

@@ -1,6 +1,8 @@
+use super::LanguageMetadata;
 use crate::pure_parser::TSLanguage;
 use adze_glr_core::ParseTable;
 use adze_ir::Grammar;
+use std::sync::{Arc, OnceLock};
 
 /// Source of canonical field facts. ABI decoding alone cannot recover them.
 #[derive(Clone, Copy)]
@@ -20,6 +22,37 @@ pub(crate) struct DocumentRuntime<'a> {
     pub(crate) parse_table: &'a ParseTable,
     pub(crate) field_schema: DocumentFieldSchema,
     pub(crate) pure_language: Option<&'static TSLanguage>,
+    /// Metadata kept for later documents parsed with the same table.
+    pub(crate) shared_metadata: Option<&'a SharedLanguageMetadata>,
+}
+
+/// The language metadata that documents from one decoded table share.
+///
+/// It keeps the first name and schema it is asked for, because a language is
+/// nearly always used with one of each. Others are built every time.
+#[derive(Default)]
+pub(crate) struct SharedLanguageMetadata(OnceLock<(Option<usize>, Arc<LanguageMetadata>)>);
+
+impl SharedLanguageMetadata {
+    pub(super) fn get_or_build(
+        &self,
+        name: &str,
+        schema: DocumentFieldSchema,
+        build: impl Fn() -> LanguageMetadata,
+    ) -> Arc<LanguageMetadata> {
+        // A generated schema is an immutable static, so its address is enough.
+        let schema = match schema {
+            DocumentFieldSchema::CompleteIr => return Arc::new(build()),
+            DocumentFieldSchema::Generated(schema, _) => Some(std::ptr::from_ref(schema).addr()),
+            DocumentFieldSchema::Unavailable => None,
+        };
+        let (known_schema, known) = self.0.get_or_init(|| (schema, Arc::new(build())));
+        if *known_schema == schema && known.name() == name {
+            Arc::clone(known)
+        } else {
+            Arc::new(build())
+        }
+    }
 }
 
 /// Reason an incremental parse request fell back to a full reparse.

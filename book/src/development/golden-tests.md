@@ -51,11 +51,13 @@ which facts should agree before comparing the results.
 
 - A **strict** check fails on a parse error returned by the fixture parser,
   a missing expected hash or a different hash. The JavaScript and Go examples
-  and the Python empty, simple and Unicode fixtures use this mode.
-- The Python cases for deep nesting, a long expression and a syntax error can
-  print `GOLDEN SKIP [parse-failed]` and return success. Run with
-  `--nocapture` and read those lines before counting a comparison. A
-  successfully parsed input still needs its expected hash.
+  and the Python empty, simple, Unicode and deeply nested fixtures use this
+  mode.
+- The Python long expression can print `GOLDEN SKIP [parse-failed]` and
+  return success. Run with `--nocapture` and read that line before counting a
+  comparison. A successfully parsed input still needs its expected hash.
+- The Python syntax error must fail to parse. Its test checks the reported
+  bytes and the expected tokens.
 - `golden_disposition_summary` reports which fixtures parse and have a
   hash file. Its `compared` count does not check the digest contents.
 

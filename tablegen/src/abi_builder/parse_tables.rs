@@ -87,7 +87,7 @@ impl<'a> AbiLanguageBuilder<'a> {
                 table_data.push(quote! { #value });
                 Ok(())
             };
-            let mut action_columns = std::collections::HashSet::new();
+            let mut has_action = vec![false; table.symbol_count];
             if let Some(compressed) = self.compressed_tables {
                 let actions = &compressed.action_table;
                 let entries = actions
@@ -127,7 +127,9 @@ impl<'a> AbiLanguageBuilder<'a> {
                         )));
                     }
                     for action in abi_leaf_actions(std::slice::from_ref(&entry.action)) {
-                        action_columns.insert(entry.symbol);
+                        if let Some(slot) = has_action.get_mut(usize::from(entry.symbol)) {
+                            *slot = true;
+                        }
                         emit(entry.symbol, &action)?;
                     }
                 }
@@ -169,7 +171,10 @@ impl<'a> AbiLanguageBuilder<'a> {
             // SymbolIds are storage offsets and must never be emitted as
             // native columns. ParseTable::goto also removes the MAX sentinel.
             for &(column, symbol) in &nonterminals {
-                if !action_columns.contains(&column)
+                if !has_action
+                    .get(usize::from(column))
+                    .copied()
+                    .unwrap_or(false)
                     && let Some(target) = table.goto(adze_ir::StateId(state), symbol)
                     && target.0 != 0
                 {
