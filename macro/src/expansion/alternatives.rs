@@ -63,9 +63,6 @@ fn select(
         else {
             continue;
         };
-        if tokens.iter().all(|token| Some(token) == tokens.first()) {
-            continue;
-        }
         let child = format_ident!("__adze_child_{slot}", span = Span::mixed_site());
         let skip = slot - next;
         next = slot + 1;
@@ -116,7 +113,7 @@ fn select(
     }
     Ok(Some(quote! {
         if #kind == stringify!(#name) && child_count == #arity {
-            let mut #children = node.children.iter().filter(|child| !child.is_extra);
+            let mut #children = ::adze::__private::extraction::inline_children(node, &LANGUAGE);
             #(#bindings)*
             let mut #winner = ::core::option::Option::None;
             let mut #ambiguous = false;

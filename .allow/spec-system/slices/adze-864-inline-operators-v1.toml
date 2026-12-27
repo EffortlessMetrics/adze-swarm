@@ -12,13 +12,14 @@ owned_seams = [
     "tool/tests/fixtures/native_dense_actions/alternatives.rs",
 ]
 shared_seams = [
+    "runtime/src/__private/extraction.rs",
     "macro/src/expansion.rs",
     "tool/tests/fixtures/native_dense_actions/build.rs",
     "tool/tests/fixtures/native_dense_actions/lib.rs",
     "tool/tests/native_dense_actions.rs",
     "docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md",
 ]
-forbidden_seams = ["tool/src", "runtime/src", "ir/src", "tablegen/src", "glr-core/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+forbidden_seams = ["tool/src", "ir/src", "tablegen/src", "glr-core/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
 
 [[requirement_delta]]
 requirement_id = "ADZE-SPEC-0004#fallible-typed-extraction"

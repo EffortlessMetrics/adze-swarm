@@ -142,29 +142,24 @@ fn leaf_token_kind(attrs: &[Attribute], named_rule: bool) -> Option<String> {
             }
         })
     };
-    literal_param("text")
-        .map(|text| {
-            if named_rule || !cfg!(feature = "pure-rust") {
-                text
-            } else {
-                format!("\"{text}\"")
-            }
-        })
-        .or_else(|| {
-            // Regex kind spelling is supplied by the pure-Rust converter.
-            // Generated C patterns dispatch via the named variant alias.
-            if cfg!(feature = "pure-rust") {
-                literal_param("pattern").map(|pattern| {
-                    if named_rule {
-                        hidden_pattern_token_name(&pattern)
-                    } else {
-                        pattern_token_name(&pattern)
-                    }
-                })
-            } else {
-                None
-            }
-        })
+    // Native lowering chooses a literal pattern parameter before text,
+    // independent of attribute order. Use the same token for extraction.
+    if cfg!(feature = "pure-rust")
+        && let Some(pattern) = literal_param("pattern")
+    {
+        return Some(if named_rule {
+            hidden_pattern_token_name(&pattern)
+        } else {
+            pattern_token_name(&pattern)
+        });
+    }
+    literal_param("text").map(|text| {
+        if named_rule || !cfg!(feature = "pure-rust") {
+            text
+        } else {
+            format!("\"{text}\"")
+        }
+    })
 }
 
 /// A single inlined field can be a token or a list, even if the list

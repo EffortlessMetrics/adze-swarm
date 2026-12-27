@@ -28,6 +28,10 @@ fn saw(expected: &[&str]) {
 
 #[adze::grammar("inline_operators")]
 mod operators {
+    // A generated iterator binding must not resolve to a user constant.
+    #[allow(non_upper_case_globals, dead_code)]
+    const child: u16 = 0;
+
     #[adze::language]
     #[derive(Debug, PartialEq)]
     pub enum Expr {
@@ -224,7 +228,9 @@ mod slots {
             right: (),
         },
         Number(
-            #[adze::leaf(pattern = "[0-9]+", try_transform = |v| super::checked(v))] i32,
+            // The generator selects pattern over text in either order.
+            #[adze::leaf(pattern = "[0-9]+", text = "_/[A-Z]+/", try_transform = |v| super::checked(v))]
+             i32,
             #[adze::leaf(text = "+")] (),
         ),
         Raw(
@@ -232,7 +238,7 @@ mod slots {
             #[adze::leaf(text = "+")] (),
         ),
         Word {
-            #[adze::leaf(pattern = "[A-Z]+", transform = |v| v.to_string())]
+            #[adze::leaf(text = "_/[0-9]+/", pattern = "[A-Z]+", transform = |v| v.to_string())]
             name: String,
             #[adze::leaf(text = "+")]
             sign: (),
@@ -311,6 +317,17 @@ mod tie {
             #[adze::leaf(text = "1", try_transform = |v| super::checked(v))] i32,
             #[adze::leaf(text = "-")] (),
         ),
+        Fourth(#[adze::leaf(text = "2")] (), #[adze::leaf(text = "+")] ()),
+    }
+}
+
+#[adze::grammar("inline_foreign")]
+mod foreign {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub enum Pick {
+        Two(#[adze::leaf(text = "2")] (), #[adze::leaf(text = "-")] ()),
+        One(#[adze::leaf(text = "1")] (), #[adze::leaf(text = "-")] ()),
     }
 }
 
@@ -320,6 +337,13 @@ fn indistinguishable_constructors_do_not_run_converters() {
     let doc = tie::parse_document("1+").unwrap();
     assert_eq!(doc.outcome(), ParseOutcome::Complete);
     let root = doc.tree().root().child(0).unwrap();
+    assert_eq!(root.kind_name(), Some("Pick"));
+    assert_eq!(root.child_count(), 2);
+    for (index, kind) in ["1", "+"].into_iter().enumerate() {
+        let token = root.child(index).unwrap();
+        assert!(!token.is_named());
+        assert_eq!(token.kind_name(), Some(kind));
+    }
     for es in [
         tie::parse("1+").unwrap_err(),
         doc.ast::<Pick>().unwrap_err(),
@@ -334,4 +358,16 @@ fn indistinguishable_constructors_do_not_run_converters() {
     }
     assert_eq!(tie::parse("1-").unwrap(), Pick::Other(1, ()));
     saw(&["1"]);
+    assert_eq!(tie::parse("2+").unwrap(), Pick::Fourth((), ()));
+    saw(&[]);
+    // Same enum name, even identical tokens, but a different language.
+    for source in ["2-", "1-"] {
+        let doc = foreign::parse_document(source).unwrap();
+        assert_eq!(doc.outcome(), ParseOutcome::Complete);
+        let root = doc.tree().root().child(0).unwrap();
+        assert_eq!(root.kind_name(), Some("Pick"));
+        assert!(doc.ast::<Pick>().is_err());
+        assert!(doc.ast_from_node::<Pick>(root.node_id()).is_err());
+        saw(&[]);
+    }
 }
