@@ -1,11 +1,11 @@
 //! Resolve same-arity inline constructors from the selected syntax, before
 //! evaluating a transform. The C backend and named wrappers have their own
 //! discriminators.
-use super::{NativeTerminal, gen_struct_or_variant, shape_arity, vector_field};
-use adze_common::{is_skipped_field, try_extract_inner_type};
+use super::{NativeTerminal, gen_struct_or_variant, shape_arity, variable_field};
+use adze_common::is_skipped_field;
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use syn::{Ident, ItemEnum, Result, Variant};
 
 pub(super) fn inline_alternatives(item: &ItemEnum, kind: &Ident) -> Result<Vec<TokenStream>> {
@@ -47,14 +47,7 @@ fn select(
             .iter()
             .filter(|field| !is_skipped_field(field))
             .map(|field| {
-                let variable = vector_field(field)
-                    || try_extract_inner_type(
-                        &field.ty,
-                        "Option",
-                        &HashSet::from(["Spanned", "Box"]),
-                    )
-                    .1;
-                (!variable)
+                (!variable_field(field))
                     .then(|| NativeTerminal::from_leaf(&field.attrs, false))
                     .flatten()
             })

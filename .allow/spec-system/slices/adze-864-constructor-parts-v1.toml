@@ -5,13 +5,14 @@ source_issue = "issue:864"
 design_reference = "ADZE-SPEC-0004#fallible-typed-extraction"
 change_class = "behavior_change"
 claim_boundary = "Keep optional and repeated parts in the typed value of the constructor that was parsed. Cover equal-arity inline variants, short tokens in precedence variants, one named rule field, retained streaming GLR carriers and the end of a Spanned value."
-non_goals = ["No lexer, table, selected-tree, document node range, dispatch, C provider or support-tier change. Equal regex tokens stay with issue 876 and precedence with its own owner."]
-return_conditions = ["Run the native dense consumer in both profiles, the macro profiles and the glr-core reference comparison after changing variant lowering, inline dispatch, hidden carriers or value spans."]
+non_goals = ["No lexer, table, selected-tree, document node range, dispatch or support-tier change. Equal regex tokens stay with issue 876 and precedence with its own owner."]
+return_conditions = ["Run the native dense consumer in both profiles, both generated C backends, the macro profiles and the glr-core reference comparison after changing variant lowering, inline dispatch, hidden carriers or value spans."]
 owned_seams = [
     "tool/tests/fixtures/native_dense_actions/constructor_shapes.rs",
     "glr-core/tests/differential_reference.rs",
 ]
 shared_seams = [
+    "macro/src/expansion.rs",
     "macro/src/expansion/alternatives.rs",
     "tool/src/expansion.rs",
     "runtime/src/lib.rs",
@@ -20,6 +21,8 @@ shared_seams = [
     "tool/tests/fixtures/native_dense_actions/build.rs",
     "tool/tests/fixtures/native_dense_actions/lib.rs",
     "tool/tests/native_dense_actions.rs",
+    "tool/tests/generated_tree_sitter_transforms.rs",
+    "tool/tests/fixtures/tree_sitter_transforms/lib.rs",
     "docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md",
 ]
 forbidden_seams = ["ir/src", "tablegen/src", "glr-core/src", "tool/src/grammar_js", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
