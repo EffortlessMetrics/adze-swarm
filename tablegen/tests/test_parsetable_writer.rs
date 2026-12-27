@@ -6,7 +6,7 @@
 
 use adze_bdd_governance_core::{BddPhase, GLR_CONFLICT_PRESERVATION_GRID};
 use adze_glr_core::{Action, GotoIndexing, LexMode, ParseTable, StateId, SymbolId};
-use adze_ir::{Grammar, RuleId};
+use adze_ir::{ExternalToken, Grammar, RuleId, Token, TokenPattern};
 use adze_tablegen::parsetable_writer::{
     FORMAT_VERSION, GovernanceMetadata, MAGIC_NUMBER, ParsetableWriter,
 };
@@ -361,4 +361,55 @@ fn test_multi_action_cell_detection() {
         "Should detect 1 conflict"
     );
     assert!(metadata.features.glr_enabled, "GLR should be enabled");
+}
+
+fn written_hash(grammar: &Grammar, name: &str) -> [u8; 32] {
+    let path = std::env::temp_dir().join(format!("{name}-{}.parsetable", std::process::id()));
+    let table = create_test_parse_table();
+    ParsetableWriter::new(grammar, &table, "test", "1.0.0")
+        .write_file(&path)
+        .expect("write should succeed");
+    let bytes = fs::read(&path).expect("file should be readable");
+    let _ = fs::remove_file(&path);
+    bytes[8..40].try_into().expect("hash is 32 bytes")
+}
+
+#[test]
+fn grammar_hash_changes_with_a_token_pattern() {
+    let mut grammar = create_test_grammar();
+    let id = SymbolId(40);
+    let token = |pattern: &str| Token {
+        name: "word".into(),
+        pattern: TokenPattern::Regex(pattern.into()),
+        fragile: false,
+    };
+    grammar.tokens.insert(id, token("[a-z]+"));
+    let first = written_hash(&grammar, "hash_first");
+    assert_eq!(first, written_hash(&grammar, "hash_same"));
+
+    grammar.tokens.insert(id, token("[A-Z]+"));
+    assert_ne!(first, written_hash(&grammar, "hash_changed"));
+}
+
+#[test]
+fn metadata_reports_externals_and_forked_cells() {
+    let mut grammar = create_test_grammar();
+    let mut table = create_test_parse_table();
+    let writer = ParsetableWriter::new(&grammar, &table, "test", "1.0.0");
+    assert!(!writer.metadata().features.external_scanner);
+    assert!(!writer.metadata().features.glr_enabled);
+
+    grammar.externals.push(ExternalToken {
+        name: "indent".into(),
+        symbol_id: SymbolId(41),
+    });
+    table.action_table[0][0] = vec![Action::Fork(vec![
+        Action::Shift(StateId(1)),
+        Action::Reduce(RuleId(0)),
+    ])];
+    let writer = ParsetableWriter::new(&grammar, &table, "test", "1.0.0");
+    assert!(writer.metadata().features.external_scanner);
+    assert!(writer.metadata().features.glr_enabled);
+    assert_eq!(writer.metadata().statistics.multi_action_cells, 1);
+    assert_eq!(writer.metadata().statistics.conflict_count, 1);
 }

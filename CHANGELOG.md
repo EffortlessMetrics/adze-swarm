@@ -228,6 +228,14 @@ for publication and install verification.
 - `TreeWalker` ends the walk at `VisitorAction::Stop`, as documented and as
   `BreadthFirstWalker` does. It used to visit the remaining siblings. Return
   `SkipChildren` to skip one subtree (#897).
+- `ConflictResolver` no longer reports one shift shared by several rules as a
+  conflict, and prefers the higher static precedence between two reductions (#897).
+- `validate_parse_table` reports repeated actions and reductions to rules that
+  the table does not have (#897).
+- `.parsetable` files hash the whole grammar, not only rule shapes, and flag
+  external scanners only when the grammar has some (#897).
+- Grammar and conflict diagrams show rule names instead of `rule_N`, and the
+  dependency graph follows nested symbols (#897).
 - **Bool leaf variants**: variant-level `#[adze::leaf(text = "true")]` variants extract by token kind instead of panicking during enum-variant determination (#1107)
 - **Parse-error diagnostics**: GLR CSV parse errors report expected tokens and distinct multi-error diagnostics, and a trailing list delimiter is reported at the delimiter itself (#1097)
 - **CLI build/init**: `adze build` works outside a Cargo build script (no undocumented `OUT_DIR` requirement), `adze-gen init` is retired and points users to `adze init`, and `adze parse` failures surface the runner's root cause instead of an opaque exit code (#1079, #1080, #1099)

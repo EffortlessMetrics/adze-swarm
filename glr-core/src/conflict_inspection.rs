@@ -141,7 +141,8 @@ pub struct ConflictDetail {
     /// All possible actions at this conflict point
     pub actions: Vec<Action>,
 
-    /// Action priorities (for GLR ordering)
+    /// Dynamic precedence of each entry in `actions`: the reduced rule's value
+    /// for a reduction, 0 for any other action.
     pub priorities: Vec<i32>,
 }
 
@@ -319,10 +320,16 @@ pub fn count_conflicts(table: &ParseTable) -> ConflictSummary {
                     }
                 }
 
-                // Compute priorities (placeholder - would come from precedence/associativity)
                 let priorities = effective_actions
                     .iter()
-                    .map(|_action| 0i32) // Default priority
+                    .map(|action| match action {
+                        Action::Reduce(rule) => table
+                            .dynamic_prec_by_rule
+                            .get(rule.0 as usize)
+                            .copied()
+                            .map_or(0, i32::from),
+                        _ => 0,
+                    })
                     .collect();
 
                 // Store detailed info
@@ -599,6 +606,20 @@ mod tests {
             vec![Action::Shift(StateId(1)), Action::Reduce(RuleId(0))]
         );
         assert_eq!(summary.conflict_details[0].priorities.len(), 2);
+    }
+
+    #[test]
+    fn test_conflict_priorities_are_dynamic_precedences() {
+        let mut table = create_test_table(vec![vec![vec![
+            Action::Shift(StateId(1)),
+            Action::Reduce(RuleId(0)),
+            Action::Reduce(RuleId(1)),
+        ]]]);
+        table.dynamic_prec_by_rule = vec![4, -2];
+
+        let summary = count_conflicts(&table);
+
+        assert_eq!(summary.conflict_details[0].priorities, [0, 4, -2]);
     }
 
     #[test]

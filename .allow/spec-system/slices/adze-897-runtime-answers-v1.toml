@@ -2,7 +2,7 @@ schema_version = "2.0"
 id = "adze.slice.897.runtime-answers.v1"
 generation = 1
 source_issue = "issue:897"
-design_reference = "ADZE-SPEC-0013#checked-query-matching"
+design_reference = "ADZE-SPEC-0005#invalid-input-diagnostics"
 change_class = "behavior_change"
 claim_boundary = "Runtime helpers report what the parser state and tree hold: expected symbols come from non-error actions, error positions count skipped text, overlapping highlights resolve to disjoint ranges, and a depth-first walk ends at VisitorAction::Stop."
 non_goals = ["No change to generated parsing, query matching, error recovery decisions or support tiers."]
@@ -20,7 +20,7 @@ shared_seams = ["runtime/src/glr_query.rs", "runtime/src/query/predicate_eval.rs
 forbidden_seams = ["docs/status/SUPPORT_TIERS.md", "glr-core/src/driver.rs", "runtime/src/pure_incremental.rs"]
 
 [[requirement_delta]]
-requirement_id = "ADZE-SPEC-0013#checked-query-matching"
+requirement_id = "ADZE-SPEC-0005#invalid-input-diagnostics"
 requirement_generation = 1
 
 [implementation_claim]

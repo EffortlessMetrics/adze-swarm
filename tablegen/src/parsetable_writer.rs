@@ -24,7 +24,7 @@
 //! ```
 
 use adze_bdd_governance_core::{BddPhase, GLR_CONFLICT_PRESERVATION_GRID};
-use adze_glr_core::ParseTable;
+use adze_glr_core::{ParseTable, conflict_inspection::cell_has_conflict};
 use adze_ir::Grammar;
 use std::convert::TryFrom;
 use std::fs::File;
@@ -83,15 +83,14 @@ impl<'a> ParsetableWriter<'a> {
         grammar_name: impl Into<String>,
         grammar_version: impl Into<String>,
     ) -> ParsetableMetadata {
-        // Count multi-action cells.
+        // A cell conflicts when it holds more than one distinct action, whether
+        // they are listed in the cell or wrapped in a `Fork`.
         let multi_action_cells = parse_table
             .action_table
             .iter()
             .flat_map(|row| row.iter())
-            .filter(|cell| cell.len() > 1)
+            .filter(|cell| cell_has_conflict(cell))
             .count();
-
-        // Count conflicts (simplified - actual conflict detection is more complex).
         let conflict_count = multi_action_cells;
 
         // BDD progress is emitted as operational metadata for tooling diagnostics.
@@ -126,7 +125,13 @@ impl<'a> ParsetableWriter<'a> {
             },
             features: FeatureFlags {
                 glr_enabled: multi_action_cells > 0,
-                external_scanner: !parse_table.external_scanner_states.is_empty(),
+                external_scanner: !grammar.externals.is_empty()
+                    || parse_table.external_token_count > 0
+                    || parse_table
+                        .external_scanner_states
+                        .iter()
+                        .flatten()
+                        .any(|&valid| valid),
                 incremental: cfg!(feature = "incremental_glr"),
             },
             feature_profile: Some(feature_profile),
@@ -134,22 +139,17 @@ impl<'a> ParsetableWriter<'a> {
         }
     }
 
-    /// Compute SHA-256 hash of grammar source
+    /// SHA-256 of the grammar's JSON form.
     ///
-    /// This is a placeholder - actual implementation will hash grammar definition.
-    fn compute_grammar_hash(&self) -> [u8; 32] {
+    /// It covers the whole definition: symbols, token patterns, rules,
+    /// precedence and externals. Declaration order counts.
+    fn compute_grammar_hash(&self) -> Result<[u8; 32], ParsetableError> {
         use sha2::{Digest, Sha256};
 
-        let mut hasher = Sha256::new();
-
-        // Hash grammar name and rules as a simple identifier.
-        hasher.update(self.grammar.name.as_bytes());
-        for rule in &self.parse_table.rules {
-            hasher.update((rule.lhs.0 as u32).to_le_bytes());
-            hasher.update(rule.rhs_len.to_le_bytes());
-        }
-
-        hasher.finalize().into()
+        let grammar = serde_json::to_vec(self.grammar).map_err(|e| {
+            ParsetableError::Serialization(format!("Grammar serialization failed: {}", e))
+        })?;
+        Ok(Sha256::digest(&grammar).into())
     }
 
     /// Write .parsetable file
@@ -171,7 +171,7 @@ impl<'a> ParsetableWriter<'a> {
         file.write_all(&FORMAT_VERSION.to_le_bytes())?;
 
         // 3. Write grammar hash.
-        let hash = self.compute_grammar_hash();
+        let hash = self.compute_grammar_hash()?;
         file.write_all(&hash)?;
 
         // 4. Write metadata.
