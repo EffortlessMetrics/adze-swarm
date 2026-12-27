@@ -377,8 +377,10 @@ fn renumber_action(action: &mut Action, renumber: &impl Fn(StateId) -> StateId) 
 
 /// What each terminal column can match.
 struct LexicalOverlap {
-    /// `None` for a column whose pattern is unknown, such as a scanner token.
+    /// `None` for a column whose pattern is unknown.
     tokens: Vec<Option<TokenStart>>,
+    /// Columns that only the external scanner produces.
+    externals: BTreeSet<usize>,
 }
 
 struct TokenStart {
@@ -416,13 +418,26 @@ impl LexicalOverlap {
                 literal: false,
             }),
         );
-        Self { tokens }
+        let externals = grammar
+            .externals
+            .iter()
+            .map(|external| external.symbol_id)
+            .filter(|symbol| !grammar.tokens.contains_key(symbol))
+            .filter_map(|symbol| table.symbol_to_index.get(&symbol).copied())
+            .collect();
+        Self { tokens, externals }
     }
 
     /// Whether adding the token in column `added` to a state could change what
     /// the lexer returns where the token in column `present` matches now.
     /// The longest match wins, so a shorter token never displaces it.
+    ///
+    /// The external scanner runs before the lexer, and states only merge when
+    /// it may return the same tokens in both, so no added token hides one.
     fn can_displace(&self, added: usize, present: usize) -> bool {
+        if self.externals.contains(&present) && !self.externals.contains(&added) {
+            return false;
+        }
         let (Some(Some(added)), Some(Some(present))) =
             (self.tokens.get(added), self.tokens.get(present))
         else {
