@@ -173,17 +173,46 @@ when an alias targets a sequence that expands to two children. The legacy
 `Grammar::normalize(&mut self) -> Vec<Rule>` calls `try_normalize` and
 panics if it returns an error.
 
-`try_normalize` also checks how each rule names its symbols. A rule owner
-named as `Terminal`, or a token or external token named as `NonTerminal`,
-returns `GrammarError::SymbolCategoryMismatch`. Table construction follows
-the reference variant, so either form would otherwise build a parser that
-cannot match the rule. A rule owner is the `lhs` of an actual rule; a key
-in `Grammar::rules` with no such rule behind it does not count. An ID that
-is both a token and a rule owner may be
-named either way, and a reference to an undefined ID is left to
-`Grammar::validate`. The
-[category tests](../../ir/tests/normalize_reference_category_1059.rs) cover
-these cases
+### Input symbols and rule owners
+
+`Grammar::validate` and both fallible normalizers check the role of each
+symbol, even inside a nested choice or repeat. A rule owner is the `lhs`
+of an actual rule. A key in `Grammar::rules` alone does not count.
+
+- A terminal reference to an ID defined only by a rule, or a nonterminal
+  reference to an ID defined only as a token or scanner input, returns
+  `GrammarError::SymbolCategoryMismatch`.
+- A rule owner may have token metadata. Its table column is used for
+  GOTO. Consuming that same ID as input returns
+  `GrammarError::ConflictError`. For example, if rule 5 has token metadata,
+  use `NonTerminal(5)` for the rule and give the input a distinct ID, such
+  as `Terminal(6)`. Metadata-only overlap can survive normalization and
+  LR analysis. The [native ABI check](../../tablegen/src/abi_builder/productions.rs)
+  can still reject the shared ID as a terminal partition conflict.
+  Assign separate IDs when generating a native parser.
+- Each scanner slot needs a distinct ID separate from rule owners.
+  Duplicate or overlapping slots return `GrammarError::ConflictError`.
+  A scanner may have token metadata and can be referenced as either
+  `External` or `Terminal`. An `External` reference to a declared token
+  without a scanner slot returns `GrammarError::UnresolvedExternalSymbolInRule`.
+- Undeclared zero used as a terminal, external token or extra would
+  consume EOF. This returns `GrammarError::ConflictError`.
+- An extra must resolve to a token, scanner or rule for `Grammar::validate`
+  to succeed. A missing definition returns `GrammarError::ConflictError`.
+  A lexical wrapper can have its own rule or an explicit
+  `set_wrapper_token_relation` to a registered token. With a missing or
+  empty rule list, the native builder materializes that wrapper rule
+  before analysis. This also works for wrapper ID zero. For ordinary
+  syntax a scanner slot can supply the backing terminal. Extra preflight
+  requires a registered backing token before generating the wrapper.
+  A pending wrapper cannot occupy a scanner slot or consume a rule owner.
+  A populated rule list takes precedence over the relation when it
+  remains populated after regrouping by left-hand side. For direct
+  FIRST/FOLLOW analysis supply the actual rule first.
+
+The [category tests](../../ir/tests/normalize_reference_category_1059.rs)
+exercise the public entry points and check that a refusal preserves fields,
+aliases and rules
 ([#1059](https://github.com/EffortlessMetrics/adze-swarm/issues/1059)).
 
 `FirstFollowSets::compute(&Grammar)` and
@@ -192,17 +221,19 @@ set-computation problems.
 
 ## Known limits
 
-These are current behavior, each pinned by the
-[limit tests](../../ir/tests/normalization_doc_contract.rs).
+The [limit tests](../../ir/tests/normalization_doc_contract.rs) and the
+[analysis tests](../../glr-core/tests/analysis_symbol_admission.rs) cover
+these boundaries.
 
-- **Undefined references pass.** `try_normalize` does not check that a
-  referenced ID is defined. A rule naming an ID with no token, rule or
-  external token behind it normalizes successfully; `Grammar::validate`
-  reports it
+- **Forward references can normalize.** A reference to an unassigned
+  nonzero ID can pass `try_normalize`. Call `Grammar::validate` to
+  detect the missing definition before compiling a complete grammar
   ([#1059](https://github.com/EffortlessMetrics/adze-swarm/issues/1059)).
-- **`SymbolId(0)` is not refused as input.** Helpers never take the
-  reserved EOF ID, but a grammar that already uses it as a rule owner
-  normalizes successfully
+- **Existing definitions at zero.** Helpers never take `SymbolId(0)`.
+  A rule owner at zero can normalize. A registered token or scanner
+  at zero can instead supply input. FIRST/FOLLOW and the canonical LR
+  builder then use a separate end marker. The v2 table adapter reserves
+  zero for EOF and refuses those zero-valued inputs
   ([#1059](https://github.com/EffortlessMetrics/adze-swarm/issues/1059)).
 - **`Epsilon` inside a longer right-hand side is kept.** Flattening
   `[Sequence(a, Epsilon), b]` gives `[a, Epsilon, b]`. Normalization
