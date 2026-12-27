@@ -21,6 +21,7 @@
 
 use adze_ir::{Grammar, Symbol, SymbolId};
 use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 
 /// Revision of the canonical field semantics transported by generated sidecars.
 /// Increment when the meaning of emitted owner/cardinality/target facts changes.
@@ -140,32 +141,37 @@ fn shape(grammar: &Grammar, owner: SymbolId) -> Shape<'_> {
 struct TargetSet {
     optional: bool,
     multiple: bool,
-    targets: Vec<Symbol>,
+    // During a root traversal, optional, repeat and transparent wrappers
+    // often expose exactly the same ordered target list. Only a new
+    // alternative with a different target needs a private copy.
+    targets: Rc<Vec<Symbol>>,
 }
 
 impl TargetSet {
     fn leaf(symbol: &Symbol) -> Self {
         TargetSet {
-            optional: false,
-            multiple: false,
-            targets: vec![symbol.clone()],
+            targets: Rc::new(vec![symbol.clone()]),
+            ..Default::default()
         }
     }
 
     fn empty_optional() -> Self {
         TargetSet {
             optional: true,
-            multiple: false,
-            targets: Vec::new(),
+            ..Default::default()
         }
     }
 
     fn union_into(&mut self, other: TargetSet) {
         self.optional |= other.optional;
         self.multiple |= other.multiple;
-        for target in other.targets {
-            if !self.targets.contains(&target) {
-                self.targets.push(target);
+        if self.targets.is_empty() {
+            self.targets = other.targets;
+        } else if !Rc::ptr_eq(&self.targets, &other.targets) {
+            for target in other.targets.iter() {
+                if !self.targets.contains(target) {
+                    Rc::make_mut(&mut self.targets).push(target.clone());
+                }
             }
         }
     }
@@ -312,7 +318,7 @@ pub(crate) fn field_semantics_with_hoists(
                 facts.present_in_alternatives += 1;
                 facts.multiple |= card.multiple;
                 facts.optional |= card.optional;
-                for target in card.targets {
+                for target in Rc::unwrap_or_clone(card.targets) {
                     if !facts.targets.contains(&target) {
                         facts.targets.push(target);
                     }
@@ -387,7 +393,7 @@ pub fn child_semantics_for_grammar(grammar: &Grammar) -> BTreeMap<SymbolId, Fiel
             present += 1;
             facts.optional |= combined.optional;
             facts.multiple |= combined.multiple;
-            for target in combined.targets {
+            for target in Rc::unwrap_or_clone(combined.targets) {
                 if !facts.targets.contains(&target) {
                     facts.targets.push(target);
                 }
@@ -429,7 +435,7 @@ pub fn subtype_semantics_for_grammar(grammar: &Grammar) -> BTreeMap<SymbolId, Ve
         for rule in rules {
             for symbol in &rule.rhs {
                 let resolved = resolver.resolve(grammar, symbol, false);
-                for target in resolved.targets {
+                for target in Rc::unwrap_or_clone(resolved.targets) {
                     if !matches!(&target, Symbol::NonTerminal(id) if id == supertype)
                         && !targets.contains(&target)
                     {

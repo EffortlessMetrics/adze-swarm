@@ -37,8 +37,8 @@ fn transparent(grammar: &Grammar, id: SymbolId) -> bool {
             .is_none_or(|s| s.starts_with('_'))
 }
 
-// Keys borrow canonical grammar names. Keep at most a bounded working
-// set of reusable facts, even if many helpers can reach a large field
+// Keys borrow canonical grammar names. Retain a bounded working set of
+// reusable facts between roots, even if many helpers can reach a large field
 // map. A singleton visit never needs a stored copy. The budget counts
 // keys, map entries and target symbols. It only affects memoization,
 // never admission, cardinality, or the number of returned facts.
@@ -49,7 +49,11 @@ struct Memo<K, V> {
     seen: HashSet<K>,
     entries: HashMap<K, V>,
     order: VecDeque<(K, usize)>,
-    retained: usize,
+    // Several entries can share the same targets. Their total logical
+    // weight can exceed addressable bytes on a 32-bit host.
+    retained: u64,
+    #[cfg(test)]
+    completions: usize,
 }
 
 impl<K, V> Default for Memo<K, V> {
@@ -59,6 +63,8 @@ impl<K, V> Default for Memo<K, V> {
             entries: HashMap::new(),
             order: VecDeque::new(),
             retained: 0,
+            #[cfg(test)]
+            completions: 0,
         }
     }
 }
@@ -71,21 +77,30 @@ impl<K: Copy + Eq + std::hash::Hash, V: Clone> Memo<K, V> {
     // Only a completed, context-independent traversal can introduce
     // a key. On a hit the traversal returns without calling record.
     fn record(&mut self, key: K, value: &V, weight: usize) {
+        #[cfg(test)]
+        {
+            self.completions += 1;
+        }
         if self.seen.insert(key) {
             return;
         }
-        // Keep the most recently used large suffix reusable. If one
-        // value exceeds the budget it alone may occupy the cache.
-        while self.retained.saturating_add(weight) > MEMO_BUDGET {
+        self.order.push_back((key, weight));
+        self.retained += weight as u64;
+        self.entries.insert(key, value.clone());
+    }
+
+    // During one root walk each acyclic helper can complete at most
+    // twice. Do not evict between siblings: a wide intermediate branch
+    // could otherwise force exponential re-expansion of a shared suffix.
+    // The budget applies to later roots. Keep at most one oversized entry.
+    fn finish_root(&mut self) {
+        while self.retained > MEMO_BUDGET as u64 && self.order.len() > 1 {
             let Some((old, size)) = self.order.pop_front() else {
                 break;
             };
             self.entries.remove(&old);
-            self.retained -= size;
+            self.retained -= size as u64;
         }
-        self.order.push_back((key, weight));
-        self.retained += weight;
-        self.entries.insert(key, value.clone());
     }
 }
 
@@ -301,6 +316,7 @@ impl Resolver<'_> {
             }
         }
         debug_assert_eq!(results.len(), 1);
+        self.symbols.finish_root();
         results.pop().unwrap_or_else(TargetSet::empty_optional)
     }
 }
@@ -466,6 +482,7 @@ impl<'g> Resolver<'g> {
             }
         }
         debug_assert_eq!(results.len(), 1);
+        self.hoists.finish_root();
         results.pop().unwrap_or_default()
     }
 }
@@ -518,6 +535,7 @@ mod tests {
             for _ in 0..2 {
                 cache.record(key, &key, weight);
             }
+            cache.finish_root();
         };
         for key in 0..3 {
             remember(&mut memo, key, MEMO_BUDGET / 2);
@@ -525,7 +543,7 @@ mod tests {
         assert!(memo.get(&0).is_none());
         assert_eq!(memo.get(&1), Some(&1));
         assert_eq!(memo.get(&2), Some(&2));
-        assert_eq!(memo.retained, MEMO_BUDGET);
+        assert_eq!(memo.retained, MEMO_BUDGET as u64);
         remember(&mut memo, 3, MEMO_BUDGET + 1);
         assert_eq!(memo.entries.len(), 1);
         assert_eq!(memo.get(&3), Some(&3));
@@ -534,5 +552,65 @@ mod tests {
         assert_eq!(memo.retained, 1);
         assert!(memo.get(&3).is_none());
         assert_eq!(memo.get(&4), Some(&4));
+    }
+    // The first and last arms of each layer share a suffix. Visiting the
+    // intervening alternatives fills more than the entire retained cache.
+    // Eviction during the fold would expand that suffix again at every fork.
+    #[test]
+    fn shared_dag_survives_a_sweep_larger_than_the_retained_budget() {
+        use Symbol::{Epsilon, NonTerminal, Terminal};
+        use adze_ir::{Token, TokenPattern};
+        let mut g = Grammar::new("wide".into());
+        let arm = |lhs, item| Rule {
+            lhs,
+            rhs: vec![item],
+            fields: vec![],
+            precedence: None,
+            associativity: None,
+            production_id: ProductionId(0),
+        };
+        let kind = SymbolId(100);
+        let mut expected = vec![];
+        for i in 1..=32 {
+            let id = SymbolId(i);
+            g.tokens.insert(
+                id,
+                Token {
+                    name: format!("t{i}"),
+                    pattern: TokenPattern::Regex(format!("t{i}")),
+                    fragile: false,
+                },
+            );
+            expected.push(Terminal(id));
+            g.add_rule(arm(kind, Terminal(id)));
+        }
+        for i in 200..=2248 {
+            g.add_rule(arm(SymbolId(i), NonTerminal(kind)));
+            g.add_rule(arm(SymbolId(i), Epsilon));
+        }
+        let mut previous = SymbolId(200);
+        for i in 3000..3004 {
+            let id = SymbolId(i);
+            g.add_rule(arm(id, NonTerminal(previous)));
+            for wrapper in 201..=2248 {
+                g.add_rule(arm(id, NonTerminal(SymbolId(wrapper))));
+            }
+            g.add_rule(arm(id, NonTerminal(previous)));
+            previous = id;
+        }
+        g.refresh_production_ids().unwrap();
+        let mut resolver = Resolver::default();
+        let facts = resolver.resolve(&g, &NonTerminal(previous), true);
+        assert!(facts.optional);
+        assert!(!facts.multiple);
+        assert_eq!(facts.targets.as_slice(), expected.as_slice());
+        assert!(2048 * (1 + expected.len()) > MEMO_BUDGET);
+        assert!(
+            resolver.symbols.completions <= 2 * g.rules.len(),
+            "{} completions for {} helper rules",
+            resolver.symbols.completions,
+            g.rules.len()
+        );
+        assert!(resolver.symbols.retained <= MEMO_BUDGET as u64);
     }
 }
