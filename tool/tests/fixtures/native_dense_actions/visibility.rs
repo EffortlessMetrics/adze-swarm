@@ -453,80 +453,100 @@ fn normalized_alternatives_keep_nominal_fields_and_siblings() {
     );
 }
 
-#[cfg(feature = "glr")]
 #[test]
 fn stale_subtype_facts_and_alternatives_do_not_select_nominal_fields() {
     use adze::__private::parse_document_with_descriptor_v2_and_identity;
-    // Change one independent input at a time. A wrapper pointing
-    // back to the owner, an unrelated helper that loses the name
-    // arm, and an unrelated helper with the same visible leaf each
-    // have the correct width.
-    let clean = paired_siblings::parse_document("123!").unwrap();
-    let item = paired_siblings::syntax::source_file(&clean)
-        .unwrap()
-        .item()
-        .unwrap();
-    assert_eq!(item.part_number().unwrap().text(), Some("123"));
-    assert!(item.part_name().is_none());
-    for (input, change_targets, replacement) in [
-        ("123!", true, 5u16),
-        ("123!", false, 5),
-        ("123!", false, 9),
-        ("abc!", false, 10),
-        ("123!", false, 10),
-    ] {
-        let mut descriptor = paired_siblings::LANGUAGE_DESCRIPTOR_V2;
-        if change_targets {
-            let mut facts = descriptor.field_schema.subtypes.to_vec();
-            let fact = facts.iter_mut().find(|f| f.supertype == 6).unwrap();
-            assert_eq!(fact.targets, [7, 8]);
-            fact.targets = &[7, 5];
-            descriptor.field_schema.subtypes = Box::leak(facts.into_boxed_slice());
-        } else {
-            let program = descriptor.field_projection.as_mut().unwrap();
-            let mut owners = program.owners.to_vec();
-            let owner = owners.iter_mut().find(|o| o.owner == 6).unwrap();
-            let mut rules = owner.alternatives.to_vec();
-            assert_eq!(rules[1].rhs, [8]);
-            rules[1].rhs = Box::leak(Box::new([replacement]));
-            owner.alternatives = Box::leak(rules.into_boxed_slice());
-            program.owners = Box::leak(owners.into_boxed_slice());
-        }
-        let doc = parse_document_with_descriptor_v2_and_identity(
-            input,
-            Box::leak(Box::new(descriptor)),
-            Some(&paired_siblings::START_IDENTITY),
-            "paired_siblings",
-        )
-        .unwrap();
-        assert_eq!(doc.outcome(), adze::document::ParseOutcome::Complete);
-        let root = doc.tree().root_id();
-        let item = doc.tree().root().child(0).unwrap();
-        assert_eq!(item.kind_name(), Some("entry"));
-        assert_eq!(item.field_name(), Some("item"));
-        let err = adze::document::FieldProjectionError::Incomplete {
-            node: item.node_id(),
-        };
-        // For a different arm with the same leaves and the same
-        // observed number edge, the document facts are coherent.
-        // The generated binding still promises a concrete getter.
-        if replacement == 10 && input == "123!" {
-            doc.validate_fields_strict_at(item.node_id()).unwrap();
-        } else {
+    macro_rules! check {
+        ($module:ident, $engine:expr) => {{
             assert_eq!(
-                doc.validate_fields_strict_at(item.node_id()),
-                Err(err.clone())
+                engine_dispatch_for_language($module::START_IDENTITY.language),
+                $engine
             );
-        }
-        assert_eq!(
-            paired_siblings::syntax::Entry::try_cast(&doc, item.node_id()).unwrap_err(),
-            err
-        );
-        assert_eq!(
-            paired_siblings::syntax::SourceFile::try_cast(&doc, root).unwrap_err(),
-            err
-        );
+            // Change one independent input at a time. A wrapper pointing
+            // back to the owner, an unrelated helper that loses the name
+            // arm, and an unrelated helper with the same visible leaf each
+            // have the correct width.
+            let clean = $module::parse_document("123!").unwrap();
+            let item = $module::syntax::source_file(&clean)
+                .unwrap()
+                .item()
+                .unwrap();
+            assert_eq!(item.part_number().unwrap().text(), Some("123"));
+            assert!(item.part_name().is_none());
+            for (input, change_targets, replacement) in [
+                ("123!", true, 5u16),
+                ("123!", false, 5),
+                ("123!", false, 9),
+                ("abc!", false, 10),
+                ("123!", false, 10),
+            ] {
+                let mut descriptor = $module::LANGUAGE_DESCRIPTOR_V2;
+                if change_targets {
+                    let mut facts = descriptor.field_schema.subtypes.to_vec();
+                    let fact = facts.iter_mut().find(|f| f.supertype == 6).unwrap();
+                    assert_eq!(fact.targets, [7, 8]);
+                    fact.targets = &[7, 5];
+                    descriptor.field_schema.subtypes = Box::leak(facts.into_boxed_slice());
+                } else {
+                    let program = descriptor.field_projection.as_mut().unwrap();
+                    let mut owners = program.owners.to_vec();
+                    let owner = owners.iter_mut().find(|o| o.owner == 6).unwrap();
+                    let mut rules = owner.alternatives.to_vec();
+                    assert_eq!(rules[1].rhs, [8]);
+                    rules[1].rhs = Box::leak(Box::new([replacement]));
+                    owner.alternatives = Box::leak(rules.into_boxed_slice());
+                    program.owners = Box::leak(owners.into_boxed_slice());
+                }
+                let doc = parse_document_with_descriptor_v2_and_identity(
+                    input,
+                    Box::leak(Box::new(descriptor)),
+                    Some(&$module::START_IDENTITY),
+                    stringify!($module),
+                )
+                .unwrap();
+                assert_eq!(doc.outcome(), adze::document::ParseOutcome::Complete);
+                let root = doc.tree().root_id();
+                let item = doc.tree().root().child(0).unwrap();
+                assert_eq!(item.kind_name(), Some("entry"));
+                assert_eq!(item.field_name(), Some("item"));
+                let err = adze::document::FieldProjectionError::Incomplete {
+                    node: item.node_id(),
+                };
+                // A changed name arm with identical leaves can still
+                // describe GLR's retained wrapper and selected number.
+                // LR has only the leaf. Neither engine can now certify
+                // the concrete accessor promised by the generated binding.
+                let streaming = $engine == EngineDispatch::StreamingGlr;
+                let expected = if streaming {
+                    "_wrapped"
+                } else if input == "123!" {
+                    "number"
+                } else {
+                    "name"
+                };
+                assert_eq!(item.child(0).unwrap().kind_name(), Some(expected));
+                if streaming && replacement == 10 && input == "123!" {
+                    doc.validate_fields_strict_at(item.node_id()).unwrap();
+                } else {
+                    assert_eq!(
+                        doc.validate_fields_strict_at(item.node_id()),
+                        Err(err.clone())
+                    );
+                }
+                assert_eq!(
+                    $module::syntax::Entry::try_cast(&doc, item.node_id()).unwrap_err(),
+                    err
+                );
+                assert_eq!(
+                    $module::syntax::SourceFile::try_cast(&doc, root).unwrap_err(),
+                    err
+                );
+            }
+        }};
     }
+    check!(dense_siblings, EngineDispatch::DeterministicLr);
+    #[cfg(feature = "glr")]
+    check!(paired_siblings, EngineDispatch::StreamingGlr);
 }
 
 #[test]

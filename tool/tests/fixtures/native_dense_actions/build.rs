@@ -451,6 +451,7 @@ fn hidden_supertypes() {
         ("paired_super", true, 0, Wrapped),
         ("dense_super_glr", false, 1, Wrapped),
         ("paired_super_glr", true, 1, Wrapped),
+        ("dense_siblings", false, 0, Siblings),
         ("paired_siblings", true, 1, Siblings),
         ("dense_hoisted", false, 0, Hoisted),
         ("paired_hoisted", true, 1, Hoisted),

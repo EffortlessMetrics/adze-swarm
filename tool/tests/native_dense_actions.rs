@@ -99,6 +99,7 @@ serde_json = "1"
             "sequence::test_generated_sequence_field_targets_and_accessors",
             "visibility::hidden_field_has_concrete_handles",
             "visibility::hidden_owner_requires_exact_alternatives",
+            "visibility::stale_subtype_facts_and_alternatives_do_not_select_nominal_fields",
             "visibility::repeated_supertypes_preserve_occurrences",
             "visibility::normalized_supertype_fields_preserve_cardinality",
             "visibility::hoisted_binding_keeps_the_inner_slot",
@@ -130,9 +131,6 @@ serde_json = "1"
             "test_mixed_requires_both_sections",
         ];
         if glr {
-            cases.push(
-                "visibility::stale_subtype_facts_and_alternatives_do_not_select_nominal_fields",
-            );
             cases.push("test_empty_list_reduction_is_needed_for_the_required_tail");
             cases.push("test_streaming_preserves_public_zero_in_both_layouts");
             cases.push("test_uncompressed_conflict_keeps_every_branch");

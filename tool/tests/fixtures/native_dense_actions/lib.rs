@@ -31,6 +31,7 @@ generated!(dense_super_glr);
 generated!(paired_super_glr);
 #[cfg(feature = "glr")]
 generated!(paired_siblings);
+generated!(dense_siblings);
 generated!(dense_super_many);
 #[cfg(feature = "glr")]
 generated!(paired_super_many);
