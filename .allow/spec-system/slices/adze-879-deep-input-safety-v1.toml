@@ -8,13 +8,13 @@ claim_boundary = "Long, deep or wide input to the pure-Rust tree walkers, serial
 non_goals = ["No claim for every public path, no node reuse, no change to the GLR driver or its stack limits, no iterative drop for nested output values and no change to the walkers without the pure-Rust runtime."]
 return_conditions = ["Recheck the small-stack, sibling-memory and nested-field controls when tree traversal, serialization depth limits, query matching or PatternNode storage changes."]
 owned_seams = [
-    "runtime/tests/query_search_memory.rs",
     "runtime/src/query/ast.rs",
-    "runtime/src/query/parser.rs",
     "runtime/src/visitor/transform.rs",
     "runtime/src/visitor/walkers.rs",
 ]
 shared_seams = [
+    "runtime/src/query/parser.rs",
+    "runtime/tests/query_search_memory.rs",
     "runtime/src/glr_query.rs",
     "runtime/tests/deep_input_safety.rs",
     "runtime/src/serialization.rs",

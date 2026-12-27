@@ -1,0 +1,5 @@
+(If (Name a) [(Expr (Name b)) (Expr (Name c)) (Expr (Name d)) (Expr (Name e)) (If (Name f) [(Expr (Name g))] []) (Expr (Name h))] [])
+(Expr (Name i))
+(TypeAlias (Name X) [] (Name int))
+(Match (Name x) [(match_case (MatchValue (Constant 1)) _ [(Pass)])])
+(Expr (Name j))

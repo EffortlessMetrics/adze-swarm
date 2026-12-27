@@ -568,22 +568,22 @@ fn test_mixed_field_query() {
         ),
     ] {
         let doc = mixed::parse_document(input).unwrap();
-        // An unquantified field chooses the first entry. A comma ends
+        // An unquantified field gives one match for each entry. A comma ends
         // a quantified run, so name all four field positions explicitly.
         let first = compile_query_for_document("(Row value: (Entry @item))", &doc).unwrap();
         let single = first.matches_document(&doc).unwrap();
-        assert_eq!(single.len(), usize::from(!expected.is_empty()));
+        assert_eq!(single.len(), expected.len());
         let row = doc.tree().root().child(0).unwrap();
         let typed = mixed::syntax::Row::try_cast(&doc, row.node_id())
             .unwrap()
             .unwrap();
         let entries = typed.value_entry();
         assert_eq!(entries.len(), expected.len());
-        if let Some(item) = single.first() {
+        for (item, entry) in single.iter().zip(&entries) {
             let [capture] = item.captures.as_slice() else {
                 panic!("one selected field")
             };
-            assert_eq!(capture.node_id, entries[0].node_id());
+            assert_eq!(capture.node_id, entry.node_id());
         }
         let all = compile_query_for_document(
             "(Row value: (Entry @a) . value: (Entry @b) . value: (Entry @c) . value: (Entry @d))",

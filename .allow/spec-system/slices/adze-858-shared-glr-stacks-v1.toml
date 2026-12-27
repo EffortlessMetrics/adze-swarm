@@ -4,7 +4,7 @@ generation = 1
 source_issue = "issue:858"
 design_reference = "ADZE-SPEC-0012#streaming-glr"
 change_class = "behavior_change"
-claim_boundary = "Share equal stacks and equivalent derivations in the core GLR driver. Keep the same trees, recovery and failures as separate stacks for input that both can parse. Select the best tree from the shared forest and list a bounded number of alternatives. Refuse at an explicit bound on live states or retained links."
+claim_boundary = "Share equal stacks and equivalent derivations in the core GLR driver. Keep the same trees, recovery and failures as separate stacks for input that both can parse. Also parse hidden left recursion over empty symbols, and refuse infinite ambiguity only in a complete parse. Select the best tree from the shared forest and list a bounded number of alternatives. Refuse at an explicit bound on live states or retained links."
 non_goals = ["No change to lexical commitment, recovery policy, conflict resolution, generated tables, the legacy GLR parser, incremental parsing or support tiers."]
 return_conditions = ["Repeat the tree count, bounded refusal, recovery, scanner snapshot and selection checks after changing reductions, head merging, forest packing or ranking."]
 owned_seams = [
@@ -21,7 +21,7 @@ shared_seams = [
     "runtime/tests/reliability_streaming_glr.rs",
     "runtime/src/document.rs",
     "runtime/src/glr_parser.rs",
-    "grammars/python/tests/support/refusal.rs",
+    "grammars/python-subset/tests/support/refusal.rs",
     "docs/reference/verification.md",
     "glr-core/src/driver.rs",
     "glr-core/tests/parser_driver_tests.rs",
