@@ -16,6 +16,7 @@ shared_seams = [
     "runtime/src/lib.rs",
     "example/src/lib.rs",
     "tool/tests/fixtures/tree_sitter_transforms/lib.rs",
+    "tool/tests/generated_tree_sitter_transforms.rs",
     "docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md",
     "CHANGELOG.md",
 ]

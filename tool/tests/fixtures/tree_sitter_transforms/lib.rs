@@ -123,16 +123,27 @@ pub mod newtype {
 pub mod separator {
     #[adze::language]
     #[derive(Debug, PartialEq)]
-    pub struct List {
+    pub struct Lists {
         #[adze::repeat(non_empty = true)]
         #[adze::delimited(Comma)]
         #[adze::leaf(pattern = "[a-z]+", transform = |s| s.to_owned())]
         pub words: Vec<String>,
+        #[adze::leaf(text = "|")]
+        _bar: (),
+        #[adze::repeat(non_empty = true)]
+        #[adze::delimited(_Hidden)]
+        #[adze::leaf(pattern = "[a-z]+", transform = |s| s.to_owned())]
+        pub hidden: Vec<String>,
     }
     #[derive(Debug, PartialEq)]
     pub struct Comma {
         #[adze::leaf(text = ",")]
         comma: (),
+    }
+    /// The wrapper disappears and leaves its field on the separator.
+    #[derive(Debug, PartialEq)]
+    pub struct _Hidden {
+        pub inner: Comma,
     }
 }
 
@@ -331,7 +342,9 @@ mod tests {
 
     #[test]
     fn exact_value() {
-        assert_eq!(super::separator::parse("a,b,c").unwrap().words, ["a", "b", "c"]);
+        let lists = super::separator::parse("a,b,c|d,e").unwrap();
+        assert_eq!(lists.words, ["a", "b", "c"]);
+        assert_eq!(lists.hidden, ["d", "e"]);
         for (source, count, unit) in [
             ("λ 255 mm", 255, Unit::Mm),
             ("λ0cm", 0, Unit::Cm),
@@ -662,6 +675,15 @@ mod tests {
             assert_eq!(pair.left, left);
             assert_eq!(pair.right.as_deref(), right);
         }
+        // Its list labels only the first of two words. Both are elements.
+        let source = "w12 34";
+        let tree = parser.parse(source, None).unwrap();
+        let words = tree.root_node().child(0).unwrap();
+        assert_eq!(words.to_sexp(), "(Words first: (Word) (Word))");
+        let values: Vec<String> =
+            <Vec<String> as adze::Extract<_>>::try_extract(Some(words), source.as_bytes(), 0, None)
+                .unwrap();
+        assert_eq!(values, ["12", "34"]);
     }
 
     #[test]
