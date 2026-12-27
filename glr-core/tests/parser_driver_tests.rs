@@ -283,6 +283,52 @@ fn nullable_children_follow_the_pending_token_across_skipped_bytes() {
 }
 
 #[test]
+fn reducing_the_start_is_not_an_implicit_accept() {
+    use adze_glr_core::ts_lexer::NextToken;
+    let mut table = single_token_table();
+    for accepted in [true, false] {
+        table.action_table[2][0] = if accepted {
+            vec![Action::Fork(vec![Action::Fork(vec![Action::Accept])])]
+        } else {
+            Vec::new()
+        };
+        let streaming = Driver::new(&table).parse_streaming(
+            "a",
+            |_, pos, _| {
+                Some(NextToken {
+                    kind: u32::from(pos == 0),
+                    start: pos as u32,
+                    end: 1,
+                })
+            },
+            None::<fn(&str, usize, &[bool], LexMode) -> Option<NextToken>>,
+        );
+        for (route, result) in [
+            ("explicit EOF", parse_with(&table, &[(1, 0, 1), (0, 1, 1)])),
+            ("streaming", streaming),
+            ("implicit EOF", parse_with(&table, &[(1, 0, 1)])),
+        ] {
+            match result {
+                Ok(forest) if accepted => {
+                    let view = forest.view();
+                    let [root] = view.roots() else {
+                        panic!("{route}: expected a single derivation");
+                    };
+                    assert_eq!(view.kind(*root), 2);
+                    assert_eq!(forest.reduction_rule(*root), Some(RuleId(0)));
+                }
+                Err(GlrError::UnexpectedToken(err)) if !accepted => {
+                    assert!(err.found_is_eof, "{route}");
+                    assert_eq!((err.byte_start, err.byte_end), (1, 1), "{route}");
+                }
+                Ok(_) => panic!("{route}: accepted a start symbol without Accept"),
+                Err(err) => panic!("{route}: wrong outcome: {err}"),
+            }
+        }
+    }
+}
+
+#[test]
 fn invalid_accept_cannot_discard_a_prefix() {
     let mut table = single_token_table();
     // Shift two terminals. Only the second reduces to the start symbol.

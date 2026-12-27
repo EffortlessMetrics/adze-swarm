@@ -1122,95 +1122,27 @@ impl<'t> Driver<'t> {
         self.complete_eof_phase(state)
     }
 
-    /// Collect complete parse roots from surviving stacks at EOF.
+    /// Finish an implicit EOF with the same reduction and acceptance
+    /// rules as an explicit token. A start reduction is not an Accept.
     fn complete_eof_phase(&mut self, mut state: GlrState) -> Result<Forest, GlrError> {
         let eof = self.tables.eof();
-        #[cfg(feature = "debug_glr")]
-        debug_trace!(
-            "DEBUG: EOF phase starting with {} stack(s)",
-            state.stacks.len()
-        );
-
-        let eof_tops = Self::stack_tops(&state.stacks);
-        let stacks = std::mem::take(&mut state.stacks);
-        for stk in stacks {
-            for stk in self.reduce_closure_stacks(&mut state, vec![stk], eof)? {
-                let _top_after_reduce = stk.top_state()?;
-                debug_trace!(
-                    "DEBUG: After reduce_closure, checking actions for state {} on EOF",
-                    _top_after_reduce.0
-                );
-
-                // Check if we have the start symbol on top of the stack
-                if let [root_id] = stk.nodes.as_slice()
-                    && let Some(root) = state.forest.nodes.get(root_id)
-                {
-                    debug_trace!("DEBUG: Top node has symbol {}", root.symbol.0);
-                    if root.symbol == self.tables.start_symbol() {
-                        debug_trace!("DEBUG: Found start symbol! Adding as root");
-                        state.forest.roots.push(root.clone());
-                    }
-                }
-
-                let top_state = stk.states.last().expect("GLR stack must never be empty");
-                for action in leaf_actions(self.tables.actions(*top_state, eof)) {
-                    debug_trace!("DEBUG: EOF action: {:?}", action);
-                    match *action {
-                        Action::Accept => {
-                            debug_trace!("DEBUG: Accept action found");
-                            state.accept(&stk, self.tables, eof)?;
-                            break;
-                        }
-                        Action::Reduce(rid) => {
-                            debug_trace!("DEBUG: Reduce action found, rule {}", rid.0);
-                            let s2 = self.reduce_once(&mut state, stk.clone(), rid)?;
-
-                            // Check if reduction produced start symbol
-                            if let [root_id] = s2.nodes.as_slice()
-                                && let Some(root) = state.forest.nodes.get(root_id)
-                            {
-                                #[cfg(feature = "debug_glr")]
-                                debug_trace!(
-                                    "DEBUG: After reduction, top symbol is {}",
-                                    root.symbol.0
-                                );
-                                if root.symbol == self.tables.start_symbol() {
-                                    #[cfg(feature = "debug_glr")]
-                                    debug_trace!("DEBUG: Reduced to start symbol! Adding as root");
-                                    state.forest.roots.push(root.clone());
-                                }
-                            }
-
-                            // Try accept after reduce
-                            let s2_top = s2.states.last().expect("GLR stack must never be empty");
-                            for a2 in leaf_actions(self.tables.actions(*s2_top, eof)) {
-                                if let Action::Accept = *a2 {
-                                    state.accept(&s2, self.tables, eof)?;
-                                    break;
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-
-        // If we found any roots with the start symbol, accept the parse
-        if !state.forest.roots.is_empty() {
-            debug_trace!(
-                "DEBUG: Accepting parse with {} root(s)",
-                state.forest.roots.len()
-            );
-            return Ok(state.into_accepted_forest(self.tables));
-        }
-
         let eof_byte = if state.forest.source.is_empty() {
             // Token-stream parses carry no source text in the forest.
             self.last_token_end
         } else {
             state.forest.source.len()
         };
+        let eof_tops = Self::stack_tops(&state.stacks);
+        let stacks = std::mem::take(&mut state.stacks);
+        for stack in self.prepare_token_action_stacks(&mut state, stacks, eof, eof_byte)? {
+            let actions = self.tables.actions(stack.top_state()?, eof);
+            if leaf_actions(actions).any(|action| matches!(action, Action::Accept)) {
+                state.accept(&stack, self.tables, eof)?;
+            }
+        }
+        if !state.forest.roots.is_empty() {
+            return Ok(state.into_accepted_forest(self.tables));
+        }
         Err(GlrError::UnexpectedToken(Box::new(GlrUnexpectedToken {
             byte_start: eof_byte,
             byte_end: eof_byte,
@@ -1483,54 +1415,6 @@ impl<'t> Driver<'t> {
         let mut phase2_stacks = saturated;
         phase2_stacks.extend(preserved);
         Ok(phase2_stacks)
-    }
-
-    /// Keep reducing as long as there is at least one reduce for (top, lookahead).
-    ///
-    /// When multiple reduce actions are available (reduce/reduce), fork into one stack
-    /// per reduction so ambiguity survives through EOF materialization.
-    fn reduce_closure_stacks(
-        &mut self,
-        st: &mut GlrState,
-        stacks: Vec<ParseStack>,
-        lookahead: SymbolId,
-    ) -> Result<Vec<ParseStack>, GlrError> {
-        let mut frontier: Vec<_> = stacks
-            .into_iter()
-            .map(|stack| (stack, ReductionPath::default()))
-            .collect();
-        loop {
-            let mut next = Vec::new();
-            let mut progressed = false;
-
-            let mut pending = frontier.into_iter();
-            while let Some((stk, mut path)) = pending.next() {
-                let state = stk.top_state()?;
-                let mut reduce_rules =
-                    reduce_actions_for(self.tables.actions(state, lookahead)).peekable();
-
-                if reduce_rules.peek().is_none() {
-                    next.push((stk, path));
-                    continue;
-                }
-
-                path.observe(&stk, lookahead)?;
-                progressed = true;
-                for rid in reduce_rules {
-                    self.check_stack_capacity(
-                        pending.len() + next.len(),
-                        stk.pos,
-                        "expanding reduction branches",
-                    )?;
-                    next.push((self.reduce_once(st, stk.clone(), rid)?, path.clone()));
-                }
-            }
-
-            if !progressed {
-                return Ok(next.into_iter().map(|(stack, _)| stack).collect());
-            }
-            frontier = next;
-        }
     }
 
     /// Recovery beam width - keep stacks within best_cost + RECOVERY_BEAM

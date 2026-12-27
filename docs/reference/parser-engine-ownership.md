@@ -95,6 +95,12 @@ mode matches a longer token. Ordinary no-match still allows other modes
 to proceed. Once recognized extras consume the rest of the input, the
 adapter supplies EOF at the physical end.
 
+For a supplied token stream, `Driver::parse_tokens` also allows an
+implicit EOF at the end of the last token. Both forms require an
+`Accept` action at EOF with one complete start symbol on the stack.
+Reducing a start rule alone cannot finish a parse. A missing final
+action produces an EOF diagnostic at that byte offset.
+
 Run `just ci-supported` to exercise generated LR-only and GLR-enabled
 parsing in separate Cargo invocations, plus streaming depth and native
 failure tests. To rerun those checks alone, use
