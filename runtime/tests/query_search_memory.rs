@@ -117,6 +117,25 @@ fn test_dense_sibling_search_uses_linear_memory() {
     let limit = |text: &str| text.matches(' ').count() * LIMIT_PER_PATTERN;
 
     let mut over = Vec::new();
+    // Each term takes the longest run first and ends with a single child.
+    let mut children = vec![node(2, vec![]); 1_000];
+    for (term, pair) in children.chunks_mut(2).enumerate() {
+        pair[1].field_name = Some(format!("f{term}"));
+    }
+    let named = node(1, children);
+    for anchor in ["", ". "] {
+        let terms: String = (0..500)
+            .map(|term| format!("(b)+ {anchor}f{term}: (b) "))
+            .collect();
+        let text = format!("(a {terms})");
+        let query = compile_query(&text, &grammar).unwrap();
+        let peak = peak_bytes(|| {
+            assert_eq!(QueryMatcher::new(&query).matches(&named).len(), 1);
+        });
+        if peak >= limit(&text) {
+            over.push(("QueryMatcher", shape(&text), peak));
+        }
+    }
     let dense = both.iter().chain(&anchored).map(|case| (case, &tree));
     for ((text, expected), tree) in dense.chain([(&far, &far_tree), (&far_anchored, &far_tree)]) {
         let query = compile_query(text, &grammar).unwrap();
