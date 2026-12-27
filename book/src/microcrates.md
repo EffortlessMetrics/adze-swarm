@@ -58,9 +58,6 @@ The post-collapse support crates are intentionally few:
 | `adze-linecol-core` | `crates/linecol-core/` | Byte/line/column source location support |
 | `adze-parsetable-metadata` | `crates/parsetable-metadata/` | Shared parse-table metadata contracts |
 
-`crates/ts-c-harness/` is excluded from ordinary workspace commands and should
-not be treated as a supported product package.
-
 ## Tooling, Tests, And Fixtures
 
 | Area | Examples | Product posture |

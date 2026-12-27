@@ -7,6 +7,7 @@
 use adze_ir::{Grammar, SymbolId};
 use std::collections::HashMap;
 use std::fmt;
+use std::ops::Range;
 
 /// A simple tree representation for query matching
 #[derive(Debug, Clone)]
@@ -127,11 +128,19 @@ pub struct QueryCapture {
 }
 
 /// Query parser for Tree-sitter query syntax
+///
+/// Error positions are byte offsets into the query text. A pattern may nest
+/// at most 128 levels. The parser refuses the next opening parenthesis with
+/// [`QueryError::ExpectedCloseParen`].
 pub struct QueryParser<'a> {
     grammar: &'a Grammar,
     input: &'a str,
     position: usize,
+    depth: usize,
 }
+
+/// Parsing, matching and dropping a pattern recurse for every level.
+const MAX_PATTERN_DEPTH: usize = 128;
 
 impl<'a> QueryParser<'a> {
     pub fn new(grammar: &'a Grammar, input: &'a str) -> Self {
@@ -139,6 +148,7 @@ impl<'a> QueryParser<'a> {
             grammar,
             input,
             position: 0,
+            depth: 0,
         }
     }
 
@@ -211,6 +221,7 @@ impl<'a> QueryParser<'a> {
         capture_names: &mut HashMap<String, u32>,
         next_capture_id: &mut u32,
     ) -> Result<PatternNode, QueryError> {
+        self.depth += 1;
         self.skip_whitespace();
 
         // Check for anchor
@@ -247,6 +258,9 @@ impl<'a> QueryParser<'a> {
 
             // Parse child pattern
             self.skip_whitespace();
+            if self.depth >= MAX_PATTERN_DEPTH {
+                return Err(QueryError::ExpectedCloseParen(self.position));
+            }
             if !self.consume_char('(') {
                 return Err(QueryError::ExpectedOpenParen(self.position));
             }
@@ -283,6 +297,7 @@ impl<'a> QueryParser<'a> {
         if !self.consume_char(')') {
             return Err(QueryError::ExpectedCloseParen(self.position));
         }
+        self.depth -= 1;
 
         // Check for capture after the node
         self.skip_whitespace();
@@ -612,6 +627,80 @@ struct QueryMatches<'a> {
     captures: Vec<QueryCapture>,
 }
 
+/// Pairs of pattern and node child from which matching has failed.
+///
+/// Some patterns can fail from one child and still match from a later one,
+/// so no single limit covers them. A pair costs one bit in a dense search,
+/// and a lone failure costs one page wherever its child is.
+#[derive(Default)]
+pub(crate) struct FailedCursors {
+    /// Each pattern's pages, sorted by page number.
+    rows: Vec<Vec<CursorPage>>,
+}
+
+/// Bits for 256 consecutive children.
+struct CursorPage {
+    number: usize,
+    bits: [u64; 4],
+}
+
+impl FailedCursors {
+    pub(crate) fn contains(&self, pattern: usize, cursor: usize) -> bool {
+        let Some(row) = self.rows.get(pattern) else {
+            return false;
+        };
+        row.binary_search_by_key(&(cursor / 256), |page| page.number)
+            .ok()
+            .and_then(|found| row.get(found)?.bits.get(cursor % 256 / 64))
+            .is_some_and(|word| word >> (cursor % 64) & 1 == 1)
+    }
+
+    pub(crate) fn insert(&mut self, pattern: usize, cursor: usize) {
+        if self.rows.len() <= pattern {
+            self.rows.resize_with(pattern + 1, Vec::new);
+        }
+        let Some(row) = self.rows.get_mut(pattern) else {
+            return;
+        };
+        let number = cursor / 256;
+        let at = row
+            .binary_search_by_key(&number, |page| page.number)
+            .unwrap_or_else(|at| {
+                row.insert(
+                    at,
+                    CursorPage {
+                        number,
+                        bits: [0; 4],
+                    },
+                );
+                at
+            });
+        if let Some(word) = row
+            .get_mut(at)
+            .and_then(|page| page.bits.get_mut(cursor % 256 / 64))
+        {
+            *word |= 1 << (cursor % 64);
+        }
+    }
+}
+
+/// One pattern child whose later siblings are still being matched.
+struct SequenceFrame<'p> {
+    pattern: &'p PatternChild,
+    pattern_idx: usize,
+    /// First node child this pattern may use.
+    node_idx: usize,
+    /// First node child not yet tried.
+    cursor: usize,
+    /// Matching this node child or a later one first has already failed.
+    /// A run must start at `node_idx` and does not use this.
+    limit: usize,
+    /// Set once the choice that a quantifier offers only once was used.
+    last_choice_taken: bool,
+    /// Capture count when the frame opened.
+    captured: usize,
+}
+
 impl<'a> Iterator for QueryMatches<'a> {
     type Item = QueryMatch;
 
@@ -717,144 +806,150 @@ impl<'a> QueryMatches<'a> {
 
         // Try to match pattern children as a subsequence of node children
         // This allows Tree-sitter queries like (parent (child)) to match
-        // even if parent has other children besides child
-        self.match_children_subsequence(pattern_children, node_children, 0, 0)
-    }
-
-    /// Match the remaining pattern children. A failed attempt leaves
-    /// `captures` as it found them, so an abandoned branch cannot reach the
-    /// reported match or its predicates.
-    fn match_children_subsequence(
-        &mut self,
-        pattern_children: &[PatternChild],
-        node_children: &'a [Subtree],
-        pattern_idx: usize,
-        node_idx: usize,
-    ) -> bool {
-        let captured = self.captures.len();
-        let matched =
-            self.try_children_subsequence(pattern_children, node_children, pattern_idx, node_idx);
-        if !matched {
-            self.captures.truncate(captured);
-        }
-        matched
-    }
-
-    fn try_children_subsequence(
-        &mut self,
-        pattern_children: &[PatternChild],
-        node_children: &'a [Subtree],
-        pattern_idx: usize,
-        node_idx: usize,
-    ) -> bool {
-        // All pattern children matched
-        if pattern_idx >= pattern_children.len() {
-            return true;
-        }
-
-        let pattern_child = &pattern_children[pattern_idx];
-
-        match pattern_child.quantifier {
-            Quantifier::One => {
-                // Find the first matching node child starting from node_idx
-                for i in node_idx..node_children.len() {
-                    if self.match_pattern_node(&pattern_child.node, &node_children[i], 0) {
-                        // Found a match, continue with next pattern child
-                        return self.match_children_subsequence(
-                            pattern_children,
-                            node_children,
-                            pattern_idx + 1,
-                            i + 1,
-                        );
+        // even if parent has other children besides child.
+        //
+        // Every open frame waits for the pattern after it, so a long row of
+        // siblings takes heap space rather than call stack.
+        //
+        // Captures do not influence the structural search, so a suffix that
+        // failed once fails again. Remembering it keeps several optional or
+        // repeated children from trying every combination.
+        //
+        // Only a `+` must start exactly at its cursor. Once none remains, a
+        // later cursor has fewer choices, so one limit per pattern records
+        // every failure. Up to the last `+` each pair is recorded on its own.
+        let mut failed = FailedCursors::default();
+        let mut exhausted_from = vec![usize::MAX; pattern_children.len()];
+        let monotonic_from = pattern_children
+            .iter()
+            .rposition(|pattern| pattern.quantifier == Quantifier::OneOrMore)
+            .map_or(0, |last| last + 1);
+        let mut open: Vec<SequenceFrame<'_>> = Vec::new();
+        let mut next = Some((0, 0));
+        loop {
+            if let Some((pattern_idx, node_idx)) = next {
+                // All pattern children matched
+                let Some(pattern) = pattern_children.get(pattern_idx) else {
+                    return true;
+                };
+                let limit = exhausted_from
+                    .get(pattern_idx)
+                    .copied()
+                    .unwrap_or(usize::MAX);
+                let has_failed = if pattern_idx < monotonic_from {
+                    failed.contains(pattern_idx, node_idx)
+                } else {
+                    node_idx >= limit
+                };
+                if !has_failed {
+                    open.push(SequenceFrame {
+                        pattern,
+                        pattern_idx,
+                        node_idx,
+                        cursor: node_idx,
+                        limit,
+                        last_choice_taken: false,
+                        captured: self.captures.len(),
+                    });
+                }
+            }
+            let Some(frame) = open.last_mut() else {
+                return false;
+            };
+            next = self
+                .next_choice(frame, node_children)
+                .map(|node_idx| (frame.pattern_idx + 1, node_idx));
+            if next.is_none() {
+                // Leave the captures as they were before this suffix.
+                self.captures.truncate(frame.captured);
+                if frame.pattern_idx < monotonic_from {
+                    // A run that starts inside this one ends where it does,
+                    // so every later start has failed with it.
+                    let last = match frame.pattern.quantifier {
+                        Quantifier::One | Quantifier::ZeroOrOne => frame.node_idx,
+                        Quantifier::ZeroOrMore | Quantifier::OneOrMore => frame.cursor,
+                    };
+                    for start in frame.node_idx..=last {
+                        failed.insert(frame.pattern_idx, start);
                     }
                 }
-                false
+                if let Some(limit) = exhausted_from.get_mut(frame.pattern_idx) {
+                    *limit = frame.node_idx.min(*limit);
+                }
+                open.pop();
+            }
+        }
+    }
+
+    /// Match the frame's pattern in the next way it allows. Returns where
+    /// the following pattern continues, or `None` when no choice is left.
+    fn next_choice(
+        &mut self,
+        frame: &mut SequenceFrame<'_>,
+        node_children: &'a [Subtree],
+    ) -> Option<usize> {
+        let pattern = &frame.pattern.node;
+        match frame.pattern.quantifier {
+            Quantifier::One => {
+                // Commit to the first matching child
+                if frame.last_choice_taken {
+                    return None;
+                }
+                frame.last_choice_taken = true;
+                // Only the first match of an earlier attempt was tried, so
+                // its limit says nothing about a start at or after it.
+                let end = if frame.node_idx < frame.limit {
+                    frame.limit
+                } else {
+                    node_children.len()
+                };
+                self.next_matching_child(pattern, node_children, frame.node_idx..end)
             }
             Quantifier::ZeroOrOne => {
                 // Try matching, but also try skipping this pattern
-                let captured = self.captures.len();
-                for i in node_idx..node_children.len() {
-                    if self.match_pattern_node(&pattern_child.node, &node_children[i], 0)
-                        && self.match_children_subsequence(
-                            pattern_children,
-                            node_children,
-                            pattern_idx + 1,
-                            i + 1,
-                        )
-                    {
-                        return true;
-                    }
-                    self.captures.truncate(captured);
+                self.captures.truncate(frame.captured);
+                if frame.last_choice_taken {
+                    return None;
                 }
-                // Also try skipping this pattern (zero matches)
-                self.match_children_subsequence(
-                    pattern_children,
-                    node_children,
-                    pattern_idx + 1,
-                    node_idx,
-                )
+                if let Some(end) =
+                    self.next_matching_child(pattern, node_children, frame.cursor..frame.limit)
+                {
+                    frame.cursor = end;
+                    return Some(end);
+                }
+                frame.last_choice_taken = true;
+                Some(frame.node_idx)
             }
-            Quantifier::ZeroOrMore => {
-                // Match as many as possible, but also allow zero matches
-                let mut current_node_idx = node_idx;
-                loop {
-                    // Try continuing with next pattern
-                    if self.match_children_subsequence(
-                        pattern_children,
-                        node_children,
-                        pattern_idx + 1,
-                        current_node_idx,
-                    ) {
-                        return true;
-                    }
-
-                    // Try matching one more
-                    if current_node_idx >= node_children.len() {
-                        break;
-                    }
-                    if self.match_pattern_node(
-                        &pattern_child.node,
-                        &node_children[current_node_idx],
-                        0,
-                    ) {
-                        current_node_idx += 1;
-                    } else {
-                        break;
-                    }
-                }
-                false
+            Quantifier::ZeroOrMore if !frame.last_choice_taken => {
+                // Try zero matches first
+                frame.last_choice_taken = true;
+                Some(frame.node_idx)
             }
-            Quantifier::OneOrMore => {
-                // Must match at least once
-                let mut matched = false;
-                for i in node_idx..node_children.len() {
-                    if self.match_pattern_node(&pattern_child.node, &node_children[i], 0) {
-                        matched = true;
-                        // Try continuing after this match
-                        if self.match_children_subsequence(
-                            pattern_children,
-                            node_children,
-                            pattern_idx + 1,
-                            i + 1,
-                        ) {
-                            return true;
-                        }
-                        // Try matching more (greedy)
-                    } else if matched {
-                        // Already matched at least once, try continuing
-                        return self.match_children_subsequence(
-                            pattern_children,
-                            node_children,
-                            pattern_idx + 1,
-                            i,
-                        );
-                    } else {
-                        break;
-                    }
-                }
-                false
+            // Extend the run that starts at `node_idx` by one child
+            Quantifier::ZeroOrMore | Quantifier::OneOrMore => {
+                let child = node_children.get(frame.cursor)?;
+                self.match_pattern_node(pattern, child, 0).then(|| {
+                    frame.cursor += 1;
+                    frame.cursor
+                })
             }
         }
+    }
+
+    /// Index after the first child in `range` that matches `pattern`.
+    fn next_matching_child(
+        &mut self,
+        pattern: &PatternNode,
+        node_children: &'a [Subtree],
+        range: Range<usize>,
+    ) -> Option<usize> {
+        let children = node_children.iter().enumerate();
+        for (index, child) in children.take(range.end).skip(range.start) {
+            if self.match_pattern_node(pattern, child, 0) {
+                return Some(index + 1);
+            }
+        }
+        None
     }
 
     /// Whether every predicate the pattern names holds. An index with no
@@ -1228,5 +1323,19 @@ mod tests {
             parse("#not-eq? @a"),
             QueryError::InvalidPredicate(_)
         ));
+    }
+
+    #[test]
+    fn test_pairs_are_independent_across_page_boundaries() {
+        let mut failed = FailedCursors::default();
+        assert!(!failed.contains(3, 64));
+        for cursor in [600, 0, 63, 256, 64, 255] {
+            failed.insert(3, cursor);
+        }
+        let found: Vec<_> = (0..700)
+            .filter(|&cursor| failed.contains(3, cursor))
+            .collect();
+        assert_eq!(found, [0, 63, 64, 255, 256, 600]);
+        assert!((0..700).all(|cursor| !failed.contains(2, cursor) && !failed.contains(4, cursor)));
     }
 }

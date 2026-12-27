@@ -65,6 +65,8 @@ pub struct PatternNode {
     /// [`PatternChild::Field`] entries in `children`. Kept for field-only
     /// lookups; matchers skip entries already sequenced in `children`.
     /// Re-adding a field replaces its pattern but keeps its first position.
+    /// Fields inside a mirrored pattern appear only in its `children`. A
+    /// full mirror at every level would double the pattern at each one.
     pub fields: IndexMap<String, PatternNode>,
     /// Capture name (if this node is captured)
     pub capture: Option<u32>,
@@ -280,12 +282,48 @@ impl PatternNode {
         self.children.push(child);
     }
 
+    /// Copy this pattern without the `fields` entries its `children` repeat.
+    fn without_nested_mirrors(&self) -> PatternNode {
+        let children: Vec<_> = self
+            .children
+            .iter()
+            .map(|child| match child {
+                PatternChild::Node(node) => PatternChild::Node(node.without_nested_mirrors()),
+                PatternChild::Field { name, node } => PatternChild::Field {
+                    name: name.clone(),
+                    node: Box::new(node.without_nested_mirrors()),
+                },
+                PatternChild::Token(_) | PatternChild::Anchor => child.clone(),
+            })
+            .collect();
+        // Entries inserted directly into `fields` have no other copy.
+        let fields = self
+            .fields
+            .iter()
+            .filter(|(field, _)| {
+                !children.iter().any(
+                    |child| matches!(child, PatternChild::Field { name, .. } if name == *field),
+                )
+            })
+            .map(|(field, node)| (field.clone(), node.without_nested_mirrors()))
+            .collect();
+        PatternNode {
+            symbol: self.symbol,
+            children,
+            fields,
+            capture: self.capture,
+            is_named: self.is_named,
+            quantifier: self.quantifier,
+        }
+    }
+
     /// Add a field assertion at the current sequence position: it is
     /// mirrored in `fields` and sequenced in `children` as
     /// [`PatternChild::Field`], interleaved with any unfielded children
     /// added before or after it.
     pub fn add_field(&mut self, field_name: String, node: PatternNode) {
-        self.fields.insert(field_name.clone(), node.clone());
+        self.fields
+            .insert(field_name.clone(), node.without_nested_mirrors());
         self.children.push(PatternChild::Field {
             name: field_name,
             node: Box::new(node),
