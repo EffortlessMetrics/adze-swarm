@@ -239,14 +239,17 @@ For both GLR inputs an empty production is located at the pending token
 or explicit EOF, including after skipped trivia. An automatic extra shift
 advances the cursor without adding a child. With either core LR builder,
 an ordinary shift contributes a child even when recursion returns to the
-same state. To recognize that shift, the driver looks for a production
-starting with the extra and a live nonterminal transition for its left
-side. These survive both layout conversions and previously serialized
-version-2 tables, including those without any terminal GOTO entries.
+same state. When a token also starts a production, the driver follows
+active grammar prefixes from the start, using the shift actions and
+nonterminal transitions. It checks whether a rule was predicted before
+the shift, even when a later precedence decision removes a reduction.
+The driver computes these distinctions at most once. Both layout
+conversions and previously serialized version-2 tables retain the
+necessary information, including tables without terminal GOTO entries.
 A hand-built table that omits this grammar or transition information
 treats a same-state shift on a declared extra as trivia.
-The native builder still requires separate
-terminals for syntax and skipped input. When recovery
+The native builder still requires separate terminals for syntax and
+skipped input. When recovery
 inserts a token at EOF, the trailing-separator diagnostic applies only
 to a separately shifted comma or semicolon after a prefix that accepts
 EOF without repair. It must be the final nonempty terminal after

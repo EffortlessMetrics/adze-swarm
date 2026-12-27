@@ -297,3 +297,108 @@ fn an_unexpanded_rule_cannot_make_a_trivia_shift_required() {
         }
     }
 }
+
+fn check_required_self_shift(grammar: &adze_ir::Grammar, valid: &str, incomplete: &str) {
+    let sets = FirstFollowSets::compute(grammar).unwrap();
+    for table in [
+        build_lr1_automaton(grammar, &sets).unwrap(),
+        build_lr1_automaton_v2(grammar, &sets).unwrap(),
+    ] {
+        // Independent evidence from the raw, pre-remap LR item sets.
+        let t = token(&table, "t");
+        let column = table.symbol_to_index[&t];
+        let after_t = table.goto_table[usize::from(table.initial_state.0)][column];
+        assert_ne!(after_t, table.initial_state);
+        assert_eq!(table.goto_table[usize::from(after_t.0)][column], after_t);
+        let direct = table.clone().remap_goto_to_direct_symbol_id();
+        let mapped = direct.clone().remap_goto_to_nonterminal_map();
+        for layout in [table, direct, mapped] {
+            for (route, result) in routes(&layout, valid) {
+                let forest = result.unwrap_or_else(|e| panic!("{route} {valid}: {e}"));
+                let view = forest.view();
+                let [root] = view.roots() else {
+                    panic!("one root")
+                };
+                assert_eq!(view.kind(*root), u32::from(layout.start_symbol.0));
+                let span = view.span(*root);
+                assert_eq!(span.start..span.end, 0..valid.len() as u32);
+                let mut pending = vec![*root];
+                let mut leaves = Vec::new();
+                while let Some(node) = pending.pop() {
+                    let meta = view.error_meta(node);
+                    assert!(!meta.is_error && !meta.missing);
+                    let children = view.best_children(node);
+                    if children.is_empty() {
+                        let span = view.span(node);
+                        leaves.push((view.kind(node), span.start..span.end));
+                    } else {
+                        pending.extend(children.iter().rev());
+                    }
+                }
+                assert_eq!(
+                    leaves,
+                    (0..valid.len())
+                        .map(|i| (
+                            u32::from(token(&layout, &valid[i..i + 1]).0),
+                            i as u32..i as u32 + 1
+                        ))
+                        .collect::<Vec<_>>(),
+                    "{route} {valid}"
+                );
+            }
+            for (route, result) in routes(&layout, incomplete) {
+                let Err(GlrError::UnexpectedToken(error)) = result else {
+                    panic!("{route} must reject {incomplete}")
+                };
+                assert_eq!(error.byte_end, incomplete.len());
+                assert!(error.byte_start >= incomplete.len() - 1);
+            }
+            // Fixed tokens report the original unexpected token. With
+            // streaming recovery or an early EOF the driver can insert
+            // both missing terminals instead.
+            for (route, result) in routes(&layout, "tz").into_iter().take(2) {
+                let Err(GlrError::UnexpectedToken(error)) = result else {
+                    panic!("{route}: expected refusal")
+                };
+                assert_eq!(error.byte_start..error.byte_end, 1..2);
+                assert_eq!(error.found, Some(token(&layout, "z")));
+                assert_eq!(error.expected, [t, token(&layout, "y")]);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_later_empty_first_does_not_erase_a_required_shift() {
+    let grammar = GrammarBuilder::new("late_dead")
+        .token("t", "t")
+        .token("x", "x")
+        .token("y", "y")
+        .token("z", "z")
+        .extra("t")
+        .rule("root", vec!["s", "x"])
+        .rule("s", vec!["t", "s", "after", "dead"])
+        .rule("s", vec!["t", "y"])
+        .rule("after", vec!["x"])
+        .rule("dead", vec!["dead"])
+        .start("root")
+        .build();
+    check_required_self_shift(&grammar, "tyx", "ttyx");
+}
+
+#[test]
+fn precedence_at_a_later_state_does_not_erase_a_required_shift() {
+    use adze_ir::Associativity::Left;
+    let grammar = GrammarBuilder::new("later_precedence")
+        .token("t", "t")
+        .token("y", "y")
+        .token("z", "z")
+        .extra("t")
+        .rule("root", vec!["s", "t"])
+        .rule_with_precedence("s", vec!["t", "s", "pad", "t"], 2, Left)
+        .rule_with_precedence("s", vec!["t", "y"], 3, Left)
+        .rule_with_precedence("pad", vec![], 1, Left)
+        .start("root")
+        .build();
+    check_required_self_shift(&grammar, "tyt", "ttyt");
+}

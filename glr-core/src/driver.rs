@@ -428,50 +428,86 @@ impl<'t> Driver<'t> {
         self.tables.extras.contains(&symbol) || self.tables.grammar.extras.contains(&symbol)
     }
 
-    /// The builders insert a self-shift for trivia only where no LR shift
-    /// exists. A real self-shift on t must advance some A → • t β in
-    /// this state's closure. Otherwise the minimum dot in its kernel
-    /// would strictly advance, so it could not be the same state.
+    /// The builders add a same-state shift for trivia only where no
+    /// grammar shift exists. Remapped tables (including older v2 bytes)
+    /// retain nonterminal GOTOs but discard terminal transitions.
     ///
-    /// Find that closure using nonterminal transitions, which survive
-    /// both layouts and older serialized tables. GOTO(state, A) advances
-    /// the item that calls A. Its target must have a real continuation:
-    /// an unproductive suffix with empty FIRST need not expand A. A
-    /// state entered on a nonterminal cannot also be entered on a
-    /// terminal, so a self-shift there can only be automatic.
+    /// Recover just the relevant LR items from the start. An active
+    /// A → α • B β predicts every B production if FIRST(β a) is nonempty.
+    /// Emptiness is independent of the particular lookahead a, so each
+    /// (state, nonterminal) needs expansion at most once. Follow shifts
+    /// only where an active item requires that terminal. A later action
+    /// or precedence decision cannot cancel an earlier required shift.
     fn collect_required_extra_loops(&self) -> HashSet<(StateId, SymbolId)> {
+        use adze_ir::Symbol::{External, NonTerminal, Terminal};
+
         let table = self.tables;
         let mut required = HashSet::new();
-        let mut examined = HashSet::new();
+        // A genuine self-shift must advance an item at dot zero,
+        // otherwise the minimum dot in its kernel would increase.
+        if !table.grammar.all_rules().any(|rule| {
+            matches!(rule.rhs.first(), Some(Terminal(t) | External(t)) if self.declared_extra(*t))
+        }) {
+            return required;
+        }
+
+        // Match RuleIndex even when callers have grouped productions
+        // differently in the IR's public storage.
+        let mut alternatives = HashMap::new();
         for rule in table.grammar.all_rules() {
-            let Some(adze_ir::Symbol::Terminal(t) | adze_ir::Symbol::External(t)) =
-                rule.rhs.first()
-            else {
+            alternatives
+                .entry(rule.lhs)
+                .or_insert_with(Vec::new)
+                .push(rule);
+        }
+        let first = OnceLock::new();
+        let predicts = |tail: &[adze_ir::Symbol]| {
+            !matches!(tail.first(), Some(NonTerminal(_)))
+                || first
+                    .get_or_init(|| crate::FirstFollowSets::compute(&table.grammar))
+                    .as_ref()
+                    .is_ok_and(|sets| {
+                        sets.first_with_lookahead(tail, table.eof_symbol)
+                            .is_ok_and(|lookaheads| lookaheads.ones().next().is_some())
+                    })
+        };
+        let start = (table.initial_state, table.start_symbol);
+        let mut seen = HashSet::from([start]);
+        let mut pending = vec![start];
+        while let Some((from, lhs)) = pending.pop() {
+            let Some(rules) = alternatives.get(&lhs) else {
                 continue;
             };
-            if !self.declared_extra(*t) || !examined.insert((rule.lhs, *t)) {
-                continue;
-            }
-            for index in 1..table.goto_table.len().min(usize::from(u16::MAX)) {
-                let state = StateId(index as u16);
-                let Some(next) = table.goto(state, rule.lhs).filter(|id| id.0 != 0) else {
-                    continue;
-                };
-                if !leaf_actions(table.actions(state, *t))
-                    .any(|a| matches!(a, Action::Shift(to) if *to == state))
-                {
-                    continue;
-                }
-                if let Some(row) = table.action_table.get(usize::from(next.0))
-                    && row
-                        .iter()
-                        .flat_map(|cell| leaf_actions(cell))
-                        .any(|a| match a {
-                            Action::Shift(to) => *to != next,
-                            _ => a.uses_lookahead(),
-                        })
-                {
-                    required.insert((state, *t));
+            for rule in rules {
+                let mut state = from;
+                for (dot, symbol) in rule.rhs.iter().enumerate() {
+                    match *symbol {
+                        NonTerminal(nt) => {
+                            let Some(next) = table.goto(state, nt).filter(|s| s.0 != 0) else {
+                                break;
+                            };
+                            if !seen.contains(&(state, nt)) && predicts(&rule.rhs[dot + 1..]) {
+                                seen.insert((state, nt));
+                                pending.push((state, nt));
+                            }
+                            state = next;
+                        }
+                        Terminal(t) | External(t) => {
+                            let Some(to) =
+                                leaf_actions(table.actions(state, t)).find_map(|a| match a {
+                                    Action::Shift(to) => Some(*to),
+                                    _ => None,
+                                })
+                            else {
+                                break;
+                            };
+                            if to == state && self.declared_extra(t) {
+                                required.insert((state, t));
+                            }
+                            state = to;
+                        }
+                        _ => break,
+                    }
                 }
             }
         }
