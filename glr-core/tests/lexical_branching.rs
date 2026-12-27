@@ -607,6 +607,12 @@ fn a_word_is_never_split() {
         rest if rest.starts_with("in") => Some(("in", at, at + 2)),
         _ => Some(("x", at, at + 1)),
     };
-    assert_eq!(parse_with(&table, "ppint", lex).unwrap().len(), 1);
-    assert_eq!(parse_with(&table, "ppinx", lex).unwrap().len(), 1);
+    let mut tokens = table.grammar.tokens.iter();
+    let int = tokens.find(|(_, token)| token.name == "int").unwrap().0;
+    let int = format!("({}@2-5)", int.0);
+    for (input, whole) in [("ppint", true), ("ppinx", false)] {
+        let found = parse_with(&table, input, lex).unwrap();
+        assert_eq!(found.len(), 1, "{input}: {found:?}");
+        assert!(found.iter().all(|tree| tree.contains(&int) == whole));
+    }
 }
