@@ -577,7 +577,7 @@ impl<'a> RootTrees<'a> {
         };
 
         let own = children.len();
-        let children = self.extras.between(children);
+        let children = self.extras.between(self.language, children);
         stats.node_count += children.len() - own;
 
         stats.aliased |= children.iter().any(|edge| edge.display_alias().is_some());

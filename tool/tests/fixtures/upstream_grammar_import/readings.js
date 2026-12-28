@@ -1,14 +1,15 @@
 // Several readings stay possible while the scanner decides on line ends, a
-// sign after a space and raw text. Keywords and `>>` are read beside them.
+// sign after a space and raw text. Keywords and `>>` are read beside them. The
+// scanner also reads one kind of comment and an empty token.
 module.exports = grammar({
   name: 'readings',
-  extras: $ => [/\s/, $.comment],
-  externals: $ => [$._line_end, $.sign, $.raw],
+  extras: $ => [/\s/, $.comment, $.block],
+  externals: $ => [$._line_end, $.sign, $.raw, $.block, $.mark],
   word: $ => $.name,
   conflicts: $ => [[$._expr, $.type], [$._expr, $.key], [$._expr, $.key, $.type]],
   rules: {
     source: $ => repeat(choice($._statement, $._end)),
-    _statement: $ => choice($.declaration, $.expression, $.note, $.entry, $.fallback, $.pipe),
+    _statement: $ => choice($.declaration, $.expression, $.note, $.entry, $.fallback, $.pipe, $.tag),
     _end: $ => choice(';', $._line_end),
     declaration: $ => prec.dynamic(1, seq($.type, $.name, $._end)),
     expression: $ => seq($._expr, $._end),
@@ -18,6 +19,7 @@ module.exports = grammar({
     // The scanner's line end comes right before this token. White space that
     // another reading skips there does not count.
     pipe: $ => seq($._expr, $._line_end, token.immediate('|'), $.name, $._end),
+    tag: $ => seq('@', $.name, $.mark, optional($.name), ';'),
     key: $ => $.name,
     type: $ => choice($.name, seq($.name, '<', $.type, '>')),
     _expr: $ => choice($.name, $.binary, $.call),

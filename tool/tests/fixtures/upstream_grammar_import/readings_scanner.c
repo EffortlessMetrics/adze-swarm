@@ -1,6 +1,6 @@
 #include "tree_sitter/parser.h"
 
-enum { LINE_END, SIGN, RAW };
+enum { LINE_END, SIGN, RAW, BLOCK, MARK };
 
 void *tree_sitter_readings_external_scanner_create(void) { return 0; }
 void tree_sitter_readings_external_scanner_destroy(void *payload) { (void)payload; }
@@ -17,6 +17,10 @@ void tree_sitter_readings_external_scanner_deserialize(void *payload, const char
 
 bool tree_sitter_readings_external_scanner_scan(void *payload, TSLexer *lexer, const bool *valid) {
   (void)payload;
+  if (valid[MARK]) {
+    lexer->result_symbol = MARK;
+    return true;
+  }
   bool space = false;
   while (lexer->lookahead == ' ') {
     lexer->advance(lexer, true);
@@ -32,6 +36,19 @@ bool tree_sitter_readings_external_scanner_scan(void *payload, TSLexer *lexer, c
     lexer->advance(lexer, false);
     lexer->result_symbol = SIGN;
     return lexer->lookahead != ' ';
+  }
+  if (valid[BLOCK] && lexer->lookahead == '/') {
+    lexer->advance(lexer, false);
+    if (lexer->lookahead != '*') return false;
+    int before = 0;
+    do {
+      before = lexer->lookahead;
+      lexer->advance(lexer, false);
+      if (!lexer->lookahead) return false;
+    } while (before != '*' || lexer->lookahead != '/');
+    lexer->advance(lexer, false);
+    lexer->result_symbol = BLOCK;
+    return true;
   }
   if (!valid[RAW]) return false;
   bool any = false;

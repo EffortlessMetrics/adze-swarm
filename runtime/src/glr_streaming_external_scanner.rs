@@ -20,10 +20,12 @@
 use adze_glr_core::LexMode;
 use adze_glr_core::driver::{BranchExternalScanner, ExternalScannerSnapshot};
 use adze_glr_core::ts_lexer::NextToken;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crate::external_scanner::generated::{LanguageScanner, MAX_STATE_BYTES, StateError};
+use crate::glr_streaming_internal_lexer::driver_extra;
+use crate::glr_streaming_runtime::SkippedExtras;
 use crate::pure_parser::TSLanguage;
 
 /// Maximum bytes captured by a single generated-scanner snapshot.
@@ -101,6 +103,8 @@ pub struct GeneratedExternalStreamingScanner<'a> {
     oversized: Cell<Option<usize>>,
     /// Whether the internal lexer reads right after a token next.
     follows: Rc<Cell<bool>>,
+    /// Where to note comments and other extras that the scanner reads.
+    extras: Option<&'a RefCell<SkippedExtras>>,
 }
 
 impl<'a> GeneratedExternalStreamingScanner<'a> {
@@ -110,7 +114,15 @@ impl<'a> GeneratedExternalStreamingScanner<'a> {
             scanner: LanguageScanner::new(language),
             oversized: Cell::new(None),
             follows: Rc::default(),
+            extras: None,
         }
+    }
+
+    /// Note each extra that the scanner reads in `extras`. The driver steps
+    /// over them, so the tree gets them back from there.
+    pub(crate) fn with_extras(mut self, extras: &'a RefCell<SkippedExtras>) -> Self {
+        self.extras = Some(extras);
+        self
     }
 
     /// Whether the stacks that the internal lexer reads for have their last
@@ -163,11 +175,21 @@ impl<'a> GeneratedExternalStreamingScanner<'a> {
         }
         // The driver checks the range, but only after this narrowing.
         let end = u32::try_from(token.end).unwrap_or(u32::MAX);
-        Ok(Some(NextToken {
+        let token = NextToken {
             kind: u32::from(self.scanner.column(token.slot)),
             start: token.start as u32,
             end,
-        }))
+        };
+        if let Some(extras) = self.extras
+            && token.start < token.end
+            && let Some(symbol) = driver_extra(self.scanner.language(), &token)
+        {
+            let span = token.start as usize..token.end as usize;
+            extras
+                .borrow_mut()
+                .record(self.scanner.language(), symbol, span);
+        }
+        Ok(Some(token))
     }
 
     /// Capture the current scanner state for one GLR branch.

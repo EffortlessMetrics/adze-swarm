@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 /// Extras by start byte. Branches may lex the same bytes more than once.
 #[derive(Default)]
-pub(super) struct SkippedExtras {
+pub(crate) struct SkippedExtras {
     /// End and, for a visible extra, symbol. The hidden ones are kept because
     /// they show where the next extra of the same reading starts.
     spans: BTreeMap<usize, (usize, Option<u16>)>,
@@ -22,7 +22,7 @@ pub(super) struct SkippedExtras {
 }
 
 impl SkippedExtras {
-    pub(super) fn record(&mut self, language: &TSLanguage, symbol: u16, span: Range<usize>) {
+    pub(crate) fn record(&mut self, language: &TSLanguage, symbol: u16, span: Range<usize>) {
         if u32::from(symbol) >= language.symbol_count || language.symbol_metadata.is_null() {
             return;
         }
@@ -64,8 +64,13 @@ impl SkippedExtras {
     }
 
     /// Restore the extras between the children of one node. A child without
-    /// text was reduced after the parser had passed the extra, so it follows.
-    pub(super) fn between(&self, children: Vec<ChildEdge>) -> Vec<ChildEdge> {
+    /// tokens was reduced after the parser had passed the extra, so it follows.
+    /// An empty token has its own place, and extras can come after it.
+    pub(super) fn between(
+        &self,
+        language: &TSLanguage,
+        children: Vec<ChildEdge>,
+    ) -> Vec<ChildEdge> {
         if !self.any_visible || children.len() < 2 {
             return children;
         }
@@ -74,7 +79,7 @@ impl SkippedExtras {
         let mut empty = Vec::new();
         for child in children {
             let span = child.subtree.node.byte_range.clone();
-            if span.is_empty() {
+            if span.is_empty() && !has_token(language, &child.subtree) {
                 empty.push(child);
                 continue;
             }
@@ -116,6 +121,19 @@ impl SkippedExtras {
     }
 }
 
+/// Whether `tree` holds a token. Only called for trees without text.
+fn has_token(language: &TSLanguage, tree: &Subtree) -> bool {
+    let terminals = language.token_count + language.external_token_count;
+    let mut pending = vec![tree];
+    while let Some(tree) = pending.pop() {
+        if tree.children.is_empty() && u32::from(tree.node.symbol_id.0) < terminals {
+            return true;
+        }
+        pending.extend(tree.children.iter().map(|edge| &*edge.subtree));
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,49 +147,75 @@ mod tests {
 
     #[test]
     fn an_extra_goes_before_the_empty_children_that_follow_it() {
-        let child = |range: Range<usize>| {
-            ChildEdge::new_without_field(Arc::new(Subtree::new(
-                SubtreeNode {
-                    symbol_id: SymbolId(1),
-                    is_error: false,
-                    byte_range: range,
-                },
-                Vec::new(),
-            )))
+        const TOKEN: u16 = 1;
+        const RULE: u16 = 20;
+        const NOTE: u16 = 7;
+        let node = |symbol, range: Range<usize>, children| {
+            let node = SubtreeNode {
+                symbol_id: SymbolId(symbol),
+                is_error: false,
+                byte_range: range,
+            };
+            ChildEdge::new_without_field(Arc::new(Subtree::new(node, children)))
         };
-        let extras = skipped([(1, 2, Some(7)), (3, 4, Some(7))]);
-        let spans = |children: Vec<ChildEdge>| {
-            let children = extras.between(children);
-            let node = |edge: &ChildEdge| edge.subtree.node.clone();
-            children
+        let language = crate::pure_parser::work_budget_tests::eof_unwind_language();
+        assert!(u32::from(TOKEN) < language.token_count);
+        assert!(u32::from(RULE) >= language.token_count + language.external_token_count);
+        let token = |range| node(TOKEN, range, Vec::new());
+        let empty = |at| node(RULE, at..at, Vec::new());
+        let extras = skipped([(1, 2, Some(NOTE)), (3, 4, Some(NOTE))]);
+        let check = |children: Vec<ChildEdge>, expected: &[(u16, Range<usize>)]| {
+            let children = extras.between(language, children);
+            let found: Vec<_> = children
                 .iter()
-                .map(node)
-                .map(|node| (node.symbol_id.0, node.byte_range))
-                .collect::<Vec<_>>()
+                .map(|edge| &edge.subtree.node)
+                .map(|node| (node.symbol_id.0, node.byte_range.clone()))
+                .collect();
+            assert_eq!(found, expected);
         };
-        assert_eq!(
-            spans(vec![child(0..1), child(2..2)]),
-            [(1, 0..1), (7, 1..2), (1, 2..2)]
+        check(
+            vec![token(0..1), empty(2)],
+            &[(TOKEN, 0..1), (NOTE, 1..2), (RULE, 2..2)],
         );
-        assert_eq!(
-            spans(vec![child(0..1), child(3..3), child(2..3), child(4..4)]),
-            [
-                (1, 0..1),
-                (7, 1..2),
-                (1, 3..3),
-                (1, 2..3),
-                (7, 3..4),
-                (1, 4..4)
-            ]
+        check(
+            vec![token(0..1), empty(3), token(2..3), empty(4)],
+            &[
+                (TOKEN, 0..1),
+                (NOTE, 1..2),
+                (RULE, 3..3),
+                (TOKEN, 2..3),
+                (NOTE, 3..4),
+                (RULE, 4..4),
+            ],
         );
-        assert_eq!(
-            spans(vec![child(0..1), child(1..1), child(3..3)]),
-            [(1, 0..1), (7, 1..2), (1, 1..1), (1, 3..3)]
+        check(
+            vec![token(0..1), empty(1), empty(3)],
+            &[(TOKEN, 0..1), (NOTE, 1..2), (RULE, 1..1), (RULE, 3..3)],
         );
         // The parent restores an extra after an empty child.
-        assert_eq!(
-            spans(vec![child(0..1), child(1..1)]),
-            [(1, 0..1), (1, 1..1)]
+        check(vec![token(0..1), empty(1)], &[(TOKEN, 0..1), (RULE, 1..1)]);
+        // An empty token stays where the parser read it, alone or in a rule.
+        check(
+            vec![token(0..1), token(1..1), token(2..3)],
+            &[(TOKEN, 0..1), (TOKEN, 1..1), (NOTE, 1..2), (TOKEN, 2..3)],
+        );
+        check(
+            vec![
+                token(0..1),
+                node(RULE, 1..1, vec![token(1..1).subtree]),
+                token(2..3),
+            ],
+            &[(TOKEN, 0..1), (RULE, 1..1), (NOTE, 1..2), (TOKEN, 2..3)],
+        );
+        check(
+            vec![token(0..1), empty(2), token(2..2), token(2..3)],
+            &[
+                (TOKEN, 0..1),
+                (NOTE, 1..2),
+                (RULE, 2..2),
+                (TOKEN, 2..2),
+                (TOKEN, 2..3),
+            ],
         );
     }
 

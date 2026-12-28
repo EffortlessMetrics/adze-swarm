@@ -24,6 +24,7 @@ use adze_glr_core::{
     driver::{GlrError, GlrUnexpectedToken},
 };
 use adze_ir::{Grammar, SymbolId};
+use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -31,7 +32,7 @@ mod extras;
 mod fixed_tokens;
 mod forest_symbols;
 mod packed;
-use extras::SkippedExtras;
+pub(crate) use extras::SkippedExtras;
 pub(crate) use forest_symbols::forest_rule_id;
 #[cfg(test)]
 pub(crate) use forest_symbols::match_rule_id;
@@ -262,11 +263,11 @@ fn parse_streaming_inner(
     let mut driver = Driver::new(&parse_table);
     let mut lex_failure_pos = None;
     let mut invalid_candidate = None;
-    let mut extras = SkippedExtras::default();
+    let extras = RefCell::new(SkippedExtras::default());
     let external_scanner = language
         .external_scanner
         .scan
-        .map(|_| make_generated_external_streaming_scanner(language));
+        .map(|_| make_generated_external_streaming_scanner(language).with_extras(&extras));
     // A scanner may recognize a token right after a comment, so the driver
     // has to see each extra. Only its branch scanner takes them as tokens.
     let policy = match &external_scanner {
@@ -307,7 +308,7 @@ fn parse_streaming_inner(
         match driver_candidate(language, source, pos, mode, trivia, |symbol, span| {
             later = adjacency;
             later.skip(source.as_bytes(), span.clone());
-            extras.record(language, symbol, span);
+            extras.borrow_mut().record(language, symbol, span);
         }) {
             Ok(token) => {
                 lex_failure_pos = None;
@@ -362,6 +363,7 @@ fn parse_streaming_inner(
         }
     };
 
+    let extras = extras.into_inner();
     let mut parsed = materialize_roots_with_extras(
         &forest,
         forest.view().roots(),
