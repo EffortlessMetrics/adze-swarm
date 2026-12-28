@@ -87,14 +87,16 @@ impl JobCounts {
                 result => return result,
             };
             let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+            std::thread::sleep(left.min(RETRY_INTERVAL));
+            let after = refresh()?;
+            // Check after both steps. Either can use up the remaining time,
+            // and a job that is empty by then was still confirmed too late.
+            if Instant::now() >= deadline {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     format!("job enumeration exceeded cleanup grace: {unsettled}"),
                 ));
             }
-            std::thread::sleep(left.min(RETRY_INTERVAL));
-            let after = refresh()?;
             if after.total != self.total || after.active > counts.active {
                 return Err(io::Error::other(format!(
                     "job membership changed during enumeration: {counts:?}, then {after:?}; {unsettled}"

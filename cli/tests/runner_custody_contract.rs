@@ -201,6 +201,29 @@ fn test_job_list_is_not_read_again_after_other_changes() {
     let expired = expired.unwrap_err();
     assert_eq!(expired.kind(), io::ErrorKind::TimedOut);
     assert!(expired.to_string().contains("assigned 2, listed 1"));
+    // A reading that arrives after the deadline comes too late, even if the
+    // job is then empty.
+    let short = Instant::now() + Duration::from_millis(50);
+    let mut lists = 0;
+    let late = first.until_settled(
+        short,
+        || {
+            std::thread::sleep(short.saturating_duration_since(Instant::now()));
+            Ok(JobCounts {
+                active: 0,
+                total: 2,
+            })
+        },
+        |counts| {
+            lists += 1;
+            match counts.active {
+                0 => Ok(0),
+                _ => counts.confirmed_len(2, 1, short, || panic!("incomplete list")),
+            }
+        },
+    );
+    assert_eq!(late.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    assert_eq!(lists, 1);
 }
 
 fn output(code: i32) -> Output {
