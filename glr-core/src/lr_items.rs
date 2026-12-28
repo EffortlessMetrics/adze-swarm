@@ -98,17 +98,18 @@ impl<'g> RuleIndex<'g> {
     /// Treat items as one when they differ only in what was already read.
     ///
     /// Two items join if their rules have the same left side and length, the
-    /// same symbols follow the dot, and `alike` finds no other difference
-    /// that matters from there on. An item at the start stays itself.
+    /// same symbols follow the dot, `alike` finds no other difference that
+    /// matters from there on, and [`Self::order_groups`] lets one reduction
+    /// stand for the other. An item at the start stays itself.
     pub(crate) fn join_items(&mut self, alike: impl Fn(&Rule, &Rule, usize) -> bool) {
+        let groups = self.order_groups(|left, right| alike(left, right, left.rhs.len()));
         let mut known: FxHashMap<_, Vec<(RuleId, &Rule)>> = FxHashMap::default();
         self.stand_ins = (0..)
             .map(RuleId)
-            .zip(&self.ordered)
-            .map(|(id, &rule)| {
+            .zip(self.ordered.iter().zip(groups))
+            .map(|(id, (&rule, group))| {
                 let mut stand_in = |position: usize| {
-                    let rest = rule.rhs.get(position..);
-                    let known = known.entry((rule.lhs, rule.rhs.len(), rest)).or_default();
+                    let known = known.entry((group, rule.rhs.get(position..))).or_default();
                     let joined = known.iter().find(|(_, other)| alike(rule, other, position));
                     if let Some((joined, _)) = joined {
                         return *joined;
@@ -120,6 +121,44 @@ impl<'g> RuleIndex<'g> {
                 std::iter::once(id).chain(after_first).collect()
             })
             .collect();
+    }
+
+    /// For each rule, the first rule whose reduction may stand for its own.
+    ///
+    /// Reductions of one state that nothing else ranks compete in the order
+    /// of their rules. A rule therefore only joins an earlier one if no rule
+    /// between the two can be complete at the same time as the later one.
+    fn order_groups(&self, alike: impl Fn(&Rule, &Rule) -> bool) -> Vec<RuleId> {
+        let mut last: FxHashMap<_, Vec<(RuleId, &Rule)>> = FxHashMap::default();
+        let mut open: FxHashMap<_, Vec<(RuleId, &Rule)>> = FxHashMap::default();
+        let rules = (0..).map(RuleId).zip(&self.ordered);
+        rules
+            .map(|(id, &rule)| {
+                // Every path into a state spells the same symbols backwards,
+                // so two rules are complete together only if one ends with
+                // the other.
+                let rivals = last.entry(rule.rhs.last()).or_default();
+                let mut rivals_after = rivals.iter().rev();
+                let rival = rivals_after.find(|(_, other)| {
+                    rule.rhs.ends_with(&other.rhs) || other.rhs.ends_with(&rule.rhs)
+                });
+                let rival = rival.map(|(id, _)| *id);
+                rivals.push((id, rule));
+
+                let open = open.entry((rule.lhs, rule.rhs.len())).or_default();
+                match open.iter_mut().find(|(_, first)| alike(rule, first)) {
+                    Some((first, _)) if rival.is_none_or(|rival| rival <= *first) => *first,
+                    Some(group) => {
+                        *group = (id, rule);
+                        id
+                    }
+                    None => {
+                        open.push((id, rule));
+                        id
+                    }
+                }
+            })
+            .collect()
     }
 
     /// The rule that stands for `rule` once the dot is at `position`.
