@@ -3,7 +3,7 @@
 use super::dfa::DfaPattern;
 use super::{
     CandidatePattern, LEXICAL_PRECEDENCE_STEP, LONGEST_MATCH_PREFIX, ascii_shorthand_classes,
-    fixed_text_len, pattern_to_candidate, word_terminal,
+    fixed_text_len, matched_pattern, pattern_to_candidate, word_terminal,
 };
 use adze_ir::{Grammar, SEPARATOR_PRIORITY, SymbolId, TokenPattern};
 use std::cmp::Reverse;
@@ -66,7 +66,8 @@ fn automata(grammar: &Grammar) -> Vec<Automaton> {
         .tokens
         .iter()
         .map(|(&id, token)| {
-            let pattern = match &token.pattern {
+            let matched = matched_pattern(grammar, id, token);
+            let pattern = match matched.as_ref() {
                 TokenPattern::String(text) => {
                     format!("{LONGEST_MATCH_PREFIX}{}", regex_syntax::escape(text))
                 }
@@ -74,7 +75,7 @@ fn automata(grammar: &Grammar) -> Vec<Automaton> {
                 // accepts every alphanumeric character.
                 TokenPattern::Regex(_)
                     if matches!(
-                        pattern_to_candidate(&token.pattern, false),
+                        pattern_to_candidate(&matched, false),
                         Some(CandidatePattern::UnicodeIdentifier)
                     ) =>
                 {

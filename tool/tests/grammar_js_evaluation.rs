@@ -618,6 +618,40 @@ fn a_required_module_can_define_the_grammar() {
     );
 }
 
+/// The older readers skip statements that they don't know. A grammar that
+/// stops itself must not reach them.
+#[test]
+fn a_grammar_that_stops_itself_builds_no_parser() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("grammar.js");
+    for (statement, reason) in [
+        (
+            "if (true) throw new Error('unsupported version');",
+            "grammar.js threw: unsupported version",
+        ),
+        ("const f = () => f(); f();", "nest more than"),
+        (
+            "const f = n => n === 0 ? 0 : [f(n - 1), f(n - 1)]; f(40);",
+            "evaluates more than",
+        ),
+    ] {
+        let source = format!(
+            "{statement}\nmodule.exports = grammar({{ name: 'stopped', rules: {{ start: $ => 'a' }} }});"
+        );
+        std::fs::write(&path, source).unwrap();
+        let options = BuildOptions {
+            out_dir: directory.path().display().to_string(),
+            emit_artifacts: false,
+            compress_tables: true,
+        };
+        let error = match build_parser_from_grammar_js(&path, options) {
+            Ok(_) => panic!("`{statement}` was skipped"),
+            Err(error) => format!("{error:#}"),
+        };
+        assert!(error.contains(reason), "{error}");
+    }
+}
+
 #[test]
 fn modules_run_once_and_are_reported() {
     let directory = project(&[

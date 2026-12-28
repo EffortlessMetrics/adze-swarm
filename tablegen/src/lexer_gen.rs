@@ -15,12 +15,13 @@ mod simple;
 
 use adze_glr_core::{Action, ParseTable};
 use adze_ir::{
-    AFTER_SEPARATOR, Grammar, LexicalMetadata, SEPARATOR_PRIORITY, SymbolId, TokenPattern,
+    AFTER_SEPARATOR, Grammar, LexicalMetadata, SEPARATOR_PRIORITY, SymbolId, Token, TokenPattern,
 };
 use byte_pattern::BytePattern;
 use proc_macro2::TokenStream;
 use quote::quote;
 use shared::{generate_shared_tokens, generate_word_matchers, shared_tokens, word_matcher_name};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use interference::spaced_tokens;
@@ -725,7 +726,14 @@ fn collect_candidates(
     let mut candidates = Vec::new();
     for (symbol_id, token) in &grammar.tokens {
         let is_word = word_token == Some(*symbol_id);
-        let pattern = checked_candidate(grammar, token, is_word)?;
+        let pattern = match matched_pattern(grammar, *symbol_id, token) {
+            Cow::Owned(pattern) => pattern_to_candidate(&pattern, is_word),
+            Cow::Borrowed(_) => None,
+        };
+        let pattern = match pattern {
+            Some(pattern) => pattern,
+            None => checked_candidate(grammar, token, is_word)?,
+        };
         let Some(&idx) = symbol_to_index.get(symbol_id) else {
             continue;
         };
@@ -814,6 +822,52 @@ fn fixed_text_len(pattern: &str) -> Option<usize> {
     (words && properties.explicit_captures_len() == 0)
         .then(|| properties.maximum_len())
         .flatten()
+}
+
+/// The pattern that the lexer matches for a token.
+///
+/// Tree-sitter skips separators inside the automaton of the next token. A
+/// fixed text that starts with one, such as the `'\n'` that ends a C
+/// directive, therefore also takes repetitions of that character before it.
+fn matched_pattern<'a>(grammar: &Grammar, id: SymbolId, token: &'a Token) -> Cow<'a, TokenPattern> {
+    let pattern = Cow::Borrowed(&token.pattern);
+    let TokenPattern::String(text) = &token.pattern else {
+        return pattern;
+    };
+    let Some(first) = text.chars().next().filter(|first| first.is_whitespace()) else {
+        return pattern;
+    };
+    let separates = grammar
+        .lexical_metadata
+        .iter()
+        .any(|(separator, metadata)| {
+            metadata.lexical_priority == SEPARATOR_PRIORITY
+                && matches!(
+                    grammar.tokens.get(separator).map(|token| &token.pattern),
+                    Some(TokenPattern::Regex(regex)) if matches_character(regex, first)
+                )
+        });
+    if !separates || grammar.lexical_metadata_for(id).immediate {
+        return pattern;
+    }
+    let first = regex_syntax::escape(&first.to_string());
+    let text = regex_syntax::escape(text);
+    Cow::Owned(TokenPattern::Regex(format!(
+        "{LONGEST_MATCH_PREFIX}(?:{first})*{text}"
+    )))
+}
+
+fn matches_character(regex: &str, character: char) -> bool {
+    let mut bytes = [0; 4];
+    let text = character.encode_utf8(&mut bytes);
+    ascii_shorthand_classes(regex)
+        .and_then(|regex| dfa::DfaPattern::lower(&regex))
+        .is_some_and(|automaton| {
+            let end = text
+                .bytes()
+                .fold(automaton.start(), |state, byte| automaton.next(state, byte));
+            automaton.matches(end)
+        })
 }
 
 fn checked_candidate(

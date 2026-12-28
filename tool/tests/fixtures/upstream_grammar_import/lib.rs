@@ -429,6 +429,20 @@ fn an_operator_is_no_keyword() {
 /// Text of low precedence may begin with a space. What follows the space can
 /// still take it.
 #[test]
+fn a_literal_line_break_takes_the_empty_lines_after_it() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_spaces) };
+    same!(
+        spaces,
+        language,
+        "#a\nb",
+        "#a\n\n\nb\n\n",
+        "#a \n \n\n b",
+        "#a\r\n\r\n#b\n\t\n",
+        "#a\\\n\n\n\\\n\nb",
+    );
+}
+
+#[test]
 fn a_space_belongs_to_the_token_behind_it() {
     let language = unsafe { LanguageFn::from_raw(tree_sitter_spaces) };
     same!(

@@ -35,8 +35,11 @@ const MAX_EXPANSIONS: usize = 1 << 20;
 /// Bytes of a pattern that can match nothing.
 const MAX_NULLABLE_PATTERN: usize = 512;
 
+/// Children copied into new alternatives that count as one expansion.
+const COPIES_PER_EXPANSION: usize = 16;
+
 /// One child of a production.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Step {
     symbol: Symbol,
     fields: Vec<FieldId>,
@@ -51,7 +54,7 @@ struct Alias {
     named: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 struct Production {
     steps: Vec<Step>,
     dynamic_precedence: i32,
@@ -95,6 +98,17 @@ struct Lowering<'a> {
     next_symbol: usize,
     rule_count: usize,
     expansions: usize,
+}
+
+impl std::hash::Hash for Step {
+    /// Alternatives rarely differ in their associativity alone, so equality
+    /// decides that case.
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.symbol.hash(state);
+        self.fields.hash(state);
+        self.alias.hash(state);
+        self.precedence.hash(state);
+    }
 }
 
 impl std::hash::Hash for Alias {
@@ -568,13 +582,17 @@ impl Lowering<'_> {
 
     fn expand(&mut self, body: &JsRule, owner: &str) -> Result<Vec<Production>> {
         let productions = self.flatten(body, &Annotations::default(), true, owner, 0)?;
-        let mut unique: Vec<Production> = Vec::with_capacity(productions.len());
-        for production in productions {
-            if !unique.contains(&production) {
-                unique.push(production);
-            }
-        }
-        Ok(unique)
+        let unique: IndexSet<Production> = productions.into_iter().collect();
+        Ok(unique.into_iter().collect())
+    }
+
+    fn charge(&mut self, expansions: usize, owner: &str) -> Result<()> {
+        self.expansions = self.expansions.saturating_add(expansions);
+        ensure!(
+            self.expansions <= MAX_EXPANSIONS,
+            "rule '{owner}' takes the grammar past {MAX_EXPANSIONS} expanded expressions"
+        );
+        Ok(())
     }
 
     /// Expand `rule` into its alternatives. `at_end` records whether nothing
@@ -587,11 +605,7 @@ impl Lowering<'_> {
         owner: &str,
         inlined: usize,
     ) -> Result<Vec<Production>> {
-        self.expansions += 1;
-        ensure!(
-            self.expansions <= MAX_EXPANSIONS,
-            "rule '{owner}' takes the grammar past {MAX_EXPANSIONS} expanded expressions"
-        );
+        self.charge(1, owner)?;
         match rule {
             JsRule::Blank => Ok(vec![Production::default()]),
             JsRule::Choice { members } => {
@@ -616,10 +630,14 @@ impl Lowering<'_> {
                     let longest = |list: &[Production]| {
                         list.iter().map(|one| one.steps.len()).max().unwrap_or(0)
                     };
+                    let children = longest(&all) + longest(&next);
                     ensure!(
-                        longest(&all) + longest(&next) <= MAX_STEPS,
+                        children <= MAX_STEPS,
                         "an alternative of rule '{owner}' has more than {MAX_STEPS} children"
                     );
+                    // Both factors are small after the checks above.
+                    let copies = all.len() * next.len() * children;
+                    self.charge(copies / COPIES_PER_EXPANSION, owner)?;
                     all = all
                         .iter()
                         .flat_map(|left| next.iter().map(|right| join(left, right)))
