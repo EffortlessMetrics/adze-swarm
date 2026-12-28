@@ -67,8 +67,9 @@ fn states_beyond_the_limit_are_merged_first() {
     let table =
         build_lr1_automaton_with_steps(&grammar, &sets, &steps, &LexicalInterference::new())
             .unwrap();
-    // The start, the end, the run, and three states around it per context.
-    assert_eq!(table.state_count, 2 + LENGTH + 3 * CONTEXTS);
+    // The start, the end, the run, two states around it per context, and one
+    // that every closing token leads to.
+    assert_eq!(table.state_count, 2 + LENGTH + 2 * CONTEXTS + 1);
     let input = |open: usize, run: usize, close: usize| {
         let open = token(&grammar, &format!("open_{open}"));
         let close = token(&grammar, &format!("close_{close}"));
