@@ -10,6 +10,7 @@ return_conditions = ["Repeat the imported cases of the ambiguous equivalence tes
 owned_seams = [
     "glr-core/src/automaton/twins.rs",
     "runtime/src/glr_streaming_runtime/tree_sitter_order.rs",
+    "tool/src/grammar_js/flatten/twin_order.rs",
 ]
 shared_seams = [
     ".allow/spec-system/slices/adze-870-ambiguous-equivalence-v1.toml",
@@ -25,14 +26,17 @@ shared_seams = [
     "glr-core/src/automaton/mod.rs",
     "glr-core/src/automaton/steps.rs",
     "glr-core/src/lib.rs",
+    "glr-core/tests/step_precedence.rs",
     "policy/release-api.toml",
     "runtime/src/glr_parser/ambiguity.rs",
     "runtime/src/glr_streaming_runtime.rs",
+    "runtime/src/glr_streaming_runtime/extras.rs",
     "runtime/src/glr_streaming_runtime/packed.rs",
     "runtime/src/pure_parser/mod.rs",
     "tablegen/src/abi_builder.rs",
     "tablegen/src/abi_builder/productions.rs",
     "tablegen/src/abi_builder/symbols.rs",
+    "tool/src/grammar_js/flatten.rs",
     "tool/src/pure_rust_builder/build_pipeline.rs",
     "tool/tests/ambiguous_equivalence.rs",
     "tool/tests/fixtures/ambiguous_equivalence/build.rs",
