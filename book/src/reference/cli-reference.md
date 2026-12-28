@@ -120,7 +120,8 @@ adze doctor --path ./calc/Cargo.toml --format json
 ```
 
 Both formats report the same four checks. On Linux and Windows, doctor
-probes Rust and Cargo versions in the selected directory. It reads the
+probes Rust and Cargo versions in the selected directory, then links an
+empty program in the temporary directory to find a missing linker. It reads the
 manifest, looks for matching direct dependencies in the project or workspace
 lockfile and checks the starter's feature declarations. It cannot verify
 parser behavior, registry availability or effective Cargo resolution.

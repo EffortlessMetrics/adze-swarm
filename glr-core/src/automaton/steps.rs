@@ -61,6 +61,25 @@ pub struct StepPrecedences {
 }
 
 impl StepPrecedences {
+    /// Whether two productions rank alike once the dot is at `position`. The
+    /// step before the dot still counts.
+    pub(super) fn agree_from(
+        &self,
+        left: ProductionId,
+        right: ProductionId,
+        position: usize,
+    ) -> bool {
+        let rank = |id| {
+            let production = self.productions.get(&id);
+            let steps = production.and_then(|known| known.steps.get(position.saturating_sub(1)..));
+            (
+                production.map_or(0, |known| known.dynamic),
+                steps.unwrap_or_default(),
+            )
+        };
+        rank(left) == rank(right)
+    }
+
     fn compare(
         &self,
         (left, left_rule): (Level, SymbolId),

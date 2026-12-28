@@ -1,0 +1,29 @@
+schema_version = "2.0"
+id = "adze.slice.1131.doctor-linker.v1"
+generation = 1
+source_issue = "issue:1131"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "After both version probes pass, the doctor toolchain row asks the project's rustc to link an empty program in a temporary directory. It is blocked when rustc finds no linker or the link fails. When the environment or Cargo configuration may choose a linker for this machine, the row says that this linker was not checked, and a failed default link is unknown instead of blocked. Relative PATH entries resolve against the caller's directory, not the project."
+non_goals = ["No new row, JSON field or exit code, no run of a configured linker, no check of linkers for other targets, no installation and no output of the compiler's text."]
+return_conditions = ["Recheck the two rustc error texts on native Linux and Windows when the minimum Rust version changes."]
+owned_seams = [
+    "cli/src/doctor/toolchain.rs",
+    "cli/tests/doctor_cli.rs",
+    "cli/tests/fixtures/doctor_probe.rs",
+]
+shared_seams = ["cli/README.md", "book/src/guide/troubleshooting.md", "book/src/reference/cli-reference.md", "scripts/required-test-suites.json"]
+forbidden_seams = ["cli/src/runner_warden.rs", "cli/src/runner_windows.rs", "runtime", "tool", "tablegen", "glr-core", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
