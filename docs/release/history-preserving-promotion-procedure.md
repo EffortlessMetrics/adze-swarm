@@ -121,27 +121,60 @@ candidate run has tested. This method keeps the tested files and both histories.
 1. Account for every commit in `git rev-list "$H..$P"`. For each one, record
    whether the swarm contains it, replaced it on purpose or lacks it. If a
    needed change is missing, bring it into the swarm and select a new candidate.
-2. Create one commit `J` with the candidate's files and both parents. This runs
-   locally and moves no branch.
+2. Create one commit `J` with the candidate's files and both parents. Do this
+   **once**. It runs locally and moves no branch. Git stores the time in the
+   commit, so a second run gives a different `J`.
 
 ```bash
+# Create J once.
 (
   set -euo pipefail
   export GIT_NO_REPLACE_OBJECTS=1
-  J=$(git commit-tree "$H^{tree}" -p "$P" -p "$H" \
-    -m "Join public history with the tested swarm candidate")
-  test "$(git rev-list --parents -n 1 "$J")" = "$J $P $H"
-  # Merging J into the public tip must give the tested files.
-  test "$(git merge-tree --write-tree "$P" "$J")" = "$(git rev-parse "$H^{tree}")"
-  printf 'Join commit %s\n' "$J"
+  git commit-tree "$H^{tree}" -p "$P" -p "$H" \
+    -m "Join public history with the tested swarm candidate"
 )
 ```
 
-3. In step 4, use `J` as the head of the pull request. In step 5, expect the
-   parents of `M` to be `P` and `J`, check the parents of `J` as above, and
-   require the trees of `M`, `J` and `H` to be equal.
+3. Record the full SHAs of `P`, `H` and `J` in the review record. The #325
+   decision must name all three. Keep `J` on a branch, so that it isn't lost.
+4. Set `P`, `H` and `J` from that record and check them. This creates nothing
+   and can be repeated. It replaces the local tree check in step 1, which
+   still fails for `P` and `H`.
 
-If the public tip moves, discard `J` and repeat from item 1.
+```bash
+# Check the recorded J.
+(
+  set -euo pipefail
+  export GIT_NO_REPLACE_OBJECTS=1
+  for sha in "$P" "$H" "$J"; do [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; done
+  test "$(git rev-list --parents -n 1 "$J")" = "$J $P $H"
+  tree=$(git rev-parse --verify "$H^{tree}")
+  test "$(git rev-parse --verify "$J^{tree}")" = "$tree"
+  # Merging J into the public tip must give the tested files.
+  merged=$(git merge-tree --write-tree "$P" "$J")
+  test "$merged" = "$tree"
+)
+```
+
+5. In step 4, use `J` as the head of the pull request, not `H`.
+6. In step 5, run this check in place of the one there, which expects `H` as a
+   parent of `M`. Set `M` to the public merge commit.
+
+```bash
+# Check the landed M.
+(
+  set -euo pipefail
+  export GIT_NO_REPLACE_OBJECTS=1
+  for sha in "$P" "$H" "$J" "$M"; do [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; done
+  test "$(git rev-list --parents -n 1 "$M")" = "$M $P $J"
+  test "$(git rev-list --parents -n 1 "$J")" = "$J $P $H"
+  tree=$(git rev-parse --verify "$H^{tree}")
+  test "$(git rev-parse --verify "$J^{tree}")" = "$tree"
+  test "$(git rev-parse --verify "$M^{tree}")" = "$tree"
+)
+```
+
+If `P` or `H` changes, discard `J` and repeat from item 1.
 
 ## Procedure (executed only after a future #325 Option C decision)
 
