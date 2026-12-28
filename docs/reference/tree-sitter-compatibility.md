@@ -300,16 +300,20 @@ range and anonymous token agrees.
 | Lua | yes | 119 of 120 files | A comment line that starts with `----=`. |
 | Java | yes | 120 of 120 files | Nothing in this sample. |
 | Rust | yes | 117 of 117 files | Nothing in this sample. |
-| C | yes | 42 of 47 valid files | Three choose a cast over a call in `(a)(b)`. Two end a preprocessor line before the empty line after it. |
+| C | yes | 43 of 47 valid files | Four choose a cast over a call in `(a)(b)`. |
 | TOML | yes | 119 of 119 valid files | Nothing in this sample. |
 | CSS | yes | 104 of 107 files | The start of the root, as for JSON. |
 | HTML | yes | 102 of 109 valid files | The start of the root, as for JSON. |
-| Bash, C++, C#, Ruby, TypeScript | no | | They need more than 32,767 parser states, the most that a parse table can shift to. |
+| TypeScript | yes | 117 of 117 valid files | Nothing in this sample. |
+| Ruby | yes | 39 of 39 files | Nothing in this sample. |
+| C# | yes | 18 of 25 files | Equal readings: `a.b` becomes a type name. |
+| Bash | yes | 104 of 117 valid files | 12 are refused, such as tests like `[ "$x" -gt 0 ]`. |
+| C++ | yes | 25 of 41 valid files | Six are refused, and templates such as `f<a>(b)` can become comparisons. |
 
 "Equal readings" are two parses of a declared conflict that no precedence decides.
 Tree-sitter keeps the one it finds last. Adze has its own order.
 
-The generated Java, C, PHP and Rust parsers are large. `rustc` needs over a minute for
+The generated Java, C, C++, C#, PHP, Ruby, Rust and TypeScript parsers are large. `rustc` needs over a minute for
 each.
 
 `cargo test --locked -p adze-tool --test upstream_grammar_import` repeats the
