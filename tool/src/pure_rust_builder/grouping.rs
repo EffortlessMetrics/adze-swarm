@@ -63,6 +63,9 @@ pub(super) fn undecided(
             let Some(cell) = row.get(column) else {
                 continue;
             };
+            if super::conflicts::decided(cell) {
+                continue;
+            }
             let actions = || {
                 cell.iter().flat_map(|action| match action {
                     Action::Fork(actions) => actions.as_slice(),

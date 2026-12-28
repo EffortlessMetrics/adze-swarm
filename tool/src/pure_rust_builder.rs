@@ -75,6 +75,7 @@ mod conflicts;
 mod declared_inline;
 mod format;
 mod grouping;
+mod kernels;
 pub use conflicts::GrammarConflict;
 mod vector_fields;
 

@@ -1,0 +1,30 @@
+schema_version = "2.0"
+id = "adze.slice.876.conflict-kernels.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "The search for conflicts to report restores the rules in progress only for states that have a conflict and for the states on the way to them. The conflicts, warnings and generated parsers stay the same."
+non_goals = ["No change to conflict reports, warnings, parse tables, generated source, public API or support tier."]
+return_conditions = ["Compare the conflict reports of the published grammars again when the parse table layout or state merging changes."]
+owned_seams = ["tool/src/pure_rust_builder/kernels.rs"]
+shared_seams = [
+    ".allow/spec-system/slices/adze-876-conflict-reports-v1.toml",
+    "tool/src/pure_rust_builder.rs",
+    "tool/src/pure_rust_builder/conflicts.rs",
+    "tool/src/pure_rust_builder/grouping.rs",
+]
+forbidden_seams = ["runtime/src", "glr-core/src", "ir/src", "tablegen/src", "grammars", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
