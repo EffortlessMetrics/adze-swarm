@@ -23,9 +23,11 @@ pure-rust = ["adze/pure-rust"]
 adze = {{ path = {:?}, default-features = false }}
 [build-dependencies]
 adze-tool = {{ path = {:?} }}
+adze-ir = {{ path = {:?} }}
 "#,
         repository.join("runtime"),
-        repository.join("tool")
+        repository.join("tool"),
+        repository.join("ir")
     );
     std::fs::write(path.join("Cargo.toml"), manifest).unwrap();
     std::fs::copy(repository.join("Cargo.lock"), path.join("Cargo.lock")).unwrap();

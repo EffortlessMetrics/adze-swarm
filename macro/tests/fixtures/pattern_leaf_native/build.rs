@@ -6,8 +6,9 @@ fn main() {
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
 
     // These two sibling controls deliberately select a non-first alternative.
-    // Preserve the source-extracted grammar and make lexical priority explicit,
-    // rather than assuming insertion/declaration order resolves equal regexes.
+    // Preserve the source-extracted grammar and make the choice explicit. Equal
+    // regexes share a token, so the priority of the second variant's rule
+    // decides between the two siblings.
     for value in adze_tool::generate_grammars(&source).expect("extract actual annotated grammars") {
         let name = value["name"].as_str().expect("grammar name");
         if name == "shadowed_list" {
@@ -48,17 +49,24 @@ fn main() {
                 .tokens
                 .iter()
                 .find_map(|(id, token)| (token.name == r"/\d+/").then_some(*id))
-        } else if name == "same_named_leaves" {
-            let id = grammar
-                .find_symbol_by_name("Choice_ASecond_value")
-                .and_then(|wrapper| grammar.wrapper_token_for(wrapper))
-                .expect("declared second variant has its own backing token");
-            println!("cargo::rustc-env=SELECTED_NAMED_TOKEN={}", id.0);
-            Some(id)
         } else {
-            grammar
-                .find_symbol_by_name("Choice_ASecond")
-                .and_then(|wrapper| grammar.wrapper_token_for(wrapper))
+            let second = if name == "same_named_leaves" {
+                "Choice_ASecond_value"
+            } else {
+                "Choice_ASecond"
+            };
+            let wrapper = grammar
+                .find_symbol_by_name(second)
+                .expect("declared second variant has its own rule");
+            for rule in grammar.rules.get_mut(&wrapper).unwrap() {
+                rule.precedence = Some(adze_ir::PrecedenceKind::Static(10));
+            }
+            let token = grammar.wrapper_token_for(wrapper);
+            if name == "same_named_leaves" {
+                let id = token.expect("declared second variant has a backing token");
+                println!("cargo::rustc-env=SELECTED_NAMED_TOKEN={}", id.0);
+            }
+            token
         };
         // Missing inline identity is retained as a runtime assertion failure on
         // the old producer, not hidden by a fixture setup failure.
