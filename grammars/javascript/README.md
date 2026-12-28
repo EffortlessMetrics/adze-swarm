@@ -50,6 +50,10 @@ return a recovered root beside its errors.
   `a || b in {}`; `\u` escapes in names; and `a?.5:b` without a space after `?`.
 - `async` is an ordinary name except in `async(a)`, `async => a` and the
   shorthand `{ async }`, which are rejected.
+- The shorthands `{ get }`, `{ set }` and `{ static }` are rejected, also in a
+  pattern such as `let { get } = x`. Write `{ get: get }` instead.
+- An assignment to a name or member in parentheses is rejected, as in
+  `(a) = 1`, `(a.b) = 1`, `(a) += 1` and `(a)++`.
 - JSX needs `</` without a space between its two characters. The names of an
   opening and closing tag are not compared. Entities such as `&nbsp;` stay as
   written in the text.
