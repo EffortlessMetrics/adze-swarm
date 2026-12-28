@@ -167,6 +167,7 @@ serde_json = "1"
             "constructor_shapes::one_named_field_keeps_its_constructor",
             "constructor_shapes::a_trailing_absence_does_not_extend_the_span",
             "constructor_shapes::a_list_ends_with_its_last_element_or_separator",
+            "constructor_shapes::the_only_named_field_of_a_variant_can_be_absent",
             "constructor_shapes::a_list_without_a_label_leaves_the_node_usable",
             "constructor_shapes::a_final_separator_ends_a_list_after_an_absent_suffix",
             "constructor_shapes::a_present_optional_field_survives_an_unnamed_operator_before_it",

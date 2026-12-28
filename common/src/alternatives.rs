@@ -61,7 +61,9 @@ fn token_type(item: &Item) -> Option<(String, Token)> {
 /// from an optional field or from a type in `tokens`. The variant then keeps its
 /// own node, exactly as if it were declared with `#[adze::no_inline]`. So does
 /// a variant without such a token beside another of its length, because the C
-/// backends can only recognise an inline variant by a token.
+/// backends can only recognise an inline variant by a token. So does a variant
+/// whose only field is named and may leave out a value, because an absent value
+/// leaves no node with its name.
 pub fn name_indistinct_variants(item: &mut ItemEnum, tokens: &TokenTypes) {
     let signatures: Vec<_> = item
         .variants
@@ -80,8 +82,38 @@ pub fn name_indistinct_variants(item: &mut ItemEnum, tokens: &TokenTypes) {
                 })
         });
         if indistinct {
-            variant.attrs.push(syn::parse_quote!(#[adze::no_inline]));
+            name(variant);
         }
+    }
+    for variant in &mut item.variants {
+        if sole_field_can_be_absent(variant) {
+            name(variant);
+        }
+    }
+}
+
+fn name(variant: &mut Variant) {
+    variant.attrs.push(syn::parse_quote!(#[adze::no_inline]));
+}
+
+/// Whether a variant holds one named field: an optional token, an optional
+/// list of tokens, or a list with optional elements. A field that refers to a
+/// rule outside a list gets a wrapper without this.
+fn sole_field_can_be_absent(variant: &Variant) -> bool {
+    let Fields::Named(fields) = &variant.fields else {
+        return false;
+    };
+    let mut fields = fields.named.iter();
+    let (Some(field), None) = (fields.next(), fields.next()) else {
+        return false;
+    };
+    if is_skipped_field(field) || variant_has_explicit_wrapper(&variant.attrs) {
+        return false;
+    }
+    match container(&field.ty) {
+        (_, Some(name)) if name == "Option" => leaf_token(&field.attrs).is_some(),
+        (element, Some(_)) => container(element).1.is_some_and(|name| name == "Option"),
+        (_, None) => false,
     }
 }
 
@@ -282,6 +314,24 @@ mod tests {
             .filter(|variant| variant_has_explicit_wrapper(&variant.attrs))
             .map(|variant| variant.ident.to_string())
             .collect()
+    }
+
+    #[test]
+    fn a_sole_named_field_that_can_be_absent_names_its_variant() {
+        assert_eq!(
+            named(syn::parse_quote! {
+                enum Value {
+                    Token { #[adze::leaf(text = "a")] value: Option<()> },
+                    Tokens { #[adze::leaf(text = "b")] value: Box<Option<Vec<()>>> },
+                    Cells { value: Vec<Spanned<Option<Cell>>> },
+                    Present { #[adze::leaf(text = "c")] value: () },
+                    List { value: Vec<Cell> },
+                    Rule { value: Option<Cell> },
+                    Tuple(#[adze::leaf(text = "d")] Option<()>),
+                }
+            }),
+            ["Token", "Tokens", "Cells"]
+        );
     }
 
     #[test]

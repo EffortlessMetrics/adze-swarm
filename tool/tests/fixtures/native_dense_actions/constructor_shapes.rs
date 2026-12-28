@@ -742,3 +742,81 @@ fn a_list_without_a_label_leaves_the_node_usable() {
         );
     }
 }
+
+// The only field of each named variant may leave out a value.
+#[adze::grammar("sole_optional")]
+mod sole_optional {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub struct Items {
+        #[adze::leaf(text = "(")]
+        _open: (),
+        pub words: Words,
+        #[adze::leaf(text = ")")]
+        _close: (),
+        pub mark: Mark,
+        #[adze::leaf(text = ";")]
+        _end: (),
+        pub row: Row,
+    }
+
+    #[derive(Debug, PartialEq)]
+    pub enum Words {
+        None(#[adze::leaf(text = "-")] ()),
+        Some {
+            #[adze::leaf(pattern = "[a-z]", transform = |v| v.to_string())]
+            words: Option<Vec<String>>,
+        },
+    }
+
+    #[derive(Debug, PartialEq)]
+    pub enum Mark {
+        Loud(#[adze::leaf(text = "!")] ()),
+        Maybe {
+            #[adze::leaf(text = "?")]
+            mark: Option<()>,
+        },
+    }
+
+    #[derive(Debug, PartialEq)]
+    pub enum Row {
+        Empty(#[adze::leaf(text = "-")] ()),
+        Cells {
+            #[adze::repeat(non_empty = true)]
+            #[adze::delimited(#[adze::leaf(text = ",")] ())]
+            cells: Vec<Option<Cell>>,
+        },
+    }
+
+    #[derive(Debug, PartialEq)]
+    pub struct Cell(#[adze::leaf(pattern = "[0-9]", transform = |v| v.to_string())] pub String);
+}
+
+#[test]
+fn the_only_named_field_of_a_variant_can_be_absent() {
+    use sole_optional::{Cell, Items, Mark, Row, Words, parse, parse_document};
+    let cell = |text: &str| Some(Cell(text.into()));
+    for (source, words, mark, row) in [
+        (
+            "(ab)?;1,,2",
+            &["a", "b"][..],
+            Some(()),
+            vec![cell("1"), None, cell("2")],
+        ),
+        ("(a);1", &["a"], None, vec![cell("1")]),
+        ("();1,", &[], None, vec![cell("1"), None]),
+    ] {
+        let document = parse_document(source).unwrap();
+        let items = parse(source).unwrap();
+        assert_eq!(document.ast::<Items>().unwrap(), items, "{source}");
+        let expected = words.iter().map(|word| word.to_string()).collect();
+        let words = (!words.is_empty()).then_some(expected);
+        assert_eq!(items.words, Words::Some { words }, "{source}");
+        assert_eq!(items.mark, Mark::Maybe { mark }, "{source}");
+        assert_eq!(items.row, Row::Cells { cells: row }, "{source}");
+    }
+    let items = parse("(-)!;-").unwrap();
+    assert_eq!(items.words, Words::None(()));
+    assert_eq!(items.mark, Mark::Loud(()));
+    assert_eq!(items.row, Row::Empty(()));
+}

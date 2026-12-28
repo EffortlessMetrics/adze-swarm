@@ -1,0 +1,30 @@
+schema_version = "2.0"
+id = "adze.slice.864.sole-optional-field.v1"
+generation = 1
+source_issue = "issue:864"
+design_reference = "ADZE-SPEC-0004#fallible-typed-extraction"
+change_class = "behavior_change"
+claim_boundary = "An enum variant whose only field is named and may leave out a value gets its own rule, so typed extraction can select it."
+non_goals = ["No change to other variants, to engines or to support tiers. The C backends still drop empty list elements."]
+return_conditions = ["Run the generated native consumer after changing which variants get a rule of their own."]
+owned_seams = [".allow/spec-system/slices/adze-864-sole-optional-field-v1.toml"]
+shared_seams = [
+    "common/src/alternatives.rs",
+    "tool/tests/fixtures/native_dense_actions/build.rs",
+    "tool/tests/fixtures/native_dense_actions/constructor_shapes.rs",
+    "tool/tests/native_dense_actions.rs",
+]
+forbidden_seams = ["ir/src", "tablegen/src", "glr-core/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0004#fallible-typed-extraction"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
