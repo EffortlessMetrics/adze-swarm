@@ -775,8 +775,15 @@ fn gen_field(
         Ok((reference, false)) // Never mark as optional since we handle it in the reference
     } else {
         // is_option
-        let (field_json, field_optional) =
+        let is_list = field_shape(&inner_type_option) == FieldShape::Vector;
+        let (mut field_json, field_optional) =
             gen_field(path, inner_type_option, leaf_attrs, word_rule, out, lexical)?;
+        // A list that may be empty has a blank of its own. Beside the blank of
+        // the `Option`, no parse could tell `None` from an empty list. Keep the
+        // outer one, so that a present list has at least one element.
+        if is_list && let Some(list) = field_json.pointer_mut("/members/1").map(Value::take) {
+            field_json = list;
+        }
 
         if field_optional {
             return Err(ToolError::NestedOptionType);

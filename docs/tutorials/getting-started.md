@@ -20,7 +20,7 @@ This example builds a library that parses a number into a Rust struct.
 Use Rust 1.95.0 or newer for this crate. A sibling crate does not inherit the
 Adze checkout's toolchain file, so make sure your own Cargo uses that version
 before continuing. For example, with rustup you can select it for a command
-with `cargo +1.95.0`.
+with `cargo +1.95.0`. Rust also needs a native linker to build the crate.
 
 ### Installation
 

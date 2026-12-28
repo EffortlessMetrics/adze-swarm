@@ -156,7 +156,7 @@ pub(super) fn flat_subtree_to_parsed_node(
                         is_extra,
                         is_error: false,
                         is_missing: false,
-                        field_id: Some(field),
+                        field_id: group.labelled.then_some(field),
                         display_alias: None,
                         language: Some(parsed_language as *const _),
                         reuse: None,

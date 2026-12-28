@@ -617,7 +617,7 @@ fn a_repeated_capture_restarts_after_each_pair_of_neighbours() {
     }
     let last = r#"((Object entries: (Entry) . entries: (Entry) entries: (Entry)+ @hit)
         (#eq? @hit "\"d\":4"))"#;
-    assert_eq!(hits(last), [19..24]);
+    assert_eq!(hits(last), std::slice::from_ref(&(19..24)));
 }
 
 #[test]

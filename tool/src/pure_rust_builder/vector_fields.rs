@@ -123,12 +123,20 @@ impl VectorOrigins {
                         // A named empty value must never turn into absence.
                         continue;
                     }
-                    let slot = source
+                    let binding = grammar
+                        .fields
+                        .iter()
+                        .find_map(|(id, name)| (*name == field.name).then_some(*id))
+                        .context("missing prepared vector field")?;
+                    let rule = source
                         .to_mut()
                         .rules
                         .get_mut(&owner.owner)
                         .and_then(|rules| rules.get_mut(ordinal))
-                        .and_then(|rule| rule.rhs.get_mut(field.position))
+                        .context("missing prepared vector owner rule")?;
+                    let slot = rule
+                        .rhs
+                        .get_mut(field.position)
                         .context("missing prepared vector owner slot")?;
                     let expected = field.optional.as_ref().map_or(entry, |o| o.helper);
                     ensure!(
@@ -140,6 +148,11 @@ impl VectorOrigins {
                     } else {
                         Symbol::RepeatOne(Box::new(item))
                     };
+                    // An `Option` around the list binds the field through its
+                    // helper, which no longer stands in this slot.
+                    if !rule.fields.contains(&(binding, field.position)) {
+                        rule.fields.push((binding, field.position));
+                    }
                     vectors.insert((owner.owner, ordinal, field.position), carrier);
                 }
             }
@@ -374,6 +387,32 @@ mod tests {
                 format!("{error:#}").contains("stale vector declaration"),
                 "{key}: {error:#}"
             );
+        }
+    }
+
+    #[test]
+    fn an_optional_vector_has_the_contract_of_a_plain_one() {
+        let expected = json!({"multiple": true, "required": false, "types": [{"type":"Payload","named":true}]});
+        for non_empty in [false, true] {
+            let module = syn::parse_quote! {
+                #[adze::grammar("optional_vector")]
+                mod grammar {
+                    #[adze::language]
+                    pub struct List {
+                        #[adze::leaf(text = "[")]
+                        open: (),
+                        #[adze::field("item")]
+                        #[adze::repeat(non_empty = #non_empty)]
+                        items: Option<Vec<Payload>>,
+                    }
+                    pub enum Payload {
+                        Number(#[adze::leaf(pattern = "[0-9]+")] usize),
+                        Word(#[adze::leaf(pattern = "[a-z]+")] String),
+                    }
+                }
+            };
+            let source = crate::expansion::generate_grammar(&module).unwrap();
+            assert_eq!(nodes(&source).unwrap(), expected, "{non_empty}");
         }
     }
 

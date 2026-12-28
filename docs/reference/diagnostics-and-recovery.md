@@ -236,6 +236,11 @@ and both statements stay in the tree.
   The end of the input is then reported as well, so `@` alone gives two
   errors.
 
+One mistake can still give several errors when the parser needs more than one
+missing token to continue, for example when a required setting at the start is
+left out. Then the first error is the one to act on. The later ones can name
+text that is correct.
+
 A repair is a guess about the tree, not a suggested fix. Use the `expected`
 list for suggestions. The search has a fixed limit for each parse, so a long
 file full of mistakes can produce more errors per mistake near its end.
