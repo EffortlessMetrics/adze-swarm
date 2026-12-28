@@ -79,6 +79,8 @@ linker, or that it could not link an empty program, install the C tools.
 
 If Cargo configuration chooses a linker, such as `clang` or `mold`, doctor
 does not run it. The row says that it was not checked, also when it passes.
+It is `unknown` if the default linker does not work, as on a machine that has
+`clang` but no `cc`.
 A successful `cargo build` shows that the linker works.
 
 ## Toolchain or features are unknown

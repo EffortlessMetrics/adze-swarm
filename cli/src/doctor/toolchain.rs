@@ -65,6 +65,7 @@ fn capture(
         .into_iter()
         .map(|(k, v)| (k.into(), Some(v.into())))
         .collect();
+    env.push(("PATH".into(), Some(std::env::join_paths(search_path())?)));
     if selection == Selection::Project {
         env.push((SELECTION_OVERRIDE.into(), None));
     }
@@ -91,6 +92,10 @@ fn capture(
         .into_iter()
         .map(|(k, v)| EnvironmentChange::Set(k.into(), v.into()))
         .collect();
+    // Every entry was joined on its own before, so this cannot fail.
+    if let Ok(path) = std::env::join_paths(search_path()) {
+        changes.push(EnvironmentChange::Set("PATH".into(), path));
+    }
     if selection == Selection::Project {
         changes.push(EnvironmentChange::Remove(SELECTION_OVERRIDE.into()));
     }
@@ -329,14 +334,27 @@ fn has_linker_flags(table: Option<&toml::Value>) -> bool {
 }
 
 // Resolve only explicit PATH entries in the caller's context before
-// changing cwd. Preserve the executable basename for rustup proxy dispatch.
+// changing cwd. The probes get the same absolute entries, so that a relative
+// one cannot make rustc start a linker that the selected project supplies.
+#[cfg(any(target_os = "linux", windows))]
+fn search_path() -> Vec<std::path::PathBuf> {
+    let (Ok(caller), Some(path)) = (std::env::current_dir(), std::env::var_os("PATH")) else {
+        return Vec::new();
+    };
+    std::env::split_paths(&path)
+        .filter(|entry| !entry.as_os_str().is_empty())
+        .map(|entry| caller.join(entry))
+        .filter(|entry| std::env::join_paths([entry]).is_ok())
+        .collect()
+}
+
+// Preserve the executable basename for rustup proxy dispatch.
 #[cfg(any(target_os = "linux", windows))]
 fn executable(program: &str) -> Option<std::path::PathBuf> {
     let file = format!("{program}{}", std::env::consts::EXE_SUFFIX);
-    let caller = std::env::current_dir().ok()?;
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .filter(|path| !path.as_os_str().is_empty())
-        .map(|path| caller.join(path).join(&file))
+    search_path()
+        .into_iter()
+        .map(|entry| entry.join(&file))
         .find(|path| path.is_file())
 }
 
@@ -354,14 +372,20 @@ pub(super) fn check(dir: &Path, manifest: &toml::Table) -> anyhow::Result<Findin
     if versions.status != Status::Passed {
         return Ok(versions);
     }
-    let link = if own_linker {
-        // As with compilers, do not run a program that a config file names.
-        // The versions still pass: a project with its own working linker has
-        // nothing to repair, so this must not change the exit code.
-        passed("Cargo configuration chooses its own linker, which was not checked")
-    } else {
-        check_link(dir, &bootstrap)?
-    };
+    let mut link = check_link(dir, &bootstrap)?;
+    // As with compilers, do not run a program that a config file names. Which
+    // setting wins is Cargo's decision, so only say that there is one.
+    if own_linker && link.status == Status::Passed {
+        // A project with its own working linker has nothing to repair.
+        link.message
+            .push_str(". The linker in Cargo configuration was not checked");
+    } else if own_linker && link.status == Status::Blocked {
+        link = problem(
+            Status::Unknown,
+            "rustc's default linker does not work. Cargo configuration names another one, which was not checked",
+            "Build the project once. If Cargo reports a linker error, install the configured linker, or a C compiler and the system libraries.",
+        );
+    }
     Ok(Finding {
         message: format!("{}. {}", versions.message, link.message),
         ..link
@@ -374,7 +398,9 @@ pub(super) fn check(dir: &Path, manifest: &toml::Table) -> anyhow::Result<Findin
 #[cfg(any(target_os = "linux", windows))]
 fn check_link(dir: &Path, bootstrap: &Path) -> anyhow::Result<Finding> {
     const PROBE: &str = "The link test";
-    let scratch = tempfile::tempdir().and_then(|scratch| {
+    // rustc runs in the project directory, so a relative TMPDIR needs a base.
+    let scratch = std::env::current_dir().and_then(|caller| {
+        let scratch = tempfile::tempdir_in(caller.join(std::env::temp_dir()))?;
         std::fs::write(scratch.path().join("main.rs"), "fn main() {}\n")?;
         Ok(scratch)
     });
@@ -423,7 +449,9 @@ fn check_link(dir: &Path, bootstrap: &Path) -> anyhow::Result<Finding> {
                 "rustc found no linker, so Cargo cannot build this project",
                 format!("{install}. Then rerun 'adze doctor'."),
             )
-        } else if stderr.contains("error: linking with `") {
+        } else if stderr.contains("error: linking with `")
+            || stderr.contains("error: could not exec the linker `")
+        {
             problem(
                 Status::Blocked,
                 "rustc found a linker, but it could not link an empty program",

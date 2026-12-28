@@ -66,8 +66,16 @@ fn link(mode: &str) {
         "# broken-linker" => {
             eprintln!("error: linking with `sensitive-canary` failed: exit status: 1");
         }
+        "# unstartable-linker" => {
+            eprintln!("error: could not exec the linker `sensitive-canary`");
+        }
         "# no-std" => eprintln!("error[E0463]: can't find crate for `std` sensitive-canary"),
-        _ => return,
+        // The probe runs in the project. No entry may point into it.
+        _ => {
+            let path = env::var_os("PATH").unwrap();
+            assert!(env::split_paths(&path).all(|entry| entry.is_absolute()));
+            return;
+        }
     }
     std::process::exit(1);
 }
@@ -85,7 +93,7 @@ fn main() {
     }
     assert_eq!(env::args().skip(1).collect::<Vec<_>>(), ["--version"]);
     match mode {
-        "# good" | "# no-linker" | "# broken-linker" | "# no-std" | "# held" | "# timeout" | "# silent" => {}
+        "# good" | "# no-linker" | "# broken-linker" | "# unstartable-linker" | "# no-std" | "# held" | "# timeout" | "# silent" => {}
         // Stand in for a rustup proxy: the inherited override wins over the
         // project's own selection, which is the final 1.95.0 line.
         "# override" => match env::var("RUSTUP_TOOLCHAIN").as_deref() {

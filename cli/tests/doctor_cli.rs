@@ -874,6 +874,12 @@ mod native {
         for (scenario, code, status, expected) in [
             ("no-linker", 1, "blocked", "rustc found no linker"),
             ("broken-linker", 1, "blocked", "could not link an empty"),
+            (
+                "unstartable-linker",
+                1,
+                "blocked",
+                "could not link an empty",
+            ),
             ("no-std", 2, "unknown", "the linker was not checked"),
         ] {
             drop(command(&target, scenario, "json"));
@@ -893,9 +899,9 @@ mod native {
             assert_eq!(snapshot(&target), before);
         }
 
-        // Doctor never starts a program that Cargo configuration names. The
-        // fixture's rustc cannot link here, so running it would give code 1.
-        // The row says that the configured linker was not checked.
+        // Doctor never starts a linker that Cargo configuration names, and does
+        // not decide which setting wins. If the default linker works, the row
+        // passes with a note. If not, the configured one could still work.
         let host = match (std::env::consts::ARCH, cfg!(windows)) {
             (arch, true) => format!("{arch}-pc-windows-msvc"),
             (arch, false) => format!("{arch}-unknown-linux-gnu"),
@@ -903,12 +909,12 @@ mod native {
         let home = target.parent().unwrap().join("linker home");
         fs::create_dir(&home).unwrap();
         for (config, code) in [
-            (format!("[target.{host}]\nlinker = 'custom'\n"), 0),
-            ("[target.'cfg(all())']\nlinker = 'custom'\n".into(), 0),
-            ("[build]\nrustflags = '-C linker=custom'\n".into(), 0),
+            (format!("[target.{host}]\nlinker = 'custom'\n"), 2),
+            ("[target.'cfg(all())']\nlinker = 'custom'\n".into(), 2),
+            ("[build]\nrustflags = '-C linker=custom'\n".into(), 2),
             (
                 format!("[target.{host}]\nrustflags = ['-C', 'link-arg=-fuse-ld=mold']\n"),
-                0,
+                2,
             ),
             // These leave the linker for this machine alone.
             (
@@ -923,19 +929,20 @@ mod native {
             let output = bounded(cmd.spawn().unwrap());
             let json: Value = serde_json::from_slice(&output.stdout).unwrap();
             assert_eq!(output.status.code(), Some(code), "{config}: {json}");
-            let row = check(&json, "toolchain");
-            assert_eq!(
-                row["message"]
-                    .as_str()
-                    .unwrap()
-                    .ends_with("its own linker, which was not checked"),
-                code == 0,
-                "{config}: {json}"
-            );
+            const NOTE: &str = "was not checked";
+            let message = check(&json, "toolchain")["message"].as_str().unwrap();
+            assert_eq!(message.ends_with(NOTE), code == 2, "{config}: {json}");
+            let mut cmd = command(&target, "good", "json");
+            cmd.env("CARGO_HOME", &home).env_remove("RUSTFLAGS");
+            let output = bounded(cmd.spawn().unwrap());
+            let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(output.status.code(), Some(0), "{config}: {json}");
+            let message = check(&json, "toolchain")["message"].as_str().unwrap();
+            assert_eq!(message.ends_with(NOTE), code == 2, "{config}: {json}");
         }
         let mut cmd = command(&target, "no-linker", "json");
         cmd.env("RUSTFLAGS", "-Clinker=custom");
-        assert_eq!(bounded(cmd.spawn().unwrap()).status.code(), Some(0));
+        assert_eq!(bounded(cmd.spawn().unwrap()).status.code(), Some(2));
         let mut cmd = command(&target, "no-linker", "json");
         cmd.env(
             "CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS",
@@ -964,6 +971,28 @@ mod native {
             assert_eq!(output.status.code(), Some(1), "{json}");
             let message = check(&json, "toolchain")["message"].as_str().unwrap();
             assert!(message.contains("rustc found no linker"), "{json}");
+
+            // A relative PATH entry belongs to the caller's directory. The
+            // project must not get its own `cc` started through it.
+            use std::os::unix::fs::PermissionsExt;
+            let planted = target.join("bin/cc");
+            fs::create_dir(target.join("bin")).unwrap();
+            fs::write(&planted, "#!/bin/sh\n/bin/touch \"$0.ran\"\n").unwrap();
+            fs::set_permissions(&planted, fs::Permissions::from_mode(0o755)).unwrap();
+            for relative in ["bin", "."] {
+                fs::copy(&planted, target.join("cc")).unwrap();
+                let path = std::env::join_paths([Path::new(relative), tools.path()]).unwrap();
+                let output = doctor_command()
+                    .current_dir(target.parent().unwrap())
+                    .env("PATH", path)
+                    .args(["doctor", "--path"])
+                    .arg(&target)
+                    .output()
+                    .unwrap();
+                assert_eq!(output.status.code(), Some(1), "{relative}");
+                assert!(!target.join("bin/cc.ran").exists());
+                assert!(!target.join("cc.ran").exists());
+            }
         }
     }
 

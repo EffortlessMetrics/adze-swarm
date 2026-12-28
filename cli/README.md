@@ -137,8 +137,10 @@ seconds. The toolchain row is blocked if `rustc` finds no linker, or finds
 one that cannot link, for example because the C library's development files
 or the Windows SDK are missing. If the environment or Cargo configuration
 chooses a linker for this machine, with `linker` or in `rustflags`, doctor
-does not run it. The row then says that this linker was not checked, and the
-versions alone decide the result. A linker for another target is not checked.
+does not run it. The row says that this linker was not checked. It passes if
+`rustc` can link with its default linker, and is incomplete otherwise, since
+the configured linker may still work. A linker for another target is not
+checked.
 
 Doctor reads the manifest and an existing Cargo.lock (format 3 or 4).
 It checks the selected package and direct dependency versions, including
