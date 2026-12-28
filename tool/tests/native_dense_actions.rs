@@ -65,6 +65,11 @@ serde_json = "1"
     )
     .unwrap();
     std::fs::write(
+        dir.join("src/optional_elements.rs"),
+        include_str!("fixtures/native_dense_actions/optional_elements.rs"),
+    )
+    .unwrap();
+    std::fs::write(
         dir.join("src/typed_shapes.rs"),
         include_str!("fixtures/typed_shape_cases.rs"),
     )
@@ -135,6 +140,8 @@ serde_json = "1"
             "optional_list_cases::an_absent_list_leaves_the_fields_of_its_siblings_available",
             "optional_list_cases::optional_list_tests::a_struct_keeps_the_elements_of_an_optional_list",
             "optional_list_cases::optional_list_tests::a_variant_keeps_the_elements_of_an_optional_list",
+            "optional_elements::a_present_optional_element_keeps_its_parts",
+            "optional_elements::a_present_optional_element_keeps_its_span",
             "source_file_root::source_file_tests::a_struct_named_source_file_keeps_its_value",
             "source_file_root::source_file_tests::an_enum_named_source_file_keeps_its_variant",
             "source_file_root::source_file_tests::the_document_gives_the_same_value",

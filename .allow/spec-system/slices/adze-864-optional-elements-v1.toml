@@ -1,0 +1,30 @@
+schema_version = "2.0"
+id = "adze.slice.864.optional-elements.v1"
+generation = 1
+source_issue = "issue:864"
+design_reference = "ADZE-SPEC-0004#fallible-typed-extraction"
+change_class = "behavior_change"
+claim_boundary = "On the native backend, each present element of a list of optional values keeps its fields and span, from parse and from parse_document, with and without glr."
+non_goals = ["No change to the syntax tree, to lists of required elements, to engines, to imported grammars or to support tiers."]
+return_conditions = ["Run the generated native consumer after changing how a list selects its elements."]
+owned_seams = [".allow/spec-system/slices/adze-864-optional-elements-v1.toml", "tool/tests/fixtures/native_dense_actions/optional_elements.rs"]
+shared_seams = [
+    "runtime/src/lib.rs",
+    "tool/tests/native_dense_actions.rs",
+    "tool/tests/fixtures/native_dense_actions/build.rs",
+    "tool/tests/fixtures/native_dense_actions/lib.rs",
+]
+forbidden_seams = ["ir/src", "tablegen/src", "glr-core/src", "macro/src", "tool/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0004#fallible-typed-extraction"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

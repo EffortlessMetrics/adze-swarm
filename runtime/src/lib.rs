@@ -1483,10 +1483,19 @@ fn repeat_element_input(
     last_idx: usize,
 ) -> (Option<&crate::pure_parser::ParsedNode>, usize) {
     if node.field_id.is_some() && is_blank_occurrence(node) {
-        (None, node.start_byte)
-    } else {
-        (Some(node), last_idx)
+        return (None, node.start_byte);
     }
+    // The ambiguous parser keeps the anonymous choice around an optional
+    // element that is present. The plain parser returns what is inside it.
+    let mut element = node;
+    while !element.is_named {
+        let mut semantic = element.children.iter().filter(|child| !child.is_extra);
+        let (Some(only), None) = (semantic.next(), semantic.next()) else {
+            break;
+        };
+        element = only;
+    }
+    (Some(element), last_idx)
 }
 
 /// Iterate in source order without recursing down the REPEAT1 spine or
