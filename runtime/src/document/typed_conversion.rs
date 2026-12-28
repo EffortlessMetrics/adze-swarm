@@ -131,13 +131,23 @@ pub(super) fn flat_subtree_to_parsed_node(
                 if group.children.end > children.len() {
                     return None;
                 }
-                let items = children
-                    .drain(group.children.clone())
+                let mut moved: Vec<_> = children.drain(group.children.clone()).collect();
+                // The span of a list is read from its last child, so a final
+                // separator stays. Extraction skips it by its missing label.
+                let separator = if group.trailing {
+                    let last = moved.iter().rposition(|child| !child.is_extra)?;
+                    Some(moved.remove(last))
+                } else {
+                    None
+                };
+                let items = moved
+                    .into_iter()
                     .filter(|child| child.field_id == Some(field))
                     .map(|mut child| {
                         child.field_id = Some(element);
                         child
                     })
+                    .chain(separator)
                     .collect();
                 let point = |p: DocumentPoint| crate::pure_parser::Point {
                     row: p.row,

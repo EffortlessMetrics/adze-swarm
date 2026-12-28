@@ -1,4 +1,6 @@
-// GLR core may need unsafe for performance-critical parser algorithms
+// Only `gss_arena` and `ts_lexer` may use unsafe code. The Miri job in ci.yml
+// runs just their tests. Add a module there when you allow unsafe code in it.
+#![deny(unsafe_code)]
 #![forbid(unsafe_op_in_unsafe_fn)]
 #![deny(private_interfaces)]
 #![cfg_attr(feature = "strict_api", deny(unreachable_pub))]
@@ -97,6 +99,7 @@ pub mod disambiguation;
 #[doc(hidden)]
 pub mod gss;
 #[doc(hidden)]
+#[allow(unsafe_code)]
 pub mod gss_arena;
 #[doc(hidden)]
 pub mod parse_forest;
@@ -108,6 +111,7 @@ pub mod stack;
 /// Telemetry counters for tracking GLR parser operations.
 pub mod telemetry;
 /// Tree-sitter compatible lexer interface for GLR parsing.
+#[allow(unsafe_code)]
 pub mod ts_lexer;
 
 /// ParseTable serialization for GLR mode

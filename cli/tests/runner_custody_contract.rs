@@ -112,6 +112,120 @@ fn test_job_list_keeps_the_cleanup_deadline_and_observation_errors() {
     );
 }
 
+/// Windows can count an exiting process that it no longer lists.
+#[test]
+fn test_job_list_is_read_again_while_a_process_is_exiting() {
+    use std::time::{Duration, Instant};
+    let first = JobCounts {
+        active: 1,
+        total: 2,
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let gone = JobCounts {
+        active: 0,
+        total: 2,
+    };
+    // The exact counts of a failed Windows run: assigned 1, listed 0.
+    let mut refreshes = 0;
+    let settled = first.until_settled(
+        deadline,
+        || {
+            refreshes += 1;
+            Ok(if refreshes < 3 { first } else { gone })
+        },
+        |counts| match counts.active {
+            0 => Ok(0),
+            _ => counts.confirmed_len(1, 0, deadline, || panic!("incomplete list")),
+        },
+    );
+    assert_eq!(settled.unwrap(), 0);
+    assert_eq!(refreshes, 3);
+
+    // A second exit while a shorter list is being confirmed.
+    let first = JobCounts {
+        active: 3,
+        total: 3,
+    };
+    let last = JobCounts {
+        active: 1,
+        total: 3,
+    };
+    let settled = first.until_settled(
+        deadline,
+        || Ok(last),
+        |counts| {
+            let listed = counts.active.min(2);
+            counts.confirmed_len(listed, listed, deadline, || Ok(last))
+        },
+    );
+    assert_eq!(settled.unwrap(), 1);
+}
+
+#[test]
+fn test_job_list_is_not_read_again_after_other_changes() {
+    use std::io;
+    use std::time::{Duration, Instant};
+    let first = JobCounts {
+        active: 2,
+        total: 2,
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    // A new assignment, a growing job and a contradictory total.
+    for (active, total) in [(2, 3), (3, 2), (1, 1)] {
+        let mut lists = 0;
+        let refused = first.until_settled(
+            deadline,
+            || Ok(JobCounts { active, total }),
+            |counts| {
+                lists += 1;
+                counts.confirmed_len(2, 1, deadline, || panic!("incomplete list"))
+            },
+        );
+        assert!(refused.is_err(), "{active}/{total}");
+        assert_eq!(lists, 1, "{active}/{total}");
+    }
+    // More IDs than assigned processes is never a process on its way out.
+    let contradiction = first.until_settled(
+        deadline,
+        || panic!("contradictory list"),
+        |counts| counts.confirmed_len(1, 2, deadline, || panic!("contradictory list")),
+    );
+    assert!(contradiction.is_err());
+    // A list that stays incomplete fails when the cleanup time is over.
+    let short = Instant::now() + Duration::from_millis(50);
+    let expired = first.until_settled(
+        short,
+        || Ok(first),
+        |counts| counts.confirmed_len(2, 1, short, || panic!("incomplete list")),
+    );
+    let expired = expired.unwrap_err();
+    assert_eq!(expired.kind(), io::ErrorKind::TimedOut);
+    assert!(expired.to_string().contains("assigned 2, listed 1"));
+    // A reading that arrives after the deadline comes too late, even if the
+    // job is then empty.
+    let short = Instant::now() + Duration::from_millis(50);
+    let mut lists = 0;
+    let late = first.until_settled(
+        short,
+        || {
+            std::thread::sleep(short.saturating_duration_since(Instant::now()));
+            Ok(JobCounts {
+                active: 0,
+                total: 2,
+            })
+        },
+        |counts| {
+            lists += 1;
+            match counts.active {
+                0 => Ok(0),
+                _ => counts.confirmed_len(2, 1, short, || panic!("incomplete list")),
+            }
+        },
+    );
+    assert_eq!(late.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    assert_eq!(lists, 1);
+}
+
 fn output(code: i32) -> Output {
     Output {
         status: exit_status(code),

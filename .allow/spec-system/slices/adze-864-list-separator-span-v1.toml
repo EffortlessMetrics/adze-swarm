@@ -1,0 +1,31 @@
+schema_version = "2.0"
+id = "adze.slice.864.list-separator-span.v1"
+generation = 1
+source_issue = "issue:864"
+design_reference = "ADZE-SPEC-0004#fallible-typed-extraction"
+change_class = "behavior_change"
+claim_boundary = "On the native backend, a spanned list from a document keeps its final separator in range when the last element ends in an absent part, as from parse."
+non_goals = ["No change to generated grammars, to engines, to the C backends or to support tiers."]
+return_conditions = ["Run the generated native consumer after changing how a document moves list elements."]
+owned_seams = [".allow/spec-system/slices/adze-864-list-separator-span-v1.toml"]
+shared_seams = [
+    "runtime/src/document/typed_conversion.rs",
+    "runtime/src/document/vector_fields.rs",
+    "tool/tests/fixtures/native_dense_actions/build.rs",
+    "tool/tests/fixtures/native_dense_actions/constructor_shapes.rs",
+    "tool/tests/native_dense_actions.rs",
+]
+forbidden_seams = ["ir/src", "tablegen/src", "glr-core/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0004#fallible-typed-extraction"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
