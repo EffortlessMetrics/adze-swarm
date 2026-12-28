@@ -6,7 +6,8 @@ use adze_glr_core::{
     ProductionPrecedence, RankedEntry, StepPrecedences, build_lr1_automaton_with_steps,
 };
 use adze_ir::{
-    AliasSequence, FieldId, Grammar, ProductionId, RuleId, SymbolId, builder::GrammarBuilder,
+    AliasSequence, FieldId, Grammar, ProductionId, RuleId, Symbol, SymbolId,
+    builder::GrammarBuilder,
 };
 
 /// `s = item`, `item = "a" "x" "y" | "b" "x" "y"`.
@@ -181,6 +182,44 @@ fn tied_reductions_keep_their_order() {
     };
     let length = |rule: &RuleId| table.rules[usize::from(rule.0)].rhs_len;
     assert_eq!((length(first), length(second)), (2, 1));
+}
+
+/// `s = item "x" "y" | "b" item "x" "z"`, `item = "a" | | "b"`.
+///
+/// After `b` both the empty alternative and `item = "b"` are complete. They
+/// keep their order, and neither is taken for the other.
+#[test]
+fn an_empty_alternative_stands_only_for_itself() {
+    for empty in [vec![], vec![Symbol::Epsilon]] {
+        let mut builder = GrammarBuilder::new("empty");
+        for name in ["a", "b", "x", "y", "z"] {
+            builder = builder.token(name, name);
+        }
+        let mut grammar = builder
+            .rule("s", vec!["item", "x", "y"])
+            .rule("s", vec!["b", "item", "x", "z"])
+            .rule("item", vec!["a"])
+            .rule("item", vec![])
+            .rule("item", vec!["b"])
+            .start("s")
+            .build();
+        let rules = grammar.rules.values_mut().flatten();
+        for rule in rules.filter(|rule| matches!(rule.rhs[..], [] | [Symbol::Epsilon])) {
+            rule.rhs.clone_from(&empty);
+        }
+        let grammar = numbered(grammar);
+        let table = build(&grammar, &StepPrecedences::default());
+        let conflicts = conflicts(&table);
+        let [[Action::Reduce(first), Action::Reduce(second)]] = conflicts[..] else {
+            panic!("expected one tie, found {conflicts:?}");
+        };
+        let length = |rule: &RuleId| table.rules[usize::from(rule.0)].rhs_len;
+        assert_eq!((length(first), length(second)), (0, 1), "{empty:?}");
+        for text in ["axy", "xy", "bxy", "baxz", "bxz", "bbxz"] {
+            let tokens = children(&grammar, &table, text).map(|tokens| tokens.concat());
+            assert_eq!(tokens.as_deref(), Some(text), "{empty:?}");
+        }
+    }
 }
 
 /// `s = item "x" "y" | "b" "x" "z"`, `item = "a" | "b" | "b"`, where the last
