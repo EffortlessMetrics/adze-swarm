@@ -69,6 +69,12 @@ impl Lookaheads {
         }
     }
 
+    /// One lookahead set of a state.
+    fn slot<'a>(&self, sets: &'a [u64], slot: usize) -> &'a [u64] {
+        let start = slot * self.words;
+        sets.get(start..start + self.words).unwrap_or_default()
+    }
+
     fn members<'a>(&'a self, set: &'a [u64]) -> impl Iterator<Item = SymbolId> + 'a {
         set.iter()
             .zip(self.symbols.chunks(WORD))
@@ -117,8 +123,9 @@ struct Transition {
     symbol: SymbolId,
     terminal: bool,
     shape: usize,
-    /// Slot of the lookaheads of each kernel item of the target.
-    sources: Vec<usize>,
+    /// Slots of the lookaheads of each kernel item of the target. There are
+    /// several if joined items lead to it.
+    sources: Vec<Vec<usize>>,
 }
 
 /// The part of a state that does not depend on lookaheads.
@@ -189,10 +196,13 @@ impl<'g> CanonicalCollection<'g> {
             for transition in &transitions {
                 kernel.clear();
                 if let Some(source) = states.get(position) {
-                    for &slot in &transition.sources {
-                        let start = slot * lookaheads.words;
-                        if let Some(set) = source.lookaheads.get(start..start + lookaheads.words) {
-                            kernel.extend_from_slice(set);
+                    for slots in &transition.sources {
+                        let start = kernel.len();
+                        kernel.resize(start + lookaheads.words, 0);
+                        for slot in slots {
+                            if let Some(into) = kernel.get_mut(start..) {
+                                union(into, lookaheads.slot(&source.lookaheads, *slot));
+                            }
                         }
                     }
                 }
@@ -315,9 +325,7 @@ impl<'g> CanonicalCollection<'g> {
     }
 
     fn slot<'a>(&self, state: &'a State, slot: usize) -> &'a [u64] {
-        let start = slot * self.lookaheads.words;
-        let set = state.lookaheads.get(start..start + self.lookaheads.words);
-        set.unwrap_or_default()
+        self.lookaheads.slot(&state.lookaheads, slot)
     }
 
     fn item_set(
@@ -512,16 +520,17 @@ impl Builder<'_, '_> {
         if let Some(known) = shape.transitions.take() {
             return Ok(known);
         }
-        // Items are sorted and the dot advances by exactly one, so the
-        // members of each target kernel are already sorted and distinct.
         let rules = self.rules;
-        let mut kernels: BTreeMap<&Symbol, Vec<(Core, usize)>> = BTreeMap::new();
+        let mut kernels: BTreeMap<&Symbol, BTreeMap<Core, Vec<usize>>> = BTreeMap::new();
         for &((rule, position), slot) in &shape.items {
             if let Some(symbol) = rules.get(rule).and_then(|rule| rule.rhs.get(position)) {
+                let next = position + 1;
                 kernels
                     .entry(symbol)
                     .or_default()
-                    .push(((rule, position + 1), slot));
+                    .entry((rules.stand_in(rule, next), next))
+                    .or_default()
+                    .push(slot);
             }
         }
         // A scanner token can also carry ordinary token metadata. When both
@@ -538,8 +547,9 @@ impl Builder<'_, '_> {
             if let Some(external) = kernels.remove(&Symbol::External(id))
                 && let Some(kernel) = kernels.get_mut(&Symbol::Terminal(id))
             {
-                kernel.extend(external);
-                kernel.sort_unstable();
+                for (core, slots) in external {
+                    kernel.entry(core).or_default().extend(slots);
+                }
             }
         }
         let mut transitions = Vec::with_capacity(kernels.len());

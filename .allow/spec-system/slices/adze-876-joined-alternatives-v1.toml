@@ -1,0 +1,35 @@
+schema_version = "2.0"
+id = "adze.slice.876.joined-alternatives.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "In imported grammars, alternatives of one rule share LR(1) states once they differ only in the symbols that were already read. They join only if their length, fields, aliases, dynamic precedence and the precedence of the remaining steps are equal. The reduction then names one of them."
+non_goals = ["No change to grammars built from Rust annotations, conflict resolution, table format, lexer selection, public API or support tier."]
+return_conditions = ["Compare Java trees with Tree-sitter again when a reduction starts to carry more facts about its production, or when the runtime reads the symbols of a reduced production."]
+owned_seams = [
+    "glr-core/tests/joined_alternatives.rs",
+]
+shared_seams = [
+    ".allow/spec-system/slices/adze-876-late-state-numbers-v1.toml",
+    "glr-core/src/automaton/mod.rs",
+    "glr-core/src/automaton/steps.rs",
+    "glr-core/src/canonical.rs",
+    "glr-core/src/lr_items.rs",
+    "glr-core/tests/unmerged_state_limit.rs",
+    "tool/tests/build_stats_comprehensive.rs",
+]
+forbidden_seams = ["runtime/src", "ir/src", "tablegen/src", "tool/src", "grammars", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

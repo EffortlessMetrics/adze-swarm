@@ -596,8 +596,10 @@ fn large_grammar_scales_relative_to_small() {
         rules.push_str(&format!("      $.r_{i}"));
     }
     rules.push_str("\n    )");
+    // A rule of two tokens needs a state between them. Alternatives that are
+    // one token each would all share one state.
     for i in 0..15 {
-        rules.push_str(&format!(",\n    r_{i}: $ => /tok{i}/"));
+        rules.push_str(&format!(",\n    r_{i}: $ => seq('{i}', /tok{i}/)"));
     }
     let js = format!("module.exports = grammar({{ name: 'scale_lg', rules: {{ {rules} }} }});");
     let r_large = build_js(&js);

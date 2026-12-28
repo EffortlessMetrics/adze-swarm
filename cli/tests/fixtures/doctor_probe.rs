@@ -57,17 +57,43 @@ fn hold() {
     drop(file);
 }
 
+/// Stand in for rustc compiling and linking doctor's empty program.
+fn link(mode: &str) {
+    let source = env::args().next_back().unwrap();
+    assert_eq!(fs::read_to_string(source).unwrap(), "fn main() {}\n");
+    match mode {
+        "# no-linker" => eprintln!("error: linker `sensitive-canary` not found"),
+        "# broken-linker" => {
+            eprintln!("error: linking with `sensitive-canary` failed: exit status: 1");
+        }
+        "# unstartable-linker" => {
+            eprintln!("error: could not exec the linker `sensitive-canary`");
+        }
+        "# no-std" => eprintln!("error[E0463]: can't find crate for `std` sensitive-canary"),
+        // The probe runs in the project. No entry may point into it.
+        _ => {
+            let path = env::var_os("PATH").unwrap();
+            assert!(env::split_paths(&path).all(|entry| entry.is_absolute()));
+            return;
+        }
+    }
+    std::process::exit(1);
+}
+
 fn main() {
     if env::args().nth(1).as_deref() == Some("--hold") {
         return hold();
     }
-    assert_eq!(env::args().skip(1).collect::<Vec<_>>(), ["--version"]);
     let exe = env::current_exe().unwrap();
     let program = exe.file_stem().unwrap().to_str().unwrap();
     let scenario = fs::read_to_string(".cargo/config.toml").unwrap_or_default();
     let mode = scenario.lines().next().unwrap_or_default();
+    if program == "rustc" && env::args().any(|arg| arg.starts_with("--crate-name")) {
+        return link(mode);
+    }
+    assert_eq!(env::args().skip(1).collect::<Vec<_>>(), ["--version"]);
     match mode {
-        "# good" | "# held" | "# timeout" | "# silent" => {}
+        "# good" | "# no-linker" | "# broken-linker" | "# unstartable-linker" | "# no-std" | "# held" | "# timeout" | "# silent" => {}
         // Stand in for a rustup proxy: the inherited override wins over the
         // project's own selection, which is the final 1.95.0 line.
         "# override" => match env::var("RUSTUP_TOOLCHAIN").as_deref() {

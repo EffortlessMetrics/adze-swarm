@@ -18,8 +18,3 @@ adze-tool = { path = "../../tool" }
 
 [dev-dependencies]
 insta.workspace = true
-
-# The grammar has conflicts that only `glr` parses correctly (see STATUS.md).
-[[test]]
-name = "everyday_go"
-required-features = ["glr"]

@@ -494,7 +494,6 @@ for publication and install verification.
 
 ### Known limitations
 - `GrammarJsConverter` and `build_parser_from_json` reject `ALIAS`. They keep dynamic precedence (`PREC_DYNAMIC`) on a whole rule and on members of a nested choice, and drop it elsewhere (#1076). `build_parser_from_grammar_js` supports both.
-- Unit leaf variants (for example a keyword-only enum variant) still have no token-root extraction; variant-level leaves with fields are supported (#1107).
 - Check the [Linux and Windows installation results](https://github.com/EffortlessMetrics/adze-swarm/issues/880)
   for the exact candidate. A local registry rehearsal only covers the tested revision.
 - Installation of the 0.10.0 packages from crates.io is not verified.

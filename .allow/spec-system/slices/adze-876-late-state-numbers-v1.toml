@@ -11,7 +11,6 @@ owned_seams = [
     "glr-core/src/action_utils.rs",
     "glr-core/src/automaton/actions.rs",
     "glr-core/src/automaton/rows.rs",
-    "glr-core/tests/unmerged_state_limit.rs",
 ]
 shared_seams = [
     ".allow/spec-system/slices/adze-876-large-grammar-build-time-v1.toml",
@@ -22,6 +21,7 @@ shared_seams = [
     "glr-core/src/canonical.rs",
     "glr-core/src/lib.rs",
     "glr-core/src/lr_items.rs",
+    "glr-core/tests/unmerged_state_limit.rs",
 ]
 forbidden_seams = ["runtime/src", "ir/src", "tablegen/src", "grammars", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
 

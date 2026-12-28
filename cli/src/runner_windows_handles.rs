@@ -806,11 +806,27 @@ impl OwnedChild {
         counts: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
         deadline: Instant,
     ) -> io::Result<JobMembers> {
+        let observed = |info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION| JobCounts {
+            active: info.ActiveProcesses,
+            total: info.TotalProcesses,
+        };
+        let refresh = || self.accounting().map(observed);
+        observed(counts).until_settled(deadline, refresh, |counts| {
+            self.list_members(counts, deadline, refresh)
+        })
+    }
+
+    fn list_members(
+        &self,
+        counts: JobCounts,
+        deadline: Instant,
+        refresh: impl FnOnce() -> io::Result<JobCounts>,
+    ) -> io::Result<JobMembers> {
         let mut members = JobMembers {
             handles: Vec::new(),
-            total_processes: counts.TotalProcesses,
+            total_processes: counts.total,
         };
-        let active = counts.ActiveProcesses as usize;
+        let active = counts.active as usize;
         if active == 0 {
             return Ok(members);
         }
@@ -846,15 +862,11 @@ impl OwnedChild {
         // SAFETY: the initialized storage above covers the entire fixed-size
         // prefix including the first PID. Access the tail through storage.
         let list = unsafe { &*storage.as_ptr().cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>() };
-        let observed = |info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION| JobCounts {
-            active: info.ActiveProcesses,
-            total: info.TotalProcesses,
-        };
-        let listed = observed(counts).confirmed_len(
+        let listed = counts.confirmed_len(
             list.NumberOfAssignedProcesses,
             list.NumberOfProcessIdsInList,
             deadline,
-            || self.accounting().map(observed),
+            refresh,
         )?;
         members
             .handles
