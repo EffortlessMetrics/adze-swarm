@@ -1,7 +1,8 @@
 //! Names of the rules that the generator adds for fields.
 
 use crate::{
-    FieldThenParams, NameValueExpr, declared_field_name, is_skipped_field, try_extract_inner_type,
+    FieldThenParams, NameValueExpr, declared_field_name, field_label, is_skipped_field,
+    positional_label, try_extract_inner_type,
 };
 use std::collections::{HashMap, HashSet};
 use syn::{Expr, ExprLit, Lit, Token, punctuated::Punctuated};
@@ -25,11 +26,7 @@ pub fn generated_field_helpers(
             *declared.entry(name.clone()).or_insert(0usize) += 1;
             name
         } else {
-            field
-                .ident
-                .as_ref()
-                .map(ToString::to_string)
-                .unwrap_or_else(|| format!("{path}_{i}"))
+            field_label(field)?.unwrap_or_else(|| positional_label(path, i))
         };
         seen.insert(label.clone());
         labels.push((i, field, label));

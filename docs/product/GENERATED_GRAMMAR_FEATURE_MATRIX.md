@@ -126,6 +126,12 @@ nodes are visible in the document tree, the generated node types and
 queries. A variant without a mandatory token gets a node whenever another has
 its length. A variant with a distinguishing token stays inline.
 
+An optional token and a tuple struct that holds one token count too, because
+they can put the token of another variant in its place. Beside
+`After(Side, "b")`, the variant `Before("a", Mark)` keeps its node if `Mark`
+is the token `b`. The fixture `tool/tests/fixtures/typed_shape_cases.rs` runs
+such variants on the native backend and on both C backends.
+
 Two inline variants whose parts accept exactly the same input, such as
 `A(Name, Text)` and `B(Name, Text)`, stop the build. The message names both.
 Remove one, or give one a different token or part. The build also stops when

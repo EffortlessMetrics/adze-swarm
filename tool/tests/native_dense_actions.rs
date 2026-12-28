@@ -65,6 +65,11 @@ serde_json = "1"
     )
     .unwrap();
     std::fs::write(
+        dir.join("src/typed_shapes.rs"),
+        include_str!("fixtures/typed_shape_cases.rs"),
+    )
+    .unwrap();
+    std::fs::write(
         dir.join("src/alternatives.rs"),
         include_str!("fixtures/native_dense_actions/alternatives.rs"),
     )
@@ -121,6 +126,11 @@ serde_json = "1"
             String::from_utf8_lossy(&output.stderr)
         );
         let mut cases = vec![
+            "typed_shapes::shape_tests::a_token_type_does_not_hide_the_variant_around_it",
+            "typed_shapes::shape_tests::a_raw_container_is_still_a_container",
+            "typed_shapes::shape_tests::raw_names_keep_their_values",
+            "typed_shapes::shape_tests::a_variant_can_hold_only_a_list",
+            "typed_shapes::shape_tests::a_sole_reference_is_not_the_start_of_a_longer_variant",
             "optional_list_cases::a_document_gives_the_same_optional_lists",
             "optional_list_cases::an_absent_list_leaves_the_fields_of_its_siblings_available",
             "optional_list_cases::optional_list_tests::a_struct_keeps_the_elements_of_an_optional_list",

@@ -390,6 +390,18 @@ their own nodes in the document tree and `NODE_TYPES.json`. In an enum
 directly under `Call`. Two variants that accept exactly the same input now
 stop the build.
 
+A variant also has its own node when another part of it can be the token of a
+sibling: an optional token, or a struct that holds one token. In an enum
+`Item`, `Before("a", Mark)` is `Item_Before` beside `After(Side, "b")` if
+`Mark` is the token `b`. Such input used to be refused.
+
+#### Fields with raw names
+
+A field declared as `r#type` now has the label `type` in trees, queries,
+`NODE_TYPES.json` and generated accessors. It was `r#type`, which Tree-sitter
+queries cannot spell and which broke the generated C. Its accessor is `type_`
+(was `r_type`).
+
 #### Generators in `adze-tablegen`
 
 `StaticLanguageGenerator` and `LanguageGenerator` now emit the module that

@@ -9,7 +9,9 @@ mod alternatives;
 mod helper_names;
 pub mod syntax;
 
-pub use alternatives::{identical_variants, is_non_empty_list, name_indistinct_variants};
+pub use alternatives::{
+    TokenTypes, identical_variants, is_non_empty_list, name_indistinct_variants,
+};
 #[doc(hidden)]
 pub use helper_names::generated_field_helpers;
 pub use syntax::*;
@@ -80,6 +82,23 @@ pub fn declared_field_name(attrs: &[syn::Attribute]) -> syn::Result<Option<Strin
         ));
     }
     Ok(Some(label.parse_args::<syn::LitStr>()?.value()))
+}
+
+/// The label a named field has in the grammar: its `#[adze::field]` name, or
+/// its Rust name. A field written `r#type` is labelled `type`, because `#`
+/// cannot appear in a query or in generated C. `None` for a tuple field
+/// without a declared label.
+pub fn field_label(field: &syn::Field) -> syn::Result<Option<String>> {
+    use syn::ext::IdentExt;
+    Ok(declared_field_name(&field.attrs)?
+        .or_else(|| field.ident.as_ref().map(|name| name.unraw().to_string())))
+}
+
+/// The label of a tuple field without a declared one: the rule of its struct
+/// or variant, and its position. A raw name loses its `r#` here too.
+#[must_use]
+pub fn positional_label(path: &str, index: usize) -> String {
+    format!("{}_{index}", path.replace("r#", ""))
 }
 
 /// Whether the constructor supplies this field without consuming a child.
