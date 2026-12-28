@@ -1401,10 +1401,21 @@ fn repeat_child_select(node: &crate::pure_parser::ParsedNode) -> RepeatChild {
 
 /// The generated rule `X_vec_contents` labels each of its elements
 /// `X_vec_element`. Both names must agree: a separator can bring a field of its
-/// own, and an independent grammar can label its elements in any way.
+/// own, and an independent grammar can label its elements in any way. A label
+/// has no `r#`, but the rule of a raw Rust name keeps it.
 fn is_generated_element(list: &str, field: Option<&str>) -> bool {
-    let list = list.strip_suffix("_vec_contents");
-    list.is_some() && list == field.and_then(|name| name.strip_suffix("_vec_element"))
+    let Some(list) = list.strip_suffix("_vec_contents") else {
+        return false;
+    };
+    field
+        .and_then(|name| name.strip_suffix("_vec_element"))
+        .is_some_and(|mut label| {
+            list.split("r#").all(|part| {
+                let rest = label.strip_prefix(part);
+                label = rest.unwrap_or(label);
+                rest.is_some()
+            }) && label.is_empty()
+        })
 }
 
 /// Selection inside a generated list. A separator can be a named node, and a

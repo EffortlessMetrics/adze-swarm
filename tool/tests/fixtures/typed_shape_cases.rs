@@ -89,7 +89,27 @@ mod raw_labels {
         r#mod {
             r#use: Word,
         },
+        r#for {
+            #[adze::leaf(text = "l")]
+            r#as: (),
+            #[adze::delimited(Comma)]
+            r#loop: Vec<Word>,
+            #[adze::leaf(text = ".")]
+            r#move: (),
+        },
+        r#while(
+            #[adze::leaf(text = "m")] (),
+            #[adze::delimited(Comma)] Vec<Word>,
+            #[adze::leaf(text = ".")] (),
+        ),
     }
+
+    // A separator with a node of its own is not an element.
+    #[derive(Debug, PartialEq)]
+    pub struct Comma(
+        #[adze::leaf(text = ",")] pub (),
+        #[adze::leaf(text = "'")] pub Option<()>,
+    );
 
     #[derive(Debug, PartialEq)]
     pub struct Word(#[adze::leaf(pattern = "[A-Z]+", transform = |v| v.to_string())] pub String);
@@ -178,7 +198,7 @@ mod shape_tests {
         use super::raw_labels::{Item, Word, parse};
         let word = |text: &str| Word(text.into());
         assert_eq!(
-            parse("kA;k;nn+B").unwrap().r#in,
+            parse("kA;k;nn+BlA,B.mC,'D.").unwrap().r#in,
             [
                 Item::r#fn {
                     r#type: (),
@@ -193,6 +213,12 @@ mod shape_tests {
                 Item::r#dyn((), None),
                 Item::r#dyn((), Some(())),
                 Item::r#mod { r#use: word("B") },
+                Item::r#for {
+                    r#as: (),
+                    r#loop: vec![word("A"), word("B")],
+                    r#move: (),
+                },
+                Item::r#while((), vec![word("C"), word("D")], ()),
             ]
         );
     }
