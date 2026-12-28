@@ -109,6 +109,40 @@ needs its own proof. A matching projection establishes tree equality for
 this local calculation only. Keep the independent public checks and the
 actual parent and tree verification below.
 
+### Proposed: a join commit when the ordinary merge conflicts
+
+**Not adopted.** A maintainer must choose this method under #325 before
+anyone uses it. Without that decision, a conflict stops the handoff.
+
+The check above fails when public history holds commits that the swarm took
+over in another form. Resolving the conflicts by hand would give files that no
+candidate run has tested. This method keeps the tested files and both histories.
+
+1. Account for every commit in `git rev-list "$H..$P"`. For each one, record
+   whether the swarm contains it, replaced it on purpose or lacks it. If a
+   needed change is missing, bring it into the swarm and select a new candidate.
+2. Create one commit `J` with the candidate's files and both parents. This runs
+   locally and moves no branch.
+
+```bash
+(
+  set -euo pipefail
+  export GIT_NO_REPLACE_OBJECTS=1
+  J=$(git commit-tree "$H^{tree}" -p "$P" -p "$H" \
+    -m "Join public history with the tested swarm candidate")
+  test "$(git rev-list --parents -n 1 "$J")" = "$J $P $H"
+  # Merging J into the public tip must give the tested files.
+  test "$(git merge-tree --write-tree "$P" "$J")" = "$(git rev-parse "$H^{tree}")"
+  printf 'Join commit %s\n' "$J"
+)
+```
+
+3. In step 4, use `J` as the head of the pull request. In step 5, expect the
+   parents of `M` to be `P` and `J`, check the parents of `J` as above, and
+   require the trees of `M`, `J` and `H` to be equal.
+
+If the public tip moves, discard `J` and repeat from item 1.
+
 ## Procedure (executed only after a future #325 Option C decision)
 
 ### 1. Freeze and name the candidate in `adze-swarm`
