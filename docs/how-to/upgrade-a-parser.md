@@ -473,6 +473,13 @@ compare 0.10.0 with the 0.9.0 source, which was not published there. From
 This list comes from comparing the public modules and error types of the
 `adze` package. It is not complete, so let the compiler find the rest.
 
+#### Field names of short operators
+
+In a variant with a precedence and named fields, an operator of one or two
+bytes now has its field name in the tree, as longer operators already had.
+`child_by_field_name("op")` finds it, and `NODE_TYPES.json` lists the field.
+Remove code that worked around an empty `op: String`.
+
 ### `Spanned` comparisons
 
 `adze::Spanned<T>` implements `PartialEq`, `Eq` and `Hash` in 0.10.0 when
