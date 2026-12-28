@@ -288,6 +288,8 @@ for publication and install verification.
   `None` for every input (#864).
 - `parse_document` accepts grammars with a `non_empty` list in an `Option`
   (#864).
+- An absent `Option<Vec<T>>` no longer makes the other fields of its node
+  unavailable to accessors, field views and queries (#864).
 - An absent `#[repeat(non_empty = true)] Option<Vec<T>>` stays `None` when a
   later field has the same label. It used to be an empty list (#864).
 - `#not-eq?` and `#not-match?` in queries now need every node under the capture
