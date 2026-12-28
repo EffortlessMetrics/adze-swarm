@@ -434,6 +434,11 @@ fn a_scanner_token_does_not_decide_for_other_readings() {
         "a: b >c;",
         "a: b in c\n",
         "a: b c d;",
+        // This `|` has to follow the line end directly, and it does so also
+        // where another reading skips the line end.
+        "a\n|b;",
+        "a<b\n|c;",
+        "a<b >c\n|d\ne;",
         // Keywords and nested `>>` work as they do without a scanner.
         "default: a;",
         "defaults: a -b\n",
@@ -441,7 +446,13 @@ fn a_scanner_token_does_not_decide_for_other_readings() {
         "a >> b\n",
         "a<b<c>> d\na<b<c>> d;",
     );
-    for bad in ["default<a> b\n", "a<b<c>>\n d", "a - \n"] {
+    for bad in [
+        "default<a> b\n",
+        "a<b<c>>\n d",
+        "a - \n",
+        "a<b\n |c;",
+        "a |b;",
+    ] {
         let document = readings::parse_document(bad).unwrap();
         assert!(!document.diagnostics().is_empty(), "{bad:?} must fail");
     }

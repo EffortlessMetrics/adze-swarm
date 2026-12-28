@@ -20,6 +20,8 @@
 use adze_glr_core::LexMode;
 use adze_glr_core::driver::{BranchExternalScanner, ExternalScannerSnapshot};
 use adze_glr_core::ts_lexer::NextToken;
+use std::cell::Cell;
+use std::rc::Rc;
 
 use crate::external_scanner::generated::{LanguageScanner, MAX_STATE_BYTES, StateError};
 use crate::pure_parser::TSLanguage;
@@ -96,7 +98,9 @@ impl From<StateError> for StreamingExternalScanError {
 pub struct GeneratedExternalStreamingScanner<'a> {
     scanner: LanguageScanner<'a>,
     /// First state too large to keep. The driver cannot report it.
-    oversized: std::cell::Cell<Option<usize>>,
+    oversized: Cell<Option<usize>>,
+    /// Whether the internal lexer reads right after a token next.
+    follows: Rc<Cell<bool>>,
 }
 
 impl<'a> GeneratedExternalStreamingScanner<'a> {
@@ -104,8 +108,15 @@ impl<'a> GeneratedExternalStreamingScanner<'a> {
     pub fn new(language: &'a TSLanguage) -> Self {
         Self {
             scanner: LanguageScanner::new(language),
-            oversized: std::cell::Cell::new(None),
+            oversized: Cell::new(None),
+            follows: Rc::default(),
         }
+    }
+
+    /// Whether the stacks that the internal lexer reads for have their last
+    /// token right before its position. The driver keeps this up to date.
+    pub(crate) fn follows_token(&self) -> Rc<Cell<bool>> {
+        Rc::clone(&self.follows)
     }
 
     /// Scan at `pos` when `valid_symbols` is the union mask from active GLR stacks.
@@ -217,6 +228,9 @@ impl BranchExternalScanner for GeneratedExternalStreamingScanner<'_> {
         mode: LexMode,
     ) -> Option<NextToken> {
         self.scan_next(input, pos, valid, mode).ok().flatten()
+    }
+    fn before_internal_lexer(&mut self, follows: bool) {
+        self.follows.set(follows);
     }
 }
 

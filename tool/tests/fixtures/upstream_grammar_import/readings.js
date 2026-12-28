@@ -8,13 +8,16 @@ module.exports = grammar({
   conflicts: $ => [[$._expr, $.type], [$._expr, $.key], [$._expr, $.key, $.type]],
   rules: {
     source: $ => repeat(choice($._statement, $._end)),
-    _statement: $ => choice($.declaration, $.expression, $.note, $.entry, $.fallback),
+    _statement: $ => choice($.declaration, $.expression, $.note, $.entry, $.fallback, $.pipe),
     _end: $ => choice(';', $._line_end),
     declaration: $ => prec.dynamic(1, seq($.type, $.name, $._end)),
     expression: $ => seq($._expr, $._end),
     note: $ => seq($.key, ':', $.raw, $._end),
     entry: $ => prec.dynamic(1, seq($._expr, ':', $._expr, $._end)),
     fallback: $ => seq('default', ':', $.name, $._end),
+    // The scanner's line end comes right before this token. White space that
+    // another reading skips there does not count.
+    pipe: $ => seq($._expr, $._line_end, token.immediate('|'), $.name, $._end),
     key: $ => $.name,
     type: $ => choice($.name, seq($.name, '<', $.type, '>')),
     _expr: $ => choice($.name, $.binary, $.call),

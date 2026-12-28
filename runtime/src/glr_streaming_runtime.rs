@@ -273,6 +273,9 @@ fn parse_streaming_inner(
         Some(scanner) if scanner.snapshot().is_ok() => Extras::Return,
         _ => Extras::Skip,
     };
+    let follows = external_scanner
+        .as_ref()
+        .map(|scanner| scanner.follows_token());
     // Every lex mode reads the same position before the driver moves on, so
     // an extra found there counts for later positions only. It does not count
     // where another mode's token ends: the driver took those bytes as syntax.
@@ -295,7 +298,12 @@ fn parse_streaming_inner(
             token_ends.clear();
             adjacency = later;
         }
-        let trivia = Trivia::new(adjacency, policy);
+        // An extra that another stack skipped does not come before the token.
+        let mut before = adjacency;
+        if follows.as_ref().is_some_and(|follows| follows.get()) {
+            before.restart(pos, false);
+        }
+        let trivia = Trivia::new(before, policy);
         match driver_candidate(language, source, pos, mode, trivia, |symbol, span| {
             later = adjacency;
             later.skip(source.as_bytes(), span.clone());

@@ -169,6 +169,10 @@ to the stacks whose scan produced it. The others lex again at the same
 position. A zero-width scanner token goes first. A scanner without snapshots
 runs once for each lex mode, and all stacks share its token.
 
+White space that one stack skips does not come between a scanner token that
+ends there and the next token of another stack. So a `token.immediate` can
+follow the scanner token.
+
 If no stack can use any token, recovery and the error start from all of them
 and the longest token.
 

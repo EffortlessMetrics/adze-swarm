@@ -47,11 +47,17 @@ pub(super) struct Head {
     /// External scanner state (#931). It affects future tokens, so heads
     /// with different snapshots never share a vertex.
     pub(super) snapshot: Option<ExternalScannerSnapshot>,
+    /// Where the last token ended. The parser is past it after an extra.
+    pub(super) token_end: Option<usize>,
 }
 
 impl Head {
     pub(super) fn new(vertex: usize, snapshot: Option<ExternalScannerSnapshot>) -> Self {
-        Self { vertex, snapshot }
+        Self {
+            vertex,
+            snapshot,
+            token_end: None,
+        }
     }
 
     pub(super) fn vertex(&self) -> usize {
@@ -193,13 +199,7 @@ impl StackGraph {
                 skipped: false,
             }],
         };
-        (
-            graph,
-            Head {
-                vertex: 0,
-                snapshot,
-            },
-        )
+        (graph, Head::new(0, snapshot))
     }
 
     fn vertex(&self, id: usize) -> Result<&Vertex, GlrError> {
@@ -519,9 +519,11 @@ impl StackGraph {
             next.push(Head {
                 vertex,
                 snapshot: head.snapshot.clone(),
+                token_end: head.token_end,
             });
             return Ok(0);
         };
+        existing.token_end = existing.token_end.max(head.token_end);
         if matches!(arrival, Arrival::Unchanged) && existing.vertex == head.vertex {
             return Ok(0);
         }
