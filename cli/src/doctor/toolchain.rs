@@ -228,15 +228,18 @@ fn uses_path_tools(dir: &Path) -> Option<bool> {
     }
     let mut own_linker = std::env::vars_os().any(|(key, value)| {
         let key = key.to_string_lossy();
-        let target = key.strip_prefix("CARGO_TARGET_");
-        if let Some(triple) = target.and_then(|key| key.strip_suffix("_LINKER")) {
-            return !value.is_empty() && is_host(&triple.to_ascii_lowercase());
+        if let Some(target) = key.strip_prefix("CARGO_TARGET_") {
+            if let Some(triple) = target.strip_suffix("_LINKER") {
+                return !value.is_empty() && is_host(&triple.to_ascii_lowercase());
+            }
+            return target.strip_suffix("_RUSTFLAGS").is_some_and(|triple| {
+                is_host(&triple.to_ascii_lowercase()) && chooses_linker(&value.to_string_lossy())
+            });
         }
-        (matches!(
+        matches!(
             &*key,
             "RUSTFLAGS" | "CARGO_ENCODED_RUSTFLAGS" | "CARGO_BUILD_RUSTFLAGS"
-        ) || target.is_some_and(|key| key.ends_with("_RUSTFLAGS")))
-            && chooses_linker(&value.to_string_lossy())
+        ) && chooses_linker(&value.to_string_lossy())
     });
     let home = match std::env::var_os("CARGO_HOME").filter(|v| !v.is_empty()) {
         Some(path) => dir.join(path),
@@ -277,9 +280,8 @@ fn uses_path_tools(dir: &Path) -> Option<bool> {
             }
             if let Some(targets) = config.get("target") {
                 own_linker |= targets.as_table()?.iter().any(|(triple, target)| {
-                    has_linker_flags(Some(target))
-                        || target.get("linker").is_some()
-                            && (triple.starts_with("cfg(") || is_host(triple))
+                    (triple.starts_with("cfg(") || is_host(triple))
+                        && (target.get("linker").is_some() || has_linker_flags(Some(target)))
                 });
             }
         }

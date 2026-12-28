@@ -910,7 +910,10 @@ mod native {
                 2,
             ),
             // These leave the linker for this machine alone.
-            ("[target.wasm32-unknown-unknown]\nlinker = 'x'\n".into(), 1),
+            (
+                "[target.wasm32-unknown-unknown]\nlinker = 'x'\nrustflags = '-Clinker=x'\n".into(),
+                1,
+            ),
             ("[build]\nrustflags = ['-Dwarnings']\n".into(), 1),
         ] {
             fs::write(home.join("config.toml"), &config).unwrap();
@@ -929,6 +932,12 @@ mod native {
         let mut cmd = command(&target, "no-linker", "json");
         cmd.env("RUSTFLAGS", "-Clinker=custom");
         assert_eq!(bounded(cmd.spawn().unwrap()).status.code(), Some(2));
+        let mut cmd = command(&target, "no-linker", "json");
+        cmd.env(
+            "CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS",
+            "-Clinker=x",
+        );
+        assert_eq!(bounded(cmd.spawn().unwrap()).status.code(), Some(1));
 
         // The real compiler with nothing but itself on PATH.
         #[cfg(target_os = "linux")]
