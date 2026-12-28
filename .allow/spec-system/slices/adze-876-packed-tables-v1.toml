@@ -1,0 +1,32 @@
+schema_version = "2.0"
+id = "adze.slice.876.packed-tables.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "Generated tables with 4,096 or more numbers are written as one byte string instead of one literal per number. This covers the parse tables, their row offsets, lex modes, state IDs, external scanner states and the tables of regex tokens. Their names, types and values stay the same."
+non_goals = ["No change to table values, table layout, small tables, runtime, public API or support tier."]
+return_conditions = ["Check the layout again when the fields of TSLexState change."]
+owned_seams = ["tablegen/src/packed.rs"]
+shared_seams = [
+    "tablegen/src/abi_builder.rs",
+    "tablegen/src/abi_builder/parse_tables.rs",
+    "tablegen/src/abi_builder/symbols.rs",
+    "tablegen/src/external_scanner_v2.rs",
+    "tablegen/src/lexer_gen/dfa.rs",
+    "tablegen/src/lib.rs",
+]
+forbidden_seams = ["runtime/src", "glr-core/src", "ir/src", "tool/src", "grammars", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

@@ -87,13 +87,7 @@ impl ExternalScannerGenerator {
 
         // Generate external scanner state data with computed validity
         let state_bitmap = self.generate_state_bitmap();
-        let mut state_data = Vec::new();
-
-        for state in &state_bitmap {
-            for &valid in state {
-                state_data.push(valid);
-            }
-        }
+        let state_data = crate::packed::bool_array(&state_bitmap.concat());
 
         // Generate symbol map
         let symbol_map = self.generate_symbol_map();
@@ -108,7 +102,7 @@ impl ExternalScannerGenerator {
             const STATE_COUNT: usize = #state_count;
 
             // External scanner state bitmap (computed from parse table)
-            static EXTERNAL_SCANNER_STATES: &[bool] = &[#(#state_data),*];
+            static EXTERNAL_SCANNER_STATES: &[bool] = &#state_data;
 
             // External scanner symbol map
             static EXTERNAL_SCANNER_SYMBOL_MAP: &[u16] = &[#(#symbol_map),*];

@@ -39,6 +39,33 @@ fn rejected_setting_gets_one_error_on_its_name() {
 }
 
 #[test]
+fn a_missing_setting_gets_one_error() {
+    for (source, place) in [
+        (
+            "targets=[api];",
+            "\"targets\", expected one of: retries at 1:1 (bytes 0..7)",
+        ),
+        (
+            "targets=[api];timeout=3;",
+            "\"targets\", expected one of: retries at 1:1 (bytes 0..7)",
+        ),
+        (
+            "retries=3;targ",
+            "\"targ\", expected one of: targets at 1:11 (bytes 10..14)",
+        ),
+        (
+            "retries=3;",
+            "end of input, expected one of: targets at 1:11",
+        ),
+    ] {
+        let stderr = reject(source);
+        let headings = stderr.lines().filter(|line| line.contains("(bytes "));
+        assert_eq!(headings.count(), 1, "{source:?}: {stderr}");
+        assert!(stderr.contains(place), "{source:?}: {stderr}");
+    }
+}
+
+#[test]
 fn adjacent_settings_are_reported_separately() {
     let source = "retries=3;targets=[api];backoff=7;delay=9;";
     let stderr = reject(source);
@@ -209,11 +236,11 @@ fn long_values_and_punctuation_get_bounded_context_and_the_next_setting() {
 
 #[test]
 fn many_independent_errors_keep_first_last_and_the_omitted_count() {
-    let source = format!("retries=3;targets=[api];{}delay=9;", ";".repeat(256));
-    let errors = grammar::parse(&source).expect_err("unexpected delimiters");
+    let source = format!("retries=3;targets=[api];{}delay=9;", "backoff=7;".repeat(64));
+    let errors = grammar::parse(&source).expect_err("unknown settings");
     let stderr = reject(&source);
     assert!(stderr.len() < 2200, "{} bytes on stderr", stderr.len());
-    assert!(stderr.contains("(bytes 24..25)"), "{stderr}");
+    assert!(stderr.contains("(bytes 24..31)"), "{stderr}");
     let last = errors.last().expect("last error").byte_span();
     assert!(
         stderr.contains(&format!("(bytes {}..{})", last.start, last.end)),

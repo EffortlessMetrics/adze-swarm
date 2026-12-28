@@ -1,22 +1,18 @@
 use super::AbiLanguageBuilder;
 use crate::conflict_abi::{abi_leaf_actions, encode_leaf_action};
-use adze_glr_core::Action;
-use proc_macro2::TokenStream;
-use quote::quote;
+use adze_glr_core::{Action, LexMode};
 
 impl<'a> AbiLanguageBuilder<'a> {
     /// Both inputs emit the same native stream of (symbol column, action) pairs.
     #[cfg(test)]
-    pub(super) fn generate_parse_tables(
-        &self,
-    ) -> crate::Result<(Vec<TokenStream>, Vec<TokenStream>)> {
+    pub(super) fn generate_parse_tables(&self) -> crate::Result<(Vec<u16>, Vec<u32>)> {
         self.generate_small_tables(0)
     }
 
     pub(super) fn generate_small_tables(
         &self,
         first: usize,
-    ) -> crate::Result<(Vec<TokenStream>, Vec<TokenStream>)> {
+    ) -> crate::Result<(Vec<u16>, Vec<u32>)> {
         let table = self.parse_table;
         if let Some(compressed) = self.compressed_tables {
             let actions = &compressed.action_table;
@@ -57,7 +53,7 @@ impl<'a> AbiLanguageBuilder<'a> {
                     self.grammar.name,
                 ))
             })?;
-            map_data.push(quote! { #offset });
+            map_data.push(offset);
             Ok(())
         };
         for state in (0..=u16::MAX).take(table.state_count).skip(first) {
@@ -83,8 +79,8 @@ impl<'a> AbiLanguageBuilder<'a> {
                             self.grammar.name,
                         ))
                     })?;
-                table_data.push(quote! { #column });
-                table_data.push(quote! { #value });
+                table_data.push(column);
+                table_data.push(value);
                 Ok(())
             };
             let mut has_action = vec![false; table.symbol_count];
@@ -228,29 +224,13 @@ impl<'a> AbiLanguageBuilder<'a> {
     }
 
     /// Generate lex modes
-    pub(super) fn generate_lex_modes(&self) -> Vec<TokenStream> {
-        let mut modes = Vec::new();
-
-        for state_index in 0..self.parse_table.state_count {
-            let mode = self
-                .parse_table
-                .lex_modes
-                .get(state_index)
-                .copied()
-                .unwrap_or(adze_glr_core::LexMode {
-                    lex_state: 0,
-                    external_lex_state: 0,
-                });
-            let lex_state = mode.lex_state;
-            let external_lex_state = mode.external_lex_state;
-            modes.push(quote! {
-                TSLexState {
-                    lex_state: #lex_state,
-                    external_lex_state: #external_lex_state,
-                }
-            });
-        }
-
+    pub(super) fn generate_lex_modes(&self) -> Vec<LexMode> {
+        let missing = LexMode {
+            lex_state: 0,
+            external_lex_state: 0,
+        };
+        let mut modes = self.parse_table.lex_modes.clone();
+        modes.resize(self.parse_table.state_count, missing);
         modes
     }
 }

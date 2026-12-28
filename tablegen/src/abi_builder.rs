@@ -2,6 +2,7 @@
 //! Generate static language structures for Adze's native parser ABI.
 
 use crate::compress::CompressedTables;
+use crate::packed;
 use adze_glr_core::ParseTable;
 use adze_ir::Grammar;
 use proc_macro2::TokenStream;
@@ -258,12 +259,14 @@ impl<'a> AbiLanguageBuilder<'a> {
         let native = self.generate_parse_actions(!export_symbol)?;
         let (parse_table_data, small_parse_table_map) =
             self.generate_small_tables(native.states)?;
+        let parse_table_data = packed::u16_array(&parse_table_data);
+        let small_parse_table_map = packed::u32_array(&small_parse_table_map);
         let parse_actions = native.records;
-        let dense_cells = native.cells;
-        let lex_modes = self.generate_lex_modes();
+        let dense_cells = packed::u16_array(&native.cells);
+        let lex_modes = packed::lex_mode_array(&self.generate_lex_modes());
         let (field_map_slices, field_map_entries) = self.generate_field_maps()?;
         let public_symbol_map = self.generate_public_symbol_map();
-        let primary_state_ids = self.generate_primary_state_ids();
+        let primary_state_ids = packed::u16_array(&self.generate_primary_state_ids());
         let production_id_map = self.generate_production_id_map();
         let production_lhs_index = self.generate_production_lhs_index()?;
         let ts_rules = self.generate_ts_rules()?;
@@ -322,19 +325,19 @@ impl<'a> AbiLanguageBuilder<'a> {
             static SYMBOL_METADATA: &[u8] = &[#(#symbol_metadata),*];
 
             // Parse table (for large states - empty if all states are compressed)
-            static PARSE_TABLE: &[u16] = &[#(#dense_cells),*];
+            static PARSE_TABLE: &[u16] = &#dense_cells;
 
             // Small parse table (compressed states data)
-            pub static SMALL_PARSE_TABLE: &[u16] = &[#(#parse_table_data),*];
+            pub static SMALL_PARSE_TABLE: &[u16] = &#parse_table_data;
 
             // Small parse table map
-            pub static SMALL_PARSE_TABLE_MAP: &[u32] = &[#(#small_parse_table_map),*];
+            pub static SMALL_PARSE_TABLE_MAP: &[u32] = &#small_parse_table_map;
 
             // Parse actions
             static PARSE_ACTIONS: &[TSParseAction] = &[#(#parse_actions),*];
 
             // Lex modes
-            static LEX_MODES: &[TSLexState] = &[#(#lex_modes),*];
+            static LEX_MODES: &[TSLexState] = &#lex_modes;
 
             // Field map slices
             static FIELD_MAP_SLICES: &[u16] = &[#(#field_map_slices),*];
@@ -346,7 +349,7 @@ impl<'a> AbiLanguageBuilder<'a> {
             static PUBLIC_SYMBOL_MAP: &[u16] = &[#(#public_symbol_map),*];
 
             // Primary state IDs
-            static PRIMARY_STATE_IDS: &[u16] = &[#(#primary_state_ids),*];
+            static PRIMARY_STATE_IDS: &[u16] = &#primary_state_ids;
 
             // Production ID map (maps encoded rule IDs to production IDs)
             static PRODUCTION_ID_MAP: &[u16] = &[#(#production_id_map),*];
@@ -1086,12 +1089,11 @@ mod tests {
                 builder
             };
             let (data, index) = builder.generate_parse_tables().unwrap();
-            let values = data.iter().map(token_stream_u16).collect::<Vec<_>>();
             let rows = builder.generate_ts_rules().unwrap();
             let lhs = builder.generate_production_lhs_index().unwrap();
             let variant = builder.generate_variant_symbol_map().unwrap();
             (
-                values,
+                data,
                 quote! { #(#index)* #(#rows)* #(#lhs)* #variant }.to_string(),
             )
         };
@@ -1526,10 +1528,7 @@ mod tests {
         let builder = AbiLanguageBuilder::new(&grammar, &parse_table);
         let modes = builder.generate_lex_modes();
 
-        assert!(modes[0].to_string().contains("lex_state : 4u16"));
-        assert!(modes[1].to_string().contains("lex_state : 7u16"));
-        assert!(modes[1].to_string().contains("external_lex_state : 2u16"));
-        assert!(modes[2].to_string().contains("external_lex_state : 9u16"));
+        assert_eq!(modes, parse_table.lex_modes);
     }
 
     // --- ABI compatibility tests (correctness-tablegen-compat) ---
@@ -1779,12 +1778,7 @@ mod tests {
         });
 
         let builder = AbiLanguageBuilder::new(&grammar, &table);
-        let (table_data, table_map) = builder.generate_parse_tables().unwrap();
-        let values: Vec<u16> = table_data.iter().map(token_stream_u16).collect();
-        let offsets: Vec<u32> = table_map
-            .iter()
-            .map(|token| token.to_string().trim_end_matches("u32").parse().unwrap())
-            .collect();
+        let (values, offsets) = builder.generate_parse_tables().unwrap();
 
         assert_eq!(offsets[0], 0, "state 0 starts at the first pair");
         assert_eq!(offsets[1], 4, "state 1 starts after both state 0 pairs");
@@ -1835,12 +1829,7 @@ mod tests {
         });
 
         let builder = AbiLanguageBuilder::new(&grammar, &table);
-        let (table_data, table_map) = builder.generate_parse_tables().unwrap();
-        let values: Vec<u16> = table_data.iter().map(token_stream_u16).collect();
-        let offsets: Vec<u32> = table_map
-            .iter()
-            .map(|token| token.to_string().trim_end_matches("u32").parse().unwrap())
-            .collect();
+        let (values, offsets) = builder.generate_parse_tables().unwrap();
 
         assert_eq!(offsets[0], 0, "state 0 starts at the first pair");
         assert_eq!(offsets[1], 4, "state 1 starts after both state 0 pairs");
@@ -1888,12 +1877,7 @@ mod tests {
         });
 
         let builder = AbiLanguageBuilder::new(&grammar, &table);
-        let (table_data, table_map) = builder.generate_parse_tables().unwrap();
-        let values: Vec<u16> = table_data.iter().map(token_stream_u16).collect();
-        let offsets: Vec<u32> = table_map
-            .iter()
-            .map(|token| token.to_string().trim_end_matches("u32").parse().unwrap())
-            .collect();
+        let (values, offsets) = builder.generate_parse_tables().unwrap();
 
         assert_eq!(offsets, vec![0, 2, 2]);
         assert_eq!(

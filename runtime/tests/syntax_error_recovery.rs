@@ -136,6 +136,20 @@ fn separate_mistakes_are_reported_separately_and_in_order() {
 }
 
 #[test]
+fn missing_separators_in_a_row_are_reported_separately() {
+    let source = "print 1 print 2 print 3;";
+    let after_value: &[&str] = &["+", ";"];
+    let document = check(
+        source,
+        &[
+            (8..13, "print", after_value),
+            (16..21, "print", after_value),
+        ],
+    );
+    assert_eq!(intact(&document, source).last(), Some(&"print 3;"));
+}
+
+#[test]
 fn unfinished_input_keeps_what_came_before() {
     for (source, choices) in [
         ("let a = 1; print 2", &["+", ";"][..]),
@@ -234,6 +248,43 @@ fn free_text_does_not_swallow_the_statements_after_a_mistake() {
             "{source:?}: {kept:?}"
         );
     }
+}
+
+fn spans(document: &AdzeDocument) -> Vec<Range<usize>> {
+    document
+        .diagnostics()
+        .iter()
+        .map(|diagnostic| diagnostic.byte_span())
+        .collect()
+}
+
+/// Nothing is read between these tokens, so they are one mistake.
+#[test]
+fn unusable_tokens_in_a_row_give_one_error() {
+    for (first, span) in [
+        ("print @ @ @;", 6..7),
+        ("print ) ) = =;", 6..7),
+        ("print 1; ; ; ;", 9..10),
+    ] {
+        let source = format!("{first} print 3;");
+        let document = grammar::parse_document(&source).expect("document");
+        assert_eq!(spans(&document)[..1], [span], "{source:?}");
+        assert!(
+            spans(&document).len() <= 2,
+            "{source:?}: {:?}",
+            spans(&document)
+        );
+        assert_eq!(
+            intact(&document, &source).last(),
+            Some(&"print 3;"),
+            "{source:?} {:?}",
+            spans(&document)
+        );
+    }
+    let source = "print 1; prin";
+    let document = grammar::parse_document(source).expect("document");
+    let last_word = 9..13;
+    assert_eq!(spans(&document), [last_word]);
 }
 
 #[test]
