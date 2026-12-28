@@ -352,7 +352,8 @@ These changes affect code that calls `adze_ir::GrammarValidator` itself:
 #### Comments in GLR trees
 
 A parser that uses GLR now keeps visible extras, such as comments, as nodes
-in the tree. Check code that counts children or takes them by position. An
+in the tree. The root's range also covers extras at the start and end of the
+input. Check code that counts children or takes them by position. An
 imported supertype no longer appears in a tree, so query its subtypes.
 
 #### Number of query matches
@@ -361,7 +362,8 @@ A query now returns every way to fit a pattern on the children of a node. It
 used to return one match for each node and pattern. `(row (p) @x (p) @y)`
 gives a match for each pair, so check code that expects one match for each
 row. A pattern with too many matches returns
-`QuerySchemaError::TooManyMatches`. See
+`QuerySchemaError::TooManyMatches`. The variant is new, so add an arm for it
+if you match every variant without a wildcard. See
 [how many matches a pattern gives](../reference/query-compatibility.md#how-many-matches-a-pattern-gives).
 
 #### Enum variants of equal length
@@ -386,6 +388,11 @@ In a grammar without conflicts, one mistake gives one error, and unfinished
 input such as `1 +` gives a `Recovered` document instead of a `Failed` one.
 `expected` lists `+` instead of `"+"` and `end of input` instead of `end`.
 Update code that counts errors, checks for `Failed` or matches those names.
+
+An error now covers the whole unexpected token. It used to cover the first
+character only. `ParseResult::root` in `adze::pure_parser` now often holds the
+tree around the mistake. Use `errors.is_empty()` to test for success, not
+`root.is_some()`.
 See [one mistake, one error](../reference/diagnostics-and-recovery.md#one-mistake-one-error).
 
 #### Hidden rules in `ts_compat` trees
@@ -401,6 +408,70 @@ Generation now stops at a misspelled `#[adze::...]` attribute, at an unknown
 `Vec`. They used to be ignored. Correct or remove the attribute at the
 reported line, then compare the trees, because the parser never applied it.
 See [Rust grammar source errors](../reference/diagnostics-and-recovery.md#rust-grammar-source-errors).
+
+#### Depth of typed values
+
+`parse` returns `ParseErrorReason::RecursionLimit` for a value that nests more
+than 1,024 levels. A chain of binary operators nests once for each operator,
+so a sum of more than about 1,000 terms reaches the limit. Use
+`parse_document` for deeper input, or raise the limit with
+[`with_depth_limit`](../reference/api.md#depth-of-typed-values) on a thread
+with enough stack.
+
+#### Rows in `NODE_TYPES.json`
+
+`NODE_TYPES.json` now lists visible pattern tokens and external tokens, such
+as `number` or `indent`. Literals that share a spelling have one row. Update
+tools that count the rows or expect only rules in them.
+
+When two grammar names give the same typed handle name, the lower symbol ID
+now always keeps it and the others get another name. Check your imports if
+the build reports a missing type.
+
+#### Second roots and list settings
+
+The build now stops at a second `#[adze::language]` in one grammar, and at a
+`#[adze::delimited]` that it can't read or that has an unknown option. Keep
+one root, and correct the setting at the reported line.
+
+#### Shorter operators in ambiguous input
+
+With `glr`, readings of the same text can now take operators of different
+length. `>>` can close two lists of type arguments where another reading
+expects a shift. Input that failed there can now parse, and can be ambiguous.
+`adze_glr_core::lexical_commitment::GLOBAL_LEXICAL_COMMITMENT_POLICY` is
+deprecated.
+
+#### Limits on ambiguous input
+
+Equal parser stacks are now shared, so ambiguous input that used to stop with
+`GlrStackLimit` can parse. The `limit` in that error can now be larger than
+1,024, because it can name the bound on shared links. Don't compare it with a
+fixed number.
+
+#### Ranges from `Highlighter`
+
+`Highlighter::highlight` in `adze::query` now returns ranges that don't
+overlap, in source order. Where captures nest, the inner one wins. Remove code
+that resolved overlaps itself.
+
+### Upgrading from 0.8.0
+
+The packages on crates.io are version 0.8.0. The other notes in this guide
+compare 0.10.0 with the 0.9.0 source, which was not published there. From
+0.8.0, these changes apply too:
+
+- `adze::errors::ParseError` has a new public field, `expected`. Add it where
+  you build the struct yourself, or `..` where you destructure it.
+- `ParseErrorReason` is `#[non_exhaustive]`. Add a `_ =>` arm to a `match`.
+- The modules `unified_parser` and `pure_external_scanner` are gone. Call the
+  generated `parse` or `parse_document`, and see
+  [Write an external scanner](external-scanners.md).
+- The `legacy-parsers` feature is gone, with the modules `glr`, `incremental`,
+  `incremental_v2` and `incremental_v3`. Remove it from your manifest.
+
+This list comes from comparing the public modules and error types of the
+`adze` package. It is not complete, so let the compiler find the rest.
 
 ### `Spanned` comparisons
 

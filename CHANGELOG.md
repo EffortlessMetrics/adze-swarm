@@ -273,6 +273,9 @@ for publication and install verification.
   [one mistake, one error](./docs/reference/diagnostics-and-recovery.md#one-mistake-one-error).
   **Code that matches on error names must change:** `expected` lists `+`
   instead of `"+"` and `end of input` instead of `end` (#875).
+- In grammars with free text tokens, such as template text, one stray token no
+  longer gives an error that covers the rest of the file, and one mistake is no
+  longer reported hundreds of times (#875).
 - Queries find every element of a repetition. Before, `(array (number) @n)`
   could stop at the first element. Queries and the Tree-sitter-shaped view
   (`ts_compat`) leave out hidden rules such as repetition helpers, supertypes
