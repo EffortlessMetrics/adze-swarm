@@ -231,10 +231,15 @@ and both statements stay in the tree.
   read up to the next whitespace, so `@@@@` is one error.
 - A token for free text, such as the text inside a template, matches almost
   anything. It never names an unexpected token elsewhere, because the error
-  would then cover the rest of the file.
+  would then cover the rest of the file. A string that spans lines does not
+  name one either, because a missing quote pairs up with one on a later line.
+- Unusable tokens in a row, with nothing usable between them, give one error at
+  the first of them.
 - The parser first tries to leave the token out, then to add one missing
   token before it, then to put a missing token in its place. It accepts the
   first repair after which it can read three more tokens or finish.
+- If a longer part is missing, such as a whole required statement, it adds up to
+  six tokens. It then has to read eight more tokens or finish.
 - If none of these works, it gives up as little as possible around the
   mistake. An error node holds the skipped text and the parts it had read.
 - Unfinished input is completed with missing tokens. `1 +` keeps the `1` and

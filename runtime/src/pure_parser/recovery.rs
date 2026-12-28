@@ -35,6 +35,9 @@ const GUESS_TOKENS: usize = 8;
 /// What guessing a missing symbol costs next to discarding one token, when
 /// the guess explains only part of what follows.
 const INSERTION_COST: usize = 2;
+/// The most symbols that one repair adds before the unusable token, such as a
+/// whole missing `name = value ;`.
+const MAX_INSERTED: usize = 6;
 /// The same for leaving out only the unusable token.
 const PARTIAL_SKIP_COST: usize = 2;
 /// Extra cost of losing everything before the error.
@@ -63,7 +66,7 @@ pub(super) enum Repair {
     Insert(TSSymbol),
     /// The token stands where this symbol belongs.
     Replace(TSSymbol),
-    /// The input ends early. These symbols finish it.
+    /// Several symbols were left out before the token or the end of the input.
     Complete(Vec<TSSymbol>),
     /// Give up the stack entries from `keep` and the input before `resume`,
     /// which may end in text that the grammar skips.
@@ -89,7 +92,7 @@ pub(super) struct Recovery {
 }
 
 impl Recovery {
-    fn exhausted(&self) -> bool {
+    pub(super) fn exhausted(&self) -> bool {
         self.spent >= SEARCH_STEPS
     }
 
@@ -216,11 +219,13 @@ impl Parser {
             .map_or(0, crate::lex::native_callback::recovery_width)
     }
 
-    /// Whether `token` is free text, which no delimiter ends: the text inside
+    /// Whether `token` can take lines after a mistake with it. That is free
+    /// text, which no delimiter ends: the text inside
     /// a quotation or a template, or what follows a `}` inside one. Elsewhere
     /// such a token matches the rest of the input and would hide everything
     /// after a mistake. It shows by reading a [`free_text_sample`] to the end.
-    fn is_free_text(
+    /// Text in delimiters that spans lines does the same damage.
+    fn hides_lines(
         &mut self,
         language: &TSLanguage,
         state: TSStateId,
@@ -231,7 +236,12 @@ impl Parser {
             return false;
         };
         let text = lexer.input.get(position..position + token.length);
-        let sample = free_text_sample(text.unwrap_or_default());
+        let text = text.unwrap_or_default();
+        // A quote left out or written twice pairs up with one on a later line.
+        if !token.is_extra && text.trim_ascii().contains(&b'\n') {
+            return true;
+        }
+        let sample = free_text_sample(text);
         let length = sample.len();
         let input = std::mem::replace(&mut lexer.input, append_sentinel(&sample));
         let mut steps = usize::MAX;
@@ -269,7 +279,7 @@ impl Parser {
             match (found, &best) {
                 (Ok(Some(found)), Ok(longest))
                     if longest.is_none_or(|longest| found.length > longest.length)
-                        && !self.is_free_text(language, state, position, found) =>
+                        && !self.hides_lines(language, state, position, found) =>
                 {
                     best = Ok(Some(found));
                 }
@@ -416,6 +426,7 @@ impl Parser {
         // Give up the least: input tokens skipped plus stack entries lost.
         // An unfinished part may have to go, such as the comma in `{a: 1,}`.
         let mut least: Option<(usize, usize, usize, Adjacency)> = None;
+        let mut later_insert = None;
         let adjacency = self.adjacency();
         let (mut resume, mut resume_point) = (position, point);
         for skipped in 0..=MAX_SKIPPED_TOKENS {
@@ -429,6 +440,25 @@ impl Parser {
                 self.cheapest_discard(language, all, resume, resume_point, limit, steps)
             {
                 least = Some((skipped + cost, keep, resume, self.adjacency()));
+            }
+            // Leaving out several tokens and then adding one is done in steps,
+            // the first of which leaves out this token.
+            let filled = skipped + INSERTION_COST;
+            if skipped > 0
+                && resume < self.source_len()
+                && least.is_none_or(|(cost, ..)| filled < cost)
+                && expected.iter().any(|&symbol| {
+                    let mut trial = whole.clone();
+                    symbol != language.eof_symbol
+                        && matches!(
+                            self.trial_step(language, &mut trial, symbol, steps),
+                            Step::Shifted
+                        )
+                        && self.progress(language, trial, resume, resume_point, steps) == PROOF
+                })
+            {
+                later_insert = Some(filled);
+                break;
             }
             if resume >= self.source_len() {
                 break;
@@ -446,6 +476,19 @@ impl Parser {
             resume = next;
         }
         self.set_adjacency(adjacency);
+        // A longer part may be missing, if that loses less than giving up text.
+        let cheapest = later_insert.or(least.map(|(cost, ..)| cost));
+        let affordable = cheapest.map_or(MAX_INSERTED, |cost| {
+            (cost.saturating_sub(1) / INSERTION_COST).min(MAX_INSERTED)
+        });
+        if affordable > 1
+            && let Some(symbols) = self.missing_run(language, (position, point), affordable, steps)
+        {
+            return Repair::Complete(symbols);
+        }
+        if later_insert.is_some() {
+            return Repair::Skip;
+        }
         // Leaving out the token let the parser read on until the next mistake.
         if skipped > 0
             && skipped >= insert.0
@@ -466,6 +509,56 @@ impl Parser {
                 adjacency,
             }
         })
+    }
+
+    /// The shortest run of two to `longest` symbols after which the parser reads
+    /// on from the unusable token. A longer guess fits more text by chance, so
+    /// it must explain more of what follows than one symbol does.
+    fn missing_run(
+        &mut self,
+        language: &TSLanguage,
+        (position, point): (usize, Point),
+        longest: usize,
+        steps: &mut usize,
+    ) -> Option<Vec<TSSymbol>> {
+        let whole = Trial {
+            kept: self.stack.len(),
+            added: Vec::new(),
+        };
+        let mut runs = vec![(whole, Vec::new())];
+        for length in 1..=longest {
+            let mut longer = Vec::new();
+            for (trial, symbols) in runs {
+                let state = trial.state(&self.stack)?;
+                for symbol in self.get_expected_symbols(language, state) {
+                    if *steps == 0 {
+                        return None;
+                    }
+                    let mut next = trial.clone();
+                    if symbol == language.eof_symbol
+                        || !matches!(
+                            self.trial_step(language, &mut next, symbol, steps),
+                            Step::Shifted
+                        )
+                    {
+                        continue;
+                    }
+                    let mut symbols = symbols.clone();
+                    symbols.push(symbol);
+                    // One missing symbol was already tried.
+                    if length > 1 {
+                        let from = (position, point);
+                        let read = self.advance(language, next.clone(), from, GUESS_TOKENS, steps);
+                        if read.finished || read.tokens == GUESS_TOKENS {
+                            return Some(symbols);
+                        }
+                    }
+                    longer.push((next, symbols));
+                }
+            }
+            runs = longer;
+        }
+        None
     }
 
     /// Leave out what a guessed symbol explains, if the parser then stops at a

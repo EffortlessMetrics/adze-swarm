@@ -236,6 +236,43 @@ fn free_text_does_not_swallow_the_statements_after_a_mistake() {
     }
 }
 
+fn spans(document: &AdzeDocument) -> Vec<Range<usize>> {
+    document
+        .diagnostics()
+        .iter()
+        .map(|diagnostic| diagnostic.byte_span())
+        .collect()
+}
+
+/// Nothing is read between these tokens, so they are one mistake.
+#[test]
+fn unusable_tokens_in_a_row_give_one_error() {
+    for (first, span) in [
+        ("print @ @ @;", 6..7),
+        ("print ) ) = =;", 6..7),
+        ("print 1; ; ; ;", 9..10),
+    ] {
+        let source = format!("{first} print 3;");
+        let document = grammar::parse_document(&source).expect("document");
+        assert_eq!(spans(&document)[..1], [span], "{source:?}");
+        assert!(
+            spans(&document).len() <= 2,
+            "{source:?}: {:?}",
+            spans(&document)
+        );
+        assert_eq!(
+            intact(&document, &source).last(),
+            Some(&"print 3;"),
+            "{source:?} {:?}",
+            spans(&document)
+        );
+    }
+    let source = "print 1; prin";
+    let document = grammar::parse_document(source).expect("document");
+    let last_word = 9..13;
+    assert_eq!(spans(&document), [last_word]);
+}
+
 #[test]
 fn a_number_outside_its_type_is_a_conversion_error() {
     let errors = grammar::parse("print 4294967296;").expect_err("too large");

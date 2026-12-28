@@ -641,6 +641,8 @@ impl Parser {
             .last()
             .map_or((0, Point::default()), |base| (base.position, base.point));
         let mut errors = Vec::new();
+        // The last repair left out a token, and nothing was read since.
+        let mut in_skipped_run = false;
         // Prefix non-RHS attachments retain their actual encounter order.
         let mut prefix_nodes: Vec<Subtree> = Vec::new();
 
@@ -721,6 +723,7 @@ impl Parser {
                     let range = extra.start_byte..extra.end_byte;
                     lexer.adjacency.skip(source, range);
                 }
+                in_skipped_run = false;
                 position = found.position;
                 point = found.point;
                 self.stack.push(StackEntry {
@@ -911,6 +914,7 @@ impl Parser {
                     });
 
                     // Advance position (using safe calculation)
+                    in_skipped_run = false;
                     position = token_end;
                     point = end_point;
 
@@ -1016,8 +1020,17 @@ impl Parser {
                         expected = vec![language.eof_symbol];
                     }
                     error.expected = expected;
-                    errors.push(error);
-                    recovered(error_end);
+                    // Nothing was read since the last token was left out, so
+                    // this belongs to the same mistake. Input without any
+                    // usable text still reports its end.
+                    let repeated = in_skipped_run && (self.stack.len() > 1 || end_byte > position);
+                    if !repeated {
+                        errors.push(error);
+                        recovered(error_end);
+                    }
+                    // Without a search, a left out token shows nothing about
+                    // the ones after it.
+                    in_skipped_run = repair == Repair::Skip && !recovery.exhausted();
 
                     // Text that no repair keeps, and the symbols it lacked.
                     let (keep, resume, missing) = match repair {

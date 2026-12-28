@@ -945,7 +945,9 @@ fn generated_parser_multi_error_diagnostics_are_not_duplicated() {
         },
         Case {
             label: "object-like repeated structural errors",
-            source: "{ name 1, other 2 }",
+            // Tokens in a row that cannot be used are one mistake. Here a name
+            // was read between the two.
+            source: "{ 5 name: other }",
             clean_source: "{ name: 1 }",
             parse: |source| {
                 adze_example::object_like_contract::grammar::parse(source)
@@ -954,9 +956,9 @@ fn generated_parser_multi_error_diagnostics_are_not_duplicated() {
             document: adze_example::object_like_contract::grammar::parse_document,
             language: adze_example::object_like_contract::grammar::language,
             route: EngineDispatch::DeterministicLr,
-            first_span: 7..8,
-            first_found: "1",
-            first_expected: ":",
+            first_span: 2..3,
+            first_found: "5",
+            first_expected: "identifier",
         },
     ];
 

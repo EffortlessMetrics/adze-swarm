@@ -1,0 +1,37 @@
+schema_version = "2.0"
+id = "adze.slice.875.missing-part-recovery.v1"
+generation = 1
+source_issue = "issue:875"
+design_reference = "ADZE-SPEC-0005#structured-recovery"
+change_class = "behavior_change"
+claim_boundary = "On the deterministic parser, a missing required statement of up to six tokens gives one diagnostic when the parser can read on after it, unusable tokens in a row give one diagnostic at the first, and a delimited token that spans lines does not name an unexpected token."
+non_goals = ["No change to which tokens a state reads, no promise for longer missing parts, no recovery change in the streaming GLR driver and no support tier change."]
+return_conditions = ["Recheck the sample, statement and JavaScript controls when the repair order, its limits or token naming changes."]
+owned_seams = [
+    "samples/config-dsl/tests/diagnostics.rs",
+]
+shared_seams = [
+    "docs/reference/diagnostics-and-recovery.md",
+    "grammars/javascript/tests/recovery.rs",
+    "runtime/src/pure_parser/mod.rs",
+    "runtime/src/pure_parser/recovery.rs",
+    "runtime/tests/syntax_error_recovery.rs",
+]
+forbidden_seams = [
+    "docs/status/SUPPORT_TIERS.md",
+    "glr-core/src/driver.rs",
+    "tablegen/src",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0005#structured-recovery"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
