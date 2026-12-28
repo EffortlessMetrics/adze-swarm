@@ -55,6 +55,9 @@ declaration, with a one-based line and character column:
 | Mistake | What the error says |
 | --- | --- |
 | `#[adze::leef(...)]` | The attribute is unknown. A name within two edits of a known one is suggested. |
+| A leaf that sets a parameter twice, sets both `transform` and `try_transform`, or is declared twice for one token | Which one to keep or combine. |
+| `#[adze::skip]` without exactly one value | It needs the value for the field, as in `#[adze::skip(false)]`. |
+| A grammar type with generic parameters or lifetimes | Use concrete types. A parameter with a default is accepted. |
 | `#[adze::repeat(nonempty = true)]` or `non_empty = 1` | The only setting is `non_empty`, and it takes `true` or `false`. |
 | `#[adze::delimited(",")]` | The separator must be a field, such as `#[adze::delimited(#[adze::leaf(text = ",")] ())]`. |
 | `repeat` or `delimited` on a field that is not a `Vec` | The attribute only applies to a list. |
@@ -63,6 +66,10 @@ declaration, with a one-based line and character column:
 | A root whose every form needs another copy of some type | No input can match that type. Add a variant that ends, or make the field optional. |
 | `#[adze::grammar("my grammar")]` | The name must work inside a function name. |
 | No type marked `#[adze::language]` | The error points at the grammar module. |
+
+`adze check` does not run the Rust compiler. A transform that returns the wrong
+type, an unknown name in a transform and two types with the same name still
+pass it, and `cargo build` reports them.
 
 A leaf that sets both `text` and `pattern` is accepted, and `pattern` is
 used. A variant that can never finish is also accepted while the root still

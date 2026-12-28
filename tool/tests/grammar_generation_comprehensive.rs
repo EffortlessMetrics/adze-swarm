@@ -556,7 +556,7 @@ fn skip_attribute_excludes_field_from_grammar() {
             pub struct Root {
                 #[adze::leaf(pattern = r"[a-z]+")]
                 pub name: String,
-                #[adze::skip]
+                #[adze::skip(())]
                 pub internal: (),
             }
         }

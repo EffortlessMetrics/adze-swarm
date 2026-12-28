@@ -6,7 +6,7 @@ use crate::errors::IteratorExt as _;
 use adze_common::*;
 use proc_macro2::Span;
 use quote::{ToTokens, quote};
-use syn::{parse::Parse, punctuated::Punctuated, *};
+use syn::{parse::Parse, *};
 
 // The diagnostic integration tests import this file by path.
 #[path = "expansion/alternatives.rs"]
@@ -18,81 +18,19 @@ struct LeafTransforms {
     try_transform: Option<Expr>,
 }
 
-const LEAF_PARAMETERS: [&str; 4] = ["text", "pattern", "transform", "try_transform"];
-
-fn leaf_params(attrs: &[Attribute]) -> Result<Option<Punctuated<NameValueExpr, Token![,]>>> {
-    let mut leaf_attrs = attrs
-        .iter()
-        .filter(|attr| attr.path() == &syn::parse_quote!(adze::leaf));
-    let Some(leaf_attr) = leaf_attrs.next() else {
-        return Ok(None);
-    };
-    if let Some(duplicate) = leaf_attrs.next() {
-        return Err(syn::Error::new_spanned(
-            duplicate,
-            "duplicate `#[adze::leaf]` attribute; combine its parameters into one attribute",
-        ));
-    }
-    let params =
-        leaf_attr.parse_args_with(Punctuated::<NameValueExpr, Token![,]>::parse_terminated)?;
-    let mut seen = HashSet::new();
-    for param in &params {
-        let name = param.path.to_string();
-        if !LEAF_PARAMETERS.contains(&name.as_str()) {
-            return Err(syn::Error::new_spanned(
-                &param.path,
-                format!(
-                    "unknown `#[adze::leaf]` parameter `{name}`; supported parameters are `text`, `pattern`, `transform` and `try_transform`"
-                ),
-            ));
-        }
-        if !seen.insert(name.clone()) {
-            return Err(syn::Error::new_spanned(
-                &param.path,
-                format!("duplicate `#[adze::leaf]` parameter `{name}`; specify it only once"),
-            ));
-        }
-    }
-    Ok(Some(params))
-}
-
 fn validate_leaf_attrs(contents: &[Item]) -> Result<()> {
-    fn check(attrs: &[Attribute]) -> Result<()> {
-        leaf_params(attrs).map(|_| ())
-    }
     for item in contents {
         match item {
             Item::Enum(item_enum) => {
-                check(&item_enum.attrs)?;
+                // Extraction never reads the enum's own leaf.
+                leaf_params(&item_enum.attrs)?;
                 for variant in &item_enum.variants {
-                    // A single-field tuple variant and its field describe the same token.
-                    if leaf_params(&variant.attrs)?.is_some()
-                        && let Fields::Unnamed(fields) = &variant.fields
-                        && fields.unnamed.len() == 1
-                        && let Some(duplicate) = fields.unnamed[0]
-                            .attrs
-                            .iter()
-                            .find(|attr| attr.path() == &syn::parse_quote!(adze::leaf))
-                    {
-                        return Err(syn::Error::new_spanned(
-                            duplicate,
-                            format!(
-                                "duplicate `#[adze::leaf]` on the field of variant `{}`. \
-                                 Use one attribute on either the variant or its field",
-                                variant.ident
-                            ),
-                        ));
-                    }
-                    for field in &variant.fields {
-                        check(&field.attrs)?;
-                    }
+                    check_variant(variant)?;
                 }
             }
             Item::Struct(item_struct) => {
-                check(&item_struct.attrs)?;
-                for field in &item_struct.fields {
-                    check(&field.attrs)?;
-                }
+                check_leaf(&item_struct.attrs)?;
+                check_fields(&item_struct.fields)?;
             }
             _ => {}
         }
@@ -110,17 +48,9 @@ fn leaf_transforms(attrs: &[Attribute]) -> Result<LeafTransforms> {
                 .map(|param| param.expr.clone())
         })
     };
-    let transform = find_param("transform");
-    let try_transform = find_param("try_transform");
-    if let (Some(_), Some(fallible)) = (&transform, &try_transform) {
-        return Err(syn::Error::new_spanned(
-            fallible,
-            "cannot specify both `transform` and `try_transform` on the same #[adze::leaf] field",
-        ));
-    }
     Ok(LeafTransforms {
-        transform,
-        try_transform,
+        transform: find_param("transform"),
+        try_transform: find_param("try_transform"),
     })
 }
 

@@ -154,6 +154,42 @@ fn list_field(field: &Field) -> syn::Result<()> {
     Ok(())
 }
 
+/// Report an attribute that the grammar macro would refuse, in the words that
+/// lowering uses where it reads the same attribute.
+fn leaves(checked: syn::Result<()>, container: &[Attribute], fields: &Fields) -> syn::Result<()> {
+    checked.map_err(|error| {
+        std::iter::once(container)
+            .chain(fields.iter().map(|field| field.attrs.as_slice()))
+            .find_map(|attrs| match leaf_parameters(attrs, &mut None) {
+                Err(ToolError::SynError { syn_error })
+                    if syn_error.span().byte_range() == error.span().byte_range() =>
+                {
+                    Some(syn_error)
+                }
+                _ => None,
+            })
+            .unwrap_or(error)
+    })
+}
+
+/// The macro implements extraction for the bare type name.
+fn generics(name: &Ident, generics: &syn::Generics) -> syn::Result<()> {
+    let needs_argument = |param: &&syn::GenericParam| match param {
+        syn::GenericParam::Lifetime(_) => true,
+        syn::GenericParam::Type(ty) => ty.default.is_none(),
+        syn::GenericParam::Const(value) => value.default.is_none(),
+    };
+    match generics.params.iter().find(needs_argument) {
+        Some(param) => Err(syn::Error::new_spanned(
+            param,
+            format!(
+                "grammar type `{name}` cannot have generic parameters. Use concrete types, or move the type out of the grammar module if no rule uses it"
+            ),
+        )),
+        None => Ok(()),
+    }
+}
+
 fn fields(fields: &Fields) -> syn::Result<()> {
     for field in fields {
         known_attributes(&field.attrs)?;
@@ -231,7 +267,10 @@ pub(super) fn declarations(
     for item in items {
         match item {
             Item::Struct(s) => {
+                let read = check_leaf(&s.attrs).and_then(|()| check_fields(&s.fields));
                 let checked = known_attributes(&s.attrs)
+                    .and_then(|()| generics(&s.ident, &s.generics))
+                    .and_then(|()| leaves(read, &s.attrs, &s.fields))
                     .and_then(|()| unit(&s.ident, &s.attrs, &s.fields))
                     .and_then(|()| fields(&s.fields));
                 locate(checked, s.span(), &s.fields, s.ident.to_string())?;
@@ -247,11 +286,13 @@ pub(super) fn declarations(
                             ),
                         ));
                     }
-                    Ok(())
+                    generics(&e.ident, &e.generics)?;
+                    leaves(leaf_params(&e.attrs).map(drop), &e.attrs, &Fields::Unit)
                 });
                 locate(checked, e.span(), &Fields::Unit, e.ident.to_string())?;
                 for v in &e.variants {
                     let checked = known_attributes(&v.attrs)
+                        .and_then(|()| leaves(check_variant(v), &v.attrs, &v.fields))
                         .and_then(|()| unit(&v.ident, &v.attrs, &v.fields))
                         .and_then(|()| fields(&v.fields));
                     locate(

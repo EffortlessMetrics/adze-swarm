@@ -289,7 +289,7 @@ fn skipped_field_does_not_appear_in_rules() {
             pub struct Root {
                 #[adze::leaf(pattern = r"[a-z]+")]
                 visible: String,
-                #[adze::skip]
+                #[adze::skip(())]
                 _hidden: (),
             }
         }
@@ -954,9 +954,9 @@ fn struct_with_all_skipped_fields_error() {
         mod grammar {
             #[adze::language]
             pub struct Root {
-                #[adze::skip]
+                #[adze::skip(())]
                 _a: (),
-                #[adze::skip]
+                #[adze::skip(())]
                 _b: (),
             }
         }

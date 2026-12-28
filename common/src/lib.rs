@@ -7,11 +7,14 @@
 
 mod alternatives;
 mod helper_names;
+mod leaf;
 pub mod syntax;
 
 pub use alternatives::{identical_variants, is_non_empty_list, name_indistinct_variants};
 #[doc(hidden)]
 pub use helper_names::generated_field_helpers;
+#[doc(hidden)]
+pub use leaf::{check_fields, check_leaf, check_variant, leaf_params};
 pub use syntax::*;
 
 /// Per-grammar Cargo marker shared by the C generator and macro.

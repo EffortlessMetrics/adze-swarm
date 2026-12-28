@@ -32,6 +32,41 @@ owner = "#871"
 note = "Grammar and syntax transformations shared by the macro and build tool."
 
 [[surface]]
+path = "adze_common::leaf"
+class = "accidental"
+desired = "not-public"
+owner = "#1130"
+note = "Attribute checks for the macro and build tool, hidden from the documentation."
+
+[[surface]]
+path = "adze_common::check_fields"
+class = "accidental"
+desired = "not-public"
+owner = "#1130"
+note = "Attribute checks for the macro and build tool, hidden from the documentation."
+
+[[surface]]
+path = "adze_common::check_leaf"
+class = "accidental"
+desired = "not-public"
+owner = "#1130"
+note = "Attribute checks for the macro and build tool, hidden from the documentation."
+
+[[surface]]
+path = "adze_common::check_variant"
+class = "accidental"
+desired = "not-public"
+owner = "#1130"
+note = "Attribute checks for the macro and build tool, hidden from the documentation."
+
+[[surface]]
+path = "adze_common::leaf_params"
+class = "accidental"
+desired = "not-public"
+owner = "#1130"
+note = "Attribute checks for the macro and build tool, hidden from the documentation."
+
+[[surface]]
 path = "adze_ir"
 class = "intended"
 desired = "intended"

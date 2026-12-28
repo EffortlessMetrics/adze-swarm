@@ -472,3 +472,113 @@ fn test_check_refuses_a_grammar_whose_only_field_is_skipped() {
         assert!(stderr.contains("Entry"), "{invalid}: {stderr}");
     }
 }
+
+#[test]
+fn test_check_refuses_declarations_that_the_grammar_macro_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("grammar.rs");
+    let check = |item: &str| {
+        fs::write(
+            &source,
+            format!("#[adze::grammar(\"counts\")]\nmod grammar {{\n#[adze::language]\n{item}\n}}"),
+        )
+        .unwrap();
+        cargo_bin_cmd!("adze")
+            .current_dir(dir.path())
+            .args(["check", "grammar.rs"])
+            .assert()
+    };
+    let digits = "pattern = \"[0-9]+\"";
+    let plain = "transform = |v| v.parse().unwrap()";
+    let checked = "try_transform = |v| v.parse()";
+    let field = |attrs: &str| format!("struct Count {{ {attrs} value: u16 }}");
+    let leaf = |params: &str| field(&format!("#[adze::leaf({params})]"));
+    let skip = |skip: &str| {
+        field(&format!(
+            "{skip} seen: bool, #[adze::leaf({digits}, {checked})]"
+        ))
+    };
+
+    for valid in [
+        leaf(&format!("{digits}, {plain}")),
+        leaf(&format!("{digits}, {checked}")),
+        leaf(&format!("text = \"1\", {digits}, {plain}")),
+        skip("#[adze::skip(false)]"),
+        format!("struct Count<T = u8> {{ #[adze::leaf({digits}, {plain})] value: T }}"),
+    ] {
+        check(&valid).success();
+    }
+
+    // The location is that of the text after the `>>` marker.
+    for (marked, owner, reason) in [
+        (
+            leaf(&format!("{digits}, >>pattern = \"x\", {plain}")),
+            "`Count`, field `value`",
+            "duplicate `#[adze::leaf]` parameter `pattern`",
+        ),
+        (
+            leaf(&format!("{digits}, {plain}, >>{plain}")),
+            "`Count`, field `value`",
+            "duplicate `#[adze::leaf]` parameter `transform`",
+        ),
+        (
+            leaf(&format!(
+                "{digits}, {plain}, try_transform = >>|v| v.parse()"
+            )),
+            "`Count`, field `value`",
+            "cannot specify both `transform` and `try_transform`",
+        ),
+        (
+            field(&format!("#[adze::leaf({digits})] >>#[adze::leaf({plain})]")),
+            "`Count`, field `value`",
+            "duplicate `#[adze::leaf]` attribute",
+        ),
+        (
+            "enum Count { #[adze::leaf(text = \"a\")] A(>>#[adze::leaf(text = \"a\")] ()) }".into(),
+            "`Count::A`",
+            "duplicate `#[adze::leaf]` on the field of variant `A`",
+        ),
+        (
+            "enum Count { #[adze::leaf(text = \"a\", >>text = \"b\")] A }".into(),
+            "`Count::A`",
+            "duplicate `#[adze::leaf]` parameter `text`",
+        ),
+        (
+            format!("#[adze::leaf(>>txt = \"a\")] struct Count(#[adze::leaf({digits})] String);"),
+            "`Count`",
+            "unknown #[adze::leaf] parameter `txt`",
+        ),
+        (
+            skip("#[>>adze::skip]"),
+            "`Count`, field `seen`",
+            "invalid #[adze::skip]",
+        ),
+        (
+            skip("#[adze::skip(true, >>false)]").replace(", >>", ">>, "),
+            "`Count`, field `seen`",
+            "Give one value for the field, such as `#[adze::skip(false)]`",
+        ),
+        (
+            format!("struct Count<>>T> {{ #[adze::leaf({digits}, {plain})] value: T }}"),
+            "`Count`",
+            "grammar type `Count` cannot have generic parameters",
+        ),
+        (
+            format!("struct Count<>>'a> {{ #[adze::leaf({digits})] value: &'a str }}"),
+            "`Count`",
+            "grammar type `Count` cannot have generic parameters",
+        ),
+    ] {
+        let (before, _) = marked.split_once(">>").unwrap();
+        let column = before.rsplit('\n').next().unwrap().len() + 1;
+        let failed = check(&marked.replacen(">>", "", 1)).failure();
+        let stderr = String::from_utf8_lossy(&failed.get_output().stderr);
+        for message in [&format!("grammar.rs:4:{column}: "), owner, reason] {
+            assert!(
+                stderr.contains(message),
+                "missing {message:?} for {marked}: {stderr}"
+            );
+        }
+        assert_eq!(stderr.matches(reason).count(), 1, "{stderr}");
+    }
+}

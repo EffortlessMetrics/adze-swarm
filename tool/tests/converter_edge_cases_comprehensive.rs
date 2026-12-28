@@ -267,7 +267,7 @@ fn struct_with_skip_field() {
             pub struct Root {
                 #[adze::leaf(pattern = r"\d+")]
                 value: i32,
-                #[adze::skip]
+                #[adze::skip(())]
                 _ignored: (),
             }
         }
@@ -590,9 +590,9 @@ fn struct_with_all_fields_skipped_errors() {
         mod grammar {
             #[adze::language]
             pub struct Root {
-                #[adze::skip]
+                #[adze::skip(())]
                 _a: (),
-                #[adze::skip]
+                #[adze::skip(())]
                 _b: (),
             }
         }

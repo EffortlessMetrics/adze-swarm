@@ -311,6 +311,10 @@ adze check src/lib.rs
 adze check src/grammar.rs
 ```
 
+The command finds the grammar mistakes that stop a Cargo build. It doesn't
+check Rust types and names, such as the type that a `transform` returns. Run
+`cargo build` for those.
+
 For a Rust syntax error, follow the first file, line and column to the source
 that needs fixing. The numbers start at one. When an imported file fails,
 the next line points to the module declaration. For instance, a missing
