@@ -82,8 +82,36 @@ fn token_wrapper_sets_lexical_priority() {
         .map(|(id, _)| *id)
         .expect("if token");
     let meta = grammar.lexical_metadata_for(if_token);
-    // One more than a pattern in `token(...)`, so that the text wins a tie.
-    assert_eq!(meta.lexical_priority, TOKEN_WRAPPER_PRIORITY + 1);
+    // A text adds two, as in Tree-sitter.
+    assert_eq!(meta.lexical_priority, TOKEN_WRAPPER_PRIORITY + 2);
+}
+
+#[test]
+fn a_plain_text_wins_over_a_pattern_in_token() {
+    let mut grammar_js = GrammarJs::new("token_tie".to_string());
+    let members = vec![
+        Rule::Token {
+            content: Box::new(Rule::Pattern {
+                value: "[a-z]+".to_string(),
+            }),
+        },
+        Rule::String {
+            value: "if".to_string(),
+        },
+    ];
+    grammar_js
+        .rules
+        .insert("start".to_string(), Rule::Choice { members });
+    let grammar = convert(grammar_js);
+    let priority = |text: bool| {
+        let (id, _) = grammar
+            .tokens
+            .iter()
+            .find(|(_, token)| matches!(token.pattern, adze_ir::TokenPattern::String(_)) == text)
+            .unwrap();
+        grammar.lexical_metadata_for(*id).lexical_priority
+    };
+    assert!(priority(true) > priority(false));
 }
 
 #[test]

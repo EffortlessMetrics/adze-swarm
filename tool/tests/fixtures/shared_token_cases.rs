@@ -85,8 +85,42 @@ mod long_prefix {
     }
 }
 
+// The header uses `[a-z]+` before the tail uses `[a-c]+`.
+#[adze::grammar("first_use")]
+mod first_use {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub struct Line {
+        #[adze::leaf(pattern = "[a-z]+")]
+        _header: (),
+        #[adze::leaf(text = ":")]
+        _colon: (),
+        pub tail: Tail,
+    }
+
+    #[derive(Debug, PartialEq)]
+    pub enum Tail {
+        Short(
+            #[adze::leaf(pattern = "[a-c]+")] (),
+            #[adze::leaf(text = "!")] (),
+        ),
+        Long(
+            #[adze::leaf(pattern = "[a-z]+")] (),
+            #[adze::leaf(text = "?")] (),
+        ),
+    }
+}
+
 #[cfg(test)]
 mod shared_token_tests {
+    #[test]
+    fn the_pattern_used_first_wins_a_tie_on_every_backend() {
+        use super::first_use::{Tail, parse};
+        assert_eq!(parse("ab:cd?").unwrap().tail, Tail::Long((), ()));
+        assert_eq!(parse("ab:ab?").unwrap().tail, Tail::Long((), ()));
+        assert!(parse("ab:ab!").is_err());
+    }
+
     #[test]
     fn a_type_in_the_deciding_slot_keeps_its_siblings_apart() {
         use super::typed_slot::{Pick, Tail, parse};

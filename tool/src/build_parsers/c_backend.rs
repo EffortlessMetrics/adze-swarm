@@ -82,6 +82,8 @@ fn share_equal_tokens(grammar: &mut Value) {
     let Some(rules) = grammar.get_mut("rules").and_then(Value::as_object_mut) else {
         return;
     };
+    // The first rule is the start rule.
+    fixed.extend(rules.keys().next().cloned());
     for extra in &extras {
         fixed.extend(names(rules.get(extra)));
     }
@@ -97,7 +99,7 @@ fn share_equal_tokens(grammar: &mut Value) {
             groups.entry(matcher.to_string()).or_default().push(name);
         }
     }
-    let mut aliases = HashMap::new();
+    let mut matchers = HashMap::new();
     for (_, group) in groups
         .into_iter()
         .filter(|(matcher, _)| uses.get(matcher).is_some_and(|count| *count > 1))
@@ -109,15 +111,21 @@ fn share_equal_tokens(grammar: &mut Value) {
                 None => rules.get(name).cloned(),
             };
             let Some(content) = content else { continue };
-            let alias = serde_json::json!({
-                "type": "ALIAS", "named": true, "value": name, "content": content,
-            });
-            aliases.insert(name.clone(), alias);
+            // A hidden rule leaves only its token in the tree, so an alias
+            // would add a node. The keyword rule is visible and needs one.
+            let matcher = if name.starts_with('_') && keyword.is_none() {
+                content
+            } else {
+                serde_json::json!({
+                    "type": "ALIAS", "named": true, "value": name, "content": content,
+                })
+            };
+            matchers.insert(name.clone(), matcher);
         }
     }
-    rules.retain(|name, _| !aliases.contains_key(name));
+    rules.retain(|name, _| !matchers.contains_key(name));
     for rule in rules.values_mut() {
-        replace_symbols(rule, &aliases);
+        replace_symbols(rule, &matchers);
     }
 }
 
@@ -386,6 +394,32 @@ mod tests {
         assert_eq!(
             *content(1),
             serde_json::json!({"type": "SYMBOL", "name": "B"})
+        );
+    }
+
+    #[test]
+    fn a_start_rule_and_a_hidden_rule_add_no_alias() {
+        let ok = serde_json::json!({"type": "STRING", "value": "ok"});
+        let symbol = |name: &str| serde_json::json!({"type": "SYMBOL", "name": name});
+        // Both rules hold the same text, and nothing uses the second one.
+        let mut start = serde_json::json!({
+            "rules": {"source_file": ok, "Other": ok},
+            "wrapper_token_relations": {"source_file": "ok", "Other": "ok"},
+        });
+        share_equal_tokens(&mut start);
+        assert_eq!(start["rules"]["source_file"], ok);
+
+        let mut hidden = serde_json::json!({
+            "rules": {
+                "source_file": {"type": "SEQ", "members": [symbol("_Pair_a"), symbol("_Pair_b")]},
+                "_Pair_a": ok, "_Pair_b": ok,
+            },
+            "wrapper_token_relations": {"_Pair_a": "ok", "_Pair_b": "ok"},
+        });
+        share_equal_tokens(&mut hidden);
+        assert_eq!(
+            hidden["rules"],
+            serde_json::json!({"source_file": {"type": "SEQ", "members": [ok, ok]}})
         );
     }
 

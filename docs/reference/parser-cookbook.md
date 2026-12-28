@@ -147,7 +147,7 @@ When identifiers and keywords overlap, the lexer chooses the longest match
 among tokens allowed at the current position. Lexical priority breaks
 equal-length ties. A text such as `if` then wins over a pattern such as
 `[a-z]+`, wherever each is declared, as in Tree-sitter. Between two patterns
-the one used first wins. To keep a keyword from
+the one that the grammar uses first wins, as on the C backends. To keep a keyword from
 splitting a longer word even where an identifier cannot be shifted, mark the
 identifier leaf with `#[adze::word]`. In the
 [words grammar](../../example/src/words.rs), this field follows a literal

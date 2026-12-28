@@ -1397,11 +1397,11 @@ impl GrammarJsConverter {
     }
 }
 
-/// A text wins over a pattern that matches the same length, as in Tree-sitter
-/// and in imported grammars. A shared pattern has the position of its first
+/// A text wins over a pattern that matches the same length, also over one in
+/// `token(...)`, as in Tree-sitter and in imported grammars. A shared pattern has the position of its first
 /// use, so declaration order alone could read a keyword as a name.
 fn literal_metadata(mut metadata: LexicalMetadata) -> LexicalMetadata {
-    metadata.lexical_priority += 1;
+    metadata.lexical_priority += TOKEN_WRAPPER_PRIORITY + 1;
     metadata
 }
 

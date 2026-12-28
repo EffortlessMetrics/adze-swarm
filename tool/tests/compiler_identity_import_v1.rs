@@ -4,8 +4,8 @@ use adze_ir::{Symbol, TokenPattern};
 use adze_tool::grammar_js::{GrammarJsConverter, GrammarJsParserV3, from_json};
 use serde_json::json;
 
-/// A text wins a tie with a pattern of the same length.
-const TEXT_PRIORITY: i16 = 1;
+/// A text wins a tie with a pattern of the same length, also in `token(...)`.
+const TEXT_PRIORITY: i16 = 2;
 
 #[test]
 fn imported_json_without_start_symbol_uses_first_rule_in_ir() {

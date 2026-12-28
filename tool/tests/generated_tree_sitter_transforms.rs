@@ -146,7 +146,7 @@ cc = "1"
         assert!(output.status.success(), "{backend}: {stdout}\n{stderr}");
         assert!(
             stdout.contains(
-                "test result: ok. 50 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
+                "test result: ok. 51 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
             ),
             "{backend}: {stdout}"
         );
@@ -228,6 +228,7 @@ cc = "1"
             [
                 "a_type_in_the_deciding_slot_keeps_its_siblings_apart",
                 "the_keyword_pattern_can_lead_other_variants",
+                "the_pattern_used_first_wins_a_tie_on_every_backend",
                 "two_equal_tokens_can_precede_the_deciding_one",
             ]
             .map(|case| format!("shared_token_tests::{case}")),
