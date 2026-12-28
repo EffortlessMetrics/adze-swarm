@@ -327,10 +327,17 @@ for publication and install verification.
   valid input when a sibling of the same length has that token (#864).
 - An enum variant that holds only a `Vec` or `Option` no longer stops the build
   (#864).
+- An enum variant whose only field is named and optional, such as
+  `Words { words: Option<Vec<String>> }`, is accepted when the field is absent.
+  The same goes for a list with optional elements. Such a variant now has its
+  own node in the tree (#864).
 - C backends: fields with raw names compile, and a variant with one named
   one-token field is recognised (#864).
 - With `glr`, comments that an external scanner reads are in the tree, and a
   comment after an empty scanner token comes after it (#931).
+- With `glr`, a comment in the tree of an imported grammar no longer shows an
+  alias that another form of the same rule gives to the child at its place
+  (#876).
 - `adze check` refuses repeated or conflicting `#[adze::leaf]` parameters,
   `#[adze::skip]` without a value and generic grammar types. It used to call them
   valid, and `cargo build` failed (#1130).

@@ -114,8 +114,8 @@ source. The crate builder checks each grammar before replacing any parser.
 Word-token metadata controls keyword handling and cannot extend a class.
 
 Remove `^`, `$` and `\b` from a token and express the boundary in the
-grammar, or mark the identifier leaf with `#[adze::word]` for keyword
-boundaries. A pattern whose automaton exceeds 4,096 states is also
+grammar, or mark the identifier leaf with `#[adze::word]` for the boundaries of
+`text` keywords. A pattern whose automaton exceeds 4,096 states is also
 refused. Simplify it or split it into several tokens joined by grammar
 rules. Use `text = "+"` for a literal plus. For whitespace, `\s`
 matches one character and `\s+` matches a run. A token such as `\s*` can

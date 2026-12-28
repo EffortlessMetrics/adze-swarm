@@ -18,6 +18,10 @@ elements from a delimited `Vec<Option<T>>`. With a comma as the delimiter,
 gives three, with `None` in the middle. Use the pure-Rust parser when the
 position of an element matters, as in a table row.
 
+The pure-Rust parser refuses a delimited `Vec<Option<T>>` whose first element is
+absent, such as `,1`. It also refuses a `Vec` without a delimiter when its
+elements can be empty, as in `Vec<Option<T>>`.
+
 Core `ParseTable` serialization in `adze-glr-core` is **Stable**. Runtime
 tree projections and CLI output have separate formats. With the runtime
 `serialization` feature, use `SExpr::to_canonical_sexpr()` for values you

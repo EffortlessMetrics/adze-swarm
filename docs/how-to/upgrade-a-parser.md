@@ -183,6 +183,11 @@ node, `Item_Pair`, and the `inner` field belongs to that node. Change a query
 like `(Item inner: (Pair) @p)` to `(Item_Pair inner: (Pair) @p)`. The typed
 value keeps its shape. Converting it used to fail.
 
+The same applies when that field is an optional token, an optional list of
+tokens or a list with optional elements, as in
+`Words { words: Option<Vec<String>> }`. Such a variant used to be refused when
+the field was absent.
+
 #### Queries on lists, renamed nodes and quoted tokens
 
 Queries now see the same nodes as in Tree-sitter:

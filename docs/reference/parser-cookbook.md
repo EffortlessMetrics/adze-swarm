@@ -165,6 +165,14 @@ produce several diagnostics. See
 [the generated parser tests](../../runtime/tests/generated_lexer_contract.rs)
 for diagnostic spans and both parser routes.
 
+`#[adze::word]` protects only keywords written as a `text` leaf. A keyword
+written as a pattern, such as `(?i)in` for any letter case, also matches the
+start of a longer word where no identifier is allowed: `x INSERT` can then be
+read as `x IN SERT`. If such input must be refused, list the accepted
+spellings as `text` leaves, for example the enum variants `in` and `IN`.
+Declare keywords before the identifier pattern. Otherwise the identifier wins
+every tie, and the keyword is never read where both are allowed.
+
 For a keyword boundary, an identifier can rule out a literal as soon as
 the match is longer. A word pattern with a required suffix may need to
 scan the rest of the input. For example, `[0-9]+\.[0-9]+` must reach a dot
