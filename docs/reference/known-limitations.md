@@ -12,6 +12,12 @@ from supported generated pure-Rust grammars. The [arithmetic starter](../tutoria
 shows multiplication binding more tightly than addition. Check the exact
 tree for your own expression grammar before relying on its precedence.
 
+The `tree-sitter-standard` and `tree-sitter-c2rust` features drop empty
+elements from a delimited `Vec<Option<T>>`. With a comma as the delimiter,
+`A , , B` gives two elements there, without an error. The pure-Rust parser
+gives three, with `None` in the middle. Use the pure-Rust parser when the
+position of an element matters, as in a table row.
+
 Core `ParseTable` serialization in `adze-glr-core` is **Stable**. Runtime
 tree projections and CLI output have separate formats. With the runtime
 `serialization` feature, use `SExpr::to_canonical_sexpr()` for values you
