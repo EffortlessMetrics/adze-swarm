@@ -837,11 +837,13 @@ fn direct_bindings_match(
 ///
 /// Match each position against the recorded alternative. A hidden supertype
 /// can be replaced by its proven concrete child, including inside the
-/// single explicitly recorded transparent wrapper.
+/// single explicitly recorded transparent wrapper. With `elided`, a slot without
+/// a field also accepts the symbol inside its optional helper.
 fn alternative_matches(
     alternative: &OwnerAlternative,
     children: &[AdzeNode<'_>],
     programs: &Programs<'_>,
+    elided: bool,
 ) -> bool {
     alternative.rhs.len() == children.len()
         && alternative
@@ -865,7 +867,36 @@ fn alternative_matches(
                                             .is_some_and(|rule| rule.rhs == [field.target])
                                 }))
                     })
+                    || (elided
+                        && alternative
+                            .fields
+                            .iter()
+                            .all(|field| field.position != position)
+                        && optional_helper_holds(programs, *expected, child.grammar_id()))
             })
+}
+
+/// Whether `helper` is declared as either empty or exactly `actual`.
+fn optional_helper_holds(
+    programs: &Programs<'_>,
+    helper: adze_ir::SymbolId,
+    actual: adze_ir::SymbolId,
+) -> bool {
+    let Some([first, second]) = programs
+        .owners
+        .get(&helper)
+        .map(|owner| owner.alternatives.as_slice())
+    else {
+        return false;
+    };
+    [(first, second), (second, first)]
+        .into_iter()
+        .any(|(present, empty)| {
+            present.rhs == [actual]
+                && empty.rhs.is_empty()
+                && present.fields.is_empty()
+                && empty.fields.is_empty()
+        })
 }
 
 /// Select the single alternative matching the selected children.
@@ -878,10 +909,16 @@ fn alternative_for<'projection, 'doc>(
     programs: &Programs<'_>,
     source: FieldSource,
 ) -> Option<&'projection OwnerAlternative> {
+    // An alternative that names these exact children wins over one that only
+    // reaches them through an omitted optional helper.
+    let elided = !owner
+        .alternatives
+        .iter()
+        .any(|rule| alternative_matches(rule, children, programs, false));
     let mut matching = owner
         .alternatives
         .iter()
-        .filter(|rule| alternative_matches(rule, children, programs));
+        .filter(|rule| alternative_matches(rule, children, programs, elided));
     let first = matching.next()?;
     let Some(second) = matching.next() else {
         return Some(first);
@@ -1012,7 +1049,7 @@ fn project_owner(
             }
         }
         validate_observed_fields(document, id, &fields, programs, source)?;
-        if !alternative_matches(alternative, &children, programs)
+        if !alternative_matches(alternative, &children, programs, true)
             || !direct_bindings_match(alternative, &children, programs)
         {
             return Err(incomplete());
@@ -1025,7 +1062,7 @@ fn project_owner(
             carriers,
         });
     }
-    if !alternative_matches(alternative, &children, programs) {
+    if !alternative_matches(alternative, &children, programs, true) {
         return Err(incomplete());
     }
     // Optional and repeat occurrences can be represented by an untagged

@@ -7,7 +7,8 @@
 use super::source_nodes::{SourceNode, SourceNodes};
 use super::*;
 use crate::generated_schema::{
-    GeneratedFieldOccurrence, GeneratedFieldProjectionV1, GeneratedOwnerProjection, GeneratedVector,
+    GeneratedFieldOccurrence, GeneratedFieldProjectionV1, GeneratedOwnerAlternative,
+    GeneratedOwnerProjection, GeneratedVector,
 };
 use adze_tablegen::field_projection::OwnerAlternative;
 
@@ -148,6 +149,25 @@ fn elided_child(
         )
 }
 
+/// Whether `helper` is declared as either empty or exactly `actual`.
+fn optional_helper_holds(
+    programs: &BTreeMap<u16, &GeneratedOwnerProjection>,
+    helper: u16,
+    actual: u16,
+) -> bool {
+    let Some([first, second]) = programs.get(&helper).map(|owner| owner.alternatives) else {
+        return false;
+    };
+    [(first, second), (second, first)]
+        .into_iter()
+        .any(|(present, empty)| {
+            present.rhs == [actual]
+                && empty.rhs.is_empty()
+                && present.fields.is_empty()
+                && empty.fields.is_empty()
+        })
+}
+
 fn promote(
     nodes: &mut SourceNodes<'_>,
     row: usize,
@@ -163,18 +183,28 @@ fn promote(
         .filter_map(|(index, &child)| Some((index, child, nodes.node(child)?)))
         .filter(|(_, _, child)| !extra(language, child))
         .collect();
-    let mut matches = owner.alternatives.iter().enumerate().filter(|(_, rule)| {
+    let describes = |rule: &GeneratedOwnerAlternative, elided: bool| {
         rule.rhs.len() == children.len()
             && rule.rhs.iter().zip(&children).enumerate().all(
                 |(slot, (expected, (_, _, child)))| {
-                    child.symbol_id.0 == *expected
-                        || rule.fields.iter().any(|field| {
-                            field.position == slot
-                                && elided_child(field, *expected, child.symbol_id.0, programs)
-                        })
+                    let mut fields = rule.fields.iter().filter(|field| field.position == slot);
+                    let actual = child.symbol_id.0;
+                    actual == *expected
+                        || (elided
+                            && fields.clone().next().is_none()
+                            && optional_helper_holds(programs, *expected, actual))
+                        || fields.any(|field| elided_child(field, *expected, actual, programs))
                 },
             )
-    });
+    };
+    // An exact alternative wins over one that only matches through an omitted
+    // optional helper, as in `alternative_for`.
+    let elided = !owner.alternatives.iter().any(|rule| describes(rule, false));
+    let mut matches = owner
+        .alternatives
+        .iter()
+        .enumerate()
+        .filter(|(_, rule)| describes(rule, elided));
     let (ordinal, rule) = matches.next()?;
     if matches.next().is_some() {
         return None;
@@ -360,7 +390,7 @@ fn steps(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::generated_schema::{GeneratedOwnerAlternative, GeneratedTransparentCarrier};
+    use crate::generated_schema::GeneratedTransparentCarrier;
 
     #[test]
     fn vector_sibling_needs_a_single_declared_unary_elision() {

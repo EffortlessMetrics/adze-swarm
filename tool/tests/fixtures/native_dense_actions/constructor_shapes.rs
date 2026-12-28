@@ -602,3 +602,90 @@ fn a_list_ends_with_its_last_element_or_separator() {
         }
     }
 }
+
+#[adze::grammar("unlabelled_lists")]
+mod unlabelled_lists {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub enum Item {
+        Named {
+            #[adze::leaf(text = "n")]
+            name: (),
+            #[adze::leaf(text = ";")]
+            end: (),
+        },
+        Plain(
+            #[adze::leaf(text = "p")] (),
+            Vec<Word>,
+            #[adze::leaf(text = ";")] (),
+        ),
+        Delimited(
+            #[adze::leaf(text = "d")] (),
+            #[adze::delimited(#[adze::leaf(text = ",")] ())] Vec<Word>,
+            #[adze::leaf(text = ";")] (),
+        ),
+        Both(
+            #[adze::leaf(text = "b")] (),
+            #[adze::field("words")] Vec<Word>,
+            #[adze::leaf(text = ":")] (),
+            Vec<Word>,
+            #[adze::leaf(text = ";")] (),
+        ),
+    }
+
+    #[derive(Debug, PartialEq)]
+    pub struct Word(#[adze::leaf(pattern = "[A-Z]", transform = |v| v.to_string())] pub String);
+
+    #[adze::extra]
+    struct Space {
+        #[adze::leaf(pattern = " +")]
+        _space: (),
+    }
+}
+
+// The generated handle checks the fields of its node, also when the selected
+// variant declares none.
+#[test]
+fn a_list_without_a_label_leaves_the_node_usable() {
+    use unlabelled_lists::Item::{self, *};
+    let words = |text: &str| {
+        text.chars()
+            .map(|letter| unlabelled_lists::Word(letter.into()))
+            .collect::<Vec<_>>()
+    };
+    let named = Named { name: (), end: () };
+    for (source, expected, labelled) in [
+        ("n ;", named, 0),
+        ("p ;", Plain((), words(""), ()), 0),
+        ("p A ;", Plain((), words("A"), ()), 0),
+        ("p A B ;", Plain((), words("AB"), ()), 0),
+        ("d ;", Delimited((), words(""), ()), 0),
+        ("d A ;", Delimited((), words("A"), ()), 0),
+        ("d A , B ;", Delimited((), words("AB"), ()), 0),
+        ("b : ;", Both((), words(""), (), words(""), ()), 0),
+        ("b : A ;", Both((), words(""), (), words("A"), ()), 0),
+        ("b A : ;", Both((), words("A"), (), words(""), ()), 1),
+        ("b A B : C D ;", Both((), words("AB"), (), words("CD"), ()), 2),
+    ] {
+        assert_eq!(unlabelled_lists::parse(source).unwrap(), expected);
+        let document = unlabelled_lists::parse_document(source).unwrap();
+        assert_eq!(document.ast::<Item>().unwrap(), expected, "{source}");
+        let mut owner = document.tree().root();
+        while owner.kind_name() != Some("Item") {
+            owner = owner.child(0).unwrap();
+        }
+        assert_eq!(
+            document.validate_fields_strict_at(owner.node_id()),
+            Ok(()),
+            "{source}"
+        );
+        let view = document
+            .field_projection_view(owner.node_id(), &["words"])
+            .unwrap();
+        assert_eq!(view.nodes("words").count(), labelled, "{source}");
+        assert!(
+            unlabelled_lists::syntax::Item::cast(&document, owner.node_id()).is_some(),
+            "{source}"
+        );
+    }
+}

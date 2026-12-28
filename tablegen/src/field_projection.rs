@@ -805,7 +805,70 @@ pub fn for_grammar(grammar: &Grammar) -> Vec<OwnerProjection> {
                     .is_none_or(|transition| direct_helpers.contains(&transition.helper))
             })
     });
+    let helpers = unfielded_optional_helpers(grammar, &owners);
+    owners.extend(helpers);
     owners
+}
+
+/// Programs of the optional helpers that stand in an unfielded slot.
+///
+/// A field records its own optional helper. A slot without a field has no such
+/// record, yet a native tree can hold the present symbol there instead of the
+/// helper. The helper's two rules tell the runtime which symbol that is.
+fn unfielded_optional_helpers(
+    grammar: &Grammar,
+    owners: &[OwnerProjection],
+) -> Vec<OwnerProjection> {
+    let slots: std::collections::BTreeSet<_> = owners
+        .iter()
+        .flat_map(|owner| &owner.alternatives)
+        .flat_map(|rule| {
+            rule.rhs
+                .iter()
+                .enumerate()
+                .filter(|(position, _)| rule.fields.iter().all(|field| field.position != *position))
+        })
+        .map(|(_, symbol)| *symbol)
+        .collect();
+    slots
+        .into_iter()
+        .filter_map(|helper| {
+            let origin = grammar.optional_origins.get(&helper)?;
+            let present = leaf(&origin.present)?;
+            let rules = grammar.rules.get(&helper)?;
+            let declared = |index: usize, rhs: &[Symbol]| {
+                rules
+                    .get(index)
+                    .is_some_and(|rule| rule.fields.is_empty() && rule.rhs == rhs)
+            };
+            let empty = declared(origin.empty_alternative, &[])
+                || declared(origin.empty_alternative, &[Symbol::Epsilon]);
+            if rules.len() != 2
+                || !empty
+                || !declared(
+                    origin.present_alternative,
+                    std::slice::from_ref(&origin.present),
+                )
+            {
+                return None;
+            }
+            let mut alternatives = vec![
+                OwnerAlternative {
+                    rhs: Vec::new(),
+                    fields: Vec::new(),
+                };
+                2
+            ];
+            alternatives
+                .get_mut(origin.present_alternative)?
+                .rhs
+                .push(present);
+            Some(OwnerProjection {
+                owner: helper,
+                alternatives,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

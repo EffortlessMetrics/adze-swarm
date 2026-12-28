@@ -128,6 +128,12 @@ or ambiguous match gives `Incomplete`. An owner without a usable program gives
 helper and slot explicitly. An arbitrary search through descendants could
 select a sibling with the same field name.
 
+A slot without a field can hold an optional helper, for example the list in
+the tuple variant `Items((), Vec<Word>, ())`. The projection then also lists the
+helper's own two rules, one empty and one with the present symbol. The
+tree can hold that symbol in place of the helper. The runtime accepts this
+only when no alternative matches the children exactly.
+
 ## Fields declared through hidden supertypes
 
 For a field such as `part: _value` with `_value → number | name`, the
