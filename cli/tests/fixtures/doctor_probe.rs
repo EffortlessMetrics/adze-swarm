@@ -93,7 +93,14 @@ fn main() {
     }
     assert_eq!(env::args().skip(1).collect::<Vec<_>>(), ["--version"]);
     match mode {
-        "# good" | "# no-linker" | "# broken-linker" | "# unstartable-linker" | "# no-std" | "# held" | "# timeout" | "# silent" => {}
+        "# good"
+        | "# no-linker"
+        | "# broken-linker"
+        | "# unstartable-linker"
+        | "# no-std"
+        | "# held"
+        | "# timeout"
+        | "# silent" => {}
         // Stand in for a rustup proxy: the inherited override wins over the
         // project's own selection, which is the final 1.95.0 line.
         "# override" => match env::var("RUSTUP_TOOLCHAIN").as_deref() {
