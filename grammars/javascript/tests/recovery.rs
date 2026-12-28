@@ -61,11 +61,20 @@ fn test_a_stray_token_does_not_swallow_the_rest_of_the_file() {
 /// A quote pairs up with the next one, which may be lines away.
 #[test]
 fn test_a_missing_quote_does_not_take_the_next_lines() {
-    let source = "f(one');\nlet b = 'two';\nlet c = 3;\n";
-    let found = errors(source);
-    assert!(found.iter().all(|span| span.end <= 8), "{found:?}");
-    let document = parse_document(source).expect("document");
-    assert!(keeps(document.tree().root(), 24..33), "let c is kept");
+    for line_break in ["\n", "\r\n", "\r"] {
+        let source = "f(one');\nlet b = 'two';\nlet c = 3;\n".replace('\n', line_break);
+        let found = errors(&source);
+        assert!(
+            found.iter().all(|span| span.end <= 8),
+            "{source:?}: {found:?}"
+        );
+        let start = source.find("let c").expect("last statement");
+        let document = parse_document(&source).expect("document");
+        assert!(
+            keeps(document.tree().root(), start..start + 9),
+            "{source:?}"
+        );
+    }
 }
 
 /// The scanner can add a semicolon anywhere, and it has no text. Counting it

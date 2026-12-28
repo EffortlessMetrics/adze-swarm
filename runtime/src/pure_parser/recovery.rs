@@ -238,7 +238,12 @@ impl Parser {
         let text = lexer.input.get(position..position + token.length);
         let text = text.unwrap_or_default();
         // A quote left out or written twice pairs up with one on a later line.
-        if !token.is_extra && text.trim_ascii().contains(&b'\n') {
+        if !token.is_extra
+            && text
+                .trim_ascii()
+                .iter()
+                .any(|byte| matches!(byte, b'\n' | b'\r'))
+        {
             return true;
         }
         let sample = free_text_sample(text);
@@ -444,7 +449,10 @@ impl Parser {
             // Leaving out several tokens and then adding one is done in steps,
             // the first of which leaves out this token.
             let filled = skipped + INSERTION_COST;
+            // An added symbol that lets the parser read beyond this token keeps
+            // more, as when two statements in a row lack their `;`.
             if skipped > 0
+                && insert.0 < 2
                 && resume < self.source_len()
                 && least.is_none_or(|(cost, ..)| filled < cost)
                 && expected.iter().any(|&symbol| {

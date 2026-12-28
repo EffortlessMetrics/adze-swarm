@@ -136,6 +136,20 @@ fn separate_mistakes_are_reported_separately_and_in_order() {
 }
 
 #[test]
+fn missing_separators_in_a_row_are_reported_separately() {
+    let source = "print 1 print 2 print 3;";
+    let after_value: &[&str] = &["+", ";"];
+    let document = check(
+        source,
+        &[
+            (8..13, "print", after_value),
+            (16..21, "print", after_value),
+        ],
+    );
+    assert_eq!(intact(&document, source).last(), Some(&"print 3;"));
+}
+
+#[test]
 fn unfinished_input_keeps_what_came_before() {
     for (source, choices) in [
         ("let a = 1; print 2", &["+", ";"][..]),
