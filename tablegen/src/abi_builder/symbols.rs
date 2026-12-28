@@ -84,13 +84,8 @@ impl<'a> AbiLanguageBuilder<'a> {
             .collect()
     }
     /// Generate primary state IDs
-    pub(super) fn generate_primary_state_ids(&self) -> Vec<TokenStream> {
-        (0..=u16::MAX)
-            .take(self.parse_table.state_count)
-            .map(|i| {
-                quote! { #i }
-            })
-            .collect()
+    pub(super) fn generate_primary_state_ids(&self) -> Vec<u16> {
+        (0..=u16::MAX).take(self.parse_table.state_count).collect()
     }
     /// Generate variant to symbol ID mapping for Extract trait
     pub(super) fn generate_variant_symbol_map(&self) -> crate::Result<TokenStream> {

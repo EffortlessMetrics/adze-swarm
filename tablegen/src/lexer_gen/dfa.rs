@@ -215,21 +215,18 @@ impl DfaPattern {
             .iter()
             .map(|class| Literal::u8_unsuffixed(*class));
         let transition_count = self.transitions.len();
-        let transitions = self
-            .transitions
-            .iter()
-            .map(|state| Literal::u16_unsuffixed(*state));
+        let transitions = crate::packed::u16_array_of(&self.transitions, Literal::u16_unsuffixed);
         let state_count = self.matched.len();
-        let matched = &self.matched;
-        let matched_at_end = &self.matched_at_end;
+        let matched = crate::packed::bool_array(&self.matched);
+        let matched_at_end = crate::packed::bool_array(&self.matched_at_end);
         let start = usize::from(self.start);
         quote! {
             /// SAFETY: `lexer` is valid and its backing view matches `LexerBackingView`.
             unsafe fn #name(lexer: *mut adze::lex::TsLexer) -> Option<usize> {
                 static CLASSES: [u8; 256] = [#(#classes),*];
-                static TRANSITIONS: [u16; #transition_count] = [#(#transitions),*];
-                static MATCHED: [bool; #state_count] = [#(#matched),*];
-                static MATCHED_AT_END: [bool; #state_count] = [#(#matched_at_end),*];
+                static TRANSITIONS: [u16; #transition_count] = #transitions;
+                static MATCHED: [bool; #state_count] = #matched;
+                static MATCHED_AT_END: [bool; #state_count] = #matched_at_end;
                 let remaining = unsafe {
                     (*lexer_view(lexer)).input_len.saturating_sub(lexer_pos(lexer))
                 };
