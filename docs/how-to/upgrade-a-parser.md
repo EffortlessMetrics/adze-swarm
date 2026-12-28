@@ -483,6 +483,21 @@ fixed number.
 overlap, in source order. Where captures nest, the inner one wins. Remove code
 that resolved overlaps itself.
 
+#### Field names of short operators
+
+In a variant with a precedence and named fields, an operator of one or two
+bytes now has its field name in the tree, as longer operators already had.
+`child_by_field_name("op")` finds it, and `NODE_TYPES.json` lists the field.
+Remove code that worked around an empty `op: String`.
+
+#### Text after a complete value
+
+`parse` now returns an error when other text follows a complete value. 0.9.0
+could drop that text and return the value. With an arithmetic grammar, `1 2`
+gave `Number(1)` and `1 + 2 3 + 4` gave the sum of 1 and 2. Both now report the
+extra number. Add such inputs to your tests before you upgrade, because
+tests with only valid input don't show the difference.
+
 ### Upgrading from 0.8.0
 
 The packages on crates.io are version 0.8.0. The other notes in this guide
@@ -500,21 +515,6 @@ compare 0.10.0 with the 0.9.0 source, which was not published there. From
 
 This list comes from comparing the public modules and error types of the
 `adze` package. It is not complete, so let the compiler find the rest.
-
-#### Field names of short operators
-
-In a variant with a precedence and named fields, an operator of one or two
-bytes now has its field name in the tree, as longer operators already had.
-`child_by_field_name("op")` finds it, and `NODE_TYPES.json` lists the field.
-Remove code that worked around an empty `op: String`.
-
-#### Text after a complete value
-
-`parse` now returns an error when other text follows a complete value. 0.9.0
-could drop that text and return the value. With an arithmetic grammar, `1 2`
-gave `Number(1)` and `1 + 2 3 + 4` gave the sum of 1 and 2. Both now report the
-extra number. Add such inputs to your tests before you upgrade, because
-tests with only valid input don't show the difference.
 
 ### `Spanned` comparisons
 
