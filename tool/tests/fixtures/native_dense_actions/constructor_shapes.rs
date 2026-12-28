@@ -714,7 +714,11 @@ fn a_list_without_a_label_leaves_the_node_usable() {
         ("b : ;", Both((), words(""), (), words(""), ()), 0),
         ("b : A ;", Both((), words(""), (), words("A"), ()), 0),
         ("b A : ;", Both((), words("A"), (), words(""), ()), 1),
-        ("b A B : C D ;", Both((), words("AB"), (), words("CD"), ()), 2),
+        (
+            "b A B : C D ;",
+            Both((), words("AB"), (), words("CD"), ()),
+            2,
+        ),
     ] {
         assert_eq!(unlabelled_lists::parse(source).unwrap(), expected);
         let document = unlabelled_lists::parse_document(source).unwrap();
