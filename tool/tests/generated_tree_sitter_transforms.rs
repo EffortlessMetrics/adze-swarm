@@ -93,6 +93,8 @@ cc = "1"
             include_str!("fixtures/field_label_cases.rs"),
             "\n",
             include_str!("fixtures/source_file_root_cases.rs"),
+            "\n",
+            include_str!("fixtures/optional_list_cases.rs"),
             "\ninclude!(\"native.rs\");\n"
         ),
     )?;
@@ -138,7 +140,7 @@ cc = "1"
         assert!(output.status.success(), "{backend}: {stdout}\n{stderr}");
         assert!(
             stdout.contains(
-                "test result: ok. 38 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
+                "test result: ok. 40 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
             ),
             "{backend}: {stdout}"
         );
@@ -193,6 +195,13 @@ cc = "1"
                 "an_enum_named_source_file_keeps_its_variant",
             ]
             .map(|case| format!("source_file_tests::{case}")),
+        )
+        .chain(
+            [
+                "a_struct_keeps_the_elements_of_an_optional_list",
+                "a_variant_keeps_the_elements_of_an_optional_list",
+            ]
+            .map(|case| format!("optional_list_tests::{case}")),
         ) {
             let line = format!("test {case} ... ok");
             assert_eq!(

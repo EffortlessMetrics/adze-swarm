@@ -60,6 +60,11 @@ serde_json = "1"
     )
     .unwrap();
     std::fs::write(
+        dir.join("src/optional_lists.rs"),
+        include_str!("fixtures/optional_list_cases.rs"),
+    )
+    .unwrap();
+    std::fs::write(
         dir.join("src/alternatives.rs"),
         include_str!("fixtures/native_dense_actions/alternatives.rs"),
     )
@@ -116,6 +121,9 @@ serde_json = "1"
             String::from_utf8_lossy(&output.stderr)
         );
         let mut cases = vec![
+            "optional_list_cases::a_document_gives_the_same_optional_lists",
+            "optional_list_cases::optional_list_tests::a_struct_keeps_the_elements_of_an_optional_list",
+            "optional_list_cases::optional_list_tests::a_variant_keeps_the_elements_of_an_optional_list",
             "source_file_root::source_file_tests::a_struct_named_source_file_keeps_its_value",
             "source_file_root::source_file_tests::an_enum_named_source_file_keeps_its_variant",
             "source_file_root::source_file_tests::the_document_gives_the_same_value",

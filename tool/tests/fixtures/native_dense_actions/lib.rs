@@ -9,6 +9,23 @@ mod field_labels {
 mod source_file_root {
     include!("source_file_root.rs");
 }
+mod optional_list_cases {
+    include!("optional_lists.rs");
+
+    #[test]
+    fn a_document_gives_the_same_optional_lists() {
+        for (source, parts) in optional_list_tests::LISTS {
+            let document = optional_lists::parse_document(source).unwrap();
+            let value = document.ast::<optional_lists::Lists>().unwrap();
+            assert_eq!(value, optional_list_tests::lists(parts), "{source}");
+        }
+        for (source, expected) in optional_list_tests::variants() {
+            let document = optional_list_variants::parse_document(source).unwrap();
+            let value = document.ast::<optional_list_variants::Item>().unwrap();
+            assert_eq!(value, expected, "{source}");
+        }
+    }
+}
 mod alternatives {
     include!("alternatives.rs");
 }

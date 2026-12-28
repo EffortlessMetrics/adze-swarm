@@ -332,6 +332,15 @@ conflict. Give both rules a level. See
 A list such as `#[adze::delimited(Comma)]` no longer returns each separator as
 an extra element. Remove code that filtered those elements out.
 
+#### Optional lists
+
+With the `glr` feature, an `Option<Vec<T>>` field used to be `None` even when
+the input had elements. It now holds them. An absent list is `None`, and a
+present one has at least one element. `NODE_TYPES.json`, the generated
+accessors and document fields now describe such a field as several `T` nodes,
+like a plain `Vec<T>`. Before, they named one helper node that ends in
+`_vec_contents`. Update code that looked for that node.
+
 #### Stopping a `TreeWalker`
 
 `VisitorAction::Stop` now ends the walk. It used to skip only the current
