@@ -504,6 +504,9 @@ fn test_check_refuses_declarations_that_the_grammar_macro_refuses() {
         leaf(&format!("{digits}, {checked}")),
         leaf(&format!("text = \"1\", {digits}, {plain}")),
         skip("#[adze::skip(false)]"),
+        skip(&format!(
+            "#[adze::skip(false)] #[adze::leaf({plain}, {checked})]"
+        )),
         format!("struct Count<T = u8> {{ #[adze::leaf({digits}, {plain})] value: T }}"),
     ] {
         check(&valid).success();

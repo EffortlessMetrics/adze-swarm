@@ -67,11 +67,14 @@ pub fn check_leaf(attrs: &[Attribute]) -> Result<()> {
 #[doc(hidden)]
 pub fn check_fields(fields: &Fields) -> Result<()> {
     for field in fields {
-        check_leaf(&field.attrs)?;
-        let mut skips = field.attrs.iter();
-        if let Some(skip) = skips.find(|attr| attr.path() == &parse_quote!(adze::skip))
-            && let Err(error) = skip.parse_args::<Expr>()
-        {
+        let mut attrs = field.attrs.iter();
+        let Some(skip) = attrs.find(|attr| attr.path() == &parse_quote!(adze::skip)) else {
+            check_leaf(&field.attrs)?;
+            continue;
+        };
+        // Extraction uses the skip value and never reads the transforms.
+        leaf_params(&field.attrs)?;
+        if let Err(error) = skip.parse_args::<Expr>() {
             return Err(Error::new(
                 error.span(),
                 format!(
