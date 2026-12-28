@@ -258,9 +258,9 @@ On every input:
   apart from the [listed anchor cases](query-compatibility.md#field-constraints-and-anchors)
   and [one kind of shorter match](query-compatibility.md#how-many-matches-a-pattern-gives).
 
-A tie in a grammar written in Rust is broken differently, on purpose. Adze compares the trees and takes the
-one with the smallest structure in source order, so the choice depends only on
-the grammar and the text. Tree-sitter compares scores and then symbols. When
+A tie in a grammar written in Rust is broken differently, on purpose. Adze
+compares the trees and takes the one with the smallest structure in source
+order, so the choice depends only on the grammar and the text. Tree-sitter compares scores and then symbols. When
 those are equal it keeps the subtree that reached the shared stack first.
 
 | Input without levels | Adze | Tree-sitter |
@@ -310,11 +310,11 @@ range and anonymous token agrees.
 | Grammar | Generates | Equal trees | What differs |
 | --- | --- | --- | --- |
 | JSON | yes | 293 of 294 valid files | The root covers the whole file, also a line break in front of the first token. |
-| Go | yes | 145 of 147 files | Empty raw strings have no content node. One tie in dynamic precedence selects another parse. |
+| Go | yes | 116 of 119 valid files | A list of ten or more parameters keeps the reading with the higher score, which [Tree-sitter drops](#ties-in-an-imported-grammar). Empty raw strings have no content node. |
 | JavaScript | yes | 120 of 120 files | Nothing in this sample. |
 | Python | yes | 119 of 120 files | The literal `_` keeps quotes in its node kind, and two comments before a closing block are missing. |
 | Java | yes | 120 of 120 files | Nothing in this sample. |
-| C | yes | 42 of 47 valid files | Three choose a cast over a call in `(a)(b)`. Two end a preprocessor line before the empty line after it. |
+| C | yes | 103 of 120 valid files | Names such as `__attribute__` keep quotes in their node kind. A preprocessor line ends before the empty line after it. |
 | TOML | yes | 119 of 119 valid files | Nothing in this sample. |
 | CSS | yes | 104 of 107 files | The start of the root, as for JSON. |
 | HTML | yes | 102 of 109 valid files | The start of the root, as for JSON. |
