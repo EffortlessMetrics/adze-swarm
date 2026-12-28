@@ -323,14 +323,14 @@ fn missing_and_unexpected_tokens_have_explicit_recovery_differences() {
         (
             r#"{"a":1"#,
             true,
-            std::iter::once(6..6).collect(),
+            std::iter::once(6..6).collect::<Vec<_>>(),
             r#"(document (object (pair key: (string (string_content)) value: (number)) (MISSING "}")))"#,
             "(source_file (Object entries: (Object_entries_vec_contents Object_entries_vec_element: (Entry)) _close: (MISSING)))",
         ),
         (
             r#"{"a":@}"#,
             false,
-            vec![5..6],
+            std::iter::once(5..6).collect(),
             "(document (object (ERROR (string (string_content)) (UNEXPECTED '@'))))",
             "(source_file (Object entries: (Object_entries_vec_contents Object_entries_vec_element: (Entry (ERROR) value: (MISSING)))))",
         ),
@@ -405,7 +405,7 @@ fn comment_extra_is_an_upstream_only_grammar_capability() {
             .iter()
             .map(|e| e.byte_span())
             .collect::<Vec<_>>(),
-        [6..14]
+        std::slice::from_ref(&(6..14))
     );
     assert!(tree.has_errors());
     assert!(grammar::parse(source).is_err());

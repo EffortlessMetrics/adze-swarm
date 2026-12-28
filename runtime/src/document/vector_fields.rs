@@ -30,6 +30,8 @@ pub(super) struct Group {
     trailing: bool,
     pub(super) children: Range<usize>,
     pub(super) symbol: SymbolId,
+    /// An absent `Option` list has no label. An empty list has one.
+    pub(super) labelled: bool,
     pub(super) field: &'static str,
     pub(super) element: &'static str,
     pub(super) bytes: Range<usize>,
@@ -200,6 +202,7 @@ fn promote(
         let carrier = nodes.node(child)?;
         let symbol = carrier.symbol_id;
         let mut bytes = carrier.bytes.clone();
+        let labelled = nodes.field_name(child).is_some();
         let name = nodes.field(field.name);
         let mut pending = vec![child];
         let mut count = 0;
@@ -240,6 +243,7 @@ fn promote(
             } else {
                 SymbolId(vector.repeat.entry)
             },
+            labelled: labelled || count > 0,
             field: field.name,
             element: vector.element,
             points: positions.point_range(bytes.clone()),
@@ -276,10 +280,15 @@ fn steps(
     let entry = vector.repeat.entry;
     let helper = vector.repeat.helper;
     let first = (field.target, Some(vector.element), Role::Element);
+    let mut inner = None;
     let start = if let Some(optional) = field.optional
         && nodes.node(root)?.symbol_id.0 == optional.helper
     {
-        (optional.helper, Some(field.name), Role::Optional)
+        // The label is on the helper for a list that may be empty, and on
+        // the entry inside it for an `Option` around a list.
+        inner = nodes.field_name(root).is_none().then_some(field.name);
+        let outer = inner.is_none().then_some(field.name);
+        (optional.helper, outer, Role::Optional)
     } else {
         (entry, Some(field.name), Role::Entry)
     };
@@ -311,7 +320,7 @@ fn steps(
             .count();
         let expected: &[_] = match (role, vector.separator, width) {
             (Role::Optional, _, 0) | (Role::Loop, Some(_), 0) => &[],
-            (Role::Optional, _, 1) => &[(entry, None, Role::Entry)],
+            (Role::Optional, _, 1) => &[(entry, inner, Role::Entry)],
             (Role::Entry, None, 1) => &[first],
             (Role::Entry, None, 2) => &[
                 (entry, None, Role::Entry),

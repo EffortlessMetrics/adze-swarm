@@ -260,6 +260,8 @@ fn wildcards_alternatives_and_tokens_match_as_in_tree_sitter() {
         "(array (_)+ @n)",
         "(array _? @a (null) @b)",
         "(array (_)* @n (true) @t)",
+        "(array (null)? (_)+ @n)",
+        "(array (null)* (_)+ @n)",
         // Alternatives.
         "[(null) (true)] @k",
         "[(null) @a (true) @b]",
@@ -289,6 +291,9 @@ fn wildcards_alternatives_and_tokens_match_as_in_tree_sitter() {
         "((string) @s (#match? @s \"[b-d]\"))",
         "((string) @s (#not-match? @s \"b|x\"))",
         "((number) @n (#match? @n \"^[12]\"))",
+        // A condition holds for every node under its name.
+        "((array (_) @n (_) @n) (#not-eq? @n \"1\"))",
+        "((array (_) @n (_) @n) (#not-match? @n \"^[12]$\"))",
     ];
     same_captures(&document, tree_sitter_json::LANGUAGE, source, &patterns);
     // Tree-sitter refuses these too.

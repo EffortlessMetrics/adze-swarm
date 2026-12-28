@@ -3,7 +3,7 @@ use super::ast::Predicate;
 use crate::parser_v4::ParseNode;
 use regex::Regex;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Context for predicate evaluation
 pub struct PredicateContext<'a> {
@@ -62,17 +62,15 @@ impl<'a> PredicateContext<'a> {
                 capture2,
                 value,
             } => self
-                .evaluate_eq_texts(*capture1, capture2.as_ref(), value.as_ref(), texts)
-                .map(|equal| !equal)
+                .evaluate_not_eq_texts(*capture1, capture2.as_ref(), value.as_ref(), texts)
                 .unwrap_or(false),
 
             Predicate::Match { capture, regex } => self
-                .evaluate_match_texts(*capture, regex, texts)
+                .evaluate_match_texts(*capture, regex, true, texts)
                 .unwrap_or(false),
 
             Predicate::NotMatch { capture, regex } => self
-                .evaluate_match_texts(*capture, regex, texts)
-                .map(|matched| !matched)
+                .evaluate_match_texts(*capture, regex, false, texts)
                 .unwrap_or(false),
 
             Predicate::AnyOf { capture, values } => self
@@ -121,12 +119,34 @@ impl<'a> PredicateContext<'a> {
         }
     }
 
-    /// Evaluate #match? over resolved texts. The regex can match anywhere in
-    /// a text, as in Tree-sitter.
+    /// Evaluate #not-eq? over resolved texts: every occurrence must differ
+    /// from the value, or from every occurrence of the second capture.
+    fn evaluate_not_eq_texts(
+        &self,
+        capture1: u32,
+        capture2: Option<&u32>,
+        value: Option<&String>,
+        texts: &HashMap<u32, Vec<Option<&str>>>,
+    ) -> Option<bool> {
+        let first = Self::available_texts(texts.get(&capture1)?)?;
+        if let Some(capture2) = capture2 {
+            let second = Self::available_texts(texts.get(capture2)?)?;
+            let second: HashSet<_> = second.into_iter().collect();
+            Some(first.iter().all(|text| !second.contains(text)))
+        } else {
+            let value = value?;
+            Some(first.iter().all(|text| *text != value))
+        }
+    }
+
+    /// Evaluate #match? (`expected` is true) or #not-match? over resolved
+    /// texts: every occurrence must give the expected answer. The regex can
+    /// match anywhere in a text, as in Tree-sitter.
     fn evaluate_match_texts(
         &self,
         capture: u32,
         regex_str: &str,
+        expected: bool,
         texts: &HashMap<u32, Vec<Option<&str>>>,
     ) -> Option<bool> {
         let resolved = Self::available_texts(texts.get(&capture)?)?;
@@ -138,7 +158,7 @@ impl<'a> PredicateContext<'a> {
             cache.insert(regex_str.to_string(), regex);
         }
         let regex = cache.get(regex_str)?;
-        Some(resolved.iter().all(|text| regex.is_match(text)))
+        Some(resolved.iter().all(|text| regex.is_match(text) == expected))
     }
 
     /// Evaluate #any-of? over resolved texts: every occurrence must name a
@@ -687,18 +707,46 @@ mod tests {
             !ctx.evaluate(&matched, &captures),
             "a failing occurrence must fail the predicate even when another passes"
         );
-        // Negation of a non-universally-satisfied constraint holds.
-        let not_matched = Predicate::NotMatch {
+        // The negated predicate is universal too, as in Tree-sitter: "ab"
+        // matches, so not every occurrence is free of a match.
+        let not_matched = |regex: &str| Predicate::NotMatch {
             capture: 0,
-            regex: "ab".to_string(),
+            regex: regex.to_string(),
         };
-        assert!(ctx.evaluate(&not_matched, &captures));
+        assert!(!ctx.evaluate(&not_matched("ab"), &captures));
+        assert!(!ctx.evaluate(&not_matched("cd"), &captures));
+        assert!(ctx.evaluate(&not_matched("ef"), &captures));
 
         // And the reverse: failing FIRST occurrence is not hidden by a
         // passing final occurrence.
         let mut reversed = HashMap::new();
         reversed.insert(0, vec![make_node(3, 5), make_node(0, 2)]);
         assert!(!ctx.evaluate(&matched, &reversed));
+    }
+
+    #[test]
+    fn test_inequality_holds_for_every_occurrence() {
+        // Slot 0 holds "ab" and "cd", slot 1 "ab", slot 2 "ef" and "ef".
+        let ctx = PredicateContext::new("ab cd ab ef ef");
+        let mut captures = HashMap::new();
+        captures.insert(0, vec![make_node(0, 2), make_node(3, 5)]);
+        captures.insert(1, vec![make_node(6, 8)]);
+        captures.insert(2, vec![make_node(9, 11), make_node(12, 14)]);
+        let differs = |capture1, capture2, value: Option<&str>| {
+            let predicate = Predicate::NotEq {
+                capture1,
+                capture2,
+                value: value.map(str::to_string),
+            };
+            ctx.evaluate(&predicate, &captures)
+        };
+        assert!(!differs(0, None, Some("ab")));
+        assert!(!differs(0, None, Some("cd")));
+        assert!(differs(0, None, Some("ef")));
+        assert!(!differs(0, Some(1), None));
+        assert!(!differs(1, Some(0), None));
+        // Two equal nodes of one capture are not compared with each other.
+        assert!(differs(0, Some(2), None));
     }
 
     #[test]

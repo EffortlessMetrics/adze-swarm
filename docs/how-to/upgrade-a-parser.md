@@ -200,6 +200,9 @@ used to compare the whole text, so `(#match? @name "id")` selected only `id` and
 now also selects `width`. Write `^` and `$` around an expression that has to
 cover all of it, as in `"^(id|name)$"`.
 
+When a capture holds several nodes, `#not-eq?` and `#not-match?` now need every
+one of them to differ. They used to accept a match when only one did.
+
 `adze::query::ast::PatternNode` has a new field, `test`. Build one with
 `PatternNode::new` or `PatternNode::matching` instead of a struct literal.
 
@@ -329,6 +332,18 @@ conflict. Give both rules a level. See
 A list such as `#[adze::delimited(Comma)]` no longer returns each separator as
 an extra element. Remove code that filtered those elements out.
 
+#### Optional lists
+
+With the `glr` feature, an `Option<Vec<T>>` field used to be `None` even when
+the input had elements. It now holds them. An absent list is `None`, and a
+present one has at least one element. `NODE_TYPES.json`, the generated
+accessors and document fields now describe such a field as several `T` nodes,
+like a plain `Vec<T>`. Before, they named one helper node that ends in
+`_vec_contents`. Update code that looked for that node.
+
+The helper node stays, as for a plain `Vec`, when the elements are `Option`s or
+the separator is a grammar type, such as `#[adze::delimited(Comma)]`.
+
 #### Stopping a `TreeWalker`
 
 `VisitorAction::Stop` now ends the walk. It used to skip only the current
@@ -384,8 +399,8 @@ returns no parse tables. If you call them yourself, follow the
 
 #### Syntax errors and expected names
 
-In a grammar without conflicts, one mistake gives one error, and unfinished
-input such as `1 +` gives a `Recovered` document instead of a `Failed` one.
+In a grammar without conflicts, one mistake usually gives one error, and
+unfinished input such as `1 +` gives a `Recovered` document instead of a `Failed` one.
 `expected` lists `+` instead of `"+"` and `end of input` instead of `end`.
 Update code that counts errors, checks for `Failed` or matches those names.
 
@@ -472,6 +487,21 @@ compare 0.10.0 with the 0.9.0 source, which was not published there. From
 
 This list comes from comparing the public modules and error types of the
 `adze` package. It is not complete, so let the compiler find the rest.
+
+#### Field names of short operators
+
+In a variant with a precedence and named fields, an operator of one or two
+bytes now has its field name in the tree, as longer operators already had.
+`child_by_field_name("op")` finds it, and `NODE_TYPES.json` lists the field.
+Remove code that worked around an empty `op: String`.
+
+#### Text after a complete value
+
+`parse` now returns an error when other text follows a complete value. 0.9.0
+could drop that text and return the value. With an arithmetic grammar, `1 2`
+gave `Number(1)` and `1 + 2 3 + 4` gave the sum of 1 and 2. Both now report the
+extra number. Add such inputs to your tests before you upgrade, because
+tests with only valid input don't show the difference.
 
 ### `Spanned` comparisons
 

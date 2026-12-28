@@ -276,6 +276,26 @@ for publication and install verification.
 - In grammars with free text tokens, such as template text, one stray token no
   longer gives an error that covers the rest of the file, and one mistake is no
   longer reported hundreds of times (#875).
+- In a variant with a precedence, an operator of one or two bytes keeps its
+  value and span when the variant has named fields. `op: String` was empty
+  before. Its field name is now in the tree too (#864).
+- Two optional fields with the same label around such an operator no longer
+  swap: an absent first field stays empty (#864).
+- With `glr`, a token from an external scanner no longer hides or ends the
+  other readings of an ambiguous input, and white space of one reading no
+  longer hides the scanner's token (#928).
+- With `glr`, an `Option<Vec<T>>` field keeps its elements. It used to be
+  `None` for every input (#864).
+- `parse_document` accepts grammars with a `non_empty` list in an `Option`
+  (#864).
+- An absent `Option<Vec<T>>` no longer makes the other fields of its node
+  unavailable to accessors, field views and queries (#864).
+- An absent `#[repeat(non_empty = true)] Option<Vec<T>>` stays `None` when a
+  later field has the same label. It used to be an empty list (#864).
+- `#not-eq?` and `#not-match?` in queries now need every node under the capture
+  to differ. They used to accept a match when only one did (#878).
+- A query with an optional child before a repeated capture, such as
+  `(array (null)? (_)+ @c)`, no longer misses the run after that child (#878).
 - Queries find every element of a repetition. Before, `(array (number) @n)`
   could stop at the first element. Queries and the Tree-sitter-shaped view
   (`ts_compat`) leave out hidden rules such as repetition helpers, supertypes

@@ -135,6 +135,8 @@ Doctor reads the manifest and an existing Cargo.lock (format 3 or 4).
 It checks the selected package and direct dependency versions, including
 the matching Adze runtime and build tool. It recognizes standalone
 projects and simple literal workspace members like `calc` and `./calc`.
+If the workspace manifest has an `exclude` list, or names the member with a
+pattern such as `crates/*`, the check is incomplete and the exit code is 2.
 It checks the starter's
 `default` → `pure-rust` → `adze/pure-rust` forwarding. For local path
 dependencies it also reads the `adze` and `adze-tool` manifests to check

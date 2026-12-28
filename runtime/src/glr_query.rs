@@ -5,7 +5,7 @@
 // Implements Tree-sitter's query language for pattern matching on GLR trees
 
 use adze_ir::{Grammar, SymbolId};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::ops::Range;
 
@@ -973,12 +973,12 @@ impl<'a> QueryMatches<'a> {
     fn check_predicate(&mut self, predicate: &'a Predicate) -> bool {
         match predicate {
             Predicate::Equal(capture_ids) => self.all_equal(capture_ids) == Some(true),
-            Predicate::NotEqual(capture_ids) => self.all_equal(capture_ids) == Some(false),
+            Predicate::NotEqual(capture_ids) => self.all_differ(capture_ids) == Some(true),
             Predicate::Match(capture_id, pattern) => {
-                self.all_match(*capture_id, pattern) == Some(true)
+                self.all_match(*capture_id, pattern, true) == Some(true)
             }
             Predicate::NotMatch(capture_id, pattern) => {
-                self.all_match(*capture_id, pattern) == Some(false)
+                self.all_match(*capture_id, pattern, false) == Some(true)
             }
             Predicate::AnyOf(capture_id, values) => self
                 .capture_texts(*capture_id)
@@ -987,8 +987,7 @@ impl<'a> QueryMatches<'a> {
     }
 
     /// Whether every occurrence of every capture has the same text, or `None`
-    /// when any text is unavailable. A negated predicate inverts only a known
-    /// answer. The parser refuses a comparison with fewer than two operands,
+    /// when any text is unavailable. The parser refuses a comparison with fewer than two operands,
     /// and a hand-built one has no answer either.
     fn all_equal(&self, capture_ids: &[u32]) -> Option<bool> {
         if capture_ids.len() < 2 {
@@ -1003,17 +1002,33 @@ impl<'a> QueryMatches<'a> {
         Some(texts.all(|text| text == first))
     }
 
-    /// Whether every occurrence matches in full, or `None` when any text is
-    /// unavailable. The parser refuses an invalid pattern. A hand-built one
+    /// Whether no text of one capture is also a text of another one, or `None`
+    /// under the same conditions as [`Self::all_equal`].
+    fn all_differ(&self, capture_ids: &[u32]) -> Option<bool> {
+        if capture_ids.len() < 2 {
+            return None;
+        }
+        let mut seen = HashSet::new();
+        let mut differ = true;
+        for &id in capture_ids {
+            let texts: HashSet<_> = self.capture_texts(id)?.into_iter().collect();
+            differ &= texts.is_disjoint(&seen);
+            seen.extend(texts);
+        }
+        Some(differ)
+    }
+
+    /// Whether every occurrence gives the `expected` answer to the pattern,
+    /// or `None` when any text is unavailable. The parser refuses an invalid pattern. A hand-built one
     /// is unavailable too.
-    fn all_match(&mut self, capture_id: u32, pattern: &'a str) -> Option<bool> {
+    fn all_match(&mut self, capture_id: u32, pattern: &'a str, expected: bool) -> Option<bool> {
         let texts = self.capture_texts(capture_id)?;
         let regex = self
             .regexes
             .entry(pattern)
             .or_insert_with(|| regex::Regex::new(pattern).ok())
             .as_ref()?;
-        Some(texts.iter().all(|text| regex.is_match(text)))
+        Some(texts.iter().all(|text| regex.is_match(text) == expected))
     }
 
     /// Text of every node captured under `capture_id`, or `None` when nothing
@@ -1282,10 +1297,12 @@ mod tests {
         assert_eq!(count("two ten"), 1);
         assert_eq!(count("two one"), 0);
         assert_eq!(count("one two"), 0);
-        // The negated forms are the inverse, so a mix satisfies them.
-        assert_eq!(count_for("#not-match? @w \"t.*\"", "one two"), 1);
+        // The negated forms must hold every time too, as in Tree-sitter.
+        assert_eq!(count_for("#not-match? @w \"t.*\"", "one one"), 1);
+        assert_eq!(count_for("#not-match? @w \"t.*\"", "one two"), 0);
         assert_eq!(count_for("#not-match? @w \"t.*\"", "two ten"), 0);
-        assert_eq!(count_for("#not-eq? @w @w", "one two"), 1);
+        // A capture never differs from itself.
+        assert_eq!(count_for("#not-eq? @w @w", "one two"), 0);
         assert_eq!(count_for("#not-eq? @w @w", "one one"), 0);
     }
 
@@ -1340,10 +1357,17 @@ mod tests {
             let found = cursor.matches_with_source(&query, &root, source).count();
             assert_eq!(found, 0, "{:?}", query.predicates);
         }
-        // Both occurrences take part once there are two operands.
+        // A capture never differs from itself.
         query.predicates = vec![Predicate::NotEqual(vec![capture, capture])];
         let cursor = QueryCursor::new();
-        assert_eq!(cursor.matches_with_source(&query, &root, source).count(), 1);
+        assert_eq!(cursor.matches_with_source(&query, &root, source).count(), 0);
+        // A negated pattern must hold for both occurrences.
+        for (pattern, matches) in [("one", 0), ("two", 0), ("three", 1)] {
+            query.predicates = vec![Predicate::NotMatch(capture, pattern.into())];
+            let cursor = QueryCursor::new();
+            let found = cursor.matches_with_source(&query, &root, source).count();
+            assert_eq!(found, matches, "{pattern}");
+        }
     }
 
     #[test]

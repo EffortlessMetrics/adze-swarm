@@ -106,19 +106,19 @@ fn generated_document_and_typed_value_agree_on_order_and_precedence() {
 fn diagnostics_distinguish_utf8_eof_and_value_errors() {
     let parser = PlaygroundSession::arithmetic();
     for (input, outcome, offset, length, line, column) in [
-        ("1 +\n🍋", "failed", 4, 4, 2, 1),
-        ("1+\r🍋", "failed", 3, 4, 1, 4),
+        ("1 +\n🍋", "recovered", 4, 4, 2, 1),
+        ("1+\r🍋", "recovered", 3, 4, 1, 4),
         ("1+\r2147483648", "complete", 3, 10, 1, 4),
-        ("1+\r\n🍋", "failed", 4, 4, 2, 1),
+        ("1+\r\n🍋", "recovered", 4, 4, 2, 1),
         ("1+\r\n2147483648", "complete", 4, 10, 2, 1),
-        ("1 +", "failed", 3, 0, 1, 4),
+        ("1 +", "recovered", 3, 0, 1, 4),
         ("", "failed", 0, 0, 1, 1),
         ("2 + 2147483648", "complete", 4, 10, 1, 5),
     ] {
         let result = parser.parse(input).unwrap();
         assert!(!result.success && !result.unavailable, "{input}");
         let inspection = result.inspection.unwrap();
-        assert_eq!(inspection.outcome, outcome);
+        assert_eq!(inspection.outcome, outcome, "{input:?}");
         assert!(inspection.typed.is_none());
         assert!(!inspection.nodes.is_empty());
         let error = &result.errors[0];
@@ -251,7 +251,8 @@ fn documented_json_suite_replays_three_distinct_outcomes() {
         reports[0]["result"]["inspection"]["typed"],
         "Add(Number(1), (), Mul(Number(2), (), Number(3)))"
     );
-    assert_eq!(reports[1]["result"]["inspection"]["outcome"], "failed");
+    assert_eq!(reports[1]["result"]["inspection"]["outcome"], "recovered");
+    assert_eq!(reports[1]["result"]["success"], false);
     assert_eq!(reports[2]["result"]["inspection"]["outcome"], "complete");
     assert_eq!(reports[2]["result"]["success"], false);
 }

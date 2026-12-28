@@ -85,7 +85,9 @@ its own place in the document.
 ```
 
 `(_)` matches any named node. `_` also matches anonymous tokens, but not skipped
-white space. Neither matches an error node. Without source text and metadata,
+white space. As a child pattern, neither matches a comment or another extra, so
+`(array (_) @c)` skips a comment in the array. Tree-sitter returns it. Select
+comments with a pattern of their own, `(comment) @c`. Neither matches an error node. Without source text and metadata,
 `query::matcher::QueryMatcher` can't tell the two apart, so there `(_)` matches
 nothing.
 
@@ -237,10 +239,16 @@ Covered source-aware predicates:
 | Predicate | Behavior |
 | --- | --- |
 | `#eq?` | capture text equals literal or another capture's text |
-| `#not-eq?` | inverse of `#eq?`; missing captures fail closed |
+| `#not-eq?` | capture text differs from the literal or from another capture's text; missing captures fail closed |
 | `#match?` | regex matches anywhere in the captured text; write `^` and `$` to compare all of it |
-| `#not-match?` | inverse of `#match?`; missing captures fail closed |
+| `#not-match?` | regex matches nowhere in the captured text; missing captures fail closed |
 | `#any-of?` | capture text equals one listed literal |
+
+A capture can hold several nodes. Each predicate, negated or not, must then hold
+for every one of them, as in Tree-sitter. With two captures, `#eq?` needs the same
+text everywhere, and `#not-eq?` needs every node of one to differ from every node
+of the other. Tree-sitter compares the first node with the first, the second with
+the second, and so on.
 
 When source text is unavailable, text predicates and literal token patterns must
 fail closed. Missing captures, invalid regexes, and invalid source ranges also
