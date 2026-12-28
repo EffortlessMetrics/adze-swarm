@@ -750,6 +750,9 @@ struct ChildSearch<'a> {
     // starts. Only the first run that matches counts, and a later start can
     // have another first run.
     first_run_varies: Vec<bool>,
+    // For each repeated capture, where a search for its first run started and
+    // the children it found. Every start between them finds the same run.
+    first_runs: Vec<Option<(usize, Range<usize>)>>,
     // What already led to matches, for the captures now in place. Later
     // prefixes come last.
     finished: Vec<Finished>,
@@ -1870,6 +1873,7 @@ impl<'a> QueryMatcher<'a> {
             capture_free_from: after_last(captures.iter().rposition(|captures| *captures)),
             captures,
             first_run_varies: first_run_varies(pattern_children),
+            first_runs: vec![None; pattern_children.len()],
             finished: Vec::new(),
             misses: Vec::new(),
             matched_from: Vec::new(),
@@ -2179,7 +2183,6 @@ impl<'a> QueryMatcher<'a> {
                 // The other ways to match this child are no longer needed. Drop
                 // them before the next child's are listed and counted.
                 frame.ways = Ways::none(search.limit);
-                let mut later_run = None;
                 while let Some((index, child)) = self.next_candidate(frame, parent, search) {
                     let passed = frame.searched_from..index + 1;
                     if field.is_some_and(|name| child.field_name() != Some(name)) {
@@ -2197,16 +2200,20 @@ impl<'a> QueryMatcher<'a> {
                     if let Some(captures) = frame.ways.states.next() {
                         if first_is_best
                             && frame.may_skip
-                            && later_run
-                                .get_or_insert_with(|| {
-                                    self.first_captured_run(
-                                        pattern_children,
-                                        pattern_idx,
-                                        parent,
-                                        frame.at.node_idx,
-                                        search,
-                                    )
-                                })
+                            && self
+                                .first_captured_run(
+                                    pattern_children,
+                                    pattern_idx,
+                                    parent,
+                                    // One match is wanted, and the earliest
+                                    // run is it. Ask about this child alone.
+                                    if search.first_only {
+                                        index..index + 1
+                                    } else {
+                                        frame.at.node_idx..parent.child_count()
+                                    },
+                                    search,
+                                )
                                 .contains(&index)
                         {
                             // Tree-sitter leaves this child to the run.
@@ -2305,14 +2312,14 @@ impl<'a> QueryMatcher<'a> {
     }
 
     /// The children that the repeated capture at `pattern_idx` takes first when
-    /// it starts at `from`. Empty when the pattern there is something else.
+    /// it searches `among`. Empty when the pattern there is something else.
     fn first_captured_run<'s, V>(
         &self,
         pattern_children: &[PatternChild],
         pattern_idx: usize,
         parent: Siblings<'_, V>,
-        from: usize,
-        search: &ChildSearch<'_>,
+        among: Range<usize>,
+        search: &mut ChildSearch<'_>,
     ) -> Range<usize>
     where
         V: ViewNode<'s>,
@@ -2326,10 +2333,17 @@ impl<'a> QueryMatcher<'a> {
         {
             return 0..0;
         }
+        // Many earlier captures can lead to the same run. Search each gap once.
+        let Range { start: from, end } = among;
+        if let Some(Some((searched_from, run))) = search.first_runs.get(pattern_idx)
+            && (*searched_from..run.end).contains(&from)
+        {
+            return run.start.max(from)..run.end;
+        }
         let mut run: Option<Range<usize>> = None;
-        for index in from..parent.child_count() {
+        for index in from..end {
             if !search.visit() {
-                break;
+                return 0..0;
             }
             let Some(child) = parent.child(index) else {
                 break;
@@ -2352,7 +2366,13 @@ impl<'a> QueryMatcher<'a> {
                 None => {}
             }
         }
-        run.unwrap_or(0..0)
+        let run = run.unwrap_or(end..end);
+        if !search.first_only
+            && let Some(known) = search.first_runs.get_mut(pattern_idx)
+        {
+            *known = Some((from, run.clone()));
+        }
+        run
     }
 
     fn anchor_satisfied<'s, V>(
@@ -3797,6 +3817,7 @@ mod tests {
             ("(r (a) @x (c))", 0),
             ("(r (a) @x \"x\")", 0),
             ("(r (a) @x (a)* (b))", n),
+            ("(r (a) @x (b)? (b)+ @y)", n),
             ("(r (a) @x (b) .)", n),
             ("(r (a) @x (a)* (b) .)", n),
             ("(r (a) (a) @x (a)* (b) .)", n - 1),
@@ -3834,6 +3855,12 @@ mod tests {
             found.sort();
             assert_eq!(found, expected, "{query} on {source}");
         }
+        // An element of a repetition keeps one match, with the first run.
+        let source = "acbca";
+        let root = make_root(vec![letter_row(source)], source.len());
+        let query = compile_query("(r (r (b)? [(a) (b)]+ @x)+)", &grammar).unwrap();
+        let found = QueryMatcher::new(&query, source, &[]).matches(&root);
+        assert_eq!(starts(&found), [[0]]);
     }
 
     #[test]
