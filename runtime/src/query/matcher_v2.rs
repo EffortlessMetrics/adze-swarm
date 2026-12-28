@@ -2179,6 +2179,7 @@ impl<'a> QueryMatcher<'a> {
                 // The other ways to match this child are no longer needed. Drop
                 // them before the next child's are listed and counted.
                 frame.ways = Ways::none(search.limit);
+                let mut later_run = None;
                 while let Some((index, child)) = self.next_candidate(frame, parent, search) {
                     let passed = frame.searched_from..index + 1;
                     if field.is_some_and(|name| child.field_name() != Some(name)) {
@@ -2196,12 +2197,17 @@ impl<'a> QueryMatcher<'a> {
                     if let Some(captures) = frame.ways.states.next() {
                         if first_is_best
                             && frame.may_skip
-                            && self.starts_captured_run(
-                                pattern_children,
-                                pattern_idx,
-                                child,
-                                search,
-                            )
+                            && later_run
+                                .get_or_insert_with(|| {
+                                    self.first_captured_run(
+                                        pattern_children,
+                                        pattern_idx,
+                                        parent,
+                                        frame.at.node_idx,
+                                        search,
+                                    )
+                                })
+                                .contains(&index)
                         {
                             // Tree-sitter leaves this child to the run.
                             break;
@@ -2298,34 +2304,55 @@ impl<'a> QueryMatcher<'a> {
         })
     }
 
-    /// Whether the pattern at `pattern_idx` is a repeated capture that takes
-    /// this child.
-    fn starts_captured_run<'s, V>(
+    /// The children that the repeated capture at `pattern_idx` takes first when
+    /// it starts at `from`. Empty when the pattern there is something else.
+    fn first_captured_run<'s, V>(
         &self,
         pattern_children: &[PatternChild],
         pattern_idx: usize,
-        child: V,
+        parent: Siblings<'_, V>,
+        from: usize,
         search: &ChildSearch<'_>,
-    ) -> bool
+    ) -> Range<usize>
     where
         V: ViewNode<'s>,
     {
-        let Some(next) = pattern_children.get(pattern_idx) else {
-            return false;
+        let next = pattern_children.get(pattern_idx);
+        let Some((next, node)) = next.and_then(|next| Some((next, child_node(next)?))) else {
+            return 0..0;
         };
-        let Some(node) = child_node(next) else {
-            return false;
-        };
-        let field_fits = match next {
-            PatternChild::Field { name, .. } => child.field_name() == Some(name.as_str()),
-            _ => true,
-        };
-        search.has_capture(pattern_idx)
-            && matches!(node.quantifier, Quantifier::Plus | Quantifier::Star)
-            && field_fits
-            && !self
-                .node_matches(node, Quantifier::One, child, search.limit, true)
-                .is_empty()
+        if !search.has_capture(pattern_idx)
+            || !matches!(node.quantifier, Quantifier::Plus | Quantifier::Star)
+        {
+            return 0..0;
+        }
+        let mut run: Option<Range<usize>> = None;
+        for index in from..parent.child_count() {
+            if !search.visit() {
+                break;
+            }
+            let Some(child) = parent.child(index) else {
+                break;
+            };
+            if search.consumed.contains(&index) || self.node_is_extra(child) {
+                continue;
+            }
+            let field_fits = match next {
+                PatternChild::Field { name, .. } => child.field_name() == Some(name.as_str()),
+                _ => true,
+            };
+            let fits = field_fits
+                && !self
+                    .node_matches(node, Quantifier::One, child, search.limit, true)
+                    .is_empty();
+            match &mut run {
+                Some(run) if fits => run.end = index + 1,
+                Some(_) => break,
+                None if fits => run = Some(index..index + 1),
+                None => {}
+            }
+        }
+        run.unwrap_or(0..0)
     }
 
     fn anchor_satisfied<'s, V>(
@@ -3785,6 +3812,27 @@ mod tests {
             // Every visit fits in the share that grows with the row.
             assert_eq!(limit.visits_left.get(), VISIT_LIMIT, "{query}");
             assert_eq!(limit.waiting.get(), 0, "{query}");
+        }
+    }
+
+    /// `c` ends a run, as a comma does in a list.
+    #[test]
+    fn an_optional_child_is_left_only_to_a_run_that_reaches_it() {
+        let grammar = letter_grammar();
+        for (query, source, expected) in [
+            // The run from the start ends before `b`, so `b` can go first.
+            ("(r (b)? [(a) (b)]+ @x)", "acbca", vec![vec![0], vec![4]]),
+            ("(r (b)* [(a) (b)]+ @x)", "acbca", vec![vec![0], vec![4]]),
+            // The run takes `b` itself.
+            ("(r (b)? [(a) (b)]+ @x)", "abaca", vec![vec![0, 1, 2]]),
+            ("(r (b)? [(a) (b)]+ @x)", "bcaca", vec![vec![0]]),
+        ] {
+            let compiled = compile_query(query, &grammar).unwrap();
+            let root = letter_row(source);
+            let found = QueryMatcher::new(&compiled, source, &[]).matches(&root);
+            let mut found = starts(&found);
+            found.sort();
+            assert_eq!(found, expected, "{query} on {source}");
         }
     }
 

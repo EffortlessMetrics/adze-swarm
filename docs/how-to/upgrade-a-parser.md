@@ -200,6 +200,9 @@ used to compare the whole text, so `(#match? @name "id")` selected only `id` and
 now also selects `width`. Write `^` and `$` around an expression that has to
 cover all of it, as in `"^(id|name)$"`.
 
+When a capture holds several nodes, `#not-eq?` and `#not-match?` now need every
+one of them to differ. They used to accept a match when only one did.
+
 `adze::query::ast::PatternNode` has a new field, `test`. Build one with
 `PatternNode::new` or `PatternNode::matching` instead of a struct literal.
 
