@@ -295,7 +295,7 @@ range and anonymous token agrees.
 | Go | yes | 145 of 147 files | Empty raw strings have no content node. One tie in dynamic precedence selects another parse. |
 | JavaScript | yes | 120 of 120 files | Nothing in this sample. |
 | Python | yes | 119 of 120 files | The literal `_` keeps quotes in its node kind, and two comments before a closing block are missing. |
-| Java | yes | 118 of 120 files | Two read `>>` at the end of nested generics as a shift ([#928](https://github.com/EffortlessMetrics/adze-swarm/issues/928)). |
+| Java | yes | 120 of 120 files | Nothing in this sample. |
 | C | yes | 42 of 47 valid files | Three choose a cast over a call in `(a)(b)`. Two end a preprocessor line before the empty line after it. |
 | TOML | yes | 119 of 119 valid files | Nothing in this sample. |
 | CSS | yes | 104 of 107 files | The start of the root, as for JSON. |

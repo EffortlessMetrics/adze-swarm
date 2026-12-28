@@ -456,15 +456,15 @@ fn main() {
 ## Query Migration
 
 Adze supports a [subset of Tree-sitter queries](docs/reference/query-compatibility.md).
-Test each query against your own grammar. `#match?` tests the whole captured
-text, so a prefix match needs `.*` at the end:
+Test each query against your own grammar. `#match?` looks for
+the expression anywhere in the captured text, so anchor a prefix with `^`:
 
 ```scheme
 (function_declaration
   name: (identifier) @function.name
   body: (block) @function.body)
 
-(#match? @function.name "test_.*")
+(#match? @function.name "^test_")
 ```
 
 ## Performance Tips

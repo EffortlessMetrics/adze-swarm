@@ -92,7 +92,12 @@ Support tiers and proof commands for major surfaces are tracked in [`docs/status
   repositories to verify detection of disabled files before a build.
 - On merge groups that change the receipt implementation, its test targets, or their shared build and routing inputs, Supported Proof enumerates and executes the complete `executed_proof` and `proof_receipts` targets once each. It also runs both if the checkout cannot establish a distinct ancestor for the merge-group base.
 
-- The merge queue runs this lane as three parallel parts. It also compares the
+- Test files that need features outside the default build, run with all
+  features, and the tests of `example/`. `scripts/lib/feature-gated-tests.txt`
+  lists the files.
+- Release metadata and the package file list of every release crate
+  (`validate-release-surface.sh` and `check-publish.sh`)
+- The merge queue runs this lane as four parallel parts. It also compares the
   public API records with the code (`just check-api check-api-inventory`).
 
 This lane is intentionally bounded so it stays reliable and fast enough for day-to-day work.

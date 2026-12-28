@@ -142,6 +142,15 @@ for publication and install verification.
   JavaScript and Python need. See
   [importing grammars](./docs/reference/tree-sitter-compatibility.md#importing-grammarjs)
   (#876).
+- A [guide](./docs/how-to/import-a-tree-sitter-grammar.md) for building a parser
+  from an existing Tree-sitter `grammar.js`.
+- Queries accept wildcards (`_`, `(_)`), alternatives (`[ ... ]`), captures on
+  quoted tokens and predicates inside a pattern. The published highlight files
+  of JSON, Java properties, Python, Go and JavaScript load (#876).
+- The [Go example grammar](./grammars/go/STATUS.md) parses everyday code:
+  imports, functions, methods, generics, all types, and nearly all statements
+  and expressions. It now enables `glr`, and its typed nodes changed shape.
+  `adze_go::parse` returns the syntax tree without typed values (#876).
 - The [Python example grammar](./grammars/python/README.md) parses Python 3
   source with real indentation. Its trees matched CPython's on 7,134 library
   files, and `1 + 2 + 3` now groups from the left. Its typed nodes changed
@@ -213,6 +222,9 @@ for publication and install verification.
   `((kind) @name (#eq? @name "text"))`. See
   [query compatibility](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/reference/query-compatibility.md#how-many-matches-a-pattern-gives)
   for the cases that still differ (#870, #878).
+- `#match?` and `#not-match?` look for the expression anywhere in the captured
+  text, as in Tree-sitter. Use `^` and `$` to match the whole text. Queries match
+  a renamed node by its alias, not by the rule behind it (#876).
 - GLR parsers keep visible extras, such as comments, in the tree, and apply
   dynamic precedence when they choose between complete parses. A declared
   supertype is no longer visible in a tree. Its subtype is (#876).
@@ -267,8 +279,43 @@ for publication and install verification.
   and names with a leading underscore. Their children take their place and
   their field (#876).
 - Ambiguous grammars read `>>` as two closing brackets where only `>` fits, so
-  `List<List<T>> x;` parses beside a `>>` operator. Each parse now reads the
-  token that its own state expects, instead of one token for all (#928).
+  `List<List<T>> x;` parses beside a `>>` operator. Only a shorter operator is
+  split this way. Keywords and line ends are still read alike by every reading
+  (#928).
+- With the `glr` feature, long right-recursive lists parse in linear time, and
+  comments that belong to different readings no longer overlap in one tree
+  (#858).
+- Grammar definitions with a misspelled `#[adze::...]` attribute, an unusable
+  `repeat` or `delimited` setting, an empty enum or a root that can never
+  finish now stop generation at that line. Several were accepted before, and
+  the setting was silently ignored. Bad grammar names, structs without
+  fields, and `()` fields or unit variants without a leaf also report their
+  line. See
+  [Rust grammar source errors](./docs/reference/diagnostics-and-recovery.md#rust-grammar-source-errors)
+  (#875).
+- A field label that repeats the name of another field in the same struct or
+  variant no longer replaces that field's rule. Both fields now keep their own
+  matcher and value. If two declarations still need the same generated rule
+  name with different content, the build stops with an error (#864).
+- A root type named `source_file` now gives the same value from
+  `document.ast()` as from `parse()`. It used to give an empty value, and an
+  enum with that name failed (#864).
+- Queries on nodes with thousands of children no longer take quadratic or cubic
+  time, and `#match?` compiles its pattern once. A search that visits too many
+  children stops with `QuerySchemaError::TooManyMatches`. When one pattern
+  reaches a limit, the calls that cannot return an error keep the matches of the
+  other patterns (#878).
+- Grammars whose hidden rules refer to each other no longer take exponential
+  time to build, and fields that such rules can repeat are marked `multiple`
+  (#1061).
+- Reporting the conflicts of a grammar with many operators no longer uses
+  gigabytes of memory (#876).
+- Importing a `grammar.js` file that needs too many symbols, rules or fields
+  names the limit, the grammar and both counts. The importer accepts a grammar
+  with exactly 65,535 symbols. Building a parser supports symbol IDs up to
+  65,533 and returns a typed error above that (#985).
+- External scanners that ask for their column no longer make long lines slow to
+  parse (#931).
 - With the Tree-sitter C backends, an enum variant with several parts and no
   token of its own, such as `Two(Name, Pair)`, now converts. It used to fail
   with "Could not determine enum variant" (#864).
@@ -360,8 +407,8 @@ for publication and install verification.
   IDs, so `#eq?` held for any two nodes of the same kind. Call
   `QueryCursor::matches_with_source`. `matches` has no source and now finds
   nothing for a pattern with a predicate. The parser also accepts `#not-eq?`,
-  `#not-match?` and `#any-of?`, and refuses an invalid regex. Regexes must
-  match the whole text, as in document queries (#897).
+  `#not-match?` and `#any-of?`, and refuses an invalid regex. A regex
+  matches anywhere in the text, as in document queries (#876, #897).
 - The `glr_query` parser accepts non-ASCII text. Error positions are byte offsets.
 - A `glr_query` match no longer includes captures from branches the matcher tried
   and gave up on (#897).

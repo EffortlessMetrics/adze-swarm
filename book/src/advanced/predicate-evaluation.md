@@ -17,9 +17,10 @@ tracks the covered query subset and its limits.
 
 - `#eq?` compares capture text with a literal or another capture's text.
 - `#not-eq?` negates that comparison when both operands are available.
-- `#match?` checks the entire captured text against a regular expression. Use
-  `"_.*"` to match an identifier that starts with an underscore.
-- `#not-match?` negates a valid full-text regex comparison.
+- `#match?` looks for a regular expression anywhere in the captured text. Use
+  `"^_"` to match an identifier that starts with an underscore, and write `^`
+  and `$` around an expression that has to cover all of the text.
+- `#not-match?` negates `#match?` when the regular expression is valid.
 - `#any-of?` checks whether the captured text equals one of the listed literals.
 
 Use a source-aware matcher for these predicates. The source-free cursor does

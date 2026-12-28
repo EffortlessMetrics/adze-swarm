@@ -282,8 +282,7 @@ takes a shared operand. See
 Predicates such as `#eq?` in the experimental `adze::glr_query` now compare
 source text. They used to compare node kinds. Call
 `QueryCursor::matches_with_source` and pass the parsed text. `matches` has no
-text, so a pattern with a predicate finds nothing there. Document queries in
-`adze::query` did not change.
+text, so a pattern with a predicate finds nothing there.
 
 #### `\d`, `\w` and `\s` in token patterns
 
@@ -389,12 +388,19 @@ input such as `1 +` gives a `Recovered` document instead of a `Failed` one.
 Update code that counts errors, checks for `Failed` or matches those names.
 See [one mistake, one error](../reference/diagnostics-and-recovery.md#one-mistake-one-error).
 
-#### Hidden rules in queries
+#### Hidden rules in `ts_compat` trees
 
-Queries and the `ts_compat` tree leave out hidden rules: repetition helpers,
+`ts_compat` trees leave out hidden rules, as queries do: repetition helpers,
 supertypes and names with a leading underscore. Their children take their
-place, so a query on a list finds every element. Remove code that skipped the
-helper nodes.
+place. Remove code that skipped the helper nodes.
+
+#### Mistakes in grammar definitions
+
+Generation now stops at a misspelled `#[adze::...]` attribute, at an unknown
+`repeat` or `delimited` setting, and at one of these on a field that is not a
+`Vec`. They used to be ignored. Correct or remove the attribute at the
+reported line, then compare the trees, because the parser never applied it.
+See [Rust grammar source errors](../reference/diagnostics-and-recovery.md#rust-grammar-source-errors).
 
 ### `Spanned` comparisons
 

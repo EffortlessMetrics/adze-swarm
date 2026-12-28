@@ -21,7 +21,7 @@ If it happens twice, it's not "user error". It's friction we own until we remove
 | FR-009 | Dev loop | Workspace build is very slow (10+ min for full check) | Developers avoid full validation locally | Mitigated | - |
 | FR-010 | Runtime | `runtime/src/pure_parser.rs` has parse errors | Blocks `cargo fmt` on entire workspace | Resolved | - |
 | FR-011 | Docs | `rustdoc::private_intra_doc_links` warning in runtime | Cosmetic noise in doc build | Resolved | - |
-| FR-012 | Publishing | No `cargo package` dry-run in CI | Broken publishes not caught early | Open | - |
+| FR-012 | Publishing | No `cargo package` dry-run in CI | Broken publishes not caught early | Resolved | - |
 | FR-013 | Tooling | No CLI binary yet (`adze check`, `adze stats`) | Grammar validation requires writing Rust | Resolved | - |
 | FR-014 | Runtime | Some `adze` runtime integration tests fail to compile | Stale API references in test files (Node, etc) | Resolved | - |
 | FR-015 | Testing | Feature matrix expected failure (`feature_profile_resolve_backend`) | 11/12 pass, 1 expected failure | Resolved | - |
@@ -164,9 +164,9 @@ microcrates do not return before release.
 **Area:** publishing
 **Symptom:** Publishing errors (missing files, bad metadata) are only discovered at `cargo publish` time.
 **Expected:** CI catches packaging issues before merge.
-**Actual:** The `package-validation` job in `.github/workflows/ci.yml` lists the package files of every release crate. It only runs on pull request events, and that workflow has no pull request trigger, so it never runs.
-**Fix:** Run `just check-publishable` locally until a CI job does. The release crates are listed in `scripts/release-crates.txt`.
-**Status:** Open
+**Actual:** The `package-validation` job in `.github/workflows/ci.yml` was meant to do this. It never ran, because it needed a pull request event and that workflow has no pull request trigger.
+**Fix:** #1840 removed that job. The merge queue now runs `scripts/validate-release-surface.sh` and `scripts/check-publish.sh`, which check the metadata and list the package files of every release crate. Run `just check-publishable` for the second check locally. Neither builds the packages.
+**Status:** Resolved
 
 ### FR-013 - No CLI Binary
 
@@ -327,7 +327,7 @@ test assertion failure.
 `Run supported lane` step timeout to 40 minutes. This preserves the supported
 proof surface while giving the self-hosted gate enough headroom to report real
 test failures. That job is gone now. `em-ci-routed-rust.yml` runs the supported
-proof in three parallel parts of at most 40 minutes, and `Rust Small Result`
+proof in four parallel parts of at most 40 minutes, and `Rust Small Result`
 requires all of them.
 **Status:** Mitigated
 **Links:** `.github/workflows/em-ci-routed-rust.yml`
