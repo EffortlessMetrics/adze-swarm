@@ -479,6 +479,9 @@ fn comments_around_scanner_tokens_stay_in_the_tree() {
         "@a /* one */ b;",
         "@a # one\n # two\n b /* three */;",
         "@a # one\n;",
+        // Two readings go on past comments of both kinds.
+        "a<b /* one */ # two\n",
+        "a /* one */ -b /* two */ # three\n",
         "# one\n@a;/* two */@b c;",
     );
     for bad in ["a /* open", "/*/", "a /b;"] {
