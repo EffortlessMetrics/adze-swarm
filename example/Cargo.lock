@@ -80,6 +80,7 @@ name = "adze-ir"
 version = "0.10.0"
 dependencies = [
  "indexmap",
+ "regex-syntax",
  "serde",
  "serde_json",
  "thiserror",

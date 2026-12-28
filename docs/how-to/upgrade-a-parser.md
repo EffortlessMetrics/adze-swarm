@@ -183,6 +183,29 @@ node, `Item_Pair`, and the `inner` field belongs to that node. Change a query
 like `(Item inner: (Pair) @p)` to `(Item_Pair inner: (Pair) @p)`. The typed
 value keeps its shape. Converting it used to fail.
 
+#### Queries on lists, renamed nodes and quoted tokens
+
+Queries now see the same nodes as in Tree-sitter:
+
+- A pattern finds every element of a repetition. It used to stop at a helper
+  rule, so `(array (number) @n)` could return only the first number. Remove
+  patterns that named a helper rule or matched the later elements separately.
+- A node that the grammar renames with `alias` matches its new name and no
+  longer the old one.
+- A quoted token such as `"get"` matches only an anonymous token, not a name
+  that is spelled the same.
+
+`#match?` and `#not-match?` now look for the expression anywhere in the text. They
+used to compare the whole text, so `(#match? @name "id")` selected only `id` and
+now also selects `width`. Write `^` and `$` around an expression that has to
+cover all of it, as in `"^(id|name)$"`.
+
+When a capture holds several nodes, `#not-eq?` and `#not-match?` now need every
+one of them to differ. They used to accept a match when only one did.
+
+`adze::query::ast::PatternNode` has a new field, `test`. Build one with
+`PatternNode::new` or `PatternNode::matching` instead of a struct literal.
+
 #### Ranges in `Spanned<T>`
 
 When the last part of a value is absent, its range now ends at its last
@@ -262,8 +285,7 @@ takes a shared operand. See
 Predicates such as `#eq?` in the experimental `adze::glr_query` now compare
 source text. They used to compare node kinds. Call
 `QueryCursor::matches_with_source` and pass the parsed text. `matches` has no
-text, so a pattern with a predicate finds nothing there. Document queries in
-`adze::query` did not change.
+text, so a pattern with a predicate finds nothing there.
 
 #### `\d`, `\w` and `\s` in token patterns
 
@@ -310,10 +332,189 @@ conflict. Give both rules a level. See
 A list such as `#[adze::delimited(Comma)]` no longer returns each separator as
 an extra element. Remove code that filtered those elements out.
 
+#### Optional lists
+
+With the `glr` feature, an `Option<Vec<T>>` field used to be `None` even when
+the input had elements. It now holds them. An absent list is `None`, and a
+present one has at least one element. `NODE_TYPES.json`, the generated
+accessors and document fields now describe such a field as several `T` nodes,
+like a plain `Vec<T>`. Before, they named one helper node that ends in
+`_vec_contents`. Update code that looked for that node.
+
+The helper node stays, as for a plain `Vec`, when the elements are `Option`s or
+the separator is a grammar type, such as `#[adze::delimited(Comma)]`.
+
 #### Stopping a `TreeWalker`
 
 `VisitorAction::Stop` now ends the walk. It used to skip only the current
 node. Return `VisitorAction::SkipChildren` to keep the old behavior.
+
+#### Results of `GrammarValidator`
+
+These changes affect code that calls `adze_ir::GrammarValidator` itself:
+
+- `ValidationWarning` has a new variant, `UnreachableRule`, and is now
+  `#[non_exhaustive]`. Add a `_ =>` arm to a `match` on it. Unreachable rules
+  used to arrive as `UnusedToken`, which now names only tokens.
+- `CyclicRule` is reported only when rules can derive themselves without any
+  other input, such as `a: b` with `b: a`. Every recursive grammar used to get
+  this error.
+- `InvalidRegex` is reported for a malformed regex, and for one that uses
+  lookaround, backreferences or anchors or can match empty text. Only an empty
+  pattern used to be reported.
+- Extras and the word token no longer count as unused.
+
+#### Comments in GLR trees
+
+A parser that uses GLR now keeps visible extras, such as comments, as nodes
+in the tree, also when an external scanner reads them. The root's range also
+covers extras at the start and end of the input. Check code that counts
+children or takes them by position. An imported supertype no longer appears in
+a tree, so query its subtypes.
+
+#### Number of query matches
+
+A query now returns every way to fit a pattern on the children of a node. It
+used to return one match for each node and pattern. `(row (p) @x (p) @y)`
+gives a match for each pair, so check code that expects one match for each
+row. A pattern with too many matches returns
+`QuerySchemaError::TooManyMatches`. The variant is new, so add an arm for it
+if you match every variant without a wildcard. See
+[how many matches a pattern gives](../reference/query-compatibility.md#how-many-matches-a-pattern-gives).
+
+#### Enum variants of equal length
+
+Variants with the same number of parts and no token of their own now have
+their own nodes in the document tree and `NODE_TYPES.json`. In an enum
+`Call`, the variants `Table(Name, Table)` and `Text(Name, Text)` are
+`Call_Table` and `Call_Text`. Update queries that expected their parts
+directly under `Call`. Two variants that accept exactly the same input now
+stop the build.
+
+A variant also has its own node when another part of it can be the token of a
+sibling: an optional token, or a struct that holds one token. In an enum
+`Item`, `Before("a", Mark)` is `Item_Before` beside `After(Side, "b")` if
+`Mark` is the token `b`. Such input used to be refused.
+
+#### Fields with raw names
+
+A field declared as `r#type` now has the label `type` in trees, queries,
+`NODE_TYPES.json` and generated accessors. It was `r#type`, which Tree-sitter
+queries cannot spell and which broke the generated C. Its accessor is `type_`
+(was `r_type`).
+
+#### Generators in `adze-tablegen`
+
+`StaticLanguageGenerator` and `LanguageGenerator` now emit the module that
+Adze's own build uses. `LanguageBuilder::generate_language` is deprecated and
+returns no parse tables. If you call them yourself, follow the
+[generator migration notes](../../tablegen/MIGRATING.md#regenerate-code-from-staticlanguagegenerator).
+
+#### Syntax errors and expected names
+
+In a grammar without conflicts, one mistake usually gives one error, and
+unfinished input such as `1 +` gives a `Recovered` document instead of a `Failed` one.
+`expected` lists `+` instead of `"+"` and `end of input` instead of `end`.
+Update code that counts errors, checks for `Failed` or matches those names.
+
+An error now covers the whole unexpected token. It used to cover the first
+character only. `ParseResult::root` in `adze::pure_parser` now often holds the
+tree around the mistake. Use `errors.is_empty()` to test for success, not
+`root.is_some()`.
+See [one mistake, one error](../reference/diagnostics-and-recovery.md#one-mistake-one-error).
+
+#### Hidden rules in `ts_compat` trees
+
+`ts_compat` trees leave out hidden rules, as queries do: repetition helpers,
+supertypes and names with a leading underscore. Their children take their
+place. Remove code that skipped the helper nodes.
+
+#### Mistakes in grammar definitions
+
+Generation now stops at a misspelled `#[adze::...]` attribute, at an unknown
+`repeat` or `delimited` setting, and at one of these on a field that is not a
+`Vec`. They used to be ignored. Correct or remove the attribute at the
+reported line, then compare the trees, because the parser never applied it.
+See [Rust grammar source errors](../reference/diagnostics-and-recovery.md#rust-grammar-source-errors).
+
+#### Depth of typed values
+
+`parse` returns `ParseErrorReason::RecursionLimit` for a value that nests more
+than 1,024 levels. A chain of binary operators nests once for each operator,
+so a sum of more than about 1,000 terms reaches the limit. Use
+`parse_document` for deeper input, or raise the limit with
+[`with_depth_limit`](../reference/api.md#depth-of-typed-values) on a thread
+with enough stack.
+
+#### Rows in `NODE_TYPES.json`
+
+`NODE_TYPES.json` now lists visible pattern tokens and external tokens, such
+as `number` or `indent`. Literals that share a spelling have one row. Update
+tools that count the rows or expect only rules in them.
+
+When two grammar names give the same typed handle name, the lower symbol ID
+now always keeps it and the others get another name. Check your imports if
+the build reports a missing type.
+
+#### Second roots and list settings
+
+The build now stops at a second `#[adze::language]` in one grammar, and at a
+`#[adze::delimited]` that it can't read or that has an unknown option. Keep
+one root, and correct the setting at the reported line.
+
+#### Shorter operators in ambiguous input
+
+With `glr`, readings of the same text can now take operators of different
+length. `>>` can close two lists of type arguments where another reading
+expects a shift. Input that failed there can now parse, and can be ambiguous.
+`adze_glr_core::lexical_commitment::GLOBAL_LEXICAL_COMMITMENT_POLICY` is
+deprecated.
+
+#### Limits on ambiguous input
+
+Equal parser stacks are now shared, so ambiguous input that used to stop with
+`GlrStackLimit` can parse. The `limit` in that error can now be larger than
+1,024, because it can name the bound on shared links. Don't compare it with a
+fixed number.
+
+#### Ranges from `Highlighter`
+
+`Highlighter::highlight` in `adze::query` now returns ranges that don't
+overlap, in source order. Where captures nest, the inner one wins. Remove code
+that resolved overlaps itself.
+
+### Upgrading from 0.8.0
+
+The packages on crates.io are version 0.8.0. The other notes in this guide
+compare 0.10.0 with the 0.9.0 source, which was not published there. From
+0.8.0, these changes apply too:
+
+- `adze::errors::ParseError` has a new public field, `expected`. Add it where
+  you build the struct yourself, or `..` where you destructure it.
+- `ParseErrorReason` is `#[non_exhaustive]`. Add a `_ =>` arm to a `match`.
+- The modules `unified_parser` and `pure_external_scanner` are gone. Call the
+  generated `parse` or `parse_document`, and see
+  [Write an external scanner](external-scanners.md).
+- The `legacy-parsers` feature is gone, with the modules `glr`, `incremental`,
+  `incremental_v2` and `incremental_v3`. Remove it from your manifest.
+
+This list comes from comparing the public modules and error types of the
+`adze` package. It is not complete, so let the compiler find the rest.
+
+#### Field names of short operators
+
+In a variant with a precedence and named fields, an operator of one or two
+bytes now has its field name in the tree, as longer operators already had.
+`child_by_field_name("op")` finds it, and `NODE_TYPES.json` lists the field.
+Remove code that worked around an empty `op: String`.
+
+#### Text after a complete value
+
+`parse` now returns an error when other text follows a complete value. 0.9.0
+could drop that text and return the value. With an arithmetic grammar, `1 2`
+gave `Number(1)` and `1 + 2 3 + 4` gave the sum of 1 and 2. Both now report the
+extra number. Add such inputs to your tests before you upgrade, because
+tests with only valid input don't show the difference.
 
 ### `Spanned` comparisons
 
@@ -399,6 +600,14 @@ pre-1.0 release. For application metrics, time the generated `parse` or
 `parse_document` call and record the input length in your own application.
 If your build denies warnings and you can't move yet, put
 `#[allow(deprecated)]` on the code that uses it.
+
+### Unfinished parser in adze-tablegen
+
+In 0.10.0, `adze_tablegen::parser` is deprecated and hidden from the
+documentation. Its `Parser` was never finished and can't parse real grammars.
+No Adze parser uses it. Call the generated `parse` or `parse_document`
+instead. Existing imports compile with a deprecation warning. The module will
+be removed in a later pre-1.0 release.
 
 ## 3. Reproduce the checked example
 

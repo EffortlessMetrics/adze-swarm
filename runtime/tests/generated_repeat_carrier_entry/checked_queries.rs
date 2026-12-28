@@ -138,20 +138,15 @@ fn checked_constraints_expand_only_the_fields_the_parent_requests() {
 
 #[test]
 fn incomplete_selection_does_not_infer_occurrences_from_surviving_descendants() {
-    for (source, outcome) in [
-        ("[ab?c]", ParseOutcome::Recovered),
-        ("[abc", ParseOutcome::Failed),
-    ] {
+    for source in ["[ab?c]", "[abc"] {
         let doc = split::parse_document(source).unwrap();
-        assert_eq!(doc.outcome(), outcome);
+        assert_eq!(doc.outcome(), ParseOutcome::Recovered);
         let root = doc.tree().root().node_id();
         assert!(matches!(
             doc.validate_fields_strict_at(root),
             Err(adze::document::FieldProjectionError::Incomplete { node }) if node == root
         ));
-        if outcome == ParseOutcome::Recovered {
-            assert!(!runs(&doc, "(letter @x)").is_empty());
-        }
+        assert!(!runs(&doc, "(letter @x)").is_empty());
         assert!(runs(&doc, "(source_file items: (letter @x)+)").is_empty());
         assert!(runs(&doc, "(source_file note: (note @n))").is_empty());
         assert!(runs(&doc, "(source_file items: (letter @x)*)").is_empty());

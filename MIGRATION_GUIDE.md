@@ -193,7 +193,7 @@ mod grammar {
             String
         ),
         Number(
-            #[adze::leaf(pattern = r"\d+", transform = |s| s.parse().unwrap())]
+            #[adze::leaf(pattern = r"\d+")]
             u32
         ),
     }
@@ -456,15 +456,15 @@ fn main() {
 ## Query Migration
 
 Adze supports a [subset of Tree-sitter queries](docs/reference/query-compatibility.md).
-Test each query against your own grammar. `#match?` tests the whole captured
-text, so a prefix match needs `.*` at the end:
+Test each query against your own grammar. `#match?` looks for
+the expression anywhere in the captured text, so anchor a prefix with `^`:
 
 ```scheme
 (function_declaration
   name: (identifier) @function.name
   body: (block) @function.body)
 
-(#match? @function.name "test_.*")
+(#match? @function.name "^test_")
 ```
 
 ## Performance Tips
@@ -481,8 +481,8 @@ text, so a prefix match needs `.*` at the end:
 // Wrong: transform returns wrong type
 #[adze::leaf(pattern = r"\d+", transform = |s| s)]
 
-// Correct: parse string to number
-#[adze::leaf(pattern = r"\d+", transform = |s| s.parse().unwrap())]
+// Correct: parse the number and report one that is out of range
+#[adze::leaf(pattern = r"\d+", try_transform = |s: &str| s.parse::<u32>())]
 ```
 
 ### 2. Missing Extras

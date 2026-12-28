@@ -1,0 +1,36 @@
+schema_version = "2.0"
+id = "adze.slice.875.free-text-recovery.v1"
+generation = 1
+source_issue = "issue:875"
+design_reference = "ADZE-SPEC-0005#structured-recovery"
+change_class = "behavior_change"
+claim_boundary = "On the deterministic parser, a token for free text that no delimiter ends does not name an unexpected token, so each listed stray token gives an error of its own length and the statements after it stay in the tree. A scanner token without text does not count as proof that a repair works."
+non_goals = ["No change to which tokens a state reads, no bound on delimited tokens that span lines, such as a string with a missing quote where the grammar allows line breaks in one, no recovery change in the streaming GLR driver and no support tier change."]
+return_conditions = ["Recheck the free text and JavaScript controls when lexer modes, token naming or the proof a repair needs changes."]
+owned_seams = [
+    "grammars/javascript/tests/recovery.rs",
+    "runtime/src/pure_parser/recovery.rs",
+]
+shared_seams = [
+    "docs/reference/diagnostics-and-recovery.md",
+    "example/src/statements.rs",
+    "runtime/tests/syntax_error_recovery.rs",
+]
+forbidden_seams = [
+    "docs/status/SUPPORT_TIERS.md",
+    "glr-core/src/driver.rs",
+    "tablegen/src",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0005#structured-recovery"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

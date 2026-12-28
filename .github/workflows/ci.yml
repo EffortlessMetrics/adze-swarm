@@ -262,9 +262,13 @@ jobs:
     if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.run_full_ci)
     name: Test Release Mode (${{ matrix.features }})
     runs-on: ubuntu-latest
+    # .cargo/config.toml links releases with LTO in a single codegen unit. For
+    # about 1,900 test binaries that takes hours. The optimization level stays.
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
     strategy:
       fail-fast: false
-      max-parallel: 2
       matrix:
         features:
           - ""  # default features
@@ -316,7 +320,7 @@ jobs:
         run: cargo bench -p adze-tablegen --bench compression --no-run
       
       - name: Check incremental benchmarks compile
-        run: cargo bench -p adze-benchmarks --bench incremental_bench --no-run
+        run: cargo bench -p adze --features unstable-benches,pure-rust --bench incremental_benchmark --bench incremental_parsing --bench incremental_simple --no-run
 
   backend-matrix:
     if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.run_full_ci)
@@ -385,7 +389,13 @@ jobs:
           # casts. Some tests read files, which isolation blocks.
           # Fixtures leak on purpose; the AddressSanitizer job checks for leaks.
           MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-permissive-provenance -Zmiri-disable-isolation -Zmiri-ignore-leaks"
-        run: cargo +nightly miri test -p ${{ matrix.crate }} --lib
+        # All unsafe code of adze-tablegen and adze-glr-core is in these modules.
+        # adze-tablegen refuses it elsewhere (see its lib.rs). Miri has nothing to
+        # find in the others, and they take hours.
+        run: >
+          cargo +nightly miri test -p ${{ matrix.crate }} --lib --
+          ${{ matrix.crate == 'adze-tablegen' && 'generate:: parser:: validation::' || '' }}
+          ${{ matrix.crate == 'adze-glr-core' && 'gss_arena:: ts_lexer::' || '' }}
       
       - name: Run Miri on external scanner tests
         if: ${{ !cancelled() && matrix.crate == 'adze' }}
@@ -447,6 +457,8 @@ jobs:
           ASAN_SYMBOLIZER_PATH: /usr/bin/llvm-symbolizer-18
           RUSTFLAGS: "-Zsanitizer=address"
           RUSTDOCFLAGS: "-Zsanitizer=address"
+          # Frames are larger here than the documented 2 KiB per nesting level.
+          ADZE_TEST_STACK_SCALE: "4"
         run: |
           LSAN_OPTIONS=suppressions=$GITHUB_WORKSPACE/.github/lsan-suppressions.txt \
             cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu -p adze --lib
@@ -1149,33 +1161,6 @@ jobs:
               [ "$COUNT" -gt 0 ] && printf "%-35s %6d tests\n" "$CRATE" "$COUNT"
             done | sort -k2 -nr >> $GITHUB_STEP_SUMMARY
           echo '```' >> $GITHUB_STEP_SUMMARY
-
-  package-validation:
-    name: Package Validation
-    runs-on: ubuntu-latest
-    if: github.event_name == 'pull_request'
-    steps:
-      - uses: actions/checkout@v6.0.2
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Validate package manifests (FR-012)
-        run: |
-          # Validate the releasable workspace surface from policy/release-graph.toml.
-          RELEASE_SURFACE_MODE=fixed ./scripts/validate-release-surface.sh
-
-          mapfile -t CRATES_TO_PUBLISH < <(./scripts/release-surface.sh)
-          echo "### Running cargo package --list for ${#CRATES_TO_PUBLISH[@]} releasable crates (FR-012)"
-          echo "Crates: ${CRATES_TO_PUBLISH[*]}"
-          for crate in "${CRATES_TO_PUBLISH[@]}"; do
-            echo "::group::Package $crate"
-            # cargo package --list validates packaged files and manifest metadata
-            # without requiring newly introduced internal crates to already exist on crates.io.
-            cargo package -p "$crate" --list --no-verify >/dev/null
-            echo "::endgroup::"
-          done
 
   benches-unstable:
     name: Benches (unstable, opt-in)

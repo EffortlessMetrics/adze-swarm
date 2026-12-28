@@ -857,12 +857,9 @@ fn test_unreachable_rule_generates_warning() {
         production_id: ProductionId(1),
     });
     let r = validate(&g);
-    // Unreachable symbols show up as UnusedToken warnings
-    assert!(
-        r.warnings
-            .iter()
-            .any(|w| matches!(w, ValidationWarning::UnusedToken { token, .. } if *token == orphan))
-    );
+    assert!(r.warnings.iter().any(
+        |w| matches!(w, ValidationWarning::UnreachableRule { symbol, .. } if *symbol == orphan)
+    ));
 }
 
 #[test]
@@ -976,15 +973,15 @@ fn test_multiple_unreachable_warnings() {
         production_id: ProductionId(2),
     });
     let r = validate(&g);
-    let unused_count = r
+    let unreachable_count = r
         .warnings
         .iter()
         .filter(|w| {
-            matches!(w, ValidationWarning::UnusedToken { token, .. }
-                if *token == orphan1 || *token == orphan2)
+            matches!(w, ValidationWarning::UnreachableRule { symbol, .. }
+                if *symbol == orphan1 || *symbol == orphan2)
         })
         .count();
-    assert!(unused_count >= 2, "expected >=2, got {unused_count}");
+    assert_eq!(unreachable_count, 2);
 }
 
 // ===== 7. Token validation (8 tests) =====

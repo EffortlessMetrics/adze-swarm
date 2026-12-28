@@ -14,7 +14,7 @@ reference implementations and integration fixtures:
 |----------|----------|-----------------------|
 | **Python** | [`grammars/python`](../../grammars/python) | [Python 3 syntax with an indentation scanner](../../grammars/python/README.md#tested-syntax) |
 | **JavaScript** | [`grammars/javascript`](../../grammars/javascript) | [Everyday JavaScript and JSX](../../grammars/javascript/README.md#tested-syntax) |
-| **Go** | [`grammars/go`](../../grammars/go) | Standard grammar structure |
+| **Go** | [`grammars/go`](../../grammars/go) | [Everyday Go, with trees compared to Go's own parser](../../grammars/go/STATUS.md#tested-syntax) |
 | **Python (Simple)** | [`grammars/python-simple`](../../grammars/python-simple) | Simplified subset for testing |
 | **Python (Subset)** | [`grammars/python-subset`](../../grammars/python-subset) | Conflicts for the engine tests |
 | **Vector wrapper** | [`grammars/test-vec-wrapper`](../../grammars/test-vec-wrapper) | [Grammar construction check](../../grammars/test-vec-wrapper/SMOKE_STATUS.md) |
@@ -23,6 +23,10 @@ For the local contributor-facing boundary, see
 [`grammars/README.md`](../../grammars/README.md).
 
 ## Importing Tree-sitter Grammars
+
+There are two separate tools. `adze-gen generate` builds a Rust parser from a
+`grammar.js` file. See [importing grammar.js](tree-sitter-compatibility.md#importing-grammarjs)
+for the grammars that were compared with Tree-sitter and what differs.
 
 The experimental [ts-bridge](../../tools/ts-bridge/README.md) extracts
 parse tables from a compiled grammar. It produces JSON for inspection.

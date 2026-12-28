@@ -78,6 +78,66 @@ impl LexContext {
     }
 }
 
+/// Whether whitespace came right before the token being lexed.
+///
+/// `token.immediate(...)` in a grammar allows no whitespace in front of the
+/// token. The engines skip extras, so only they know, and they tell a lexer
+/// that has such tokens through its mode.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Adjacency {
+    immediate_tokens: bool,
+    separator_end: Option<usize>,
+}
+
+impl Adjacency {
+    pub(crate) fn new(language: &TSLanguage) -> Self {
+        const IMMEDIATE: u8 = 0x08;
+        let metadata = language.symbol_metadata;
+        let immediate_tokens = !metadata.is_null()
+            && (0..language.symbol_count as usize).any(|symbol| {
+                // SAFETY: a generated language has one byte for each symbol.
+                unsafe { *metadata.add(symbol) & IMMEDIATE != 0 }
+            });
+        Self {
+            immediate_tokens,
+            separator_end: None,
+        }
+    }
+
+    /// Forget earlier extras and begin at `position`, where whitespace came
+    /// before if `separated`.
+    pub(crate) fn restart(&mut self, position: usize, separated: bool) {
+        self.separator_end = (self.immediate_tokens && separated).then_some(position);
+    }
+
+    /// Whether whitespace came right before `position`. This is always false
+    /// for a language in which it makes no difference.
+    pub(crate) fn separated(self, position: usize) -> bool {
+        self.separator_end == Some(position)
+    }
+
+    /// Record a skipped extra. Whitespace and line continuations separate two
+    /// tokens. A comment does not, unless whitespace follows it.
+    pub(crate) fn skip(&mut self, source: &[u8], extra: std::ops::Range<usize>) {
+        if self.immediate_tokens {
+            let end = extra.end;
+            let text = source.get(extra).unwrap_or_default();
+            let last = std::str::from_utf8(text)
+                .ok()
+                .and_then(|text| text.chars().next_back());
+            self.separator_end = last.filter(|last| last.is_whitespace()).map(|_| end);
+        }
+    }
+
+    /// The mode for calling the generated lexer at `position`.
+    pub(crate) fn mode(self, mut mode: TSLexState, position: usize) -> TSLexState {
+        if self.separated(position) {
+            mode.lex_state |= adze_ir::AFTER_SEPARATOR;
+        }
+        mode
+    }
+}
+
 /// One valid scalar, or one unmatched binary byte. A malformed byte later
 /// in a raw buffer must not shorten an earlier valid character. Inspect at
 /// most four bytes even when every character produces a diagnostic.

@@ -67,6 +67,10 @@ Support tiers and proof commands for major surfaces are tracked in [`docs/status
 - `cargo clippy` (supported crates, `-D warnings`)
 - `cargo test` (supported crates: lib, tests, bins)
 - `adze-glr-core` doctests with `serialization` feature
+- Strict Rustdoc for these crates with all features, and the samples in the
+  guides (`cargo test -p xtask --test guide_samples`)
+- Clippy for the `tree-sitter-c2rust` runtime and for `example/`, and
+  `cargo check --all-features --all-targets` for these crates
 - `cargo run -q -p xtask -- check-no-panic-family --mode blocking-ceiling` before the
   proof above (#867): unreceipted production panic-family debt may not exceed the
   audited ceiling in `policy/no-panic-production-ceiling.toml`, and allowlist
@@ -88,6 +92,14 @@ Support tiers and proof commands for major surfaces are tracked in [`docs/status
   repositories to verify detection of disabled files before a build.
 - On merge groups that change the receipt implementation, its test targets, or their shared build and routing inputs, Supported Proof enumerates and executes the complete `executed_proof` and `proof_receipts` targets once each. It also runs both if the checkout cannot establish a distinct ancestor for the merge-group base.
 
+- Test files that need features outside the default build, run with all
+  features, and the tests of `example/`. `scripts/lib/feature-gated-tests.txt`
+  lists the files.
+- Release metadata and the package file list of every release crate
+  (`validate-release-surface.sh` and `check-publish.sh`)
+- The merge queue runs this lane as four parallel parts. It also compares the
+  public API records with the code (`just check-api check-api-inventory`).
+
 This lane is intentionally bounded so it stays reliable and fast enough for day-to-day work.
 
 **Current required status:** GREEN when both `Rust Small Result` and
@@ -99,12 +111,29 @@ here, in [CI_LANES.md](../../.github/CI_LANES.md), and in
 
 ---
 
+## Limits users meet
+
+These limits are known and open. For what each feature supports, see
+[known limitations](../reference/known-limitations.md).
+
+- Each `adze parse` run builds the parser from the current grammar again. The
+  [CLI README](../../cli/README.md#static-runner-builds-and-cache-admission)
+  says where compiled dependencies are kept between runs.
+- No CI job runs on macOS. The Linux and Windows results say nothing about it.
+- The modules `parser_v4`, `parser`, `node`, `pure_parser`, `pure_incremental`
+  and `glr_incremental` are still in the public documentation. They are
+  implementation details and can change. [#897](https://github.com/EffortlessMetrics/adze-swarm/issues/897) owns their removal.
+- No study with human users has a recorded result ([#1140](https://github.com/EffortlessMetrics/adze-swarm/issues/1140)).
+- No performance baseline from a fixed machine exists for 0.10.0 ([#869](https://github.com/EffortlessMetrics/adze-swarm/issues/869)).
+
+---
+
 ## What is excluded (and why)
 
 ### Not in the supported lane (workspace members / tools)
 These are intentionally excluded for now because they are prototypes, platform-sensitive, heavier than the supported contract, or still stabilizing:
 
-- `runtime2/` (experimental proving ground; still converging, not in merge-blocking lane)
+- `runtime2/` (experimental proving ground; still converging, its tests are not in the merge-blocking lane, and the merge queue only checks that it compiles)
   - **Support tier:** `experimental proving ground`.
   - **Bounded expectation (as of 2026-04-26):** we only treat runtime2 as an opt-in surface for API and behavior experiments; `ci-supported` does not certify it as stable/public-primary runtime yet.
   - **Current smoke proof:** `runtime2/tests/basic.rs::language_smoke_exposes_metadata_queries` validates that a minimal language object can be constructed and queried for symbol metadata.
@@ -163,9 +192,9 @@ These may run as optional signal (nightly/manual/canary), but are not required f
 
 - legacy fuzzing lanes (8 targets in `runtime/fuzz/fuzz_targets/`; only `fuzz_lexer_simple`, `fuzz_glr_parser`, and `fuzz_incremental_edits` run, in the `ci.yml` `Fuzz Testing` job on schedule or `workflow_dispatch` with `run_full_ci`; the other 5 targets have no CI job). All eight construct their grammar or subtrees by hand (`GLRLexer`, `GLRParser`, the subtree bridge or `adze-ir` directly) and none drives a generated parser, so none is generated-route evidence ([#1071](https://github.com/EffortlessMetrics/adze-swarm/issues/1071)). The five without a job are recorded as legacy and are deliberately not scheduled.
 - generated replay (`generated-replay.yml`, schedule or `workflow_dispatch` only): the five #1071 suites plus one seeded mutation campaign of at most 2048 cases, with the seed and logs retained as an artifact. A run without a finding is evidence for those bounded cases, not proof of absence.
-- wide platform matrices (`ci.yml` schedule/`workflow_dispatch` only)
+- wide platform matrices (`ci.yml` for Linux and cross-compilation, `windows.yml` for every workspace test on Windows; both schedule/`workflow_dispatch` only)
 - workflow_dispatch-only CI lanes and manual opt-ins (e.g. feature-matrix examples/burn-in paths)
-- performance regression canaries (`criterion-smoke.yml` weekly/dispatch and label-gated `pure-rust-ci.yml` jobs)
+- performance regression canaries (`criterion-smoke.yml` weekly/dispatch and manual `pure-rust-ci.yml` jobs)
 - All other `.github/workflows/ci.yml` jobs are optional unless explicitly promoted in settings.
 - Release-surface-only published `cargo install adze-cli` proof. `just
   package-local adze-cli` passed on 2026-05-19 and verifies the local CLI
@@ -208,7 +237,6 @@ Current canaries:
 - `adze` GLR parser_v4 canonical conflict routing — **behavior** (`cargo test -p adze --features "pure-rust,glr" --test parser_v4_comprehensive test_parser_v4_rejects_single_action_fork_conflict_before_parsing -- --exact --nocapture`)
 - `adze` GLR dangling-else conflict preservation — **behavior** (`cargo test -p adze --features "pure-rust,glr,runtime-e2e" --test test_dangling_else_conflicts verify_conflict_preservation_behavior -- --exact --nocapture`)
 - `adze` GLR dangling-else selected tree — **behavior** (`cargo test -p adze --features "pure-rust,glr,runtime-e2e" --test test_dangling_else_conflicts generated_dangling_else_selects_nearest_else_and_records_ambiguity -- --exact --nocapture`)
-- `adze` generated reduce/reduce preservation and selected tree — **behavior** (`cargo test -p adze --features "pure-rust,glr,runtime-e2e" --test generated_reduce_reduce_gap -- --nocapture`)
 - `adze` structured parse diagnostics — **behavior** (`cargo test -p adze --test error_display_tests reporting_parse_with_errors_includes_source_excerpt_after_bad_input --features "pure-rust,glr" -- --exact --nocapture`)
 - `adze` multiline parse diagnostic location — **behavior** (`cargo test -p adze --test error_display_tests reporting_parse_with_errors_tracks_multiline_bad_input_location_and_excerpt --features "pure-rust,glr" -- --exact --nocapture`)
 - `adze` parse diagnostic byte spans — **behavior** (`cargo test -p adze --test error_display_tests reporting_parse_diagnostics_include_byte_span_for_multiline_bad_input --features "pure-rust,glr" -- --exact --nocapture`)
@@ -253,7 +281,6 @@ Current canaries:
 - Checked-in downstream quickstart sample — **behavior** (`cargo test -p downstream-demo -- --nocapture`)
 - `adze` typed AST repeated-parse determinism — **behavior** (`cargo test -p adze --features pure-rust --test typed_ast_contract typed_ast_contract_repeated_parse_is_deterministic -- --exact --nocapture`)
 - `adze-cli` default-cwd init/check smoke — **behavior** (`cargo test -p adze-cli test_init_default_cwd_generates_buildable_project -- --exact --nocapture`)
-- `adze-cli` generated starter test/example/check smoke — **behavior** (`cargo test -p adze-cli test_init_generates_buildable_project -- --exact --nocapture`)
 - `adze-cli` clean-room init dependency smoke — **behavior** (`cargo test -p adze-cli test_init_cargo_toml_references_adze_dependency -- --exact --nocapture`)
 - `adze-cli` check rejects non-grammar Rust files — **behavior** (`cargo test -p adze-cli test_check_rejects_file_without_adze_grammar -- --exact --nocapture`)
 - `adze-cli` stats rejects non-grammar Rust files — **behavior** (`cargo test -p adze-cli test_stats_rejects_file_without_adze_grammar -- --exact --nocapture`)

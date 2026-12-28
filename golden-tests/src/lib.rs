@@ -106,28 +106,9 @@ mod tests {
 
     #[cfg(feature = "go-grammar")]
     fn parse_go(source: &str) -> Result<String> {
-        use adze::pure_parser::Parser;
-
-        let mut parser = Parser::new();
-        parser
-            .set_language(adze_go::grammar::language())
-            .map_err(|e| anyhow::anyhow!(e))?;
-        let result = parser.parse_string(source);
-        if let Some(root) = result.root {
-            Ok(tree_to_sexp(&root, source))
-        } else {
-            let err = result
-                .errors
-                .first()
-                .map(|e| {
-                    format!(
-                        "pos {} expected {:?} found {}",
-                        e.position, e.expected, e.found
-                    )
-                })
-                .unwrap_or_else(|| "unknown error".to_string());
-            anyhow::bail!("parse failed: {}", err)
-        }
+        let root =
+            adze_go::parse(source).map_err(|error| anyhow::anyhow!("parse failed: {error}"))?;
+        Ok(project(&root, source, true))
     }
 
     #[cfg(not(feature = "go-grammar"))]
@@ -143,10 +124,22 @@ mod tests {
         feature = "go-grammar"
     ))]
     fn tree_to_sexp(node: &adze::pure_parser::ParsedNode, source: &str) -> String {
+        project(node, source, false)
+    }
+
+    /// Print a tree. An unnamed helper rule prints as its text, which hides the
+    /// nodes in it. With `open_helpers` those nodes are printed in its place.
+    #[cfg(any(
+        feature = "python-grammar",
+        feature = "javascript-grammar",
+        feature = "go-grammar"
+    ))]
+    fn project(node: &adze::pure_parser::ParsedNode, source: &str, open_helpers: bool) -> String {
         fn node_to_sexp(
             node: &adze::pure_parser::ParsedNode,
             source: &str,
             indent: usize,
+            open_helpers: bool,
         ) -> String {
             let mut result = String::new();
             let spaces = " ".repeat(indent);
@@ -173,12 +166,19 @@ mod tests {
                             if lexical_whitespace {
                                 continue;
                             }
-                            result.push_str(&node_to_sexp(child, source, indent + 2));
+                            result.push_str(&node_to_sexp(child, source, indent + 2, open_helpers));
                             result.push('\n');
                         }
                     }
                     result.push_str(&format!("{})", spaces));
                 }
+            } else if open_helpers && node.child_count() > 0 {
+                let children: Vec<String> = node
+                    .children()
+                    .iter()
+                    .map(|child| node_to_sexp(child, source, indent, open_helpers))
+                    .collect();
+                result.push_str(&children.join("\n"));
             } else {
                 let text = node.utf8_text(source.as_bytes()).unwrap_or("");
                 result.push_str(&format!("{}\"{}\"", spaces, escape_string(text)));
@@ -187,7 +187,7 @@ mod tests {
             result
         }
 
-        node_to_sexp(node, source, 0)
+        node_to_sexp(node, source, 0, open_helpers)
     }
 
     #[cfg(any(
@@ -651,15 +651,7 @@ mod tests {
         // Go grammar (grammars/go STATUS previously listed this shape as a
         // blocker) must parse `package main` + one var declaration cleanly.
         let source = "package main\nvar answer int\n";
-        let mut parser = adze::pure_parser::Parser::new();
-        parser.set_language(adze_go::grammar::language()).unwrap();
-        let parsed = parser.parse_string(source);
-        assert!(
-            parsed.errors.is_empty(),
-            "go canary must parse without errors, got: {:?}",
-            parsed.errors
-        );
-        let root = parsed.root.expect("go canary must produce a root");
+        let root = adze_go::parse(source).expect("go canary must parse without errors");
         assert_eq!(root.kind(), "SourceFile");
         assert_eq!(root.start_byte(), 0);
         assert_eq!(root.end_byte(), source.len());

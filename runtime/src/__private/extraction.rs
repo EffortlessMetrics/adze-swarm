@@ -171,9 +171,46 @@ pub fn has_shape(node: Node<'_>, name: &str, parts: &[(&str, &str, bool)]) -> bo
     parts.all(|(_, _, required)| !required)
 }
 
+/// Whether the next field has another node kind than `kind`. The cursor and
+/// the position move past the extras before it.
+#[cfg(not(feature = "pure-rust"))]
+pub fn next_field_is_not(
+    cursor: &mut Option<TreeCursor<'_>>,
+    last_idx: &mut usize,
+    kind: &str,
+) -> bool {
+    while let Some(at) = cursor {
+        let node = at.node();
+        if !node.is_extra() {
+            return node.kind() != kind;
+        }
+        *last_idx = node.end_byte();
+        if !at.goto_next_sibling() {
+            *cursor = None;
+        }
+    }
+    false
+}
+
 /// Strip syntax-only wrappers without recursion or per-level allocation.
 #[inline]
-pub fn variant_node<'tree>(mut node: Node<'tree>, name: &str) -> (Node<'tree>, &'tree str, usize) {
+pub fn variant_node<'tree>(node: Node<'tree>, name: &str) -> (Node<'tree>, &'tree str, usize) {
+    unwrap_variant(node, name, true)
+}
+
+/// [`variant_node`] for an enum that is itself named `source_file`, in a tree
+/// from a grammar that adze generated. The node of that name is no wrapper.
+#[inline]
+pub fn source_file_variant_node(node: Node<'_>) -> (Node<'_>, &str, usize) {
+    unwrap_variant(node, "source_file", false)
+}
+
+#[inline]
+fn unwrap_variant<'tree>(
+    mut node: Node<'tree>,
+    name: &str,
+    source_file_wraps: bool,
+) -> (Node<'tree>, &'tree str, usize) {
     loop {
         // The native ABI stores a C string. Resolve and validate it once for
         // both wrapper removal and all variant comparisons.
@@ -189,7 +226,8 @@ pub fn variant_node<'tree>(mut node: Node<'tree>, name: &str) -> (Node<'tree>, &
             return (node, kind, 0);
         };
         let count = 1 + semantic.count();
-        if kind == "source_file" || kind.starts_with('_') || (kind == name && count == 1) {
+        let wrapper = source_file_wraps && kind == "source_file";
+        if wrapper || kind.starts_with('_') || (kind == name && count == 1) {
             node = first;
         } else {
             return (node, kind, count);

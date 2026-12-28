@@ -2,7 +2,9 @@
 
 Use the CLI from the [adze-swarm checkout](https://github.com/EffortlessMetrics/adze-swarm)
 to generate an arithmetic parser. Run the commands from the checkout root, which
-pins Rust 1.95.0. If `calc` already exists, choose an unused project name.
+pins Rust 1.95.0. Rust also needs a native linker, such as the one that comes
+with GCC, Xcode's command line tools or the Visual Studio C++ build tools. If
+`calc` already exists, choose an unused project name.
 
 ## Create the project
 
@@ -109,18 +111,14 @@ Try a token the grammar doesn't accept:
 cargo run --quiet --example parse -- "1 + @"
 ```
 
-The example exits with status 1 and prints two diagnostics on standard error.
-The first points to `@` at bytes `4..5`. The parser then reaches the end of
-the input still needing a number, so it reports that position too. Fix the
-first diagnostic and the second usually goes away.
+The example exits with status 1 and prints one diagnostic on standard error.
+It points to `@` at bytes `4..5`. The parser treats `@` as standing where a
+number belongs, so it doesn't report the missing number separately.
 
 ```text
 unexpected token "@", expected one of: number at 1:5 (bytes 4..5)
 1 + @
     ^
-unexpected end of input, expected one of: number at 1:6 (bytes 5..5)
-1 + @
-     ^
 ```
 
 The generated tests check the first span using the typed parser:

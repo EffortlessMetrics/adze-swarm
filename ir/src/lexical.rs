@@ -20,6 +20,13 @@ pub struct LexicalMetadata {
     pub lexical_priority: i16,
 }
 
+/// Set in the `lex_state` that a runtime passes to a generated lexer when
+/// whitespace separates the position from the token before it. The lexer then
+/// leaves out tokens whose [`LexicalMetadata::immediate`] is set. Runtimes set
+/// it only for languages that have such tokens.
+#[doc(hidden)]
+pub const AFTER_SEPARATOR: u16 = 1 << 15;
+
 /// Structured error when a token pattern is outside the supported 0.10 subset.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LexicalPatternError {

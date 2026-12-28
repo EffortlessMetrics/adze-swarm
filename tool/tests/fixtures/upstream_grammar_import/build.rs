@@ -1,55 +1,71 @@
 //! Import each grammar with Adze and generate the reference with Tree-sitter.
-//! The reference starts from `features.json`, which Tree-sitter's own
-//! `dsl.js` wrote, so that it does not depend on Adze's evaluator.
-use adze_tool::pure_rust_builder::{BuildOptions, build_parser_from_grammar_js};
+//! The references start from `features.json` and `tokens.json`, which
+//! Tree-sitter's own `dsl.js` wrote, so that they do not depend on Adze's
+//! evaluator.
+use adze_tool::pure_rust_builder::{
+    BuildOptions, BuildResult, build_parser_from_grammar_js, build_parser_from_grammar_json,
+};
 use std::path::{Path, PathBuf};
 
-fn import(grammar: &Path, out: &Path) {
-    build_parser_from_grammar_js(
-        grammar,
-        BuildOptions {
-            out_dir: out.display().to_string(),
-            emit_artifacts: false,
-            compress_tables: true,
-        },
-    )
-    .unwrap();
+fn options(out: &Path) -> BuildOptions {
+    BuildOptions {
+        out_dir: out.display().to_string(),
+        emit_artifacts: false,
+        compress_tables: true,
+    }
+}
+
+fn import(grammar: &Path, out: &Path) -> BuildResult {
     println!("cargo::rerun-if-changed={}", grammar.display());
+    build_parser_from_grammar_js(grammar, options(out)).unwrap()
+}
+
+fn read(path: &str) -> String {
+    println!("cargo::rerun-if-changed={path}");
+    std::fs::read_to_string(path).unwrap()
+}
+
+/// Build Tree-sitter's own parser from a `grammar.json` document.
+fn reference(name: &str, document: &str, out: &Path) {
+    let (_, c) =
+        tree_sitter_generate::generate_parser_for_grammar(document, Some((0, 25, 10))).unwrap();
+    std::fs::create_dir_all(out.join("tree_sitter")).unwrap();
+    std::fs::write(out.join("tree_sitter/parser.h"), tree_sitter::PARSER_HEADER).unwrap();
+    let parser = out.join(format!("reference_{name}.c"));
+    std::fs::write(&parser, c).unwrap();
+    cc::Build::new()
+        .std("c11")
+        .include(out)
+        .file(parser)
+        .compile(&format!("reference_{name}"));
 }
 
 fn main() {
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     import(Path::new("features.js"), &out);
+    reference("features", &read("features.json"), &out);
+
+    let tokens = import(Path::new("tokens.js"), &out);
+    reference("tokens", &read("tokens.json"), &out);
+    let from_json =
+        build_parser_from_grammar_json(Path::new("tokens.json"), options(&out.join("json")))
+            .unwrap();
+    assert_eq!(from_json.parser_code, tokens.parser_code);
+
     import(Path::new("wrapped.js"), &out);
     import(Path::new("trivia.js"), &out);
-    // This also compiles and links the scanner beside the grammar.
+    import(Path::new("joined.js"), &out);
+    // These also compile and link the scanner beside the grammar.
     import(Path::new("scanned.js"), &out);
-
-    println!("cargo::rerun-if-changed=features.json");
-    let features = std::fs::read_to_string("features.json").unwrap();
-    let evaluate = |path: &str| {
-        let source = std::fs::read_to_string(path).unwrap();
+    import(Path::new("readings/grammar.js"), &out);
+    for (name, path) in [
+        ("trivia", "trivia.js"),
+        ("scanned", "scanned.js"),
+        ("readings", "readings/grammar.js"),
+    ] {
+        let source = read(path);
         let document = adze_tool::grammar_js::evaluate_grammar_js(&source).unwrap();
-        document.to_string()
-    };
-    let documents = [
-        ("features", features),
-        ("trivia", evaluate("trivia.js")),
-        ("scanned", evaluate("scanned.js")),
-    ];
-    std::fs::create_dir_all(out.join("tree_sitter")).unwrap();
-    std::fs::write(out.join("tree_sitter/parser.h"), tree_sitter::PARSER_HEADER).unwrap();
-    for (name, document) in documents {
-        let (_, c) =
-            tree_sitter_generate::generate_parser_for_grammar(&document, Some((0, 25, 10)))
-                .unwrap();
-        let parser = out.join(format!("{name}_reference.c"));
-        std::fs::write(&parser, c).unwrap();
-        cc::Build::new()
-            .std("c11")
-            .include(&out)
-            .file(parser)
-            .compile(&format!("{name}_reference"));
+        reference(name, &document.to_string(), &out);
     }
 
     // The test passes the grammar.js files of the published crates.

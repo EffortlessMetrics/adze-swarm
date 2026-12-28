@@ -156,7 +156,7 @@ pub(super) fn flat_subtree_to_parsed_node(
                         is_extra,
                         is_error: false,
                         is_missing: false,
-                        field_id: Some(field),
+                        field_id: group.labelled.then_some(field),
                         display_alias: None,
                         language: Some(parsed_language as *const _),
                         reuse: None,
@@ -309,6 +309,7 @@ mod tests {
             fields: vec!["left".to_string(), "right".to_string()],
             field_semantics: Default::default(),
             child_semantics: Default::default(),
+            alias_kinds: Default::default(),
             subtypes: Default::default(),
             field_schema_availability: crate::document::FieldSchemaAvailability::Unavailable,
         }

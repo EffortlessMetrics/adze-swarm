@@ -20,8 +20,12 @@
 use adze_glr_core::LexMode;
 use adze_glr_core::driver::{BranchExternalScanner, ExternalScannerSnapshot};
 use adze_glr_core::ts_lexer::NextToken;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use crate::external_scanner::generated::{LanguageScanner, MAX_STATE_BYTES, StateError};
+use crate::glr_streaming_internal_lexer::driver_extra;
+use crate::glr_streaming_runtime::SkippedExtras;
 use crate::pure_parser::TSLanguage;
 
 /// Maximum bytes captured by a single generated-scanner snapshot.
@@ -96,7 +100,11 @@ impl From<StateError> for StreamingExternalScanError {
 pub struct GeneratedExternalStreamingScanner<'a> {
     scanner: LanguageScanner<'a>,
     /// First state too large to keep. The driver cannot report it.
-    oversized: std::cell::Cell<Option<usize>>,
+    oversized: Cell<Option<usize>>,
+    /// Whether the internal lexer reads right after a token next.
+    follows: Rc<Cell<bool>>,
+    /// Where to note comments and other extras that the scanner reads.
+    extras: Option<&'a RefCell<SkippedExtras>>,
 }
 
 impl<'a> GeneratedExternalStreamingScanner<'a> {
@@ -104,8 +112,23 @@ impl<'a> GeneratedExternalStreamingScanner<'a> {
     pub fn new(language: &'a TSLanguage) -> Self {
         Self {
             scanner: LanguageScanner::new(language),
-            oversized: std::cell::Cell::new(None),
+            oversized: Cell::new(None),
+            follows: Rc::default(),
+            extras: None,
         }
+    }
+
+    /// Note each extra that the scanner reads in `extras`. The driver steps
+    /// over them, so the tree gets them back from there.
+    pub(crate) fn with_extras(mut self, extras: &'a RefCell<SkippedExtras>) -> Self {
+        self.extras = Some(extras);
+        self
+    }
+
+    /// Whether the stacks that the internal lexer reads for have their last
+    /// token right before its position. The driver keeps this up to date.
+    pub(crate) fn follows_token(&self) -> Rc<Cell<bool>> {
+        Rc::clone(&self.follows)
     }
 
     /// Scan at `pos` when `valid_symbols` is the union mask from active GLR stacks.
@@ -113,6 +136,18 @@ impl<'a> GeneratedExternalStreamingScanner<'a> {
     /// A scanner can also recognize a token at the end of the input, and a
     /// token can be zero bytes wide.
     pub fn scan_at(
+        &mut self,
+        input: &str,
+        pos: usize,
+        valid_symbols: &[bool],
+        mode: LexMode,
+    ) -> Result<Option<NextToken>, StreamingExternalScanError> {
+        self.scanner.forget_line();
+        self.scan_next(input, pos, valid_symbols, mode)
+    }
+
+    /// [`Self::scan_at`] for callers whose `input` stays the same.
+    pub(crate) fn scan_next(
         &mut self,
         input: &str,
         pos: usize,
@@ -138,11 +173,23 @@ impl<'a> GeneratedExternalStreamingScanner<'a> {
                 pos,
             });
         }
-        Ok(Some(NextToken {
+        // The driver checks the range, but only after this narrowing.
+        let end = u32::try_from(token.end).unwrap_or(u32::MAX);
+        let token = NextToken {
             kind: u32::from(self.scanner.column(token.slot)),
             start: token.start as u32,
-            end: token.end as u32,
-        }))
+            end,
+        };
+        if let Some(extras) = self.extras
+            && token.start < token.end
+            && let Some(symbol) = driver_extra(self.scanner.language(), &token)
+        {
+            let span = token.start as usize..token.end as usize;
+            extras
+                .borrow_mut()
+                .record(self.scanner.language(), symbol, span);
+        }
+        Ok(Some(token))
     }
 
     /// Capture the current scanner state for one GLR branch.
@@ -202,7 +249,10 @@ impl BranchExternalScanner for GeneratedExternalStreamingScanner<'_> {
         valid: &[bool],
         mode: LexMode,
     ) -> Option<NextToken> {
-        self.scan_at(input, pos, valid, mode).ok().flatten()
+        self.scan_next(input, pos, valid, mode).ok().flatten()
+    }
+    fn before_internal_lexer(&mut self, follows: bool) {
+        self.follows.set(follows);
     }
 }
 
@@ -318,6 +368,73 @@ mod tests {
         assert_eq!(token.kind, 42);
         assert_eq!(token.start, 0);
         assert_eq!(token.end, 1);
+    }
+
+    #[test]
+    fn a_column_follows_an_edit_in_the_same_buffer() {
+        use crate::external_scanner::generated::hooks;
+        use crate::external_scanner::{ExternalScanner, Lexer, ScanResult};
+
+        /// Reports its column as the length of its token.
+        #[derive(Default)]
+        struct Column;
+        impl ExternalScanner for Column {
+            fn scan(&mut self, lexer: &mut dyn Lexer, _: &[bool]) -> Option<ScanResult> {
+                let length = lexer.column();
+                Some(ScanResult { symbol: 0, length })
+            }
+            fn serialize(&self, _: &mut Vec<u8>) {}
+            fn deserialize(&mut self, _: &[u8]) {}
+        }
+        unsafe extern "C" fn create() -> *mut c_void {
+            hooks::create::<Column>(1)
+        }
+
+        let mut language = stub_language(Some(hooks::scan_rust));
+        language.external_scanner.create = Some(create);
+        language.external_scanner.destroy = Some(hooks::destroy_rust);
+        let mut scanner = GeneratedExternalStreamingScanner::new(&language);
+        let mode = LexMode {
+            lex_state: 0,
+            external_lex_state: 1,
+        };
+        let mut text = String::from("abc def");
+        let before = scanner.scan_at(&text, 3, &[true], mode).unwrap().unwrap();
+        text.replace_range(2..3, "\n");
+        let after = scanner.scan_at(&text, 3, &[true], mode).unwrap().unwrap();
+        assert_eq!((before.end, after.end), (6, 3));
+    }
+
+    #[test]
+    fn a_token_end_past_four_gigabytes_is_not_cut_short() {
+        use crate::external_scanner::generated::hooks;
+        use crate::external_scanner::{ExternalScanner, Lexer, ScanResult};
+
+        #[derive(Default)]
+        struct Endless;
+        impl ExternalScanner for Endless {
+            fn scan(&mut self, _: &mut dyn Lexer, _: &[bool]) -> Option<ScanResult> {
+                // Its low 32 bits are 1, a length that fits.
+                let length = (usize::MAX << 32) | 1;
+                Some(ScanResult { symbol: 0, length })
+            }
+            fn serialize(&self, _: &mut Vec<u8>) {}
+            fn deserialize(&mut self, _: &[u8]) {}
+        }
+        unsafe extern "C" fn create() -> *mut c_void {
+            hooks::create::<Endless>(1)
+        }
+
+        let mut language = stub_language(Some(hooks::scan_rust));
+        language.external_scanner.create = Some(create);
+        language.external_scanner.destroy = Some(hooks::destroy_rust);
+        let mut scanner = GeneratedExternalStreamingScanner::new(&language);
+        let mode = LexMode {
+            lex_state: 0,
+            external_lex_state: 1,
+        };
+        let token = scanner.scan_at("ab", 0, &[true], mode).unwrap().unwrap();
+        assert_eq!(token.end, u32::MAX);
     }
 
     #[test]

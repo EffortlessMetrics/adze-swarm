@@ -1,0 +1,36 @@
+schema_version = "2.0"
+id = "adze.slice.864.operator-labels.v1"
+generation = 1
+source_issue = "issue:864"
+design_reference = "ADZE-SPEC-0004#fallible-typed-extraction"
+change_class = "behavior_change"
+claim_boundary = "A short text in a variant with a precedence keeps its field label. Its value, its span and the fields around it are right on the native backend and on both C backends."
+non_goals = ["No change to operator precedence, to tokens, to engines, to imported grammars or to support tiers."]
+return_conditions = ["Run the generated native and C consumers after changing how a precedence variant writes its operator."]
+owned_seams = [".allow/spec-system/slices/adze-864-operator-labels-v1.toml"]
+shared_seams = [
+    "tool/src/expansion.rs",
+    "tool/src/snapshots/adze_tool__tests__enum_prec_left.snap",
+    "macro/src/expansion.rs",
+    "macro/src/snapshots/adze_macro__tests__enum_prec_left.snap",
+    "macro/src/snapshots/adze_macro__tests__enum_prec_no_assoc.snap",
+    "macro/src/snapshots/adze_macro__tests__enum_prec_right.snap",
+    "tool/tests/fixtures/field_label_cases.rs",
+    "tool/tests/generated_tree_sitter_transforms.rs",
+    "tool/tests/native_dense_actions.rs",
+    "tool/tests/fixtures/native_dense_actions/build.rs",
+]
+forbidden_seams = ["ir/src", "tablegen/src", "glr-core/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0004#fallible-typed-extraction"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

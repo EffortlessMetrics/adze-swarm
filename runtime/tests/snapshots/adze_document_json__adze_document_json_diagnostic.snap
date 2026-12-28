@@ -11,7 +11,7 @@ expression: "serde_json::to_string_pretty(&json).expect(\"diagnostic document JS
     "name": "typed_ast_contract"
   },
   "metadata": {
-    "outcome": "failed",
+    "outcome": "recovered",
     "error_count": 1,
     "incremental_requested": false,
     "incremental_used": false,
@@ -36,7 +36,7 @@ expression: "serde_json::to_string_pretty(&json).expect(\"diagnostic document JS
         "number"
       ],
       "related_nodes": [
-        1
+        8
       ],
       "message": "end of input; expected one of: number"
     }
@@ -83,20 +83,20 @@ expression: "serde_json::to_string_pretty(&json).expect(\"diagnostic document JS
           "field_id": null,
           "node": {
             "id": 1,
-            "kind": "end",
-            "kind_id": 0,
-            "grammar_kind": "end",
-            "grammar_id": 0,
+            "kind": "Expr",
+            "kind_id": 3,
+            "grammar_kind": "Expr",
+            "grammar_id": 3,
             "alias_symbol_id": null,
             "has_alias": false,
-            "visible_is_named": false,
-            "grammar_is_named": false,
+            "visible_is_named": true,
+            "grammar_is_named": true,
             "range": {
-              "start_byte": 3,
+              "start_byte": 0,
               "end_byte": 3,
               "start_point": {
                 "row": 0,
-                "column": 3
+                "column": 0
               },
               "end_point": {
                 "row": 0,
@@ -104,17 +104,301 @@ expression: "serde_json::to_string_pretty(&json).expect(\"diagnostic document JS
               }
             },
             "flags": {
-              "named": false,
+              "named": true,
               "visible": true,
               "extra": false,
-              "terminal": true,
+              "terminal": false,
               "supertype": false,
-              "error": true,
-              "missing": true,
+              "error": false,
+              "missing": false,
               "has_error": true
             },
-            "text": "",
-            "children": []
+            "text": null,
+            "children": [
+              {
+                "child_index": 0,
+                "field_name": null,
+                "field_id": null,
+                "node": {
+                  "id": 2,
+                  "kind": "Expr_Add",
+                  "kind_id": 2,
+                  "grammar_kind": "Expr_Add",
+                  "grammar_id": 2,
+                  "alias_symbol_id": null,
+                  "has_alias": false,
+                  "visible_is_named": true,
+                  "grammar_is_named": true,
+                  "range": {
+                    "start_byte": 0,
+                    "end_byte": 3,
+                    "start_point": {
+                      "row": 0,
+                      "column": 0
+                    },
+                    "end_point": {
+                      "row": 0,
+                      "column": 3
+                    }
+                  },
+                  "flags": {
+                    "named": true,
+                    "visible": true,
+                    "extra": false,
+                    "terminal": false,
+                    "supertype": false,
+                    "error": false,
+                    "missing": false,
+                    "has_error": true
+                  },
+                  "text": null,
+                  "children": [
+                    {
+                      "child_index": 0,
+                      "field_name": null,
+                      "field_id": null,
+                      "node": {
+                        "id": 3,
+                        "kind": "Expr",
+                        "kind_id": 3,
+                        "grammar_kind": "Expr",
+                        "grammar_id": 3,
+                        "alias_symbol_id": null,
+                        "has_alias": false,
+                        "visible_is_named": true,
+                        "grammar_is_named": true,
+                        "range": {
+                          "start_byte": 0,
+                          "end_byte": 1,
+                          "start_point": {
+                            "row": 0,
+                            "column": 0
+                          },
+                          "end_point": {
+                            "row": 0,
+                            "column": 1
+                          }
+                        },
+                        "flags": {
+                          "named": true,
+                          "visible": true,
+                          "extra": false,
+                          "terminal": false,
+                          "supertype": false,
+                          "error": false,
+                          "missing": false,
+                          "has_error": false
+                        },
+                        "text": null,
+                        "children": [
+                          {
+                            "child_index": 0,
+                            "field_name": null,
+                            "field_id": null,
+                            "node": {
+                              "id": 4,
+                              "kind": "/\\d+/",
+                              "kind_id": 7,
+                              "grammar_kind": "/\\d+/",
+                              "grammar_id": 7,
+                              "alias_symbol_id": null,
+                              "has_alias": false,
+                              "visible_is_named": true,
+                              "grammar_is_named": true,
+                              "range": {
+                                "start_byte": 0,
+                                "end_byte": 1,
+                                "start_point": {
+                                  "row": 0,
+                                  "column": 0
+                                },
+                                "end_point": {
+                                  "row": 0,
+                                  "column": 1
+                                }
+                              },
+                              "flags": {
+                                "named": true,
+                                "visible": true,
+                                "extra": false,
+                                "terminal": true,
+                                "supertype": false,
+                                "error": false,
+                                "missing": false,
+                                "has_error": false
+                              },
+                              "text": "1",
+                              "children": []
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "child_index": 1,
+                      "field_name": null,
+                      "field_id": null,
+                      "node": {
+                        "id": 5,
+                        "kind": "_/\\s/",
+                        "kind_id": 8,
+                        "grammar_kind": "_/\\s/",
+                        "grammar_id": 8,
+                        "alias_symbol_id": null,
+                        "has_alias": false,
+                        "visible_is_named": false,
+                        "grammar_is_named": false,
+                        "range": {
+                          "start_byte": 1,
+                          "end_byte": 2,
+                          "start_point": {
+                            "row": 0,
+                            "column": 1
+                          },
+                          "end_point": {
+                            "row": 0,
+                            "column": 2
+                          }
+                        },
+                        "flags": {
+                          "named": false,
+                          "visible": false,
+                          "extra": true,
+                          "terminal": true,
+                          "supertype": false,
+                          "error": false,
+                          "missing": false,
+                          "has_error": false
+                        },
+                        "text": " ",
+                        "children": []
+                      }
+                    },
+                    {
+                      "child_index": 2,
+                      "field_name": null,
+                      "field_id": null,
+                      "node": {
+                        "id": 6,
+                        "kind": "\"+\"",
+                        "kind_id": 6,
+                        "grammar_kind": "\"+\"",
+                        "grammar_id": 6,
+                        "alias_symbol_id": null,
+                        "has_alias": false,
+                        "visible_is_named": false,
+                        "grammar_is_named": false,
+                        "range": {
+                          "start_byte": 2,
+                          "end_byte": 3,
+                          "start_point": {
+                            "row": 0,
+                            "column": 2
+                          },
+                          "end_point": {
+                            "row": 0,
+                            "column": 3
+                          }
+                        },
+                        "flags": {
+                          "named": false,
+                          "visible": true,
+                          "extra": false,
+                          "terminal": true,
+                          "supertype": false,
+                          "error": false,
+                          "missing": false,
+                          "has_error": false
+                        },
+                        "text": "+",
+                        "children": []
+                      }
+                    },
+                    {
+                      "child_index": 3,
+                      "field_name": null,
+                      "field_id": null,
+                      "node": {
+                        "id": 7,
+                        "kind": "Expr",
+                        "kind_id": 3,
+                        "grammar_kind": "Expr",
+                        "grammar_id": 3,
+                        "alias_symbol_id": null,
+                        "has_alias": false,
+                        "visible_is_named": true,
+                        "grammar_is_named": true,
+                        "range": {
+                          "start_byte": 3,
+                          "end_byte": 3,
+                          "start_point": {
+                            "row": 0,
+                            "column": 3
+                          },
+                          "end_point": {
+                            "row": 0,
+                            "column": 3
+                          }
+                        },
+                        "flags": {
+                          "named": true,
+                          "visible": true,
+                          "extra": false,
+                          "terminal": false,
+                          "supertype": false,
+                          "error": false,
+                          "missing": false,
+                          "has_error": true
+                        },
+                        "text": null,
+                        "children": [
+                          {
+                            "child_index": 0,
+                            "field_name": null,
+                            "field_id": null,
+                            "node": {
+                              "id": 8,
+                              "kind": "end",
+                              "kind_id": 0,
+                              "grammar_kind": "end",
+                              "grammar_id": 0,
+                              "alias_symbol_id": null,
+                              "has_alias": false,
+                              "visible_is_named": false,
+                              "grammar_is_named": false,
+                              "range": {
+                                "start_byte": 3,
+                                "end_byte": 3,
+                                "start_point": {
+                                  "row": 0,
+                                  "column": 3
+                                },
+                                "end_point": {
+                                  "row": 0,
+                                  "column": 3
+                                }
+                              },
+                              "flags": {
+                                "named": false,
+                                "visible": true,
+                                "extra": false,
+                                "terminal": true,
+                                "supertype": false,
+                                "error": true,
+                                "missing": true,
+                                "has_error": true
+                              },
+                              "text": "",
+                              "children": []
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
           }
         }
       ]

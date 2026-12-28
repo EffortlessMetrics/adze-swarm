@@ -1,0 +1,59 @@
+schema_version = "2.0"
+id = "adze.slice.876.highlight-queries.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0013#checked-query-matching"
+change_class = "behavior_change"
+claim_boundary = "Queries accept wildcards, alternatives, captures on quoted tokens and predicates inside a pattern, and match the kind that the tree shows. The highlight files that five published grammars ship load and select the same nodes as in Tree-sitter. For that, #match? and #not-match? look for the expression anywhere in the captured text. A negated text predicate holds only when every captured node differs. An optional child is left to a later captured run only when that run reaches it."
+non_goals = ["No sibling groups, ERROR or MISSING patterns, no change to document trees, generated tables or support tiers."]
+return_conditions = ["Rerun the imported grammar comparison, the query differential and the document query tests when query syntax, alias identity or sibling matching change."]
+owned_seams = [
+    "runtime/src/query/ast.rs",
+    "runtime/src/query/parser.rs",
+    "runtime/src/query/compiler.rs",
+    "runtime/src/query/predicate_eval.rs",
+    "docs/explanations/query-predicates.md",
+]
+shared_seams = [
+    "runtime/src/glr_query.rs",
+    "runtime/src/query/matcher_v2.rs",
+    "runtime/src/query/schema_identity.rs",
+    "runtime/src/document.rs",
+    "runtime/src/document/field_projection.rs",
+    "runtime/src/document/tree_builder.rs",
+    "runtime/src/document/typed_conversion.rs",
+    "runtime/src/document/diagnostics/node_matching.rs",
+    "runtime/tests/query_document.rs",
+    "runtime/tests/query_differential.rs",
+    "runtime/tests/projection_equivalence.rs",
+    "runtime/tests/ts_compat_imported_selected_tree.rs",
+    "tool/tests/upstream_grammar_import.rs",
+    "tool/tests/fixtures/upstream_grammar_import/lib.rs",
+    "tool/tests/fixtures/native_start_identity/selected.rs",
+    "docs/reference/query-compatibility.md",
+    "docs/reference/tree-sitter-compatibility.md",
+    "docs/how-to/upgrade-a-parser.md",
+    "docs/specs/ADZE-SPEC-0013-query-compatibility.md",
+    "docs/status/api-snapshot",
+]
+forbidden_seams = [
+    "macro/src",
+    "tablegen/src",
+    "glr-core/src",
+    "ir/src",
+    "tool/src",
+    "docs/status/SUPPORT_TIERS.md",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0013#checked-query-matching"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

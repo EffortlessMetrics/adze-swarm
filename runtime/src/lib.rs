@@ -264,8 +264,9 @@ pub mod node;
 /// Parser backend selection logic.
 #[doc(hidden)]
 pub mod parser_selection;
-/// Version 4 parser: document/`ParseNode` substrate and adapter, not
-/// the canonical GLR engine (that is `adze_glr_core::Driver`, #895).
+/// Version 4 parser: a separate LR engine that generated parsers never run,
+/// and the `ParseNode` tree that documents and queries are built from.
+/// It refuses tables with conflicts, which `adze_glr_core::Driver` parses.
 #[cfg(feature = "pure-rust")]
 pub mod parser_v4;
 /// Action ranking helpers for the version 4 parser.
@@ -417,6 +418,12 @@ pub trait Extract<Output> {
     /// the field (such as `Spanned` and `Box`) forward the inner setting.
     #[cfg(feature = "pure-rust")]
     const OPTIONAL_TUPLE_SLOT: bool = false;
+
+    /// Whether the type itself is named `source_file`. The document then has
+    /// no wrapper of that name around it.
+    #[cfg(feature = "pure-rust")]
+    #[doc(hidden)]
+    const IS_SOURCE_FILE: bool = false;
 
     /// Optional conflict hint, which defaults to `false`.
     ///
@@ -1293,6 +1300,9 @@ impl<T: Extract<U>, U> Extract<Box<U>> for Box<T> {
     #[cfg(feature = "pure-rust")]
     const OPTIONAL_TUPLE_SLOT: bool = T::OPTIONAL_TUPLE_SLOT;
 
+    #[cfg(feature = "pure-rust")]
+    const IS_SOURCE_FILE: bool = T::IS_SOURCE_FILE;
+
     #[cfg(not(feature = "pure-rust"))]
     fn extract(
         node: Option<crate::tree_sitter::Node>,
@@ -1391,10 +1401,21 @@ fn repeat_child_select(node: &crate::pure_parser::ParsedNode) -> RepeatChild {
 
 /// The generated rule `X_vec_contents` labels each of its elements
 /// `X_vec_element`. Both names must agree: a separator can bring a field of its
-/// own, and an independent grammar can label its elements in any way.
+/// own, and an independent grammar can label its elements in any way. A label
+/// has no `r#`, but the rule of a raw Rust name keeps it.
 fn is_generated_element(list: &str, field: Option<&str>) -> bool {
-    let list = list.strip_suffix("_vec_contents");
-    list.is_some() && list == field.and_then(|name| name.strip_suffix("_vec_element"))
+    let Some(list) = list.strip_suffix("_vec_contents") else {
+        return false;
+    };
+    field
+        .and_then(|name| name.strip_suffix("_vec_element"))
+        .is_some_and(|mut label| {
+            list.split("r#").all(|part| {
+                let rest = label.strip_prefix(part);
+                label = rest.unwrap_or(label);
+                rest.is_some()
+            }) && label.is_empty()
+        })
 }
 
 /// Selection inside a generated list. A separator can be a named node, and a
@@ -1690,6 +1711,9 @@ impl<T: Extract<U>, U> Extract<Spanned<U>> for Spanned<T> {
 
     #[cfg(feature = "pure-rust")]
     const OPTIONAL_TUPLE_SLOT: bool = T::OPTIONAL_TUPLE_SLOT;
+
+    #[cfg(feature = "pure-rust")]
+    const IS_SOURCE_FILE: bool = T::IS_SOURCE_FILE;
 
     #[cfg(not(feature = "pure-rust"))]
     fn extract(

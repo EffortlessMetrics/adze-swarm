@@ -10,6 +10,10 @@ use adze_example::json_like::grammar;
 use std::sync::Arc;
 use tree_sitter_runtime_standard as upstream;
 
+#[path = "support/shown_children.rs"]
+mod shown_children;
+use shown_children::shown_children;
+
 fn parse_upstream(source: &str) -> upstream::Tree {
     let mut parser = upstream::Parser::new();
     parser
@@ -53,31 +57,36 @@ fn assert_subtree(native: AdzeNode<'_>, node: Node<'_>, text: &str) -> usize {
     assert_eq!(node.is_error(), native.is_error());
     assert_eq!(node.is_missing(), native.is_missing());
     assert_eq!(node.has_error(), native.has_error());
-    assert_eq!(node.field_name(), native.field_name());
-    same_node(native.parent(), node.parent());
-    same_node(native.next_sibling(), node.next_sibling());
-    same_node(native.prev_sibling(), node.prev_sibling());
-    assert_eq!(node.child_count(), native.child_count());
+    let shown = shown_children(&native);
+    assert_eq!(node.child_count(), shown.len());
     let mut cursor = node.walk();
     assert_eq!(cursor.goto_first_child(), node.child_count() != 0);
     let mut named = 0;
     let mut size = 1;
-    for i in 0..native.child_count() {
-        let child = native.child(i).unwrap();
+    for (i, &(child, edge)) in shown.iter().enumerate() {
+        let shown_child = node.child(i).unwrap();
+        let sibling = |index: Option<usize>| Some(shown.get(index?)?.0);
+        assert_eq!(shown_child.field_name(), edge.field_name());
+        same_node(Some(native), shown_child.parent());
+        same_node(sibling(Some(i + 1)), shown_child.next_sibling());
+        same_node(sibling(i.checked_sub(1)), shown_child.prev_sibling());
         same_node(Some(child), Some(cursor.node()));
         assert_eq!(cursor.descendant_index(), size);
-        assert_eq!(cursor.field_name(), native.field_name_for_child(i));
-        assert_eq!(node.field_name_for_child(i), child.field_name());
+        assert_eq!(cursor.field_name(), edge.field_name());
+        assert_eq!(node.field_name_for_child(i), edge.field_name());
         assert_eq!(cursor.field_id(), node.field_id_for_child(i));
         assert_eq!(
             cursor.field_id().map(|id| id.get()),
-            child.field_id().map(|id| id.get())
+            edge.field_id().map(|id| id.get())
         );
-        if let Some(field) = child.field_name() {
+        if let Some(field) = edge.field_name() {
             let id = node.language().field_id_for_name(field).unwrap();
             assert_eq!(cursor.field_id(), Some(id));
             assert_eq!(node.language().field_name_for_id(id.get()), Some(field));
-            let first = native.child_by_field_name(field);
+            let first = shown
+                .iter()
+                .find(|(_, edge)| edge.field_name() == Some(field))
+                .map(|(child, _)| *child);
             same_node(first, node.child_by_field_name(field));
             same_node(first, node.child_by_field_id(id.get()));
         }
@@ -85,13 +94,13 @@ fn assert_subtree(native: AdzeNode<'_>, node: Node<'_>, text: &str) -> usize {
             same_node(Some(child), node.named_child(named));
             named += 1;
         }
-        size += assert_subtree(child, node.child(i).unwrap(), text);
+        size += assert_subtree(child, shown_child, text);
         assert_eq!(cursor.goto_next_sibling(), i + 1 < node.child_count());
     }
     assert_eq!(node.named_child_count(), named);
     assert!(node.named_child(named).is_none());
-    assert!(node.child(native.child_count()).is_none());
-    assert_eq!(cursor.goto_parent(), native.child_count() != 0);
+    assert!(node.child(shown.len()).is_none());
+    assert_eq!(cursor.goto_parent(), !shown.is_empty());
     same_node(Some(native), Some(cursor.node()));
     assert_eq!(node.descendant_count(), size);
     size
@@ -115,6 +124,10 @@ fn compare_paths(
         assert_eq!(tree.has_errors(), document.tree().has_errors());
         let root = tree.root_node();
         assert_eq!(root.to_sexp(), projected.root_node().to_sexp());
+        same_node(None, root.parent());
+        same_node(None, root.next_sibling());
+        same_node(None, root.prev_sibling());
+        assert_eq!(root.field_name(), None);
         assert_subtree(document.tree().root(), root, source);
     }
     fresh
@@ -310,22 +323,22 @@ fn missing_and_unexpected_tokens_have_explicit_recovery_differences() {
         (
             r#"{"a":1"#,
             true,
-            std::iter::once(6..6).collect(),
+            std::iter::once(6..6).collect::<Vec<_>>(),
             r#"(document (object (pair key: (string (string_content)) value: (number)) (MISSING "}")))"#,
-            "(source_file (MISSING))",
+            "(source_file (Object entries: (Object_entries_vec_contents Object_entries_vec_element: (Entry)) _close: (MISSING)))",
         ),
         (
             r#"{"a":@}"#,
             false,
-            vec![5..6, 6..7, 7..7],
+            std::iter::once(5..6).collect(),
             "(document (object (ERROR (string (string_content)) (UNEXPECTED '@'))))",
-            "(source_file (ERROR))",
+            "(source_file (Object entries: (Object_entries_vec_contents Object_entries_vec_element: (Entry (ERROR) value: (MISSING)))))",
         ),
     ] {
         let ts = parse_upstream(source);
         let document = grammar::parse_document(source).unwrap();
         let tree = compare_paths(json_language(), &document, source, "{}");
-        assert_eq!(document.outcome(), ParseOutcome::Failed);
+        assert_eq!(document.outcome(), ParseOutcome::Recovered);
         assert_eq!(
             document
                 .diagnostics()
@@ -339,17 +352,26 @@ fn missing_and_unexpected_tokens_have_explicit_recovery_differences() {
         assert!(root.has_error() && ts.root_node().has_error());
         assert_eq!(root.to_sexp(), selected);
         assert_eq!(ts.root_node().to_sexp(), up);
-        let error = root.child(0).unwrap();
+        // The first error in source order. The first case has no other.
+        let mut error = root;
+        while !error.is_error() {
+            error = (0..error.child_count())
+                .filter_map(|index| error.child(index))
+                .find(|child| child.is_error() || child.has_error())
+                .unwrap();
+        }
         assert!(error.is_error());
         assert_eq!(error.is_missing(), missing);
         assert_eq!(error.byte_range(), spans[0]);
         let object = ts.root_node().named_child(0).unwrap();
-        // Upstream retains the pair or its error context. Adze's failed
-        // owner exposes only the first diagnostic as a selected child.
+        // Both retain the pair and the missing brace. For the unexpected
+        // token, upstream wraps the pair in an error, and Adze keeps the pair
+        // with a missing value.
         if missing {
             let close = object.child(object.child_count() - 1).unwrap();
             assert_eq!(close.kind(), "}");
-            assert!(close.is_missing());
+            // Adze also sets the error flag on a missing node.
+            assert!(close.is_missing() && !close.is_error());
             same_span(source, error, close, 6..6);
         } else {
             let context = object.named_child(0).unwrap();
@@ -383,7 +405,7 @@ fn comment_extra_is_an_upstream_only_grammar_capability() {
             .iter()
             .map(|e| e.byte_span())
             .collect::<Vec<_>>(),
-        (6..14).map(|i| i..i + 1).collect::<Vec<_>>()
+        std::slice::from_ref(&(6..14))
     );
     assert!(tree.has_errors());
     assert!(grammar::parse(source).is_err());

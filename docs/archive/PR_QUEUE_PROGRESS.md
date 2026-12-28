@@ -1,5 +1,8 @@
 # PR Queue Progress
 
+> Archived. This list describes the pull requests that were open on
+> 2026-04-26. None of it is current.
+
 - Current ladder:
   1. `#420` — current-red blocker (`test_dense_column_mapping` block persists)
   2. GLR conflict semantics canonical family (`#388/#389/#390`)

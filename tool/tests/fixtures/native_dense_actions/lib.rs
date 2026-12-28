@@ -3,6 +3,100 @@ use adze::pure_parser::{Parser, TSLanguage};
 use adze_glr_core::Action;
 use adze_ir::{FieldId, ProductionId, RuleId, SymbolId};
 use std::collections::BTreeSet;
+mod field_labels {
+    include!("field_labels.rs");
+}
+mod source_file_root {
+    include!("source_file_root.rs");
+}
+mod optional_list_cases {
+    include!("optional_lists.rs");
+
+    #[test]
+    fn a_document_gives_the_same_optional_lists() {
+        for (source, parts) in optional_list_tests::LISTS {
+            let document = optional_lists::parse_document(source).unwrap();
+            let value = document.ast::<optional_lists::Lists>().unwrap();
+            assert_eq!(value, optional_list_tests::lists(parts), "{source}");
+        }
+        for (source, expected) in optional_list_tests::variants() {
+            let document = optional_list_variants::parse_document(source).unwrap();
+            let value = document.ast::<optional_list_variants::Item>().unwrap();
+            assert_eq!(value, expected, "{source}");
+        }
+    }
+
+    // One absent list must not hide the fields beside it.
+    fn assert_field(document: &adze::document::AdzeDocument, kind: &str, name: &str, text: &str) {
+        let source = document.tree().root().utf8_text().unwrap();
+        let mut owner = document.tree().root();
+        while owner.kind_name() != Some(kind) {
+            owner = owner.child(0).unwrap();
+        }
+        let expected: Vec<_> = text.chars().map(String::from).collect();
+        document.validate_fields_strict_at(owner.node_id()).unwrap();
+        let view = document
+            .field_projection_view(owner.node_id(), &[name])
+            .unwrap();
+        let selected: Vec<_> = view
+            .nodes(name)
+            .map(|target| document.tree().node(target.node_id()).unwrap())
+            .map(|node| node.utf8_text().unwrap())
+            .collect();
+        assert_eq!(selected, expected, "{source}: {name}");
+        #[cfg(feature = "query")]
+        {
+            let query = format!("({kind} {name}: _ @hit)");
+            let query = adze::query::compile_query_for_document(&query, document).unwrap();
+            let found: Vec<_> = query
+                .matches_document(document)
+                .unwrap()
+                .iter()
+                .flat_map(|found| &found.captures)
+                .map(|hit| document.tree().node(hit.node_id).unwrap())
+                .map(|node| node.utf8_text().unwrap())
+                .collect();
+            assert_eq!(found, expected, "{source}: query for {name}");
+        }
+    }
+
+    #[test]
+    fn an_absent_list_leaves_the_fields_of_its_siblings_available() {
+        for (source, parts) in optional_list_tests::LISTS {
+            let document = optional_lists::parse_document(source).unwrap();
+            for (name, text) in ["plain", "delimited", "non_empty", "tokens"]
+                .into_iter()
+                .zip(parts)
+            {
+                assert_field(&document, "Lists", name, text);
+            }
+            let mut owner = document.tree().root();
+            while owner.kind_name() != Some("Lists") {
+                owner = owner.child(0).unwrap();
+            }
+            let lists = optional_lists::syntax::Lists::cast(&document, owner.node_id()).unwrap();
+            let counts = [
+                lists.plain().len(),
+                lists.delimited().len(),
+                lists.non_empty().len(),
+                lists.tokens().len(),
+            ];
+            assert_eq!(counts, parts.map(str::len), "{source}");
+        }
+        for (source, _) in optional_list_tests::variants() {
+            let document = optional_list_variants::parse_document(source).unwrap();
+            let digits: String = source.chars().filter(char::is_ascii_digit).collect();
+            match source.as_bytes()[0] {
+                b'n' => assert_field(&document, "Item", "words", &digits),
+                b't' => assert_field(&document, "Item", "Item_Tuple_1", &digits),
+                _ => assert_field(&document, "Item", "part", &(digits + "?")),
+            }
+        }
+    }
+}
+mod typed_shapes {
+    include!("typed_shapes.rs");
+}
 mod alternatives {
     include!("alternatives.rs");
 }

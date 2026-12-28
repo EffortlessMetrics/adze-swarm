@@ -54,6 +54,21 @@ pub mod competing {
     }
 }
 
+// The parser has a `source_file` rule of its own around the constructor.
+#[adze::grammar("independent")]
+pub mod named_like_the_root {
+    #[adze::language]
+    #[allow(non_camel_case_types)]
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum source_file {
+        #[adze::no_inline]
+        Number {
+            #[adze::leaf(pattern = r"[0-9]+", try_transform = |s| s.parse::<u8>())]
+            value: u8,
+        },
+    }
+}
+
 #[adze::grammar("independent")]
 pub mod explicit_wrapper {
     #[adze::language]

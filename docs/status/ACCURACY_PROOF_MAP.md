@@ -1,5 +1,8 @@
 # 0.9 Accuracy and Proof Coverage Map
 
+> This map covers the 0.9 release and was last updated on 2026-06-05. For the
+> current proof commands, see the [proof map](PRODUCT_PROOF_MAP.md).
+
 **Last updated:** 2026-06-05
 **Purpose:** List the behavior that must be accurate for 0.9, the current proof, any missing proof, and the next test to add. This is a correctness proof ledger, not an active implementation queue.
 
@@ -238,7 +241,7 @@ cargo test -p adze-cli -- --nocapture
 |--------|--------------|---------|-----------|
 | Fixtures parse correctly | `verify_arithmetic_benchmark_fixtures_parse_with_arithmetic_grammar` | — | — |
 | parse_bench uses real parser | `verify_parse_bench_uses_real_parser_workload` | — | — |
-| Duplicate bench is deprecated | `verify_duplicate_glr_performance_bench_is_deprecated` | — | — |
+| Duplicate bench is removed | `verify_duplicate_glr_performance_bench_was_removed` | — | — |
 | Benchmark inventory is classified | `benchmarks/Cargo.toml` metadata and `benchmarks/README.md` inventory | — | — |
 
 **Proof commands:**

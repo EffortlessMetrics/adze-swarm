@@ -7,6 +7,7 @@
 
 use crate::lex::TsLexer;
 use crate::pure_parser::TSLanguage;
+use core::cell::Cell;
 use core::ffi::c_void;
 
 /// Most bytes one scanner state can hold, as in Tree-sitter's
@@ -19,15 +20,62 @@ pub(crate) struct ScanCursor<'a> {
     position: usize,
     token_start: usize,
     marked_end: Option<usize>,
+    line: Cell<LinePosition>,
+}
+
+/// Where the last column request was. A scanner can ask at every token of a
+/// long line, so the next request counts only what lies between.
+#[derive(Debug, Clone, Copy, Default)]
+#[cfg_attr(not(feature = "pure-rust"), allow(dead_code))]
+struct LinePosition {
+    /// Address and length of the source, because a caller can change it.
+    source: (usize, usize),
+    position: usize,
+    line_start: usize,
+    characters: usize,
+}
+
+#[cfg(feature = "pure-rust")]
+impl LinePosition {
+    /// The same record for `position` in `source`.
+    fn moved_to(mut self, source: &[u8], position: usize) -> Self {
+        let count = |bytes: &[u8]| bytes.iter().filter(|&&byte| byte & 0xc0 != 0x80).count();
+        let identity = (source.as_ptr().addr(), source.len());
+        if self.source != identity || position < self.line_start {
+            self = Self {
+                source: identity,
+                ..Self::default()
+            };
+        } else if position < self.position {
+            if position - self.line_start < self.position - position {
+                self.position = self.line_start;
+                self.characters = 0;
+            } else {
+                let back = count(source.get(position..self.position).unwrap_or_default());
+                self.characters = self.characters.saturating_sub(back);
+                self.position = position;
+            }
+        }
+        let mut passed = source.get(self.position..position).unwrap_or_default();
+        if let Some(newline) = passed.iter().rposition(|&byte| byte == b'\n') {
+            self.line_start = self.position + newline + 1;
+            self.characters = 0;
+            passed = passed.get(newline + 1..).unwrap_or_default();
+        }
+        self.characters += count(passed);
+        self.position = position;
+        self
+    }
 }
 
 impl<'a> ScanCursor<'a> {
-    fn new(input: &'a [u8], position: usize) -> Self {
+    fn new(input: &'a [u8], position: usize, line: LinePosition) -> Self {
         Self {
             input,
             position,
             token_start: position,
             marked_end: None,
+            line: Cell::new(line),
         }
     }
 
@@ -38,14 +86,12 @@ impl<'a> ScanCursor<'a> {
         }
     }
 
-    /// Byte offset of the cursor from the start of its line.
+    /// Bytes and characters from the start of the line to the cursor.
     #[cfg(feature = "pure-rust")]
-    fn line_prefix(&self) -> &'a [u8] {
-        let before = self.input.get(..self.position).unwrap_or_default();
-        before
-            .rsplit(|&byte| byte == b'\n')
-            .next()
-            .unwrap_or_default()
+    fn columns(&self) -> (usize, usize) {
+        let line = self.line.get().moved_to(self.input, self.position);
+        self.line.set(line);
+        (line.position - line.line_start, line.characters)
     }
 
     /// Source from the cursor on.
@@ -112,6 +158,7 @@ pub(crate) enum StateError {
 pub(crate) struct LanguageScanner<'a> {
     language: &'a TSLanguage,
     pub(crate) instance: *mut c_void,
+    line: LinePosition,
 }
 
 impl<'a> LanguageScanner<'a> {
@@ -121,7 +168,18 @@ impl<'a> LanguageScanner<'a> {
             .external_scanner
             .create
             .map_or(core::ptr::null_mut(), |create| unsafe { create() });
-        Self { language, instance }
+        Self {
+            language,
+            instance,
+            line: LinePosition::default(),
+        }
+    }
+
+    /// Count the next column from the start of its line, for a source that
+    /// can have changed in place since the last scan.
+    #[cfg(feature = "glr")]
+    pub(crate) fn forget_line(&mut self) {
+        self.line = LinePosition::default();
     }
 
     #[cfg(feature = "glr")]
@@ -142,7 +200,7 @@ impl<'a> LanguageScanner<'a> {
         let mut native_valid = Vec::with_capacity(valid.len() + 1);
         native_valid.push(false);
         native_valid.extend_from_slice(valid);
-        let mut cursor = ScanCursor::new(input, position.min(input.len()));
+        let mut cursor = ScanCursor::new(input, position.min(input.len()), self.line);
         let mut lexer = TsLexer {
             lookahead,
             advance,
@@ -159,6 +217,7 @@ impl<'a> LanguageScanner<'a> {
                 native_valid.as_ptr(),
             )
         };
+        self.line = cursor.line.get();
         if !found || lexer.result_symbol == u16::MAX {
             return None;
         }
@@ -344,12 +403,7 @@ pub mod hooks {
     unsafe extern "C" fn get_column(lexer: *mut CLexer) -> u32 {
         // SAFETY: see `advance`.
         let bridge = unsafe { &*lexer.cast::<Bridge<'_>>() };
-        let characters = bridge
-            .cursor
-            .line_prefix()
-            .iter()
-            .filter(|&&byte| byte & 0xc0 != 0x80)
-            .count();
+        let (_, characters) = bridge.cursor.columns();
         u32::try_from(characters).unwrap_or(u32::MAX)
     }
 
@@ -417,12 +471,7 @@ pub mod hooks {
 
     /// Create the scanner registered for `language`, or null without one.
     pub fn create_registered(language: &str, slots: usize) -> *mut c_void {
-        let registry = scanner_registry::get_global_registry();
-        let scanner = registry
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .create_scanner(language);
-        scanner.map_or(core::ptr::null_mut(), |scanner| {
+        scanner_registry::create_global(language).map_or(core::ptr::null_mut(), |scanner| {
             into_payload(scanner, slots)
         })
     }
@@ -471,7 +520,7 @@ pub mod hooks {
         }
 
         fn column(&self) -> usize {
-            self.line_prefix().len()
+            self.columns().0
         }
 
         fn is_at_included_range_start(&self) -> bool {
@@ -720,5 +769,73 @@ mod tests {
         assert_eq!(scanner.save().unwrap(), saved);
         scanner.restore(&[]).unwrap();
         assert!(scanner.save().unwrap().is_empty());
+    }
+
+    /// Reports the column where each scan starts as the end of its token.
+    #[derive(Default)]
+    struct Column;
+    impl ExternalScanner for Column {
+        fn scan(&mut self, lexer: &mut dyn Lexer, _: &[bool]) -> Option<ScanResult> {
+            let length = lexer.column();
+            Some(ScanResult { symbol: 1, length })
+        }
+        fn serialize(&self, _: &mut Vec<u8>) {}
+        fn deserialize(&mut self, _: &[u8]) {}
+    }
+
+    unsafe extern "C" fn create_column() -> *mut c_void {
+        hooks::create::<Column>(2)
+    }
+
+    fn column_language() -> TSLanguage {
+        language(|callbacks| {
+            callbacks.scan = Some(hooks::scan_rust);
+            callbacks.create = Some(create_column);
+            callbacks.destroy = Some(hooks::destroy_rust);
+        })
+    }
+
+    #[test]
+    fn columns_are_right_in_any_order_and_after_the_source_changes() {
+        let language = column_language();
+        let mut scanner = LanguageScanner::new(&language);
+        let first = "ab→\ncdé f\n\nlong line".as_bytes();
+        let second = &b"x\ny"[..];
+        for source in [first, second, first] {
+            // Forward, backward, then jumps of every size.
+            let size = source.len() + 1;
+            let ends = (0..size).chain((0..size).rev());
+            let jumps = (0..size * size).map(|step| step * 7 % size);
+            for position in ends.chain(jumps) {
+                let before = &source[..position];
+                let line = before.rsplit(|&byte| byte == b'\n').next().unwrap();
+                scanner.scan(source, position, &[false, true]).unwrap();
+                assert_eq!(scanner.line.position - scanner.line.line_start, line.len());
+                let characters = line.iter().filter(|&&byte| byte & 0xc0 != 0x80).count();
+                assert_eq!(scanner.line.characters, characters, "at {position}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_column_is_not_kept_from_another_source_of_the_same_length() {
+        let language = column_language();
+        let mut scanner = LanguageScanner::new(&language);
+        for (source, characters) in [("aaaa", 4), ("éé", 2)] {
+            scanner.scan(source.as_bytes(), 4, &[false, true]);
+            assert_eq!(scanner.line.characters, characters);
+        }
+    }
+
+    // Counting from the start of the line each time reads 45 GB here.
+    #[test]
+    fn a_column_request_at_every_byte_of_a_long_line_is_fast() {
+        let language = column_language();
+        let mut scanner = LanguageScanner::new(&language);
+        let line = vec![b'a'; 300_000];
+        for position in 0..=line.len() {
+            let token = scanner.scan(&line, position, &[false, true]).unwrap();
+            assert_eq!(token.end, position * 2);
+        }
     }
 }

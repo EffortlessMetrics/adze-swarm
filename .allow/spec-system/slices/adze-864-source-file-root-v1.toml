@@ -1,0 +1,36 @@
+schema_version = "2.0"
+id = "adze.slice.864.source-file-root.v1"
+generation = 1
+source_issue = "issue:864"
+design_reference = "ADZE-SPEC-0004#fallible-typed-extraction"
+change_class = "behavior_change"
+claim_boundary = "A root type named source_file has the same typed value from parse and from the document API, on the native backend, and converts on both C backends."
+non_goals = ["No change to grammars whose root type has another name, to generated grammars, to engines or to support tiers."]
+return_conditions = ["Run the generated native and C consumers after changing how the source_file wrapper is recognised."]
+owned_seams = ["tool/tests/fixtures/source_file_root_cases.rs"]
+shared_seams = [
+    "macro/src/expansion.rs",
+    "runtime/src/lib.rs",
+    "runtime/src/document.rs",
+    "runtime/src/__private/extraction.rs",
+    "tool/tests/generated_tree_sitter_transforms.rs",
+    "tool/tests/fixtures/tree_sitter_transforms/lib.rs",
+    "tool/tests/fixtures/tree_sitter_transforms/native.rs",
+    "tool/tests/native_dense_actions.rs",
+    "tool/tests/fixtures/native_dense_actions/build.rs",
+    "tool/tests/fixtures/native_dense_actions/lib.rs",
+]
+forbidden_seams = ["ir/src", "tablegen/src", "glr-core/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0004#fallible-typed-extraction"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

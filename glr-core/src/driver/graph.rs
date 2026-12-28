@@ -47,11 +47,17 @@ pub(super) struct Head {
     /// External scanner state (#931). It affects future tokens, so heads
     /// with different snapshots never share a vertex.
     pub(super) snapshot: Option<ExternalScannerSnapshot>,
+    /// Where the last token ended. The parser is past it after an extra.
+    pub(super) token_end: Option<usize>,
 }
 
 impl Head {
     pub(super) fn new(vertex: usize, snapshot: Option<ExternalScannerSnapshot>) -> Self {
-        Self { vertex, snapshot }
+        Self {
+            vertex,
+            snapshot,
+            token_end: None,
+        }
     }
 
     pub(super) fn vertex(&self) -> usize {
@@ -193,13 +199,7 @@ impl StackGraph {
                 skipped: false,
             }],
         };
-        (
-            graph,
-            Head {
-                vertex: 0,
-                snapshot,
-            },
-        )
+        (graph, Head::new(0, snapshot))
     }
 
     fn vertex(&self, id: usize) -> Result<&Vertex, GlrError> {
@@ -279,9 +279,16 @@ impl StackGraph {
         limit: usize,
     ) -> Result<Vec<Path>, PathError> {
         let mut found = Vec::new();
+        // Unless the closure is nested, no path visits a vertex twice. At the
+        // required link's vertex only that link counts, so go straight to it.
+        let only = |at| match required {
+            Some((from, link)) if from == at && !closure.nested => Some(link),
+            _ => None,
+        };
+        let start = |at| (at, only(at).unwrap_or(0));
         // (vertex, next link to follow). An explicit stack bounds recursion
         // even after a long run of skipped characters.
-        let mut frames: SmallVec<[(usize, usize); 8]> = smallvec![(vertex, 0)];
+        let mut frames: SmallVec<[(usize, usize); 8]> = smallvec![start(vertex)];
         let mut labels = Children::new();
         let mut remaining = rhs_len;
         // How often the path so far takes the required link.
@@ -298,7 +305,7 @@ impl StackGraph {
                     to: at,
                     children: labels.iter().rev().copied().collect(),
                 });
-            } else if !complete && cursor == 0 && here.bottom {
+            } else if !complete && here.bottom && start(at) == (at, cursor) {
                 return Err(PathError::Underflow {
                     available: labels.len(),
                 });
@@ -306,6 +313,7 @@ impl StackGraph {
             // Below this closure's vertices the link can no longer occur.
             let next = match required {
                 _ if complete => None,
+                _ if only(at).is_some_and(|link| link != cursor) => None,
                 Some(_) if uses == 0 && at < closure.first_vertex => None,
                 _ => Some(cursor),
             };
@@ -314,7 +322,7 @@ impl StackGraph {
                 frame.1 += 1;
                 labels.push(link.node);
                 remaining -= usize::from(!here.skipped);
-                frames.push((link.to, 0));
+                frames.push(start(link.to));
             } else {
                 frames.pop();
                 if let Some(&(above, next)) = frames.last() {
@@ -511,9 +519,11 @@ impl StackGraph {
             next.push(Head {
                 vertex,
                 snapshot: head.snapshot.clone(),
+                token_end: head.token_end,
             });
             return Ok(0);
         };
+        existing.token_end = existing.token_end.max(head.token_end);
         if matches!(arrival, Arrival::Unchanged) && existing.vertex == head.vertex {
             return Ok(0);
         }

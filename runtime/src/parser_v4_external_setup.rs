@@ -1,5 +1,5 @@
 use crate::external_scanner::ExternalScannerRuntime;
-use crate::scanner_registry::{DynExternalScanner, get_global_registry};
+use crate::scanner_registry::{DynExternalScanner, create_global};
 use adze_ir::Grammar;
 
 pub(crate) fn build_external_scanner(
@@ -14,10 +14,7 @@ pub(crate) fn build_external_scanner(
         return (None, None);
     }
 
-    let registry = get_global_registry();
-    let registry = registry.lock().unwrap_or_else(|err| err.into_inner());
-
-    if let Some(scanner) = registry.create_scanner(language_name) {
+    if let Some(scanner) = create_global(language_name) {
         let external_tokens: Vec<crate::SymbolId> = grammar
             .externals
             .iter()

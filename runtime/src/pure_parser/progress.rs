@@ -3,7 +3,8 @@
 use crate::errors::ParserWorkLimit;
 
 // Retain the old guard's threshold; apply it to work without admitted progress.
-const MAX_ITERATIONS_WITHOUT_PROGRESS: usize = 10_000;
+// Miri runs too slowly to reach that, so it uses a smaller limit.
+const MAX_ITERATIONS_WITHOUT_PROGRESS: usize = if cfg!(miri) { 100 } else { 10_000 };
 
 pub(super) struct ProgressBudget {
     input_frontier: usize,
@@ -54,19 +55,20 @@ impl ProgressBudget {
 
 #[cfg(test)]
 mod tests {
+    use super::super::work_budget_tests::WORK_LIMIT;
     use super::*;
 
     #[test]
     fn test_refuses_the_next_body_without_counting_it_as_completed() {
         let mut budget = ProgressBudget::new(2);
-        for _ in 0..10_000 {
+        for _ in 0..WORK_LIMIT {
             assert_eq!(budget.admit_iteration(0, 2), Ok(()));
         }
         assert_eq!(
             budget.admit_iteration(0, 2),
             Err(ParserWorkLimit {
-                limit: 10_000,
-                completed_iterations: 10_000,
+                limit: WORK_LIMIT,
+                completed_iterations: WORK_LIMIT,
             })
         );
         // The last admitted body may have made progress. Observe that before
@@ -78,7 +80,7 @@ mod tests {
     fn test_cursor_rewind_and_revisit_do_not_replenish_credit() {
         let mut budget = ProgressBudget::new(2);
         assert_eq!(budget.admit_iteration(2, 2), Ok(()));
-        for step in 1..10_000 {
+        for step in 1..WORK_LIMIT {
             let position = step % 3;
             let depth = if position < 2 { 1 } else { 2 };
             assert_eq!(budget.admit_iteration(position, depth), Ok(()));
@@ -92,7 +94,7 @@ mod tests {
     #[test]
     fn test_temporary_stack_growth_and_shrink_do_not_replenish_credit() {
         let mut budget = ProgressBudget::new(2);
-        for step in 0..10_000 {
+        for step in 0..WORK_LIMIT {
             assert_eq!(budget.admit_iteration(0, 2 + step % 2), Ok(()));
         }
         assert!(budget.admit_iteration(0, 2).is_err());

@@ -142,7 +142,8 @@ fn test_generated_lr_csv_trailing_delimiter_preserves_full_diagnostic_tail() {
     assert!(conflicts.conflict_details.is_empty(), "{conflicts:?}");
 
     // Original independent counterexample: retain the source and compare every
-    // diagnostic, including the final delimiter (not just the first cause).
+    // diagnostic, not just the first cause. Each comma lacks an item before
+    // it and is reported once. The end of input adds no third mistake.
     let source = ", ,";
     let errors = grammar::parse(source).expect_err("repeated separators must fail");
     let document = grammar::parse_document(source).expect("bad syntax yields a document");
@@ -166,13 +167,6 @@ fn test_generated_lr_csv_trailing_delimiter_preserves_full_diagnostic_tail() {
                 found: ",",
                 expected: &["identifier"],
             },
-            ExpectedDiagnostic {
-                span: 2..3,
-                start_point: (0, 2),
-                end_point: (0, 3),
-                found: ",",
-                expected: &["end"],
-            },
         ],
     );
     assert_clean_csv_after_failure();
@@ -192,7 +186,7 @@ fn test_generated_lr_csv_trailing_delimiter_preserves_full_diagnostic_tail() {
                 start_point: (0, 5),
                 end_point: (0, 6),
                 found: ",",
-                expected: &["end"],
+                expected: &["end of input"],
             }],
         );
         assert_clean_csv_after_failure();
@@ -228,41 +222,23 @@ fn test_generated_lr_genuine_eof_and_multiline_utf8_facts_remain_distinct() {
         ),
         (
             "1+\rλ",
-            vec![
-                ExpectedDiagnostic {
-                    span: 3..5,
-                    start_point: (0, 3),
-                    end_point: (0, 5),
-                    found: "λ",
-                    expected: &["number"],
-                },
-                ExpectedDiagnostic {
-                    span: 5..5,
-                    start_point: (0, 5),
-                    end_point: (0, 5),
-                    found: "end of input",
-                    expected: &["number"],
-                },
-            ],
+            vec![ExpectedDiagnostic {
+                span: 3..5,
+                start_point: (0, 3),
+                end_point: (0, 5),
+                found: "λ",
+                expected: &["number"],
+            }],
         ),
         (
             "1 +\nλ",
-            vec![
-                ExpectedDiagnostic {
-                    span: 4..6,
-                    start_point: (1, 0),
-                    end_point: (1, 2),
-                    found: "λ",
-                    expected: &["number"],
-                },
-                ExpectedDiagnostic {
-                    span: 6..6,
-                    start_point: (1, 2),
-                    end_point: (1, 2),
-                    found: "end of input",
-                    expected: &["number"],
-                },
-            ],
+            vec![ExpectedDiagnostic {
+                span: 4..6,
+                start_point: (1, 0),
+                end_point: (1, 2),
+                found: "λ",
+                expected: &["number"],
+            }],
         ),
     ];
     for (source, expected) in cases {

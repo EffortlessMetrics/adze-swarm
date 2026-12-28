@@ -54,7 +54,11 @@ Named node patterns are the base query shape:
 ```
 
 The query compiler must reject unknown node kinds instead of treating them as
-wildcards.
+wildcards. A kind is the one that the selected tree shows, so an alias counts
+and the grammar symbol under it does not.
+
+`(_)` matches any named node and `_` any node. `[ ... ]` matches what any of its
+branches matches, and a capture or quantifier after it applies to each branch.
 
 ### B4. Captures are stable by query capture index
 
@@ -112,9 +116,9 @@ The supported predicate family is:
 | Predicate | Target behavior |
 | --- | --- |
 | `#eq?` | compare capture text to literal or capture text to capture text |
-| `#not-eq?` | inverse of `#eq?`; missing captures fail closed |
-| `#match?` | full-string regex match against captured source text |
-| `#not-match?` | inverse of `#match?`; missing captures fail closed |
+| `#not-eq?` | every captured text differs from the literal or from the other capture's texts; missing captures fail closed |
+| `#match?` | regex match anywhere in the captured source text |
+| `#not-match?` | regex matches in no captured text; missing captures fail closed |
 | `#any-of?` | captured source text equals one listed literal |
 
 When source text is unavailable, text predicates must fail closed. They must not
@@ -175,8 +179,8 @@ claim_class = "runtime_behavior"
 - Source-free negative canaries proving text predicates and literal token
   patterns fail closed.
 - Local fixture canaries for the supported subset.
-- Future upstream differential fixtures for the supported subset against
-  Tree-sitter behavior.
+- A comparison with upstream Tree-sitter on eight small ambiguous grammars.
+- Future upstream fixtures for larger grammars.
 
 ## Acceptance Examples
 
@@ -216,6 +220,8 @@ consumer behavior and fixture proof exist.
 
 The current `query_differential` target uses local Tree-sitter-shaped fixtures.
 It is not an upstream Tree-sitter differential corpus.
+`tool/tests/ambiguous_equivalence.rs` runs the same queries with Tree-sitter's
+own engine on eight small grammars. It is not a language corpus either.
 
 ## Implementation Mapping
 
@@ -243,7 +249,7 @@ The query surface remains advisory until the supported subset has:
 - parser and matcher canaries;
 - source-aware and source-free predicate proof;
 - local fixture canaries for supported syntax;
-- future Tree-sitter differential fixtures for supported syntax before any
+- Tree-sitter comparisons on imported language grammars before any
   broader parity promotion;
 - support-tier rows with proof commands and explicit known gaps.
 
@@ -253,5 +259,11 @@ The current supported-subset fixture canary command is:
 cargo test -p adze --features "pure-rust,ts-compat,query" --test query_differential -- --nocapture
 ```
 
-A future upstream differential proof must name the compared grammar, source
+The upstream comparison command is:
+
+```bash
+cargo test --locked -p adze-tool --test ambiguous_equivalence
+```
+
+A wider upstream proof must name the compared grammar, source
 input, query pattern set, and expected Tree-sitter behavior.

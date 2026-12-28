@@ -6,7 +6,7 @@ use crate::errors::IteratorExt as _;
 use adze_common::*;
 use proc_macro2::Span;
 use quote::{ToTokens, quote};
-use syn::{parse::Parse, punctuated::Punctuated, *};
+use syn::{ext::IdentExt, parse::Parse, *};
 
 // The diagnostic integration tests import this file by path.
 #[path = "expansion/alternatives.rs"]
@@ -18,81 +18,19 @@ struct LeafTransforms {
     try_transform: Option<Expr>,
 }
 
-const LEAF_PARAMETERS: [&str; 4] = ["text", "pattern", "transform", "try_transform"];
-
-fn leaf_params(attrs: &[Attribute]) -> Result<Option<Punctuated<NameValueExpr, Token![,]>>> {
-    let mut leaf_attrs = attrs
-        .iter()
-        .filter(|attr| attr.path() == &syn::parse_quote!(adze::leaf));
-    let Some(leaf_attr) = leaf_attrs.next() else {
-        return Ok(None);
-    };
-    if let Some(duplicate) = leaf_attrs.next() {
-        return Err(syn::Error::new_spanned(
-            duplicate,
-            "duplicate `#[adze::leaf]` attribute; combine its parameters into one attribute",
-        ));
-    }
-    let params =
-        leaf_attr.parse_args_with(Punctuated::<NameValueExpr, Token![,]>::parse_terminated)?;
-    let mut seen = HashSet::new();
-    for param in &params {
-        let name = param.path.to_string();
-        if !LEAF_PARAMETERS.contains(&name.as_str()) {
-            return Err(syn::Error::new_spanned(
-                &param.path,
-                format!(
-                    "unknown `#[adze::leaf]` parameter `{name}`; supported parameters are `text`, `pattern`, `transform` and `try_transform`"
-                ),
-            ));
-        }
-        if !seen.insert(name.clone()) {
-            return Err(syn::Error::new_spanned(
-                &param.path,
-                format!("duplicate `#[adze::leaf]` parameter `{name}`; specify it only once"),
-            ));
-        }
-    }
-    Ok(Some(params))
-}
-
 fn validate_leaf_attrs(contents: &[Item]) -> Result<()> {
-    fn check(attrs: &[Attribute]) -> Result<()> {
-        leaf_params(attrs).map(|_| ())
-    }
     for item in contents {
         match item {
             Item::Enum(item_enum) => {
-                check(&item_enum.attrs)?;
+                // Extraction never reads the enum's own leaf.
+                leaf_params(&item_enum.attrs)?;
                 for variant in &item_enum.variants {
-                    // A single-field tuple variant and its field describe the same token.
-                    if leaf_params(&variant.attrs)?.is_some()
-                        && let Fields::Unnamed(fields) = &variant.fields
-                        && fields.unnamed.len() == 1
-                        && let Some(duplicate) = fields.unnamed[0]
-                            .attrs
-                            .iter()
-                            .find(|attr| attr.path() == &syn::parse_quote!(adze::leaf))
-                    {
-                        return Err(syn::Error::new_spanned(
-                            duplicate,
-                            format!(
-                                "duplicate `#[adze::leaf]` on the field of variant `{}`. \
-                                 Use one attribute on either the variant or its field",
-                                variant.ident
-                            ),
-                        ));
-                    }
-                    for field in &variant.fields {
-                        check(&field.attrs)?;
-                    }
+                    check_variant(variant)?;
                 }
             }
             Item::Struct(item_struct) => {
-                check(&item_struct.attrs)?;
-                for field in &item_struct.fields {
-                    check(&field.attrs)?;
-                }
+                check_leaf(&item_struct.attrs)?;
+                check_fields(&item_struct.fields)?;
             }
             _ => {}
         }
@@ -110,17 +48,9 @@ fn leaf_transforms(attrs: &[Attribute]) -> Result<LeafTransforms> {
                 .map(|param| param.expr.clone())
         })
     };
-    let transform = find_param("transform");
-    let try_transform = find_param("try_transform");
-    if let (Some(_), Some(fallible)) = (&transform, &try_transform) {
-        return Err(syn::Error::new_spanned(
-            fallible,
-            "cannot specify both `transform` and `try_transform` on the same #[adze::leaf] field",
-        ));
-    }
     Ok(LeafTransforms {
-        transform,
-        try_transform,
+        transform: find_param("transform"),
+        try_transform: find_param("try_transform"),
     })
 }
 
@@ -197,9 +127,7 @@ fn named_leaf(fields: &Fields) -> Option<&Field> {
 }
 
 fn named_label(field: &Field) -> Option<String> {
-    declared_field_name(&field.attrs)
-        .ok()?
-        .or_else(|| field.ident.as_ref().map(Ident::to_string))
+    field_label(field).ok()?
 }
 
 // A raw literal can spell the diagnostic name of a regex or the quoted
@@ -453,7 +381,8 @@ impl<'a> LexicalReference<'a> {
             field,
             attrs,
             binding: FieldBinding {
-                label: named_label(field).unwrap_or_else(|| format!("{owner}_{}_0", variant.ident)),
+                label: named_label(field)
+                    .unwrap_or_else(|| positional_label(&format!("{owner}_{}", variant.ident), 0)),
                 token: lexical.get(&name)?.clone(),
             },
             name,
@@ -477,7 +406,11 @@ fn declares_matcher(attrs: &[Attribute]) -> bool {
 // matcher. Test both the emitted field label and its grammar identity
 // before variant_node unwraps a single child. A user-supplied transform
 // on a reference does not itself introduce a matcher.
-fn tree_sitter_variant_field(variant: &Variant, path: &str) -> Option<(String, String)> {
+fn tree_sitter_variant_field(
+    variant: &Variant,
+    path: &str,
+    token_types: &TokenTypes,
+) -> Option<(String, String)> {
     if cfg!(feature = "pure-rust")
         || variant_has_explicit_wrapper(&variant.attrs)
         || (variant.fields.len() > 1 && parsed_field_count(&variant.fields) == 1)
@@ -504,16 +437,24 @@ fn tree_sitter_variant_field(variant: &Variant, path: &str) -> Option<(String, S
         };
         let symbol = ty.path.get_ident()?.to_string();
         return Some((
-            named_label(field).unwrap_or_else(|| format!("{path}_0")),
+            named_label(field).unwrap_or_else(|| positional_label(path, 0)),
             symbol,
         ));
     }
-    let mut repeated = HashMap::new();
-    for f in variant.fields.iter().filter(|f| !is_skipped_field(f)) {
-        if let Some(label) = declared_field_name(&f.attrs).ok()? {
-            *repeated.entry(label).or_insert(0usize) += 1;
-        }
+    // The generator keeps no wrapper for a sole named field that refers to a
+    // token type. Its child is a node of that type.
+    if let Fields::Named(named) = &variant.fields
+        && named.named.len() == 1
+        && let Some(field) = named.named.first()
+        && !is_skipped_field(field)
+        && !declares_matcher(&field.attrs)
+        && let Type::Path(ty) = filter_inner_type(&field.ty, &HashSet::from(["Spanned", "Box"]))
+        && let Some(symbol) = ty.path.get_ident().map(Ident::to_string)
+        && token_types.contains(&symbol)
+    {
+        return Some((named_label(field)?, symbol));
     }
+    let helpers = generated_field_helpers(path, &variant.fields, false).ok()?;
     for (i, field) in variant.fields.iter().enumerate() {
         if is_skipped_field(field)
             || vector_field(field)
@@ -522,12 +463,8 @@ fn tree_sitter_variant_field(variant: &Variant, path: &str) -> Option<(String, S
         {
             continue;
         }
-        let label = named_label(field).unwrap_or_else(|| format!("{path}_{i}"));
-        let symbol = if repeated.get(&label).is_some_and(|count| *count > 1) {
-            format!("{path}_{label}_{i}")
-        } else {
-            format!("{path}_{label}")
-        };
+        let label = named_label(field).unwrap_or_else(|| positional_label(path, i));
+        let symbol = format!("{path}_{}", helpers.get(&i).unwrap_or(&label));
         return Some((label, symbol));
     }
     None
@@ -538,6 +475,75 @@ struct ShapePart {
     label: String,
     kind: String,
     required: bool,
+}
+
+/// The kind of the node that a present field has in a Tree-sitter tree.
+/// `symbol` is the name of the rule that the generator adds for the field.
+/// Tree-sitter shows the children of a hidden rule instead of the rule, so a
+/// name with a leading underscore says nothing about the kind.
+fn tree_sitter_field_kind(field: &Field, symbol: String) -> Option<String> {
+    let wrappers = HashSet::from(["Spanned", "Box"]);
+    let (inner, _) = try_extract_inner_type(&field.ty, "Option", &wrappers);
+    let kind = if try_extract_inner_type(&inner, "Vec", &wrappers).1 {
+        format!("{symbol}_vec_contents")
+    } else if declares_matcher(&field.attrs) {
+        symbol
+    } else if let Type::Path(ty) = filter_inner_type(&inner, &wrappers) {
+        ty.path.get_ident()?.to_string()
+    } else {
+        return None;
+    };
+    (!kind.starts_with('_')).then_some(kind)
+}
+
+/// Whether a field may have no node of its own.
+fn can_be_absent(field: &Field) -> bool {
+    let wrappers = HashSet::from(["Spanned", "Box"]);
+    let (inner, optional) = try_extract_inner_type(&field.ty, "Option", &wrappers);
+    optional
+        || (try_extract_inner_type(&inner, "Vec", &wrappers).1
+            && !adze_common::is_non_empty_list(&field.attrs))
+}
+
+/// Fields that may be absent and share their label with a later field, with
+/// the node kind that tells them apart. When such a field is absent, the next
+/// node with its label belongs to the later field.
+fn shared_label_kinds(fields: &Fields, path: &str, inline: bool) -> Result<HashMap<usize, String>> {
+    let mut kinds = HashMap::new();
+    if cfg!(feature = "pure-rust") {
+        return Ok(kinds);
+    }
+    let helpers = generated_field_helpers(path, fields, inline)?;
+    let mut later = HashSet::new();
+    for (index, field) in fields.iter().enumerate().rev() {
+        if is_skipped_field(field) {
+            continue;
+        }
+        let label = named_label(field).unwrap_or_else(|| positional_label(path, index));
+        let symbol = format!("{path}_{}", helpers.get(&index).unwrap_or(&label));
+        if !later.insert(label)
+            && can_be_absent(field)
+            && let Some(kind) = tree_sitter_field_kind(field, symbol)
+        {
+            kinds.insert(index, kind);
+        }
+    }
+    Ok(kinds)
+}
+
+/// Extract a field only from a node of its own kind. Extras are passed over
+/// first, so that the position of an absent field stays the same.
+fn extract_own_kind(kind: &str, extract: Expr) -> Expr {
+    let provider = c_provider_ident();
+    let other = Ident::new("__adze_other", Span::mixed_site());
+    let none = Ident::new("__adze_none", Span::mixed_site());
+    syn::parse_quote!({
+        let #other = #provider
+            && ::adze::__private::extraction::next_field_is_not(cursor, last_idx, #kind);
+        let mut #none = ::core::option::Option::None;
+        let cursor = if #other { &mut #none } else { &mut *cursor };
+        #extract
+    })
 }
 
 /// The parts of an inline variant with several of them. The Tree-sitter
@@ -551,9 +557,7 @@ fn tree_sitter_variant_shape(variant: &Variant, path: &str) -> Result<Option<Vec
         return Ok(None);
     }
     let label = |index: usize, field: &Field| -> Result<String> {
-        Ok(declared_field_name(&field.attrs)?
-            .or_else(|| field.ident.as_ref().map(ToString::to_string))
-            .unwrap_or_else(|| format!("{path}_{index}")))
+        Ok(field_label(field)?.unwrap_or_else(|| positional_label(path, index)))
     };
     let parsed = || {
         let fields = variant.fields.iter().enumerate();
@@ -562,32 +566,17 @@ fn tree_sitter_variant_shape(variant: &Variant, path: &str) -> Result<Option<Vec
     let labels = parsed()
         .map(|(index, field)| label(index, field))
         .collect::<Result<Vec<_>>>()?;
-    let wrappers = HashSet::from(["Spanned", "Box"]);
+    let helpers = generated_field_helpers(path, &variant.fields, false)?;
     let mut shape = Vec::new();
     for ((index, field), label) in parsed().zip(&labels) {
-        let (inner, optional) = try_extract_inner_type(&field.ty, "Option", &wrappers);
-        let (_, list) = try_extract_inner_type(&inner, "Vec", &wrappers);
-        let repeated = labels.iter().filter(|other| *other == label).count() > 1;
-        let symbol = if repeated {
-            format!("{path}_{label}_{index}")
-        } else {
-            format!("{path}_{label}")
-        };
-        let kind = if list {
-            format!("{symbol}_vec_contents")
-        } else if declares_matcher(&field.attrs) {
-            symbol
-        } else if let Type::Path(ty) = filter_inner_type(&inner, &wrappers)
-            && let Some(name) = ty.path.get_ident()
-        {
-            name.to_string()
-        } else {
+        let symbol = format!("{path}_{}", helpers.get(&index).unwrap_or(label));
+        let Some(kind) = tree_sitter_field_kind(field, symbol) else {
             return Ok(None);
         };
         shape.push(ShapePart {
             label: label.clone(),
             kind,
-            required: !optional && (!list || adze_common::is_non_empty_list(&field.attrs)),
+            required: !can_be_absent(field),
         });
     }
     Ok(Some(shape))
@@ -980,6 +969,11 @@ fn gen_struct_or_variant(
                     || a.path() == &syn::parse_quote!(adze::prec_left)
                     || a.path() == &syn::parse_quote!(adze::prec_right)
             });
+        let path = match &variant_ident {
+            Some(variant) => format!("{containing_type}_{variant}"),
+            None => containing_type.to_string(),
+        };
+        let own_kinds = shared_label_kinds(&fields, &path, inline_operators)?;
         let mut skipped = 0;
         fields
             .iter()
@@ -998,36 +992,18 @@ fn gen_struct_or_variant(
                     // Only pure Rust tuples use a semantic child index. The C
                     // producer emits an explicit FIELD, defaulting to the
                     // constructor path and original Rust slot for tuples.
-                    // A short, unlabelled precedence operator is emitted
-                    // without a FIELD. Its anonymous kind is the literal.
-                    let operator = if inline_operators
-                        && !variable_field(field)
-                        && declared_field_name(&field.attrs)?.is_none()
-                    {
-                        leaf_token_kind(&field.attrs, true).filter(|text| text.len() <= 2)
-                    } else {
-                        None
-                    };
-                    let ident_str = match (operator, &field.ident) {
-                        (Some(text), _) => text,
-                        (_, Some(ident)) => {
-                            declared_field_name(&field.attrs)?.unwrap_or_else(|| ident.to_string())
-                        }
-                        (_, None) if cfg!(feature = "pure-rust") => (i - skipped).to_string(),
-                        (_, None) => declared_field_name(&field.attrs)?.unwrap_or_else(|| {
-                            if let Some(variant) = &variant_ident {
-                                format!("{containing_type}_{variant}_{i}")
-                            } else {
-                                format!("{containing_type}_{i}")
-                            }
-                        }),
+                    let ident_str = match &field.ident {
+                        Some(ident) => field_label(field)?.unwrap_or_else(|| ident.to_string()),
+                        None if cfg!(feature = "pure-rust") => (i - skipped).to_string(),
+                        None => declared_field_name(&field.attrs)?
+                            .unwrap_or_else(|| positional_label(&path, i)),
                     };
 
                     let native_label = (!cfg!(feature = "pure-rust")).then(|| {
                         field
                             .ident
                             .as_ref()
-                            .map(Ident::to_string)
+                            .map(|name| name.unraw().to_string())
                             .unwrap_or_else(|| i.to_string())
                     });
                     let mut slot = field.clone();
@@ -1046,7 +1022,11 @@ fn gen_struct_or_variant(
                                 .cloned(),
                         );
                     }
-                    gen_field(ident_str, native_label, slot)?
+                    let extract = gen_field(ident_str, native_label, slot)?;
+                    match own_kinds.get(&i) {
+                        Some(kind) => extract_own_kind(kind, extract),
+                        None => extract,
+                    }
                 };
 
                 let field = if let Some(field_name) = &field.ident {
@@ -1126,9 +1106,13 @@ fn generated_extract(
     kind: &str,
     body: proc_macro2::TokenStream,
 ) -> Item {
+    let is_source_file = (name == "source_file").then(|| {
+        quote! { const IS_SOURCE_FILE: bool = true; }
+    });
     let grammar_name = cfg!(feature = "pure-rust").then(|| {
         quote! {
             const GRAMMAR_NAME: &'static str = #grammar;
+            #is_source_file
         }
     });
     let c_provider = (!cfg!(feature = "pure-rust")).then(|| {
@@ -1261,12 +1245,13 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
 
     validate_leaf_attrs(&new_contents)?;
     let lexical: HashMap<_, _> = new_contents.iter().filter_map(lexical_newtype).collect();
+    let token_types = TokenTypes::new(&new_contents);
     let mut transformed: Vec<Item> = new_contents
         .iter()
         .cloned()
         .map(|c| match c {
             Item::Enum(mut e) => {
-                    adze_common::name_indistinct_variants(&mut e);
+                    adze_common::name_indistinct_variants(&mut e, &token_types);
                     let enum_name = &e.ident;
                     let kind = Ident::new("__adze_kind", Span::mixed_site());
                     let mut variant_arity_counts = HashMap::<usize, usize>::new();
@@ -1303,13 +1288,13 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                         let enum_name_str = e.ident.to_string();
                         let variant_name = v.ident.to_string();
                         let expected_symbol = format!("{}_{}", enum_name_str, variant_name);
-                        if let Some((label, symbol)) = tree_sitter_variant_field(v, &expected_symbol) {
+                        if let Some((label, symbol)) = tree_sitter_variant_field(v, &expected_symbol, &token_types) {
                             let matched = Ident::new("__adze_field", Span::mixed_site());
                             let single_reference = matches!(&v.fields, Fields::Unnamed(f) if f.unnamed.len() == 1);
                             let take_child = single_reference.then(|| quote! { let node = #matched; });
                             // A reference can be the shared prefix of a longer arm.
                             // Never run its transform on a partial match.
-                            let complete = single_reference.then(|| quote! {
+                            let complete = (v.fields.len() == 1).then(|| quote! {
                                 && node.children(&mut node.walk()).filter(|n| !n.is_extra()).nth(1).is_none()
                             });
                             // A repeated label can belong to several children. Only
@@ -1581,12 +1566,26 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                             }
                         }
                     });
+                    let variant_node = quote! {
+                        ::adze::__private::extraction::variant_node(
+                            node, stringify!(#enum_name)
+                        )
+                    };
+                    let own_node = quote! {
+                        ::adze::__private::extraction::source_file_variant_node(node)
+                    };
+                    let variant_node = if enum_name != "source_file" {
+                        variant_node
+                    } else if cfg!(feature = "pure-rust") {
+                        own_node
+                    } else {
+                        // An independent parser can have a root rule of its own.
+                        quote! { if #provider { #own_node } else { #variant_node } }
+                    };
                     let extract_impl = generated_extract(enum_name, &grammar_name_str, "enum", quote! {
                         #vector_detection
                         #generated_fields
-                        let (node, #kind, child_count) = ::adze::__private::extraction::variant_node(
-                            node, stringify!(#enum_name)
-                        );
+                        let (node, #kind, child_count) = #variant_node;
                         // Check field identity before a literal can be mistaken
                         // for a sibling's constructor name.
                         #(#selected_fields)*

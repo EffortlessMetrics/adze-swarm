@@ -50,6 +50,26 @@ serde_json = "1"
     )
     .unwrap();
     std::fs::write(
+        dir.join("src/field_labels.rs"),
+        include_str!("fixtures/field_label_cases.rs"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/source_file_root.rs"),
+        include_str!("fixtures/source_file_root_cases.rs"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/optional_lists.rs"),
+        include_str!("fixtures/optional_list_cases.rs"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/typed_shapes.rs"),
+        include_str!("fixtures/typed_shape_cases.rs"),
+    )
+    .unwrap();
+    std::fs::write(
         dir.join("src/alternatives.rs"),
         include_str!("fixtures/native_dense_actions/alternatives.rs"),
     )
@@ -106,6 +126,31 @@ serde_json = "1"
             String::from_utf8_lossy(&output.stderr)
         );
         let mut cases = vec![
+            "typed_shapes::shape_tests::a_token_type_does_not_hide_the_variant_around_it",
+            "typed_shapes::shape_tests::a_raw_container_is_still_a_container",
+            "typed_shapes::shape_tests::raw_names_keep_their_values",
+            "typed_shapes::shape_tests::a_variant_can_hold_only_a_list",
+            "typed_shapes::shape_tests::a_sole_reference_is_not_the_start_of_a_longer_variant",
+            "optional_list_cases::a_document_gives_the_same_optional_lists",
+            "optional_list_cases::an_absent_list_leaves_the_fields_of_its_siblings_available",
+            "optional_list_cases::optional_list_tests::a_struct_keeps_the_elements_of_an_optional_list",
+            "optional_list_cases::optional_list_tests::a_variant_keeps_the_elements_of_an_optional_list",
+            "source_file_root::source_file_tests::a_struct_named_source_file_keeps_its_value",
+            "source_file_root::source_file_tests::an_enum_named_source_file_keeps_its_variant",
+            "source_file_root::source_file_tests::the_document_gives_the_same_value",
+            "field_labels::label_tests::absent_references_leave_the_later_field_alone",
+            "field_labels::label_tests::optional_operators_keep_their_own_matchers",
+            "field_labels::label_tests::a_present_hidden_part_keeps_its_value",
+            "field_labels::label_tests::reference_does_not_occupy_a_helper_name",
+            "field_labels::label_tests::suffix_alias_requires_the_whole_arm",
+            "field_labels::label_tests::explicit_label_can_repeat_a_rust_identifier",
+            "field_labels::label_tests::repeated_matchers_have_positional_helpers_in_both_orders",
+            "field_labels::label_tests::absent_optional_spans_start_after_the_last_extra",
+            "field_labels::label_tests::a_short_operator_keeps_its_value_and_span",
+            "field_labels::label_tests::an_absent_list_leaves_a_later_token_with_its_label_alone",
+            "field_labels::label_tests::a_short_operator_separates_two_fields_with_one_label",
+            "field_labels::label_tests::vector_retains_its_disjoint_helper",
+            "field_labels::label_tests::absent_optional_does_not_convert_the_later_field",
             "alternatives::selected_operators_and_conversions",
             "alternatives::literal_and_pattern_slots_are_jointly_discriminating",
             "alternatives::indistinguishable_constructors_do_not_run_converters",
@@ -114,6 +159,7 @@ serde_json = "1"
             "constructor_shapes::precedence_keeps_optional_and_repeated_tokens",
             "constructor_shapes::one_named_field_keeps_its_constructor",
             "constructor_shapes::a_trailing_absence_does_not_extend_the_span",
+            "constructor_shapes::a_list_ends_with_its_last_element_or_separator",
             "constructor_shapes::a_present_optional_field_survives_an_unnamed_operator_before_it",
             "constructor_shapes::variants_of_one_length_need_no_token_of_their_own",
             "test_ranked_single_fields_compete_at_the_completed_rule",
@@ -184,6 +230,7 @@ serde_json = "1"
     // Keep both original feature sets intact. Compile the named-field query
     // against the generated document in a separate, explicitly selected run.
     let queries = [
+        "optional_list_cases::an_absent_list_leaves_the_fields_of_its_siblings_available",
         "sequence::test_checked_query_preserves_bound_sequence_targets",
         "test_mixed_field_query",
         "visibility::query_returns_concrete_subtype",
@@ -212,11 +259,14 @@ serde_json = "1"
                 .filter(|l| *l == format!("test {case} ... ok"))
                 .count()
                 == 1)
-            && log.contains("test result: ok. 3 passed; 0 failed; 0 ignored;"),
+            && log.contains("test result: ok. 4 passed; 0 failed; 0 ignored;"),
         "{log}\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let case = "visibility::query_returns_concrete_subtype";
+    let queries = [
+        "optional_list_cases::an_absent_list_leaves_the_fields_of_its_siblings_available",
+        "visibility::query_returns_concrete_subtype",
+    ];
     let output = std::process::Command::new(env!("CARGO"))
         .current_dir(dir)
         .env("CARGO_TARGET_DIR", &target)
@@ -228,18 +278,18 @@ serde_json = "1"
             "query,glr",
             "--",
             "--exact",
-            case,
         ])
+        .args(queries)
         .output()
         .unwrap();
     let log = String::from_utf8_lossy(&output.stdout);
     println!("native indexed consumer, query=true glr=true\n{log}");
     assert!(
         output.status.success()
-            && log
+            && queries.iter().all(|case| log
                 .lines()
-                .any(|line| line == format!("test {case} ... ok"))
-            && log.contains("test result: ok. 1 passed; 0 failed; 0 ignored;"),
+                .any(|line| line == format!("test {case} ... ok")))
+            && log.contains("test result: ok. 2 passed; 0 failed; 0 ignored;"),
         "{log}\n{}",
         String::from_utf8_lossy(&output.stderr)
     );

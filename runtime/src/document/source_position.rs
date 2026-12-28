@@ -277,7 +277,7 @@ mod tests {
 
         let mut texts = vec![String::new()];
         check("");
-        for _ in 0..4 {
+        for _ in 0..if cfg!(miri) { 2 } else { 4 } {
             let mut next = Vec::new();
             for prefix in &texts {
                 for suffix in ["a", "\n", "\r", "\t", "é", "🙂", "\0"] {

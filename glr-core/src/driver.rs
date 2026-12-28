@@ -1,7 +1,9 @@
 //! Public driver that runs the GLR engine and returns a trait-object forest.
 
 use crate::forest_view::{Forest, ForestView, Span};
-use crate::lexical_commitment::{CandidateOrigin, TokenCandidate, select_global_lexical_candidate};
+use crate::lexical_commitment::{
+    CandidateOrigin, TokenCandidate, is_operator, select_global_lexical_candidate,
+};
 use crate::parse_forest::{ERROR_SYMBOL, ParseForest};
 use crate::{Action, ParseTable, RuleId, StateId, SymbolId};
 use smallvec::SmallVec;
@@ -115,6 +117,10 @@ pub trait BranchExternalScanner {
         valid: &[bool],
         mode: crate::LexMode,
     ) -> Option<crate::ts_lexer::NextToken>;
+    /// Called before the internal lexer reads for stacks whose last token
+    /// ends right there (`follows`), or for stacks that skipped an extra since.
+    #[doc(hidden)]
+    fn before_internal_lexer(&mut self, _follows: bool) {}
 }
 struct LegacyScanner<E>(E);
 impl<E> BranchExternalScanner for LegacyScanner<E>
@@ -355,6 +361,24 @@ impl GlrState {
         );
         Ok(forest)
     }
+}
+
+/// Whether `own` is a shorter operator at the start of the operator `first`,
+/// as `>` is in `>>`.
+///
+/// Only then can two readings both be right about the text. A stack that does
+/// not expect a keyword would read it as a name, and one that does not expect
+/// a line end would skip it. Neither may contradict a stack that knows better.
+fn splits_operator(
+    input: &str,
+    first: crate::ts_lexer::NextToken,
+    own: crate::ts_lexer::NextToken,
+) -> bool {
+    let text = input.get(first.start as usize..first.end as usize);
+    own.start == first.start
+        && own.start < own.end
+        && own.end < first.end
+        && text.is_some_and(is_operator)
 }
 
 /// Stacks that wait for the others to reach their position.
@@ -619,7 +643,7 @@ impl<'t> Driver<'t> {
     ///
     /// This implements the full GLR-aware lexing algorithm:
     /// - Lexes at each position based on active stack states
-    /// - Lets each stack read the token of its own lex mode when they differ
+    /// - Shares one token among all stacks, except those that read a shorter operator
     /// - Integrates external scanners when present
     ///
     /// A zero-width marker can change the lex mode without consuming input.
@@ -748,7 +772,7 @@ impl<'t> Driver<'t> {
         // Stacks at other positions. An empty token after padding moves only
         // the stacks that take it. The stacks furthest behind always go next.
         let mut ahead: BTreeMap<usize, Parked> = BTreeMap::new();
-        // Stacks that could not use their own token here, with the first such
+        // Stacks that failed here while others wait, with the first such
         // token. Recovery sees all of them if no other token fits either.
         let mut rejected: Option<(crate::ts_lexer::NextToken, Vec<Head>)> = None;
 
@@ -799,7 +823,10 @@ impl<'t> Driver<'t> {
 
                 // Collect candidate tokens from all modes
                 let mut candidates = Vec::new();
-                let mut by_mode: SmallVec<[(crate::LexMode, SmallVec<[TokenCandidate; 2]>); 2]> =
+                // Stacks with one lex mode read alike, unless a branch scanner
+                // is there and only some of them follow a token directly.
+                type Reader = (crate::LexMode, bool);
+                let mut by_mode: SmallVec<[(Reader, SmallVec<[TokenCandidate; 2]>); 2]> =
                     SmallVec::new();
                 let candidate = |token, external| TokenCandidate {
                     token,
@@ -810,11 +837,11 @@ impl<'t> Driver<'t> {
                     },
                 };
 
-                let mut zero_width = None;
+                let mut scanned = None;
                 if branch_capable {
                     // Per-branch scan (#931): restore each stack's snapshot,
                     // scan, capture post state for that stack only.
-                    let mut internal: SmallVec<[crate::LexMode; 2]> = SmallVec::new();
+                    let mut internal: SmallVec<[Reader; 2]> = SmallVec::new();
                     for (idx, (head, &top)) in state.heads.iter().zip(&tops).enumerate() {
                         let mode = self.tables.lex_mode(top);
                         if let Some(ext) = external_scanner.as_deref_mut()
@@ -822,26 +849,36 @@ impl<'t> Driver<'t> {
                                 self.scan_branch(ext, head, top, mode, input, pos)
                         {
                             branch_posts.insert(idx, (token, post));
-                            if token.start as usize >= pos && token.start == token.end {
-                                zero_width.get_or_insert(token);
+                            // A zero-width token goes before all others.
+                            let empty = |token: &crate::ts_lexer::NextToken| {
+                                token.start as usize >= pos && token.start == token.end
+                            };
+                            if scanned.is_none_or(|first| empty(&token) && !empty(&first)) {
+                                scanned = Some(token);
                             }
                             if !candidates.contains(&(token, true)) {
                                 candidates.push((token, true));
                             }
                             continue;
                         }
-                        // Stacks in one mode get the same internal token.
-                        if internal.contains(&mode) {
+                        // Stacks in one mode get the same internal token. But
+                        // some tokens fit only right after another one, where
+                        // a different stack may have skipped white space.
+                        let reader = (mode, head.token_end == Some(pos));
+                        if internal.contains(&reader) {
                             continue;
                         }
-                        internal.push(mode);
+                        internal.push(reader);
+                        if let Some(ext) = external_scanner.as_deref_mut() {
+                            ext.before_internal_lexer(reader.1);
+                        }
                         let token = if pos >= input.len() {
                             Some(eof)
                         } else {
                             internal_lexer(input, pos, mode)
                         };
                         let own = token.map(|token| candidate(token, false));
-                        by_mode.push((mode, own.into_iter().collect()));
+                        by_mode.push((reader, own.into_iter().collect()));
                         if let Some(token) = token
                             && !candidates.contains(&(token, false))
                         {
@@ -881,7 +918,7 @@ impl<'t> Driver<'t> {
                             own.push(candidate(token, true));
                         }
                     }
-                    by_mode.push((mode, own));
+                    by_mode.push(((mode, false), own));
                 }
 
                 if candidates.is_empty() {
@@ -912,12 +949,15 @@ impl<'t> Driver<'t> {
                     })));
                 }
 
-                if let Some(token) = zero_width {
+                // Each stack scans from its own state, so a scanner token is
+                // only for the stacks whose scan gave it. The others read
+                // again at this position, whatever they would find.
+                if let Some(token) = scanned {
                     let heads = std::mem::take(&mut state.heads);
                     let posts = std::mem::take(&mut branch_posts);
                     for (idx, head) in heads.into_iter().enumerate() {
                         match posts.get(&idx) {
-                            Some((scanned, post)) if *scanned == token => {
+                            Some((own, post)) if *own == token => {
                                 branch_posts.insert(state.heads.len(), (token, post.clone()));
                                 state.heads.push(head);
                             }
@@ -926,33 +966,37 @@ impl<'t> Driver<'t> {
                     }
                 }
 
-                // Each stack reads exactly the token of its own mode (#928).
+                // The token that each stack would read alone (#928).
                 let mut own_tokens: SmallVec<[Option<TokenCandidate>; 4]> = SmallVec::new();
-                let first = if zero_width.is_some() {
-                    zero_width
+                let first = if scanned.is_some() {
+                    split = scanned.is_some_and(|token| token.start < token.end);
+                    scanned
                 } else {
-                    let mut own_by_mode: SmallVec<[(crate::LexMode, TokenCandidate); 2]> =
-                        SmallVec::new();
-                    for (mode, own) in &by_mode {
+                    let mut own_by_mode: SmallVec<[(Reader, TokenCandidate); 2]> = SmallVec::new();
+                    for (reader, own) in &by_mode {
                         let users: Vec<_> = tops
                             .iter()
                             .copied()
-                            .filter(|&top| self.tables.lex_mode(top) == *mode)
+                            .filter(|&top| self.tables.lex_mode(top) == reader.0)
                             .collect();
                         if !own.is_empty() {
                             let best = select_global_lexical_candidate(self.tables, own, &users)?;
                             let best = own.iter().find(|known| known.token == best.token);
-                            own_by_mode.extend(best.map(|own| (*mode, *own)));
+                            own_by_mode.extend(best.map(|own| (*reader, *own)));
                         }
                     }
-                    own_tokens.extend(tops.iter().enumerate().map(|(idx, &top)| {
+                    let heads = state.heads.iter().zip(&tops).enumerate();
+                    own_tokens.extend(heads.map(|(idx, (head, &top))| {
                         let scanned = branch_posts.get(&idx);
                         scanned
                             .map(|(token, _)| candidate(*token, true))
                             .or_else(|| {
-                                let mode = self.tables.lex_mode(top);
+                                let follows = branch_capable && head.token_end == Some(pos);
+                                let reader = (self.tables.lex_mode(top), follows);
                                 let mut known = own_by_mode.iter();
-                                known.find(|(known, _)| *known == mode).map(|(_, own)| *own)
+                                known
+                                    .find(|(known, _)| *known == reader)
+                                    .map(|(_, own)| *own)
                             })
                     }));
                     // Only a token that some stack reads can go first. The
@@ -967,34 +1011,25 @@ impl<'t> Driver<'t> {
                 };
                 let first = first.ok_or_else(|| GlrError::Lex("no token was read".into()))?;
 
-                // Stacks with another token than the first wait their turn.
-                if own_tokens
-                    .iter()
-                    .any(|own| own.is_none_or(|own| own.token != first))
-                {
+                // Stacks that read a shorter operator wait their turn. All
+                // others share the first token, whatever they read alone.
+                let shorter = |own: &Option<TokenCandidate>| {
+                    own.is_some_and(|own| splits_operator(input, first, own.token))
+                };
+                if own_tokens.iter().any(shorter) {
                     let heads = std::mem::take(&mut state.heads);
                     let posts = std::mem::take(&mut branch_posts);
-                    for (idx, (head, own)) in heads.into_iter().zip(own_tokens).enumerate() {
-                        match own {
-                            Some(own) if own.token == first => {}
-                            Some(_) => {
-                                waiting.push(head);
-                                continue;
-                            }
-                            // This stack ends, unless all of them do.
-                            None => {
-                                let (_, heads) =
-                                    rejected.get_or_insert_with(|| (first, Vec::new()));
-                                heads.push(head);
-                                continue;
-                            }
+                    for (idx, (head, own)) in heads.into_iter().zip(&own_tokens).enumerate() {
+                        if shorter(own) {
+                            waiting.push(head);
+                            continue;
                         }
                         if let Some(post) = posts.get(&idx) {
                             branch_posts.insert(state.heads.len(), post.clone());
                         }
                         state.heads.push(head);
                     }
-                    split = !waiting.is_empty();
+                    split = true;
                 }
                 first
             };
@@ -1085,8 +1120,17 @@ impl<'t> Driver<'t> {
                 }
             }
             // Process all stacks with this token
-            let (next, has_any_real_action) =
+            let (mut next, has_any_real_action) =
                 self.process_token(&mut state, token_sym, (token_start, token_end))?;
+            // An empty token leaves white space before it in place.
+            let ended = if token_start == token_end {
+                before.iter().filter_map(|head| head.token_end).max()
+            } else {
+                (!self.declared_extra(token_sym)).then_some(token_end)
+            };
+            for head in &mut next {
+                head.token_end = ended;
+            }
 
             state.check_accepts()?;
             // If no stack had any real action, try recovery

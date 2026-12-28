@@ -39,8 +39,8 @@ pub mod builder;
 pub mod lexical;
 /// Lexical metadata types and validation helpers.
 pub use lexical::{
-    LexicalMetadata, LexicalPatternError, TOKEN_WRAPPER_PRIORITY, compare_lexical_priority,
-    sorted_lexical_metadata, validate_token_pattern,
+    AFTER_SEPARATOR, LexicalMetadata, LexicalPatternError, TOKEN_WRAPPER_PRIORITY,
+    compare_lexical_priority, sorted_lexical_metadata, validate_token_pattern,
 };
 /// Compiler-significant start-symbol and wrapper-token identity metadata.
 pub mod compiler_identity;

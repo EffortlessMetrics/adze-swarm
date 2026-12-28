@@ -1,0 +1,39 @@
+schema_version = "2.0"
+id = "adze.slice.1130.check-matches-build.v1"
+generation = 1
+source_issue = "issue:1130"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "adze check and the build script refuse the repeated or conflicting leaf attributes, malformed skip values and generic grammar types that the grammar macro or its generated code cannot compile, at the declaration."
+non_goals = ["No check of Rust types or names, no new syntax, and no change to generated parsers or to leaf attributes nested in a separator."]
+return_conditions = ["Recheck when the grammar macro reads or refuses another attribute."]
+owned_seams = [
+    "common/src/leaf.rs",
+]
+shared_seams = [
+    "common/src/lib.rs",
+    "macro/src/expansion.rs",
+    "macro/tests/leaf_authoring_diagnostics.rs",
+    "tool/src/expansion/checks.rs",
+    "cli/tests/leaf_diagnostics.rs",
+    "docs/reference/diagnostics-and-recovery.md",
+    "book/src/reference/cli-reference.md",
+]
+forbidden_seams = [
+    "runtime/src",
+    "docs/status/SUPPORT_TIERS.md",
+    "policy/release-graph.toml",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

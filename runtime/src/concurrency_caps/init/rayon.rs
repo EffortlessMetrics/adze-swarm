@@ -83,6 +83,6 @@ mod tests {
 
     #[test]
     fn init_with_large_thread_count_succeeds() {
-        assert!(init_rayon_global_once(1024).is_ok());
+        assert!(init_rayon_global_once(if cfg!(miri) { 16 } else { 1024 }).is_ok());
     }
 }

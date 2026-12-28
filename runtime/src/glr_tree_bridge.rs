@@ -534,7 +534,7 @@ mod tests {
 
     #[test]
     fn parents_of_a_deep_node_are_walked_and_released_without_recursion() {
-        const DEPTH: usize = 20_000;
+        const DEPTH: usize = if cfg!(miri) { 200 } else { 20_000 };
         let node = |id| SubtreeNode {
             symbol_id: SymbolId(id),
             is_error: id == 2,

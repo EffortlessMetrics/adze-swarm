@@ -311,6 +311,10 @@ adze check src/lib.rs
 adze check src/grammar.rs
 ```
 
+The command finds the grammar mistakes that stop a Cargo build. It doesn't
+check Rust types and names, such as the type that a `transform` returns. Run
+`cargo build` for those.
+
 For a Rust syntax error, follow the first file, line and column to the source
 that needs fixing. The numbers start at one. When an imported file fails,
 the next line points to the module declaration. For instance, a missing
@@ -546,7 +550,7 @@ adze --verbose parse grammar.rs input.txt
 ```
 
 Each static parse creates a temporary runner and invokes Cargo. The first
-one also compiles Adze and its dependencies. On Linux and macOS the CLI
+one also compiles Adze and its dependencies. The CLI
 [keeps those](https://github.com/EffortlessMetrics/adze-swarm/blob/main/cli/README.md#static-runner-builds-and-cache-admission)
 for later parses. It always generates and compiles the parser from the
 current grammar. Reusing the finished runner is still open under

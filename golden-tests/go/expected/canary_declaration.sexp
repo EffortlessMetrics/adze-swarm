@@ -6,18 +6,63 @@
     )
   )
   (SourceFile_declarations_vec_contents
-    (Declaration
-      (Declaration_Variable
-        (VarDeclaration
-          "var"
-          (Identifier
-            "answer"
-          )
-          (Identifier
-            "int"
+    (TopLevelDeclaration
+      (Terminator
+        "\n"
+      )
+      (Declaration
+        (Declaration_Local
+          (LocalDeclaration
+            (LocalDeclaration_Variable
+              (VarDeclaration
+                "var"
+                (VarSpecs
+                  (VarSpecs_Single
+                    (VarSpec
+                      (IdentifierList
+                        (IdentifierList_names_vec_contents
+                          (Identifier
+                            "answer"
+                          )
+                          ""
+                        )
+                      )
+                      (VarBinding
+                        (VarBinding_Typed
+                          (TypedBinding
+                            (Type
+                              (Type_Plain
+                                (UnparenthesizedType
+                                  (UnparenthesizedType_Named
+                                    (NamedType
+                                      (TypeName
+                                        (TypeName_Local
+                                          (Identifier
+                                            "int"
+                                          )
+                                        )
+                                      )
+                                      ""
+                                    )
+                                  )
+                                )
+                              )
+                            )
+                            ""
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
           )
         )
       )
     )
+  )
+  (Terminator
+    "\n"
   )
 )

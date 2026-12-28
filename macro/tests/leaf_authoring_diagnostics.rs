@@ -185,3 +185,24 @@ fn test_authoring_either_tuple_leaf_placement_preserves_conversion() {
         assert!(tokens.contains("WithTryLeaf"), "{tokens}");
     }
 }
+
+#[test]
+fn test_authoring_skip_needs_exactly_one_value() {
+    let skip = |attribute: &str| {
+        numeric_field(&format!(
+            "{attribute} pub seen: bool,\n        #[adze::leaf(pattern = \"[0-9]+\", try_transform = |s| s.parse::<u16>())]"
+        ))
+    };
+    for attribute in [
+        "#[adze::skip]",
+        "#[adze::skip()]",
+        "#[adze::skip(true, false)]",
+    ] {
+        let error = error_on_line(&skip(attribute), 5);
+        assert!(
+            error.to_string().contains("#[adze::skip(false)]"),
+            "{error}"
+        );
+    }
+    assert!(expand(&skip("#[adze::skip(false)]")).is_ok());
+}

@@ -11,6 +11,8 @@ use unicode_normalization::UnicodeNormalization;
 use crate::error::{Result as ToolResult, ToolError};
 use crate::grammar_js::hidden_pattern_token_name;
 
+mod checks;
+
 // Expansion can refuse a leaf before a JSON grammar exists. Keep its
 // original validation error alongside the span used to locate the field.
 #[derive(Default)]
@@ -22,9 +24,28 @@ struct LexicalExpansion {
     declared_types: Option<HashSet<String>>,
     // Tuple structs that hold one matched token. A named field that refers
     // to one is identified by its label and token, without a wrapper.
-    token_types: HashSet<String>,
+    token_types: TokenTypes,
     // The element rule and type of each list with `trailing = true`.
     trailing_elements: Vec<(Value, Type)>,
+}
+
+/// Add a generated rule. Two declarations can produce the same name, and the
+/// second would then silently change what the first one parses. A root type
+/// named `source_file` takes the place of the entry that refers to it.
+fn insert_rule(rules: &mut Map<String, Value>, name: String, body: Value) -> ToolResult<()> {
+    let entry = json!({ "type": "SYMBOL", "name": name });
+    if rules
+        .get(&name)
+        .is_some_and(|existing| *existing != body && *existing != entry)
+    {
+        return Err(ToolError::GrammarValidation {
+            reason: format!(
+                "two declarations need a rule named '{name}'. Rename the type, variant, field or label that leads to it"
+            ),
+        });
+    }
+    rules.insert(name, body);
+    Ok(())
 }
 
 fn record_wrapper_token_relation(lexical: &mut LexicalExpansion, wrapper: &str, token: &str) {
@@ -399,13 +420,14 @@ fn gen_field(
                     return Err(syn::Error::new(s.span(), "empty pattern in #[adze::leaf]").into());
                 }
 
-                out.insert(
+                insert_rule(
+                    out,
                     path.clone(),
                     json!({
                         "type": "PATTERN",
                         "value": s.value(),
                     }),
-                );
+                )?;
                 record_wrapper_token_relation(
                     lexical,
                     &path,
@@ -430,13 +452,14 @@ fn gen_field(
                 // Allow empty strings for now - they may be used in some grammars
                 // to avoid the EmptyString error
 
-                out.insert(
+                insert_rule(
+                    out,
                     path.clone(),
                     json!({
                         "type": "STRING",
                         "value": s.value(),
                     }),
-                );
+                )?;
                 record_wrapper_token_relation(lexical, &path, &s.value());
 
                 Ok((
@@ -502,8 +525,12 @@ fn gen_field(
                     if let Some(error) = missing_matcher_error(&leaf_attrs) {
                         return Err(error);
                     }
-                    // Unit type () - generate a synthetic name
-                    format!("{path}_unit")
+                    // The unit type says nothing about the text to read.
+                    return Err(syn::Error::new_spanned(
+                        t,
+                        "a `()` field needs the text it stands for. Write `#[adze::leaf(text = \"...\")]` before it",
+                    )
+                    .into());
                 }
                 _ => {
                     return Err(ToolError::ExpectedPathType {
@@ -521,6 +548,7 @@ fn gen_field(
             ))
         }
     } else if is_vec {
+        let element_label = format!("{}_vec_element", path.replace("r#", ""));
         // Check if we need to pass the inner element type name
         let element_path = if path.ends_with("_vec_contents") {
             // This is a recursive call - use the path as-is
@@ -610,7 +638,7 @@ fn gen_field(
             }))
         .then(|| {
             let mut origin = json!({
-                "element_field": format!("{path}_vec_element"),
+                "element_field": &element_label,
                 "item": field_json.get("name"),
                 "delimiter": delimiter_json.as_ref().and_then(|(rule, _)| rule.get("name")),
             });
@@ -622,7 +650,7 @@ fn gen_field(
 
         let field_rule_non_optional = json!({
             "type": "FIELD",
-            "name": format!("{path}_vec_element"),
+            "name": &element_label,
             "content": field_json
         });
 
@@ -637,7 +665,7 @@ fn gen_field(
             // element edge, distinct from an empty whole-repeat sentinel.
             json!({
                 "type": "FIELD",
-                "name": format!("{path}_vec_element"),
+                "name": &element_label,
                 "content": {
                     "type": "CHOICE",
                     "members": [{ "type": "BLANK" }, field_json]
@@ -709,7 +737,17 @@ fn gen_field(
                     })?;
             contents.insert("adze_vector".to_owned(), origin);
         }
-        out.insert(contents_ident.clone(), vec_contents);
+        // A list directly in a list gets the same rule name, so its rule would
+        // contain itself and never end.
+        let itself = json!({ "type": "SYMBOL", "name": contents_ident });
+        if field_json == itself || field_json.pointer("/members/1") == Some(&itself) {
+            return Err(syn::Error::new_spanned(
+                &leaf_type,
+                "a list cannot hold another list directly. Give the inner list of a `Vec<Vec<...>>` its own struct",
+            )
+            .into());
+        }
+        insert_rule(out, contents_ident.clone(), vec_contents)?;
 
         // Return a reference to the named rule
         // If the Vec can be empty, wrap in CHOICE to make it optional
@@ -738,8 +776,15 @@ fn gen_field(
         Ok((reference, false)) // Never mark as optional since we handle it in the reference
     } else {
         // is_option
-        let (field_json, field_optional) =
+        let is_list = field_shape(&inner_type_option) == FieldShape::Vector;
+        let (mut field_json, field_optional) =
             gen_field(path, inner_type_option, leaf_attrs, word_rule, out, lexical)?;
+        // A list that may be empty has a blank of its own. Beside the blank of
+        // the `Option`, no parse could tell `None` from an empty list. Keep the
+        // outer one, so that a present list has at least one element.
+        if is_list && let Some(list) = field_json.pointer_mut("/members/1").map(Value::take) {
+            field_json = list;
+        }
 
         if field_optional {
             return Err(ToolError::NestedOptionType);
@@ -901,11 +946,7 @@ fn rule_names(contents: &[Item]) -> ToolResult<HashMap<String, usize>> {
     let mut names = Vec::new();
     let mut add = |path: String, fields: &Fields| -> ToolResult<()> {
         for (index, field) in fields.iter().enumerate() {
-            let label = match (declared_field_name(&field.attrs)?, &field.ident) {
-                (Some(label), _) => label,
-                (None, Some(ident)) => ident.to_string(),
-                (None, None) => format!("{path}_{index}"),
-            };
+            let label = field_label(field)?.unwrap_or_else(|| positional_label(&path, index));
             let helper = format!("{path}_{label}");
             names.push(format!("{helper}_{index}"));
             names.push(format!("{helper}_vec_contents"));
@@ -938,6 +979,7 @@ fn rule_names(contents: &[Item]) -> ToolResult<HashMap<String, usize>> {
 /// for which no rule name can work.
 fn name_variants(contents: &mut [Item]) -> ToolResult<()> {
     let taken = rule_names(contents)?;
+    let tokens = TokenTypes::new(contents);
     for item in contents {
         let Item::Enum(item) = item else { continue };
         if let Some((first, second)) = adze_common::identical_variants(item) {
@@ -952,7 +994,7 @@ fn name_variants(contents: &mut [Item]) -> ToolResult<()> {
             .into());
         }
         let before: Vec<_> = item.variants.iter().map(|v| v.attrs.len()).collect();
-        adze_common::name_indistinct_variants(item);
+        adze_common::name_indistinct_variants(item, &tokens);
         for (variant, attrs) in item.variants.iter().zip(before) {
             let rule = format!("{}_{}", item.ident, variant.ident);
             if variant.attrs.len() > attrs && taken.get(&rule).is_some_and(|uses| *uses > 1) {
@@ -970,42 +1012,13 @@ fn name_variants(contents: &mut [Item]) -> ToolResult<()> {
     Ok(())
 }
 
-/// Match the macro's `lexical_newtype`.
-fn token_type(item: &Item) -> Option<String> {
-    let Item::Struct(ItemStruct {
-        ident,
-        attrs,
-        fields: Fields::Unnamed(tuple),
-        ..
-    }) = item
-    else {
-        return None;
-    };
-    let field = tuple.unnamed.first()?;
-    let declares_matcher = |attrs: &[Attribute]| {
-        leaf_parameters(attrs, &mut None)
-            .ok()
-            .flatten()
-            .is_some_and(|params| {
-                params
-                    .iter()
-                    .any(|param| param.path == "text" || param.path == "pattern")
-            })
-    };
-    (tuple.unnamed.len() == 1
-        && !is_skipped_field(field)
-        && field_shape(&field.ty) != FieldShape::Vector
-        && (declares_matcher(&field.attrs) || declares_matcher(attrs)))
-    .then(|| ident.to_string())
-}
-
 /// The sole field of a variant that delegates to another rule, with or
 /// without a field name. Extraction can already identify a named field by
 /// its repeat carrier or its token, so those keep their direct form.
 fn single_non_leaf_field<'a>(
     attrs: &[Attribute],
     fields: &'a Fields,
-    token_types: &HashSet<String>,
+    token_types: &TokenTypes,
 ) -> Option<&'a Field> {
     let is_leaf = |attrs: &[Attribute]| {
         attrs
@@ -1053,24 +1066,6 @@ fn type_name(ty: &Type) -> Option<String> {
         Type::Path(p) if p.path.segments.len() == 1 => Some(p.path.segments[0].ident.to_string()),
         _ => None,
     }
-}
-
-/// Declared field labels bound more than once by one constructor.
-///
-/// Each occurrence still binds its own child, so a shared helper symbol would
-/// let the later definition overwrite the earlier one in the generated rule
-/// map and leave every `FIELD` pointing at the survivor (#1467).
-fn repeated_field_labels(fields: &Fields) -> Vec<String> {
-    let mut counts: HashMap<String, usize> = HashMap::new();
-    for field in fields.iter().filter(|field| !is_skipped_field(field)) {
-        if let Ok(Some(label)) = declared_field_name(&field.attrs) {
-            *counts.entry(label).or_default() += 1;
-        }
-    }
-    counts
-        .into_iter()
-        .filter_map(|(label, count)| (count > 1).then_some(label))
-        .collect()
 }
 
 /// Refuse a container that names no inner type, such as `Vec<>` or `Box<'a>`.
@@ -1229,7 +1224,7 @@ fn gen_struct_or_variant(
                         return inline_leaf(pattern_rule);
                     } else {
                         // Not inline: create named rule
-                        out.insert(path.clone(), named_leaf(pattern_rule));
+                        insert_rule(out, path.clone(), named_leaf(pattern_rule))?;
                         record_wrapper_token_relation(
                             lexical,
                             &path,
@@ -1255,7 +1250,7 @@ fn gen_struct_or_variant(
                     return inline_leaf(string_rule);
                 } else {
                     // Not inline: create named rule
-                    out.insert(path.clone(), named_leaf(string_rule));
+                    insert_rule(out, path.clone(), named_leaf(string_rule))?;
                     record_wrapper_token_relation(lexical, &path, &s.value());
                     return Ok(None);
                 }
@@ -1306,7 +1301,7 @@ fn gen_struct_or_variant(
         })
     }
 
-    let repeated_labels = repeated_field_labels(&fields);
+    let helpers = generated_field_helpers(&path, &fields, has_precedence)?;
     let children = fields
         .iter()
         .enumerate()
@@ -1345,38 +1340,32 @@ fn gen_struct_or_variant(
                         None
                     };
 
-                if let Some(operator) = inlined_operator {
-                    if let Some(field_name) = field_name {
-                        Some(Ok(json!({
-                            "type": "FIELD",
-                            "name": field_name,
-                            "content": operator
-                        })))
-                    } else {
-                        Some(Ok(operator))
-                    }
-                } else {
-                    let ident_str = field_name.unwrap_or_else(|| {
-                        field
-                            .ident
-                            .as_ref()
-                            .map(|v| v.to_string())
-                            .unwrap_or_else(|| {
-                                // Generate a deterministic name based on the path and field index
-                                // This ensures consistent naming across builds
-                                format!("{path}_{i}")
-                            })
-                    });
+                let ident_str = field_name.unwrap_or_else(|| {
+                    field
+                        .ident
+                        .as_ref()
+                        .map(|name| name.unraw().to_string())
+                        .unwrap_or_else(|| {
+                            // Generate a deterministic name based on the path and field index
+                            // This ensures consistent naming across builds
+                            positional_label(&path, i)
+                        })
+                });
 
-                    // A repeated declared label keeps its FIELD name on every
+                // The label tells extraction which slot the token fills. Without
+                // it, the search for a value goes on to a later field.
+                if let Some(operator) = inlined_operator {
+                    Some(Ok(json!({
+                        "type": "FIELD",
+                        "name": ident_str,
+                        "content": operator
+                    })))
+                } else {
+                    // A repeated label keeps its FIELD name on every
                     // occurrence but needs its own helper symbol, selected by
                     // the constructor position so neither definition replaces
                     // the other in `out`.
-                    let symbol_ident = if repeated_labels.contains(&ident_str) {
-                        format!("{ident_str}_{i}")
-                    } else {
-                        ident_str.clone()
-                    };
+                    let symbol_ident = helpers.get(&i).unwrap_or(&ident_str).clone();
 
                     // Only #[adze::skip] removes a field. Dropping an error
                     // here would generate a different, shorter production.
@@ -1421,7 +1410,12 @@ fn gen_struct_or_variant(
             // If all children are optional, we need at least one to be present
             // to avoid the EmptyString error
             if children.is_empty() {
-                return Err(ToolError::StructHasNoFields { name: path });
+                lexical.validation = Some(ToolError::StructHasNoFields { name: path });
+                return Err(syn::Error::new(
+                    fields.span(),
+                    "a grammar rule needs at least one field to read from the input",
+                )
+                .into());
             } else if children.len() == 1 {
                 // Single field - use it directly
                 children.into_iter().next().unwrap()
@@ -1477,7 +1471,7 @@ fn gen_struct_or_variant(
     if inline {
         Ok(Some(rule))
     } else {
-        out.insert(path, rule);
+        insert_rule(out, path, rule)?;
         Ok(None) // Return None for non-single-leaf variants
     }
 }
@@ -1683,7 +1677,7 @@ fn expand_module(
                     lit: Lit::Str(s),
                 })) = grammar_name_expr
                 {
-                    Some(Ok(s.value()))
+                    Some(checks::grammar_name(&s).map(|()| s.value()))
                 } else {
                     Some(Err(syn::Error::new_spanned(
                         a,
@@ -1694,7 +1688,16 @@ fn expand_module(
                 None
             }
         })
-        .transpose()?
+        .transpose()
+        .map_err(|error| {
+            declaration_error(
+                error.into(),
+                root_file,
+                module.span(),
+                &Fields::Unit,
+                format_args!("grammar module `{}`", module.ident),
+            )
+        })?
         .ok_or_else(|| {
             syn::Error::new_spanned(
                 module,
@@ -1712,6 +1715,8 @@ fn expand_module(
     name_variants(&mut contents)?;
     let contents = &contents;
 
+    checks::declarations(contents, &grammar_name, root_file)?;
+
     lexical.declared_types = Some(
         contents
             .iter()
@@ -1724,7 +1729,7 @@ fn expand_module(
             .collect(),
     );
 
-    lexical.token_types = contents.iter().filter_map(token_type).collect();
+    lexical.token_types = TokenTypes::new(contents);
 
     let mut root = None;
     for item in contents {
@@ -1758,10 +1763,21 @@ fn expand_module(
             root = Some(ident);
         }
     }
-    let root_type = root.ok_or_else(|| syn::Error::new_spanned(
-        module,
-        "Each parser must have the root type annotated with `#[adze::language]`; add `#[adze::language]` to the enum or struct that is the parse entry point",
-    ))?.to_string();
+    let root_type = root
+        .ok_or_else(|| {
+            declaration_error(
+                syn::Error::new(
+                    module.ident.span(),
+                    "Each parser must have the root type annotated with `#[adze::language]`; add `#[adze::language]` to the enum or struct that is the parse entry point",
+                )
+                .into(),
+                root_file,
+                module.span(),
+                &Fields::Unit,
+                format_args!("grammar `{grammar_name}`"),
+            )
+        })?
+        .to_string();
 
     // Insert source_file rule that references the root type
     rules_map.insert(
@@ -1800,8 +1816,10 @@ fn expand_module(
                         );
                     let inline = should_inline_variant(&v.attrs, &v.fields, delegated);
                     if !inline && let Some(field) = delegated {
-                        wrapper_conflict_set
-                            .push(type_name(&field.ty).unwrap_or_else(|| variant_path.clone()));
+                        // A list or optional field names no rule itself.
+                        let rule = type_name(&field.ty)
+                            .filter(|_| field_shape(&field.ty) == FieldShape::Single);
+                        wrapper_conflict_set.push(rule.unwrap_or_else(|| variant_path.clone()));
                     }
 
                     let first_new_wrapper = lexical.wrappers.len();
@@ -1864,7 +1882,7 @@ fn expand_module(
                 });
 
                 // Insert the CHOICE rule directly (no hidden indirection)
-                rules_map.insert(e.ident.to_string(), rule);
+                insert_rule(&mut rules_map, e.ident.to_string(), rule)?;
 
                 (e.ident.to_string(), e.attrs.clone())
             }
@@ -1955,6 +1973,8 @@ fn expand_module(
             }));
         }
     }
+
+    checks::root_can_finish(&rules_map, &root_type, contents, &grammar_name, root_file)?;
 
     // A third arm may refer to a terminal type declared after the enum.
     // Resolve every choice against the complete, unmodified matcher map

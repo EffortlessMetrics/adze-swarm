@@ -28,7 +28,7 @@
 //! tables. Those are not part of the query-visible schema surface this binding
 //! verifies.
 
-use super::ast::{PatternChild, PatternNode, Query};
+use super::ast::{NodeTest, PatternChild, PatternNode, Query};
 use crate::document::LanguageMetadata;
 use adze_ir::{Grammar, Symbol, SymbolId};
 use std::collections::BTreeMap;
@@ -150,11 +150,12 @@ pub enum QuerySchemaError {
     /// A pattern that captures several children matches every combination of
     /// them. Use fields or anchors, or capture fewer children.
     #[error(
-        "query went through more than {limit} captured nodes; use fields, anchors or fewer captures"
+        "query pattern has too many ways to match (stopped after {limit} captured or visited nodes); use fields, anchors or fewer children"
     )]
     TooManyMatches {
         /// The limit that was reached: captured nodes in the matches after the
-        /// first one of each pattern and node, or in dropped shorter forms.
+        /// first one of each pattern and node, captured nodes in dropped
+        /// shorter forms, or visits to child nodes.
         limit: usize,
     },
 }
@@ -199,8 +200,13 @@ pub(super) fn bind_query(
 }
 
 fn collect_kinds(node: &PatternNode, record: &mut impl FnMut(SymbolId)) {
-    record(node.symbol);
-    for child in &node.children {
+    let mut below = node.children.as_slice();
+    match &node.test {
+        NodeTest::Kind => record(node.symbol),
+        NodeTest::OneOf(branches) => below = branches,
+        NodeTest::AnyNamed | NodeTest::Any | NodeTest::Token(_) => {}
+    }
+    for child in below {
         match child {
             PatternChild::Node(child) => collect_kinds(child, record),
             PatternChild::Field { node, .. } => collect_kinds(node, record),

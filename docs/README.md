@@ -19,6 +19,7 @@ before changing dependencies.
 ## 🛠️ How-to Guides
 *Task-oriented: step-by-step guides to solve specific problems.*
 
+- [**Import a Tree-sitter grammar**](./how-to/import-a-tree-sitter-grammar.md) - Build a parser from a `grammar.js`, query it and parse again after an edit.
 - [**Upgrade an existing parser**](./how-to/upgrade-a-parser.md) - Change both dependencies, check the same application and roll back if needed.
 - [**Edit the configuration grammar**](../samples/config-dsl/README.md) to add a setting, diagnose a build error and check the repair.
 - [**Migrate table compression**](../tablegen/MIGRATING.md) to pass token columns and handle empty input.

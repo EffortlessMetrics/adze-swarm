@@ -511,12 +511,7 @@ fn test_nul_and_utf8_boundaries_are_exact() {
             ParseOutcome::Failed,
             &[(0, 2, "é"), (2, 2, "end of input")],
         ),
-        (
-            "det",
-            "1 + é",
-            ParseOutcome::Failed,
-            &[(4, 6, "é"), (6, 6, "end of input")],
-        ),
+        ("det", "1 + é", ParseOutcome::Recovered, &[(4, 6, "é")]),
         (
             "det",
             "😀",
@@ -610,9 +605,8 @@ fn test_nul_and_utf8_boundaries_are_exact() {
         .expect("byte route language");
     let byte_result = byte_parser.parse_bytes(&invalid);
     assert!(
-        byte_result.root.is_none(),
-        "invalid UTF-8 bytes do not produce a tree: {:?}",
-        byte_result.root
+        byte_result.root.is_some_and(|root| root.has_error()),
+        "invalid UTF-8 bytes never produce a clean tree"
     );
     assert!(
         !byte_result.errors.is_empty(),

@@ -270,9 +270,11 @@ fn test_module_without_language_attribute_returns_spanned_error() {
     )
     .expect_err("a grammar without a language root must be rejected");
     match error {
-        adze_tool::ToolError::SynError { syn_error } => assert_eq!(
-            syn_error.to_string(),
-            "Each parser must have the root type annotated with `#[adze::language]`; add `#[adze::language]` to the enum or struct that is the parse entry point"
+        adze_tool::ToolError::SynError { syn_error } => assert!(
+            syn_error.to_string().ends_with(
+                "lib.rs:3:13: grammar `no_language`: Each parser must have the root type annotated with `#[adze::language]`; add `#[adze::language]` to the enum or struct that is the parse entry point"
+            ),
+            "{syn_error}"
         ),
         other => panic!("expected a spanned syntax error, got {other}"),
     }

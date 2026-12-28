@@ -1669,7 +1669,7 @@ mod tests {
                 .collect(),
         };
 
-        for run in 0..25 {
+        for run in 0..if cfg!(miri) { 2 } else { 25 } {
             let grammar = ambiguous_grammar();
             let first_follow = FirstFollowSets::compute(&grammar).expect("fixture FIRST/FOLLOW");
             let parse_table =

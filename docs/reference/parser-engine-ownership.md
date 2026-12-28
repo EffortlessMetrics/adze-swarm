@@ -148,22 +148,33 @@ leaves out that derivation and marks the node. A complete parse that uses a
 marked node has infinitely many trees, and the driver refuses it with
 `parse aborted: reduction cycle`.
 
-### Tokens per stack
+### Tokens shared by stacks
 
-Stacks at one position can expect different tokens. In `List<List<T>> x;`, a
-stack inside type arguments expects `>`, while an expression stack expects
-`>>`. Each stack reads the token of its own lex mode, so both readings
-continue. The longest token goes first, and the other stacks lex again at the
-same position. Stacks that read different tokens join again when they reach
-one position in one parser state. Within one state, the longest match still
-wins.
+Stacks at one position can expect different tokens. They all take one: the
+earliest, then the longest. A stack that has no action for it ends. This keeps
+a stack that does not expect a keyword from reading it as a name, and one that
+does not expect a line end from skipping it.
 
-What one stack reads does not depend on the others, with two exceptions. A
-zero-width scanner token goes before the others' tokens. A scanner that cannot
-save its state is shared by all stacks.
+Operators are the exception. In `List<List<T>> x;`, a stack inside type
+arguments expects `>`, while an expression stack expects `>>`. Both readings
+continue: the longest operator goes first, and stacks that read a shorter one
+lex again at the same position. An operator is text of ASCII punctuation only,
+without quotes, backquotes and underscores. Stacks that read different tokens
+join again when they reach one position in one parser state. Within one state,
+the longest match still wins.
 
-A stack that has no token, or no action for it, ends. If no stack can use any token,
-recovery and the error start from all of them and the longest token.
+Tokens from an external scanner are the other exception. If the scanner has
+snapshots, each stack scans from its own state, and a scanner token goes only
+to the stacks whose scan produced it. The others lex again at the same
+position. A zero-width scanner token goes first. A scanner without snapshots
+runs once for each lex mode, and all stacks share its token.
+
+White space that one stack skips does not come between a scanner token that
+ends there and the next token of another stack. So a `token.immediate` can
+follow the scanner token.
+
+If no stack can use any token, recovery and the error start from all of them
+and the longest token.
 
 ### Streaming rule identity and selected roots
 
@@ -385,6 +396,7 @@ structure and shared storage. Its timings are advisory.
 | `parser_v4::Parser` (`parser` alias) | second LR engine, no generated caller | A complete table-driven LR parser with its own lexer. `ts_compat` runs it for a `Language::new` pair, and direct callers can build one. It refuses a table with conflicts. |
 | `parser_v4::ParseNode` | document-tree substrate | The tree that generated documents and queries are built from. Generated parsing uses this type and never `parser_v4::Parser`. |
 | `parser_v2`, `parser_v3`, `glr` (legacy), `incremental`, `incremental_v2`, `incremental_v3`, `parallel_parser` | deleted (see #897) | Modules and the former `legacy-parsers` feature were removed by the #897 retirement. These are historical entries, not available engines. |
+| `adze_tablegen::parser::Parser` | deprecated placeholder, no caller | It treats every rule as two symbols long, guesses the next state and has a fixed tokenizer, so it can't parse real grammars. It is hidden from the documentation and will be removed in a later pre-1.0 release (#897). |
 | `pure_incremental`, `glr_incremental` | experimental adapters | Incremental/reparse helpers; not selected by the generated dispatch. |
 | `unified_parser` | deleted experimental adapter (#897 / #871) | Intentional 0.10.0 pre-1.0 facade cleanup after #1205 migrated its six in-tree callers. Generated `parse()` / `parse_document()` remain the intended entry points; this retirement does not promote `parser_v4` or qualify incremental reuse. |
 | `parser_selection` / `adze_bdd_governance_core::ParserBackend` | governance/reporting shim | Describes feature profiles for BDD governance. It no longer selects the generated engine; the table-derived dispatch above does. |

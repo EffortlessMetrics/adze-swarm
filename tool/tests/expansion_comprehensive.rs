@@ -289,7 +289,7 @@ fn skipped_field_does_not_appear_in_rules() {
             pub struct Root {
                 #[adze::leaf(pattern = r"[a-z]+")]
                 visible: String,
-                #[adze::skip]
+                #[adze::skip(())]
                 _hidden: (),
             }
         }
@@ -954,9 +954,9 @@ fn struct_with_all_skipped_fields_error() {
         mod grammar {
             #[adze::language]
             pub struct Root {
-                #[adze::skip]
+                #[adze::skip(())]
                 _a: (),
-                #[adze::skip]
+                #[adze::skip(())]
                 _b: (),
             }
         }
@@ -989,9 +989,11 @@ fn test_missing_grammar_name_returns_spanned_error() {
     .unwrap();
     let error = adze_tool::generate_grammars(&path).unwrap_err();
     match error {
-        adze_tool::ToolError::SynError { syn_error } => assert_eq!(
-            syn_error.to_string(),
-            "Expected string literal for grammar name; write `#[adze::grammar(\"my_grammar\")]`"
+        adze_tool::ToolError::SynError { syn_error } => assert!(
+            syn_error.to_string().ends_with(
+                "lib.rs:2:9: grammar module `grammar`: Expected string literal for grammar name; write `#[adze::grammar(\"my_grammar\")]`"
+            ),
+            "{syn_error}"
         ),
         other => panic!("expected a spanned syntax error, got {other}"),
     }
@@ -1015,9 +1017,11 @@ fn test_missing_language_annotation_returns_spanned_error() {
     .unwrap();
     let error = adze_tool::generate_grammars(&path).unwrap_err();
     match error {
-        adze_tool::ToolError::SynError { syn_error } => assert_eq!(
-            syn_error.to_string(),
-            "Each parser must have the root type annotated with `#[adze::language]`; add `#[adze::language]` to the enum or struct that is the parse entry point"
+        adze_tool::ToolError::SynError { syn_error } => assert!(
+            syn_error.to_string().ends_with(
+                "lib.rs:3:13: grammar `nolang`: Each parser must have the root type annotated with `#[adze::language]`; add `#[adze::language]` to the enum or struct that is the parse entry point"
+            ),
+            "{syn_error}"
         ),
         other => panic!("expected a spanned syntax error, got {other}"),
     }

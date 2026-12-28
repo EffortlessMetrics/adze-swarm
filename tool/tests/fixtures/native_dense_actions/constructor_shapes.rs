@@ -561,3 +561,44 @@ fn variants_of_one_length_need_no_token_of_their_own() {
     }
     assert!(kinds.iter().any(|kind| kind == "Call_Table"), "{kinds:?}");
 }
+
+#[adze::grammar("spanned_list")]
+mod spanned_list {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub struct Row {
+        #[adze::delimited(#[adze::leaf(text = ",")] (), trailing = true)]
+        pub words: adze::Spanned<Vec<Word>>,
+        #[adze::leaf(text = ";")]
+        _end: (),
+    }
+
+    #[derive(Debug, PartialEq)]
+    pub struct Word(#[adze::leaf(pattern = "[A-Z]", transform = |v| v.to_string())] pub String);
+
+    #[adze::extra]
+    struct Space {
+        #[adze::leaf(pattern = " +")]
+        _space: (),
+    }
+}
+
+#[test]
+fn a_list_ends_with_its_last_element_or_separator() {
+    for (source, count, span) in [
+        ("A;", 1, (0, 1)),
+        ("A  ;", 1, (0, 1)),
+        ("A,  ;", 1, (0, 2)),
+        ("A , B  ;", 2, (0, 5)),
+        (" A , B ,  ;", 2, (1, 8)),
+    ] {
+        let document = spanned_list::parse_document(source).unwrap();
+        for row in [
+            spanned_list::parse(source).unwrap(),
+            document.ast::<spanned_list::Row>().unwrap(),
+        ] {
+            assert_eq!(row.words.value.len(), count, "{source:?}");
+            assert_eq!(row.words.span, span, "{source:?}");
+        }
+    }
+}

@@ -19,7 +19,8 @@ impl NodeFlags {
             named: kind.is_some_and(NodeKind::is_named),
             visible: kind.is_some_and(NodeKind::is_visible),
             extra: kind.is_some_and(NodeKind::is_extra),
-            terminal: kind.is_some_and(NodeKind::is_terminal),
+            // A discarded part keeps its own structure inside the error.
+            terminal: kind.is_some_and(NodeKind::is_terminal) && (!error || node.is_leaf()),
             supertype: kind.is_some_and(NodeKind::is_supertype),
             error,
             missing: error && node.bytes.start == node.bytes.end,
@@ -190,6 +191,7 @@ mod tests {
             fields: fields.iter().map(ToString::to_string).collect(),
             field_semantics: Default::default(),
             child_semantics: Default::default(),
+            alias_kinds: Default::default(),
             subtypes: Default::default(),
             field_schema_availability: crate::document::FieldSchemaAvailability::Unavailable,
         }
@@ -308,7 +310,7 @@ mod tests {
 
     #[test]
     fn test_flat_builder_wide_tree_preserves_facts_in_order() {
-        let width = 8_192;
+        let width = if cfg!(miri) { 128 } else { 8_192 };
         let mut source = String::new();
         let mut field_names: Vec<String> = Vec::new();
         let mut children = Vec::with_capacity(width);
@@ -395,7 +397,7 @@ mod tests {
     fn test_flat_builder_deep_chain_without_recursion() {
         // A single-child chain built bottom-up with a loop, so even the test
         // setup/teardown never recurses through tree depth.
-        const DEPTH: usize = 4_000;
+        const DEPTH: usize = if cfg!(miri) { 200 } else { 4_000 };
         let mut current = leaf(1, 0, 1);
         for _ in 1..DEPTH {
             current = ParseNode {
@@ -500,6 +502,11 @@ mod tests {
     }
 
     proptest::proptest! {
+        #![proptest_config(if cfg!(miri) {
+            proptest::test_runner::Config::with_cases(4)
+        } else {
+            proptest::test_runner::Config::default()
+        })]
         #[test]
         fn test_flat_tree_matches_recursive_oracle_on_mixed_shapes(
             choices in proptest::collection::vec((0usize..128, 0u16..9, proptest::bool::ANY), 0..128)

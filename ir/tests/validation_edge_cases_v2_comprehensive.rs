@@ -665,7 +665,7 @@ fn three_way_cycle_produces_cyclic_rule() {
 }
 
 #[test]
-fn recursion_with_base_case_still_reports_cycle() {
+fn recursion_that_consumes_input_is_not_a_cycle() {
     let g = GrammarBuilder::new("rec_base")
         .token("NUM", "\\d+")
         .token("+", "+")
@@ -674,11 +674,7 @@ fn recursion_with_base_case_still_reports_cycle() {
         .start("expr")
         .build();
     let r = validate(&g);
-    assert!(
-        has_error(&r, |e| matches!(e, ValidationError::CyclicRule { .. })),
-        "recursive grammar should report CyclicRule, got: {:?}",
-        r.errors
-    );
+    assert!(r.errors.is_empty(), "got: {:?}", r.errors);
 }
 
 #[test]

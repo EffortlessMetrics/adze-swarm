@@ -135,6 +135,8 @@ Doctor reads the manifest and an existing Cargo.lock (format 3 or 4).
 It checks the selected package and direct dependency versions, including
 the matching Adze runtime and build tool. It recognizes standalone
 projects and simple literal workspace members like `calc` and `./calc`.
+If the workspace manifest has an `exclude` list, or names the member with a
+pattern such as `crates/*`, the check is incomplete and the exit code is 2.
 It checks the starter's
 `default` → `pure-rust` → `adze/pure-rust` forwarding. For local path
 dependencies it also reads the `adze` and `adze-tool` manifests to check
@@ -398,14 +400,20 @@ always parses fresh. Progress messages go to stderr; document output owns
 stdout.
 
 The first parse also compiles Adze and its dependencies, which takes most of
-the time. On Linux and macOS the CLI keeps those compiled dependencies for
-later parses, and Cargo checks that each one is current before using it.
+the time. The CLI keeps those compiled dependencies for later parses, and
+Cargo checks that each one is current before using it.
 
 - **Location:** `$XDG_CACHE_HOME/adze`, or `~/.cache/adze` on Linux and
-  `~/Library/Caches/adze` on macOS. Set `ADZE_RUNNER_CACHE_DIR` to move it.
+  `~/Library/Caches/adze` on macOS, and `%LOCALAPPDATA%\adze` on Windows.
+  Set `ADZE_RUNNER_CACHE_DIR` to move it.
   The directory must be private to you, and other users must not be able to
   write to its parents. On Linux it must also allow programs to run.
-  Otherwise the CLI compiles everything on each parse.
+  On Windows it must be on a local drive with access lists, such as NTFS,
+  and only you, SYSTEM and Administrators may have access to it and to what it
+  holds. Its path must be shorter than about 70 characters, because the
+  Microsoft linker cannot open paths over 259.
+  Otherwise the CLI compiles everything on each parse. Run with
+  `RUST_LOG=adze=debug` to see the reason.
 - **Size:** about 400 MB for one toolchain. The CLI empties the directory
   before a parse if it holds more than 2 GiB and no other parse is using it.
   You can delete it whenever no parse is running.
@@ -414,9 +422,6 @@ later parses, and Cargo checks that each one is current before using it.
   `CARGO_BUILD_TARGET_DIR` or `build.target-dir` in a Cargo configuration
   file, the CLI builds there instead. A configuration file that uses `include`
   also turns the kept dependencies off.
-
-Windows compiles the dependencies on each parse, because the CLI cannot yet
-check that a Windows directory is private. `CARGO_TARGET_DIR` works there too.
 
 If the temporary parser fails to build, check the reported grammar file
 with `adze check src/grammar.rs`. For example, an undefined operand in
@@ -455,8 +460,9 @@ scanner cannot parse require Cargo validation. A candidate key covers the full
 configuration files or build-script inputs. Production admission requires complete dependency and
 configuration evidence.
 
-Cache-root handling requires a private owned directory with trusted ancestors
-on Unix; other ACL platforms refuse cache use until equivalent checks exist.
+This disabled executable cache and the kept dependencies use the same root
+directory, so the checks above cover both on Unix and Windows. Platforms
+without such a check use neither.
 The dormant owned-store layout has at most 32 permanent slots, 128 durable run
 tokens, and 1 GiB of reserved or published artifact bytes. A complete artifact
 allowance is recorded before writing; each namespace record and its one

@@ -49,6 +49,7 @@
     "glr_precedence_control_parse_document_ast_agree_without_ambiguity",
     "glr_reduce_reduce_document_ambiguity_matches_json",
     "glr_reduce_reduce_tree_sitter_projection_matches_document",
+    "glr_score_selects_the_declaration_in_every_projection",
     "glr_streaming_lex_modes_parse_document_ast_and_json_agree",
     "glr_streaming_recovered_eof_projections_agree",
     "matrix_names_every_test_and_every_gap",
@@ -58,6 +59,7 @@
     "query_captures_name_the_same_document_nodes",
     "recognized_token_error_is_on_the_second_plus",
     "repeated_and_post_failure_parses_project_identically",
+    "scanner_tokens_keep_their_fields_and_empty_ranges",
     "tree_sitter_projection_matches_document_selected_tree",
     "trivia::ordered_fields_across_trivia_match_queries_typed_nodes_and_compat",
     "trivia::recovered_list_refuses_typed_fields_and_retains_the_multibyte_error"

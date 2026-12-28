@@ -51,6 +51,10 @@ cc = "1"
                 {"type":"SYMBOL","name":"Value_Number"},
                 {"type":"SYMBOL","name":"Words"},
                 {"type":"SEQ","members":[
+                    {"type":"SYMBOL","name":"source_file_Number"},
+                    {"type":"STRING","value":";"}
+                ]},
+                {"type":"SEQ","members":[
                     {"type":"FIELD","name":"0","content":{"type":"STRING","value":"x"}},
                     {"type":"FIELD","name":"1","content":{"type":"STRING","value":"y"}}
                 ]}
@@ -58,6 +62,10 @@ cc = "1"
             "comment": {"type":"PATTERN","value":"[#][a-z]+"},
             "Value_Number": {"type":"SEQ","members":[
                 {"type":"STRING","value":"@"},
+                {"type":"FIELD","name":"value","content":{"type":"SYMBOL","name":"Word"}}
+            ]},
+            "source_file_Number": {"type":"SEQ","members":[
+                {"type":"STRING","value":"%"},
                 {"type":"FIELD","name":"value","content":{"type":"SYMBOL","name":"Word"}}
             ]},
             "Words": {"type":"SEQ","members":[
@@ -81,6 +89,16 @@ cc = "1"
         dir.path().join("src/lib.rs"),
         concat!(
             include_str!("fixtures/tree_sitter_transforms/lib.rs"),
+            "\n",
+            include_str!("fixtures/inline_shape_cases.rs"),
+            "\n",
+            include_str!("fixtures/field_label_cases.rs"),
+            "\n",
+            include_str!("fixtures/source_file_root_cases.rs"),
+            "\n",
+            include_str!("fixtures/typed_shape_cases.rs"),
+            "\n",
+            include_str!("fixtures/optional_list_cases.rs"),
             "\ninclude!(\"native.rs\");\n"
         ),
     )?;
@@ -126,7 +144,7 @@ cc = "1"
         assert!(output.status.success(), "{backend}: {stdout}\n{stderr}");
         assert!(
             stdout.contains(
-                "test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
+                "test result: ok. 45 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
             ),
             "{backend}: {stdout}"
         );
@@ -142,19 +160,67 @@ cc = "1"
             "optional_and_repeated_precedence_tokens",
             "one_named_rule_field_keeps_its_variant",
             "variants_of_one_length_need_no_token_of_their_own",
-            "a_variant_without_a_token_is_found_by_its_parts",
             "lexical_newtype",
             "container_newtype",
             "transformed_reference",
             "native_source_file",
+            "native_source_file_around_an_enum_of_that_name",
             "native_numeric_tuple",
             "native_named_extra",
             "native_regex_enum",
             "native_indistinguishable_arms",
             "native_named_wrapper",
             "named_groups_and_ascii_classes",
-        ] {
-            let line = format!("test tests::{case} ... ok");
+        ]
+        .map(|case| format!("tests::{case}"))
+        .into_iter()
+        .chain(
+            ["a_variant_without_a_token_is_found_by_its_parts"]
+                .map(|case| format!("inline_shape_tests::{case}")),
+        )
+        .chain(
+            [
+                "absent_references_leave_the_later_field_alone",
+                "optional_operators_keep_their_own_matchers",
+                "a_present_hidden_part_keeps_its_value",
+                "reference_does_not_occupy_a_helper_name",
+                "suffix_alias_requires_the_whole_arm",
+                "explicit_label_can_repeat_a_rust_identifier",
+                "repeated_matchers_have_positional_helpers_in_both_orders",
+                "absent_optional_spans_start_after_the_last_extra",
+                "vector_retains_its_disjoint_helper",
+                "absent_optional_does_not_convert_the_later_field",
+                "a_short_operator_keeps_its_value_and_span",
+                "an_absent_list_leaves_a_later_token_with_its_label_alone",
+                "a_short_operator_separates_two_fields_with_one_label",
+            ]
+            .map(|case| format!("label_tests::{case}")),
+        )
+        .chain(
+            [
+                "a_struct_named_source_file_keeps_its_value",
+                "an_enum_named_source_file_keeps_its_variant",
+            ]
+            .map(|case| format!("source_file_tests::{case}")),
+        )
+        .chain(
+            [
+                "a_struct_keeps_the_elements_of_an_optional_list",
+                "a_variant_keeps_the_elements_of_an_optional_list",
+            ]
+            .map(|case| format!("optional_list_tests::{case}")),
+        )
+        .chain(
+            [
+                "a_token_type_does_not_hide_the_variant_around_it",
+                "a_raw_container_is_still_a_container",
+                "raw_names_keep_their_values",
+                "a_variant_can_hold_only_a_list",
+                "a_sole_reference_is_not_the_start_of_a_longer_variant",
+            ]
+            .map(|case| format!("shape_tests::{case}")),
+        ) {
+            let line = format!("test {case} ... ok");
             assert_eq!(
                 stdout.lines().filter(|l| *l == line).count(),
                 1,

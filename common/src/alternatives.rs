@@ -3,32 +3,80 @@
 //! The generator and the macro must reach the same answer, so both apply this
 //! pass to the declaration before they read it.
 use crate::{NameValueExpr, is_skipped_field, parsed_field_count, variant_has_explicit_wrapper};
+use std::collections::HashMap;
 use syn::{
-    Attribute, Expr, ExprLit, Field, ItemEnum, Lit, Token, Type, Variant, punctuated::Punctuated,
+    Attribute, Expr, ExprLit, Field, Fields, Item, ItemEnum, Lit, Token, Type, Variant,
+    ext::IdentExt, punctuated::Punctuated,
 };
 
 /// The token a field always contributes: whether it is a pattern, and its text.
 type Token = (bool, String);
 
+/// The tuple structs of a grammar that hold one matched token, by name.
+///
+/// A field that refers to such a type looks like the token itself, without a
+/// node for the type.
+#[derive(Clone, Debug, Default)]
+pub struct TokenTypes(HashMap<String, Token>);
+
+impl TokenTypes {
+    /// Collect the token types among the declarations of a grammar module.
+    #[must_use]
+    pub fn new(contents: &[Item]) -> Self {
+        Self(contents.iter().filter_map(token_type).collect())
+    }
+
+    /// Whether `name` is declared as a tuple struct with one matched token.
+    #[must_use]
+    pub fn contains(&self, name: &str) -> bool {
+        self.0.contains_key(name)
+    }
+
+    fn get(&self, ty: &Type) -> Option<&Token> {
+        let Type::Path(path) = ty else { return None };
+        self.0.get(&path.path.get_ident()?.to_string())
+    }
+}
+
+fn token_type(item: &Item) -> Option<(String, Token)> {
+    let Item::Struct(item) = item else {
+        return None;
+    };
+    let Fields::Unnamed(tuple) = &item.fields else {
+        return None;
+    };
+    let field = tuple.unnamed.first()?;
+    if tuple.unnamed.len() != 1 || is_skipped_field(field) || is_list(&field.ty) {
+        return None;
+    }
+    let token = leaf_token(&field.attrs).or_else(|| leaf_token(&item.attrs))?;
+    Some((item.ident.to_string(), token))
+}
+
 /// Give each variant that its tokens cannot identify an explicit wrapper.
 ///
 /// An inline variant is recognised by its number of children and the tokens it
-/// always contains. When every such token of another variant of the same length
-/// is also in this one, a tree of this variant matches both. It then keeps its
+/// always contains. When a tree of this variant can have every such token of
+/// another variant of the same length, it can match both. The token may come
+/// from an optional field or from a type in `tokens`. The variant then keeps its
 /// own node, exactly as if it were declared with `#[adze::no_inline]`. So does
 /// a variant without such a token beside another of its length, because the C
 /// backends can only recognise an inline variant by a token.
-pub fn name_indistinct_variants(item: &mut ItemEnum) {
-    let signatures: Vec<_> = item.variants.iter().map(signature).collect();
+pub fn name_indistinct_variants(item: &mut ItemEnum, tokens: &TokenTypes) {
+    let signatures: Vec<_> = item
+        .variants
+        .iter()
+        .map(|variant| signature(variant, tokens))
+        .collect();
     for (index, variant) in item.variants.iter_mut().enumerate() {
         let Some(Some(own)) = signatures.get(index) else {
             continue;
         };
-        let indistinct = signatures.iter().enumerate().any(|(other, tokens)| {
+        let indistinct = signatures.iter().enumerate().any(|(other, slots)| {
             other != index
-                && tokens.as_ref().is_some_and(|tokens| {
-                    own.len() == tokens.len()
-                        && (own.iter().all(Option::is_none) || covers(own, tokens))
+                && slots.as_ref().is_some_and(|slots| {
+                    own.len() == slots.len()
+                        && (own.iter().all(|slot| slot.mandatory.is_none()) || covers(own, slots))
                 })
         });
         if indistinct {
@@ -44,7 +92,7 @@ pub fn name_indistinct_variants(item: &mut ItemEnum) {
 pub fn identical_variants(item: &ItemEnum) -> Option<(&Variant, &Variant)> {
     let mut seen = Vec::<(Vec<String>, &Variant)>::new();
     for variant in &item.variants {
-        if signature(variant).is_none() {
+        if !is_identified_by_children(variant) {
             continue;
         }
         let syntax: Vec<_> = parsed_fields(variant).map(field_syntax).collect();
@@ -56,17 +104,33 @@ pub fn identical_variants(item: &ItemEnum) -> Option<(&Variant, &Variant)> {
     None
 }
 
-/// `None` for a variant that extraction does not identify by its children: it
-/// already has a wrapper, or it holds at most one parsed field.
-fn signature(variant: &Variant) -> Option<Vec<Option<Token>>> {
-    (!variant_has_explicit_wrapper(&variant.attrs) && parsed_field_count(&variant.fields) > 1)
-        .then(|| parsed_fields(variant).map(mandatory_token).collect())
+/// What one parsed field contributes to the children of an inline variant.
+struct Slot {
+    /// The token the field always contributes. It identifies the variant.
+    mandatory: Option<Token>,
+    /// The token that can stand in the place of the field.
+    possible: Option<Token>,
 }
 
-fn covers(own: &[Option<Token>], other: &[Option<Token>]) -> bool {
+/// `None` for a variant that extraction does not identify by its children.
+fn signature(variant: &Variant, tokens: &TokenTypes) -> Option<Vec<Slot>> {
+    is_identified_by_children(variant).then(|| {
+        parsed_fields(variant)
+            .map(|field| slot(field, tokens))
+            .collect()
+    })
+}
+
+/// False if the variant already has a wrapper, or at most one parsed field.
+fn is_identified_by_children(variant: &Variant) -> bool {
+    !variant_has_explicit_wrapper(&variant.attrs) && parsed_field_count(&variant.fields) > 1
+}
+
+/// Whether a tree of `own` can have every token that identifies `other`.
+fn covers(own: &[Slot], other: &[Slot]) -> bool {
     own.iter()
         .zip(other)
-        .all(|(own, other)| other.is_none() || own == other)
+        .all(|(own, other)| other.mandatory.is_none() || own.possible == other.mandatory)
 }
 
 fn parsed_fields(variant: &Variant) -> impl Iterator<Item = &Field> {
@@ -76,13 +140,29 @@ fn parsed_fields(variant: &Variant) -> impl Iterator<Item = &Field> {
         .filter(|field| !is_skipped_field(field))
 }
 
-/// A list or optional field can be empty, so its token identifies nothing.
-fn mandatory_token(field: &Field) -> Option<Token> {
-    let variable = matches!(container(&field.ty).1.as_deref(), Some("Vec" | "Option"));
-    if variable {
+/// A list or optional field can be empty, so its token identifies nothing. A
+/// list also has a node of its own, which is never mistaken for a token.
+fn slot(field: &Field, tokens: &TokenTypes) -> Slot {
+    let own = leaf_token(&field.attrs);
+    let (inner, outer) = container(&field.ty);
+    let mandatory = own.clone().filter(|_| outer.is_none());
+    let possible = if is_list(&field.ty) {
         None
     } else {
-        leaf_token(&field.attrs)
+        // An optional field can have a `Box` or `Spanned` inside.
+        own.or_else(|| tokens.get(container(inner).0).cloned())
+    };
+    Slot {
+        mandatory,
+        possible,
+    }
+}
+
+/// Whether a type is a list, or an optional one.
+fn is_list(ty: &Type) -> bool {
+    match container(ty) {
+        (inner, Some(name)) => name == "Vec" || is_list(inner),
+        (_, None) => false,
     }
 }
 
@@ -183,7 +263,7 @@ fn container(ty: &Type) -> (&Type, Option<String>) {
             }
             _ => None,
         };
-        match (segment.ident.to_string().as_str(), inner) {
+        match (segment.ident.unraw().to_string().as_str(), inner) {
             ("Box" | "Spanned", Some(inner)) => ty = inner,
             (name @ ("Vec" | "Option"), Some(inner)) => return (inner, Some(name.to_owned())),
             _ => return (ty, None),
@@ -196,7 +276,7 @@ mod tests {
     use super::*;
 
     fn named(mut item: ItemEnum) -> Vec<String> {
-        name_indistinct_variants(&mut item);
+        name_indistinct_variants(&mut item, &TokenTypes::default());
         item.variants
             .iter()
             .filter(|variant| variant_has_explicit_wrapper(&variant.attrs))
@@ -261,6 +341,54 @@ mod tests {
             }),
             ["Maybe", "Many"]
         );
+    }
+
+    #[test]
+    fn a_token_that_another_field_can_be_does_not_identify_a_variant() {
+        let named = |mark: Item, second: Field| {
+            let mut item: ItemEnum = syn::parse_quote! {
+                enum Item {
+                    Before(#[adze::leaf(text = "a")] (), #second),
+                    After(Name, #[adze::leaf(text = "b")] ()),
+                }
+            };
+            name_indistinct_variants(&mut item, &TokenTypes::new(&[mark]));
+            item.variants
+                .iter()
+                .map(|variant| variant_has_explicit_wrapper(&variant.attrs))
+                .collect::<Vec<_>>()
+        };
+        let mark: Item = syn::parse_quote!(
+            struct Mark(#[adze::leaf(text = "b")] ());
+        );
+        let whole: Item = syn::parse_quote!(
+            #[adze::leaf(text = "b")]
+            struct Mark(());
+        );
+        let other: Item = syn::parse_quote!(
+            struct Mark(#[adze::leaf(text = "c")] ());
+        );
+        let list: Item = syn::parse_quote!(
+            struct Mark(#[adze::leaf(text = "b")] Vec<()>);
+        );
+        let field = |ty: Type| -> Field { syn::parse_quote!(#ty) };
+        for ty in [
+            syn::parse_quote!(Mark),
+            syn::parse_quote!(Box<Mark>),
+            syn::parse_quote!(Option<Mark>),
+            syn::parse_quote!(Option<Spanned<Mark>>),
+        ] {
+            assert_eq!(named(mark.clone(), field(ty)), [true, false]);
+        }
+        let reference = || field(syn::parse_quote!(Mark));
+        assert_eq!(named(whole, reference()), [true, false]);
+        assert_eq!(named(other, reference()), [false, false]);
+        assert_eq!(named(list, reference()), [false, false]);
+        // A list has a node of its own. An optional token does not.
+        let lists = field(syn::parse_quote!(Option<Vec<Mark>>));
+        assert_eq!(named(mark.clone(), lists), [false, false]);
+        let optional = syn::parse_quote!(#[adze::leaf(text = "b")] r#Option<()>);
+        assert_eq!(named(mark, optional), [true, false]);
     }
 
     #[test]

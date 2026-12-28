@@ -35,7 +35,8 @@ pub struct QueryCapture {
 /// Source-free compatibility matcher over caller-owned recursive nodes.
 ///
 /// Matching, occurrence ordering and rollback use the canonical engine. No
-/// source text or named/extra metadata is fabricated. Text predicates, including
+/// source text or named/extra metadata is fabricated, so `(_)` matches nothing
+/// and `_` matches every node. Text predicates, including
 /// capture-to-capture equality/inequality, fail closed: spans are not text.
 /// Use `matcher_v2::QueryMatcher` with source or `matches_document` for text.
 /// Result shapes retain owned node payloads for public API compatibility only.
@@ -94,8 +95,7 @@ pub struct QueryMatches<'a> {
     root: &'a ParseNode,
     #[allow(dead_code)]
     pattern_index: usize,
-    matches: Vec<QueryMatch>,
-    current_index: usize,
+    matches: std::vec::IntoIter<QueryMatch>,
 }
 
 impl<'a> QueryMatches<'a> {
@@ -117,8 +117,7 @@ impl<'a> QueryMatches<'a> {
             matcher,
             root,
             pattern_index: 0,
-            matches,
-            current_index: 0,
+            matches: matches.into_iter(),
         }
     }
 }
@@ -127,12 +126,6 @@ impl<'a> Iterator for QueryMatches<'a> {
     type Item = QueryMatch;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.current_index < self.matches.len() {
-            let match_item = self.matches[self.current_index].clone();
-            self.current_index += 1;
-            Some(match_item)
-        } else {
-            None
-        }
+        self.matches.next()
     }
 }

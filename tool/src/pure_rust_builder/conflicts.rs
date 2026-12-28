@@ -96,9 +96,16 @@ pub(super) fn describe<'a>(
     clashes: impl IntoIterator<Item = &'a Clash>,
 ) -> Vec<GrammarConflict> {
     let rules: BTreeMap<RuleId, &Rule> = grammar.all_rules_with_ids().collect();
-    let names = |ids: &BTreeSet<RuleId>| -> Vec<String> {
-        let rules = ids.iter().filter_map(|id| rules.get(id));
-        let names: BTreeSet<_> = rules.map(|rule| rule_text(grammar, rule)).collect();
+    // One rule can take part in many clashes. Spell it out once.
+    let mut texts: BTreeMap<RuleId, String> = BTreeMap::new();
+    let mut names = |ids: &BTreeSet<RuleId>| -> Vec<String> {
+        let mut names = BTreeSet::new();
+        for id in ids {
+            if let Some(rule) = rules.get(id) {
+                let text = texts.entry(*id);
+                names.insert(text.or_insert_with(|| rule_text(grammar, rule)).clone());
+            }
+        }
         names.into_iter().collect()
     };
     // Keep the order in which the table first shows each choice.
@@ -195,6 +202,8 @@ fn rule_text(grammar: &Grammar, rule: &Rule) -> String {
 
 /// How many hidden rules may be spelled out inside each other.
 const DEPTH: usize = 2;
+/// How many symbols of a sequence and alternatives of a hidden rule to show.
+const SHOWN: usize = 8;
 
 fn is_hidden(name: &str) -> bool {
     name.starts_with('_') || name.ends_with("_vec_contents")
@@ -230,7 +239,6 @@ fn list_item(grammar: &Grammar, list: SymbolId) -> Option<&Symbol> {
 }
 
 fn sequence_text(grammar: &Grammar, symbols: &[Symbol], depth: usize) -> String {
-    const SHOWN: usize = 8;
     let mut parts: Vec<_> = symbols
         .iter()
         .take(SHOWN)
@@ -269,12 +277,15 @@ fn symbol_text(grammar: &Grammar, symbol: &Symbol, depth: usize) -> String {
         .get(&id)
         .map_or_else(Default::default, Vec::as_slice);
     let mut parts = Vec::new();
-    for rule in rules {
-        if !rule.rhs.iter().all(|symbol| *symbol == Symbol::Epsilon) {
-            parts.push(sequence_text(grammar, &rule.rhs, depth));
+    let empty = |rule: &Rule| rule.rhs.iter().all(|symbol| *symbol == Symbol::Epsilon);
+    for rule in rules.iter().filter(|rule| !empty(rule)) {
+        if parts.len() == SHOWN {
+            parts.push("...".to_owned());
+            break;
         }
+        parts.push(sequence_text(grammar, &rule.rhs, depth));
     }
-    let optional = if parts.len() < rules.len() { "?" } else { "" };
+    let optional = if rules.iter().any(empty) { "?" } else { "" };
     match parts.as_slice() {
         [] => name.to_owned(),
         [part] if optional.is_empty() || !part.contains(' ') => format!("{part}{optional}"),
@@ -468,6 +479,38 @@ mod tests {
         assert_eq!(cells, stats.conflict_cells);
         let list = stats.conflicts.iter().map(ToString::to_string).collect();
         (list, found)
+    }
+
+    // `_e` has one alternative per operator, and each one uses `_e` twice.
+    #[test]
+    fn a_hidden_rule_with_many_alternatives_is_cut_short() {
+        use adze_ir::{Grammar, ProductionId, Rule, Symbol, SymbolId, Token, TokenPattern};
+        let expression = SymbolId(1000);
+        let mut grammar = Grammar::new("operators".into());
+        grammar.rule_names.insert(expression, "_e".into());
+        for id in 0..200 {
+            let token = Token {
+                name: format!("o{id}"),
+                pattern: TokenPattern::String(format!("o{id}")),
+                fragile: false,
+            };
+            grammar.tokens.insert(SymbolId(id), token);
+            let operand = Symbol::NonTerminal(expression);
+            grammar.add_rule(Rule {
+                lhs: expression,
+                rhs: vec![operand.clone(), Symbol::Terminal(SymbolId(id)), operand],
+                precedence: None,
+                associativity: None,
+                fields: vec![],
+                production_id: ProductionId(id),
+            });
+        }
+        let last = grammar.rules[&expression].last().unwrap();
+        let text = super::rule_text(&grammar, last);
+        assert!(text.contains(r#"| ... "o7" ... | ...)"#), "{text}");
+        assert!(text.contains(r#") "o199" ("#), "{text}");
+        assert!(!text.contains(r#""o8""#), "{text}");
+        assert!(text.len() < 5_000, "{} bytes", text.len());
     }
 
     #[test]

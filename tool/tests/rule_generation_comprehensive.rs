@@ -815,7 +815,7 @@ fn skip_field_excluded_from_seq() {
             pub struct Root {
                 #[adze::leaf(pattern = r"[a-z]+")]
                 pub kept: String,
-                #[adze::skip]
+                #[adze::skip(None)]
                 pub skipped: Option<()>,
                 #[adze::leaf(pattern = r"\d+")]
                 pub also_kept: String,
