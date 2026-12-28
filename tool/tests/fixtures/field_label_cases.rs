@@ -261,6 +261,29 @@ mod operator_between_labels {
     pub struct Word(#[adze::leaf(pattern = "[A-Z]+", transform = |v| v.to_string())] pub String);
 }
 
+// The list is absent, and the token after it has the same label.
+#[adze::grammar("list_before_label")]
+mod list_before_label {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub enum Pick {
+        #[adze::no_inline]
+        Row {
+            #[adze::leaf(text = "k")]
+            key: (),
+            #[adze::repeat(non_empty = true)]
+            #[adze::field("part")]
+            words: Option<Vec<Word>>,
+            #[adze::field("part")]
+            #[adze::leaf(text = "!")]
+            mark: (),
+        },
+    }
+
+    #[derive(Debug, PartialEq)]
+    pub struct Word(#[adze::leaf(pattern = "[A-Z]", transform = |v| v.to_string())] pub String);
+}
+
 #[cfg(test)]
 mod label_tests {
     #[test]
@@ -435,6 +458,24 @@ mod label_tests {
                 first: word(first),
                 mark: (),
                 second: word(second),
+            };
+            assert_eq!(parse(source).unwrap(), expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn an_absent_list_leaves_a_later_token_with_its_label_alone() {
+        use super::list_before_label::{Pick, Word, parse};
+        let word = |text: &str| Word(text.into());
+        for (source, words) in [
+            ("k!", None),
+            ("kA!", Some(vec![word("A")])),
+            ("kAB!", Some(vec![word("A"), word("B")])),
+        ] {
+            let expected = Pick::Row {
+                key: (),
+                words,
+                mark: (),
             };
             assert_eq!(parse(source).unwrap(), expected, "{source}");
         }
