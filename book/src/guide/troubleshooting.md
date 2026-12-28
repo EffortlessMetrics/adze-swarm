@@ -78,8 +78,8 @@ linker, or that it could not link an empty program, install the C tools.
   development with C++" workload, which includes the Windows SDK.
 
 If Cargo configuration chooses a linker, such as `clang` or `mold`, doctor
-does not run it and the row is `unknown`. A successful `cargo build` shows
-that it works.
+does not run it. The row says that it was not checked, also when it passes.
+A successful `cargo build` shows that the linker works.
 
 ## Toolchain or features are unknown
 

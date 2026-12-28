@@ -356,11 +356,9 @@ pub(super) fn check(dir: &Path, manifest: &toml::Table) -> anyhow::Result<Findin
     }
     let link = if own_linker {
         // As with compilers, do not run a program that a config file names.
-        problem(
-            Status::Unknown,
-            "Cargo configuration chooses its own linker, which doctor does not run",
-            "Build the project once. If Cargo reports a linker error, install the configured linker or correct its setting.",
-        )
+        // The versions still pass: a project with its own working linker has
+        // nothing to repair, so this must not change the exit code.
+        passed("Cargo configuration chooses its own linker, which was not checked")
     } else {
         check_link(dir, &bootstrap)?
     };

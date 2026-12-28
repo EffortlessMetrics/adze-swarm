@@ -895,6 +895,7 @@ mod native {
 
         // Doctor never starts a program that Cargo configuration names. The
         // fixture's rustc cannot link here, so running it would give code 1.
+        // The row says that the configured linker was not checked.
         let host = match (std::env::consts::ARCH, cfg!(windows)) {
             (arch, true) => format!("{arch}-pc-windows-msvc"),
             (arch, false) => format!("{arch}-unknown-linux-gnu"),
@@ -902,12 +903,12 @@ mod native {
         let home = target.parent().unwrap().join("linker home");
         fs::create_dir(&home).unwrap();
         for (config, code) in [
-            (format!("[target.{host}]\nlinker = 'custom'\n"), 2),
-            ("[target.'cfg(all())']\nlinker = 'custom'\n".into(), 2),
-            ("[build]\nrustflags = '-C linker=custom'\n".into(), 2),
+            (format!("[target.{host}]\nlinker = 'custom'\n"), 0),
+            ("[target.'cfg(all())']\nlinker = 'custom'\n".into(), 0),
+            ("[build]\nrustflags = '-C linker=custom'\n".into(), 0),
             (
                 format!("[target.{host}]\nrustflags = ['-C', 'link-arg=-fuse-ld=mold']\n"),
-                2,
+                0,
             ),
             // These leave the linker for this machine alone.
             (
@@ -924,14 +925,17 @@ mod native {
             assert_eq!(output.status.code(), Some(code), "{config}: {json}");
             let row = check(&json, "toolchain");
             assert_eq!(
-                row["message"].as_str().unwrap().contains("its own linker"),
-                code == 2,
+                row["message"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with("its own linker, which was not checked"),
+                code == 0,
                 "{config}: {json}"
             );
         }
         let mut cmd = command(&target, "no-linker", "json");
         cmd.env("RUSTFLAGS", "-Clinker=custom");
-        assert_eq!(bounded(cmd.spawn().unwrap()).status.code(), Some(2));
+        assert_eq!(bounded(cmd.spawn().unwrap()).status.code(), Some(0));
         let mut cmd = command(&target, "no-linker", "json");
         cmd.env(
             "CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS",
