@@ -27,7 +27,7 @@ pub(super) struct Group {
     count: usize,
     separator: Option<SymbolId>,
     /// The list ends with a separator that no element follows.
-    trailing: bool,
+    pub(super) trailing: bool,
     pub(super) children: Range<usize>,
     pub(super) symbol: SymbolId,
     /// An absent `Option` list has no label. An empty list has one.

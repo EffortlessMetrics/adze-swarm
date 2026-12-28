@@ -19,6 +19,7 @@ fn assert_same_tree_as_go(source: &str, expected: &str) {
 macro_rules! same_tree_as_go {
     ($($name:ident),+ $(,)?) => {$(
         #[test]
+        #[cfg_attr(not(feature = "glr"), ignore = "the Go grammar needs glr")]
         fn $name() {
             assert_same_tree_as_go(
                 include_str!(concat!("fixtures/", stringify!($name), ".go")),
@@ -43,6 +44,7 @@ fn refused(source: &str) -> bool {
 }
 
 #[test]
+#[cfg_attr(not(feature = "glr"), ignore = "the Go grammar needs glr")]
 fn line_ends_separate_statements_only_where_one_can_end() {
     let expected = "(func _ f _ (fields) _ (block (expr (call a)) (expr (call b))))";
     for body in [
@@ -93,6 +95,7 @@ fn a_line_end_closes_a_part_of_a_header() {
 }
 
 #[test]
+#[cfg_attr(not(feature = "glr"), ignore = "the Go grammar needs glr")]
 fn a_number_has_the_kind_that_its_prefix_gives() {
     fn has(node: &adze::pure_parser::ParsedNode, kind: &str) -> bool {
         node.kind() == kind || node.children().iter().any(|child| has(child, kind))
@@ -124,6 +127,7 @@ fn a_raw_string_drops_carriage_returns() {
 }
 
 #[test]
+#[cfg_attr(not(feature = "glr"), ignore = "the Go grammar needs glr")]
 fn a_brace_after_a_header_starts_the_body() {
     assert_eq!(
         declarations("func f() { if x == y { z() } }"),
@@ -136,6 +140,7 @@ fn a_brace_after_a_header_starts_the_body() {
 }
 
 #[test]
+#[cfg_attr(not(feature = "glr"), ignore = "the Go grammar needs glr")]
 fn adjacent_parameter_names_share_a_type() {
     assert_eq!(
         declarations("func f(a, b int, c string)"),
@@ -175,6 +180,7 @@ fn broken_source_is_refused() {
 }
 
 #[test]
+#[cfg_attr(not(feature = "glr"), ignore = "the Go grammar needs glr")]
 fn a_document_covers_the_whole_file_without_diagnostics() {
     let source = include_str!("fixtures/server.go");
     let document = parse_document(source).unwrap();

@@ -583,6 +583,55 @@ mod spanned_list {
     }
 }
 
+/// An absent suffix is recorded at the next token, behind the separator.
+#[adze::grammar("spanned_list_of_optionals")]
+mod spanned_list_of_optionals {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub struct Row {
+        #[adze::delimited(#[adze::leaf(text = ",")] (), trailing = true)]
+        pub words: adze::Spanned<Vec<Word>>,
+        #[adze::leaf(text = ";")]
+        _end: (),
+    }
+
+    #[derive(Debug, PartialEq)]
+    pub struct Word {
+        #[adze::leaf(text = "A")]
+        _word: (),
+        #[adze::leaf(text = "!")]
+        pub loud: Option<()>,
+    }
+
+    #[adze::extra]
+    struct Space {
+        #[adze::leaf(pattern = " +")]
+        _space: (),
+    }
+}
+
+#[test]
+fn a_final_separator_ends_a_list_after_an_absent_suffix() {
+    for (source, loud, span) in [
+        ("A  ;", &[false][..], (0, 1)),
+        ("A ,  ;", &[false], (0, 3)),
+        ("A,  ;", &[false], (0, 2)),
+        ("A ! ,  ;", &[true], (0, 5)),
+        ("A , A ! , A ,  ;", &[false, true, false], (0, 13)),
+        ("A , A  ;", &[false, false], (0, 5)),
+    ] {
+        let document = spanned_list_of_optionals::parse_document(source).unwrap();
+        for row in [
+            spanned_list_of_optionals::parse(source).unwrap(),
+            document.ast::<spanned_list_of_optionals::Row>().unwrap(),
+        ] {
+            let found: Vec<_> = row.words.value.iter().map(|w| w.loud.is_some()).collect();
+            assert_eq!(found, loud, "{source:?}");
+            assert_eq!(row.words.span, span, "{source:?}");
+        }
+    }
+}
+
 #[test]
 fn a_list_ends_with_its_last_element_or_separator() {
     for (source, count, span) in [
