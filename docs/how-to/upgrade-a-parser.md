@@ -341,6 +341,9 @@ accessors and document fields now describe such a field as several `T` nodes,
 like a plain `Vec<T>`. Before, they named one helper node that ends in
 `_vec_contents`. Update code that looked for that node.
 
+The helper node stays, as for a plain `Vec`, when the elements are `Option`s or
+the separator is a grammar type, such as `#[adze::delimited(Comma)]`.
+
 #### Stopping a `TreeWalker`
 
 `VisitorAction::Stop` now ends the walk. It used to skip only the current

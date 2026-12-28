@@ -122,6 +122,7 @@ serde_json = "1"
         );
         let mut cases = vec![
             "optional_list_cases::a_document_gives_the_same_optional_lists",
+            "optional_list_cases::an_absent_list_leaves_the_fields_of_its_siblings_available",
             "optional_list_cases::optional_list_tests::a_struct_keeps_the_elements_of_an_optional_list",
             "optional_list_cases::optional_list_tests::a_variant_keeps_the_elements_of_an_optional_list",
             "source_file_root::source_file_tests::a_struct_named_source_file_keeps_its_value",
@@ -218,6 +219,7 @@ serde_json = "1"
     // Keep both original feature sets intact. Compile the named-field query
     // against the generated document in a separate, explicitly selected run.
     let queries = [
+        "optional_list_cases::an_absent_list_leaves_the_fields_of_its_siblings_available",
         "sequence::test_checked_query_preserves_bound_sequence_targets",
         "test_mixed_field_query",
         "visibility::query_returns_concrete_subtype",
@@ -246,11 +248,14 @@ serde_json = "1"
                 .filter(|l| *l == format!("test {case} ... ok"))
                 .count()
                 == 1)
-            && log.contains("test result: ok. 3 passed; 0 failed; 0 ignored;"),
+            && log.contains("test result: ok. 4 passed; 0 failed; 0 ignored;"),
         "{log}\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let case = "visibility::query_returns_concrete_subtype";
+    let queries = [
+        "optional_list_cases::an_absent_list_leaves_the_fields_of_its_siblings_available",
+        "visibility::query_returns_concrete_subtype",
+    ];
     let output = std::process::Command::new(env!("CARGO"))
         .current_dir(dir)
         .env("CARGO_TARGET_DIR", &target)
@@ -262,18 +267,18 @@ serde_json = "1"
             "query,glr",
             "--",
             "--exact",
-            case,
         ])
+        .args(queries)
         .output()
         .unwrap();
     let log = String::from_utf8_lossy(&output.stdout);
     println!("native indexed consumer, query=true glr=true\n{log}");
     assert!(
         output.status.success()
-            && log
+            && queries.iter().all(|case| log
                 .lines()
-                .any(|line| line == format!("test {case} ... ok"))
-            && log.contains("test result: ok. 1 passed; 0 failed; 0 ignored;"),
+                .any(|line| line == format!("test {case} ... ok")))
+            && log.contains("test result: ok. 2 passed; 0 failed; 0 ignored;"),
         "{log}\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
