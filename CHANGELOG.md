@@ -515,6 +515,10 @@ for publication and install verification.
 
 ### Known limitations
 - `GrammarJsConverter` and `build_parser_from_json` reject `ALIAS`. They keep dynamic precedence (`PREC_DYNAMIC`) on a whole rule and on members of a nested choice, and drop it elsewhere (#1076). `build_parser_from_grammar_js` supports both.
+- A delimited `Vec<Option<T>>` refuses input whose first element is absent, such
+  as `,1`. Later elements can be absent.
+- A `Vec` without a separator refuses its input when its elements can be empty, as
+  in `Vec<Option<T>>`.
 - Check the [Linux and Windows installation results](https://github.com/EffortlessMetrics/adze-swarm/issues/880)
   for the exact candidate. A local registry rehearsal only covers the tested revision.
 - Installation of the 0.10.0 packages from crates.io is not verified.
