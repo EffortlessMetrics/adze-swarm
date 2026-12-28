@@ -201,7 +201,7 @@ fn promote(
         let start = new.len();
         let carrier = nodes.node(child)?;
         let symbol = carrier.symbol_id;
-        let bytes = carrier.bytes.clone();
+        let mut bytes = carrier.bytes.clone();
         let labelled = nodes.field_name(child).is_some();
         let name = nodes.field(field.name);
         let mut pending = vec![child];
@@ -219,6 +219,16 @@ fn promote(
                     count += 1;
                 }
             }
+        }
+        // The empty rest of a one-element list lies behind the next extra. The
+        // list itself ends with its last element or separator.
+        let last = new
+            .iter()
+            .skip(start)
+            .filter_map(|&child| nodes.node(child))
+            .rfind(|child| !extra(language, child));
+        if let Some(last) = last {
+            bytes.end = last.bytes.end;
         }
         groups.push(Group {
             position: field.position,

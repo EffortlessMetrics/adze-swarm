@@ -90,6 +90,8 @@ cc = "1"
         concat!(
             include_str!("fixtures/tree_sitter_transforms/lib.rs"),
             "\n",
+            include_str!("fixtures/inline_shape_cases.rs"),
+            "\n",
             include_str!("fixtures/field_label_cases.rs"),
             "\n",
             include_str!("fixtures/source_file_root_cases.rs"),
@@ -158,7 +160,6 @@ cc = "1"
             "optional_and_repeated_precedence_tokens",
             "one_named_rule_field_keeps_its_variant",
             "variants_of_one_length_need_no_token_of_their_own",
-            "a_variant_without_a_token_is_found_by_its_parts",
             "lexical_newtype",
             "container_newtype",
             "transformed_reference",
@@ -173,6 +174,10 @@ cc = "1"
         ]
         .map(|case| format!("tests::{case}"))
         .into_iter()
+        .chain(
+            ["a_variant_without_a_token_is_found_by_its_parts"]
+                .map(|case| format!("inline_shape_tests::{case}")),
+        )
         .chain(
             [
                 "absent_references_leave_the_later_field_alone",

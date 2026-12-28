@@ -66,7 +66,15 @@ fn run_demo() -> QueryHighlightingReceipt {
 
     let literal_query = compile_query("(root (identifier) \"+\" (number @number))", &grammar)
         .expect("source-aware literal token query should compile");
-    let literal_matches = QueryMatcher::new(&literal_query, source, &metadata).matches(&tree);
+    // A quoted literal matches an anonymous token, not a named one such as
+    // `(operator)`, even when both read `+`.
+    let named_literal_matches = QueryMatcher::new(&literal_query, source, &metadata).matches(&tree);
+    assert!(named_literal_matches.is_empty());
+    let mut anonymous_operator = metadata.clone();
+    anonymous_operator[3].name = "+".to_string();
+    anonymous_operator[3].is_named = false;
+    let literal_matches =
+        QueryMatcher::new(&literal_query, source, &anonymous_operator).matches(&tree);
     assert_eq!(literal_matches.len(), 1);
     let source_aware_literal_capture_ranges =
         source_aware_capture_byte_ranges(&literal_matches[0].captures);
