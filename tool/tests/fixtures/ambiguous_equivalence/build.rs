@@ -1,9 +1,11 @@
-//! Build an Adze parser and an upstream C parser from each shared grammar.
+//! Build an upstream C parser from each shared grammar, and two Adze parsers:
+//! one from Adze's own rules and one from a Tree-sitter `grammar.js`.
 use adze_ir::{
     Associativity, FieldId, Grammar, PrecedenceKind, ProductionId, Rule, Symbol, SymbolId, Token,
     TokenPattern,
 };
-use grammars::{SPECS, Spec};
+use adze_tool::pure_rust_builder::build_parser_from_grammar_js;
+use grammars::{IMPORTED, SPECS, Spec};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -23,12 +25,41 @@ fn main() {
     let mut compiler = cc::Build::new();
     compiler.std("c11").include(out);
     let (mut modules, mut entries, mut rows) = (String::new(), String::new(), String::new());
-    for spec in SPECS {
+    let mut imported = String::new();
+    for (spec, native_too) in SPECS
+        .iter()
+        .map(|spec| (spec, true))
+        .chain(IMPORTED.iter().map(|spec| (spec, false)))
+    {
         let name = spec.name;
         assert!(!spec.inputs.is_empty(), "{name} is never parsed");
         let source = out.join(format!("{name}.c"));
-        std::fs::write(&source, upstream(spec)).unwrap();
+        let (c, conflicts) = upstream(spec);
+        std::fs::write(&source, c).unwrap();
         compiler.file(source);
+        writeln!(entries, "fn tree_sitter_{name}() -> *const ();").unwrap();
+
+        // The imported parser has the same grammar name, so give it its own
+        // directory.
+        let directory = out.join("imported");
+        std::fs::create_dir_all(&directory).unwrap();
+        let grammar = directory.join(format!("{name}.js"));
+        std::fs::write(&grammar, javascript(spec, &conflicts)).unwrap();
+        let options = adze_tool::BuildOptions {
+            out_dir: directory.to_str().unwrap().to_owned(),
+            ..Default::default()
+        };
+        let parser = build_parser_from_grammar_js(&grammar, options).unwrap();
+        let path = parser.parser_path;
+        writeln!(modules, "pub mod imported_{name} {{ include!({path:?}); }}").unwrap();
+        writeln!(
+            imported,
+            "(imported_{name}::parse_document, tree_sitter_{name}),"
+        )
+        .unwrap();
+        if !native_too {
+            continue;
+        }
 
         let options = adze_tool::BuildOptions {
             out_dir: out.to_str().unwrap().to_owned(),
@@ -48,7 +79,6 @@ fn main() {
             "pub mod {name} {{ include!(concat!(env!(\"OUT_DIR\"), \"/{name}.rs\")); }}"
         )
         .unwrap();
-        writeln!(entries, "fn tree_sitter_{name}() -> *const ();").unwrap();
         writeln!(
             rows,
             "Parsers {{ native: {name}::parse_document, upstream: tree_sitter_{name}, \
@@ -62,15 +92,60 @@ fn main() {
         out.join("parsers.rs"),
         format!(
             "{modules}\nunsafe extern \"C\" {{ {entries} }}\n\
-             static PARSERS: &[Parsers] = &[{rows}];"
+             static PARSERS: &[Parsers] = &[{rows}];\n\
+             static IMPORTED_PARSERS: &[(Native, Upstream)] = &[{imported}];"
         ),
     )
     .unwrap();
 }
 
+/// Write the grammar as an author of a Tree-sitter grammar would.
+fn javascript(spec: &Spec, conflicts: &[Value]) -> String {
+    let symbol = |name: &str| match spec.productions(name) {
+        Some(_) => format!("$.{name}"),
+        None => format!("{name:?}"),
+    };
+    let mut rules = String::new();
+    for (owner, productions) in spec.rules {
+        writeln!(rules, "{owner}: $ => choice(").unwrap();
+        for production in *productions {
+            let members: Vec<_> = production
+                .rhs
+                .iter()
+                .map(|(name, field)| match field {
+                    Some(field) => format!("field({field:?}, {})", symbol(name)),
+                    None => symbol(name),
+                })
+                .collect();
+            let sequence = format!("seq({})", members.join(", "));
+            let body = match (production.level, production.score) {
+                (Some(level), _) => format!("prec.left({level}, {sequence})"),
+                (None, Some(score)) => format!("prec.dynamic({score}, {sequence})"),
+                (None, None) => sequence,
+            };
+            writeln!(rules, "  {body},").unwrap();
+        }
+        writeln!(rules, "),").unwrap();
+    }
+    let conflicts: Vec<_> = conflicts
+        .iter()
+        .map(|conflict| {
+            let names = conflict.as_array().unwrap().iter();
+            let names: Vec<_> = names.map(|name| symbol(name.as_str().unwrap())).collect();
+            format!("[{}]", names.join(", "))
+        })
+        .collect();
+    format!(
+        "module.exports = grammar({{ name: {:?}, extras: $ => [], \
+         conflicts: $ => [{}], rules: {{\n{rules}}} }});",
+        spec.name,
+        conflicts.join(", "),
+    )
+}
+
 /// Generate the C parser. Tree-sitter needs each conflict declared, and its
-/// error names the rules to declare.
-fn upstream(spec: &Spec) -> String {
+/// error names the rules to declare. Return those too.
+fn upstream(spec: &Spec) -> (String, Vec<Value>) {
     let rules: serde_json::Map<_, _> = spec
         .rules
         .iter()
@@ -118,7 +193,7 @@ fn upstream(spec: &Spec) -> String {
             &grammar.to_string(),
             Some((0, 25, 10)),
         ) {
-            Ok((_, source)) => return source,
+            Ok((_, source)) => return (source, conflicts),
             Err(error) => error.to_string(),
         };
         let marker = "Add a conflict for these rules: ";

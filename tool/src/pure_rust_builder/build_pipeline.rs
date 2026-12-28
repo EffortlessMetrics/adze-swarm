@@ -4,8 +4,7 @@ use super::open_builder_debug_file;
 use super::vector_fields::{PreparedFields, VectorOrigins};
 use super::{BuildOptions, BuildResult, compute_build_stats, desugar_pattern_wrappers};
 use adze_glr_core::{
-    FirstFollowSets, ParseTable, StepPrecedences, build_lr1_automaton,
-    build_lr1_automaton_with_steps,
+    FirstFollowSets, ParseTable, StepPrecedences, build_imported_automaton, build_lr1_automaton,
 };
 use adze_ir::{Grammar, Symbol, SymbolId};
 use adze_tablegen::{AbiLanguageBuilder, NodeTypesGenerator, ScannerSource, TypedCstGenerator};
@@ -32,8 +31,9 @@ pub(super) struct BuildPipeline {
     trace_file: bool,
 }
 
-// The table owns its own copy of all retained source expressions.
-struct BuildTable(ParseTable);
+// The table owns its own copy of all retained source expressions. An imported
+// grammar also has the states that Tree-sitter would not tell apart.
+struct BuildTable(ParseTable, Option<Vec<u16>>);
 
 impl Drop for BuildTable {
     fn drop(&mut self) {
@@ -166,7 +166,7 @@ impl BuildPipeline {
             self.write_grammar_debug(&mut debug_file);
         }
 
-        let table = BuildTable(self.build_parse_table(&first_follow)?);
+        let table = self.build_parse_table(&first_follow)?;
         let parse_table = &table.0;
         if self.options.emit_artifacts {
             self.check_artifact_depth()?;
@@ -194,7 +194,7 @@ impl BuildPipeline {
 
         let fields = self.vectors.prepare(&self.grammar, &first_follow)?;
         let node_types_json = Self::generate_node_types_json(&fields.source)?;
-        let language_code = self.generate_language_code(parse_table, &first_follow, fields)?;
+        let language_code = self.generate_language_code(&table, &first_follow, fields)?;
         let directory =
             Path::new(&self.options.out_dir).join(format!("grammar_{}", self.grammar_name));
         let parser_path = directory.join(super::parser_file_name(&self.grammar_name));
@@ -244,18 +244,19 @@ impl BuildPipeline {
             .with_context(|| "Failed to compute FIRST/FOLLOW sets")
     }
 
-    fn build_parse_table(&self, first_follow: &FirstFollowSets) -> Result<ParseTable> {
+    fn build_parse_table(&self, first_follow: &FirstFollowSets) -> Result<BuildTable> {
         let table = match &self.steps {
-            Some(steps) => build_lr1_automaton_with_steps(
+            Some(steps) => build_imported_automaton(
                 &self.grammar,
                 first_follow,
                 steps,
                 &adze_tablegen::lexer_gen::lexical_interference(&self.grammar),
-            ),
-            None => build_lr1_automaton(&self.grammar, first_follow),
+            )
+            .map(|(table, primary_states)| (table, Some(primary_states))),
+            None => build_lr1_automaton(&self.grammar, first_follow).map(|table| (table, None)),
         };
         match table {
-            Ok(table) => {
+            Ok((table, primary_states)) => {
                 // The ABI reserves column zero for EOF. A manually authored
                 // grammar may already use public ID zero. In that case keep
                 // the automaton's distinct EOF ID and its original column.
@@ -280,7 +281,7 @@ impl BuildPipeline {
                     Some(&0)
                 );
 
-                Ok(normalized)
+                Ok(BuildTable(normalized, primary_states))
             }
             Err(e) => {
                 eprintln!(
@@ -309,11 +310,12 @@ impl BuildPipeline {
 
     fn generate_language_code(
         &self,
-        parse_table: &ParseTable,
+        table: &BuildTable,
         first_follow: &FirstFollowSets,
         fields: PreparedFields<'_>,
     ) -> Result<TokenStream> {
-        let language_code = self.generate_abi_language_code(parse_table, first_follow)?;
+        let parse_table = &table.0;
+        let language_code = self.generate_abi_language_code(table, first_follow)?;
         // Project the canonical authority while the complete prepared grammar
         // is available. Native production metadata cannot reconstruct these facts.
         let mut schema_facts = Vec::new();
@@ -527,15 +529,20 @@ impl BuildPipeline {
 
     fn generate_abi_language_code(
         &self,
-        parse_table: &ParseTable,
+        table: &BuildTable,
         first_follow: &FirstFollowSets,
     ) -> Result<TokenStream> {
+        let parse_table = &table.0;
         let scanner = match (&self.rust_scanner, &self.c_scanner) {
             (Some(name), _) => ScannerSource::Rust(name.clone()),
             (None, Some(_)) => ScannerSource::C,
             (None, None) => ScannerSource::Registered,
         };
         let builder = AbiLanguageBuilder::new(&self.grammar, parse_table).with_scanner(scanner);
+        let builder = match &table.1 {
+            Some(states) => builder.with_primary_states(states),
+            None => builder,
+        };
         // The intermediate form indexes its entries with u16. The generated
         // module does not, so a larger grammar is packed from the automaton.
         let limit = usize::from(u16::MAX);

@@ -16,7 +16,7 @@ use crate::glr_streaming_lex_contract::{
     grammar_requires_stack_aware_streaming_lex_contract,
 };
 use crate::lex::native_callback::Adjacency;
-use crate::pure_parser::TSLanguage;
+use crate::pure_parser::{TREE_SITTER_ORDER, TSLanguage};
 use crate::subtree::{ChildEdge, EdgeAlias, FIELD_NONE, Subtree, SubtreeNode};
 use adze_glr_core::parse_forest::ERROR_SYMBOL;
 use adze_glr_core::{
@@ -32,6 +32,7 @@ mod extras;
 mod fixed_tokens;
 mod forest_symbols;
 mod packed;
+mod tree_sitter_order;
 pub(crate) use extras::SkippedExtras;
 pub(crate) use forest_symbols::forest_rule_id;
 #[cfg(test)]
