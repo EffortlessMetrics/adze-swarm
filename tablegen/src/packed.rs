@@ -194,8 +194,11 @@ mod tests {
             }
         };
 
-        let directory = std::env::temp_dir().join(format!("adze-packed-{}", std::process::id()));
-        std::fs::create_dir_all(&directory).unwrap();
+        let nonce = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let directory =
+            std::env::temp_dir().join(format!("adze-packed-{}-{nonce}", std::process::id()));
+        // Refuse a directory that already exists: someone else may own it.
+        std::fs::create_dir(&directory).unwrap();
         let source = directory.join("tables.rs");
         let executable = directory.join(format!("tables{}", std::env::consts::EXE_SUFFIX));
         std::fs::write(&source, program.to_string()).unwrap();
