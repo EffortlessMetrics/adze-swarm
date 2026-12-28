@@ -18,6 +18,7 @@ use adze_ir::{AFTER_SEPARATOR, Grammar, LexicalMetadata, SymbolId, TokenPattern}
 use byte_pattern::BytePattern;
 use proc_macro2::TokenStream;
 use quote::quote;
+use regex_syntax::ast::{Ast, ClassSet, ClassSetItem, Flag, Flags, Literal};
 use shared::{generate_shared_tokens, generate_word_matchers, shared_tokens, word_matcher_name};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -53,8 +54,8 @@ struct ModeCandidates {
 #[derive(Debug, Clone)]
 struct LexCandidate {
     symbol_index: u16,
-    // A regex can also lower to a byte literal. Only a declared text token
-    // participates in the extra boundary check against an ineligible word.
+    // Set for a token that stands for fixed words, see `fixed_text_len`. Only
+    // these take part in the boundary check against an ineligible word.
     text_len: Option<usize>,
     is_word: bool,
     pattern: CandidatePattern,
@@ -653,32 +654,73 @@ fn validated_extras(
     Ok(extras)
 }
 
-/// Longest text of an imported token that is built from literals only, such as
-/// `true: $ => 'true'` or `token(choice('if', 'for'))`. It obeys the word
-/// boundary. The importer captures authored patterns, which do not. Neither
-/// does a pattern with a character class, whoever wrote it.
+/// Longest text of a pattern that stands for fixed words. Like a text leaf,
+/// such a token obeys the word boundary.
+///
+/// An imported token qualifies when it is built from literals, such as
+/// `true: $ => 'true'` or `token(choice('if', 'for'))`. The importer captures
+/// authored patterns, which do not qualify, as in Tree-sitter. In a grammar
+/// written in Rust, a pattern qualifies when it stands for words in any letter
+/// case, such as `(?i)select` or `[Ii][Nn]`. No text leaf can express those.
+/// A pattern with one exact spelling, such as `a`, stays without a boundary.
 fn fixed_text_len(pattern: &str) -> Option<usize> {
-    fn is_text(ast: &Ast) -> bool {
-        match ast {
-            Ast::Empty(_) | Ast::Literal(_) => true,
-            Ast::Repetition(repeated) => is_text(&repeated.ast),
-            Ast::Group(group) => is_text(&group.ast),
-            Ast::Alternation(members) => members.asts.iter().all(is_text),
-            Ast::Concat(parts) => parts.asts.iter().all(is_text),
-            _ => false,
-        }
-    }
-    use regex_syntax::ast::Ast;
-    let text = pattern.strip_prefix(LONGEST_MATCH_PREFIX)?;
+    let (text, imported) = match pattern.strip_prefix(LONGEST_MATCH_PREFIX) {
+        Some(text) => (text, true),
+        None => (pattern, false),
+    };
     let ast = regex_syntax::ast::parse::Parser::new().parse(text).ok()?;
-    if !is_text(&ast) {
-        return None;
-    }
+    let any_case = fixed_text_in_any_case(&ast)?;
     let hir = regex_syntax::Parser::new().parse(text).ok()?;
     let properties = hir.properties();
-    (properties.explicit_captures_len() == 0)
-        .then(|| properties.maximum_len())
-        .flatten()
+    let qualifies = if imported {
+        !any_case && properties.explicit_captures_len() == 0
+    } else {
+        any_case
+    };
+    qualifies.then(|| properties.maximum_len()).flatten()
+}
+
+/// Whether some part of a fixed text is open in its letter case, or `None`
+/// when `ast` holds anything other than fixed text.
+fn fixed_text_in_any_case(ast: &Ast) -> Option<bool> {
+    let ignores_case = |flags: &Flags| flags.flag_state(Flag::CaseInsensitive) == Some(true);
+    // Look at every part, since a later one may not be fixed.
+    let any = |parts: &[Ast]| {
+        parts.iter().try_fold(false, |found, part| {
+            Some(fixed_text_in_any_case(part)? || found)
+        })
+    };
+    match ast {
+        Ast::Empty(_) | Ast::Literal(_) => Some(false),
+        Ast::Flags(set) => Some(ignores_case(&set.flags)),
+        Ast::ClassBracketed(class) if !class.negated && is_one_letter(&class.kind) => Some(true),
+        Ast::Repetition(repeated) => fixed_text_in_any_case(&repeated.ast),
+        Ast::Group(group) => {
+            let inner = fixed_text_in_any_case(&group.ast)?;
+            Some(inner || group.flags().is_some_and(ignores_case))
+        }
+        Ast::Alternation(members) => any(&members.asts),
+        Ast::Concat(parts) => any(&parts.asts),
+        _ => None,
+    }
+}
+
+/// Whether a class lists the cases of one letter, such as `[Ii]`.
+fn is_one_letter(class: &ClassSet) -> bool {
+    let lower = |literal: &Literal| literal.c.to_lowercase().collect::<String>();
+    match class {
+        ClassSet::Item(ClassSetItem::Union(union)) => {
+            let mut letters = union.items.iter().map(|item| match item {
+                ClassSetItem::Literal(literal) => Some(lower(literal)),
+                _ => None,
+            });
+            letters
+                .next()
+                .flatten()
+                .is_some_and(|first| letters.all(|letter| letter.as_ref() == Some(&first)))
+        }
+        _ => false,
+    }
 }
 
 fn checked_candidate(
@@ -1988,6 +2030,35 @@ mod unicode_candidate_tests {
             !tokens.contains("is_word_char"),
             "Unicode word matching must not add an implicit ASCII word class"
         );
+    }
+
+    #[test]
+    fn fixed_words_are_recognized_in_any_letter_case() {
+        for (pattern, longest) in [
+            ("(?i)in", Some(2)),
+            // The Kelvin sign is a third case of `k`, in three bytes.
+            ("(?i:key)", Some(5)),
+            ("[Ii][Nn]", Some(2)),
+            ("(?i)(temporary|temp)", Some(9)),
+            ("(?i)not( null)?", Some(8)),
+            // One spelling: a pattern keeps its meaning, unlike a text leaf.
+            ("select", None),
+            ("in|IN", None),
+            ("[i]n", None),
+            ("[a-z]+", None),
+            ("[ab]", None),
+            ("(?i)in[0-9]", None),
+            ("[^i]", None),
+            (r"\d", None),
+            ("i.", None),
+            ("a+", None),
+            // Imported: only literals of the source, and no authored pattern.
+            ("(?-U)(?:if|for)", Some(3)),
+            ("(?-U)(if)", None),
+            ("(?-U)[Ii]f", None),
+        ] {
+            assert_eq!(fixed_text_len(pattern), longest, "{pattern}");
+        }
     }
 
     #[test]

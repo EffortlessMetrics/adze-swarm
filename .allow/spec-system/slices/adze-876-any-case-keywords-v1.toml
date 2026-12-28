@@ -1,0 +1,31 @@
+schema_version = "2.0"
+id = "adze.slice.876.any-case-keywords.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0012#generated-lexer-selection"
+change_class = "behavior_change"
+claim_boundary = "In a grammar written in Rust, a keyword pattern that leaves only the letter case open obeys the boundary of the declared word token, as a text leaf does."
+non_goals = ["No change to imported grammars, tie order, lexical priority, patterns with other classes or open-ended repetitions, or support tiers."]
+return_conditions = ["Run the generated keyword cases after changing which tokens obey the word boundary."]
+owned_seams = [".allow/spec-system/slices/adze-876-any-case-keywords-v1.toml"]
+shared_seams = [
+    "tablegen/src/lexer_gen.rs",
+    "example/src/words.rs",
+    "runtime/tests/generated_grammar_matrix.rs",
+    "docs/reference/parser-cookbook.md",
+    "docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md",
+]
+forbidden_seams = ["runtime/src", "glr-core/src", "ir/src", "macro/src", "tool/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#generated-lexer-selection"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

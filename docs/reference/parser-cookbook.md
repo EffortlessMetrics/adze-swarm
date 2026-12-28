@@ -165,6 +165,15 @@ produce several diagnostics. See
 [the generated parser tests](../../runtime/tests/generated_lexer_contract.rs)
 for diagnostic spans and both parser routes.
 
+For keywords in any letter case, use a pattern such as `(?i)select` or
+`[Ii][Nn]`. A pattern that leaves only the letter case open keeps the same
+boundary as a text leaf: in the [SQL-like grammar](../../example/src/words.rs), `select x
+INSERT` is refused rather than read as `select x IN SERT`. Declare such
+keywords before the identifier, so that they win a tie of equal length. A
+pattern with one exact spelling, another class or an open-ended repetition,
+such as `in`, `v[0-9]` or `(?i)no+`, has no boundary. `test_any_case_keyword_boundary` in
+[the grammar matrix](../../runtime/tests/generated_grammar_matrix.rs) checks this.
+
 For a keyword boundary, an identifier can rule out a literal as soon as
 the match is longer. A word pattern with a required suffix may need to
 scan the rest of the input. For example, `[0-9]+\.[0-9]+` must reach a dot
