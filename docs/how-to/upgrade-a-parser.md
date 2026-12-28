@@ -384,8 +384,8 @@ returns no parse tables. If you call them yourself, follow the
 
 #### Syntax errors and expected names
 
-In a grammar without conflicts, one mistake gives one error, and unfinished
-input such as `1 +` gives a `Recovered` document instead of a `Failed` one.
+In a grammar without conflicts, one mistake usually gives one error, and
+unfinished input such as `1 +` gives a `Recovered` document instead of a `Failed` one.
 `expected` lists `+` instead of `"+"` and `end of input` instead of `end`.
 Update code that counts errors, checks for `Failed` or matches those names.
 
@@ -479,6 +479,14 @@ In a variant with a precedence and named fields, an operator of one or two
 bytes now has its field name in the tree, as longer operators already had.
 `child_by_field_name("op")` finds it, and `NODE_TYPES.json` lists the field.
 Remove code that worked around an empty `op: String`.
+
+#### Text after a complete value
+
+`parse` now returns an error when other text follows a complete value. 0.9.0
+could drop that text and return the value. With an arithmetic grammar, `1 2`
+gave `Number(1)` and `1 + 2 3 + 4` gave the sum of 1 and 2. Both now report the
+extra number. Add such inputs to your tests before you upgrade, because
+tests with only valid input don't show the difference.
 
 ### `Spanned` comparisons
 
