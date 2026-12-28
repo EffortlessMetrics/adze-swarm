@@ -13,7 +13,6 @@
 //! `parser.c` and `stack.c` that each step follows.
 
 use super::{SkippedExtras, fields_for_production};
-use crate::__private::field_name_for_child_edge;
 use crate::pure_parser::TSLanguage;
 use adze_glr_core::{Action, Forest, ParseTable};
 use adze_ir::{RuleId, StateId, SymbolId};
@@ -35,9 +34,20 @@ const MAX_TREES_PER_TOKEN: usize = 1 << 10;
 /// Symbol and byte span of a forest node.
 pub(super) type NodeKey = (u32, u32, u32);
 
+/// What a derivation has in common with Tree-sitter's choice for its node. A
+/// joined state reduces by the rule of one twin, so the names alone can differ.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Fit {
+    None,
+    Children,
+    /// The same children with the same fields and aliases.
+    Names,
+}
+
 /// The parse that Tree-sitter would keep.
 pub(super) struct TreeSitterOrder<'a> {
-    grammar: Grammar<'a>,
+    language: &'static TSLanguage,
+    table: &'a ParseTable,
     /// The rule and children of each node. The children leave out extras,
     /// which have the same place in any node over the same children.
     nodes: HashMap<NodeKey, (RuleId, Vec<NodeKey>)>,
@@ -54,60 +64,48 @@ impl<'a> TreeSitterOrder<'a> {
         primary_states: &'a [u16],
         extras: &SkippedExtras,
     ) -> Option<Self> {
-        let grammar = Grammar { language, table };
         let tokens = Tokens::new(forest, root, table, extras);
-        let mut replay = Replay::new(grammar, primary_states, tokens);
+        let mut replay = Replay::new(table, primary_states, tokens);
         let tree = replay.run()?;
         let nodes = replay.nodes_below(tree)?;
-        Some(Self { grammar, nodes })
+        Some(Self {
+            language,
+            table,
+            nodes,
+        })
     }
 
-    /// Whether Tree-sitter would build `node` from `children` with a rule that
-    /// gives them the same fields and aliases as `rule`.
-    pub(super) fn prefers(
+    /// Compare Tree-sitter's version of `node` with a derivation.
+    pub(super) fn fit(
         &self,
         node: NodeKey,
         children: impl Iterator<Item = NodeKey>,
         rule: Option<RuleId>,
-    ) -> bool {
-        self.nodes.get(&node).is_some_and(|(known, below)| {
-            below.iter().copied().eq(children)
-                && rule.is_none_or(|rule| {
-                    rule == *known || self.grammar.labels(rule) == self.grammar.labels(*known)
-                })
-        })
+    ) -> Fit {
+        match self.nodes.get(&node) {
+            Some((known, below)) if below.iter().copied().eq(children) => {
+                if rule.is_none_or(|rule| rule == *known || self.same_names(rule, *known)) {
+                    Fit::Names
+                } else {
+                    Fit::Children
+                }
+            }
+            _ => Fit::None,
+        }
     }
-}
 
-/// Alias and field of one child. An alias is a name and whether it is named.
-type Label = (Option<(String, bool)>, Option<String>);
-
-#[derive(Clone, Copy)]
-struct Grammar<'a> {
-    language: &'static TSLanguage,
-    table: &'a ParseTable,
-}
-
-impl Grammar<'_> {
-    /// What a rule adds to its children. Tree-sitter sorts rules that differ in
-    /// nothing else by this, and the first of them wins.
-    fn labels(&self, rule: RuleId) -> SmallVec<[Label; 4]> {
-        let (table, rule) = (self.table, usize::from(rule.0));
-        let length = table.rules.get(rule).map_or(0, |rule| rule.rhs_len);
-        let fields = fields_for_production(self.language, table, rule);
-        let aliases = table.alias_sequences.get(rule);
-        let label = |child: usize| {
-            let alias = aliases.and_then(|row| *row.get(child)?).and_then(|alias| {
-                let column = *table.symbol_to_index.get(&alias)?;
-                let shown = table.symbol_metadata.get(column)?;
-                Some((shown.name.clone(), shown.is_named))
-            });
-            let field = fields.iter().find(|(_, position)| *position == child);
-            let field = field
-                .and_then(|(field, _)| field_name_for_child_edge(self.language, table, *field));
-            (alias, field)
+    fn same_names(&self, left: RuleId, right: RuleId) -> bool {
+        let names = |rule: RuleId| {
+            let rule = usize::from(rule.0);
+            let aliases = self.table.alias_sequences.get(rule);
+            let aliases = aliases.into_iter().flatten().enumerate();
+            let aliases = aliases.filter_map(|(child, alias)| Some((child, (*alias)?)));
+            (
+                fields_for_production(self.language, self.table, rule),
+                aliases.collect::<Vec<_>>(),
+            )
         };
-        (0..usize::from(length)).map(label).collect()
+        names(left) == names(right)
     }
 }
 
@@ -325,7 +323,6 @@ type Path = SmallVec<[usize; 4]>;
 type Slice = (usize, SmallVec<[Path; 1]>);
 
 struct Replay<'a> {
-    grammar: Grammar<'a>,
     table: &'a ParseTable,
     states: States<'a>,
     /// Place of each rule's left side in the grammar.
@@ -338,15 +335,13 @@ struct Replay<'a> {
 }
 
 impl<'a> Replay<'a> {
-    fn new(grammar: Grammar<'a>, primary_states: &'a [u16], tokens: Tokens) -> Self {
-        let table = grammar.table;
+    fn new(table: &'a ParseTable, primary_states: &'a [u16], tokens: Tokens) -> Self {
         let mut places = HashMap::new();
         for rule in &table.rules {
             let next = places.len();
             places.entry(rule.lhs).or_insert(next);
         }
         Self {
-            grammar,
             table,
             states: States::new(table, primary_states),
             places,
@@ -438,8 +433,8 @@ impl<'a> Replay<'a> {
     }
 
     /// The actions of one cell in the order of Tree-sitter's tables: shorter
-    /// reductions first, then the order of the rules, then the order of their
-    /// aliases and fields, then the shift.
+    /// reductions first, then the order of the rules, then the shift. The
+    /// importer has put rules over the same children in that order.
     fn actions(
         &self,
         state: StateId,
@@ -458,14 +453,10 @@ impl<'a> Replay<'a> {
                 _ => {}
             }
         }
-        let place = |rule: &RuleId| {
+        reductions.sort_unstable_by_key(|rule| {
             let syntax = self.table.rules.get(usize::from(rule.0));
-            syntax.map(|rule| (rule.rhs_len, self.places.get(&rule.lhs).copied()))
-        };
-        reductions.sort_unstable_by(|left, right| {
-            (place(left).cmp(&place(right)))
-                .then_with(|| self.grammar.labels(*left).cmp(&self.grammar.labels(*right)))
-                .then(left.cmp(right))
+            let place = syntax.map(|rule| (rule.rhs_len, self.places.get(&rule.lhs).copied()));
+            (place, rule.0)
         });
         reductions.dedup();
         (reductions, shift, accepts)

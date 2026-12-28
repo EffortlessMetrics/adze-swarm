@@ -47,6 +47,8 @@ impl ItemShapes {
                         let mut fields = rule.fields.iter();
                         let field = fields.find(|(_, at)| *at == child).map(|(field, _)| *field);
                         let alias = aliases.and_then(|row| row.aliases.get(child));
+                        let own = (rule.production_id, child);
+                        let alias = alias.filter(|_| !precedences.default_aliases.contains(&own));
                         (field, alias.and_then(|alias| alias.as_deref()))
                     })
                     .collect();

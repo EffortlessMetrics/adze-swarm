@@ -442,4 +442,24 @@ pub const IMPORTED: &[Spec] = &[
         ],
         inputs: &["ab", "a#b", "ba", "b#a", "aab"],
     },
+    // `late` and `c` never appear without an alias. Tree-sitter takes their
+    // most frequent alias as their own name, and it no longer counts in a tie.
+    Spec {
+        name: "names",
+        rules: &[
+            ("source_file", &[plain(&[("pair", None)])]),
+            (
+                "pair",
+                &[
+                    plain(&[("b", None), ("early", None)]),
+                    plain(&[("b", None), ("late", Some("=always"))]),
+                    plain(&[("c", Some("=zeta")), ("a", Some("mark"))]),
+                    plain(&[("c", Some("=alpha")), ("a", None)]),
+                ],
+            ),
+            ("early", &[plain(&[("a", None)])]),
+            ("late", &[plain(&[("a", Some("mark"))])]),
+        ],
+        inputs: &["ba", "ca"],
+    },
 ];

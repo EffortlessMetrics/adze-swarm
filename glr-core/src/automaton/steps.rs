@@ -55,6 +55,10 @@ pub struct StepPrecedences {
     /// The `precedences` lists. Two entries compare by the first list that
     /// holds both of them, and are equal when none does.
     pub orderings: Vec<Vec<RankedEntry>>,
+    /// Children whose alias Tree-sitter takes as the symbol's own name, because
+    /// the symbol never appears without one. Its states do not keep such an
+    /// alias apart.
+    pub default_aliases: BTreeSet<(ProductionId, usize)>,
 }
 
 impl StepPrecedences {

@@ -295,6 +295,13 @@ In a comparison of random imported grammars without scores, the trees matched
 on 950 of 954 ambiguous inputs. With scores, 427 of 431 matched. In the other
 four, Tree-sitter's reading has a lower score.
 
+A comment counts as a child there, so it can change the choice: `n+n+n` groups
+left without levels, and `n+n/*c*/+n` groups right. Two rules over the same
+children can differ in a field or an alias only. Tree-sitter takes the one that
+sorts first by those names, and one without a name before one with it. Random
+grammars with comments, fields and aliases matched on 4,726 of 4,741 ambiguous
+inputs.
+
 A document keeps at most 1,024 alternatives, so a longer input can have more
 derivations than it lists.
 
