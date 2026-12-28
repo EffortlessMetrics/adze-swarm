@@ -10,6 +10,7 @@ use super::Lexer;
 use super::helpers::{advance_point, append_sentinel};
 use super::{Action, Parser, Point, StackEntry, Subtree, TSLanguage, TSStateId, TSSymbol, Token};
 use crate::lex::native_callback::Adjacency;
+use adze_glr_core::driver::free_text_sample;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
@@ -1123,26 +1124,6 @@ pub(super) fn error_node(
         promoted_from: None,
         reuse: None,
     }
-}
-
-/// Text that starts like `token` and that only a token without an end of its
-/// own reads to the last byte. After a closing bracket, or without any
-/// punctuation in front, two words are enough. After other punctuation the
-/// words are on two lines, so a directive or comment that takes the rest of
-/// its line still counts as one whole token.
-fn free_text_sample(token: &[u8]) -> Vec<u8> {
-    let opening = token
-        .iter()
-        .take(8)
-        .take_while(|byte| byte.is_ascii_punctuation())
-        .count();
-    let mut sample = token.get(..opening).unwrap_or_default().to_vec();
-    let space = match sample.first() {
-        None | Some(b')' | b']' | b'}' | b'>') => b' ',
-        Some(_) => b'\n',
-    };
-    sample.extend([b'x', space, b'x']);
-    sample
 }
 
 /// One state for every distinct lexer mode.

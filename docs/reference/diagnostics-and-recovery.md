@@ -222,10 +222,10 @@ cargo test -p adze --features "pure-rust,glr,serialization,ts-compat" --test rec
 
 ## One Mistake, One Error
 
-This section describes grammars without conflicts, with or without the `glr`
-feature. The parser reports a mistake once and continues with the text after
-it. `let b = ;` between two complete statements gives one error at the `;`,
-and both statements stay in the tree.
+This section applies to grammars with and without conflicts. The parser reports
+a mistake once and continues with the text after it. `let b = ;`
+between two complete statements gives one error at the `;`, and both statements
+stay in the tree.
 
 - An unexpected token is reported whole. Text that no token matches is
   read up to the next whitespace, so `@@@@` is one error.
@@ -261,9 +261,11 @@ An external scanner takes part in the search if it can save its state. For a
 scanner that cannot, the parser still reports whole words, but leaves out each
 unexpected token without trying another repair.
 
-With `glr`, a grammar with conflicts uses a different parser. It stops at the
-first unexpected token and keeps no tree. At the end of the input it adds one
-missing token.
+With `glr`, a grammar with conflicts uses a different parser that searches for
+repairs in the same order. Ambiguities before and after a mistake are kept.
+The two parsers can still choose different repairs when several mistakes
+stand close together. With a scanner that cannot save its state, it stops at
+the first unexpected token and keeps no tree.
 
 ## UTF-8 And Multiline Spans
 

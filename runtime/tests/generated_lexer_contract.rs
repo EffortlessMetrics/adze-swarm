@@ -175,10 +175,10 @@ fn decimal_suffix_uses_the_scalar_after_the_complete_number() {
     use adze::document::ParseOutcome;
     use adze_python_subset::grammar as python;
 
-    let (engine, outcome) = if cfg!(feature = "glr") {
-        (EngineDispatch::StreamingGlr, ParseOutcome::Failed)
+    let engine = if cfg!(feature = "glr") {
+        EngineDispatch::StreamingGlr
     } else {
-        (EngineDispatch::DeterministicLr, ParseOutcome::Recovered)
+        EngineDispatch::DeterministicLr
     };
     assert_eq!(engine_dispatch_for_language(python::language()), engine);
     assert_generated_lexer_present(python::language());
@@ -194,7 +194,13 @@ fn decimal_suffix_uses_the_scalar_after_the_complete_number() {
             };
             let document = python::parse_document(&source).unwrap();
             assert_eq!(native.byte_span(), prefix.len()..source.len(), "{source:?}");
-            assert_bad_suffix::<python::Module>(&source, prefix.len(), &errors, &document, outcome);
+            assert_bad_suffix::<python::Module>(
+                &source,
+                prefix.len(),
+                &errors,
+                &document,
+                ParseOutcome::Recovered,
+            );
             assert_eq!(native.expected, errors[0].expected);
         }
         assert!(!adze_python_subset::parse(prefix).unwrap().has_error());
@@ -264,7 +270,7 @@ fn test_streaming_keyword_suffix_is_one_diagnostic_after_the_keyword() {
         let source = format!("other{suffix}");
         let errors = grammar::parse(&source).unwrap_err();
         let document = grammar::parse_document(&source).unwrap();
-        assert_bad_suffix::<Statement>(&source, 5, &errors, &document, ParseOutcome::Failed);
+        assert_bad_suffix::<Statement>(&source, 5, &errors, &document, ParseOutcome::Recovered);
     }
     assert_eq!(grammar::parse("other").unwrap(), Statement::Other(()));
     assert_eq!(

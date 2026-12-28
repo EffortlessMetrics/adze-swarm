@@ -52,17 +52,17 @@ fn expected(source: &str) -> (Expected<lr::Expression>, Expected<glr::Expr>) {
         ),
         "" | "  \t\n " => {
             let eof = source.len()..source.len();
-            (Rejected(Failed, eof.clone()), Rejected(Recovered, eof))
+            (Rejected(Failed, eof.clone()), Rejected(Failed, eof))
         }
         // Only the streaming grammar admits '+'. It must reach the NUL,
         // second operator or missing operand rather than reject the first '+'.
-        "1+2\0" => (Rejected(Recovered, 1..2), Rejected(Failed, 3..4)),
-        "1+2\0\0" => (Rejected(Recovered, 1..2), Rejected(Failed, 3..5)),
-        "1++" => (Rejected(Recovered, 1..3), Rejected(Failed, 2..3)),
+        "1+2\0" => (Rejected(Recovered, 1..2), Rejected(Recovered, 3..4)),
+        "1+2\0\0" => (Rejected(Recovered, 1..2), Rejected(Recovered, 3..5)),
+        "1++" => (Rejected(Recovered, 1..3), Rejected(Recovered, 2..3)),
         "1+" => (Rejected(Recovered, 1..2), Rejected(Recovered, 2..2)),
-        "é+1" => (Rejected(Recovered, 0..3), Rejected(Failed, 0..2)),
-        "foo+bar" => (Rejected(Failed, 0..7), Rejected(Failed, 0..3)),
-        "((1+2)*3)" => (Rejected(Recovered, 0..2), Rejected(Failed, 0..2)),
+        "é+1" => (Rejected(Recovered, 0..3), Rejected(Recovered, 0..2)),
+        "foo+bar" => (Rejected(Failed, 0..7), Rejected(Recovered, 0..3)),
+        "((1+2)*3)" => (Rejected(Recovered, 0..2), Rejected(Recovered, 0..2)),
         _ => panic!("missing generated oracle for {source:?}"),
     }
 }

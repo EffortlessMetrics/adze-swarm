@@ -264,26 +264,35 @@ fn test_generated_lr_genuine_eof_and_multiline_utf8_facts_remain_distinct() {
 
 #[cfg(feature = "glr")]
 #[test]
-fn test_generated_streaming_csv_keeps_its_one_first_stall_diagnostic() {
+fn test_generated_streaming_csv_reports_each_separator_like_lr() {
     use adze_example::csv_list::streaming as grammar;
 
     let route = adze::__private::engine_dispatch_for_language(grammar::language());
     assert_eq!(route, EngineDispatch::StreamingGlr);
     let source = ", ,";
-    let errors = grammar::parse(source).expect_err("streaming lexer must stop");
+    let errors = grammar::parse(source).expect_err("repeated separators must fail");
     let document = grammar::parse_document(source).expect("diagnostic document");
     assert_diagnostic_views::<grammar::Row>(
         source,
         route,
         &errors,
         &document,
-        &[ExpectedDiagnostic {
-            span: 0..1,
-            start_point: (0, 0),
-            end_point: (0, 1),
-            found: ",",
-            expected: &["identifier"],
-        }],
+        &[
+            ExpectedDiagnostic {
+                span: 0..1,
+                start_point: (0, 0),
+                end_point: (0, 1),
+                found: ",",
+                expected: &["identifier"],
+            },
+            ExpectedDiagnostic {
+                span: 2..3,
+                start_point: (0, 2),
+                end_point: (0, 3),
+                found: ",",
+                expected: &["identifier"],
+            },
+        ],
     );
     let table = adze::decoder::decode_parse_table(grammar::language());
     let conflicts = adze_glr_core::conflict_inspection::count_conflicts(&table);
@@ -330,7 +339,7 @@ fn test_generated_streaming_csv_keeps_its_one_first_stall_diagnostic() {
 
 #[cfg(feature = "glr")]
 #[test]
-fn test_streaming_invalid_operand_preserves_first_stall_in_both_views() {
+fn test_streaming_invalid_operand_is_one_mistake_in_both_views() {
     use adze::decoder::{decode_grammar, decode_parse_table};
     use adze::glr_streaming_runtime::parse_with_streaming_driver;
     use adze_example::native_failure_facts_1030::{NATIVE_FAILURE_FACTS_1030_CALLS, grammar};
@@ -357,8 +366,7 @@ fn test_streaming_invalid_operand_preserves_first_stall_in_both_views() {
     NATIVE_FAILURE_FACTS_1030_CALLS.store(0, Ordering::SeqCst);
     let errors = grammar::parse(source).expect_err("invalid operand");
     let document = grammar::parse_document(source).expect("retain native diagnostics");
-    assert_eq!(document.outcome(), ParseOutcome::Failed);
-    // Deterministic recovery also reports EOF at 5..5. Streaming stops at é.
+    assert_eq!(document.outcome(), ParseOutcome::Recovered);
     assert_diagnostic_views::<grammar::Expr>(
         source,
         route,

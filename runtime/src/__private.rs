@@ -910,28 +910,34 @@ fn parse_document_with_true_glr_runtime(
         dispatch,
     ) {
         Ok(parsed) => parsed,
-        Err(failure) => {
+        Err(mut failures) => {
             use crate::document::StreamingRejection;
             use crate::errors::ParseErrorReason;
-            let error = failure.error;
-            let kind = match &error.reason {
-                ParseErrorReason::GlrStackLimit { limit } => StreamingRejection::StackLimit(*limit),
-                ParseErrorReason::UnexpectedToken(_) => StreamingRejection::Token,
-                ParseErrorReason::UnexpectedEof => StreamingRejection::Eof,
+            // The last failure ended the parse. Earlier ones were repaired.
+            let kind = match failures.last().map(|failure| &failure.error.reason) {
+                Some(ParseErrorReason::GlrStackLimit { limit }) => {
+                    StreamingRejection::StackLimit(*limit)
+                }
+                Some(ParseErrorReason::UnexpectedToken(_)) => StreamingRejection::Token,
+                Some(ParseErrorReason::UnexpectedEof) => StreamingRejection::Eof,
                 // Bad native data cannot establish even a failed syntax
                 // document. Return the same driver refusal as typed parsing.
-                _ => return Err(vec![error]),
+                _ => {
+                    return Err(failures
+                        .pop()
+                        .map(|failure| failure.error)
+                        .into_iter()
+                        .collect());
+                }
             };
             let indexed = IndexedSource::new(input);
-            let diagnostic = crate::document::ParseDiagnostic {
-                start_byte: error.start,
-                end_byte: error.end,
-                point_range: indexed.positions().point_range(error.byte_span()),
-                found: failure.found,
-                message: error.to_string(),
-                expected: error.expected,
-                related_nodes: Vec::new(),
-            };
+            let diagnostics = failures
+                .into_iter()
+                .map(|failure| {
+                    let message = failure.error.to_string();
+                    streaming_diagnostic(&indexed, failure, message)
+                })
+                .collect();
             return Ok(glr_failure_document(
                 &indexed,
                 language,
@@ -939,7 +945,7 @@ fn parse_document_with_true_glr_runtime(
                 field_schema,
                 &parse_table.grammar,
                 parse_table,
-                vec![diagnostic],
+                diagnostics,
             )
             .with_streaming_rejection(kind));
         }
@@ -954,6 +960,24 @@ fn parse_document_with_true_glr_runtime(
         &parse_table.grammar,
         parse_table,
     ))
+}
+
+#[cfg(all(feature = "glr", feature = "pure-rust"))]
+fn streaming_diagnostic(
+    indexed: &IndexedSource<'_>,
+    failure: crate::glr_streaming_runtime::StreamingFailure,
+    message: String,
+) -> crate::document::ParseDiagnostic {
+    let error = failure.error;
+    crate::document::ParseDiagnostic {
+        start_byte: error.start,
+        end_byte: error.end,
+        point_range: indexed.positions().point_range(error.byte_span()),
+        found: failure.found,
+        message,
+        expected: error.expected,
+        related_nodes: Vec::new(),
+    }
 }
 
 /// Diagnostics from outermost error (symbol-0) nodes in a converted
@@ -1078,7 +1102,10 @@ pub fn adze_document_from_streaming_parse(
 ) -> crate::document::AdzeDocument {
     adze_document_from_streaming_parse_with_schema(
         source,
-        parsed,
+        crate::glr_streaming_runtime::DispatchedParse {
+            result: parsed,
+            repaired: Vec::new(),
+        },
         language,
         grammar_name,
         crate::document::DocumentFieldSchema::Unavailable,
@@ -1090,37 +1117,64 @@ pub fn adze_document_from_streaming_parse(
 #[cfg(all(feature = "glr", feature = "pure-rust"))]
 fn adze_document_from_streaming_parse_with_schema(
     source: &str,
-    parsed: crate::glr_streaming_runtime::StreamingGlrParseResult,
+    parsed: crate::glr_streaming_runtime::DispatchedParse,
     language: &'static crate::pure_parser::TSLanguage,
     grammar_name: &str,
     field_schema: crate::document::DocumentFieldSchema,
     grammar: &adze_ir::Grammar,
     parse_table: &adze_glr_core::ParseTable,
 ) -> crate::document::AdzeDocument {
+    let crate::glr_streaming_runtime::DispatchedParse {
+        result: parsed,
+        repaired,
+    } = parsed;
     let root = wrap_root_in_start_symbol(
         convert_subtree_to_document_node(&parsed.root, language, parse_table, grammar),
         document_start_symbol(language, parse_table),
         source.len(),
     );
     let ambiguities = parsed.ambiguities.into_iter().collect::<Vec<_>>();
-    let missing = missing_token_names_for_subtree(&parsed.root, language);
-    let mut aligned = parse_table.clone();
-    align_true_glr_parse_table_to_language_symbols(language, &mut aligned);
-    let initial = initial_state_expected_names(language, &aligned);
-    let mut doc_leaves: Vec<(u16, usize, usize)> = Vec::new();
-    collect_leaf_terminals_for_subtree(&parsed.root, language, &mut doc_leaves);
-    let failure_expected =
-        failure_expected_for_document_root(&root, language, &aligned, &doc_leaves);
     let indexed = IndexedSource::new(source);
-    let diagnostics = recovery_diagnostics_for_document_root_with_missing(
-        &root,
-        &indexed,
-        &missing,
-        &doc_leaves,
-        &initial,
-        &failure_expected,
-        trailing_separator(source.as_bytes(), &missing, &doc_leaves, &aligned),
-    );
+    let diagnostics = if repaired.is_empty() {
+        let missing = missing_token_names_for_subtree(&parsed.root, language);
+        let mut aligned = parse_table.clone();
+        align_true_glr_parse_table_to_language_symbols(language, &mut aligned);
+        let initial = initial_state_expected_names(language, &aligned);
+        let mut doc_leaves: Vec<(u16, usize, usize)> = Vec::new();
+        collect_leaf_terminals_for_subtree(&parsed.root, language, &mut doc_leaves);
+        let failure_expected =
+            failure_expected_for_document_root(&root, language, &aligned, &doc_leaves);
+        recovery_diagnostics_for_document_root_with_missing(
+            &root,
+            &indexed,
+            &missing,
+            &doc_leaves,
+            &initial,
+            &failure_expected,
+            trailing_separator(source.as_bytes(), &missing, &doc_leaves, &aligned),
+        )
+    } else {
+        // The driver recorded each mistake where it met it, with everything
+        // that was valid there. The tree shows only the chosen repairs.
+        repaired
+            .into_iter()
+            .map(|failure| {
+                // The end of input has no text to quote or place.
+                let message = match failure.error.reason {
+                    crate::errors::ParseErrorReason::UnexpectedEof => {
+                        failure.error.reason.to_string()
+                    }
+                    // Other mistakes read as in the deterministic parser.
+                    _ => {
+                        let found = failure.found.clone().unwrap_or_default();
+                        let expected = failure.error.expected.clone();
+                        crate::diagnostic_format::unexpected_token_message(found, expected)
+                    }
+                };
+                streaming_diagnostic(&indexed, failure, message)
+            })
+            .collect()
+    };
     let error_count = diagnostics.len();
 
     crate::document::AdzeDocument::from_parse_result_with_diagnostics_and_ambiguities(
@@ -1942,9 +1996,22 @@ fn parse_with_true_glr_runtime<T: Extract<T>>(
         &parse_table.grammar,
         dispatch,
     )
-    .map_err(|failure| vec![failure.error])?;
+    .map_err(|failures| {
+        failures
+            .into_iter()
+            .map(|failure| failure.error)
+            .collect::<Vec<_>>()
+    })?;
+    if !parsed.repaired.is_empty() {
+        // Repaired syntax rejects before extraction (#898/#1030).
+        return Err(parsed
+            .repaired
+            .into_iter()
+            .map(|failure| failure.error)
+            .collect());
+    }
     let source = input.as_bytes();
-    let parsed_node = convert_subtree_to_pure(&parsed.root, language, input);
+    let parsed_node = convert_subtree_to_pure(&parsed.result.root, language, input);
     finish_typed_extract_from_parsed_node(
         parsed_node,
         source,

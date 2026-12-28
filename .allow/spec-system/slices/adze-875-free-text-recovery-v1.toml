@@ -9,9 +9,9 @@ non_goals = ["No change to which tokens a state reads, no bound on delimited tok
 return_conditions = ["Recheck the free text and JavaScript controls when lexer modes, token naming or the proof a repair needs changes."]
 owned_seams = [
     "grammars/javascript/tests/recovery.rs",
-    "runtime/src/pure_parser/recovery.rs",
 ]
 shared_seams = [
+    "runtime/src/pure_parser/recovery.rs",
     "docs/reference/diagnostics-and-recovery.md",
     "example/src/statements.rs",
     "runtime/tests/syntax_error_recovery.rs",

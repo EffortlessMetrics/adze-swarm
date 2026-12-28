@@ -524,8 +524,13 @@ fn test_nul_and_utf8_boundaries_are_exact() {
             ParseOutcome::Failed,
             &[(0, 2, "١"), (2, 2, "end of input")],
         ),
-        ("cnf", "\x00", ParseOutcome::Failed, &[(0, 1, "\0")]),
-        ("cnf", "7 + é", ParseOutcome::Failed, &[(4, 6, "é")]),
+        (
+            "cnf",
+            "\x00",
+            ParseOutcome::Failed,
+            &[(0, 1, "\0"), (1, 1, "end of input")],
+        ),
+        ("cnf", "7 + é", ParseOutcome::Recovered, &[(4, 6, "é")]),
     ];
 
     for &(grammar, source, want_outcome, want_diagnostics) in facts {

@@ -932,7 +932,7 @@ fn generated_parser_multi_error_diagnostics_are_not_duplicated() {
         },
         #[cfg(feature = "glr")]
         Case {
-            label: "ambiguous CSV row stops at the first separator",
+            label: "ambiguous CSV row repeated separators",
             source: ", ,",
             clean_source: "alpha, beta",
             parse: |source| adze_example::csv_list::streaming::parse(source).map(|_| ()),
@@ -970,17 +970,11 @@ fn generated_parser_multi_error_diagnostics_are_not_duplicated() {
             Err(errors) => errors,
         };
         match route {
-            EngineDispatch::DeterministicLr => assert!(
+            EngineDispatch::DeterministicLr | EngineDispatch::StreamingGlr => assert!(
                 errors.len() > 1,
                 "{} should exercise a multi-error diagnostic vector, got {:?}",
                 case.label,
                 errors
-            ),
-            EngineDispatch::StreamingGlr => assert_eq!(
-                errors.len(),
-                1,
-                "{} stops at the first native lexer stall",
-                case.label
             ),
             other => panic!("{} unexpected route {other:?}", case.label),
         }
@@ -1008,12 +1002,13 @@ fn generated_parser_multi_error_diagnostics_are_not_duplicated() {
         }
 
         let document = (case.document)(case.source).expect("bad syntax yields a document");
-        // The deterministic parser keeps what it read between the mistakes.
-        let outcome = match route {
-            EngineDispatch::DeterministicLr => ParseOutcome::Recovered,
-            _ => ParseOutcome::Failed,
-        };
-        assert_eq!(document.outcome(), outcome, "{}", case.label);
+        // Both parsers keep what they read between the mistakes.
+        assert_eq!(
+            document.outcome(),
+            ParseOutcome::Recovered,
+            "{}",
+            case.label
+        );
         assert_eq!(document.diagnostics().len(), errors.len(), "{}", case.label);
         // Check the exact initial cause. Later delimiter/EOF presentation
         // equivalence is a separate #875 requirement, not proved by this test.

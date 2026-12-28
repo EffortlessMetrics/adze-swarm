@@ -163,10 +163,8 @@ fn streaming_document_json_blocks_open_extraction_before_conversion() {
                     if text == &format!("{found}; expected one of: number"))
                 );
                 (
-                    ParseOutcome::Failed,
-                    format!(
-                        "unexpected token {found:?}, expected one of: number at bytes {span:?}"
-                    ),
+                    ParseOutcome::Recovered,
+                    format!("{found}; expected one of: number"),
                 )
             }
         };
@@ -538,7 +536,7 @@ fn native_failure_facts_1030_syntax_failure_keeps_native_authority() {
             expected: &["/[-+*/]/", "end of input"],
             unexpected_eof: false,
             found: "43",
-            outcome: ParseOutcome::Failed,
+            outcome: ParseOutcome::Recovered,
         },
         Case {
             label: "invalid token after operator",
@@ -547,7 +545,7 @@ fn native_failure_facts_1030_syntax_failure_keeps_native_authority() {
             expected: &["number"],
             unexpected_eof: false,
             found: "@",
-            outcome: ParseOutcome::Failed,
+            outcome: ParseOutcome::Recovered,
         },
     ];
 
