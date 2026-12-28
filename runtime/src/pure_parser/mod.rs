@@ -222,9 +222,20 @@ pub struct TSRule {
 }
 
 /// Value of [`TSRule::_pad`] in a parser generated from a Tree-sitter grammar.
-/// Its unranked readings follow Tree-sitter's order.
 #[cfg(all(feature = "glr", feature = "pure-rust"))]
-pub(crate) const TREE_SITTER_ORDER: u8 = 1;
+const TREE_SITTER_ORDER: u8 = 1;
+
+#[cfg(all(feature = "glr", feature = "pure-rust"))]
+impl TSLanguage {
+    /// Whether the parser was generated from a Tree-sitter grammar. Where Adze
+    /// and Tree-sitter choose differently, such a parser follows Tree-sitter.
+    pub(crate) fn is_imported(&self) -> bool {
+        // SAFETY: `rules` has `rule_count` entries, so at least one.
+        !self.rules.is_null()
+            && self.rule_count > 0
+            && unsafe { (*self.rules)._pad } == TREE_SITTER_ORDER
+    }
+}
 
 /// Friendly name for [`TSRule`]; both names denote the same type.
 pub type Rule = TSRule;

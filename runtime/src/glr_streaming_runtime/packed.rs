@@ -91,19 +91,14 @@ pub(super) fn closer_reason(
 /// For each state, the first one that Tree-sitter would not tell apart.
 /// `None` unless the grammar was imported from Tree-sitter.
 fn primary_states(language: &TSLanguage, table: &ParseTable) -> Option<&'static [u16]> {
-    if language.rules.is_null()
-        || language.rule_count == 0
+    if !language.is_imported()
         || language.primary_state_ids.is_null()
         || usize::try_from(language.state_count) != Ok(table.state_count)
     {
         return None;
     }
-    // SAFETY: `rules` has `rule_count` entries, so at least one.
-    let imported = unsafe { (*language.rules)._pad } == TREE_SITTER_ORDER;
     // SAFETY: a generated language has one primary state per state.
-    imported.then(|| unsafe {
-        std::slice::from_raw_parts(language.primary_state_ids, table.state_count)
-    })
+    Some(unsafe { std::slice::from_raw_parts(language.primary_state_ids, table.state_count) })
 }
 
 fn skipped(forest: &Forest, id: u32) -> bool {
