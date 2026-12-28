@@ -27,6 +27,16 @@ pub struct LexicalMetadata {
 #[doc(hidden)]
 pub const AFTER_SEPARATOR: u16 = 1 << 15;
 
+/// The [`LexicalMetadata::lexical_priority`] of whitespace that an imported
+/// grammar skips without giving it a name. It yields to every token that matches
+/// at the same position, unless the grammar gives that token a lower precedence
+/// than zero. Such a token wins only by being longer than the whitespace.
+///
+/// An extra with this priority is a separator: an external scanner that declined
+/// the position in front of it is not asked again behind it, as in Tree-sitter.
+#[doc(hidden)]
+pub const SEPARATOR_PRIORITY: i16 = -320;
+
 /// Structured error when a token pattern is outside the supported 0.10 subset.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LexicalPatternError {

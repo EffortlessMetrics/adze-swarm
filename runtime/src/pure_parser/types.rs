@@ -62,6 +62,9 @@ pub(super) struct ExternalState {
     pub(super) oversized: bool,
     /// State to commit if the current token is shifted.
     pub(super) pending: Option<Vec<u8>>,
+    /// Where the last skipped separator ended. The scanner declined the
+    /// position in front of it and is not asked again there.
+    pub(super) declined: Option<usize>,
 }
 
 impl ExternalState {

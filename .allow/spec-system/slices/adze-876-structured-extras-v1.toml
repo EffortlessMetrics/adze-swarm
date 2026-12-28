@@ -1,0 +1,66 @@
+schema_version = "2.0"
+id = "adze.slice.876.structured-extras.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0010#shared-language-schema"
+change_class = "behavior_change"
+claim_boundary = "An imported grammar may have extras that consist of several tokens. Both engines attach the same node as Tree-sitter, with its fields and its external tokens. A named token that can match nothing keeps its node. A token that is preferred to the word token is preferred to every keyword, a keyword starts with a letter, and a hidden rule for one literal keeps its anonymous child. Whitespace that a token of low precedence could begin with goes to a preferred token behind it. An unnamed external token is the token that the rules use. The external scanner is not asked again after an extra that no rule names. Mutually recursive hidden rules resolve their fields once."
+non_goals = ["No order for equal readings, larger state spaces, reserved word sets or support tier changes. An extra that starts with a token which the grammar also uses elsewhere is an error."]
+return_conditions = ["Rerun the upstream comparison when changing extras, scanner calls, keyword selection or the augmented start rule."]
+owned_seams = [
+    "runtime/src/pure_parser/extra.rs",
+    "tool/tests/fixtures/upstream_grammar_import/comments.c",
+    "tool/tests/fixtures/upstream_grammar_import/comments.js",
+    "tool/tests/fixtures/upstream_grammar_import/spaces.js",
+]
+shared_seams = [
+    "book/src/advanced/external-scanners.md",
+    "docs/reference/tree-sitter-compatibility.md",
+    "docs/status/api-snapshot/release-index.json",
+    "glr-core/src/automaton/augmentation.rs",
+    "glr-core/src/automaton/mod.rs",
+    "glr-core/src/automaton/steps.rs",
+    "glr-core/src/parse_table.rs",
+    "glr-core/tests/step_precedence.rs",
+    "ir/src/lexical.rs",
+    "ir/src/lib.rs",
+    "policy/release-api.toml",
+    "runtime/src/glr_streaming_external_scanner.rs",
+    "runtime/src/glr_streaming_internal_lexer.rs",
+    "runtime/src/glr_streaming_runtime.rs",
+    "runtime/src/glr_streaming_runtime/extras.rs",
+    "runtime/src/lex/native_callback.rs",
+    "runtime/src/pure_parser/mod.rs",
+    "runtime/src/pure_parser/types.rs",
+    "tablegen/src/abi.rs",
+    "tablegen/src/abi_builder/productions.rs",
+    "tablegen/src/abi_builder/symbols.rs",
+    "tablegen/src/field_schema/walk.rs",
+    "tablegen/src/lexer_gen.rs",
+    "tablegen/src/lexer_gen/interference.rs",
+    "tablegen/src/lexical_abi.rs",
+    "tool/src/grammar_js/flatten.rs",
+    "tool/tests/fixtures/upstream_grammar_import/build.rs",
+    "tool/tests/fixtures/upstream_grammar_import/lib.rs",
+    "tool/tests/fixtures/upstream_grammar_import/trivia.js",
+    "tool/tests/grammar_js_evaluation.rs",
+    "tool/tests/upstream_grammar_import.rs",
+]
+forbidden_seams = ["macro/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#shared-language-schema"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#generated-lexer-selection"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

@@ -393,8 +393,8 @@ fn an_import_reports_what_it_cannot_represent() {
         ),
         (
             "extras: $ => [$.b],",
-            "a: $ => same('a'), b: $ => seq('x', $.a)",
-            "extra 'b' must be a token",
+            "a: $ => seq('x', same('a')), b: $ => seq('x', 'y')",
+            "another rule also uses the token that it begins with",
         ),
         ("", r"a: $ => same(/a\b/)", "word boundaries"),
         ("", "a: $ => prec(70000, same('a'))", "out of range"),
@@ -406,7 +406,8 @@ fn an_import_reports_what_it_cannot_represent() {
         // This number stands for a named level inside the importer.
         ("", "a: $ => prec.left(1048576, same('a'))", "out of range"),
     ] {
-        let error = format!("{:#}", import(&grammar(members, rules)).unwrap_err());
+        let result = import(&grammar(members, rules)).map(|_| ());
+        let error = format!("{:#}", result.expect_err(rules));
         assert!(error.contains(expected), "{rules}: {error}");
     }
 }

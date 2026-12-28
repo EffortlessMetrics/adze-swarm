@@ -1,5 +1,5 @@
 use super::AbiLanguageBuilder;
-use adze_ir::SymbolId;
+use adze_ir::{SymbolId, TokenPattern};
 use proc_macro2::TokenStream;
 use quote::quote;
 
@@ -27,8 +27,20 @@ impl<'a> AbiLanguageBuilder<'a> {
                     // EOF symbol
                     "end".to_string()
                 } else if let Some(token) = self.grammar.tokens.get(symbol_id) {
-                    // Terminal symbol
-                    token.name.clone()
+                    // Quotes keep a literal such as `_` apart from the
+                    // names of hidden rules. They are not part of its kind,
+                    // unless another token has the bare name.
+                    let used = |name| self.grammar.tokens.values().any(|t| t.name == name);
+                    match &token.pattern {
+                        TokenPattern::String(text)
+                            if text.starts_with('_')
+                                && token.name == format!("\"{text}\"")
+                                && !used(text.as_str()) =>
+                        {
+                            text.clone()
+                        }
+                        _ => token.name.clone(),
+                    }
                 } else if let Some(external) = self
                     .grammar
                     .externals

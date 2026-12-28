@@ -292,24 +292,28 @@ range and anonymous token agrees.
 | Grammar | Generates | Equal trees | What differs |
 | --- | --- | --- | --- |
 | JSON | yes | 293 of 294 valid files | The root covers the whole file, also a line break in front of the first token. |
-| Go | yes | 145 of 147 files | Empty raw strings have no content node. One tie in dynamic precedence selects another parse. |
-| JavaScript | yes | 120 of 120 files | Nothing in this sample. |
-| Python | yes | 119 of 120 files | The literal `_` keeps quotes in its node kind, and two comments before a closing block are missing. |
+| Go | yes | 112 of 119 valid files | Equal readings: some long parameter lists and type conversions. |
+| JavaScript | yes | 119 of 120 files | Equal readings: `await (x)` becomes a call. |
+| Python | yes | 120 of 120 files | Nothing in this sample. |
+| PHP | yes | 109 of 109 files | Nothing in this sample. |
+| YAML | yes | 108 of 108 files | Nothing in this sample. |
+| Lua | yes | 119 of 120 files | A comment line that starts with `----=`. |
 | Java | yes | 120 of 120 files | Nothing in this sample. |
+| Rust | yes | 117 of 117 files | Nothing in this sample. |
 | C | yes | 42 of 47 valid files | Three choose a cast over a call in `(a)(b)`. Two end a preprocessor line before the empty line after it. |
 | TOML | yes | 119 of 119 valid files | Nothing in this sample. |
 | CSS | yes | 104 of 107 files | The start of the root, as for JSON. |
 | HTML | yes | 102 of 109 valid files | The start of the root, as for JSON. |
-| Lua, Rust, C#, PHP | no | | A comment in `extras` consists of several tokens. |
-| Ruby | no | | `extras` as above, and a token that can match nothing. |
-| Bash | no | | It has more than 32,767 parser states, the most that a parse table can shift to. |
-| C++, TypeScript | no | | They need more than 65,534 parser states before equal states merge. |
-| YAML | no | | Reading its field names takes minutes, because its rules refer to each other in many ways. |
+| Bash, C++, C#, Ruby, TypeScript | no | | They need more than 32,767 parser states, the most that a parse table can shift to. |
 
-The generated Java and C parsers are large. `rustc` needs over a minute for each.
+"Equal readings" are two parses of a declared conflict that no precedence decides.
+Tree-sitter keeps the one it finds last. Adze has its own order.
+
+The generated Java, C, PHP and Rust parsers are large. `rustc` needs over a minute for
+each.
 
 `cargo test --locked -p adze-tool --test upstream_grammar_import` repeats the
-comparison for JSON and for two grammars that combine the features below. Add
+comparison for JSON and for grammars that combine the features below. Add
 `-- --ignored` to compare Go, which downloads the published grammar.
 
 - The evaluator covers the subset of JavaScript that grammars use: constants,
@@ -339,6 +343,18 @@ comparison for JSON and for two grammars that combine the features below. Add
   uses first. Whitespace yields to tokens, except those below precedence zero.
   At `prec(-1)` the longer of a token and whitespace wins, as in Tree-sitter.
   Below that, adze skips the whitespace first even if the token is longer.
+  A token that wins against the `word` token also wins against keywords.
+- A token below precedence zero may begin with whitespace, such as the text of a
+  string. If a token of higher precedence follows that whitespace, it wins and
+  its node includes the whitespace, as in Tree-sitter.
+- A rule in `extras` may consist of several tokens. Its node has the children and
+  fields that Tree-sitter gives it. The GLR driver reads such a comment as one
+  token and builds its node afterwards. In Tree-sitter such a comment can begin
+  between two tokens of another one even if the next token may be empty. In
+  adze the outer comment ends there.
+- A named token that can match nothing has a node also when it is empty.
+- The external scanner is not called again after text that a pattern in `extras`
+  matched, such as whitespace. It is called again after a named comment.
 - `build_parser_from_grammar_json` builds the same parser from the
   `grammar.json` that `tree-sitter generate` writes.
 - A newline written as the string `'\n'` ends at the first line break. The

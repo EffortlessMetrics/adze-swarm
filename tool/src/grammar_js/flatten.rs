@@ -34,10 +34,6 @@ const MAX_STEPS: usize = u8::MAX as usize;
 const MAX_EXPANSIONS: usize = 1 << 20;
 /// Bytes of a pattern that can match nothing.
 const MAX_NULLABLE_PATTERN: usize = 512;
-/// Whitespace yields to every token that matches at the same position, unless
-/// the grammar gives that token a lower precedence than zero. Such a token
-/// wins only by being longer than the whitespace, or line continuation.
-const SEPARATOR_PRIORITY: i16 = -LEXICAL_PRECEDENCE_STEP - LEXICAL_PRECEDENCE_STEP / 4;
 
 /// One child of a production.
 #[derive(Debug, Clone, PartialEq)]
@@ -89,6 +85,8 @@ struct Lowering<'a> {
     tokens: HashMap<String, SymbolId>,
     /// Tokens whose declared pattern also matches nothing at all.
     nullable: IndexSet<SymbolId>,
+    /// The rule that adds an empty node to such a token.
+    emptiable: HashMap<SymbolId, SymbolId>,
     fields: IndexMap<String, FieldId>,
     repeats: HashMap<String, SymbolId>,
     pending: Vec<(SymbolId, JsRule)>,
@@ -206,6 +204,7 @@ impl<'a> Lowering<'a> {
             lexical: HashMap::new(),
             tokens: HashMap::new(),
             nullable: IndexSet::new(),
+            emptiable: HashMap::new(),
             fields: IndexMap::new(),
             repeats: HashMap::new(),
             pending: Vec::new(),
@@ -225,15 +224,14 @@ impl Lowering<'_> {
             count_tokens(body, &mut uses)?;
         }
         for (name, body) in &self.source.rules {
-            let sole_token = name != start && is_token(body) && {
-                uses.get(&token_key(body)?).copied() == Some(1)
-            };
-            let compound_extra = self.compound_extra(name, body);
-            ensure!(
-                !(compound_extra && self.inline.contains(name)),
-                "inline rule '{name}' cannot also be an extra"
-            );
-            if sole_token || compound_extra {
+            // A hidden name says nothing about fixed text, so Tree-sitter keeps
+            // the text as an anonymous node below the rule. An alias of the
+            // rule shows it.
+            let sole_token = name != start
+                && is_token(body)
+                && !(name.starts_with('_') && is_literal(body))
+                && uses.get(&token_key(body)?).copied() == Some(1);
+            if sole_token {
                 ensure!(
                     !self.inline.contains(name),
                     "cannot inline '{name}' because it is a token"
@@ -279,10 +277,12 @@ impl Lowering<'_> {
             );
             // The scanner and the lexer can offer the same token. The scanner
             // goes first, and the lexer covers what it declines.
-            let literal = token_key(&JsRule::String {
-                value: name.clone(),
-            })?;
-            let internal = self.lexical.get(name).or_else(|| self.tokens.get(&literal));
+            // An unnamed one is listed by its text or its pattern.
+            let value = || name.clone();
+            let text = token_key(&JsRule::String { value: value() })?;
+            let pattern = token_key(&JsRule::Pattern { value: value() })?;
+            let unnamed = || self.tokens.get(&text).or_else(|| self.tokens.get(&pattern));
+            let internal = self.lexical.get(name).or_else(unnamed);
             let id = match internal.copied() {
                 Some(id) => id,
                 None => self.symbol()?,
@@ -310,17 +310,6 @@ impl Lowering<'_> {
         self.grammar.fields = self.fields.drain(..).map(|(name, id)| (id, name)).collect();
         self.grammar.refresh_production_ids()?;
         Ok(())
-    }
-
-    /// Whether an extra spells out one comment without `token(...)`. The lexer
-    /// skips an extra whole, so its parts are not separate nodes.
-    fn compound_extra(&self, name: &str, body: &JsRule) -> bool {
-        let declared = self
-            .source
-            .extras
-            .iter()
-            .any(|extra| matches!(extra, JsRule::Symbol { name: used } if used == name));
-        declared && !is_token(body) && is_text(body)
     }
 
     fn symbol(&mut self) -> Result<SymbolId> {
@@ -352,10 +341,6 @@ impl Lowering<'_> {
         } else {
             self.absorb_blank_lines(pattern)
         };
-        ensure!(
-            name.is_none() || !nullable,
-            "{label} can match nothing. Make the rule optional where it is used"
-        );
         let literal = matches!(pattern, TokenPattern::String(_));
         // Tree-sitter settles a tie between two matches of the same length in
         // this order: an immediate literal, a literal, an immediate pattern
@@ -722,7 +707,7 @@ impl Lowering<'_> {
                 } else {
                     bail!("Symbol '{name}' referenced in '{owner}' not found");
                 };
-                Ok(vec![single(symbol, context)])
+                self.token_or_nothing(symbol, Some(name), context)
             }
             JsRule::String { value } if value.is_empty() => Ok(vec![Production::default()]),
             JsRule::String { .. }
@@ -732,13 +717,44 @@ impl Lowering<'_> {
                 let id = self
                     .token(rule, None)
                     .with_context(|| format!("in rule '{owner}'"))?;
-                let mut all = vec![single(Symbol::Terminal(id), context)];
-                if self.nullable.contains(&id) {
-                    all.push(Production::default());
-                }
-                Ok(all)
+                self.token_or_nothing(Symbol::Terminal(id), None, context)
             }
         }
+    }
+
+    /// The generated lexer returns no empty tokens, so the grammar allows for
+    /// their absence. A token with a kind of its own leaves an empty node.
+    fn token_or_nothing(
+        &mut self,
+        symbol: Symbol,
+        name: Option<&str>,
+        context: &Annotations,
+    ) -> Result<Vec<Production>> {
+        let id = match symbol {
+            Symbol::Terminal(id) if self.nullable.contains(&id) => id,
+            _ => return Ok(vec![single(symbol, context)]),
+        };
+        let name = name.filter(|name| !name.starts_with('_'));
+        if name.is_none() && context.alias.is_none() {
+            return Ok(vec![single(symbol, context), Production::default()]);
+        }
+        let rule = match self.emptiable.get(&id) {
+            Some(&rule) => rule,
+            None => {
+                let rule = self.symbol()?;
+                self.emptiable.insert(id, rule);
+                // The rule takes the name, and hides the token inside it.
+                if let Some(token) = self.grammar.tokens.get_mut(&id) {
+                    token.name = format!("_text_{}", rule.0);
+                }
+                let name = name.map_or_else(|| format!("_node_{}", rule.0), str::to_owned);
+                self.grammar.rule_names.insert(rule, name.clone());
+                let text = single(symbol, &Annotations::default());
+                self.emit(rule, &name, vec![text, Production::default()])?;
+                rule
+            }
+        };
+        Ok(vec![single(Symbol::NonTerminal(rule), context)])
     }
 
     /// Read the annotations written directly around one expression. They form
@@ -882,16 +898,115 @@ impl Lowering<'_> {
         Ok(())
     }
 
+    /// Skip an extra that has parts, such as Rust's comments. The parser
+    /// recognizes one by its first token, and then parses `extra` from there.
+    fn structured_extra(&mut self, extra: SymbolId) -> Result<()> {
+        let mut inside = IndexSet::from([extra]);
+        let mut openings = IndexSet::new();
+        let mut next = 0;
+        while let Some(&rule) = inside.get_index(next) {
+            next += 1;
+            for alternative in self.grammar.rules.get(&rule).into_iter().flatten() {
+                match alternative.rhs.first() {
+                    Some(Symbol::NonTerminal(first)) => {
+                        inside.insert(*first);
+                    }
+                    Some(Symbol::Terminal(id) | Symbol::External(id)) => {
+                        openings.insert(*id);
+                    }
+                    _ => bail!("it must begin with a token"),
+                }
+            }
+        }
+        // Elsewhere the opening token would leave no way to tell them apart.
+        let mut within = IndexSet::from([extra]);
+        let mut next = 0;
+        while let Some(&rule) = within.get_index(next) {
+            next += 1;
+            for alternative in self.grammar.rules.get(&rule).into_iter().flatten() {
+                within.extend(alternative.rhs.iter().filter_map(|child| match child {
+                    Symbol::NonTerminal(id) => Some(*id),
+                    _ => None,
+                }));
+            }
+        }
+        for opening in openings {
+            let used = self.grammar.all_rules().any(|rule| {
+                !within.contains(&rule.lhs)
+                    && rule.rhs.iter().any(|child| {
+                        matches!(child, Symbol::Terminal(id) | Symbol::External(id) if *id == opening)
+                    })
+            });
+            ensure!(
+                !used,
+                "another rule also uses the token that it begins with"
+            );
+            let scanned = self
+                .grammar
+                .externals
+                .iter()
+                .any(|e| e.symbol_id == opening);
+            let id = if scanned {
+                opening
+            } else {
+                // Inside the extra this token is an ordinary child, so a
+                // hidden copy of it stands for the whole extra.
+                let mut token = self
+                    .grammar
+                    .tokens
+                    .get(&opening)
+                    .cloned()
+                    .context("it must begin with a token")?;
+                let metadata = self.grammar.lexical_metadata_for(opening);
+                let id = self.symbol()?;
+                token.name = format!("_extra_{}", id.0);
+                self.grammar.tokens.insert(id, token);
+                self.grammar.set_lexical_metadata(id, metadata);
+                id
+            };
+            self.steps.structured_extras.push((id, extra));
+            self.grammar.extras.push(id);
+        }
+        Ok(())
+    }
+
+    /// Tree-sitter reads a keyword as the word token first. A token that is
+    /// preferred to the word is therefore preferred to every keyword, however
+    /// early or literal the keyword is. PHP reads `true` that way.
+    fn rank_keywords(&mut self, word: SymbolId) {
+        let step = LEXICAL_PRECEDENCE_STEP;
+        // A tie moves the priority by less than half a step.
+        let level = |priority: i16| (priority + step / 2).div_euclid(step) * step;
+        let keywords = adze_tablegen::lexer_gen::keywords(&self.grammar, word);
+        let declared = self.grammar.lexical_metadata_for(word).lexical_priority;
+        let ids: Vec<_> = self.grammar.tokens.keys().copied().collect();
+        for id in ids {
+            let mut metadata = self.grammar.lexical_metadata_for(id);
+            let priority = metadata.lexical_priority;
+            // Leave room between two ranks for the keywords.
+            let spread = |priority: i16| level(priority) + (priority - level(priority)) * 4;
+            metadata.lexical_priority = if keywords.contains(&id) {
+                spread(declared) + 1
+            } else {
+                spread(priority) + 2 * i16::from(priority == declared && id < word)
+            };
+            if metadata != LexicalMetadata::default() {
+                self.grammar.set_lexical_metadata(id, metadata);
+            }
+        }
+    }
+
     fn roles(&mut self) -> Result<()> {
         if let Some(word) = &self.source.word {
             let id = self.lexical.get(word).copied().with_context(|| {
                 format!("word rule '{word}' must be a token that no other rule repeats")
             })?;
             self.grammar.word_token = Some(id);
+            self.rank_keywords(id);
         }
         let separator = || LexicalMetadata {
             immediate: false,
-            lexical_priority: SEPARATOR_PRIORITY,
+            lexical_priority: adze_ir::SEPARATOR_PRIORITY,
         };
         let required: HashSet<SymbolId> = self
             .grammar
@@ -903,6 +1018,13 @@ impl Lowering<'_> {
             })
             .collect();
         for extra in &self.source.extras {
+            if let JsRule::Symbol { name } = extra
+                && let Some(&rule) = self.rules.get(name)
+            {
+                self.structured_extra(rule)
+                    .with_context(|| format!("invalid extra '{name}'"))?;
+                continue;
+            }
             let mut id = match extra {
                 JsRule::Symbol { name } => self
                     .lexical
@@ -1174,6 +1296,18 @@ fn children(rule: &JsRule) -> &[JsRule] {
 #[cfg(test)]
 mod tests {
     use crate::grammar_js::{evaluate_grammar_js, import_grammar_json};
+
+    #[test]
+    fn test_unnamed_external_tokens_are_the_tokens_of_the_rules() {
+        let source = r"module.exports = grammar({ name: 't',
+            externals: $ => [/\n/, '}', $.other],
+            rules: { a: $ => seq('{', '}', /\n/, $.other) } });";
+        let flat = import_grammar_json(evaluate_grammar_js(source).unwrap()).unwrap();
+        let internal = |id| flat.grammar.tokens.contains_key(id);
+        let externals = flat.grammar.externals.iter();
+        let found: Vec<_> = externals.map(|token| internal(&token.symbol_id)).collect();
+        assert_eq!(found, [true, true, false]);
+    }
 
     #[test]
     fn test_the_outer_of_two_equal_dynamic_levels_counts() {

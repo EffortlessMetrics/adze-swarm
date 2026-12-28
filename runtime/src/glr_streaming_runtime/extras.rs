@@ -5,9 +5,13 @@
 //! the same nodes: an extra belongs to the innermost node that has children
 //! on both sides of it, and an extra at either end of the input to the root.
 
-use crate::pure_parser::TSLanguage;
-use crate::subtree::{ChildEdge, Subtree, SubtreeNode};
+use crate::external_scanner::generated::LanguageScanner;
+use crate::glr_streaming_internal_lexer::is_extra_symbol;
+use crate::pure_parser::extra::{ExtraParser, Opening};
+use crate::pure_parser::{self, TSLanguage};
+use crate::subtree::{ChildEdge, EdgeAlias, FIELD_NONE, Subtree, SubtreeNode};
 use adze_ir::SymbolId;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
@@ -15,9 +19,9 @@ use std::sync::Arc;
 /// Extras by start byte. Branches may lex the same bytes more than once.
 #[derive(Default)]
 pub(crate) struct SkippedExtras {
-    /// End and, for a visible extra, symbol. The hidden ones are kept because
+    /// End and, for a visible extra, node. The hidden ones are kept because
     /// they show where the next extra of the same reading starts.
-    spans: BTreeMap<usize, (usize, Option<u16>)>,
+    spans: BTreeMap<usize, (usize, Option<Arc<Subtree>>)>,
     any_visible: bool,
 }
 
@@ -29,9 +33,23 @@ impl SkippedExtras {
         // SAFETY: `symbol < symbol_count`, and the metadata array has
         // `symbol_count` entries.
         let visible = unsafe { *language.symbol_metadata.add(usize::from(symbol)) & 0x01 != 0 };
+        let (start, end) = (span.start, span.end);
+        let node = visible.then(|| {
+            let node = SubtreeNode {
+                symbol_id: SymbolId(symbol),
+                is_error: false,
+                byte_range: span,
+            };
+            Arc::new(Subtree::new(node, Vec::new()))
+        });
         self.any_visible |= visible;
-        self.spans
-            .insert(span.start, (span.end, visible.then_some(symbol)));
+        self.spans.insert(start, (end, node));
+    }
+
+    fn insert(&mut self, extra: Arc<Subtree>) {
+        let span = extra.node.byte_range.clone();
+        self.any_visible = true;
+        self.spans.insert(span.start, (span.end, Some(extra)));
     }
 
     /// The visible extras of the reading that skipped this gap. It has them end
@@ -42,21 +60,14 @@ impl SkippedExtras {
         std::iter::from_fn(move || {
             while at < gap.end {
                 // Error recovery leaves bytes that are not an extra.
-                let (&start, &(stop, symbol)) = self.spans.range(at..gap.end).next()?;
-                if stop > gap.end {
+                let (&start, (stop, extra)) = self.spans.range(at..gap.end).next()?;
+                if *stop > gap.end {
                     at = start + 1;
                     continue;
                 }
-                at = stop.max(start + 1);
-                if let Some(symbol) = symbol {
-                    return Some(ChildEdge::new_without_field(Arc::new(Subtree::new(
-                        SubtreeNode {
-                            symbol_id: SymbolId(symbol),
-                            is_error: false,
-                            byte_range: start..stop,
-                        },
-                        Vec::new(),
-                    ))));
+                at = (*stop).max(start + 1);
+                if let Some(extra) = extra {
+                    return Some(ChildEdge::new_without_field(Arc::clone(extra)));
                 }
             }
             None
@@ -134,13 +145,203 @@ fn has_token(language: &TSLanguage, tree: &Subtree) -> bool {
     false
 }
 
+struct LexedExtra {
+    opening: Opening,
+    end: usize,
+    /// States of the scanner before and after it.
+    before: Option<Vec<u8>>,
+    after: Option<Vec<u8>>,
+}
+
+/// The extras of one parse, shared by the lexer and the external scanner.
+pub(crate) struct ExtraReader {
+    language: &'static TSLanguage,
+    parser: RefCell<ExtraParser>,
+    /// State from which the scanner last began a scan.
+    scanner: RefCell<Option<Vec<u8>>>,
+    /// The last extra with parts that the lexer found.
+    latest: RefCell<Option<LexedExtra>>,
+    skipped: RefCell<SkippedExtras>,
+}
+
+impl ExtraReader {
+    pub(super) fn new(language: &'static TSLanguage) -> Self {
+        Self {
+            language,
+            parser: RefCell::new(ExtraParser::new(language)),
+            scanner: RefCell::default(),
+            latest: RefCell::default(),
+            skipped: RefCell::default(),
+        }
+    }
+
+    /// Whether `symbol` opens an extra with parts.
+    pub(super) fn opens(&self, symbol: u16) -> bool {
+        self.parser.borrow().opens(symbol)
+    }
+
+    pub(super) fn into_skipped(self) -> SkippedExtras {
+        self.skipped.into_inner()
+    }
+
+    /// Note the state that the next scan starts from.
+    pub(crate) fn restored(&self, scanner: &[u8]) {
+        *self.scanner.borrow_mut() = Some(scanner.to_vec());
+    }
+
+    /// Record the extra that begins with a token of the lexer, and return
+    /// where it ends. `None` means that the text is no complete extra.
+    pub(super) fn lexed(&self, input: &str, symbol: u16, range: Range<usize>) -> Option<usize> {
+        if !self.opens(symbol) {
+            let end = range.end;
+            self.skipped
+                .borrow_mut()
+                .record(self.language, symbol, range);
+            return Some(end);
+        }
+        let before = self.scanner.borrow().clone();
+        let mut after = before.clone();
+        let opening = Opening {
+            symbol,
+            range,
+            is_external: false,
+        };
+        let end = self.read(input, &opening, &mut after)?;
+        *self.latest.borrow_mut() = Some(LexedExtra {
+            opening,
+            end,
+            before,
+            after,
+        });
+        Some(end)
+    }
+
+    /// The state that follows `before` once a branch skips the extra at
+    /// `span`. The driver keeps scanner states for scanned tokens only, so it
+    /// asks for this one. `None` means that the state stays the same.
+    pub(crate) fn state_after(
+        &self,
+        input: &str,
+        span: Range<usize>,
+        before: &[u8],
+    ) -> Option<Vec<u8>> {
+        let latest = self.latest.borrow();
+        let extra = latest
+            .as_ref()
+            .filter(|extra| extra.opening.range.start == span.start && extra.end == span.end)?;
+        let after = if extra.before.as_deref() == Some(before) {
+            extra.after.clone()
+        } else {
+            // Another branch met the same extra in a state of its own.
+            let mut state = Some(before.to_vec());
+            self.read(input, &extra.opening, &mut state)?;
+            state
+        };
+        after.filter(|after| after != before)
+    }
+
+    /// As [`Self::lexed`], for a token that `scanner` just found. The scanner
+    /// goes on to the end of an extra with parts. Any other token ends where
+    /// it did.
+    pub(crate) fn scanned(
+        &self,
+        input: &str,
+        symbol: u16,
+        range: Range<usize>,
+        scanner: &mut LanguageScanner<'_>,
+    ) -> Option<usize> {
+        if !self.opens(symbol) {
+            let end = range.end;
+            if !range.is_empty() && is_extra_symbol(self.language, symbol) {
+                self.skipped
+                    .borrow_mut()
+                    .record(self.language, symbol, range);
+            }
+            return Some(end);
+        }
+        let mut state = Some(scanner.save().ok()?);
+        let opening = Opening {
+            symbol,
+            range,
+            is_external: true,
+        };
+        let end = self.read(input, &opening, &mut state)?;
+        scanner.restore(&state?).ok()?;
+        Some(end)
+    }
+
+    fn read(&self, input: &str, opening: &Opening, scanner: &mut Option<Vec<u8>>) -> Option<usize> {
+        let tree = self.parser.borrow_mut().parse(input, opening, scanner)?;
+        let end = tree.end_byte;
+        self.skipped.borrow_mut().insert(converted(tree));
+        Some(end)
+    }
+}
+
+/// Convert a finished node of the LR engine. Its depth follows the input, so
+/// this keeps its own stack.
+fn converted(root: pure_parser::Subtree) -> Arc<Subtree> {
+    struct Frame {
+        edge: (u16, EdgeAlias),
+        node: SubtreeNode,
+        ahead: std::vec::IntoIter<pure_parser::Subtree>,
+        done: Vec<ChildEdge>,
+    }
+    let open = |tree: pure_parser::Subtree| {
+        let alias = tree.display_alias.map(|alias| SymbolId(alias.get()));
+        Frame {
+            edge: (
+                tree.field_id.unwrap_or(FIELD_NONE),
+                alias.map_or(EdgeAlias::Resolved(None), EdgeAlias::Column),
+            ),
+            node: SubtreeNode {
+                symbol_id: SymbolId(tree.symbol),
+                is_error: tree.is_error,
+                byte_range: tree.start_byte..tree.end_byte,
+            },
+            done: Vec::with_capacity(tree.children.len()),
+            ahead: tree.children.into_iter(),
+        }
+    };
+    let mut parents = Vec::new();
+    let mut frame = open(root);
+    loop {
+        if let Some(child) = frame.ahead.next() {
+            parents.push(std::mem::replace(&mut frame, open(child)));
+            continue;
+        }
+        let subtree = Arc::new(Subtree::new_with_fields(frame.node, frame.done));
+        let Some(parent) = parents.pop() else {
+            return subtree;
+        };
+        let (field_id, alias) = frame.edge;
+        frame = parent;
+        frame.done.push(ChildEdge {
+            subtree,
+            field_id,
+            alias,
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn skipped<const N: usize>(spans: [(usize, usize, Option<u16>); N]) -> SkippedExtras {
+        let extra = |(start, end, id): (usize, usize, Option<u16>)| {
+            let node = id.map(|id| {
+                let node = SubtreeNode {
+                    symbol_id: SymbolId(id),
+                    is_error: false,
+                    byte_range: start..end,
+                };
+                Arc::new(Subtree::new(node, Vec::new()))
+            });
+            (start, (end, node))
+        };
         SkippedExtras {
-            spans: spans.map(|(start, end, id)| (start, (end, id))).into(),
+            spans: spans.map(extra).into(),
             any_visible: true,
         }
     }
