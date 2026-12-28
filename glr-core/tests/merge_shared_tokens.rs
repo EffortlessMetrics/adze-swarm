@@ -1,8 +1,9 @@
 //! Merged states must not change the token that several stacks share (#928).
+use adze_glr_core::driver::BranchExternalScanner;
 use adze_glr_core::ts_lexer::NextToken;
 use adze_glr_core::{
-    Driver, FirstFollowSets, LexMode, LexicalInterference, ParseTable, StepPrecedences,
-    build_lr1_automaton_with_steps,
+    Driver, ExternalScannerSnapshot, FirstFollowSets, LexMode, LexicalInterference, ParseTable,
+    StepPrecedences, build_lr1_automaton_with_steps,
 };
 use adze_ir::{Grammar, StateId, SymbolId, builder::GrammarBuilder};
 
@@ -43,6 +44,24 @@ fn build(grammar: &Grammar, interference: &LexicalInterference) -> ParseTable {
         .unwrap()
 }
 
+/// Returns the first external token without a width wherever it fits.
+struct Empty(SymbolId);
+impl BranchExternalScanner for Empty {
+    fn snapshot(&self) -> Option<ExternalScannerSnapshot> {
+        Some(ExternalScannerSnapshot::empty())
+    }
+    fn restore(&mut self, _: &ExternalScannerSnapshot) -> bool {
+        true
+    }
+    fn scan(&mut self, _: &str, at: usize, valid: &[bool], _: LexMode) -> Option<NextToken> {
+        valid[0].then_some(NextToken {
+            kind: self.0.0.into(),
+            start: at as u32,
+            end: at as u32,
+        })
+    }
+}
+
 /// Whether `text` parses without a repair. Each mode returns the longest
 /// token that its states accept, as a generated lexer does.
 fn accepts(grammar: &Grammar, table: &ParseTable, text: &str) -> bool {
@@ -64,8 +83,10 @@ fn accepts(grammar: &Grammar, table: &ParseTable, text: &str) -> bool {
                 end: (at + token.name.len()) as u32,
             })
     };
+    let mut externals = grammar.externals.iter();
+    let mut scanner = externals.next().map(|token| Empty(token.symbol_id));
     Driver::new(table)
-        .parse_streaming(text, lexer, None::<fn(&str, usize, &[bool], _) -> _>)
+        .parse_streaming_with_branch_scanner(text, lexer, scanner.as_mut())
         .is_ok_and(|forest| {
             let view = forest.view();
             let mut pending = view.roots().to_vec();
@@ -127,6 +148,38 @@ fn a_merged_state_does_not_take_text_after_a_split_operator() {
         assert!(accepts(&grammar, &aware, text), "{text}");
     }
     for text in ["qn>>a", "qn>>b", "pn>>b"] {
+        assert!(!accepts(&grammar, &aware, text), "{text}");
+    }
+}
+
+/// Like `grammar`, but `m` ends with a token without a width from a scanner.
+/// The stack that shifted it lexes together with one that did not move.
+#[test]
+fn a_merged_state_does_not_take_text_after_a_scanner_token() {
+    let mut builder = GrammarBuilder::new("scanned");
+    for token in ["p", "q", "n", "a", "b", "c", "bc"] {
+        builder = builder.token(token, token);
+    }
+    let grammar = builder
+        .external("e")
+        .rule("s", vec!["u", "m", "a"])
+        .rule("s", vec!["q", "m", "bc"])
+        .rule("s", vec!["v", "w", "b", "c"])
+        .rule("u", vec!["p"])
+        .rule("v", vec!["p"])
+        .rule("m", vec!["n", "e"])
+        .rule("w", vec!["n"])
+        .start("s")
+        .build();
+    let (b, bc) = (token(&grammar, "b"), token(&grammar, "bc"));
+    let unaware = build(&grammar, &LexicalInterference::new());
+    let aware = build(&grammar, &[(bc, b)].into());
+
+    assert!(!accepts(&grammar, &unaware, "pnbc"));
+    for text in ["pna", "qnbc", "pnbc"] {
+        assert!(accepts(&grammar, &aware, text), "{text}");
+    }
+    for text in ["qna", "qnb", "pnb"] {
         assert!(!accepts(&grammar, &aware, text), "{text}");
     }
 }

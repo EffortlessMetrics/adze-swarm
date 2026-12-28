@@ -55,10 +55,15 @@ fn main() {
     import(Path::new("wrapped.js"), &out);
     import(Path::new("trivia.js"), &out);
     import(Path::new("joined.js"), &out);
-    // This also compiles and links the scanner beside the grammar.
+    // These also compile and link the scanner beside the grammar.
     import(Path::new("scanned.js"), &out);
-    for name in ["trivia", "scanned"] {
-        let source = read(&format!("{name}.js"));
+    import(Path::new("readings/grammar.js"), &out);
+    for (name, path) in [
+        ("trivia", "trivia.js"),
+        ("scanned", "scanned.js"),
+        ("readings", "readings/grammar.js"),
+    ] {
+        let source = read(path);
         let document = adze_tool::grammar_js::evaluate_grammar_js(&source).unwrap();
         reference(name, &document.to_string(), &out);
     }

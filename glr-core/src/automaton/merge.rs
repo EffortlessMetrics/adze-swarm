@@ -385,9 +385,10 @@ impl<'r> Joined<'r> {
 
 /// What the lexer allows, by action column.
 ///
-/// The active stacks share a token unless one reads a shorter operator (#928),
-/// and the lexer runs right after they shifted one. So the states that lex
-/// together were all entered by the same token, or by operators that end alike.
+/// The active stacks share a token unless one reads a shorter operator or a
+/// token from an external scanner (#928), and the lexer runs right after they
+/// shifted one. So the states that lex together were all entered by the same
+/// token, by operators that end alike, or some by a scanner token.
 /// A token that would beat one accepted in any of those states has to stay out
 /// of all of them.
 struct Facts {
@@ -487,18 +488,22 @@ impl Facts {
             }
         }
         // One stack can skip an extra that another one shifts. The first
-        // stays in its state, so it lexes together with the second.
-        let mut beside_extra = self.no_columns();
+        // stays in its state, so it lexes together with the second. A scanner
+        // token moves one stack only. It can be empty or end where any token
+        // of another stack does, so its states lex together with all others.
+        let beside_all =
+            |token: &SymbolId| merger.extras.contains(token) || merger.externals.contains(token);
+        let mut beside = self.no_columns();
         for (token, present) in &accepted {
-            if merger.extras.contains(token) {
-                add(&mut beside_extra, present);
+            if beside_all(token) {
+                add(&mut beside, present);
             }
         }
         for (token, mut present) in accepted {
-            add(&mut present, &beside_extra);
+            add(&mut present, &beside);
             let mut refused = self.no_columns();
             for (column, beaten_by) in self.beaten_by.iter().enumerate() {
-                if merger.extras.contains(&token) || contains(&present, column) {
+                if beside_all(&token) || contains(&present, column) {
                     add(&mut refused, beaten_by);
                 }
             }

@@ -399,3 +399,25 @@ fn a_branch_does_not_take_a_token_that_its_scanner_declined() {
     let node = view.best_children(view.roots()[0])[0];
     assert_eq!(view.kind(node), 5);
 }
+
+#[test]
+fn a_scanner_token_does_not_end_other_branches() {
+    // `A` gets a `Y` from its scanner where `B` reads a `Z`. Both go on.
+    let table = table();
+    let lexer = |_: &str, pos: usize, mode: LexMode| {
+        (mode.external_lex_state == 2).then_some(NextToken {
+            kind: 3,
+            start: pos as u32,
+            end: pos as u32 + 1,
+        })
+    };
+    let forest = Driver::new(&table)
+        .parse_streaming_with_branch_scanner("xz", lexer, Some(&mut ConsumingY::default()))
+        .unwrap();
+    let view = forest.view();
+    let roots = view.roots().iter();
+    let kinds: Vec<_> = roots
+        .map(|&root| view.kind(view.best_children(root)[0]))
+        .collect();
+    assert_eq!(kinds, [5, 6]);
+}

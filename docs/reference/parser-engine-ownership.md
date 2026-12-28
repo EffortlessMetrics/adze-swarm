@@ -163,10 +163,11 @@ without quotes, backquotes and underscores. Stacks that read different tokens
 join again when they reach one position in one parser state. Within one state,
 the longest match still wins.
 
-A zero-width scanner token goes before all others. If the scanner has
+Tokens from an external scanner are the other exception. If the scanner has
 snapshots, each stack scans from its own state, and a scanner token goes only
-to the stacks whose scan produced it, unless it is an extra. A scanner without
-snapshots runs once for each lex mode, and all stacks share its token.
+to the stacks whose scan produced it. The others lex again at the same
+position. A zero-width scanner token goes first. A scanner without snapshots
+runs once for each lex mode, and all stacks share its token.
 
 If no stack can use any token, recovery and the error start from all of them
 and the longest token.

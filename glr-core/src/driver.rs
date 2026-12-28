@@ -830,7 +830,7 @@ impl<'t> Driver<'t> {
                     },
                 };
 
-                let mut zero_width = None;
+                let mut scanned = None;
                 if branch_capable {
                     // Per-branch scan (#931): restore each stack's snapshot,
                     // scan, capture post state for that stack only.
@@ -842,8 +842,12 @@ impl<'t> Driver<'t> {
                                 self.scan_branch(ext, head, top, mode, input, pos)
                         {
                             branch_posts.insert(idx, (token, post));
-                            if token.start as usize >= pos && token.start == token.end {
-                                zero_width.get_or_insert(token);
+                            // A zero-width token goes before all others.
+                            let empty = |token: &crate::ts_lexer::NextToken| {
+                                token.start as usize >= pos && token.start == token.end
+                            };
+                            if scanned.is_none_or(|first| empty(&token) && !empty(&first)) {
+                                scanned = Some(token);
                             }
                             if !candidates.contains(&(token, true)) {
                                 candidates.push((token, true));
@@ -932,12 +936,15 @@ impl<'t> Driver<'t> {
                     })));
                 }
 
-                if let Some(token) = zero_width {
+                // Each stack scans from its own state, so a scanner token is
+                // only for the stacks whose scan gave it. The others read
+                // again at this position, whatever they would find.
+                if let Some(token) = scanned {
                     let heads = std::mem::take(&mut state.heads);
                     let posts = std::mem::take(&mut branch_posts);
                     for (idx, head) in heads.into_iter().enumerate() {
                         match posts.get(&idx) {
-                            Some((scanned, post)) if *scanned == token => {
+                            Some((own, post)) if *own == token => {
                                 branch_posts.insert(state.heads.len(), (token, post.clone()));
                                 state.heads.push(head);
                             }
@@ -948,8 +955,9 @@ impl<'t> Driver<'t> {
 
                 // The token that each stack would read alone (#928).
                 let mut own_tokens: SmallVec<[Option<TokenCandidate>; 4]> = SmallVec::new();
-                let first = if zero_width.is_some() {
-                    zero_width
+                let first = if scanned.is_some() {
+                    split = scanned.is_some_and(|token| token.start < token.end);
+                    scanned
                 } else {
                     let mut own_by_mode: SmallVec<[(crate::LexMode, TokenCandidate); 2]> =
                         SmallVec::new();
@@ -988,19 +996,11 @@ impl<'t> Driver<'t> {
                 let first = first.ok_or_else(|| GlrError::Lex("no token was read".into()))?;
 
                 // Stacks that read a shorter operator wait their turn. All
-                // others share the first token, whatever they read alone. But
-                // a token from the scanner is only for the stacks whose own
-                // scanner state gave it. Extras stay shared.
-                let scanned = branch_posts.values().any(|(token, _)| *token == first)
-                    && !u16::try_from(first.kind)
-                        .is_ok_and(|kind| self.declared_extra(SymbolId(kind)));
-                let declines = |own: &Option<TokenCandidate>| {
-                    scanned && own.is_none_or(|own| own.token != first)
-                };
+                // others share the first token, whatever they read alone.
                 let shorter = |own: &Option<TokenCandidate>| {
                     own.is_some_and(|own| splits_operator(input, first, own.token))
                 };
-                if own_tokens.iter().any(|own| shorter(own) || declines(own)) {
+                if own_tokens.iter().any(shorter) {
                     let heads = std::mem::take(&mut state.heads);
                     let posts = std::mem::take(&mut branch_posts);
                     for (idx, (head, own)) in heads.into_iter().zip(&own_tokens).enumerate() {
@@ -1008,18 +1008,12 @@ impl<'t> Driver<'t> {
                             waiting.push(head);
                             continue;
                         }
-                        if declines(own) {
-                            // This stack ends, unless all of them do.
-                            let (_, heads) = rejected.get_or_insert_with(|| (first, Vec::new()));
-                            heads.push(head);
-                            continue;
-                        }
                         if let Some(post) = posts.get(&idx) {
                             branch_posts.insert(state.heads.len(), post.clone());
                         }
                         state.heads.push(head);
                     }
-                    split = !waiting.is_empty();
+                    split = true;
                 }
                 first
             };

@@ -20,6 +20,7 @@ imported!(features, "/grammar_features/parser_features.rs");
 imported!(tokens, "/grammar_tokens/parser_tokens.rs");
 imported!(json, "/grammar_json/parser_json.rs");
 imported!(joined, "/grammar_joined/parser_joined.rs");
+imported!(readings, "/grammar_readings/parser_readings.rs");
 imported!(scanned, "/grammar_scanned/parser_scanned.rs");
 imported!(trivia, "/grammar_trivia/parser_trivia.rs");
 imported!(wrapped, "/grammar_wrapped/parser_wrapped.rs");
@@ -28,6 +29,7 @@ imported!(go, "/grammar_go/parser_go.rs");
 
 unsafe extern "C" {
     fn tree_sitter_features() -> *const ();
+    fn tree_sitter_readings() -> *const ();
     fn tree_sitter_scanned() -> *const ();
     fn tree_sitter_tokens() -> *const ();
     fn tree_sitter_trivia() -> *const ();
@@ -410,6 +412,37 @@ fn comments_stay_beside_an_external_scanner() {
     );
     for bad in ["<lower>", "< >", "a <X>"] {
         let document = scanned::parse_document(bad).unwrap();
+        assert!(!document.diagnostics().is_empty(), "{bad:?} must fail");
+    }
+}
+
+/// A scanner token is only for the readings whose scan gave it (#928).
+#[test]
+fn a_scanner_token_does_not_decide_for_other_readings() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_readings) };
+    same!(
+        readings,
+        language,
+        // The scanner ends a line that another reading goes past.
+        "a<b\n",
+        "a<b # note\n",
+        "a<b>\n c\n",
+        "a -b\nc - d;",
+        // It reads a sign after a space, or raw text, beside other tokens.
+        "a: b -c;",
+        "a: b-c;",
+        "a: b >c;",
+        "a: b in c\n",
+        "a: b c d;",
+        // Keywords and nested `>>` work as they do without a scanner.
+        "default: a;",
+        "defaults: a -b\n",
+        "a: default\n",
+        "a >> b\n",
+        "a<b<c>> d\na<b<c>> d;",
+    );
+    for bad in ["default<a> b\n", "a<b<c>>\n d", "a - \n"] {
+        let document = readings::parse_document(bad).unwrap();
         assert!(!document.diagnostics().is_empty(), "{bad:?} must fail");
     }
 }

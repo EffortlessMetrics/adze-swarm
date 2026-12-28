@@ -46,6 +46,7 @@ fn run(go: bool) -> anyhow::Result<()> {
         .tempdir()?;
     let path = consumer.path();
     std::fs::create_dir(path.join("src"))?;
+    std::fs::create_dir(path.join("readings"))?;
     let go_dependency = if go {
         "tree-sitter-go = { version = \"=0.25.0\", optional = true }"
     } else {
@@ -105,6 +106,14 @@ opt-level = 2
             include_str!("fixtures/upstream_grammar_import/joined.js"),
         ),
         (
+            "readings/grammar.js",
+            include_str!("fixtures/upstream_grammar_import/readings.js"),
+        ),
+        (
+            "readings/scanner.c",
+            include_str!("fixtures/upstream_grammar_import/readings_scanner.c"),
+        ),
+        (
             "scanned.js",
             include_str!("fixtures/upstream_grammar_import/scanned.js"),
         ),
@@ -159,7 +168,7 @@ opt-level = 2
         "stdout:\n{stdout}\nstderr:\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let passed = format!("test result: ok. {} passed; 0 failed", 19 + usize::from(go));
+    let passed = format!("test result: ok. {} passed; 0 failed", 20 + usize::from(go));
     anyhow::ensure!(stdout.contains(&passed), "{stdout}");
     Ok(())
 }
