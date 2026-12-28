@@ -310,6 +310,9 @@ for publication and install verification.
   one-token field is recognised (#864).
 - With `glr`, comments that an external scanner reads are in the tree, and a
   comment after an empty scanner token comes after it (#931).
+- `adze check` refuses repeated or conflicting `#[adze::leaf]` parameters,
+  `#[adze::skip]` without a value and generic grammar types. It used to call them
+  valid, and `cargo build` failed (#1130).
 - Queries find every element of a repetition. Before, `(array (number) @n)`
   could stop at the first element. Queries and the Tree-sitter-shaped view
   (`ts_compat`) leave out hidden rules such as repetition helpers, supertypes
