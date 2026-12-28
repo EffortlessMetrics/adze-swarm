@@ -1,0 +1,226 @@
+//! Alternatives that differ only in what was already read share their
+//! states (#876).
+use adze_glr_core::ts_lexer::NextToken;
+use adze_glr_core::{
+    Action, Driver, FirstFollowSets, Level, LexMode, LexicalInterference, ParseTable,
+    ProductionPrecedence, RankedEntry, StepPrecedences, build_lr1_automaton_with_steps,
+};
+use adze_ir::{
+    AliasSequence, FieldId, Grammar, ProductionId, RuleId, SymbolId, builder::GrammarBuilder,
+};
+
+/// `s = item`, `item = "a" "x" "y" | "b" "x" "y"`.
+fn grammar() -> Grammar {
+    let builder = GrammarBuilder::new("alternatives")
+        .token("a", "a")
+        .token("b", "b")
+        .token("x", "x")
+        .token("y", "y")
+        .rule("s", vec!["item"])
+        .rule("item", vec!["a", "x", "y"])
+        .rule("item", vec!["b", "x", "y"])
+        .start("s");
+    numbered(builder.build())
+}
+
+/// Give every rule its own production, as the importer does.
+fn numbered(mut grammar: Grammar) -> Grammar {
+    for (id, rule) in (0..).zip(grammar.rules.values_mut().flatten()) {
+        rule.production_id = ProductionId(id);
+    }
+    grammar
+}
+
+/// The production of the second alternative of `item`.
+fn second(grammar: &Grammar) -> ProductionId {
+    let mut rules = grammar.rules.values().filter(|rules| rules.len() == 2);
+    rules.next().unwrap()[1].production_id
+}
+
+fn build(grammar: &Grammar, steps: &StepPrecedences) -> ParseTable {
+    let sets = FirstFollowSets::compute(grammar).unwrap();
+    build_lr1_automaton_with_steps(grammar, &sets, steps, &LexicalInterference::default()).unwrap()
+}
+
+fn states(grammar: &Grammar) -> usize {
+    build(grammar, &StepPrecedences::default()).state_count
+}
+
+/// The tokens below `item`, or nothing if the parser had to repair the input.
+fn children(grammar: &Grammar, table: &ParseTable, text: &str) -> Option<Vec<String>> {
+    let lexer = |input: &str, at: usize, _: LexMode| {
+        let mut tokens = grammar.tokens.iter();
+        let (symbol, _) = tokens.find(|(_, token)| input[at..].starts_with(&token.name))?;
+        Some(NextToken {
+            kind: symbol.0.into(),
+            start: at as u32,
+            end: at as u32 + 1,
+        })
+    };
+    let forest = Driver::new(table)
+        .parse_streaming(text, lexer, None::<fn(&str, usize, &[bool], _) -> _>)
+        .ok()?;
+    let view = forest.view();
+    let mut pending = view.roots().to_vec();
+    let mut names = Vec::new();
+    while let Some(node) = pending.pop() {
+        let meta = view.error_meta(node);
+        if meta.missing || meta.is_error {
+            return None;
+        }
+        pending.extend(view.best_children(node).iter().rev());
+        let token = grammar.tokens.get(&SymbolId(view.kind(node) as u16));
+        names.extend(token.map(|token| token.name.clone()));
+    }
+    Some(names)
+}
+
+#[test]
+fn alternatives_share_states_and_keep_their_own_children() {
+    let grammar = grammar();
+    let table = build(&grammar, &StepPrecedences::default());
+    // The start, `s`, `item`, and one state each after `x`, `y` and either
+    // of `a` and `b`.
+    assert_eq!(table.state_count, 6);
+    for text in ["axy", "bxy"] {
+        let expected: Vec<_> = text.chars().map(String::from).collect();
+        assert_eq!(children(&grammar, &table, text), Some(expected), "{text}");
+    }
+    assert_eq!(children(&grammar, &table, "xy"), None);
+}
+
+#[test]
+fn a_different_field_keeps_alternatives_apart() {
+    let mut grammar = grammar();
+    let joined = states(&grammar);
+    let production = second(&grammar);
+    let mut rules = grammar.rules.values_mut().flatten();
+    let rule = rules.find(|rule| rule.production_id == production).unwrap();
+    rule.fields.push((FieldId(0), 0));
+    grammar.fields.insert(FieldId(0), "name".into());
+    assert_eq!(states(&grammar), joined + 3);
+}
+
+#[test]
+fn a_different_alias_keeps_alternatives_apart() {
+    let mut grammar = grammar();
+    let joined = states(&grammar);
+    let aliases = vec![Some("b".into()), None, None];
+    grammar
+        .alias_sequences
+        .insert(second(&grammar), AliasSequence { aliases });
+    assert_eq!(states(&grammar), joined + 3);
+}
+
+#[test]
+fn only_a_precedence_that_still_counts_keeps_alternatives_apart() {
+    let grammar = grammar();
+    let joined = states(&grammar);
+    let with = |step: Option<usize>, dynamic| {
+        let mut steps = vec![(Level::Unranked, None); 3];
+        if let Some(step) = step {
+            steps[step].0 = Level::Number(1);
+        }
+        let production = ProductionPrecedence { steps, dynamic };
+        let mut precedences = StepPrecedences::default();
+        for rule in grammar.rules.values().flatten() {
+            let mut production = production.clone();
+            if rule.production_id != second(&grammar) {
+                production = ProductionPrecedence {
+                    steps: vec![(Level::Unranked, None); 3],
+                    dynamic: 0,
+                };
+            }
+            precedences
+                .productions
+                .insert(rule.production_id, production);
+        }
+        build(&grammar, &precedences).state_count
+    };
+    // A step counts until the parser has read the child after it.
+    assert_eq!(with(None, 0), joined);
+    assert_eq!(with(Some(0), 0), joined + 1);
+    assert_eq!(with(Some(1), 0), joined + 2);
+    assert_eq!(with(Some(2), 0), joined + 3);
+    assert_eq!(with(None, 1), joined + 3);
+}
+
+/// Every action cell that holds more than one action.
+fn conflicts(table: &ParseTable) -> Vec<&[Action]> {
+    let cells = table.action_table.iter().flatten();
+    cells
+        .filter(|cell| cell.len() > 1)
+        .map(Vec::as_slice)
+        .collect()
+}
+
+/// `s = item "x" "y" | "p" item "x" "z"`, `item = "a" | "p" "b" | "b"`.
+///
+/// After `pb` both `item = "p" "b"` and `item = "b"` are complete. If the
+/// last alternative took the number of the first, it would move ahead.
+#[test]
+fn tied_reductions_keep_their_order() {
+    let mut builder = GrammarBuilder::new("tie");
+    for name in ["a", "b", "p", "x", "y", "z"] {
+        builder = builder.token(name, name);
+    }
+    let grammar = numbered(
+        builder
+            .rule("s", vec!["item", "x", "y"])
+            .rule("s", vec!["p", "item", "x", "z"])
+            .rule("item", vec!["a"])
+            .rule("item", vec!["p", "b"])
+            .rule("item", vec!["b"])
+            .start("s")
+            .build(),
+    );
+    let table = build(&grammar, &StepPrecedences::default());
+    let conflicts = conflicts(&table);
+    let [[Action::Reduce(first), Action::Reduce(second)]] = conflicts[..] else {
+        panic!("expected one tie, found {conflicts:?}");
+    };
+    let length = |rule: &RuleId| table.rules[usize::from(rule.0)].rhs_len;
+    assert_eq!((length(first), length(second)), (2, 1));
+}
+
+/// `s = item "x" "y" | "b" "x" "z"`, `item = "a" | "b" | "b"`, where the last
+/// two alternatives have level 1 and a named level.
+///
+/// The level of the last tied reduction decides about the shift of `x`. It
+/// has to stay the named one, which does not outrank the shift.
+#[test]
+fn the_last_tied_reduction_still_ranks_the_shift() {
+    let mut builder = GrammarBuilder::new("levels");
+    for name in ["a", "b", "x", "y", "z"] {
+        builder = builder.token(name, name);
+    }
+    let grammar = numbered(
+        builder
+            .rule("s", vec!["item", "x", "y"])
+            .rule("s", vec!["b", "x", "z"])
+            .rule("item", vec!["a"])
+            .rule("item", vec!["b"])
+            .rule("item", vec!["b"])
+            .start("s")
+            .build(),
+    );
+    let named = Level::Named(0);
+    let mut steps = StepPrecedences {
+        orderings: vec![vec![RankedEntry::Named(0), RankedEntry::Named(1)]],
+        ..Default::default()
+    };
+    let item = grammar.rules.values().find(|rules| rules.len() == 3);
+    for (rule, level) in item.unwrap().iter().zip([named, Level::Number(1), named]) {
+        let production = ProductionPrecedence {
+            steps: vec![(level, None)],
+            dynamic: 0,
+        };
+        steps.productions.insert(rule.production_id, production);
+    }
+    let table = build(&grammar, &steps);
+    let conflicts = conflicts(&table);
+    assert!(
+        matches!(conflicts[..], [[Action::Shift(_), ..]]),
+        "{conflicts:?}"
+    );
+}
