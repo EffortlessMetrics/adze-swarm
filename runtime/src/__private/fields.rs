@@ -71,8 +71,11 @@ fn retained_optional<'tree>(
         GeneratedVector::checked_with(owner, selected, program)?
             .repeat
             .entry
+    } else if let Some(repeat) = selected.repeat {
+        // An absent list leaves the same empty slot as any other optional.
+        repeat.entry
     } else {
-        if selected.repeat.is_some() || selected.transparent.is_some() {
+        if selected.transparent.is_some() {
             return None;
         }
         selected.target

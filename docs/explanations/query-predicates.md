@@ -43,6 +43,9 @@ capture's text.
 (keyword) @kw (#not-eq? @kw "if")
 ```
 
+When a capture holds several nodes, every one of them must differ. The same
+applies to `#not-match?`.
+
 ### 3. `#match?` - Regular Expression Predicate
 
 Tests whether a regular expression matches anywhere in the captured text, as in

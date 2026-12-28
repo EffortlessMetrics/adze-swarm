@@ -116,9 +116,9 @@ The supported predicate family is:
 | Predicate | Target behavior |
 | --- | --- |
 | `#eq?` | compare capture text to literal or capture text to capture text |
-| `#not-eq?` | inverse of `#eq?`; missing captures fail closed |
+| `#not-eq?` | every captured text differs from the literal or from the other capture's texts; missing captures fail closed |
 | `#match?` | regex match anywhere in the captured source text |
-| `#not-match?` | inverse of `#match?`; missing captures fail closed |
+| `#not-match?` | regex matches in no captured text; missing captures fail closed |
 | `#any-of?` | captured source text equals one listed literal |
 
 When source text is unavailable, text predicates must fail closed. They must not

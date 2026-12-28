@@ -10,6 +10,11 @@ fn sum(terms: usize) -> String {
     vec!["1"; terms].join(" + ")
 }
 
+/// AddressSanitizer makes stack frames larger, so its CI job sets a scale.
+fn stack_scale() -> usize {
+    std::env::var("ADZE_TEST_STACK_SCALE").map_or(1, |scale| scale.parse().unwrap())
+}
+
 fn assert_refused<T: std::fmt::Debug>(result: Result<T, Vec<ParseError>>, limit: usize) {
     let errors = result.unwrap_err();
     assert_eq!(errors.len(), 1);
@@ -27,7 +32,7 @@ fn assert_refused<T: std::fmt::Debug>(result: Result<T, Vec<ParseError>>, limit:
 fn a_raised_limit_accepts_a_long_sum_on_a_large_stack() {
     const TERMS: usize = 20_000;
     std::thread::Builder::new()
-        .stack_size(TERMS * 2048)
+        .stack_size(TERMS * 2048 * stack_scale())
         .spawn(|| {
             let source = sum(TERMS);
             let document = arithmetic::parse_document(&source).unwrap();

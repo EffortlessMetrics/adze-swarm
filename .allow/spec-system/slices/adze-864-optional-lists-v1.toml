@@ -1,0 +1,33 @@
+schema_version = "2.0"
+id = "adze.slice.864.optional-lists.v1"
+generation = 1
+source_issue = "issue:864"
+design_reference = "ADZE-SPEC-0004#fallible-typed-extraction"
+change_class = "behavior_change"
+claim_boundary = "An optional list gives None when it is absent and every element when it is present, from parse and from parse_document, on the native backend with and without glr and from parse on both C backends. On the native backend, an absent list leaves field views and queries for its siblings available."
+non_goals = ["No change to lists outside an Option, to tokens, to engines, to imported grammars or to support tiers."]
+return_conditions = ["Run the generated native and C consumers after changing how an optional list is lowered."]
+owned_seams = [".allow/spec-system/slices/adze-864-optional-lists-v1.toml", "tool/tests/fixtures/optional_list_cases.rs"]
+shared_seams = [
+    "tool/src/expansion.rs",
+    "tool/src/pure_rust_builder/vector_fields.rs",
+    "tool/tests/generated_tree_sitter_transforms.rs",
+    "tool/tests/native_dense_actions.rs",
+    "tool/tests/fixtures/native_dense_actions/build.rs",
+    "tool/tests/fixtures/native_dense_actions/lib.rs",
+    "docs/how-to/upgrade-a-parser.md",
+]
+forbidden_seams = ["ir/src", "tablegen/src", "glr-core/src", "macro/src", "runtime/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0004#fallible-typed-extraction"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
