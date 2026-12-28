@@ -1364,29 +1364,27 @@ fn gen_struct_or_variant(
                         None
                     };
 
-                if let Some(operator) = inlined_operator {
-                    if let Some(field_name) = field_name {
-                        Some(Ok(json!({
-                            "type": "FIELD",
-                            "name": field_name,
-                            "content": operator
-                        })))
-                    } else {
-                        Some(Ok(operator))
-                    }
-                } else {
-                    let ident_str = field_name.unwrap_or_else(|| {
-                        field
-                            .ident
-                            .as_ref()
-                            .map(|v| v.to_string())
-                            .unwrap_or_else(|| {
-                                // Generate a deterministic name based on the path and field index
-                                // This ensures consistent naming across builds
-                                format!("{path}_{i}")
-                            })
-                    });
+                let ident_str = field_name.unwrap_or_else(|| {
+                    field
+                        .ident
+                        .as_ref()
+                        .map(|v| v.to_string())
+                        .unwrap_or_else(|| {
+                            // Generate a deterministic name based on the path and field index
+                            // This ensures consistent naming across builds
+                            format!("{path}_{i}")
+                        })
+                });
 
+                // The label tells extraction which slot the token fills. Without
+                // it, the search for a value goes on to a later field.
+                if let Some(operator) = inlined_operator {
+                    Some(Ok(json!({
+                        "type": "FIELD",
+                        "name": ident_str,
+                        "content": operator
+                    })))
+                } else {
                     // A repeated label keeps its FIELD name on every
                     // occurrence but needs its own helper symbol, selected by
                     // the constructor position so neither definition replaces

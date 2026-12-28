@@ -1048,23 +1048,12 @@ fn gen_struct_or_variant(
                     // Only pure Rust tuples use a semantic child index. The C
                     // producer emits an explicit FIELD, defaulting to the
                     // constructor path and original Rust slot for tuples.
-                    // A short, unlabelled precedence operator is emitted
-                    // without a FIELD. Its anonymous kind is the literal.
-                    let operator = if inline_operators
-                        && !variable_field(field)
-                        && declared_field_name(&field.attrs)?.is_none()
-                    {
-                        leaf_token_kind(&field.attrs, true).filter(|text| text.len() <= 2)
-                    } else {
-                        None
-                    };
-                    let ident_str = match (operator, &field.ident) {
-                        (Some(text), _) => text,
-                        (_, Some(ident)) => {
+                    let ident_str = match &field.ident {
+                        Some(ident) => {
                             declared_field_name(&field.attrs)?.unwrap_or_else(|| ident.to_string())
                         }
-                        (_, None) if cfg!(feature = "pure-rust") => (i - skipped).to_string(),
-                        (_, None) => declared_field_name(&field.attrs)?
+                        None if cfg!(feature = "pure-rust") => (i - skipped).to_string(),
+                        None => declared_field_name(&field.attrs)?
                             .unwrap_or_else(|| format!("{path}_{i}")),
                     };
 

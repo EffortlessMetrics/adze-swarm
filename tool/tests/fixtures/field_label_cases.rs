@@ -202,6 +202,65 @@ mod hidden_part {
     }
 }
 
+// Short tokens beside a precedence have no rule of their own. Their values,
+// spans and slots still belong to their fields.
+#[adze::grammar("operator_values")]
+mod operator_values {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub enum Expr {
+        Num(#[adze::leaf(pattern = "[0-9]+", transform = |v| v.parse().unwrap())] u32),
+        #[adze::prec_left(1)]
+        Add {
+            left: Box<Expr>,
+            #[adze::leaf(text = "+")]
+            op: adze::Spanned<()>,
+            right: Box<Expr>,
+        },
+        #[adze::prec_left(2)]
+        Mul {
+            left: Box<Expr>,
+            #[adze::leaf(text = "*", transform = |v| v.to_string())]
+            op: String,
+            right: Box<Expr>,
+        },
+        #[adze::prec_right(3)]
+        Pow(
+            Box<Expr>,
+            #[adze::leaf(text = "**", transform = |v| v.to_string())] String,
+            Box<Expr>,
+        ),
+        #[adze::prec(4)]
+        Neg {
+            #[adze::leaf(text = "-", try_transform = |v| if v == "-" { Ok(-1) } else { Err(format!("not a sign: {v:?}")) })]
+            sign: i8,
+            value: Box<Expr>,
+        },
+    }
+}
+
+#[adze::grammar("operator_between_labels")]
+mod operator_between_labels {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub enum Pick {
+        #[adze::prec_left(1)]
+        Pair {
+            #[adze::leaf(text = "k")]
+            key: (),
+            #[adze::field("side")]
+            first: Option<Word>,
+            #[adze::leaf(text = "!")]
+            mark: (),
+            #[adze::field("side")]
+            second: Option<Word>,
+        },
+    }
+
+    #[derive(Debug, PartialEq)]
+    pub struct Word(#[adze::leaf(pattern = "[A-Z]+", transform = |v| v.to_string())] pub String);
+}
+
 #[cfg(test)]
 mod label_tests {
     #[test]
@@ -334,5 +393,50 @@ mod label_tests {
         use super::hidden_part::{_Tail, Mark, parse};
         let row = parse("x!").unwrap();
         assert_eq!(row.value, Some(_Tail { value: Mark(()) }));
+    }
+
+    #[test]
+    fn a_short_operator_keeps_its_value_and_span() {
+        use super::operator_values::{Expr, parse};
+        let num = |value| Box::new(Expr::Num(value));
+        let Expr::Add { left, op, right } = parse("1+2*3").unwrap() else {
+            panic!("expected a sum");
+        };
+        assert_eq!((left, op.span), (num(1), (1, 2)));
+        let product = Expr::Mul {
+            left: num(2),
+            op: "*".into(),
+            right: num(3),
+        };
+        assert_eq!(*right, product);
+        assert_eq!(
+            parse("2**3").unwrap(),
+            Expr::Pow(num(2), "**".into(), num(3))
+        );
+        let negative = Expr::Neg {
+            sign: -1,
+            value: num(5),
+        };
+        assert_eq!(parse("-5").unwrap(), negative);
+    }
+
+    #[test]
+    fn a_short_operator_separates_two_fields_with_one_label() {
+        use super::operator_between_labels::{Pick, Word, parse};
+        let word = |text: &str| (!text.is_empty()).then(|| Word(text.into()));
+        for (source, first, second) in [
+            ("kX!D", "X", "D"),
+            ("k!D", "", "D"),
+            ("kX!", "X", ""),
+            ("k!", "", ""),
+        ] {
+            let expected = Pick::Pair {
+                key: (),
+                first: word(first),
+                mark: (),
+                second: word(second),
+            };
+            assert_eq!(parse(source).unwrap(), expected, "{source}");
+        }
     }
 }

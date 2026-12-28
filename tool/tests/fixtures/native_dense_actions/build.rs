@@ -1369,7 +1369,7 @@ fn main() {
         },
     )
     .unwrap();
-    assert_eq!(labels.len(), 10);
+    assert_eq!(labels.len(), 12);
     let roots = adze_tool::build_parser_for_crate(
         std::path::Path::new("src/source_file_root.rs"),
         BuildOptions {

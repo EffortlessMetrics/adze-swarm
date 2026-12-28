@@ -138,7 +138,7 @@ cc = "1"
         assert!(output.status.success(), "{backend}: {stdout}\n{stderr}");
         assert!(
             stdout.contains(
-                "test result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
+                "test result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
             ),
             "{backend}: {stdout}"
         );
@@ -181,6 +181,8 @@ cc = "1"
                 "absent_optional_spans_start_after_the_last_extra",
                 "vector_retains_its_disjoint_helper",
                 "absent_optional_does_not_convert_the_later_field",
+                "a_short_operator_keeps_its_value_and_span",
+                "a_short_operator_separates_two_fields_with_one_label",
             ]
             .map(|case| format!("label_tests::{case}")),
         )

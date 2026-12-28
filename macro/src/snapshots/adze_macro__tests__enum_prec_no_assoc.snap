@@ -75,7 +75,11 @@ mod grammar {
                                     cursor,
                                     source,
                                     last_idx,
-                                    if __adze_generated_c { "==" } else { "1" },
+                                    if __adze_generated_c {
+                                        "Expression_Compare_1"
+                                    } else {
+                                        "1"
+                                    },
                                     ::core::option::Option::None,
                                     __adze_generated_c,
                                 )?
