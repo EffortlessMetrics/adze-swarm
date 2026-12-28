@@ -6,7 +6,7 @@ module.exports = grammar({
   externals: $ => [$.text],
   conflicts: $ => [[$.name, $.label]],
   rules: {
-    source: $ => repeat(choice($.tag, $.call, $.mark, $.pair, $.glued, $.loose)),
+    source: $ => repeat(choice($.tag, $.call, $.mark, $.pair, $.glued, $.loose, $.link)),
     tag: $ => seq('<', $.text, '>', optional($.suffix)),
     suffix: _ => token.immediate(/[a-z]+/),
     call: $ => seq($.name, '(', repeat($.tag), ')'),
@@ -16,6 +16,8 @@ module.exports = grammar({
     // One rule reads the space as a token that the other one skips.
     glued: $ => seq($.name, '=', token.immediate(' '), token.immediate('!')),
     loose: $ => seq($.label, '=', '?'),
+    // With a comment, the first form has as many children as the second.
+    link: $ => choice(seq('@', $.name), seq('@', alias($.tag, $.target), $.name)),
     name: $ => $._word,
     label: $ => $._word,
     _word: _ => /[a-z]+/,

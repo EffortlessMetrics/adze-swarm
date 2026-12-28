@@ -6,7 +6,7 @@
 //! on both sides of it, and an extra at either end of the input to the root.
 
 use crate::pure_parser::TSLanguage;
-use crate::subtree::{ChildEdge, Subtree, SubtreeNode};
+use crate::subtree::{ChildEdge, EdgeAlias, FIELD_NONE, Subtree, SubtreeNode};
 use adze_ir::SymbolId;
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -49,14 +49,18 @@ impl SkippedExtras {
                 }
                 at = stop.max(start + 1);
                 if let Some(symbol) = symbol {
-                    return Some(ChildEdge::new_without_field(Arc::new(Subtree::new(
-                        SubtreeNode {
-                            symbol_id: SymbolId(symbol),
-                            is_error: false,
-                            byte_range: start..stop,
-                        },
-                        Vec::new(),
-                    ))));
+                    let node = SubtreeNode {
+                        symbol_id: SymbolId(symbol),
+                        is_error: false,
+                        byte_range: start..stop,
+                    };
+                    return Some(ChildEdge {
+                        subtree: Arc::new(Subtree::new(node, Vec::new())),
+                        field_id: FIELD_NONE,
+                        // No rule names an extra, whatever its place among the
+                        // children.
+                        alias: EdgeAlias::Resolved(None),
+                    });
                 }
             }
             None

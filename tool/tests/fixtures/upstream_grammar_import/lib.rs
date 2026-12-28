@@ -414,6 +414,9 @@ fn comments_stay_beside_an_external_scanner() {
         "<X>px px: <Y> px ( <Z># note\n ) <X># note\npx:",
         "a: # one\n b # two\n<X>px px: px: # three\n px ( )",
         "a= !b=?",
+        // A comment never takes the alias that another form has at its place.
+        "@ # note\n a",
+        "@<X> # note\n a",
     );
     for bad in ["<lower>", "< >", "a <X>"] {
         let document = scanned::parse_document(bad).unwrap();
