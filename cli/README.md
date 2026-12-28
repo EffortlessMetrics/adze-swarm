@@ -131,6 +131,15 @@ probing and reports an error. Only recognized
 stable releases can pass. Nightly builds and unrecognized version banners
 produce an incomplete check.
 
+When both versions pass, doctor also asks the project's `rustc` to link an
+empty program in the system's temporary directory, with a limit of 30
+seconds. The toolchain row is blocked if `rustc` finds no linker, or finds
+one that cannot link, for example because the C library's development files
+or the Windows SDK are missing. If the environment or Cargo configuration
+chooses a linker for this machine, with `linker` or in `rustflags`, doctor
+does not run it and reports an incomplete check. A linker for another target
+is not checked.
+
 Doctor reads the manifest and an existing Cargo.lock (format 3 or 4).
 It checks the selected package and direct dependency versions, including
 the matching Adze runtime and build tool. It recognizes standalone
@@ -161,7 +170,7 @@ setup blocker and 2 for incomplete checks or an internal error. Follow the
 next action on each unsuccessful row. Use `--format json` for the
 `adze.doctor.v1` report.
 
-On Linux, each version probe runs under the same process supervisor as
+On Linux, each probe runs under the same process supervisor as
 `adze parse`. The supervisor needs access to `/proc` and Linux process
 file descriptors. If it has to collect children left by a probe, doctor
 reports an incomplete check. Run `rustc --version` and `cargo --version`

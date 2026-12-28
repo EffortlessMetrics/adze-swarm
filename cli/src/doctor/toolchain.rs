@@ -1,4 +1,4 @@
-//! Invoke only bounded version probes. Preserve cancellation so the CLI's
+//! Invoke only bounded version and link probes. Preserve cancellation so the CLI's
 //! existing outer signal handler can relay it after the native cleanup.
 
 use super::{Finding, Status, passed, problem};
@@ -19,6 +19,15 @@ const POLICY: native::CapturePolicy = native::CapturePolicy {
     total_timeout: std::time::Duration::from_secs(5),
     drain_timeout: std::time::Duration::from_millis(500),
     cleanup_timeout: std::time::Duration::from_secs(2),
+};
+
+/// Linking starts more programs than a version probe, and a failed link
+/// repeats its whole command line.
+#[cfg(any(target_os = "linux", windows))]
+const LINK_POLICY: native::CapturePolicy = native::CapturePolicy {
+    stderr_bytes: 64 * 1024,
+    total_timeout: std::time::Duration::from_secs(30),
+    ..POLICY
 };
 
 #[cfg(any(target_os = "linux", windows))]
@@ -46,6 +55,8 @@ enum Selection {
 #[cfg(target_os = "linux")]
 fn capture(
     program: &Path,
+    args: Vec<std::ffi::OsString>,
+    policy: native::CapturePolicy,
     dir: &Path,
     bootstrap: &Path,
     selection: Selection,
@@ -59,16 +70,18 @@ fn capture(
     }
     let request = crate::runner_warden::WardenRequest {
         program: program.into(),
-        args: vec!["--version".into()],
+        args,
         cwd: Some(dir.to_owned()),
         env,
     };
-    crate::runner_invocation::capture_warden(&request, POLICY, bootstrap)
+    crate::runner_invocation::capture_warden(&request, policy, bootstrap)
 }
 
 #[cfg(windows)]
 fn capture(
     program: &Path,
+    args: Vec<std::ffi::OsString>,
+    policy: native::CapturePolicy,
     dir: &Path,
     bootstrap: &Path,
     selection: Selection,
@@ -83,14 +96,14 @@ fn capture(
     }
     let request = RunnerRequest {
         program: program.into(),
-        args: vec!["--version".into()],
+        args,
         cwd: Some(dir.to_owned()),
         environment: EnvironmentPolicy::Inherit,
         changes,
     };
     // The doctor process must use the same bootstrap as the runner, never
     // a project-provided program or an unbounded Command::output fallback.
-    native::capture(&request, bootstrap, POLICY)
+    native::capture(&request, bootstrap, policy)
 }
 
 #[cfg(any(target_os = "linux", windows))]
@@ -123,16 +136,16 @@ fn stable_version(program: &str, stdout: &[u8]) -> Option<Version> {
 }
 
 #[cfg(target_os = "linux")]
-fn supervision_problem(program: &str) -> Finding {
+fn supervision_problem(probe: &str) -> Finding {
     problem(
         Status::Error,
-        format!("{program} --version could not be observed and cleaned up reliably"),
+        format!("{probe} could not be observed and cleaned up reliably"),
         "Run 'adze doctor' outside PID 1 with default SIGCHLD handling. Check that Linux allows /proc access, child subreaping, pidfd_open and pidfd_send_signal.",
     )
 }
 
 #[cfg(target_os = "linux")]
-fn refusal(program: &str, error: anyhow::Error) -> anyhow::Result<Finding> {
+fn refusal(probe: &str, error: anyhow::Error) -> anyhow::Result<Finding> {
     use crate::runner_warden::{WardenError, WardenObservation};
 
     if let Some(signal) = error.downcast_ref::<native::Cancellation>() {
@@ -150,13 +163,13 @@ fn refusal(program: &str, error: anyhow::Error) -> anyhow::Result<Finding> {
             (Status::Unknown, "exceeded its post-exit pipe deadline")
         }
         Some(WardenError::Limit(_)) => (Status::Unknown, "exceeded its output limit"),
-        _ => return Ok(supervision_problem(program)),
+        _ => return Ok(supervision_problem(probe)),
     };
-    Ok(probe_problem(program, status, message))
+    Ok(probe_problem(probe, status, message))
 }
 
 #[cfg(windows)]
-fn refusal(program: &str, error: native::CaptureError) -> anyhow::Result<Finding> {
+fn refusal(probe: &str, error: native::CaptureError) -> anyhow::Result<Finding> {
     use native::CaptureCause;
     if let Some(event) = error.cancellation() {
         // Only the event is needed for exit status. A full capture error
@@ -165,7 +178,7 @@ fn refusal(program: &str, error: native::CaptureError) -> anyhow::Result<Finding
     }
     if !matches!(error.supervision_failures(), (None, None)) {
         return Ok(probe_problem(
-            program,
+            probe,
             Status::Error,
             "could not be observed and cleaned up reliably",
         ));
@@ -182,22 +195,23 @@ fn refusal(program: &str, error: native::CaptureError) -> anyhow::Result<Finding
             "could not be observed and cleaned up reliably",
         ),
     };
-    Ok(probe_problem(program, status, message))
+    Ok(probe_problem(probe, status, message))
 }
 
 #[cfg(any(target_os = "linux", windows))]
-fn probe_problem(program: &str, status: Status, message: &str) -> Finding {
+fn probe_problem(probe: &str, status: Status, message: &str) -> Finding {
     problem(
         status,
-        format!("{program} --version {message}"),
+        format!("{probe} {message}"),
         "Check the selected toolchain and PATH in the project directory, then rerun 'adze doctor'",
     )
 }
 
 // Do not execute a compiler or wrapper named in a project config. A
 // version probe on PATH cannot establish that toolchain's version.
+// The value says whether the configuration also chooses its own linker.
 #[cfg(any(target_os = "linux", windows))]
-fn uses_path_tools(dir: &Path) -> Option<()> {
+fn uses_path_tools(dir: &Path) -> Option<bool> {
     const OVERRIDES: &[&str] = &[
         "RUSTC",
         "CARGO_BUILD_RUSTC",
@@ -212,6 +226,18 @@ fn uses_path_tools(dir: &Path) -> Option<()> {
     {
         return None;
     }
+    let mut own_linker = std::env::vars_os().any(|(key, value)| {
+        let key = key.to_string_lossy();
+        let target = key.strip_prefix("CARGO_TARGET_");
+        if let Some(triple) = target.and_then(|key| key.strip_suffix("_LINKER")) {
+            return !value.is_empty() && is_host(&triple.to_ascii_lowercase());
+        }
+        (matches!(
+            &*key,
+            "RUSTFLAGS" | "CARGO_ENCODED_RUSTFLAGS" | "CARGO_BUILD_RUSTFLAGS"
+        ) || target.is_some_and(|key| key.ends_with("_RUSTFLAGS")))
+            && chooses_linker(&value.to_string_lossy())
+    });
     let home = match std::env::var_os("CARGO_HOME").filter(|v| !v.is_empty()) {
         Some(path) => dir.join(path),
         None => std::env::home_dir()?.join(".cargo"),
@@ -247,10 +273,56 @@ fn uses_path_tools(dir: &Path) -> Option<()> {
                 {
                     return None;
                 }
+                own_linker |= has_linker_flags(config.get("build"));
+            }
+            if let Some(targets) = config.get("target") {
+                own_linker |= targets.as_table()?.iter().any(|(triple, target)| {
+                    has_linker_flags(Some(target))
+                        || target.get("linker").is_some()
+                            && (triple.starts_with("cfg(") || is_host(triple))
+                });
             }
         }
     }
-    Some(())
+    Some(own_linker)
+}
+
+/// Whether a target triple is this machine's. Build scripts need the
+/// machine's own linker, also when the project is built for another target.
+#[cfg(any(target_os = "linux", windows))]
+fn is_host(triple: &str) -> bool {
+    use std::env::consts::{ARCH, OS};
+    // Cargo's environment variables write every '-' as '_'.
+    let triple = triple.replace('-', "_");
+    let arch = if ARCH == "x86" { "i686" } else { ARCH };
+    let environment = if cfg!(target_env = "msvc") {
+        "msvc"
+    } else if cfg!(target_env = "musl") {
+        "musl"
+    } else {
+        "gnu"
+    };
+    triple.starts_with(&format!("{arch}_")) && triple.contains(OS) && triple.contains(environment)
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn chooses_linker(flags: &str) -> bool {
+    ["linker=", "linker-flavor", "-fuse-ld"]
+        .iter()
+        .any(|flag| flags.contains(flag))
+}
+
+/// `rustflags` is a string or a list of strings.
+#[cfg(any(target_os = "linux", windows))]
+fn has_linker_flags(table: Option<&toml::Value>) -> bool {
+    match table.and_then(|table| table.get("rustflags")) {
+        Some(toml::Value::String(flags)) => chooses_linker(flags),
+        Some(toml::Value::Array(flags)) => flags
+            .iter()
+            .filter_map(toml::Value::as_str)
+            .any(chooses_linker),
+        _ => false,
+    }
 }
 
 // Resolve only explicit PATH entries in the caller's context before
@@ -267,14 +339,109 @@ fn executable(program: &str) -> Option<std::path::PathBuf> {
 
 #[cfg(any(target_os = "linux", windows))]
 pub(super) fn check(dir: &Path, manifest: &toml::Table) -> anyhow::Result<Finding> {
-    if uses_path_tools(dir).is_none() {
+    let Some(own_linker) = uses_path_tools(dir) else {
         return Ok(problem(
             Status::Unknown,
             "Project Cargo configuration or compiler overrides prevent a PATH-only version check",
             "Check Cargo configuration and compiler overrides in the target project.",
         ));
-    }
+    };
     let bootstrap = std::env::current_exe()?;
+    let versions = check_versions(dir, manifest, &bootstrap)?;
+    if versions.status != Status::Passed {
+        return Ok(versions);
+    }
+    let link = if own_linker {
+        // As with compilers, do not run a program that a config file names.
+        problem(
+            Status::Unknown,
+            "Cargo configuration chooses its own linker, which doctor does not run",
+            "Build the project once. If Cargo reports a linker error, install the configured linker or correct its setting.",
+        )
+    } else {
+        check_link(dir, &bootstrap)?
+    };
+    Ok(Finding {
+        message: format!("{}. {}", versions.message, link.message),
+        ..link
+    })
+}
+
+/// Ask rustc to link an empty program outside the project. Only rustc knows
+/// where its linker is: Visual Studio's is not on PATH, and another program
+/// named link.exe can be. This also finds missing C or Windows SDK libraries.
+#[cfg(any(target_os = "linux", windows))]
+fn check_link(dir: &Path, bootstrap: &Path) -> anyhow::Result<Finding> {
+    const PROBE: &str = "The link test";
+    let scratch = tempfile::tempdir().and_then(|scratch| {
+        std::fs::write(scratch.path().join("main.rs"), "fn main() {}\n")?;
+        Ok(scratch)
+    });
+    let (Some(rustc), Ok(scratch)) = (executable("rustc"), scratch) else {
+        return Ok(problem(
+            Status::Unknown,
+            "The linker was not checked, because doctor could not prepare a temporary file",
+            "Make the system's temporary directory writable, then rerun 'adze doctor'.",
+        ));
+    };
+    let mut args: Vec<std::ffi::OsString> = [
+        "--crate-name=adze_doctor_link",
+        "--crate-type=bin",
+        "--edition=2024",
+        "--color=never",
+        "-o",
+    ]
+    .map(Into::into)
+    .into();
+    let program = format!("probe{}", std::env::consts::EXE_SUFFIX);
+    args.push(scratch.path().join(program).into());
+    args.push(scratch.path().join("main.rs").into());
+    let selection = Selection::Project;
+    let output = match capture(&rustc, args, LINK_POLICY, dir, bootstrap, selection) {
+        Ok(output) => output,
+        Err(error) => return refusal(PROBE, error),
+    };
+    if output.status.success() {
+        #[cfg(target_os = "linux")]
+        if output.owned_cleanup_receipt().is_none() {
+            return Ok(supervision_problem(PROBE));
+        }
+        return Ok(passed("rustc can link a program"));
+    }
+    // The text holds local paths, so classify it and never show it.
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let install = if cfg!(windows) {
+        "Install the Visual Studio Build Tools with the 'Desktop development with C++' workload, or the C tools of a GNU toolchain"
+    } else {
+        "Install a C compiler and the C library's development files, for example 'build-essential' on Debian and Ubuntu"
+    };
+    Ok(
+        if stderr.contains("error: linker `") && stderr.contains("` not found") {
+            problem(
+                Status::Blocked,
+                "rustc found no linker, so Cargo cannot build this project",
+                format!("{install}. Then rerun 'adze doctor'."),
+            )
+        } else if stderr.contains("error: linking with `") {
+            problem(
+                Status::Blocked,
+                "rustc found a linker, but it could not link an empty program",
+                format!(
+                    "{install}. If they are installed, run 'cargo build' in a new project to see the linker's own message."
+                ),
+            )
+        } else {
+            problem(
+                Status::Unknown,
+                "rustc could not compile an empty program, so the linker was not checked",
+                "Run 'cargo build' in a new project to see the compiler's message.",
+            )
+        },
+    )
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn check_versions(dir: &Path, manifest: &toml::Table, bootstrap: &Path) -> anyhow::Result<Finding> {
     let mut minimum = Version::parse(env!("CARGO_PKG_RUST_VERSION"))?;
     if let Some(required) = manifest.get("package").and_then(|p| p.get("rust-version")) {
         let parsed = required.as_str().and_then(|s| {
@@ -293,7 +460,7 @@ pub(super) fn check(dir: &Path, manifest: &toml::Table) -> anyhow::Result<Findin
         };
         minimum = minimum.max(required);
     }
-    let project = probe(dir, &bootstrap, &minimum, Selection::Project)?;
+    let project = probe(dir, bootstrap, &minimum, Selection::Project)?;
     if std::env::var_os(SELECTION_OVERRIDE).is_none_or(|value| value.is_empty())
         || matches!(&project, Err(finding) if finding.status == Status::Error)
     {
@@ -305,7 +472,7 @@ pub(super) fn check(dir: &Path, manifest: &toml::Table) -> anyhow::Result<Findin
             Err(finding) => finding,
         });
     }
-    let inherited = probe(dir, &bootstrap, &minimum, Selection::Inherited)?;
+    let inherited = probe(dir, bootstrap, &minimum, Selection::Inherited)?;
     Ok(combine_selections(&minimum, project, inherited))
 }
 
@@ -398,9 +565,10 @@ fn probe(
                 "Install the required stable Rust toolchain and check PATH.",
             )));
         };
-        let output = match capture(&executable, dir, bootstrap, selection) {
+        let args = vec!["--version".into()];
+        let output = match capture(&executable, args, POLICY, dir, bootstrap, selection) {
             Ok(output) => output,
-            Err(error) => return refusal(program, error).map(Err),
+            Err(error) => return refusal(&format!("{program} --version"), error).map(Err),
         };
         let action = format!(
             "Check {program} --version in the project directory and select stable Rust {minimum} or newer."
@@ -421,11 +589,11 @@ fn probe(
             // A version probe should finish its own work. Even a clean
             // leader can leave a process holding files after pipe EOF.
             let Some(receipt) = output.owned_cleanup_receipt() else {
-                return Ok(Err(supervision_problem(program)));
+                return Ok(Err(supervision_problem(&format!("{program} --version"))));
             };
             if receipt.reaped_descendants() != 0 {
                 return Ok(Err(probe_problem(
-                    program,
+                    &format!("{program} --version"),
                     Status::Unknown,
                     "left child processes for cleanup",
                 )));

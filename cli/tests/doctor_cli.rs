@@ -166,6 +166,15 @@ fn test_doctor_healthy_project_passes_and_preserves_files() {
     assert_eq!(json["schema"], "adze.doctor.v1");
     assert_eq!(json["summary"], "checks_passed");
     assert_eq!(json["exit_code"], 0);
+    // The real compiler and linker of this machine.
+    #[cfg(any(target_os = "linux", windows))]
+    assert!(
+        check(&json, "toolchain")["message"]
+            .as_str()
+            .unwrap()
+            .ends_with("rustc can link a program"),
+        "{json}"
+    );
     for id in ["project", "toolchain", "dependencies", "features"] {
         assert_eq!(check(&json, id)["status"], "passed", "check {id}");
     }
@@ -857,6 +866,94 @@ mod native {
         }
     }
 
+    const LINKS: &str = ". rustc can link a program";
+
+    #[test]
+    fn missing_or_broken_linker_blocks_setup_and_a_configured_one_is_not_run() {
+        let (_root, target) = fixture();
+        for (scenario, code, status, expected) in [
+            ("no-linker", 1, "blocked", "rustc found no linker"),
+            ("broken-linker", 1, "blocked", "could not link an empty"),
+            ("no-std", 2, "unknown", "the linker was not checked"),
+        ] {
+            drop(command(&target, scenario, "json"));
+            let before = snapshot(&target);
+            let output = bounded(command(&target, scenario, "json").spawn().unwrap());
+            let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(output.status.code(), Some(code), "{scenario}: {json}");
+            let row = check(&json, "toolchain");
+            assert_eq!(row["status"], status, "{json}");
+            let message = row["message"].as_str().unwrap();
+            // The versions stay visible: they are not the problem.
+            assert!(message.contains("rustc 1.95.0 and cargo 1.95.0"), "{json}");
+            assert!(message.contains(expected), "{scenario}: {json}");
+            assert!(row["next_action"].is_string());
+            assert!(!json.to_string().contains("sensitive-canary"), "{json}");
+            assert!(output.stderr.is_empty());
+            assert_eq!(snapshot(&target), before);
+        }
+
+        // Doctor never starts a program that Cargo configuration names. The
+        // fixture's rustc cannot link here, so running it would give code 1.
+        let host = match (std::env::consts::ARCH, cfg!(windows)) {
+            (arch, true) => format!("{arch}-pc-windows-msvc"),
+            (arch, false) => format!("{arch}-unknown-linux-gnu"),
+        };
+        let home = target.parent().unwrap().join("linker home");
+        fs::create_dir(&home).unwrap();
+        for (config, code) in [
+            (format!("[target.{host}]\nlinker = 'custom'\n"), 2),
+            ("[target.'cfg(all())']\nlinker = 'custom'\n".into(), 2),
+            ("[build]\nrustflags = '-C linker=custom'\n".into(), 2),
+            (
+                format!("[target.{host}]\nrustflags = ['-C', 'link-arg=-fuse-ld=mold']\n"),
+                2,
+            ),
+            // These leave the linker for this machine alone.
+            ("[target.wasm32-unknown-unknown]\nlinker = 'x'\n".into(), 1),
+            ("[build]\nrustflags = ['-Dwarnings']\n".into(), 1),
+        ] {
+            fs::write(home.join("config.toml"), &config).unwrap();
+            let mut cmd = command(&target, "no-linker", "json");
+            cmd.env("CARGO_HOME", &home).env_remove("RUSTFLAGS");
+            let output = bounded(cmd.spawn().unwrap());
+            let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(output.status.code(), Some(code), "{config}: {json}");
+            let row = check(&json, "toolchain");
+            assert_eq!(
+                row["message"].as_str().unwrap().contains("its own linker"),
+                code == 2,
+                "{config}: {json}"
+            );
+        }
+        let mut cmd = command(&target, "no-linker", "json");
+        cmd.env("RUSTFLAGS", "-Clinker=custom");
+        assert_eq!(bounded(cmd.spawn().unwrap()).status.code(), Some(2));
+
+        // The real compiler with nothing but itself on PATH.
+        #[cfg(target_os = "linux")]
+        {
+            let tools = tempfile::tempdir().unwrap();
+            for tool in ["rustc", "cargo"] {
+                let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+                    .map(|dir| dir.join(tool))
+                    .find(|path| path.is_file())
+                    .unwrap();
+                std::os::unix::fs::symlink(real, tools.path().join(tool)).unwrap();
+            }
+            let output = doctor_command()
+                .env("PATH", tools.path())
+                .args(["doctor", "--format", "json", "--path"])
+                .arg(&target)
+                .output()
+                .unwrap();
+            let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(output.status.code(), Some(1), "{json}");
+            let message = check(&json, "toolchain")["message"].as_str().unwrap();
+            assert!(message.contains("rustc found no linker"), "{json}");
+        }
+    }
+
     #[test]
     fn inherited_toolchain_override_is_never_reported_as_the_project_selection() {
         let (_root, target) = fixture();
@@ -866,14 +963,14 @@ mod native {
                 None,
                 0,
                 "passed",
-                format!("{project} on PATH in the selected project meet the minimum 1.95.0"),
+                format!("{project} on PATH in the selected project meet the minimum 1.95.0{LINKS}"),
             ),
             (
                 Some("newer"),
                 0,
                 "passed",
                 format!(
-                    "{project} selected by the project meet the minimum 1.95.0. This environment's RUSTUP_TOOLCHAIN override selects rustc 1.96.0 and cargo 1.96.0, which also meet it"
+                    "{project} selected by the project meet the minimum 1.95.0. This environment's RUSTUP_TOOLCHAIN override selects rustc 1.96.0 and cargo 1.96.0, which also meet it{LINKS}"
                 ),
             ),
             (
@@ -897,7 +994,7 @@ mod native {
                 Some(""),
                 0,
                 "passed",
-                format!("{project} on PATH in the selected project meet the minimum 1.95.0"),
+                format!("{project} on PATH in the selected project meet the minimum 1.95.0{LINKS}"),
             ),
         ] {
             // Building a command writes the scenario marker into the fixture.

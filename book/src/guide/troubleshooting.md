@@ -13,7 +13,8 @@ adze doctor --path ./calc/Cargo.toml --format json
 
 If you work from the Adze source checkout, run the following command from
 its root for a starter beside the checkout. Cargo may build the CLI first.
-The doctor command itself only reads the target and probes the toolchain.
+The doctor command itself only reads the target and probes the toolchain
+and its linker.
 
 ```bash
 cargo run --locked -p adze-cli -- doctor --path ../calc
@@ -27,7 +28,7 @@ workspace's `Cargo.lock` even when there is no lockfile beside its manifest.
 | Result | Exit | Next step |
 | --- | --- | --- |
 | `checks_passed` | 0 | Try the grammar and parser checks below. |
-| `blocked` | 1 | Fix the first known blocker, such as invalid TOML or an old compiler. Rerun the same command. |
+| `blocked` | 1 | Fix the first known blocker, such as invalid TOML, an old compiler or a missing linker. Rerun the same command. |
 | `incomplete` | 2 | Read the action for each `unknown` or `not_run` row. Doctor could not verify that part of setup. |
 | `error` | 2 | Check the reported error and include it in a minimal reproduction if it persists. |
 
@@ -63,6 +64,22 @@ versions and the pair of `adze` and `adze-tool` requirements. Keep a working
 lockfile while investigating. Doctor can verify a subset of direct entries
 in lockfile formats 3 and 4. It cannot establish transitive resolution or
 whether all packages are available.
+
+## No linker
+
+Rust needs a native linker for every project, also for `cargo check`, which
+builds and runs `build.rs`. If the toolchain row says that `rustc` found no
+linker, or that it could not link an empty program, install the C tools.
+
+- On Debian and Ubuntu, run `sudo apt install build-essential`. Other Linux
+  distributions have similar packages for a C compiler and the C library's
+  development files.
+- On Windows, install the Visual Studio Build Tools with the "Desktop
+  development with C++" workload, which includes the Windows SDK.
+
+If Cargo configuration chooses a linker, such as `clang` or `mold`, doctor
+does not run it and the row is `unknown`. A successful `cargo build` shows
+that it works.
 
 ## Toolchain or features are unknown
 

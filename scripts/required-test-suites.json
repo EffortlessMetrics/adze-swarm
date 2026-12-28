@@ -94,6 +94,7 @@
     "native::cancelled_doctor_stops_the_probe_before_relaying_the_signal",
     "native::inherited_toolchain_override_is_never_reported_as_the_project_selection",
     "native::missing_executable_cannot_pass",
+    "native::missing_or_broken_linker_blocks_setup_and_a_configured_one_is_not_run",
     "native::present_but_unexecutable_tool_fails_closed",
     "native::project_blocker_and_inherited_selection_are_both_reported",
     "native::target_build_override_and_project_minimum_cannot_be_ignored",
