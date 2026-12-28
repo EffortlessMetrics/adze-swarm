@@ -7,7 +7,7 @@ change_class = "behavior_change"
 claim_boundary = "On the Tree-sitter backends, recognise an inline variant with several parts and no token of its own by the ordered field labels and kinds of its children."
 non_goals = ["No change to generated grammars, to the native Rust backend, to independent language providers or to support tiers."]
 return_conditions = ["Run the generated C consumer on both backends after changing inline variant dispatch or field labels."]
-owned_seams = ["tool/tests/fixtures/tree_sitter_transforms/lib.rs"]
+owned_seams = [".allow/spec-system/slices/adze-864-c-shape-v1.toml", "tool/tests/fixtures/inline_shape_cases.rs"]
 shared_seams = [
     "common/src/lib.rs",
     "common/src/alternatives.rs",
