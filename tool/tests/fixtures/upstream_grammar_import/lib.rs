@@ -466,6 +466,8 @@ fn comments_around_scanner_tokens_stay_in_the_tree() {
         readings,
         language,
         "/* only */",
+        "/**/ a: /b;",
+        "a: /;",
         "/* first */ a /* two */;",
         "a<b /* one */> c;/* last */\n",
         "a - /* two *//* three */ b\n",
@@ -474,8 +476,10 @@ fn comments_around_scanner_tokens_stay_in_the_tree() {
         "@a # one\n;",
         "# one\n@a;/* two */@b c;",
     );
-    let document = readings::parse_document("a /* open").unwrap();
-    assert!(!document.diagnostics().is_empty());
+    for bad in ["a /* open", "/*/", "a /b;"] {
+        let document = readings::parse_document(bad).unwrap();
+        assert!(!document.diagnostics().is_empty(), "{bad:?} must fail");
+    }
 }
 
 /// Insert each of `typed` everywhere in `old` and delete each character of it.

@@ -37,21 +37,24 @@ bool tree_sitter_readings_external_scanner_scan(void *payload, TSLexer *lexer, c
     lexer->result_symbol = SIGN;
     return lexer->lookahead != ' ';
   }
+  bool any = false;
   if (valid[BLOCK] && lexer->lookahead == '/') {
     lexer->advance(lexer, false);
-    if (lexer->lookahead != '*') return false;
-    int before = 0;
-    do {
-      before = lexer->lookahead;
+    any = true;
+    if (lexer->lookahead == '*') {
       lexer->advance(lexer, false);
+      int before = 0;
+      while (lexer->lookahead && (before != '*' || lexer->lookahead != '/')) {
+        before = lexer->lookahead;
+        lexer->advance(lexer, false);
+      }
       if (!lexer->lookahead) return false;
-    } while (before != '*' || lexer->lookahead != '/');
-    lexer->advance(lexer, false);
-    lexer->result_symbol = BLOCK;
-    return true;
+      lexer->advance(lexer, false);
+      lexer->result_symbol = BLOCK;
+      return true;
+    }
   }
   if (!valid[RAW]) return false;
-  bool any = false;
   while (lexer->lookahead && lexer->lookahead != ';' && lexer->lookahead != '\n') {
     lexer->advance(lexer, false);
     any = true;
