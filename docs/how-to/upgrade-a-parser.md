@@ -367,9 +367,10 @@ These changes affect code that calls `adze_ir::GrammarValidator` itself:
 #### Comments in GLR trees
 
 A parser that uses GLR now keeps visible extras, such as comments, as nodes
-in the tree. The root's range also covers extras at the start and end of the
-input. Check code that counts children or takes them by position. An
-imported supertype no longer appears in a tree, so query its subtypes.
+in the tree, also when an external scanner reads them. The root's range also
+covers extras at the start and end of the input. Check code that counts
+children or takes them by position. An imported supertype no longer appears in
+a tree, so query its subtypes.
 
 #### Number of query matches
 

@@ -164,6 +164,8 @@ for publication and install verification.
   terms. The caller provides the stack. The default stays 1,024 levels (#879).
 
 ### Changed
+- The label of a field such as `r#type` is `type` in trees, queries, node types
+  and accessors. It was `r#type` (#864).
 - **Experimental:** `pure_incremental::IncrementalParser` and the
   `parse_*_with_tree` methods now keep unchanged nodes from the previous
   tree, and `IncrementalGLRParser` resumes from before the first changed
@@ -296,6 +298,18 @@ for publication and install verification.
   to differ. They used to accept a match when only one did (#878).
 - A query with an optional child before a repeated capture, such as
   `(array (null)? (_)+ @c)`, no longer misses the run after that child (#878).
+- The `query_highlighting` example runs again. It shows that a quoted literal in
+  a query matches an anonymous token and not a named one (#882).
+- `document.ast()` no longer counts the space after a one-element list in the
+  range of a `Spanned<Vec<T>>` with `trailing = true` (#864).
+- Enum variants with a one-token struct or an optional token no longer refuse
+  valid input when a sibling of the same length has that token (#864).
+- An enum variant that holds only a `Vec` or `Option` no longer stops the build
+  (#864).
+- C backends: fields with raw names compile, and a variant with one named
+  one-token field is recognised (#864).
+- With `glr`, comments that an external scanner reads are in the tree, and a
+  comment after an empty scanner token comes after it (#931).
 - Queries find every element of a repetition. Before, `(array (number) @n)`
   could stop at the first element. Queries and the Tree-sitter-shaped view
   (`ts_compat`) leave out hidden rules such as repetition helpers, supertypes
