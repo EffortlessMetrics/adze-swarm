@@ -94,6 +94,9 @@ mod optional_list_cases {
         }
     }
 }
+mod typed_shapes {
+    include!("typed_shapes.rs");
+}
 mod alternatives {
     include!("alternatives.rs");
 }

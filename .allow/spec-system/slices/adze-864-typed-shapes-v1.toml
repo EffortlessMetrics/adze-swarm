@@ -1,0 +1,38 @@
+schema_version = "2.0"
+id = "adze.slice.864.typed-shapes.v1"
+generation = 1
+source_issue = "issue:864"
+design_reference = "ADZE-SPEC-0004#fallible-typed-extraction"
+change_class = "behavior_change"
+claim_boundary = "A reference to a type of one token, an optional token, a raw Rust name, and a variant that holds only a list each give the declared value on the native backend and on both C backends."
+non_goals = ["No change to tokens, to operator precedence, to engines, to imported grammars or to support tiers."]
+return_conditions = ["Run the generated native and C consumers after changing how a variant is recognized or how an optional list is lowered."]
+owned_seams = [".allow/spec-system/slices/adze-864-typed-shapes-v1.toml", "tool/tests/fixtures/typed_shape_cases.rs"]
+shared_seams = [
+    "common/src/alternatives.rs",
+    "common/src/helper_names.rs",
+    "common/src/lib.rs",
+    "macro/src/expansion.rs",
+    "tool/src/expansion.rs",
+    "tool/tests/generated_tree_sitter_transforms.rs",
+    "tool/tests/native_dense_actions.rs",
+    "tool/tests/fixtures/native_dense_actions/build.rs",
+    "tool/tests/fixtures/native_dense_actions/lib.rs",
+    "docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md",
+    "docs/how-to/upgrade-a-parser.md",
+    "docs/status/api-snapshot/release-index.json",
+]
+forbidden_seams = ["ir/src", "tablegen/src", "glr-core/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0004#fallible-typed-extraction"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

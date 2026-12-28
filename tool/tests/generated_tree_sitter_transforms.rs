@@ -94,6 +94,8 @@ cc = "1"
             "\n",
             include_str!("fixtures/source_file_root_cases.rs"),
             "\n",
+            include_str!("fixtures/typed_shape_cases.rs"),
+            "\n",
             include_str!("fixtures/optional_list_cases.rs"),
             "\ninclude!(\"native.rs\");\n"
         ),
@@ -140,7 +142,7 @@ cc = "1"
         assert!(output.status.success(), "{backend}: {stdout}\n{stderr}");
         assert!(
             stdout.contains(
-                "test result: ok. 40 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
+                "test result: ok. 45 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
             ),
             "{backend}: {stdout}"
         );
@@ -202,6 +204,16 @@ cc = "1"
                 "a_variant_keeps_the_elements_of_an_optional_list",
             ]
             .map(|case| format!("optional_list_tests::{case}")),
+        )
+        .chain(
+            [
+                "a_token_type_does_not_hide_the_variant_around_it",
+                "a_raw_container_is_still_a_container",
+                "raw_names_keep_their_values",
+                "a_variant_can_hold_only_a_list",
+                "a_sole_reference_is_not_the_start_of_a_longer_variant",
+            ]
+            .map(|case| format!("shape_tests::{case}")),
         ) {
             let line = format!("test {case} ... ok");
             assert_eq!(

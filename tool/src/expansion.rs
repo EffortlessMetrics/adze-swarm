@@ -24,7 +24,7 @@ struct LexicalExpansion {
     declared_types: Option<HashSet<String>>,
     // Tuple structs that hold one matched token. A named field that refers
     // to one is identified by its label and token, without a wrapper.
-    token_types: HashSet<String>,
+    token_types: TokenTypes,
     // The element rule and type of each list with `trailing = true`.
     trailing_elements: Vec<(Value, Type)>,
 }
@@ -548,6 +548,7 @@ fn gen_field(
             ))
         }
     } else if is_vec {
+        let element_label = format!("{}_vec_element", path.replace("r#", ""));
         // Check if we need to pass the inner element type name
         let element_path = if path.ends_with("_vec_contents") {
             // This is a recursive call - use the path as-is
@@ -637,7 +638,7 @@ fn gen_field(
             }))
         .then(|| {
             let mut origin = json!({
-                "element_field": format!("{path}_vec_element"),
+                "element_field": &element_label,
                 "item": field_json.get("name"),
                 "delimiter": delimiter_json.as_ref().and_then(|(rule, _)| rule.get("name")),
             });
@@ -649,7 +650,7 @@ fn gen_field(
 
         let field_rule_non_optional = json!({
             "type": "FIELD",
-            "name": format!("{path}_vec_element"),
+            "name": &element_label,
             "content": field_json
         });
 
@@ -664,7 +665,7 @@ fn gen_field(
             // element edge, distinct from an empty whole-repeat sentinel.
             json!({
                 "type": "FIELD",
-                "name": format!("{path}_vec_element"),
+                "name": &element_label,
                 "content": {
                     "type": "CHOICE",
                     "members": [{ "type": "BLANK" }, field_json]
@@ -945,11 +946,7 @@ fn rule_names(contents: &[Item]) -> ToolResult<HashMap<String, usize>> {
     let mut names = Vec::new();
     let mut add = |path: String, fields: &Fields| -> ToolResult<()> {
         for (index, field) in fields.iter().enumerate() {
-            let label = match (declared_field_name(&field.attrs)?, &field.ident) {
-                (Some(label), _) => label,
-                (None, Some(ident)) => ident.to_string(),
-                (None, None) => format!("{path}_{index}"),
-            };
+            let label = field_label(field)?.unwrap_or_else(|| positional_label(&path, index));
             let helper = format!("{path}_{label}");
             names.push(format!("{helper}_{index}"));
             names.push(format!("{helper}_vec_contents"));
@@ -982,6 +979,7 @@ fn rule_names(contents: &[Item]) -> ToolResult<HashMap<String, usize>> {
 /// for which no rule name can work.
 fn name_variants(contents: &mut [Item]) -> ToolResult<()> {
     let taken = rule_names(contents)?;
+    let tokens = TokenTypes::new(contents);
     for item in contents {
         let Item::Enum(item) = item else { continue };
         if let Some((first, second)) = adze_common::identical_variants(item) {
@@ -996,7 +994,7 @@ fn name_variants(contents: &mut [Item]) -> ToolResult<()> {
             .into());
         }
         let before: Vec<_> = item.variants.iter().map(|v| v.attrs.len()).collect();
-        adze_common::name_indistinct_variants(item);
+        adze_common::name_indistinct_variants(item, &tokens);
         for (variant, attrs) in item.variants.iter().zip(before) {
             let rule = format!("{}_{}", item.ident, variant.ident);
             if variant.attrs.len() > attrs && taken.get(&rule).is_some_and(|uses| *uses > 1) {
@@ -1014,42 +1012,13 @@ fn name_variants(contents: &mut [Item]) -> ToolResult<()> {
     Ok(())
 }
 
-/// Match the macro's `lexical_newtype`.
-fn token_type(item: &Item) -> Option<String> {
-    let Item::Struct(ItemStruct {
-        ident,
-        attrs,
-        fields: Fields::Unnamed(tuple),
-        ..
-    }) = item
-    else {
-        return None;
-    };
-    let field = tuple.unnamed.first()?;
-    let declares_matcher = |attrs: &[Attribute]| {
-        leaf_parameters(attrs, &mut None)
-            .ok()
-            .flatten()
-            .is_some_and(|params| {
-                params
-                    .iter()
-                    .any(|param| param.path == "text" || param.path == "pattern")
-            })
-    };
-    (tuple.unnamed.len() == 1
-        && !is_skipped_field(field)
-        && field_shape(&field.ty) != FieldShape::Vector
-        && (declares_matcher(&field.attrs) || declares_matcher(attrs)))
-    .then(|| ident.to_string())
-}
-
 /// The sole field of a variant that delegates to another rule, with or
 /// without a field name. Extraction can already identify a named field by
 /// its repeat carrier or its token, so those keep their direct form.
 fn single_non_leaf_field<'a>(
     attrs: &[Attribute],
     fields: &'a Fields,
-    token_types: &HashSet<String>,
+    token_types: &TokenTypes,
 ) -> Option<&'a Field> {
     let is_leaf = |attrs: &[Attribute]| {
         attrs
@@ -1375,11 +1344,11 @@ fn gen_struct_or_variant(
                     field
                         .ident
                         .as_ref()
-                        .map(|v| v.to_string())
+                        .map(|name| name.unraw().to_string())
                         .unwrap_or_else(|| {
                             // Generate a deterministic name based on the path and field index
                             // This ensures consistent naming across builds
-                            format!("{path}_{i}")
+                            positional_label(&path, i)
                         })
                 });
 
@@ -1760,7 +1729,7 @@ fn expand_module(
             .collect(),
     );
 
-    lexical.token_types = contents.iter().filter_map(token_type).collect();
+    lexical.token_types = TokenTypes::new(contents);
 
     let mut root = None;
     for item in contents {
@@ -1847,8 +1816,10 @@ fn expand_module(
                         );
                     let inline = should_inline_variant(&v.attrs, &v.fields, delegated);
                     if !inline && let Some(field) = delegated {
-                        wrapper_conflict_set
-                            .push(type_name(&field.ty).unwrap_or_else(|| variant_path.clone()));
+                        // A list or optional field names no rule itself.
+                        let rule = type_name(&field.ty)
+                            .filter(|_| field_shape(&field.ty) == FieldShape::Single);
+                        wrapper_conflict_set.push(rule.unwrap_or_else(|| variant_path.clone()));
                     }
 
                     let first_new_wrapper = lexical.wrappers.len();

@@ -6,7 +6,7 @@ use crate::errors::IteratorExt as _;
 use adze_common::*;
 use proc_macro2::Span;
 use quote::{ToTokens, quote};
-use syn::{parse::Parse, *};
+use syn::{ext::IdentExt, parse::Parse, *};
 
 // The diagnostic integration tests import this file by path.
 #[path = "expansion/alternatives.rs"]
@@ -127,9 +127,7 @@ fn named_leaf(fields: &Fields) -> Option<&Field> {
 }
 
 fn named_label(field: &Field) -> Option<String> {
-    declared_field_name(&field.attrs)
-        .ok()?
-        .or_else(|| field.ident.as_ref().map(Ident::to_string))
+    field_label(field).ok()?
 }
 
 // A raw literal can spell the diagnostic name of a regex or the quoted
@@ -383,7 +381,8 @@ impl<'a> LexicalReference<'a> {
             field,
             attrs,
             binding: FieldBinding {
-                label: named_label(field).unwrap_or_else(|| format!("{owner}_{}_0", variant.ident)),
+                label: named_label(field)
+                    .unwrap_or_else(|| positional_label(&format!("{owner}_{}", variant.ident), 0)),
                 token: lexical.get(&name)?.clone(),
             },
             name,
@@ -407,7 +406,11 @@ fn declares_matcher(attrs: &[Attribute]) -> bool {
 // matcher. Test both the emitted field label and its grammar identity
 // before variant_node unwraps a single child. A user-supplied transform
 // on a reference does not itself introduce a matcher.
-fn tree_sitter_variant_field(variant: &Variant, path: &str) -> Option<(String, String)> {
+fn tree_sitter_variant_field(
+    variant: &Variant,
+    path: &str,
+    token_types: &TokenTypes,
+) -> Option<(String, String)> {
     if cfg!(feature = "pure-rust")
         || variant_has_explicit_wrapper(&variant.attrs)
         || (variant.fields.len() > 1 && parsed_field_count(&variant.fields) == 1)
@@ -434,9 +437,22 @@ fn tree_sitter_variant_field(variant: &Variant, path: &str) -> Option<(String, S
         };
         let symbol = ty.path.get_ident()?.to_string();
         return Some((
-            named_label(field).unwrap_or_else(|| format!("{path}_0")),
+            named_label(field).unwrap_or_else(|| positional_label(path, 0)),
             symbol,
         ));
+    }
+    // The generator keeps no wrapper for a sole named field that refers to a
+    // token type. Its child is a node of that type.
+    if let Fields::Named(named) = &variant.fields
+        && named.named.len() == 1
+        && let Some(field) = named.named.first()
+        && !is_skipped_field(field)
+        && !declares_matcher(&field.attrs)
+        && let Type::Path(ty) = filter_inner_type(&field.ty, &HashSet::from(["Spanned", "Box"]))
+        && let Some(symbol) = ty.path.get_ident().map(Ident::to_string)
+        && token_types.contains(&symbol)
+    {
+        return Some((named_label(field)?, symbol));
     }
     let helpers = generated_field_helpers(path, &variant.fields, false).ok()?;
     for (i, field) in variant.fields.iter().enumerate() {
@@ -447,7 +463,7 @@ fn tree_sitter_variant_field(variant: &Variant, path: &str) -> Option<(String, S
         {
             continue;
         }
-        let label = named_label(field).unwrap_or_else(|| format!("{path}_{i}"));
+        let label = named_label(field).unwrap_or_else(|| positional_label(path, i));
         let symbol = format!("{path}_{}", helpers.get(&i).unwrap_or(&label));
         return Some((label, symbol));
     }
@@ -503,7 +519,7 @@ fn shared_label_kinds(fields: &Fields, path: &str, inline: bool) -> Result<HashM
         if is_skipped_field(field) {
             continue;
         }
-        let label = named_label(field).unwrap_or_else(|| format!("{path}_{index}"));
+        let label = named_label(field).unwrap_or_else(|| positional_label(path, index));
         let symbol = format!("{path}_{}", helpers.get(&index).unwrap_or(&label));
         if !later.insert(label)
             && can_be_absent(field)
@@ -541,9 +557,7 @@ fn tree_sitter_variant_shape(variant: &Variant, path: &str) -> Result<Option<Vec
         return Ok(None);
     }
     let label = |index: usize, field: &Field| -> Result<String> {
-        Ok(declared_field_name(&field.attrs)?
-            .or_else(|| field.ident.as_ref().map(ToString::to_string))
-            .unwrap_or_else(|| format!("{path}_{index}")))
+        Ok(field_label(field)?.unwrap_or_else(|| positional_label(path, index)))
     };
     let parsed = || {
         let fields = variant.fields.iter().enumerate();
@@ -979,19 +993,17 @@ fn gen_struct_or_variant(
                     // producer emits an explicit FIELD, defaulting to the
                     // constructor path and original Rust slot for tuples.
                     let ident_str = match &field.ident {
-                        Some(ident) => {
-                            declared_field_name(&field.attrs)?.unwrap_or_else(|| ident.to_string())
-                        }
+                        Some(ident) => field_label(field)?.unwrap_or_else(|| ident.to_string()),
                         None if cfg!(feature = "pure-rust") => (i - skipped).to_string(),
                         None => declared_field_name(&field.attrs)?
-                            .unwrap_or_else(|| format!("{path}_{i}")),
+                            .unwrap_or_else(|| positional_label(&path, i)),
                     };
 
                     let native_label = (!cfg!(feature = "pure-rust")).then(|| {
                         field
                             .ident
                             .as_ref()
-                            .map(Ident::to_string)
+                            .map(|name| name.unraw().to_string())
                             .unwrap_or_else(|| i.to_string())
                     });
                     let mut slot = field.clone();
@@ -1233,12 +1245,13 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
 
     validate_leaf_attrs(&new_contents)?;
     let lexical: HashMap<_, _> = new_contents.iter().filter_map(lexical_newtype).collect();
+    let token_types = TokenTypes::new(&new_contents);
     let mut transformed: Vec<Item> = new_contents
         .iter()
         .cloned()
         .map(|c| match c {
             Item::Enum(mut e) => {
-                    adze_common::name_indistinct_variants(&mut e);
+                    adze_common::name_indistinct_variants(&mut e, &token_types);
                     let enum_name = &e.ident;
                     let kind = Ident::new("__adze_kind", Span::mixed_site());
                     let mut variant_arity_counts = HashMap::<usize, usize>::new();
@@ -1275,13 +1288,13 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                         let enum_name_str = e.ident.to_string();
                         let variant_name = v.ident.to_string();
                         let expected_symbol = format!("{}_{}", enum_name_str, variant_name);
-                        if let Some((label, symbol)) = tree_sitter_variant_field(v, &expected_symbol) {
+                        if let Some((label, symbol)) = tree_sitter_variant_field(v, &expected_symbol, &token_types) {
                             let matched = Ident::new("__adze_field", Span::mixed_site());
                             let single_reference = matches!(&v.fields, Fields::Unnamed(f) if f.unnamed.len() == 1);
                             let take_child = single_reference.then(|| quote! { let node = #matched; });
                             // A reference can be the shared prefix of a longer arm.
                             // Never run its transform on a partial match.
-                            let complete = single_reference.then(|| quote! {
+                            let complete = (v.fields.len() == 1).then(|| quote! {
                                 && node.children(&mut node.walk()).filter(|n| !n.is_extra()).nth(1).is_none()
                             });
                             // A repeated label can belong to several children. Only
