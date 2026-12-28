@@ -1,7 +1,7 @@
 # Support Tiers and Proof Surface
 
 **Last updated:** 2026-12-28
-**Update scope:** CI lanes of the document, typed CST, incremental, query and CLI rows, and the external scanner and incremental limitations (#873). The package-wide result for 0.10.0 (#1058). No tier changed. Other rows retain their original qualification dates.
+**Update scope:** CI lanes of the document, typed CST, incremental, query and CLI rows, and the external scanner and incremental limitations (#873). No tier changed. Other rows and the December 11 executed-proof review (#1058) retain their original qualification dates.
 **Source of truth for:** README feature claims, `docs/status/KNOWN_RED.md`, and CI expectations.
 
 For a release-readable summary of the most common product claims, see
@@ -72,29 +72,6 @@ Tree-sitter compatibility node-types addendum: `cargo test -p adze --features "p
 
 CLI document-output addendum: `cargo test -p adze-cli test_parse_static_tree_mode_emits_document_backed_tree -- --exact --nocapture` proves default static `tree` output compiles a temporary generated parser, calls `parse_document()`, and renders a selected-tree receipt from document facts. `cargo test -p adze-cli test_parse_static_sexp_mode_emits_document_backed_sexp -- --exact --nocapture` proves static `sexp` output uses the same generated `parse_document()` path and renders a selected-tree S-expression from document facts. `cargo test -p adze-cli test_parse_static_json_mode_emits_document_json -- --exact --nocapture` proves static `json` output emits the generated document JSON. `cargo test -p adze-cli test_parse_static_dot_mode_emits_document_backed_graph -- --exact --nocapture` proves static `dot` output renders a selected-tree Graphviz graph from document facts. `cargo test -p adze-cli test_parse_document_projection_modes_emit_schema_envelopes -- --exact --nocapture` proves the `document-json`, `tree-json`, `diagnostics-json`, and `ambiguity-json` modes compile a temporary generated parser, call `parse_document()`, and emit schema-tagged projection envelopes. `cargo test -p adze-cli parse_document_json_modes_emit_recovery_diagnostics -- --exact --nocapture` proves the document JSON path carries recovery diagnostics for malformed input. These are Stabilizing CLI document-output smokes, not a stable CLI/WASM schema contract.
 
-
-### Package-wide result for 0.10.0
-
-All 30 package-wide commands of this page passed on Linux with Rust 1.95.0 at
-[`6b586eb54`](https://github.com/EffortlessMetrics/adze-swarm/commit/6b586eb54467efb9639d57f921cd45850133f029), on 2026-12-28. See
-[run 52224705330](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52224705330/job/161498521182) (#1058). In total
-12,270 tests were selected, 12,260 passed, none failed and 10 were ignored.
-A test that several commands select counts once for each of them. Each of the
-other 23 commands selects one test, which passed.
-
-| Test command, without "cargo test" | Selected | Passed | Ignored |
-|---|---|---|---|
-| `-p downstream-demo -- --nocapture` | 43 | 43 | 0 |
-| `-p adze-glr-core conflict -- --nocapture` | 570 | 570 | 0 |
-| `-p adze-glr-core ambiguity -- --nocapture` | 19 | 19 | 0 |
-| `-p adze-tablegen typed_cst_generator -- --nocapture` | 5 | 5 | 0 |
-| `-p adze --features "pure-rust,glr,runtime-e2e" glr_ -- --nocapture` | 172 | 172 | 0 |
-| `-p adze --features "pure-rust,glr" parse_error -- --nocapture` | 92 | 92 | 0 |
-| `-p adze --features external_scanners` | 11,346 | 11,336 | 10 |
-
-The run kept a receipt and the raw output for each command and checked them
-again at the end. It did not cover Windows, and it changes no tier. The addenda
-below describe older runs.
 
 Package-wide enumeration addendum (#1058, 2026-11-03): the static validator
 still quarantines every package-wide row (no --test/--lib scope) as
