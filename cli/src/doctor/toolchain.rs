@@ -294,6 +294,7 @@ fn is_host(triple: &str) -> bool {
     use std::env::consts::{ARCH, OS};
     // Cargo's environment variables write every '-' as '_'.
     let triple = triple.replace('-', "_");
+    // A triple can name a longer variant, such as armv7 or riscv64gc.
     let arch = if ARCH == "x86" { "i686" } else { ARCH };
     let environment = if cfg!(target_env = "msvc") {
         "msvc"
@@ -302,7 +303,7 @@ fn is_host(triple: &str) -> bool {
     } else {
         "gnu"
     };
-    triple.starts_with(&format!("{arch}_")) && triple.contains(OS) && triple.contains(environment)
+    triple.starts_with(arch) && triple.contains(OS) && triple.contains(environment)
 }
 
 #[cfg(any(target_os = "linux", windows))]
