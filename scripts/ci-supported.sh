@@ -144,7 +144,8 @@ run_macro_reference_test() {
 }
 
 run_feature_tests() {
-  run_listed_tests all-features --all-features "${supported_crates[@]}" --lib
+  # Examples ship with the packages, and some of them hold tests.
+  run_listed_tests all-features --all-features "${supported_crates[@]}" --lib --examples
   run_listed_tests without-strict-invariants -p adze-glr-core --features test-api
   run_listed_tests pure-rust-parsers -p adze-tool --no-default-features --features pure_rust_parsers
 }
