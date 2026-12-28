@@ -300,13 +300,15 @@ range and anonymous token agrees.
 | TOML | yes | 119 of 119 valid files | Nothing in this sample. |
 | CSS | yes | 104 of 107 files | The start of the root, as for JSON. |
 | HTML | yes | 102 of 109 valid files | The start of the root, as for JSON. |
+| TypeScript | yes | 117 of 117 valid files | Nothing in this sample. |
+| C++ | yes | 31 of 60 valid files | Nine are refused with an error, for example `size_t f(Range<A> s, size_t n)`. The others mostly choose another reading, such as a comparison over a call in `f<a>(b)`. |
+| Bash | yes | none of 104 valid files | 72 are refused with an error, for example at `export A=b`. Don't use this parser yet. |
 | Lua, Rust, C#, PHP | no | | A comment in `extras` consists of several tokens. |
 | Ruby | no | | `extras` as above, and a token that can match nothing. |
-| Bash | no | | It has more than 32,767 parser states, the most that a parse table can shift to. |
-| C++, TypeScript | no | | They need more than 65,534 parser states before equal states merge. |
 | YAML | no | | Reading its field names takes minutes, because its rules refer to each other in many ways. |
 
-The generated Java and C parsers are large. `rustc` needs over a minute for each.
+The generated parsers for C, C++, Java, TypeScript and Bash are large. `rustc`
+needs about 40 seconds or more for each in a development build.
 
 `cargo test --locked -p adze-tool --test upstream_grammar_import` repeats the
 comparison for JSON and for two grammars that combine the features below. Add

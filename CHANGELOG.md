@@ -133,7 +133,9 @@ for publication and install verification.
   `adze-gen generate` evaluate the JavaScript in the file, including
   constants, helper functions and array methods. A grammar can require other
   `.js` files and extend a base grammar. The JSON, Go, JavaScript, Python, Java,
-  C, CSS, HTML and TOML grammars published for Tree-sitter now generate parsers.
+  C, CSS, HTML, TOML and TypeScript grammars published for Tree-sitter now
+  generate parsers. C++ and Bash generate too, but about half of the C++ files
+  and all Bash scripts in a sample were refused or got a different tree.
   `build_parser_from_grammar_json` accepts the `grammar.json` that
   `tree-sitter generate` writes. Tokens that match the same text follow
   Tree-sitter's order, and `token.immediate` allows no whitespace in front.
@@ -189,8 +191,15 @@ for publication and install verification.
   Clippy on the seven core crates. The default command still checks the
   workspace with all features. Both modes return an error if Clippy fails
   or cannot start (#1594).
-- Build scripts generate parsers for large grammars in about half the time.
-  The generated source is the same (#876).
+- Build scripts generate parsers for large grammars in about half the time and
+  with about 45% less memory. Large tables in the generated file are byte
+  strings, which `rustc` compiles faster (#876).
+- Imported grammars need about half the parser states or fewer. The tree does
+  not change. The TypeScript, C++ and Bash grammars used to exceed the limit
+  of a parse table (#876).
+- `adze doctor` checks that `rustc` can link a program, and says what to install
+  when the linker or the system libraries are missing. It doesn't check a linker
+  that Cargo configuration selects, and says so (#1131).
 - Generated parsers for large grammars are smaller and compile faster. The
   JavaScript example takes rustc about half as long in a development build.
   Lexer modes share one table of tokens and typed wrapper methods are inline
@@ -271,7 +280,9 @@ for publication and install verification.
   parser used to report each character of an unexpected word and often lost
   the text after it. It now reports the whole word, keeps the statements
   around it, and completes unfinished input with missing nodes, so `1 +`
-  gives a `Recovered` document instead of a `Failed` one. See
+  gives a `Recovered` document instead of a `Failed` one. A missing required
+  statement gives one error, and so do several unusable tokens in a row. A
+  missing quote no longer hides the lines up to the next quote. See
   [one mistake, one error](./docs/reference/diagnostics-and-recovery.md#one-mistake-one-error).
   **Code that matches on error names must change:** `expected` lists `+`
   instead of `"+"` and `end of input` instead of `end` (#875).
@@ -288,6 +299,12 @@ for publication and install verification.
   longer hides the scanner's token (#928).
 - With `glr`, an `Option<Vec<T>>` field keeps its elements. It used to be
   `None` for every input (#864).
+- With `glr` and an ambiguous grammar, every element of a list such as
+  `Vec<Option<Item>>` keeps its contents. Elements after the first used to lose
+  them without an error (#864).
+- **Experimental:** a generated syntax handle can be cast on a node whose variant
+  holds a non-empty `Vec` without a field label, when another variant has
+  labelled fields. `cast` used to return `None` (#1061).
 - `parse_document` accepts grammars with a `non_empty` list in an `Option`
   (#864).
 - An absent `Option<Vec<T>>` no longer makes the other fields of its node
@@ -301,7 +318,11 @@ for publication and install verification.
 - The `query_highlighting` example runs again. It shows that a quoted literal in
   a query matches an anonymous token and not a named one (#882).
 - `document.ast()` no longer counts the space after a one-element list in the
-  range of a `Spanned<Vec<T>>` with `trailing = true` (#864).
+  range of a `Spanned<Vec<T>>` with `trailing = true`. The range includes the
+  final separator, also when the last element ends in an absent optional part
+  (#864).
+- `adze parse` on Windows no longer fails occasionally while its helper processes
+  are exiting (#1066).
 - Enum variants with a one-token struct or an optional token no longer refuse
   valid input when a sibling of the same length has that token (#864).
 - An enum variant that holds only a `Vec` or `Option` no longer stops the build

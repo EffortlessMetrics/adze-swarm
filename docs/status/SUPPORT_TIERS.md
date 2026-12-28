@@ -93,8 +93,9 @@ other 23 commands selects one test, which passed.
 | `-p adze --features external_scanners` | 11,346 | 11,336 | 10 |
 
 The run kept a receipt and the raw output for each command and checked them
-again at the end. It did not cover Windows, and it changes no tier. The addenda
-below describe older runs.
+again at the end. It did not cover Windows, and it changes no tier. This commit
+was a release candidate that has been replaced, so the final one needs its own
+run. The addenda below describe older runs.
 
 Package-wide enumeration addendum (#1058, 2026-11-03): the static validator
 still quarantines every package-wide row (no --test/--lib scope) as

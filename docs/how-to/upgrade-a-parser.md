@@ -341,6 +341,10 @@ accessors and document fields now describe such a field as several `T` nodes,
 like a plain `Vec<T>`. Before, they named one helper node that ends in
 `_vec_contents`. Update code that looked for that node.
 
+In an ambiguous grammar, elements after the first in a list such as
+`Vec<Option<Item>>` used to lose their contents without an error. They now
+keep them.
+
 The helper node stays, as for a plain `Vec`, when the elements are `Option`s or
 the separator is a grammar type, such as `#[adze::delimited(Comma)]`.
 
@@ -412,8 +416,9 @@ returns no parse tables. If you call them yourself, follow the
 
 #### Syntax errors and expected names
 
-In a grammar without conflicts, one mistake usually gives one error, and
-unfinished input such as `1 +` gives a `Recovered` document instead of a `Failed` one.
+In a grammar without conflicts, one mistake usually gives one error. A missing
+required statement is one mistake, and so are several unusable tokens in a row.
+Unfinished input such as `1 +` gives a `Recovered` document instead of a `Failed` one.
 `expected` lists `+` instead of `"+"` and `end of input` instead of `end`.
 Update code that counts errors, checks for `Failed` or matches those names.
 
