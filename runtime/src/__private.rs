@@ -541,9 +541,13 @@ fn parse_with_decoded_table<T: Extract<T>>(
         #[cfg(feature = "glr")]
         dispatch @ (EngineDispatch::StreamingGlr
         | EngineDispatch::LegacyGlrWithoutLexFn
-        | EngineDispatch::UnsupportedConflictedTable) => {
-            parse_with_true_glr_runtime::<T>(input, lang, &decoded.table, dispatch, legacy_wrapper)
-        }
+        | EngineDispatch::UnsupportedConflictedTable) => parse_with_true_glr_runtime::<T>(
+            input,
+            lang,
+            &decoded.execution,
+            dispatch,
+            legacy_wrapper,
+        ),
         #[cfg(not(feature = "glr"))]
         EngineDispatch::StreamingGlr
         | EngineDispatch::LegacyGlrWithoutLexFn
@@ -829,7 +833,7 @@ fn parse_document_with_decoded_table(
             lang,
             grammar_name,
             field_schema,
-            parse_table,
+            decoded,
             dispatch,
         );
     }
@@ -899,14 +903,19 @@ fn parse_document_with_true_glr_runtime(
     language: &'static crate::pure_parser::TSLanguage,
     grammar_name: &str,
     field_schema: crate::document::DocumentFieldSchema,
-    parse_table: &adze_glr_core::ParseTable,
+    decoded: &decoded_language::DecodedLanguage,
     dispatch: EngineDispatch,
 ) -> core::result::Result<crate::document::AdzeDocument, Vec<crate::errors::ParseError>> {
+    let tables = GlrTables {
+        grammar: &decoded.table.grammar,
+        parse_table: &decoded.table,
+        execution: &decoded.execution,
+        shared_metadata: Some(&decoded.metadata),
+    };
     let parsed = match crate::glr_streaming_runtime::parse_dispatched_glr(
         input,
         language,
-        parse_table,
-        &parse_table.grammar,
+        &decoded.execution,
         dispatch,
     ) {
         Ok(parsed) => parsed,
@@ -937,8 +946,7 @@ fn parse_document_with_true_glr_runtime(
                 language,
                 grammar_name,
                 field_schema,
-                &parse_table.grammar,
-                parse_table,
+                tables,
                 vec![diagnostic],
             )
             .with_streaming_rejection(kind));
@@ -951,8 +959,7 @@ fn parse_document_with_true_glr_runtime(
         language,
         grammar_name,
         field_schema,
-        &parse_table.grammar,
-        parse_table,
+        tables,
     ))
 }
 
@@ -1076,15 +1083,33 @@ pub fn adze_document_from_streaming_parse(
     grammar: &adze_ir::Grammar,
     parse_table: &adze_glr_core::ParseTable,
 ) -> crate::document::AdzeDocument {
+    let mut execution = parse_table.clone();
+    align_true_glr_parse_table_to_language_symbols(language, &mut execution);
     adze_document_from_streaming_parse_with_schema(
         source,
         parsed,
         language,
         grammar_name,
         crate::document::DocumentFieldSchema::Unavailable,
-        grammar,
-        parse_table,
+        GlrTables {
+            grammar,
+            parse_table,
+            execution: &execution,
+            shared_metadata: None,
+        },
     )
+}
+
+/// What a document needs from the tables that a GLR parse ran with.
+#[cfg(all(feature = "glr", feature = "pure-rust"))]
+#[derive(Clone, Copy)]
+struct GlrTables<'a> {
+    grammar: &'a adze_ir::Grammar,
+    /// Public symbol IDs. Its parse cells are not read.
+    parse_table: &'a adze_glr_core::ParseTable,
+    /// Table-column symbols, as the driver runs it.
+    execution: &'a adze_glr_core::ParseTable,
+    shared_metadata: Option<&'a crate::document::SharedLanguageMetadata>,
 }
 
 #[cfg(all(feature = "glr", feature = "pure-rust"))]
@@ -1094,9 +1119,14 @@ fn adze_document_from_streaming_parse_with_schema(
     language: &'static crate::pure_parser::TSLanguage,
     grammar_name: &str,
     field_schema: crate::document::DocumentFieldSchema,
-    grammar: &adze_ir::Grammar,
-    parse_table: &adze_glr_core::ParseTable,
+    tables: GlrTables<'_>,
 ) -> crate::document::AdzeDocument {
+    let GlrTables {
+        grammar,
+        parse_table,
+        execution,
+        shared_metadata,
+    } = tables;
     let root = wrap_root_in_start_symbol(
         convert_subtree_to_document_node(&parsed.root, language, parse_table, grammar),
         document_start_symbol(language, parse_table),
@@ -1104,13 +1134,11 @@ fn adze_document_from_streaming_parse_with_schema(
     );
     let ambiguities = parsed.ambiguities.into_iter().collect::<Vec<_>>();
     let missing = missing_token_names_for_subtree(&parsed.root, language);
-    let mut aligned = parse_table.clone();
-    align_true_glr_parse_table_to_language_symbols(language, &mut aligned);
-    let initial = initial_state_expected_names(language, &aligned);
+    let initial = initial_state_expected_names(language, execution);
     let mut doc_leaves: Vec<(u16, usize, usize)> = Vec::new();
     collect_leaf_terminals_for_subtree(&parsed.root, language, &mut doc_leaves);
     let failure_expected =
-        failure_expected_for_document_root(&root, language, &aligned, &doc_leaves);
+        failure_expected_for_document_root(&root, language, execution, &doc_leaves);
     let indexed = IndexedSource::new(source);
     let diagnostics = recovery_diagnostics_for_document_root_with_missing(
         &root,
@@ -1119,7 +1147,7 @@ fn adze_document_from_streaming_parse_with_schema(
         &doc_leaves,
         &initial,
         &failure_expected,
-        trailing_separator(source.as_bytes(), &missing, &doc_leaves, &aligned),
+        trailing_separator(source.as_bytes(), &missing, &doc_leaves, execution),
     );
     let error_count = diagnostics.len();
 
@@ -1133,7 +1161,7 @@ fn adze_document_from_streaming_parse_with_schema(
             parse_table,
             field_schema,
             pure_language: Some(language),
-            shared_metadata: None,
+            shared_metadata,
         },
         diagnostics,
         ambiguities,
@@ -1192,9 +1220,7 @@ fn finish_typed_extract_from_parsed_node<T: Extract<T>>(
         collect_missing_token_names(extract_node, _language, &mut missing);
         let mut leaves = Vec::new();
         collect_leaf_terminals(extract_node, &mut leaves);
-        let mut table = parse_table.clone();
-        align_true_glr_parse_table_to_language_symbols(_language, &mut table);
-        let separator = trailing_separator(source, &missing, &leaves, &table);
+        let separator = trailing_separator(source, &missing, &leaves, parse_table);
         let mut errors = vec![];
         crate::errors::collect_parsing_errors(extract_node, source, &mut errors);
         for error in &mut errors {
@@ -1252,7 +1278,7 @@ fn finish_typed_extract_from_parsed_node<T: Extract<T>>(
         // terminal; the parser was in the initial state there, so the
         // decoded table's initial ACTION row is the native expected set.
         if errors.iter().any(|e| e.expected.is_empty() && e.start == 0) {
-            let initial = initial_state_expected_names(_language, &table);
+            let initial = initial_state_expected_names(_language, parse_table);
             if !initial.is_empty() {
                 for error in &mut errors {
                     if error.expected.is_empty() && error.start == 0 {
@@ -1271,7 +1297,7 @@ fn finish_typed_extract_from_parsed_node<T: Extract<T>>(
             for error in &mut errors {
                 if error.expected.is_empty() {
                     let names =
-                        glr_expected_names_at_failure(_language, &table, &leaves, error.start);
+                        glr_expected_names_at_failure(_language, parse_table, &leaves, error.start);
                     if !names.is_empty() {
                         error.expected = names;
                     }
@@ -1689,14 +1715,13 @@ fn glr_failure_document(
     language: &'static crate::pure_parser::TSLanguage,
     grammar_name: &str,
     field_schema: crate::document::DocumentFieldSchema,
-    grammar: &adze_ir::Grammar,
-    parse_table: &adze_glr_core::ParseTable,
+    tables: GlrTables<'_>,
     diagnostics: Vec<crate::document::ParseDiagnostic>,
 ) -> crate::document::AdzeDocument {
     let error_count = diagnostics.len();
     let root = synthetic_document_root_for_errors(
         indexed.text(),
-        document_start_symbol(language, parse_table),
+        document_start_symbol(language, tables.parse_table),
         &diagnostics,
     );
 
@@ -1706,11 +1731,11 @@ fn glr_failure_document(
         error_count,
         crate::document::DocumentRuntime {
             language_name: grammar_name,
-            grammar,
-            parse_table,
+            grammar: tables.grammar,
+            parse_table: tables.parse_table,
             field_schema,
             pure_language: Some(language),
-            shared_metadata: None,
+            shared_metadata: tables.shared_metadata,
         },
         diagnostics,
         Vec::new(),
@@ -1935,14 +1960,9 @@ fn parse_with_true_glr_runtime<T: Extract<T>>(
     legacy_wrapper: bool,
 ) -> core::result::Result<T, Vec<crate::errors::ParseError>> {
     // Neither the typed consumer nor diagnostics may replay a failed parse.
-    let parsed = crate::glr_streaming_runtime::parse_dispatched_glr(
-        input,
-        language,
-        parse_table,
-        &parse_table.grammar,
-        dispatch,
-    )
-    .map_err(|failure| vec![failure.error])?;
+    let parsed =
+        crate::glr_streaming_runtime::parse_dispatched_glr(input, language, parse_table, dispatch)
+            .map_err(|failure| vec![failure.error])?;
     let source = input.as_bytes();
     let parsed_node = convert_subtree_to_pure(&parsed.root, language, input);
     finish_typed_extract_from_parsed_node(

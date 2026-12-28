@@ -4,7 +4,6 @@ use adze_glr_core::{
     Driver, ParseTable,
     driver::{GlrError, GlrUnexpectedToken},
 };
-use adze_ir::Grammar;
 
 use super::{
     FailureContext, StreamingGlrParseResult, TrueGlrParseRoute, materialize_roots, record_route,
@@ -17,8 +16,7 @@ use crate::pure_parser::TSLanguage;
 pub(super) fn parse(
     input: &str,
     language: &'static TSLanguage,
-    mut table: ParseTable,
-    grammar: &Grammar,
+    table: &ParseTable,
     failure: &mut FailureContext,
 ) -> Result<StreamingGlrParseResult, GlrError> {
     let offset = |pos| {
@@ -29,8 +27,6 @@ pub(super) fn parse(
         })
     };
     let eof = offset(input.len())?;
-    table.grammar = grammar.clone();
-    crate::__private::align_true_glr_parse_table_to_language_symbols(language, &mut table);
     let mut lexer =
         crate::glr_lexer::GLRLexer::new(&table.grammar, input.to_owned()).map_err(GlrError::Lex)?;
     let mut tokens = Vec::new();
@@ -55,7 +51,7 @@ pub(super) fn parse(
     }
 
     let final_token = (u32::from(table.eof_symbol.0), eof, eof);
-    let mut driver = Driver::new(&table);
+    let mut driver = Driver::new(table);
     record_route(TrueGlrParseRoute::FixedPretokenizationBridge);
     #[cfg(feature = "runtime-e2e")]
     crate::__private::engine_observation::record(
@@ -98,7 +94,7 @@ pub(super) fn parse(
     // the rest of the input is trivia. Only compare equally far roots.
     let roots = view.roots();
     let Some(furthest) = roots.iter().map(|&root| view.span(root).end).max() else {
-        return materialize_roots(&forest, roots, language, &table, &table.grammar);
+        return materialize_roots(&forest, roots, language, table, &table.grammar);
     };
     if furthest != eof {
         // Lexical extras and same-state extra shifts consume tokens without
@@ -123,5 +119,5 @@ pub(super) fn parse(
         .copied()
         .filter(|&root| view.span(root).end == furthest)
         .collect::<Vec<_>>();
-    materialize_roots(&forest, &complete, language, &table, &table.grammar)
+    materialize_roots(&forest, &complete, language, table, &table.grammar)
 }
