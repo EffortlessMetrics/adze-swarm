@@ -158,7 +158,7 @@ pub(super) struct RootTrees<'a> {
     nodes: HashMap<u32, NodeTrees<'a>>,
     /// Tree-sitter's own choice between tied readings, once a tie needs it.
     /// `None` inside for a grammar that keeps Adze's order.
-    tree_sitter: Option<Option<TreeSitterOrder>>,
+    tree_sitter: Option<Option<TreeSitterOrder<'a>>>,
 }
 
 impl<'a> RootTrees<'a> {
@@ -314,11 +314,11 @@ impl<'a> RootTrees<'a> {
             rivals.push(index);
             match best.as_ref().and_then(|(at, _)| kept.get(*at)) {
                 None => best = Some((index, follows)),
-                Some(((known_ids, _), known)) => {
+                Some(((known_ids, known_rule), known)) => {
                     let (mut order, mut against) = built.contest_in(known, aliases_follow);
                     if against == Some(SelectionReason::StableStructuralTieBreak) {
-                        let new = self.tree_sitter_builds(id, child_ids);
-                        if new != self.tree_sitter_builds(id, known_ids) {
+                        let new = self.tree_sitter_builds(id, child_ids, rule);
+                        if new != self.tree_sitter_builds(id, known_ids, *known_rule) {
                             order = if new {
                                 Ordering::Less
                             } else {
@@ -356,19 +356,19 @@ impl<'a> RootTrees<'a> {
         })
     }
 
-    /// Whether Tree-sitter would keep these children for `id`. Only a parser
+    /// Whether Tree-sitter would keep this derivation of `id`. Only a parser
     /// generated from a Tree-sitter grammar asks. Any other keeps the
     /// structural order, which depends on nothing but the two trees.
-    fn tree_sitter_builds(&mut self, id: u32, children: &[u32]) -> bool {
+    fn tree_sitter_builds(&mut self, id: u32, children: &[u32], rule: Option<RuleId>) -> bool {
         let (forest, table, root) = (self.forest, self.parse_table, self.root);
-        let language = self.language;
+        let (language, extras) = (self.language, self.extras);
         let order = self.tree_sitter.get_or_insert_with(|| {
             let primary_states = primary_states(language, table)?;
-            TreeSitterOrder::new(forest, root, table, primary_states)
+            TreeSitterOrder::new(forest, root, language, table, primary_states, extras)
         });
         order.as_ref().is_some_and(|order| {
             let children = children.iter().map(|&child| node_key(forest, child));
-            order.prefers(node_key(forest, id), children)
+            order.prefers(node_key(forest, id), children, rule)
         })
     }
 

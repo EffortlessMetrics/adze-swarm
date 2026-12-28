@@ -245,7 +245,7 @@ fn imported_grammars_choose_the_tree_that_upstream_does() {
             if spec.rules.iter().any(levels) {
                 continue;
             }
-            let all = derivations(spec, "source_file", source);
+            let all = derivations(spec, "source_file", &source.replace('#', ""));
             let best = all.iter().map(|(_, score)| *score).max().unwrap();
             let tied = all.iter().filter(|(_, score)| *score == best).count();
             let reason = document.ambiguities().first();

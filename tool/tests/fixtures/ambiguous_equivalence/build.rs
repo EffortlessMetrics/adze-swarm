@@ -112,9 +112,13 @@ fn javascript(spec: &Spec, conflicts: &[Value]) -> String {
             let members: Vec<_> = production
                 .rhs
                 .iter()
-                .map(|(name, field)| match field {
-                    Some(field) => format!("field({field:?}, {})", symbol(name)),
-                    None => symbol(name),
+                .map(|(name, field)| {
+                    let content = symbol(name);
+                    match (field.and_then(|field| field.strip_prefix('=')), field) {
+                        (Some(alias), _) => format!("alias({content}, $.{alias})"),
+                        (None, Some(field)) => format!("field({field:?}, {content})"),
+                        (None, None) => content,
+                    }
                 })
                 .collect();
             let sequence = format!("seq({})", members.join(", "));
@@ -127,6 +131,9 @@ fn javascript(spec: &Spec, conflicts: &[Value]) -> String {
         }
         writeln!(rules, "),").unwrap();
     }
+    if spec.has_comments() {
+        writeln!(rules, "comment: $ => '#',").unwrap();
+    }
     let conflicts: Vec<_> = conflicts
         .iter()
         .map(|conflict| {
@@ -136,9 +143,10 @@ fn javascript(spec: &Spec, conflicts: &[Value]) -> String {
         })
         .collect();
     format!(
-        "module.exports = grammar({{ name: {:?}, extras: $ => [], \
+        "module.exports = grammar({{ name: {:?}, extras: $ => [{}], \
          conflicts: $ => [{}], rules: {{\n{rules}}} }});",
         spec.name,
+        if spec.has_comments() { "$.comment" } else { "" },
         conflicts.join(", "),
     )
 }
@@ -146,7 +154,7 @@ fn javascript(spec: &Spec, conflicts: &[Value]) -> String {
 /// Generate the C parser. Tree-sitter needs each conflict declared, and its
 /// error names the rules to declare. Return those too.
 fn upstream(spec: &Spec) -> (String, Vec<Value>) {
-    let rules: serde_json::Map<_, _> = spec
+    let mut rules: serde_json::Map<_, _> = spec
         .rules
         .iter()
         .map(|(owner, productions)| {
@@ -162,11 +170,15 @@ fn upstream(spec: &Spec) -> (String, Vec<Value>) {
                             } else {
                                 json!({"type": "STRING", "value": symbol})
                             };
-                            match field {
-                                Some(name) => {
+                            match (field.and_then(|field| field.strip_prefix('=')), field) {
+                                (Some(alias), _) => json!({
+                                    "type": "ALIAS", "value": alias, "named": true,
+                                    "content": content
+                                }),
+                                (None, Some(name)) => {
                                     json!({"type": "FIELD", "name": name, "content": content})
                                 }
-                                None => content,
+                                (None, None) => content,
                             }
                         })
                         .collect();
@@ -184,10 +196,15 @@ fn upstream(spec: &Spec) -> (String, Vec<Value>) {
             ((*owner).to_owned(), choice)
         })
         .collect();
+    let mut extras = Vec::new();
+    if spec.has_comments() {
+        rules.insert("comment".into(), json!({"type": "STRING", "value": "#"}));
+        extras.push(json!({"type": "SYMBOL", "name": "comment"}));
+    }
     let mut conflicts: Vec<Value> = Vec::new();
     loop {
         let grammar = json!({
-            "name": spec.name, "rules": rules, "conflicts": conflicts, "extras": []
+            "name": spec.name, "rules": rules, "conflicts": conflicts, "extras": extras
         });
         let error = match tree_sitter_generate::generate_parser_for_grammar(
             &grammar.to_string(),

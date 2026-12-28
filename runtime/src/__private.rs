@@ -2400,7 +2400,7 @@ fn convert_subtree_to_document_node(
 }
 
 #[cfg(all(feature = "glr", feature = "pure-rust"))]
-fn field_name_for_child_edge(
+pub(crate) fn field_name_for_child_edge(
     language: &'static crate::pure_parser::TSLanguage,
     parse_table: &adze_glr_core::ParseTable,
     field_id: u16,

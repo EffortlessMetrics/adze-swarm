@@ -6,7 +6,7 @@
 //! on both sides of it, and an extra at either end of the input to the root.
 
 use crate::pure_parser::TSLanguage;
-use crate::subtree::{ChildEdge, Subtree, SubtreeNode};
+use crate::subtree::{ChildEdge, EdgeAlias, FIELD_NONE, Subtree, SubtreeNode};
 use adze_ir::SymbolId;
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -34,10 +34,11 @@ impl SkippedExtras {
             .insert(span.start, (span.end, visible.then_some(symbol)));
     }
 
-    /// The visible extras of the reading that skipped this gap. It has them end
-    /// to end from the start of the gap. An extra that starts inside one of
-    /// them belongs to another reading, which stopped there.
-    fn within(&self, gap: Range<usize>) -> impl Iterator<Item = ChildEdge> + '_ {
+    /// The visible extras of the reading that skipped this gap, as start, end
+    /// and symbol. It has them end to end from the start of the gap. An extra
+    /// that starts inside one of them belongs to another reading, which
+    /// stopped there.
+    pub(super) fn spans(&self, gap: Range<usize>) -> impl Iterator<Item = (usize, usize, u16)> {
         let mut at = if self.any_visible { gap.start } else { gap.end };
         std::iter::from_fn(move || {
             while at < gap.end {
@@ -49,17 +50,26 @@ impl SkippedExtras {
                 }
                 at = stop.max(start + 1);
                 if let Some(symbol) = symbol {
-                    return Some(ChildEdge::new_without_field(Arc::new(Subtree::new(
-                        SubtreeNode {
-                            symbol_id: SymbolId(symbol),
-                            is_error: false,
-                            byte_range: start..stop,
-                        },
-                        Vec::new(),
-                    ))));
+                    return Some((start, stop, symbol));
                 }
             }
             None
+        })
+    }
+
+    fn within(&self, gap: Range<usize>) -> impl Iterator<Item = ChildEdge> {
+        self.spans(gap).map(|(start, stop, symbol)| ChildEdge {
+            subtree: Arc::new(Subtree::new(
+                SubtreeNode {
+                    symbol_id: SymbolId(symbol),
+                    is_error: false,
+                    byte_range: start..stop,
+                },
+                Vec::new(),
+            )),
+            field_id: FIELD_NONE,
+            // No rule names an extra, whatever its place among the children.
+            alias: EdgeAlias::Resolved(None),
         })
     }
 

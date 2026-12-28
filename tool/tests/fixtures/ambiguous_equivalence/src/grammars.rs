@@ -4,7 +4,8 @@
 //! `lib.rs` also lists every derivation from these rules by itself.
 
 /// A right-hand side: symbols with an optional field name. A name with rules
-/// is a node. Any other name is a literal token of one byte.
+/// is a node. Any other name is a literal token of one byte. In an imported
+/// grammar, `=name` in place of a field gives the symbol that alias.
 pub struct Production {
     pub rhs: &'static [(&'static str, Option<&'static str>)],
     /// Static level and left associativity.
@@ -16,10 +17,15 @@ pub struct Production {
 pub struct Spec {
     pub name: &'static str,
     pub rules: &'static [(&'static str, &'static [Production])],
+    /// A `#` is a comment, which only the imported grammars have.
     pub inputs: &'static [&'static str],
 }
 
 impl Spec {
+    pub fn has_comments(&self) -> bool {
+        self.inputs.iter().any(|input| input.contains('#'))
+    }
+
     pub fn productions(&self, name: &str) -> Option<&'static [Production]> {
         self.rules
             .iter()
@@ -388,5 +394,52 @@ pub const IMPORTED: &[Spec] = &[
             ),
         ],
         inputs: &["abbbae", "abbbbae", "babbbbae", "abbaaaaae"],
+    },
+    // A comment is a child too. It ends up in one reading's inner node and in
+    // the other one's outer node, and the smaller outer node wins.
+    Spec {
+        name: "comments",
+        rules: &[
+            ("source_file", &[plain(&[("sum", None)])]),
+            (
+                "sum",
+                &[
+                    plain(&[("sum", LEFT), ("+", None), ("sum", RIGHT)]),
+                    plain(&[("n", None)]),
+                ],
+            ),
+        ],
+        inputs: &[
+            "n+n+n",
+            "n+n#+n",
+            "n+#n+n",
+            "n#+n+n",
+            "n+n+#n",
+            "#n+n+n#",
+            "n+n##+n#+n",
+            "n+n#+n+n",
+        ],
+    },
+    // Two rules over the same children differ in a field or an alias only.
+    // The last rule has an alias where another node has a comment.
+    Spec {
+        name: "labels",
+        rules: &[
+            ("source_file", &[plain(&[("pair", None)])]),
+            (
+                "pair",
+                &[
+                    plain(&[("first", Some("mark")), ("second", None)]),
+                    plain(&[("first", None), ("second", Some("mark"))]),
+                    plain(&[("second", Some("=late")), ("first", None)]),
+                    plain(&[("second", Some("=early")), ("first", None)]),
+                    plain(&[("second", None), ("first", Some("=late"))]),
+                    plain(&[("first", None), ("first", Some("=late")), ("second", None)]),
+                ],
+            ),
+            ("first", &[plain(&[("a", None)])]),
+            ("second", &[plain(&[("b", None)])]),
+        ],
+        inputs: &["ab", "a#b", "ba", "b#a", "aab"],
     },
 ];
