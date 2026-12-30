@@ -492,6 +492,58 @@ fn doctor_rejects_comment_only_malformed_stale_and_incompatible_locks() {
     assert_ne!(check(&json, "dependencies")["status"], "passed");
 }
 
+#[test]
+fn doctor_names_another_adze_version_instead_of_blaming_the_lockfile() {
+    let dir = tempfile::tempdir().unwrap();
+    write_project(dir.path(), false);
+    let edit = |path: &str, from: &str, to: &str| {
+        let path = dir.path().join(path);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains(from));
+        fs::write(&path, text.replace(from, to)).unwrap();
+    };
+    edit("Cargo.toml", ", version = \"0.10\"", "");
+    for (tool, uses) in [
+        ("0.10.0", "adze 0.9.0 and adze-tool 0.10.0"),
+        ("0.9.0", "adze 0.9.0 and adze-tool 0.9.0"),
+    ] {
+        edit(
+            "deps/adze/Cargo.toml",
+            if tool == "0.9.0" { "0.9.0" } else { "0.10.0" },
+            "0.9.0",
+        );
+        edit("deps/adze-tool/Cargo.toml", "0.10.0", tool);
+        lock(dir.path());
+        let before = snapshot(dir.path());
+        let (json, output) = doctor_json(dir.path());
+        assert_eq!(snapshot(dir.path()), before);
+        assert_eq!(output.status.code(), Some(2), "{json}");
+        let row = check(&json, "dependencies");
+        assert_eq!(row["status"], "unknown");
+        let text = row.to_string();
+        assert!(
+            text.contains(uses) && text.contains("0.10.0 projects"),
+            "{row}"
+        );
+        assert!(!text.contains("Review the lockfile"), "{row}");
+    }
+
+    // A stale lockfile is still reported as such, whatever the version.
+    let lockfile = dir.path().join("Cargo.lock");
+    let stale = fs::read_to_string(&lockfile)
+        .unwrap()
+        .replace("0.1.0", "0.2.0");
+    fs::write(&lockfile, stale).unwrap();
+    let (json, output) = doctor_json(dir.path());
+    assert_eq!(output.status.code(), Some(2), "{json}");
+    assert!(
+        check(&json, "dependencies")
+            .to_string()
+            .contains("Review the lockfile"),
+        "{json}"
+    );
+}
+
 // Compare against Cargo outside doctor. A lockfile with matching versions can
 // remain intact when the next manifest edit invalidates a feature.
 fn assert_invalid_feature(dir: &Path, action: &str) {

@@ -9,7 +9,8 @@ returns values of the types you defined.
 
 Run these commands from the root of the
 [adze-swarm checkout](https://github.com/EffortlessMetrics/adze-swarm), which pins Rust 1.95.0.
-Use a project name other than `calc` if that directory is already in use.
+Rust also needs a native linker, such as the one that comes with the C build
+tools. Use a project name other than `calc` if that directory is already in use.
 
 ```bash
 cargo run -p adze-cli -- init calc
@@ -23,8 +24,8 @@ Add(Number(1), (), Mul(Number(2), (), Number(3)))
 ```
 
 The starter uses the CLI and dependencies from this checkout. Work from a
-source checkout for now: installing Adze 0.10.0 from crates.io has not been
-verified. To keep the checkout clean, [create the project outside it](./docs/tutorials/quickstart-10-minutes.md#put-the-project-outside-the-checkout).
+source checkout for now: crates.io has version 0.8.0, and installing Adze
+0.10.0 from there has not been verified. To keep the checkout clean, [create the project outside it](./docs/tutorials/quickstart-10-minutes.md#put-the-project-outside-the-checkout).
 For a walkthrough of the generated files and a bad-input example, see
 [Build your first parser](./docs/tutorials/quickstart-10-minutes.md).
 

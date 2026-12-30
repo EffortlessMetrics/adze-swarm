@@ -1,0 +1,34 @@
+schema_version = "2.0"
+id = "adze.slice.1140.task-obstacles.v1"
+generation = 1
+source_issue = "issue:1140"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "Remove four obstacles seen in the agent run of the eight developer tasks. The doctor dependencies row names the project's Adze versions when they differ from the CLI and the lockfile is consistent. It stays unknown. A build script that uses build_parsers prints the cause of a failed Rust generation once. The guides cover text after a complete value, the native linker and a missing comma."
+non_goals = ["No new doctor status, exit code or JSON field.", "No change to the error that try_build_parsers returns."]
+return_conditions = ["Revisit if doctor supports projects on other Adze versions."]
+owned_seams = ["cli/src/doctor/project.rs"]
+shared_seams = [
+    "cli/tests/doctor_cli.rs",
+    "cli/README.md",
+    "tool/src/build_parsers/pure_rust.rs",
+    "tool/tests/build_script_error_diagnostic.rs",
+    "docs/how-to/upgrade-a-parser.md",
+    "docs/reference/diagnostics-and-recovery.md",
+    "samples/config-dsl/README.md",
+    "README.md",
+]
+forbidden_seams = ["runtime/src", "tablegen/src", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

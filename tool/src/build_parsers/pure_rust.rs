@@ -7,7 +7,8 @@ use anyhow::Context;
 
 pub(super) fn build_required_or_panic(root_file: &Path) {
     if let Err(error) = build_required(root_file) {
-        panic!("{error:#}");
+        // build_required already printed the cause. Name only the stage here.
+        panic!("{error}. The cause is printed above.");
     }
 }
 
