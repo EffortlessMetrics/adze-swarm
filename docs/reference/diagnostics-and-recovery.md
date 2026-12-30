@@ -75,6 +75,39 @@ A leaf that sets both `text` and `pattern` is accepted, and `pattern` is
 used. A variant that can never finish is also accepted while the root still
 has another form that can.
 
+## Literals that can never match
+
+`build.rs` and `adze check` warn when a pattern always takes the text of a
+literal. The grammar still builds, and the text is read as the pattern
+without an error:
+
+```text
+grammar 'settings': `true` can never match, because `/[a-z]+/` reads the same
+text and comes first. Give the literal a struct of its own, above every type
+that uses the pattern.
+```
+
+When two tokens match the same text, the one that comes first in the grammar
+wins. A keyword struct above every type that uses the identifier comes first:
+
+```rust,ignore
+pub struct True(#[adze::leaf(text = "true")] ());
+
+pub enum Value {
+    True(True),
+    Name(Ident),
+}
+
+pub struct Ident(#[adze::leaf(pattern = "[a-z]+")] String);
+```
+
+A keyword inside an enum variant can come second even if the enum is above
+`Ident`, because a variant that uses `Ident` can place its pattern first.
+
+`build.rs` names the first such literal and counts the others. `adze check`
+lists them all. A literal that can still match somewhere in the grammar is not
+reported, so test a keyword in each place that allows it.
+
 ## Lexer errors during generation
 
 A token pattern is a regular expression matched at the current position.

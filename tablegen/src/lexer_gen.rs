@@ -9,6 +9,7 @@
 mod byte_pattern;
 mod dfa;
 mod interference;
+mod shadowed;
 mod shared;
 mod shorthand;
 mod simple;
@@ -22,6 +23,8 @@ use shared::{generate_shared_tokens, generate_word_matchers, shared_tokens, word
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use interference::lexical_interference;
+#[doc(hidden)]
+pub use shadowed::shadowed_literals;
 #[doc(hidden)]
 pub use shorthand::ascii_shorthand_classes;
 

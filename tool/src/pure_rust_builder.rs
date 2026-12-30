@@ -75,7 +75,9 @@ mod conflicts;
 mod declared_inline;
 mod format;
 mod grouping;
+mod shadowed;
 pub use conflicts::GrammarConflict;
+pub use shadowed::ShadowedLiteral;
 mod vector_fields;
 
 pub(crate) fn parser_file_name(grammar: &str) -> String {
@@ -135,11 +137,14 @@ pub struct BuildStats {
     pub conflict_cells: usize,
     /// Rules and tokens behind those cells, one entry for each set of rules
     pub conflicts: Vec<GrammarConflict>,
+    /// Literals that can never match because a pattern reads the same text
+    pub shadowed_literals: Vec<ShadowedLiteral>,
 }
 
 fn compute_build_stats(
     parse_table: &adze_glr_core::ParseTable,
     conflicts: Vec<GrammarConflict>,
+    shadowed_literals: Vec<ShadowedLiteral>,
 ) -> BuildStats {
     let mut conflict_cells = 0;
 
@@ -160,6 +165,7 @@ fn compute_build_stats(
         symbol_count: parse_table.symbol_count,
         conflict_cells,
         conflicts,
+        shadowed_literals,
     }
 }
 
@@ -455,6 +461,8 @@ pub(crate) enum BuildWarning<'a> {
     Grouping(&'a str),
     /// The grammar needs more than one token of lookahead, or GLR
     Conflict(&'a str),
+    /// A literal can never match
+    Shadowed(&'a str),
 }
 
 fn build_crate_grammars(
@@ -511,6 +519,9 @@ fn build_crate_grammars(
         }
         if let Some(text) = &parser.conflict_warning {
             on_warning(BuildWarning::Conflict(text));
+        }
+        if let Some(text) = &parser.shadowed_warning {
+            on_warning(BuildWarning::Shadowed(text));
         }
     }
     generated
