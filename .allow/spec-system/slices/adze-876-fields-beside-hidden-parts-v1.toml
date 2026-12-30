@@ -1,0 +1,46 @@
+schema_version = "2.0"
+id = "adze.slice.876.fields-beside-hidden-parts.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0013#checked-query-matching"
+change_class = "behavior_change"
+claim_boundary = "A checked field query matches when the parser stored one symbol in place of a hidden rule, when the field's hidden rule has other parts, and when the field names an aliased supertype. Queries do not see tokens that Tree-sitter leaves out of the tree, unless they have a field."
+non_goals = ["No changes to parsing, document trees, generated tables, query syntax, the number of matches per parent or support tiers."]
+return_conditions = ["Rerun the imported grammar comparison, the field projection tests and the document query tests when hidden rules, field projection or sibling matching change."]
+owned_seams = [
+    "tool/tests/fixtures/upstream_grammar_import/helpers.js",
+]
+shared_seams = [
+    "runtime/src/document/field_projection.rs",
+    "runtime/src/document/vector_fields.rs",
+    "runtime/src/query/matcher_v2.rs",
+    "runtime/tests/field_projection_multi_alternative.rs",
+    "tool/tests/fixtures/upstream_grammar_import/build.rs",
+    "tool/tests/fixtures/upstream_grammar_import/lib.rs",
+    "tool/tests/upstream_grammar_import.rs",
+    "docs/reference/query-compatibility.md",
+    "docs/reference/generated-field-schema-transport.md",
+    "CHANGELOG.md",
+]
+forbidden_seams = [
+    "macro/src",
+    "tablegen/src",
+    "glr-core/src",
+    "ir/src",
+    "tool/src",
+    "docs/status/SUPPORT_TIERS.md",
+    "policy",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0013#checked-query-matching"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

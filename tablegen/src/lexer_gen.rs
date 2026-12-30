@@ -10,20 +10,27 @@ mod byte_pattern;
 mod dfa;
 mod interference;
 mod keywords;
+mod shadowed;
 mod shared;
 mod shorthand;
 mod simple;
 
 use adze_glr_core::{Action, ParseTable};
-use adze_ir::{AFTER_SEPARATOR, Grammar, LexicalMetadata, SymbolId, TokenPattern};
+use adze_ir::{
+    AFTER_SEPARATOR, Grammar, LexicalMetadata, SEPARATOR_PRIORITY, SymbolId, Token, TokenPattern,
+};
 use byte_pattern::BytePattern;
 use proc_macro2::TokenStream;
 use quote::quote;
 use regex_syntax::ast::{Ast, ClassSet, ClassSetItem, Flag, Flags, Literal};
 use shared::{generate_shared_tokens, generate_word_matchers, shared_tokens, word_matcher_name};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub use interference::lexical_interference;
+use interference::spaced_tokens;
+pub use interference::{keywords, lexical_interference};
+#[doc(hidden)]
+pub use shadowed::shadowed_literals;
 #[doc(hidden)]
 pub use shorthand::ascii_shorthand_classes;
 
@@ -56,7 +63,8 @@ struct ModeCandidates {
 struct LexCandidate {
     symbol_index: u16,
     // Set for a token that stands for fixed words, see `fixed_text_len` and
-    // `keywords`. Only these take part in the boundary check against an ineligible word.
+    // `keywords`. Only these take part in the boundary check against an
+    // ineligible word. A regex can also lower to a byte literal.
     text_len: Option<usize>,
     is_word: bool,
     pattern: CandidatePattern,
@@ -134,11 +142,14 @@ pub(crate) fn try_generate_lexer_with_table(
     let helper_needs = helper_needs_for(&mode_candidates);
 
     let shared = shared_tokens(&mode_candidates);
+    let spaced = spaced_tokens(grammar);
     let shared_token_items = generate_shared_tokens(&shared);
     let word_matcher_fns = generate_word_matchers(&mode_candidates);
     let mode_match_arms = mode_candidates
         .iter()
-        .map(|(lex_state, candidates)| generate_mode_arm(*lex_state, candidates, &shared))
+        .map(|(lex_state, candidates)| {
+            generate_mode_arm(*lex_state, candidates, &shared, !spaced.is_empty())
+        })
         .collect::<Vec<_>>();
 
     let immediate_tokens = mode_candidates
@@ -160,7 +171,126 @@ pub(crate) fn try_generate_lexer_with_table(
         (quote! {}, quote! { lex_mode.lex_state })
     };
 
-    let unknown_mode_arm = quote! { _ => false, };
+    let unknown_mode_arm = if spaced.is_empty() {
+        quote! { _ => false, }
+    } else {
+        quote! { _ => (None, 0, i16::MIN), }
+    };
+    let match_mode = quote! {
+        match #lex_state {
+            #(#mode_match_arms)*
+            #unknown_mode_arm
+        }
+    };
+    let (mode_matcher_fns, matched) = if spaced.is_empty() {
+        (quote! {}, match_mode)
+    } else {
+        let index = |id: &SymbolId| symbol_to_index.get(id).and_then(|&i| u16::try_from(i).ok());
+        let spaced = spaced.iter().filter_map(index).collect::<Vec<_>>();
+        let separators = mode_candidates
+            .values()
+            .flat_map(|mode| &mode.eligible)
+            .filter(|candidate| candidate.metadata.lexical_priority == SEPARATOR_PRIORITY)
+            .map(|candidate| (candidate.symbol_index, &candidate.pattern))
+            .collect::<BTreeMap<_, _>>();
+        // `spaced_tokens` found one.
+        let separator = separators.keys().next().copied().unwrap_or_default();
+        let separators = separators
+            .values()
+            .map(|pattern| generate_match_expr(pattern, None));
+        let separation = if immediate_tokens {
+            quote! {
+                #separation
+                let after_separator = after_separator || separated;
+            }
+        } else {
+            quote! { let _ = separated; }
+        };
+        let functions = quote! {
+            /// The best match at the current position, as `(symbol, length, priority)`.
+            ///
+            /// SAFETY: `lexer` is the copy made by `lexer_fn`, whose data is a `LexerReads`.
+            #[allow(
+                clippy::redundant_closure_call,
+                clippy::bool_comparison,
+                clippy::nonminimal_bool,
+                clippy::overly_complex_bool_expr
+            )]
+            unsafe fn match_mode(
+                lexer: *mut adze::lex::TsLexer,
+                lex_mode: adze::pure_parser::TSLexState,
+                separated: bool,
+            ) -> (Option<u16>, usize, i16) {
+                #separation
+                #match_mode
+            }
+
+            /// Length of the longest separator here, or zero.
+            ///
+            /// SAFETY: as for `match_mode`.
+            #[allow(clippy::redundant_closure_call, clippy::nonminimal_bool)]
+            unsafe fn match_separator(lexer: *mut adze::lex::TsLexer) -> usize {
+                let mut longest = 0;
+                #(longest = longest.max((|| unsafe { #separators })().unwrap_or(0));)*
+                longest
+            }
+
+            /// Some tokens below precedence zero can begin with a separator.
+            /// Where one of them matched, a token of higher precedence behind
+            /// the separators replaces it and includes them, as in Tree-sitter.
+            /// Separators that cannot be part of the first token are skipped
+            /// together with it.
+            ///
+            /// SAFETY: as for `match_mode`.
+            unsafe fn match_behind_separators(
+                lexer: *mut adze::lex::TsLexer,
+                lex_mode: adze::pure_parser::TSLexState,
+            ) -> (Option<u16>, usize, i16) {
+                let first = unsafe { match_mode(lexer, lex_mode, false) };
+                if !matches!(first.0, Some(#(#spaced)|*)) {
+                    return first;
+                }
+                let start = unsafe { lexer_pos(lexer) };
+                let mut skipped = 0;
+                let mut found = first;
+                // Where the separators go on after the first match, they end it.
+                let mut cut = None;
+                loop {
+                    let separator = unsafe { match_separator(lexer) };
+                    if separator == 0 {
+                        break;
+                    }
+                    skipped += separator;
+                    if skipped > first.1 {
+                        cut.get_or_insert(skipped);
+                    }
+                    unsafe { lexer_set_pos(lexer, start + skipped) };
+                    let next = unsafe { match_mode(lexer, lex_mode, true) };
+                    if next.0.is_none() || next.2 == #SEPARATOR_PRIORITY {
+                        continue;
+                    }
+                    if let Some(cut) = cut {
+                        found = (Some(#separator), cut, #SEPARATOR_PRIORITY);
+                        break;
+                    }
+                    if lexical_band(next.2) > lexical_band(first.2) {
+                        found = (next.0, skipped + next.1, next.2);
+                        break;
+                    }
+                }
+                unsafe { lexer_set_pos(lexer, start) };
+                found
+            }
+        };
+        let matched = quote! {
+            {
+                let (best_sym, best_len, _) = unsafe { match_behind_separators(lexer, lex_mode) };
+                unsafe { accept_match(outer, best_sym, best_len) }
+            }
+        };
+        (functions, matched)
+    };
+    let lexer_separation = spaced.is_empty().then_some(&separation);
     let step = i32::from(LEXICAL_PRECEDENCE_STEP);
     let half_step = step / 2;
 
@@ -422,6 +552,7 @@ pub(crate) fn try_generate_lexer_with_table(
 
         #(#word_matcher_fns)*
         #shared_token_items
+        #mode_matcher_fns
 
         // SAFETY: Called by the GLR runtime which guarantees `state_ptr` is a valid
         // `*mut TsLexer` for the duration of the call.
@@ -441,7 +572,7 @@ pub(crate) fn try_generate_lexer_with_table(
                 return false;
             }
 
-            #separation
+            #lexer_separation
             let outer = state_ptr as *mut adze::lex::TsLexer;
             // SAFETY: `outer` is live and its fields are plain values. The
             // copy reads through `reads`, and only `outer` is ever committed.
@@ -449,10 +580,7 @@ pub(crate) fn try_generate_lexer_with_table(
             let mut inner = unsafe { ::std::ptr::read(outer) };
             inner.data = &mut reads as *mut LexerReads as *mut ::std::ffi::c_void;
             let lexer = &mut inner as *mut adze::lex::TsLexer;
-            let matched = match #lex_state {
-                #(#mode_match_arms)*
-                #unknown_mode_arm
-            };
+            let matched = #matched;
             adze::lex::report_lookahead(reads.furthest);
             matched
         }
@@ -638,14 +766,21 @@ fn collect_candidates(
     let mut candidates = Vec::new();
     for (symbol_id, token) in &grammar.tokens {
         let is_word = word_token == Some(*symbol_id);
-        let pattern = checked_candidate(grammar, token, is_word)?;
+        let pattern = match matched_pattern(grammar, *symbol_id, token) {
+            Cow::Owned(pattern) => pattern_to_candidate(&pattern, is_word),
+            Cow::Borrowed(_) => None,
+        };
+        let pattern = match pattern {
+            Some(pattern) => pattern,
+            None => checked_candidate(grammar, token, is_word)?,
+        };
         let Some(&idx) = symbol_to_index.get(symbol_id) else {
             continue;
         };
         candidates.push(LexCandidate {
             symbol_index: idx as u16,
             text_len: match &token.pattern {
-                TokenPattern::String(text) => Some(text.len()),
+                TokenPattern::String(text) => begins_word(text.as_bytes()).then_some(text.len()),
                 TokenPattern::Regex(text) => fixed_text_len(text),
             },
             is_word,
@@ -690,6 +825,13 @@ fn validated_extras(
     Ok(extras)
 }
 
+/// Whether `text` can be a keyword. An operator cannot, even if the word token
+/// also matches it. A shell reads `=` in front of a value that way.
+fn begins_word(text: &[u8]) -> bool {
+    text.first()
+        .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_' || !byte.is_ascii())
+}
+
 /// Longest text of a pattern that stands for fixed words. Like a text leaf,
 /// such a token obeys the word boundary.
 ///
@@ -698,7 +840,8 @@ fn validated_extras(
 /// authored patterns, and [`keywords`] decides about those. In a grammar
 /// written in Rust, a pattern qualifies when it stands for words in any letter
 /// case, such as `(?i)select` or `[Ii][Nn]`. No text leaf can express those.
-/// A pattern with one exact spelling, such as `a`, stays without a boundary.
+/// A pattern with one exact spelling, such as `a`, stays without a boundary,
+/// and so does a text that does not begin like a word.
 fn fixed_text_len(pattern: &str) -> Option<usize> {
     let (text, imported) = match pattern.strip_prefix(LONGEST_MATCH_PREFIX) {
         Some(text) => (text, true),
@@ -707,13 +850,19 @@ fn fixed_text_len(pattern: &str) -> Option<usize> {
     let ast = regex_syntax::ast::parse::Parser::new().parse(text).ok()?;
     let any_case = fixed_text_in_any_case(&ast)?;
     let hir = regex_syntax::Parser::new().parse(text).ok()?;
+    let texts = regex_syntax::hir::literal::Extractor::new().extract(&hir);
+    let words = texts
+        .literals()
+        .is_none_or(|texts| texts.iter().all(|text| begins_word(text.as_bytes())));
     let properties = hir.properties();
     let qualifies = if imported {
         !any_case && properties.explicit_captures_len() == 0
     } else {
         any_case
     };
-    qualifies.then(|| properties.maximum_len()).flatten()
+    (words && qualifies)
+        .then(|| properties.maximum_len())
+        .flatten()
 }
 
 /// Whether some part of a fixed text is open in its letter case, or `None`
@@ -757,6 +906,52 @@ fn is_one_letter(class: &ClassSet) -> bool {
         }
         _ => false,
     }
+}
+
+/// The pattern that the lexer matches for a token.
+///
+/// Tree-sitter skips separators inside the automaton of the next token. A
+/// fixed text that starts with one, such as the `'\n'` that ends a C
+/// directive, therefore also takes repetitions of that character before it.
+fn matched_pattern<'a>(grammar: &Grammar, id: SymbolId, token: &'a Token) -> Cow<'a, TokenPattern> {
+    let pattern = Cow::Borrowed(&token.pattern);
+    let TokenPattern::String(text) = &token.pattern else {
+        return pattern;
+    };
+    let Some(first) = text.chars().next().filter(|first| first.is_whitespace()) else {
+        return pattern;
+    };
+    let separates = grammar
+        .lexical_metadata
+        .iter()
+        .any(|(separator, metadata)| {
+            metadata.lexical_priority == SEPARATOR_PRIORITY
+                && matches!(
+                    grammar.tokens.get(separator).map(|token| &token.pattern),
+                    Some(TokenPattern::Regex(regex)) if matches_character(regex, first)
+                )
+        });
+    if !separates || grammar.lexical_metadata_for(id).immediate {
+        return pattern;
+    }
+    let first = regex_syntax::escape(&first.to_string());
+    let text = regex_syntax::escape(text);
+    Cow::Owned(TokenPattern::Regex(format!(
+        "{LONGEST_MATCH_PREFIX}(?:{first})*{text}"
+    )))
+}
+
+fn matches_character(regex: &str, character: char) -> bool {
+    let mut bytes = [0; 4];
+    let text = character.encode_utf8(&mut bytes);
+    ascii_shorthand_classes(regex)
+        .and_then(|regex| dfa::DfaPattern::lower(&regex))
+        .is_some_and(|automaton| {
+            let end = text
+                .bytes()
+                .fold(automaton.start(), |state, byte| automaton.next(state, byte));
+            automaton.matches(end)
+        })
 }
 
 fn checked_candidate(
@@ -1108,9 +1303,14 @@ fn generate_mode_arm(
     lex_state: u16,
     mode: &ModeCandidates,
     shared: &BTreeMap<u16, (u16, &LexCandidate)>,
+    returns_match: bool,
 ) -> TokenStream {
     if mode.eligible.is_empty() {
-        return quote! { #lex_state => false, };
+        return if returns_match {
+            quote! { #lex_state => (None, 0, i16::MIN), }
+        } else {
+            quote! { #lex_state => false, }
+        };
     }
     let word = mode
         .word_boundary
@@ -1165,6 +1365,15 @@ fn generate_mode_arm(
         }
     });
 
+    let result = if returns_match {
+        quote! { (best_sym, best_len, best_pri) }
+    } else {
+        quote! {
+            let _ = best_pri;
+            unsafe { accept_match(outer, best_sym, best_len) }
+        }
+    };
+
     quote! {
         #lex_state => {
             let (#mutable best_sym, #mutable best_len, #mutable best_pri): (Option<u16>, usize, i16) = #best_shared;
@@ -1172,8 +1381,7 @@ fn generate_mode_arm(
             #boundary
             #(#candidate_blocks)*
 
-            let _ = best_pri;
-            unsafe { accept_match(outer, best_sym, best_len) }
+            #result
         }
     }
 }
@@ -2123,7 +2331,7 @@ mod unicode_candidate_tests {
             "{items}"
         );
         for (state, mode) in &modes {
-            let arm = generate_mode_arm(*state, mode, &shared).to_string();
+            let arm = generate_mode_arm(*state, mode, &shared, false).to_string();
             assert!(
                 arm.contains("match_shared_tokens (lexer , & [0u16] , None)"),
                 "{arm}"

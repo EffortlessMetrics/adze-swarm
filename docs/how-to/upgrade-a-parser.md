@@ -321,9 +321,10 @@ See [what each parser reuses](incremental-parsing.md#performance).
 
 #### Fields added to `BuildStats`
 
-`adze_tool::BuildStats` has a new `conflicts` field. Code that builds one by
-hand must supply it. The
-[conflict list](handle-precedence.md#find-conflicts) says what it holds.
+`adze_tool::BuildStats` has new `conflicts` and `shadowed_literals` fields.
+Code that builds one by hand must supply them. The first holds the
+[conflict list](handle-precedence.md#find-conflicts), the second the
+[literals that can never match](../reference/diagnostics-and-recovery.md#literals-that-can-never-match).
 
 #### Rules without a level
 

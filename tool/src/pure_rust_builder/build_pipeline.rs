@@ -47,6 +47,7 @@ pub(super) struct GeneratedParser {
     /// Advice for the author. It does not affect the generated files.
     pub(super) grouping_warning: Option<String>,
     pub(super) conflict_warning: Option<String>,
+    pub(super) shadowed_warning: Option<String>,
     result: BuildResult,
     directory: PathBuf,
     source: Vec<u8>,
@@ -206,6 +207,8 @@ impl BuildPipeline {
             super::grouping::undecided(&self.grammar, parse_table, &first_follow).unzip();
         let conflict_warning =
             super::conflicts::warning(&self.grammar, &clashes, &covered.unwrap_or_default());
+        let shadowed = super::shadowed::find(&self.grammar, parse_table)?;
+        let shadowed_warning = super::shadowed::warning(&self.grammar, &shadowed);
         let result = BuildResult {
             grammar_name: self.grammar_name.clone(),
             parser_path: parser_path.to_string_lossy().to_string(),
@@ -214,11 +217,13 @@ impl BuildPipeline {
             build_stats: compute_build_stats(
                 parse_table,
                 super::conflicts::describe(&self.grammar, &clashes),
+                shadowed,
             ),
         };
         Ok(GeneratedParser {
             grouping_warning,
             conflict_warning,
+            shadowed_warning,
             result,
             directory,
             source,

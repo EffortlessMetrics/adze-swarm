@@ -2163,6 +2163,11 @@ fn check_grammar(grammar: &Path) -> Result<()> {
             format!("{} grammar definitions", results.len())
         }
     );
+    for result in &results {
+        for shadowed in &result.build_stats.shadowed_literals {
+            eprintln!("warning: grammar '{}': {shadowed}", result.grammar_name);
+        }
+    }
 
     Ok(())
 }

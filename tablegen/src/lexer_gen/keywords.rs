@@ -7,7 +7,7 @@
 
 use super::dfa::DfaPattern;
 use super::interference::{band, token_automaton};
-use super::{LONGEST_MATCH_PREFIX, word_terminal};
+use super::{LONGEST_MATCH_PREFIX, matched_pattern, word_terminal};
 use adze_ir::{Grammar, SymbolId, TokenPattern};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -72,7 +72,7 @@ impl Keywords {
             .tokens
             .iter()
             .filter_map(|(&id, token)| {
-                let automaton = token_automaton(&token.pattern)?;
+                let automaton = token_automaton(&matched_pattern(grammar, id, token))?;
                 let lexeme = Lexeme {
                     live: automaton.live_states(),
                     automaton,

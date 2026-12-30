@@ -15,6 +15,10 @@ All notable changes to this project will be documented in this file.
   (#876).
 - A named pattern rule accepts named groups such as `(?P<id>a)`, as an inline
   pattern already did (#876).
+- Checked queries on imported grammars no longer miss matches when a field
+  stands beside a one-element list, inside a hidden rule with other parts, or
+  names an aliased supertype. `_` and quoted text no longer match tokens that
+  Tree-sitter leaves out of the tree (#876).
 
 ## [0.10.0] - In development
 
@@ -125,6 +129,12 @@ for publication and install verification.
   `BuildStats` has a new `conflicts` field, so code that builds one by hand
   must supply it. See
   [Find conflicts](./docs/how-to/handle-precedence.md#find-conflicts) (#876).
+- `build.rs` and `adze check` warn about a keyword or other literal that can
+  never match because a pattern reads the same text and comes first. Such a
+  parser read `true` as a name without an error. Which token wins has not
+  changed. `BuildStats` has a new `shadowed_literals` field. See
+  [Literals that can never match](./docs/reference/diagnostics-and-recovery.md#literals-that-can-never-match)
+  (#876).
 - **Conformance profile**: nullable/FIRST/FOLLOW spec, corpus, independent Python reference, and denominator-complete Rust/Python agreement receipt (#974–#977)
 - **`Spanned` comparisons**: `adze::Spanned<T>` implements `PartialEq`, `Eq` and `Hash` when `T` does, comparing the value and the span, so grammar types with spanned fields can derive them (#871)
 - **Root node path for handwritten `Extract`**: `adze::ParsedNode` and `adze::ParsedNodeBuilder` name the pure-Rust node type without importing `pure_parser`, and a checked manifest classifies every public `adze` item (#871, #1072)
@@ -133,9 +143,9 @@ for publication and install verification.
   `adze-gen generate` evaluate the JavaScript in the file, including
   constants, helper functions and array methods. A grammar can require other
   `.js` files and extend a base grammar. The JSON, Go, JavaScript, Python, Java,
-  C, CSS, HTML, TOML and TypeScript grammars published for Tree-sitter now
-  generate parsers. C++ and Bash generate too, but about half of the C++ files
-  and all Bash scripts in a sample were refused or got a different tree.
+  C, Rust, PHP, Ruby, Lua, YAML, CSS, HTML, TOML and TypeScript grammars
+  published for Tree-sitter now generate parsers. C++, C# and Bash generate too,
+  but some of their files in a sample were refused or got a different tree.
   `build_parser_from_grammar_json` accepts the `grammar.json` that
   `tree-sitter generate` writes. Tokens that match the same text follow
   Tree-sitter's order, and `token.immediate` allows no whitespace in front.
@@ -144,6 +154,9 @@ for publication and install verification.
   JavaScript and Python need. See
   [importing grammars](./docs/reference/tree-sitter-compatibility.md#importing-grammarjs)
   (#876).
+- Imported grammars may have comments that consist of several tokens, as in Rust,
+  PHP and C#. Their nodes have the children and fields that Tree-sitter gives
+  them (#876).
 - A [guide](./docs/how-to/import-a-tree-sitter-grammar.md) for building a parser
   from an existing Tree-sitter `grammar.js`.
 - Queries accept wildcards (`_`, `(_)`), alternatives (`[ ... ]`), captures on
@@ -335,12 +348,20 @@ for publication and install verification.
   one-token field is recognised (#864).
 - With `glr`, comments that an external scanner reads are in the tree, and a
   comment after an empty scanner token comes after it (#931).
+- Imported grammars match Tree-sitter for line breaks before empty lines,
+  whitespace before scanner tokens, keywords ranked by `word`, named tokens that
+  match nothing, and tokens that begin with whitespace (#876).
+- Importing a `grammar.js` file that throws, or that uses up a limit of the
+  evaluator, stops with that error instead of building a parser from part of it
+  (#876).
 - With `glr`, a comment in the tree of an imported grammar no longer shows an
   alias that another form of the same rule gives to the child at its place
   (#876).
 - `adze check` refuses repeated or conflicting `#[adze::leaf]` parameters,
   `#[adze::skip]` without a value and generic grammar types. It used to call them
   valid, and `cargo build` failed (#1130).
+- Two `#[adze::skip]` attributes on one field are refused at the second one. The
+  field used to take the value of the first without an error (#1130).
 - Queries find every element of a repetition. Before, `(array (number) @n)`
   could stop at the first element. Queries and the Tree-sitter-shaped view
   (`ts_compat`) leave out hidden rules such as repetition helpers, supertypes

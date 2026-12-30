@@ -4,9 +4,10 @@ use super::dfa::DfaPattern;
 use super::keywords::Keywords;
 use super::{
     CandidatePattern, LEXICAL_PRECEDENCE_STEP, LONGEST_MATCH_PREFIX, ascii_shorthand_classes,
-    fixed_text_len, pattern_to_candidate, word_terminal,
+    fixed_text_len, matched_pattern, pattern_to_candidate, word_terminal,
 };
-use adze_ir::{Grammar, SymbolId, TokenPattern};
+use adze_ir::{Grammar, SEPARATOR_PRIORITY, SymbolId, TokenPattern};
+use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashSet};
 
 /// Pairs of automaton states to visit for one pair of tokens, and for all of
@@ -27,35 +28,16 @@ const MAX_TOTAL_STATES: usize = 1 << 21;
 /// that check. A keyword that outranks the word would then match, so such a
 /// pair is listed too.
 pub fn lexical_interference(grammar: &Grammar) -> BTreeSet<(SymbolId, SymbolId)> {
-    let keywords = Keywords::new(grammar)
-        .map(|keywords| keywords.possible())
-        .unwrap_or_default();
-    let tokens: Vec<_> = grammar
-        .tokens
-        .iter()
-        .map(|(&id, token)| {
-            let automaton = token_automaton(&token.pattern);
-            let text = match &token.pattern {
-                TokenPattern::String(_) => true,
-                TokenPattern::Regex(text) => {
-                    fixed_text_len(text).is_some() || keywords.contains(&id)
-                }
-            };
-            (
-                id,
-                automaton,
-                grammar.lexical_metadata_for(id).lexical_priority,
-                text,
-            )
-        })
-        .collect();
+    let tokens = automata(grammar);
     let word = word_terminal(grammar);
     let mut pairs = BTreeSet::new();
     let mut budget = MAX_TOTAL_STATES;
+    let spaced = spaced(&tokens);
     for (added, added_dfa, added_rank, _) in &tokens {
         for (present, present_dfa, present_rank, present_is_text) in &tokens {
             let wins = match (added_dfa, present_dfa) {
                 _ if added == present => false,
+                _ if spaced.contains(present) && band(*added_rank) > band(*present_rank) => true,
                 (Some(left), Some(right)) => {
                     let ends_check = word == Some(*added)
                         && *present_is_text
@@ -76,6 +58,138 @@ pub fn lexical_interference(grammar: &Grammar) -> BTreeSet<(SymbolId, SymbolId)>
         }
     }
     pairs
+}
+
+/// Every token with its automaton, its lexical priority and whether it is one
+/// fixed text.
+fn automata(grammar: &Grammar) -> Vec<Automaton> {
+    let keywords = Keywords::new(grammar)
+        .map(|keywords| keywords.possible())
+        .unwrap_or_default();
+    grammar
+        .tokens
+        .iter()
+        .map(|(&id, token)| {
+            let matched = matched_pattern(grammar, id, token);
+            let automaton = token_automaton(&matched);
+            let text = match &token.pattern {
+                TokenPattern::String(_) => true,
+                TokenPattern::Regex(text) => {
+                    fixed_text_len(text).is_some() || keywords.contains(&id)
+                }
+            };
+            (
+                id,
+                automaton,
+                grammar.lexical_metadata_for(id).lexical_priority,
+                text,
+            )
+        })
+        .collect()
+}
+
+type Automaton = (SymbolId, Option<DfaPattern>, i16, bool);
+
+/// Tokens below precedence zero that can begin with a separator. A token of
+/// higher precedence behind the separators can take their text.
+pub(super) fn spaced_tokens(grammar: &Grammar) -> BTreeSet<SymbolId> {
+    let metadata = grammar.lexical_metadata.values();
+    if metadata
+        .clone()
+        .any(|m| m.lexical_priority == SEPARATOR_PRIORITY)
+        && metadata
+            .clone()
+            .any(|m| band(m.lexical_priority) < 0 && m.lexical_priority != SEPARATOR_PRIORITY)
+    {
+        spaced(&automata(grammar))
+    } else {
+        BTreeSet::new()
+    }
+}
+
+fn spaced(tokens: &[Automaton]) -> BTreeSet<SymbolId> {
+    let (separators, others): (Vec<_>, Vec<_>) = tokens
+        .iter()
+        .filter_map(|(id, dfa, rank, _)| Some((*id, dfa.as_ref()?, *rank)))
+        .filter(|(_, _, rank)| band(*rank) < 0)
+        .partition(|(_, _, rank)| *rank == SEPARATOR_PRIORITY);
+    let begins = |token: &DfaPattern, separator| {
+        // `pair_states` lists only texts that can still match its first argument.
+        pair_states(token, separator)
+            .is_some_and(|mut states| states.any(|(_, separates)| separates))
+    };
+    others
+        .into_iter()
+        .filter(|(_, dfa, _)| {
+            separators
+                .iter()
+                .any(|(_, separator, _)| begins(dfa, separator))
+        })
+        .map(|(id, ..)| id)
+        .collect()
+}
+
+/// List the tokens that Tree-sitter would lex as the word token `word` first.
+///
+/// These start with a letter or `_`, match nothing that `word` does not match,
+/// and win a tie against it. Of several such tokens that match the same text,
+/// only the preferred one counts. Any other token that is preferred to `word`
+/// is therefore also preferred to each of these.
+pub fn keywords(grammar: &Grammar, word: SymbolId) -> BTreeSet<SymbolId> {
+    let tokens = automata(grammar);
+    let Some((_, Some(word_dfa), word_rank, _)) = tokens.iter().find(|(id, ..)| *id == word) else {
+        return BTreeSet::new();
+    };
+    let preference = |id: SymbolId, rank: i16| (Reverse(rank), id);
+    let mut candidates: Vec<_> = tokens
+        .iter()
+        .filter_map(|(id, dfa, rank, _)| Some((*id, dfa.as_ref()?, *rank)))
+        .filter(|(id, dfa, rank)| {
+            let alphabetic = |byte: u8| byte.is_ascii_alphabetic() || byte == b'_' || byte >= 0x80;
+            preference(*id, *rank) < preference(word, *word_rank)
+                && (0..=u8::MAX)
+                    .filter(|byte| !DfaPattern::is_dead(dfa.next(dfa.start(), *byte)))
+                    .all(alphabetic)
+                && pair_states(dfa, word_dfa)
+                    .is_some_and(|mut states| states.all(|(ends, word_ends)| !ends || word_ends))
+        })
+        .collect();
+    candidates.sort_unstable_by_key(|(id, _, rank)| preference(*id, *rank));
+    let mut found = BTreeSet::new();
+    for (index, (id, dfa, _)) in candidates.iter().enumerate() {
+        let shadowed = candidates.iter().take(index).any(|(_, other, _)| {
+            pair_states(dfa, other).is_none_or(|mut states| states.any(|(a, b)| a && b))
+        });
+        if !shadowed {
+            found.insert(*id);
+        }
+    }
+    found
+}
+
+/// For every text that can still match `left`, whether it matches `left` and
+/// whether it matches `right`. `None` if that takes too long to list.
+fn pair_states(
+    left: &DfaPattern,
+    right: &DfaPattern,
+) -> Option<impl Iterator<Item = (bool, bool)>> {
+    let start = (left.start(), right.start());
+    let mut seen = HashSet::from([start]);
+    let mut pending = vec![start];
+    while let Some((a, b)) = pending.pop() {
+        for byte in 0..=u8::MAX {
+            let next = (left.next(a, byte), right.next(b, byte));
+            if !DfaPattern::is_dead(next.0) && seen.insert(next) {
+                if seen.len() > MAX_PAIR_STATES {
+                    return None;
+                }
+                pending.push(next);
+            }
+        }
+    }
+    let ends = move |(a, b)| (left.matches(a), right.matches(b));
+    let states: Vec<_> = seen.into_iter().map(ends).collect();
+    Some(states.into_iter())
 }
 
 /// The automaton of a token as the generated lexer matches it.
@@ -254,6 +368,32 @@ mod tests {
             lexical_priority,
         };
         grammar.set_lexical_metadata(SymbolId(id), metadata);
+    }
+
+    #[test]
+    fn test_keywords_are_the_preferred_words() {
+        let mut grammar = Grammar::new("keywords".into());
+        token(&mut grammar, 9, TokenPattern::Regex("[a-z]+".into()), 0);
+        for (id, pattern, priority) in [
+            (1, "true|false", 1), // several words are one keyword
+            (2, "true", 1),       // `t1` is preferred for the same text
+            (3, "on", 1),
+            (4, "off", -1),   // the word is preferred
+            (5, "=", 1),      // no letter
+            (6, "x1", 1),     // no word
+            (7, "[a-z]:", 1), // no word either
+        ] {
+            token(
+                &mut grammar,
+                id,
+                TokenPattern::Regex(pattern.into()),
+                priority,
+            );
+        }
+        let ids = |ids: &[u16]| ids.iter().copied().map(SymbolId).collect::<BTreeSet<_>>();
+        assert_eq!(keywords(&grammar, SymbolId(9)), ids(&[1, 3]));
+        // Without an automaton for the word there is nothing to compare.
+        assert_eq!(keywords(&grammar, SymbolId(10)), ids(&[]));
     }
 
     #[test]

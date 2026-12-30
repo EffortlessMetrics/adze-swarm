@@ -3,7 +3,9 @@ use adze_glr_core::{
     Action, FirstFollowSets, Level, ParseTable, ProductionPrecedence, RankedEntry, StepPrecedences,
     build_lr1_automaton, build_lr1_automaton_with_steps,
 };
-use adze_ir::{Associativity, Grammar, ProductionId, Rule, Symbol, SymbolId, Token, TokenPattern};
+use adze_ir::{
+    Associativity, Grammar, ProductionId, Rule, StateId, Symbol, SymbolId, Token, TokenPattern,
+};
 use std::collections::BTreeSet;
 
 const N: SymbolId = SymbolId(1);
@@ -83,6 +85,7 @@ fn steps(
         ]
         .into(),
         orderings,
+        structured_extras: Vec::new(),
     }
 }
 
@@ -204,4 +207,61 @@ fn merging_keeps_the_language_and_respects_the_lexer() {
     let separate = build(&ranked, &blocked);
     assert!(separate.state_count > merged.state_count);
     assert_eq!(parse(&separate, "(n+n)*n"), parse(&merged, "(n+n)*n"));
+}
+
+/// An extra with parts has states of its own in the same table. Its opening
+/// token leads there from the initial state, and loops everywhere else.
+#[test]
+fn an_extra_with_parts_is_parsed_from_its_own_state() {
+    const NOTE: SymbolId = SymbolId(20);
+    const HASH: SymbolId = SymbolId(21);
+    const OPENING: SymbolId = SymbolId(22);
+    let mut grammar = grammar();
+    for id in [HASH, OPENING] {
+        grammar.tokens.insert(
+            id,
+            Token {
+                name: format!("hash_{}", id.0),
+                pattern: TokenPattern::String("#".into()),
+                fragile: false,
+            },
+        );
+    }
+    grammar.rule_names.insert(NOTE, "note".into());
+    grammar.add_rule(Rule {
+        lhs: NOTE,
+        rhs: vec![Symbol::Terminal(HASH), Symbol::Terminal(N)],
+        precedence: None,
+        associativity: None,
+        fields: vec![],
+        production_id: ProductionId(40),
+    });
+    grammar.extras.push(OPENING);
+    let mut steps = steps((Level::Number(1), LEFT), (Level::Number(2), LEFT), vec![]);
+    steps.structured_extras.push((OPENING, NOTE));
+    let sets = FirstFollowSets::compute(&grammar).unwrap();
+    let table = build_lr1_automaton_with_steps(&grammar, &sets, &steps, &BTreeSet::new()).unwrap();
+
+    assert_eq!(parse(&table, "n+n*n"), "[n+[n*n]]");
+    assert_eq!(table.structured_extra(HASH), None);
+    let start = table.structured_extra(OPENING).unwrap();
+    for state in (1..table.state_count as u16).map(StateId) {
+        assert_eq!(table.actions(state, OPENING), [Action::Shift(state)]);
+    }
+    let shift = |state, symbol| match table.actions(state, symbol) {
+        [Action::Shift(to)] => *to,
+        other => panic!("{other:?}"),
+    };
+    let end = shift(shift(start, HASH), N);
+    // Nothing that follows the extra decides how it ends.
+    let ends = |symbol: &SymbolId| !table.actions(end, *symbol).is_empty();
+    let lookaheads = table.symbol_to_index.keys().copied().filter(ends);
+    assert_eq!(
+        lookaheads.collect::<BTreeSet<_>>(),
+        [table.eof_symbol, OPENING].into()
+    );
+    assert!(matches!(
+        table.actions(end, table.eof_symbol),
+        [Action::Reduce(_)]
+    ));
 }

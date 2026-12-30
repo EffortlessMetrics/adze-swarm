@@ -72,6 +72,12 @@ pub fn check_fields(fields: &Fields) -> Result<()> {
             check_leaf(&field.attrs)?;
             continue;
         };
+        if let Some(duplicate) = attrs.find(|attr| attr.path() == &parse_quote!(adze::skip)) {
+            return Err(Error::new_spanned(
+                duplicate,
+                "duplicate `#[adze::skip]` attribute; keep the one with the value for the field",
+            ));
+        }
         // Extraction uses the skip value and never reads the transforms.
         leaf_params(&field.attrs)?;
         if let Err(error) = skip.parse_args::<Expr>() {

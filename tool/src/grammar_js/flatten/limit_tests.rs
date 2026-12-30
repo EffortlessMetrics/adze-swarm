@@ -81,3 +81,25 @@ fn test_field_limit_is_exact_and_typed() {
     assert_eq!((limit.requested, limit.maximum), (last + 2, last + 1));
     assert_mentions(&error, &["limits", "FieldId"]);
 }
+
+#[test]
+fn test_copied_children_count_towards_the_expansion_limit() {
+    let text = |value: &str| JsRule::String {
+        value: value.into(),
+    };
+    let mut members = vec![text("x"); 40];
+    members.extend((0..6).map(|_| JsRule::Choice {
+        members: vec![text("a"), text("b")],
+    }));
+    let mut source = GrammarJs::new("copies".into());
+    source.rules.insert("root".into(), JsRule::Seq { members });
+    // Far fewer than a thousand expressions, but thousands of copies.
+    let lower = |used| {
+        let mut lowering = Lowering::new(&source);
+        lowering.expansions = used;
+        lowering.run("root")
+    };
+    assert!(lower(0).is_ok());
+    let error = lower(MAX_EXPANSIONS - 200).unwrap_err();
+    assert_mentions(&error, &["root", "expanded expressions"]);
+}

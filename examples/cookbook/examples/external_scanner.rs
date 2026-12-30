@@ -1,121 +1,57 @@
-//! Find nested `/* ... */` block comments with a Rust external scanner and
-//! report their UTF-8 byte ranges. External scanners are Experimental. This
-//! example drives the scanner through the scanner registry and the lexer
-//! adapter. It does not connect the scanner to a generated grammar.
-//! The sample line has comments at 2..31 and 34..45.
-//! Run the four tests with
+//! Parse words separated by nested `/* ... */` block comments. A Rust external
+//! scanner named in the grammar recognizes the comments. External scanners are
+//! Experimental. The sample line has comments at 2..31 and 34..45.
+//! Run the five tests with
 //! `cargo test --locked --manifest-path examples/cookbook/Cargo.toml --features external-scanner --example external_scanner`.
 //! Run from the checkout with
-//! `cargo run --manifest-path examples/cookbook/Cargo.toml --features external-scanner --example external_scanner`.
+//! `cargo run --manifest-path examples/cookbook/Cargo.toml --example external_scanner`.
 
-use adze::external_scanner::adapter::TSLexerAdapter;
-use adze::scanner_registry::ScannerRegistry;
+use adze::document::{AdzeDocument, ParseOutcome};
+use adze::errors::ParseError;
+use adze_cookbook::comments;
+use std::error::Error;
 use std::ops::Range;
 use std::process::ExitCode;
 
-// ANCHOR: scanner
-use adze::external_scanner::{ExternalScanner, Lexer, ScanResult};
-
-/// Position of the block comment in the grammar's list of external tokens.
-const BLOCK_COMMENT: u16 = 0;
-
-#[derive(Default)]
-struct NestedComment;
-
-impl ExternalScanner for NestedComment {
-    fn scan(&mut self, lexer: &mut dyn Lexer, valid_symbols: &[bool]) -> Option<ScanResult> {
-        // The parser lists which external tokens it can accept here.
-        if valid_symbols.get(usize::from(BLOCK_COMMENT)) != Some(&true) {
-            return None;
+/// Byte range of each comment node, in source order.
+fn comment_ranges(document: &AdzeDocument) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut pending = vec![document.tree().root()];
+    while let Some(node) = pending.pop() {
+        if node.kind_name() == Some("Comment") {
+            ranges.push(node.byte_range());
         }
-        let mut depth = 0_usize;
-        let mut length = 0_usize;
-        loop {
-            // End of input inside a comment returns `None`: no token.
-            let width = match (lexer.lookahead_n(0)?, lexer.lookahead_n(1)) {
-                (b'/', Some(b'*')) => {
-                    depth += 1;
-                    2
-                }
-                (b'*', Some(b'/')) if depth > 0 => {
-                    depth -= 1;
-                    2
-                }
-                // Look before advancing. Nothing is consumed on a mismatch.
-                _ if depth == 0 => return None,
-                // One step over CRLF consumes both bytes.
-                (b'\r', Some(b'\n')) => 2,
-                _ => 1,
-            };
-            lexer.advance(width);
-            length += width;
-            if depth == 0 {
-                lexer.mark_end();
-                return Some(ScanResult {
-                    symbol: BLOCK_COMMENT,
-                    length,
-                });
-            }
-        }
+        pending.extend((0..node.child_count()).rev().filter_map(|i| node.child(i)));
+    }
+    ranges
+}
+
+fn run(source: &str) -> Result<(), Box<dyn Error>> {
+    let describe = |errors: Vec<ParseError>| {
+        errors
+            .first()
+            .map(|error| error.display_with_source(source).to_string())
+            .unwrap_or_else(|| "Could not parse the words".to_string())
+    };
+    let document = comments::parse_document(source).map_err(describe)?;
+    if document.outcome() != ParseOutcome::Complete {
+        return Err(document
+            .diagnostics()
+            .first()
+            .map(|error| error.display_with_source(source).to_string())
+            .unwrap_or_else(|| "Incomplete input".to_string())
+            .into());
     }
 
-    // The depth never outlives one token, so there is no state to save.
-    fn serialize(&self, _buffer: &mut Vec<u8>) {}
-
-    fn deserialize(&mut self, _buffer: &[u8]) {}
-}
-// ANCHOR_END: scanner
-
-/// The grammar name that a parser would use to look up the scanner.
-const LANGUAGE: &str = "cookbook_comments";
-
-fn line_starts(source: &str) -> Vec<usize> {
-    std::iter::once(0)
-        .chain(source.match_indices('\n').map(|(newline, _)| newline + 1))
-        .collect()
-}
-
-// ANCHOR: drive
-fn block_comments(source: &str) -> Result<Vec<Range<usize>>, String> {
-    let mut registry = ScannerRegistry::new();
-    registry.register_rust_scanner::<NestedComment>(LANGUAGE);
-    let mut scanner = registry
-        .create_scanner(LANGUAGE)
-        .ok_or("no scanner registered for this grammar")?;
-
-    let bytes = source.as_bytes();
-    let lines = line_starts(source);
-    let mut comments = Vec::new();
-    // One lexer serves the whole input, so its line and column tracking
-    // never recounts text it has already passed.
-    let whole_source = std::iter::once(0..bytes.len()).collect();
-    let mut lexer = TSLexerAdapter::new(bytes, 0, &lines, whole_source);
-    let mut at = 0;
-    // Only a `/*` can start this token, so jump to the next one.
-    while let Some(offset) = source.get(at..).and_then(|rest| rest.find("/*")) {
-        // Skip the text before the opener and start a new token there.
-        lexer.skip_bytes(offset);
-        at += offset;
-        let Some(token) = scanner.scan(&mut lexer, &[true]) else {
-            return Err(format!(
-                "unterminated block comment at bytes {at}..{}",
-                bytes.len()
-            ));
-        };
-        comments.push(at..at + token.length);
-        at += token.length;
-    }
-    Ok(comments)
-}
-// ANCHOR_END: drive
-
-fn run(source: &str) -> Result<(), String> {
-    let comments = block_comments(source)?;
-    for range in &comments {
-        let text = source.get(range.clone()).ok_or("invalid comment range")?;
+    let words = document.ast::<comments::Words>().map_err(describe)?.words;
+    let words: Vec<_> = words.iter().map(|word| word.text.as_str()).collect();
+    println!("words: {}", words.join(" "));
+    for range in comment_ranges(&document) {
+        let text = document
+            .source_slice(range.clone())
+            .ok_or("invalid comment range")?;
         println!("{range:?} {text}");
     }
-    println!("{} comments", comments.len());
     Ok(())
 }
 
@@ -136,30 +72,43 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
 
+    /// The words and comment ranges of valid input. `parse` must agree.
+    fn parsed(source: &str) -> (Vec<String>, Vec<Range<usize>>) {
+        let document = comments::parse_document(source).unwrap();
+        assert_eq!(document.outcome(), ParseOutcome::Complete, "{source:?}");
+        assert!(document.diagnostics().is_empty());
+        let ast = document.ast::<comments::Words>().unwrap();
+        assert_eq!(comments::parse(source).unwrap(), ast);
+        let words = ast.words.into_iter().map(|word| word.text).collect();
+        (words, comment_ranges(&document))
+    }
+
     #[test]
     fn cookbook_external_scanner_finds_nested_comments_and_their_ranges() {
         let source = "a /* one /* two */ still one */ b /* three */";
-        assert_eq!(block_comments(source).unwrap(), [2..31, 34..45]);
-        assert_eq!(source.get(2..31), Some("/* one /* two */ still one */"));
+        let (words, comments) = parsed(source);
+        assert_eq!(words, ["a", "b"]);
         // A scan that stopped at the first `*/` would end at byte 18.
-        assert_eq!(source.get(2..18), Some("/* one /* two */"));
+        assert_eq!(comments, [2..31, 34..45]);
 
-        assert!(block_comments("no comments / * here").unwrap().is_empty());
-        assert_eq!(block_comments("/**/").unwrap(), [0..4]);
-        // A stray closing delimiter is left for the grammar's own tokens.
-        assert_eq!(block_comments("*/ /* x */").unwrap(), [3..10]);
+        // Comments can lead, touch each other and separate two words.
+        let (words, comments) = parsed("/**//* x */ab/**/cd");
+        assert_eq!(words, ["ab", "cd"]);
+        assert_eq!(comments, [0..4, 4..11, 13..17]);
         // Multibyte text and CRLF count as bytes.
-        assert_eq!(block_comments("λ /* é\r\n */").unwrap(), [3..13]);
+        assert_eq!(parsed("a /* é\r\n */ b").1, [2..12]);
+        assert!(parsed("a b").1.is_empty());
     }
 
     #[test]
     fn cookbook_external_scanner_keeps_exact_ranges_on_one_long_line() {
-        // Adjacent comments, then plain text, then a comment after CRLF.
-        let count = 50_000;
+        // Adjacent comments, then words, then a comment after CRLF.
+        let count = 10_000;
         let mut source = "/**/".repeat(count);
-        source.push_str(&"é ".repeat(count));
+        source.push_str(&"ab ".repeat(count));
         source.push_str("\r\n/* end */");
-        let comments = block_comments(&source).unwrap();
+        let (words, comments) = parsed(&source);
+        assert_eq!(words.len(), count);
         assert_eq!(comments.len(), count + 1);
         assert_eq!(comments.first(), Some(&(0..4)));
         assert_eq!(comments.get(count - 1), Some(&(4 * count - 4..4 * count)));
@@ -170,17 +119,42 @@ mod tests {
 
     #[test]
     fn cookbook_external_scanner_reports_an_unterminated_comment() {
-        let message = block_comments("ok /* open /* closed */").unwrap_err();
-        assert_eq!(message, "unterminated block comment at bytes 3..23");
-        assert!(run("/*").is_err());
+        let source = "ok /* open /* closed */";
+        assert!(comments::parse(source).is_err());
+        let document = comments::parse_document(source).unwrap();
+        assert_ne!(document.outcome(), ParseOutcome::Complete);
+        assert_eq!(document.diagnostics()[0].byte_span(), 3..5);
+        let message = run(source).unwrap_err().to_string();
+        assert!(message.contains("bytes 3..5"), "{message}");
+        // A comment alone has no word, and `*/` needs an opener.
+        for source in ["/* only */", "a */ b", "/*"] {
+            assert!(comments::parse(source).is_err(), "{source:?}");
+        }
     }
 
     #[test]
+    fn cookbook_external_scanner_continues_after_a_syntax_error() {
+        let document = comments::parse_document("a ? /* c /* d */ */ b").unwrap();
+        assert_eq!(document.outcome(), ParseOutcome::Recovered);
+        let errors: Vec<_> = document
+            .diagnostics()
+            .iter()
+            .map(|error| error.byte_span())
+            .collect();
+        assert_eq!(errors, [2..3]);
+        assert_eq!(comment_ranges(&document), [4..19]);
+    }
+
+    #[test]
+    #[cfg(feature = "external-scanner")]
     fn cookbook_external_scanner_respects_valid_symbols_and_marks_the_token_end() {
+        use adze::external_scanner::adapter::TSLexerAdapter;
+        use adze::external_scanner::{ExternalScanner, Lexer, ScanResult};
+
         let source = "/* a\r\n */ b";
-        let lines = line_starts(source);
+        let lines = [0, 6];
         let whole: Vec<_> = std::iter::once(0..source.len()).collect();
-        let mut scanner = NestedComment;
+        let mut scanner = adze_cookbook::NestedComment;
 
         // The comment is not valid in this parser state. Nothing is consumed.
         let mut lexer = TSLexerAdapter::new(source.as_bytes(), 0, &lines, whole.clone());
@@ -191,13 +165,11 @@ mod tests {
 
         // Where it is valid, the reported length matches the marked end.
         let token = scanner.scan(&mut lexer, &[true]).unwrap();
-        assert_eq!(
-            token,
-            ScanResult {
-                symbol: BLOCK_COMMENT,
-                length: 9
-            }
-        );
+        let expected = ScanResult {
+            symbol: 0,
+            length: 9,
+        };
+        assert_eq!(token, expected);
         assert_eq!(lexer.get_marked_length(), 9);
         assert_eq!(lexer.lookahead(), Some(b' '));
 

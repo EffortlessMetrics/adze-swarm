@@ -20,11 +20,10 @@ use crate::pure_parser::TSLanguage;
 use crate::subtree::{ChildEdge, EdgeAlias, FIELD_NONE, Subtree, SubtreeNode};
 use adze_glr_core::parse_forest::ERROR_SYMBOL;
 use adze_glr_core::{
-    Driver, Forest, LexMode, ParseTable, build_lex_modes_from_usable_lookahead,
+    Action, Driver, Forest, LexMode, ParseTable, build_lex_modes_from_usable_lookahead,
     driver::{GlrError, GlrUnexpectedToken},
 };
 use adze_ir::{Grammar, SymbolId};
-use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -32,7 +31,8 @@ mod extras;
 mod fixed_tokens;
 mod forest_symbols;
 mod packed;
-pub(crate) use extras::SkippedExtras;
+pub(crate) use extras::ExtraReader;
+use extras::SkippedExtras;
 pub(crate) use forest_symbols::forest_rule_id;
 #[cfg(test)]
 pub(crate) use forest_symbols::match_rule_id;
@@ -102,6 +102,7 @@ pub fn prepare_streaming_parse_table(
 ) -> ParseTable {
     crate::__private::align_true_glr_parse_table_to_language_symbols(language, &mut parse_table);
     populate_streaming_parse_table_lex_modes(language, &mut parse_table);
+    skip_whole_extras(&mut parse_table, &ExtraReader::new(language));
     parse_table
 }
 
@@ -260,10 +261,10 @@ fn parse_streaming_inner(
     let mut parse_table = parse_table;
     parse_table.grammar = grammar.clone();
     let parse_table = prepare_streaming_parse_table(language, parse_table);
+    let extras = ExtraReader::new(language);
     let mut driver = Driver::new(&parse_table);
     let mut lex_failure_pos = None;
     let mut invalid_candidate = None;
-    let extras = RefCell::new(SkippedExtras::default());
     let external_scanner = language
         .external_scanner
         .scan
@@ -306,9 +307,11 @@ fn parse_streaming_inner(
         }
         let trivia = Trivia::new(before, policy);
         match driver_candidate(language, source, pos, mode, trivia, |symbol, span| {
+            let start = span.start;
+            let end = extras.lexed(source, symbol, span)?;
             later = adjacency;
-            later.skip(source.as_bytes(), span.clone());
-            extras.borrow_mut().record(language, symbol, span);
+            later.skip(source.as_bytes(), start..end);
+            Some(end)
         }) {
             Ok(token) => {
                 lex_failure_pos = None;
@@ -363,7 +366,7 @@ fn parse_streaming_inner(
         }
     };
 
-    let extras = extras.into_inner();
+    let extras = extras.into_skipped();
     let mut parsed = materialize_roots_with_extras(
         &forest,
         forest.view().roots(),
@@ -374,6 +377,22 @@ fn parse_streaming_inner(
     )?;
     parsed.root = extras.around(parsed.root, input.len());
     Ok(parsed)
+}
+
+/// The driver gets an extra with parts as one token, which every state skips.
+/// Only the parser of such extras uses the shift in the initial state.
+fn skip_whole_extras(table: &mut ParseTable, extras: &ExtraReader) {
+    let initial = table.initial_state;
+    let Some(row) = table.action_table.get_mut(usize::from(initial.0)) else {
+        return;
+    };
+    for (symbol, &column) in &table.symbol_to_index {
+        if extras.opens(symbol.0)
+            && let Some(cell) = row.get_mut(column)
+        {
+            *cell = vec![Action::Shift(initial)];
+        }
+    }
 }
 
 /// Select a complete alternative from an already-produced streaming

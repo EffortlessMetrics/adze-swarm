@@ -4,7 +4,7 @@ Status: design only — no promotion is authorized or performed by this document
 Owner: release (#325)
 Linked: #853 (0.10.0 endpoint), #881 (read-only promotion packet), #325 (release authority), #1125 (full #853 completion, not a bounded preview)
 Support-tier impact: none
-Policy impact: none now; a public-repo policy change is required at candidate time (step 3)
+Policy impact: none now; the join commit and the ordinary merge need a public-repo policy change at candidate time (step 3)
 
 ## Boundary
 
@@ -36,7 +36,9 @@ Because public `main` is squash-only, a normal promotion pull request would
 collapse the swarm candidate's history into a single squashed commit. That
 loses ancestry, per-commit proof linkage, and bisectability across the
 promotion boundary. Preserving history therefore cannot be done under the
-current public policy; it requires the explicit policy change in step 3.
+current public policy; it requires the explicit policy change in step 3. The
+[recommended method](#choose-a-method-under-325) accepts one public commit and
+needs no policy change.
 
 The public tip and swarm candidate have diverged. Record the actual
 merge base and recompute both sides of the divergence at candidate time.
@@ -109,19 +111,122 @@ needs its own proof. A matching projection establishes tree equality for
 this local calculation only. Keep the independent public checks and the
 actual parent and tree verification below.
 
-### Proposed: a join commit when the ordinary merge conflicts
+## Choose a method under #325
 
-**Not adopted.** A maintainer must choose this method under #325 before
-anyone uses it. Without that decision, a conflict stops the handoff.
+**No method is adopted yet.** A maintainer chooses one under #325 before
+anyone uses it. Until then, a conflict stops the handoff.
 
-The check above fails when public history holds commits that the swarm took
-over in another form. Resolving the conflicts by hand would give files that no
-candidate run has tested. This method keeps the tested files and both histories.
+### Why the ordinary merge conflicts
 
-1. Account for every commit in `git rev-list "$H..$P"`. For each one, record
-   whether the swarm contains it, replaced it on purpose or lacks it. If a
-   needed change is missing, bring it into the swarm and select a new candidate.
-2. Create one commit `J` with the candidate's files and both parents. Do this
+The last promotion, public #795, already held the exact files of swarm commit
+`464a32a9`, and public `6263c6a8` holds the exact files of swarm `aca0e161`.
+The public repository only allows squash merges, so Git recorded neither fact.
+It still sees `de419600` from May 15 as the newest shared commit and replays
+everything both sides did since then. That gives the 272 conflicts.
+
+The conflicts are not lost public work. When Git is told the real shared
+state, the same merge has no conflicts and gives exactly the candidate's files:
+
+```bash
+git merge-tree --write-tree --merge-base=aca0e161 "$P" "$H"
+```
+
+The [review of all ten public-only commits](https://github.com/EffortlessMetrics/adze-swarm/issues/881#issuecomment-8144877852)
+found no missing fix either.
+
+### The options
+
+Rehearsed on December 30, 2026 in a local clone with public `6263c6a8`. The
+candidate was `eef82508`, and `efe7b4fb` stood in for the release after it.
+
+| Method | Public files equal the tested files | Public settings | Next release |
+| --- | --- | --- | --- |
+| Ordinary merge | No, 272 conflicts | Merge commits on | Blocked |
+| Resolve the conflicts by hand | No, the result is untested | Merge commits on | Depends on how it lands |
+| Copy only selected files | No, the result is untested | No change | Same work again |
+| Force-push swarm history | Yes, but it rewrites public history | Protection off | Clean |
+| **One commit with the tested files** (recommended) | Yes | No change | Repeat this method. An ordinary merge had 53 conflicts |
+| Join commit | Yes | Merge commits on, and linear history off if it is enforced | An ordinary merge was clean |
+
+**Recommendation: one commit with the tested files.** It works with today's
+squash-only setting, as the last promotion did, and one ordinary revert
+undoes it. Public history gets one commit for the release. The full history
+stays in `adze-swarm`, which is public, and the commit message names the exact
+swarm commit. This choice can be extended later: the next promotion can use a
+join commit instead. The reverse is not possible, because public history is
+never rewritten.
+
+Choose the join commit if every swarm commit must be in public history, for
+example so that `git bisect` works there.
+
+### Before either method
+
+Account for every commit in `git rev-list "$H..$P"`. For each one, record
+whether the swarm contains it, replaced it on purpose or lacks it. If a needed
+change is missing, bring it into the swarm and select a new candidate.
+
+### Recommended: one commit with the tested files
+
+1. Create one commit `S` with the candidate's files on top of the public tip.
+   Do this **once**. It runs locally and moves no branch. Git stores the time
+   in the commit, so a second run gives a different `S`.
+
+```bash
+# Create S once.
+(
+  set -euo pipefail
+  export GIT_NO_REPLACE_OBJECTS=1
+  git commit-tree "$H^{tree}" -p "$P" \
+    -m "release: promote 0.10.0 from adze-swarm" -m "Swarm-commit: $H"
+)
+```
+
+2. Record the full SHAs of `P`, `H` and `S` in the review record. The #325
+   decision must name all three. Keep `S` on a branch, so that it isn't lost.
+3. Set `P`, `H` and `S` from that record and check them. This creates nothing
+   and can be repeated. It replaces the local tree check in step 1.
+
+```bash
+# Check the recorded S.
+(
+  set -euo pipefail
+  export GIT_NO_REPLACE_OBJECTS=1
+  for sha in "$P" "$H" "$S"; do [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; done
+  test "$(git rev-list --parents -n 1 "$S")" = "$S $P"
+  test "$(git rev-parse --verify "$S^{tree}")" = "$(git rev-parse --verify "$H^{tree}")"
+  test "$(git show -s --format='%(trailers:key=Swarm-commit,valueonly,separator=%x2C)' "$S")" = "$H"
+)
+```
+
+4. Skip steps 3 and 6 of the procedure, because no setting changes. In step 4,
+   use `S` as the head of the pull request and squash it. Keep the
+   `Swarm-commit` line in the squash message.
+5. In step 5, run this check in place of the one there. Set `M` to the public
+   commit that landed.
+
+```bash
+# Check the landed M.
+(
+  set -euo pipefail
+  export GIT_NO_REPLACE_OBJECTS=1
+  for sha in "$P" "$H" "$M"; do [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; done
+  test "$(git rev-list --parents -n 1 "$M")" = "$M $P"
+  test "$(git rev-parse --verify "$M^{tree}")" = "$(git rev-parse --verify "$H^{tree}")"
+  test "$(git show -s --format='%(trailers:key=Swarm-commit,valueonly,separator=%x2C)' "$M")" = "$H"
+)
+```
+
+If `P` or `H` changes, discard `S` and repeat from item 1.
+
+### Alternative: a join commit that keeps both histories
+
+This method keeps the tested files and both histories. A merge commit is not
+allowed on a branch that requires linear history. The settings files in both
+trees declare `required_linear_history: true`. Whether public `main` enforces
+it is unverified. If it does, this method also needs that protection lifted for
+the promotion, which step 3 does not cover.
+
+1. Create one commit `J` with the candidate's files and both parents. Do this
    **once**. It runs locally and moves no branch. Git stores the time in the
    commit, so a second run gives a different `J`.
 
@@ -135,9 +240,9 @@ candidate run has tested. This method keeps the tested files and both histories.
 )
 ```
 
-3. Record the full SHAs of `P`, `H` and `J` in the review record. The #325
+2. Record the full SHAs of `P`, `H` and `J` in the review record. The #325
    decision must name all three. Keep `J` on a branch, so that it isn't lost.
-4. Set `P`, `H` and `J` from that record and check them. This creates nothing
+3. Set `P`, `H` and `J` from that record and check them. This creates nothing
    and can be repeated. It replaces the local tree check in step 1, which
    still fails for `P` and `H`.
 
@@ -156,8 +261,8 @@ candidate run has tested. This method keeps the tested files and both histories.
 )
 ```
 
-5. In step 4, use `J` as the head of the pull request, not `H`.
-6. In step 5, run this check in place of the one there, which expects `H` as a
+4. In step 4, use `J` as the head of the pull request, not `H`.
+5. In step 5, run this check in place of the one there, which expects `H` as a
    parent of `M`. Set `M` to the public merge commit.
 
 ```bash
@@ -176,7 +281,16 @@ candidate run has tested. This method keeps the tested files and both histories.
 
 If `P` or `H` changes, discard `J` and repeat from item 1.
 
+After a revert of this method, never promote again with an ordinary merge. Git
+then treats the candidate as already merged. In the rehearsal the merge
+reported no conflicts and left out the candidate's files. Create a new `S` or
+`J` on the reverted tip instead.
+
 ## Procedure (executed only after a future #325 Option C decision)
+
+The steps describe an ordinary merge. The chosen method above names the steps
+it replaces. The [release handoff](release-handoff-0.10.0.md) lists what must be
+filled in first, and what follows a landed promotion.
 
 ### 1. Freeze and name the candidate in `adze-swarm`
 

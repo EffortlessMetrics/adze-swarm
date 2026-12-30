@@ -21,6 +21,7 @@
 // them. The GLR engine is `adze_glr_core::Driver`.
 
 pub(crate) mod dense;
+pub(crate) mod extra;
 mod helpers;
 mod progress;
 mod recovery;
@@ -31,7 +32,7 @@ mod types;
 pub(crate) mod work_budget_tests;
 
 use crate::external_scanner::generated::{LanguageScanner, StateError};
-use crate::lex::native_callback::{Adjacency, InvalidToken, LexContext, lex_once};
+use crate::lex::native_callback::{Adjacency, InvalidToken, LexContext, is_separator, lex_once};
 use helpers::{advance_point, append_sentinel, subtree_to_node_with};
 use progress::ProgressBudget;
 #[cfg(feature = "glr")]
@@ -567,6 +568,7 @@ impl Parser {
                     committed: initial.ok(),
                     scanner,
                     pending: None,
+                    declined: None,
                 }
             }),
         });
@@ -739,7 +741,7 @@ impl Parser {
             }
 
             // Lex next token
-            let token = self.lex_token(language, current_state, position);
+            let mut token = self.lex_token(language, current_state, position);
             if self.invalid_lexer_result.is_some() {
                 errors.push(ParseError {
                     work_limit: None,
@@ -749,6 +751,24 @@ impl Parser {
                     found: token.symbol,
                 });
                 break;
+            }
+
+            let extra_start = self
+                .extra_start(language, token.symbol)
+                .filter(|_| token.is_extra);
+            let compound = extra_start.and_then(|inside| {
+                let at = (position, point);
+                self.parse_extra(language, source, inside, &token, at, timeout)
+            });
+            if let Some(extra) = &compound {
+                token.length = extra.position - position;
+                token.padding = extra.tree.start_byte.saturating_sub(position);
+                token.settled = extra.settled;
+                // The scanner's state is committed already.
+                token.is_external = false;
+            } else if extra_start.is_some() {
+                token.is_extra = false;
+                token.is_invalid = true;
             }
 
             // An external scanner may skip padding before its token.
@@ -774,12 +794,10 @@ impl Parser {
 
                 // Create a subtree for the extra token
                 let token_end = position + token.length;
-                if let Some(lexer) = &mut self.lexer {
-                    lexer.adjacency.skip(source, position..token_end);
-                }
+                self.skip_extra(language, token.symbol, position..token_end);
                 let end_point = advance_point(point, &source[position..token_end]);
                 self.commit_external_state(&token);
-                let extra = Subtree {
+                let extra = compound.map(|extra| extra.tree).unwrap_or(Subtree {
                     symbol: token.symbol,
                     children: Vec::new(),
                     start_byte: token_start,
@@ -797,7 +815,7 @@ impl Parser {
                         reuse.ahead = NodeReuse::ahead_of(token_end, token.settled);
                         Box::new(reuse)
                     }),
-                };
+                });
 
                 // Extras are not grammar RHS children. Keep them beside the
                 // semantic entry until a retained nonterminal can own them.
@@ -1153,6 +1171,7 @@ impl Parser {
         // also runs at the end of the input, where it can close open blocks.
         if lex_mode.external_lex_state != 0
             && let Some(external) = lexer.external.as_mut()
+            && external.declined != Some(position)
         {
             // The parser's sentinel is not part of the scanner's source.
             let source = &lexer.input[..lexer.input.len() - 1];
@@ -1295,6 +1314,22 @@ impl Parser {
                 false
             }
         }
+    }
+
+    /// Tell the lexer about an extra that it steps over.
+    fn skip_extra(
+        &mut self,
+        language: &TSLanguage,
+        symbol: TSSymbol,
+        range: std::ops::Range<usize>,
+    ) {
+        let Some(lexer) = &mut self.lexer else {
+            return;
+        };
+        if let Some(external) = &mut lexer.external {
+            external.declined = is_separator(language, symbol).then_some(range.end);
+        }
+        lexer.adjacency.skip(&lexer.input, range);
     }
 
     /// Check if a symbol is marked as extra (e.g., whitespace)
@@ -1789,38 +1824,14 @@ impl Parser {
         .unwrap_or_default();
         #[cfg(feature = "pure-rust")]
         for (child, &column) in children.iter_mut().zip(aliases) {
-            if column != 0
-                && u32::from(column) < language.symbol_count
-                && let Some(symbol) = child.promoted_from.take()
-            {
-                // The alias names the hidden rule, so bring its node
-                // back around the child that had replaced it.
-                let (start_byte, end_byte) = (child.start_byte, child.end_byte);
-                let (start_point, end_point) = (child.start_point, child.end_point);
-                let wrapper = Subtree {
-                    symbol,
-                    children: Vec::with_capacity(1),
-                    start_byte,
-                    end_byte,
-                    start_point,
-                    end_point,
-                    is_extra: false,
-                    is_error: false,
-                    is_missing: false,
-                    display_alias: None,
-                    field_id: None,
-                    promoted_from: None,
-                    // A later parse takes the child and wraps it again.
-                    reuse: None,
-                };
-                nodes += 1;
-                let only = std::mem::replace(child, wrapper);
-                child.children.push(only);
+            // The alias names the hidden rule, not the child that replaced it.
+            if column != 0 && u32::from(column) < language.symbol_count {
+                nodes += u32::from(child.restore_hidden());
             }
         }
         // Field-map child indices describe semantic RHS slots, never
         // extras or recovery attachments.
-        self.assign_field_ids_for_production(language, production_index, &mut children);
+        nodes += self.assign_field_ids_for_production(language, production_index, &mut children);
         #[cfg(feature = "pure-rust")]
         for (child, &column) in children.iter_mut().zip(aliases) {
             if let Some(alias) = std::num::NonZeroU16::new(column)
@@ -1995,18 +2006,20 @@ impl Parser {
         }
     }
 
+    /// Give the children the fields of their slots. Returns how many hidden
+    /// nodes that restored.
     fn assign_field_ids_for_production(
         &self,
         language: &TSLanguage,
         production_index: u16,
         children: &mut [Subtree],
-    ) {
+    ) -> u32 {
         if children.is_empty()
             || language.field_count == 0
             || language.field_map_slices.is_null()
             || language.field_map_entries.is_null()
         {
-            return;
+            return 0;
         }
 
         let slices_len = language.production_id_count as usize * 2;
@@ -2015,13 +2028,13 @@ impl Parser {
             unsafe { std::slice::from_raw_parts(language.field_map_slices, slices_len) };
         let slice_offset = production_index as usize * 2;
         if slice_offset + 1 >= field_map_slices.len() {
-            return;
+            return 0;
         }
 
         let slice_start = field_map_slices[slice_offset] as usize;
         let slice_length = field_map_slices[slice_offset + 1] as usize;
         if slice_length == 0 {
-            return;
+            return 0;
         }
 
         let entries_len = (slice_start + slice_length) * 2;
@@ -2029,6 +2042,7 @@ impl Parser {
         let field_map_entries =
             unsafe { std::slice::from_raw_parts(language.field_map_entries, entries_len) };
 
+        let mut restored = 0;
         for idx in 0..slice_length {
             let entry_offset = (slice_start + idx) * 2;
             if entry_offset + 1 >= field_map_entries.len() {
@@ -2041,9 +2055,18 @@ impl Parser {
             let child_index = ((packed_entry >> 16) & 0xFF) as usize;
 
             if child_index < children.len() && field_id < language.field_count as u16 {
-                children[child_index].field_id = Some(field_id);
+                let child = &mut children[child_index];
+                // The field belongs to the hidden rule. Its only child may
+                // have a field of its own, which has to stay.
+                if child.field_id.is_some_and(|own| own != field_id) {
+                    restored += u32::from(child.restore_hidden());
+                }
+                child.field_id = Some(field_id);
+                // This slot may have a second field, which is not the child's.
+                child.promoted_from = None;
             }
         }
+        restored
     }
 
     /// Look up the goto state for a non-terminal using the parse table.
@@ -3259,5 +3282,19 @@ mod tests {
 
         Parser::new().assign_field_ids_for_production(&language, 0, &mut children);
         assert_eq!(children[0].field_id, Some(1));
+
+        // The only child of a hidden rule keeps the field it has there.
+        let mut inner = children.remove(0);
+        inner.field_id = Some(0);
+        inner.promoted_from = Some(7);
+        let mut children = [inner];
+        let restored = Parser::new().assign_field_ids_for_production(&language, 0, &mut children);
+        let [hidden] = &children;
+        assert_eq!((restored, hidden.symbol, hidden.field_id), (1, 7, Some(1)));
+        assert_eq!((hidden.start_byte, hidden.end_byte), (0, 1));
+        let [inner] = hidden.children.as_slice() else {
+            panic!("one child expected");
+        };
+        assert_eq!((inner.symbol, inner.field_id), (1, Some(0)));
     }
 }

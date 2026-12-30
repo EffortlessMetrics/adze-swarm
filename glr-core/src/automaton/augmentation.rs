@@ -15,9 +15,13 @@ impl Drop for AugmentedGrammar {
     }
 }
 
+/// Add the accepting start rule. Each pair in `extras` adds an alternative,
+/// so that shifting its token in the initial state leads to the state in which
+/// a runtime can parse the extra on its own.
 pub(super) fn augment_grammar(
     grammar: &Grammar,
     max_symbol: u16,
+    extras: &[(SymbolId, SymbolId)],
 ) -> Result<AugmentedGrammar, GLRError> {
     let original_start = crate::grammar_start::require_analysis_start(grammar)?;
 
@@ -33,22 +37,37 @@ pub(super) fn augment_grammar(
         .map(|r| r.production_id.0)
         .max()
         .unwrap_or(0);
-    let augmented_production_id = max_production_id
-        .checked_add(1)
-        .ok_or_else(|| GLRError::StateMachine("Production ID overflow".into()))?;
-
     let mut augmented_grammar = grammar.clone();
-    let augmented_rule = Rule {
-        lhs: augmented_start,
-        rhs: vec![Symbol::NonTerminal(original_start)],
-        precedence: None,
-        associativity: None,
-        fields: vec![],
-        production_id: ProductionId(augmented_production_id),
-    };
+    let is_external = |id| grammar.externals.iter().any(|e| e.symbol_id == id);
+    let start = vec![Symbol::NonTerminal(original_start)];
+    let extras = extras.iter().map(|&(token, rule)| {
+        let token = if is_external(token) {
+            Symbol::External(token)
+        } else {
+            Symbol::Terminal(token)
+        };
+        vec![token, Symbol::NonTerminal(rule)]
+    });
+    let mut production = max_production_id;
+    let alternatives = std::iter::once(start)
+        .chain(extras)
+        .map(|rhs| {
+            production = production
+                .checked_add(1)
+                .ok_or_else(|| GLRError::StateMachine("Production ID overflow".into()))?;
+            Ok(Rule {
+                lhs: augmented_start,
+                rhs,
+                precedence: None,
+                associativity: None,
+                fields: vec![],
+                production_id: ProductionId(production),
+            })
+        })
+        .collect::<Result<_, GLRError>>()?;
     augmented_grammar
         .rules
-        .insert(augmented_start, vec![augmented_rule]);
+        .insert(augmented_start, alternatives);
     augmented_grammar
         .rule_names
         .insert(augmented_start, "$start".to_string());
@@ -86,7 +105,7 @@ mod tests {
         let original_start = SymbolId(3);
         let grammar = make_minimal_grammar(original_start, ProductionId(0));
 
-        let augmented = augment_grammar(&grammar, 10).expect("augmentation should succeed");
+        let augmented = augment_grammar(&grammar, 10, &[]).expect("augmentation should succeed");
 
         // augmented_start.0 == max_symbol + 2
         assert_eq!(augmented.augmented_start, SymbolId(12));
@@ -113,7 +132,7 @@ mod tests {
         let original_start = SymbolId(1);
         let grammar = make_minimal_grammar(original_start, ProductionId(0));
 
-        let augmented = augment_grammar(&grammar, 5).expect("augmentation should succeed");
+        let augmented = augment_grammar(&grammar, 5, &[]).expect("augmentation should succeed");
 
         assert_eq!(
             augmented.grammar.rule_names.get(&augmented.augmented_start),
@@ -127,7 +146,7 @@ mod tests {
         // Existing rule uses production_id 7; augmented rule should bump to 8.
         let grammar = make_minimal_grammar(original_start, ProductionId(7));
 
-        let augmented = augment_grammar(&grammar, 3).expect("augmentation should succeed");
+        let augmented = augment_grammar(&grammar, 3, &[]).expect("augmentation should succeed");
 
         let new_rule = &augmented
             .grammar
@@ -142,7 +161,7 @@ mod tests {
         let original_start = SymbolId(2);
         let grammar = make_minimal_grammar(original_start, ProductionId(0));
 
-        let augmented = augment_grammar(&grammar, 4).expect("augmentation should succeed");
+        let augmented = augment_grammar(&grammar, 4, &[]).expect("augmentation should succeed");
 
         // Original rule still present under the original start symbol.
         assert!(augmented.grammar.rules.contains_key(&original_start));
@@ -161,7 +180,7 @@ mod tests {
         // Empty grammar => start_symbol() returns None.
         let grammar = Grammar::new("empty".to_string());
 
-        match augment_grammar(&grammar, 5) {
+        match augment_grammar(&grammar, 5, &[]) {
             Err(GLRError::GrammarError(GrammarError::UnresolvedSymbol(sym))) => {
                 assert_eq!(sym, SymbolId(0));
             }
@@ -176,7 +195,7 @@ mod tests {
         let grammar = make_minimal_grammar(original_start, ProductionId(0));
 
         // max_symbol.checked_add(2) overflows when max_symbol == u16::MAX - 1.
-        match augment_grammar(&grammar, u16::MAX - 1) {
+        match augment_grammar(&grammar, u16::MAX - 1, &[]) {
             Err(GLRError::StateMachine(msg)) => {
                 assert!(
                     msg.contains("overflow"),
@@ -194,7 +213,7 @@ mod tests {
         // Existing rule uses the max ProductionId; the +1 must fail.
         let grammar = make_minimal_grammar(original_start, ProductionId(u16::MAX));
 
-        match augment_grammar(&grammar, 5) {
+        match augment_grammar(&grammar, 5, &[]) {
             Err(GLRError::StateMachine(msg)) => {
                 assert!(
                     msg.contains("Production ID overflow"),

@@ -99,6 +99,8 @@ cc = "1"
             include_str!("fixtures/typed_shape_cases.rs"),
             "\n",
             include_str!("fixtures/optional_list_cases.rs"),
+            "\n",
+            include_str!("fixtures/word_cases.rs"),
             "\ninclude!(\"native.rs\");\n"
         ),
     )?;
@@ -144,7 +146,7 @@ cc = "1"
         assert!(output.status.success(), "{backend}: {stdout}\n{stderr}");
         assert!(
             stdout.contains(
-                "test result: ok. 45 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
+                "test result: ok. 50 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
             ),
             "{backend}: {stdout}"
         );
@@ -209,6 +211,16 @@ cc = "1"
                 "a_variant_keeps_the_elements_of_an_optional_list",
             ]
             .map(|case| format!("optional_list_tests::{case}")),
+        )
+        .chain(
+            [
+                "in_a_tuple_variant",
+                "on_a_variant",
+                "in_a_scored_variant",
+                "in_a_tuple_struct",
+                "a_word_keeps_its_value",
+            ]
+            .map(|case| format!("word_tests::{case}")),
         )
         .chain(
             [

@@ -138,6 +138,26 @@ impl Default for ParseTable {
 }
 
 impl ParseTable {
+    /// The state from which an extra with parts can be parsed on its own, if
+    /// `opening` is the token that begins one.
+    ///
+    /// Only the initial state shifts such a token. The rule that follows it
+    /// leads to a state that accepts.
+    #[doc(hidden)]
+    pub fn structured_extra(&self, opening: SymbolId) -> Option<StateId> {
+        let [Action::Shift(inside)] = self.actions(self.initial_state, opening) else {
+            return None;
+        };
+        let accepts = |&rule: &SymbolId| {
+            self.goto(*inside, rule)
+                .is_some_and(|state| self.actions(state, self.eof_symbol) == [Action::Accept])
+        };
+        self.nonterminal_to_index
+            .keys()
+            .any(accepts)
+            .then_some(*inside)
+    }
+
     /// Builder method to auto-detect GOTO indexing
     pub fn with_detected_goto_indexing(mut self) -> Self {
         self.detect_goto_indexing();
