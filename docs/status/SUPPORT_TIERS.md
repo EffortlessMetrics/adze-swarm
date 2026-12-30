@@ -82,15 +82,15 @@ All 30 package-wide commands of this page passed on Linux with Rust 1.95.0 at
 A test that several commands select counts once for each of them. Each of the
 other 23 commands selects one test, which passed.
 
-| Test command, without "cargo test" | Selected | Passed | Ignored |
-|---|---|---|---|
-| `-p downstream-demo -- --nocapture` | 43 | 43 | 0 |
-| `-p adze-glr-core conflict -- --nocapture` | 570 | 570 | 0 |
-| `-p adze-glr-core ambiguity -- --nocapture` | 19 | 19 | 0 |
-| `-p adze-tablegen typed_cst_generator -- --nocapture` | 5 | 5 | 0 |
-| `-p adze --features "pure-rust,glr,runtime-e2e" glr_ -- --nocapture` | 172 | 172 | 0 |
-| `-p adze --features "pure-rust,glr" parse_error -- --nocapture` | 92 | 92 | 0 |
-| `-p adze --features external_scanners` | 11,346 | 11,336 | 10 |
+Seven commands select several tests. Their arguments and results:
+
+- `-p downstream-demo -- --nocapture`: 43 selected, 43 passed
+- `-p adze-glr-core conflict -- --nocapture`: 570 selected, 570 passed
+- `-p adze-glr-core ambiguity -- --nocapture`: 19 selected, 19 passed
+- `-p adze-tablegen typed_cst_generator -- --nocapture`: 5 selected, 5 passed
+- `-p adze --features "pure-rust,glr,runtime-e2e" glr_ -- --nocapture`: 172 selected, 172 passed
+- `-p adze --features "pure-rust,glr" parse_error -- --nocapture`: 92 selected, 92 passed
+- `-p adze --features external_scanners`: 11,346 selected, 11,336 passed, 10 ignored
 
 The run kept a receipt and the raw output for each command and checked them
 again at the end. It did not cover Windows, and it changes no tier. This commit
