@@ -1,0 +1,35 @@
+schema_version = "2.0"
+id = "adze.slice.876.word-in-tuple-variant.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0004#fallible-typed-extraction"
+change_class = "behavior_change"
+claim_boundary = "A word token declared on the only field of a tuple variant or tuple struct, or on such a variant, keeps the boundary of text keywords."
+non_goals = ["No change to trees, to keywords written as patterns, to engines or to support tiers. The Tree-sitter C generator still has no word where another leaf repeats its pattern, and now says so."]
+return_conditions = ["Run the generated native and Tree-sitter consumers after changing how a word rule is named."]
+owned_seams = [
+    ".allow/spec-system/slices/adze-876-word-in-tuple-variant-v1.toml",
+    "tool/tests/fixtures/word_cases.rs",
+]
+shared_seams = [
+    "tool/src/build_parsers/c_backend.rs",
+    "tool/src/expansion.rs",
+    "tool/tests/fixtures/native_dense_actions/build.rs",
+    "tool/tests/fixtures/native_dense_actions/lib.rs",
+    "tool/tests/generated_tree_sitter_transforms.rs",
+    "tool/tests/native_dense_actions.rs",
+]
+forbidden_seams = ["ir/src", "tablegen/src", "glr-core/src", "runtime/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0004#fallible-typed-extraction"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

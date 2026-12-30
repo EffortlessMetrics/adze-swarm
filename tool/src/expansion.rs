@@ -366,6 +366,23 @@ fn delimiter_field(attrs: &[Attribute]) -> syn::Result<Option<FieldThenParams>> 
     delimiter_fields(attrs).next().transpose()
 }
 
+fn is_word_attr(attr: &Attribute) -> bool {
+    attr.path() == &syn::parse_quote!(adze::word)
+}
+
+fn is_word(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(is_word_attr)
+}
+
+/// Make the rule named `path` the word token. A grammar has at most one.
+fn declare_word(word_rule: &mut Option<String>, path: &str) -> ToolResult<()> {
+    if word_rule.is_some() {
+        return Err(ToolError::MultipleWordRules);
+    }
+    *word_rule = Some(path.to_owned());
+    Ok(())
+}
+
 fn gen_field(
     path: String,
     leaf_type: Type,
@@ -374,15 +391,8 @@ fn gen_field(
     out: &mut Map<String, Value>,
     lexical: &mut LexicalExpansion,
 ) -> ToolResult<(Value, bool)> {
-    if leaf_attrs
-        .iter()
-        .any(|attr| attr.path() == &syn::parse_quote!(adze::word))
-    {
-        if word_rule.is_some() {
-            Err(ToolError::MultipleWordRules)?;
-        }
-
-        *word_rule = Some(path.clone());
+    if is_word(&leaf_attrs) {
+        declare_word(word_rule, &path)?;
     }
 
     let leaf_params = leaf_parameters(&leaf_attrs, &mut lexical.validation)?;
@@ -1220,7 +1230,21 @@ fn gen_struct_or_variant(
                         "value": s.value(),
                     });
 
+                    // The word token is named by its rule. An inline leaf has
+                    // none, so it gets one beside the choice that holds it.
+                    let word = is_word(&field.attrs);
+                    if word {
+                        declare_word(word_rule, &path)?;
+                    }
                     if inline {
+                        if word {
+                            insert_rule(out, path.clone(), pattern_rule.clone())?;
+                            record_wrapper_token_relation(
+                                lexical,
+                                &path,
+                                &hidden_pattern_token_name(&s.value()),
+                            );
+                        }
                         return inline_leaf(pattern_rule);
                     } else {
                         // Not inline: create named rule
@@ -1822,11 +1846,21 @@ fn expand_module(
                         wrapper_conflict_set.push(rule.unwrap_or_else(|| variant_path.clone()));
                     }
 
+                    // `word` can be on a variant beside its `leaf`.
+                    let mut fields = v.fields.clone();
+                    if let Some(word) = v.attrs.iter().find(|attr| is_word_attr(attr))
+                        && fields.len() == 1
+                        && let Some(field) = fields.iter_mut().next()
+                        && !is_word(&field.attrs)
+                    {
+                        field.attrs.push(word.clone());
+                    }
+
                     let first_new_wrapper = lexical.wrappers.len();
                     let inline_rule = gen_struct_or_variant(
                         variant_path.clone(),
                         v.attrs.clone(),
-                        v.fields.clone(),
+                        fields,
                         &mut rules_map,
                         &mut word_rule,
                         inline, // Pass inline flag
@@ -1901,16 +1935,8 @@ fn expand_module(
                     .any(|a| a.path() == &syn::parse_quote!(adze::extra));
 
                 // Check if this is the word token
-                let is_word = s
-                    .attrs
-                    .iter()
-                    .any(|a| a.path() == &syn::parse_quote!(adze::word));
-
-                if is_word {
-                    if word_rule.is_some() {
-                        Err(ToolError::MultipleWordRules)?;
-                    }
-                    word_rule = Some(s.ident.to_string());
+                if is_word(&s.attrs) {
+                    declare_word(&mut word_rule, &s.ident.to_string())?;
                 }
 
                 // Generate rules for non-external structs AND extra structs (even if they're not referenced)
