@@ -4,13 +4,14 @@ generation = 1
 source_issue = "issue:864"
 design_reference = "ADZE-SPEC-0004#fallible-typed-extraction"
 change_class = "behavior_change"
-claim_boundary = "An enum variant whose only field is a named list reads its value also when the separator of the list is a type of its own or optional."
+claim_boundary = "An enum variant whose only field is a named list reads its value also when the separator of the list is a type of its own or optional. The Tree-sitter backends read every such variant."
 non_goals = ["No change to other declarations, to engines, to document node ranges or to support tiers."]
 return_conditions = ["Run the generated native and Tree-sitter consumers after changing which variants keep a named rule."]
 owned_seams = [".allow/spec-system/slices/adze-864-list-separator-rule-v1.toml"]
 shared_seams = [
     "docs/adr/0003-enum-variant-inlining-for-glr.md",
     "common/src/alternatives.rs",
+    "macro/src/expansion.rs",
     "tool/tests/fixtures/typed_shape_cases.rs",
 ]
 forbidden_seams = ["ir/src", "tablegen/src", "glr-core/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]

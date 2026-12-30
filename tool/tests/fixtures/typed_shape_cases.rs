@@ -132,7 +132,15 @@ mod delegated_list {
             #[adze::delimited(#[adze::leaf(text = ";")] Option<()>)]
             capitals: Vec<Capital>,
         },
+        Dots {
+            #[adze::repeat(non_empty = true)]
+            #[adze::delimited(#[adze::leaf(text = "/")] ())]
+            dots: Box<adze::Spanned<Vec<Dot>>>,
+        },
     }
+
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct Dot(#[adze::leaf(text = ".")] pub ());
 
     #[derive(Debug, PartialEq)]
     pub struct Comma(#[adze::leaf(text = ",")] ());
@@ -279,7 +287,7 @@ mod shape_tests {
 
     #[test]
     fn a_variant_can_hold_only_a_list() {
-        use super::delegated_list::{Capital, Digit, Item, Mark, Word, parse};
+        use super::delegated_list::{Capital, Digit, Dot, Item, Mark, Word, parse};
         let words = ["a", "b"].map(|text| Word(text.into()));
         assert_eq!(parse("ab").unwrap(), Item::Words(words.into()));
         assert_eq!(parse("!").unwrap(), Item::Mark(Mark((), None)));
@@ -291,6 +299,13 @@ mod shape_tests {
         }
         let capitals = ["A", "B", "C"].map(|text| Capital(text.into())).into();
         assert_eq!(parse("A;BC").unwrap(), Item::Capitals { capitals });
+        for (source, count) in [(".", 1), ("././.", 3)] {
+            let Item::Dots { dots } = parse(source).unwrap() else {
+                panic!("{source}");
+            };
+            assert_eq!(dots.value, vec![Dot(()); count]);
+            assert_eq!(dots.span, (0, source.len()));
+        }
     }
 
     #[test]
