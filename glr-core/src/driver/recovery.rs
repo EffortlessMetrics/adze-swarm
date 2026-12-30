@@ -201,6 +201,7 @@ struct Undo {
     heads: Vec<Head>,
     mark: Mark,
     shared_links: usize,
+    repeats: usize,
     roots: usize,
     rejected_accept: Option<String>,
     skipped: Vec<usize>,
@@ -212,6 +213,7 @@ impl Undo {
             heads: state.heads.clone(),
             mark: state.graph.mark(&state.forest),
             shared_links: state.shared_links,
+            repeats: state.repeats,
             roots: state.forest.roots.len(),
             rejected_accept: state.rejected_accept.clone(),
             skipped: state.skipped.clone(),
@@ -224,6 +226,7 @@ impl Undo {
             .rewind(self.mark, &mut state.forest, &mut state.reductions);
         state.heads = self.heads;
         state.shared_links = self.shared_links;
+        state.repeats = self.repeats;
         state.forest.roots.truncate(self.roots);
         state.rejected_accept = self.rejected_accept;
         state.skipped = self.skipped;
@@ -369,6 +372,9 @@ where
             match (self.lexer)(self.input, at, mode, false) {
                 Ok(token) => {
                     let (start, end) = (token.start as usize, token.end as usize);
+                    let read = end.saturating_sub(at);
+                    self.spent += read / BYTES_PER_STEP;
+                    self.scanned += read;
                     let longest = best.ok().flatten().map_or(at, |(_, end)| end);
                     if start == at
                         && end > longest
@@ -518,7 +524,7 @@ impl Driver<'_> {
             };
             // This then belongs to the same mistake. Input without any usable
             // text still reports its end.
-            let repeated = in_skipped_run && (end > start || self.descent(&state)?.len() > 1);
+            let repeated = in_skipped_run && (end > start || self.descent(&state, 2)?.len() > 1);
             let repair = if error.found_is_eof {
                 self.repair_end(&mut state, &mut search, &mut error)?
             } else if end > start {
@@ -707,6 +713,9 @@ impl Driver<'_> {
             let (mut next, used) = self.process_token(state, symbol, span)?;
             if used {
                 mark_token_end(&mut next, before, span, extra);
+                // Waiting stacks keep the input skipped so far. An extra
+                // leaves it pending.
+                state.lay_skipped(&mut next)?;
                 self.park(state, &mut frontier.ahead, span.1, &next)?;
                 let shifted = self.shifted(symbol, span);
                 read = Some(
@@ -1001,7 +1010,7 @@ impl Driver<'_> {
         }
         // Limits reached on a trial say nothing about the parse itself.
         self.stack_limit = None;
-        let below = self.descent(state)?;
+        let below = self.descent(state, MAX_DISCARDED_ENTRIES + 2)?;
         let started = below.len() > 1;
         if let (PROOF, Some(symbol)) = insert {
             let resume = self.without_guess(state, search, (symbol, start), (start, end), steps);
@@ -1196,7 +1205,7 @@ impl Driver<'_> {
         L: FnMut(&str, usize, LexMode, bool) -> Result<NextToken, LexRefusal>,
     {
         let end = error.byte_start;
-        let below = self.descent(state)?;
+        let below = self.descent(state, usize::MAX)?;
         // Without any accepted token there is nothing to finish.
         let Some(under) = below.get(1) else {
             return Ok(Repair::Stop);
@@ -1379,8 +1388,9 @@ impl Driver<'_> {
         None
     }
 
-    /// One stack below the first head, topmost first.
-    fn descent(&self, state: &GlrState) -> Result<Vec<Entry>, GlrError> {
+    /// The top `limit` entries of one stack below the first head, topmost
+    /// first.
+    fn descent(&self, state: &GlrState, limit: usize) -> Result<Vec<Entry>, GlrError> {
         let mut below = Vec::new();
         let Some(head) = state.heads.first() else {
             return Ok(below);
@@ -1390,6 +1400,9 @@ impl Driver<'_> {
         let mut above = Vec::new();
         loop {
             below.push(Entry { vertex: at, above });
+            if below.len() >= limit {
+                return Ok(below);
+            }
             above = Vec::new();
             // Skipped input is no entry of its own.
             loop {

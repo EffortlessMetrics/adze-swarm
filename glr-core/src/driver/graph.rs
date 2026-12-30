@@ -345,9 +345,9 @@ impl StackGraph {
         let mut remaining = rhs_len;
         // How often the path so far takes the required link.
         let mut uses = 0usize;
-        let mut walked = 0usize;
         while let Some(frame) = frames.last_mut() {
-            walked += 1;
+            // A search that finds too many paths has also followed links.
+            self.walked.set(self.walked.get().saturating_add(1));
             #[cfg(test)]
             PATH_STEPS.set(PATH_STEPS.get() + 1);
             let (at, cursor) = *frame;
@@ -390,7 +390,6 @@ impl StackGraph {
                 }
             }
         }
-        self.walked.set(self.walked.get().saturating_add(walked));
         Ok(found)
     }
 
@@ -715,7 +714,18 @@ impl StackGraph {
         forest: &mut ParseForest,
         reductions: &mut Reductions,
     ) -> Result<(Vec<usize>, Option<usize>), GlrError> {
-        let vertex = self.vertex(head.vertex)?;
+        let mut vertex = self.vertex(head.vertex)?;
+        // Input can also be skipped after the tree.
+        let mut last = Vec::new();
+        while vertex.skipped
+            && let Some(link) = vertex.links.first()
+        {
+            last.push(link.node);
+            vertex = self.vertex(link.to)?;
+        }
+        last.reverse();
+        last.extend(after);
+        let after = last.as_slice();
         let mut roots = Vec::new();
         let mut other = vertex.bottom.then_some(0);
         for link in &vertex.links {

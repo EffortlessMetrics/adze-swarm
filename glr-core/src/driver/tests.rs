@@ -471,3 +471,114 @@ fn recovery_pays_for_the_stack_links_it_follows() {
     // Without a price for the links, this reads four times as many tokens.
     assert!(reads.get() < 1_000, "{} reads", reads.get());
 }
+
+/// Two stacks read `!` differently: as a comment or as the last token.
+#[test]
+fn a_stack_that_reads_an_extra_keeps_skipped_input() {
+    let mut grammar = GrammarBuilder::new("apart")
+        .token("a", "a")
+        .token("b", "b")
+        .token("c", "c")
+        .token("d", "d")
+        .token("e", "e")
+        .extra("e")
+        .rule("S", vec!["X", "b", "c"])
+        .rule("S", vec!["Y", "b", "d"])
+        .rule("X", vec!["a"])
+        .rule("Y", vec!["a"])
+        .start("S")
+        .build();
+    let ff = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+    let mut table = build_lr1_automaton(&grammar, &ff).unwrap();
+    let id = |name: &str| grammar.find_symbol_by_name(name).unwrap();
+    for state in 0..table.state_count {
+        let top = crate::StateId(state as u16);
+        if leaf_actions(table.actions(top, id("d"))).next().is_some() {
+            table.lex_modes[state].lex_state = 99;
+        }
+    }
+    let lexer = |source: &str, at: usize, mode: crate::LexMode, _| {
+        let letter = match source.as_bytes()[at] {
+            b'?' => {
+                return Err(LexRefusal::NoToken {
+                    at,
+                    read_to: at + 1,
+                });
+            }
+            b'!' if mode.lex_state == 99 => "d",
+            b'!' => "e",
+            _ => &source[at..=at],
+        };
+        Ok(crate::ts_lexer::NextToken {
+            kind: u32::from(id(letter).0),
+            start: at as u32,
+            end: at as u32 + 1,
+        })
+    };
+    let mut driver = Driver::new(&table);
+    driver.read_tokens_per_stack();
+    let parsed = driver.parse_with_recovery("ab?!c", lexer, None);
+    let parsed = parsed.unwrap_or_else(|failure| panic!("{failure:?}"));
+    assert_eq!(parsed.errors.len(), 1);
+    let view = parsed.forest.view();
+    let mut pending = view.roots().to_vec();
+    let mut leaves = Vec::new();
+    while let Some(id) = pending.pop() {
+        let children = view.best_children(id);
+        if children.is_empty() {
+            leaves.push((view.span(id).start, view.error_meta(id).is_error));
+        }
+        pending.extend(children);
+    }
+    leaves.sort_unstable();
+    assert_eq!(leaves, [(0, false), (1, false), (2, true), (4, false)]);
+}
+
+#[test]
+fn recovery_bounds_the_bytes_of_long_tokens() {
+    let mut grammar = GrammarBuilder::new("words")
+        .token("a", "a")
+        .token("w", "w")
+        .rule("S", vec!["L"])
+        .rule("S", vec!["w", "a"])
+        .rule("L", vec!["a", "L"])
+        .rule("L", vec!["a"])
+        .start("S")
+        .build();
+    let ff = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+    let mut table = build_lr1_automaton(&grammar, &ff).unwrap();
+    let id = |name: &str| grammar.find_symbol_by_name(name).unwrap();
+    for state in 0..table.state_count {
+        let top = crate::StateId(state as u16);
+        if leaf_actions(table.actions(top, id("w"))).next().is_some() {
+            table.lex_modes[state].lex_state = 99;
+        }
+    }
+    // Only the start reads `w`. It is free text, so it names no whole token.
+    // Each byte starts one that takes the rest of the input. Without a bound,
+    // they would read 5,000,000,000 bytes here.
+    let input = format!("aa{}", "x".repeat(99_998));
+    let mut total = 0;
+    let lexer = |source: &str, at: usize, mode: crate::LexMode, _| {
+        let (kind, end) = match source.as_bytes()[at] {
+            b'a' => (id("a"), at + 1),
+            _ if mode.lex_state != 99 => {
+                return Err(LexRefusal::NoToken {
+                    at,
+                    read_to: at + 1,
+                });
+            }
+            _ => (id("w"), source.len()),
+        };
+        total += end - at;
+        Ok(crate::ts_lexer::NextToken {
+            kind: u32::from(kind.0),
+            start: at as u32,
+            end: end as u32,
+        })
+    };
+    let parsed = Driver::new(&table).parse_with_recovery(&input, lexer, None);
+    let parsed = parsed.unwrap_or_else(|failure| panic!("{failure:?}"));
+    assert_eq!(parsed.errors.len(), 1);
+    assert!(total < 100_000_000, "{total} bytes");
+}

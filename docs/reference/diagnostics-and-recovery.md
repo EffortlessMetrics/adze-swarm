@@ -340,8 +340,9 @@ unexpected token without trying another repair.
 With `glr`, a grammar with conflicts uses a different parser that searches for
 repairs in the same order. Ambiguities before and after a mistake are kept.
 The two parsers can still choose different repairs when several mistakes
-stand close together. With a scanner that cannot save its state, it stops at
-the first unexpected token and keeps no tree.
+stand close together. With a scanner that cannot save its state, it can still
+add a missing token or two. At any other unexpected token it stops and keeps
+no tree.
 
 ## UTF-8 And Multiline Spans
 
