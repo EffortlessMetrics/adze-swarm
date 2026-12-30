@@ -665,19 +665,21 @@ fn build_mode_candidates(
     word_token: Option<SymbolId>,
 ) -> crate::Result<BTreeMap<u16, ModeCandidates>> {
     let mut all_candidates = collect_candidates(grammar, symbol_to_index, word_token)?;
-    all_candidates.sort_by(|left, right| {
+    let prefer = |left: &LexCandidate, right: &LexCandidate| {
         right
             .metadata
             .lexical_priority
             .cmp(&left.metadata.lexical_priority)
             .then_with(|| right.pattern.max_length().cmp(&left.pattern.max_length()))
             .then_with(|| left.symbol_index.cmp(&right.symbol_index))
-    });
+    };
 
     let eligibility = parse_table
         .map(build_lex_state_eligibility)
         .unwrap_or_default();
     if eligibility.is_empty() {
+        mark_keywords(grammar, symbol_to_index, &eligibility, &mut all_candidates);
+        all_candidates.sort_by(prefer);
         let unfiltered = ModeCandidates {
             eligible: all_candidates,
             word_boundary: None,
@@ -695,7 +697,8 @@ fn build_mode_candidates(
     for columns in eligibility.values_mut() {
         columns.extend(&extras);
     }
-    mark_keyword_patterns(grammar, symbol_to_index, &eligibility, &mut all_candidates);
+    mark_keywords(grammar, symbol_to_index, &eligibility, &mut all_candidates);
+    all_candidates.sort_by(prefer);
     let word = all_candidates.iter().find(|candidate| candidate.is_word);
     let mut modes = BTreeMap::new();
     for (lex_state, columns) in eligibility {
@@ -727,8 +730,9 @@ fn build_mode_candidates(
     Ok(modes)
 }
 
-/// Give the keyword patterns of an imported grammar the boundary of a text.
-fn mark_keyword_patterns(
+/// Rank the keywords of an imported grammar like its word token, and give
+/// those that are patterns the boundary of a text.
+fn mark_keywords(
     grammar: &Grammar,
     symbol_to_index: &BTreeMap<SymbolId, usize>,
     eligibility: &BTreeMap<u16, BTreeSet<usize>>,
@@ -748,12 +752,17 @@ fn mark_keyword_patterns(
             tokens.filter(offered).collect()
         })
         .collect();
-    for (id, longest) in keywords.select(modes.iter()) {
+    let selected = keywords.select(modes.iter());
+    let ranks = keywords::ranks(grammar, keywords.word(), &selected);
+    for (id, rank) in ranks {
         let column = symbol_to_index.get(&id).copied();
         let mut own = candidates.iter_mut();
         let own = own.find(|candidate| Some(usize::from(candidate.symbol_index)) == column);
         if let Some(candidate) = own {
-            candidate.text_len = Some(longest);
+            candidate.metadata.lexical_priority = rank;
+            if selected.contains(&id) {
+                candidate.text_len = keywords.longest(id).or(candidate.text_len);
+            }
         }
     }
 }

@@ -81,6 +81,7 @@ fn main() {
     import(Path::new("spaces.js"), &out);
     import(Path::new("trivia.js"), &out);
     import(Path::new("keywords.js"), &out);
+    import(Path::new("overlap.js"), &out);
     import(Path::new("helpers.js"), &out);
     import(Path::new("renamed.js"), &out);
     import(Path::new("joined.js"), &out);
@@ -89,6 +90,7 @@ fn main() {
     import(Path::new("readings/grammar.js"), &out);
     for (name, path) in [
         ("keywords", "keywords.js"),
+        ("overlap", "overlap.js"),
         ("spaces", "spaces.js"),
         ("trivia", "trivia.js"),
         ("helpers", "helpers.js"),
