@@ -124,6 +124,9 @@ These limits are known and open. For what each feature supports, see
   keeps no tree. Other grammars continue after a mistake. See
   [one mistake, one error](../reference/diagnostics-and-recovery.md#one-mistake-one-error)
   ([#875](https://github.com/EffortlessMetrics/adze-swarm/issues/875)).
+- Parsers have no time limit. With `glr`, long ambiguous input can take seconds
+  and gigabytes of memory. See
+  [how large an input can I accept](../reference/known-limitations.md#how-large-an-input-can-i-accept).
 - Some lists with elements that can be empty are refused. See
   [the stable surface](../reference/known-limitations.md#stable-product-surface).
 - `AdzeDocument::reparse` always parses the whole source.

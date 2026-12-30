@@ -32,7 +32,8 @@ the release criteria still need work.
   Its results have to come from new runs. Record fixed-runner measurements and identify any tasks that have
   not been evaluated.
 - **Later.** Assemble the [promotion packet](https://github.com/EffortlessMetrics/adze-swarm/issues/881)
-  only after the technical evidence is complete. Public promotion,
+  only after the technical evidence is complete, and fill in the
+  [release handoff](../release/release-handoff-0.10.0.md). Public promotion,
   signing, publication and a crates.io install check have a separate
   [authorization boundary](https://github.com/EffortlessMetrics/adze-swarm/issues/325).
 

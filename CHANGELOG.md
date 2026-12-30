@@ -298,6 +298,12 @@ for publication and install verification.
   at the name. The macro used to panic, and only the build named the cause (#879).
 - **Experimental:** `IncrementalGLRParser` no longer overflows on an edit that
   shifts the text by an extreme amount (#879).
+- Precedence levels apply where a rule has an optional or repeated part. With an
+  optional `not` before `in`, `a | b in c` was read as `(a | b) in c` even though
+  `in` had the higher level (#876).
+- With `glr`, `#[adze::prec_right]` keeps an optional or repeated ending with the
+  inner rule, so the `else` in `if a then if b then c else d` belongs to the
+  second `if` (#876).
 - `#[adze::word]` on the field of a tuple variant or tuple struct, or on such a
   variant, takes effect. It was ignored, so a keyword could match the start of a
   longer name: `1 orb` parsed as `1 or b` (#876).
@@ -351,6 +357,9 @@ for publication and install verification.
 - **Experimental:** a generated syntax handle can be cast on a node whose only
   part is optional, such as `struct Head { word: Option<String> }`, and on the
   nodes that hold it. `cast` used to return `None` for every input (#1061).
+- **Experimental:** a generated syntax handle can be cast on a node whose only
+  part can be absent, such as `Head { word: Option<String> }`, and on the nodes
+  that hold it. `cast` used to return `None` (#1061).
 - `parse_document` accepts grammars with a `non_empty` list in an `Option`
   (#864).
 - An absent `Option<Vec<T>>` no longer makes the other fields of its node
