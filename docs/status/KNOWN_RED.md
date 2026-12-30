@@ -1,8 +1,9 @@
 # Known red
 
-**Last updated:** 2026-12-25
-**Update scope:** Contributor checks and product test selection. The
-existing exclusions and historical results keep their original scope.
+**Last updated:** 2026-12-30
+**Update scope:** The limits users meet, the checks skipped or failing in
+advisory lanes, and the generated replay result (#873). The existing exclusions
+and historical results keep their original scope.
 
 **2026-11-29:** Exclusion audit against actual `.github/workflows/`, `Cargo.toml`, `runtime/fuzz/Cargo.toml`, and `scripts/ci-supported.sh` at `d2791474`; stale fuzz, deployment, and manifest-warning rows corrected below. Primitive CFG conformance exclusion and regenerated 13-case receipt at `8b724ce4` (#973–#977, #873) also reconciled. Product canary rows were not requalified by this update.
 
@@ -119,11 +120,23 @@ These limits are known and open. For what each feature supports, see
 - Each `adze parse` run builds the parser from the current grammar again. The
   [CLI README](../../cli/README.md#static-runner-builds-and-cache-admission)
   says where compiled dependencies are kept between runs.
+- With `glr`, a grammar with conflicts stops at the first unexpected token and
+  keeps no tree. Other grammars continue after a mistake. See
+  [one mistake, one error](../reference/diagnostics-and-recovery.md#one-mistake-one-error)
+  ([#875](https://github.com/EffortlessMetrics/adze-swarm/issues/875)).
+- Some lists with elements that can be empty are refused. See
+  [the stable surface](../reference/known-limitations.md#stable-product-surface).
+- `AdzeDocument::reparse` always parses the whole source.
+- `adze parse --dynamic` is refused in every build. No grammar library is loaded
+  ([#872](https://github.com/EffortlessMetrics/adze-swarm/issues/872)).
+- Imported Tree-sitter grammars can refuse files or give another tree. See
+  [importing `grammar.js`](../reference/tree-sitter-compatibility.md#importing-grammarjs).
 - No CI job runs on macOS. The Linux and Windows results say nothing about it.
 - The modules `parser_v4`, `parser`, `node`, `pure_parser`, `pure_incremental`
   and `glr_incremental` are still in the public documentation. They are
   implementation details and can change. [#897](https://github.com/EffortlessMetrics/adze-swarm/issues/897) owns their removal.
-- No study with human users has a recorded result ([#1140](https://github.com/EffortlessMetrics/adze-swarm/issues/1140)).
+- Agents have done the eight developer tasks. No study with human users has a
+  recorded result ([#1140](https://github.com/EffortlessMetrics/adze-swarm/issues/1140)).
 - No performance baseline from a fixed machine exists for 0.10.0 ([#869](https://github.com/EffortlessMetrics/adze-swarm/issues/869)).
 
 ---
@@ -193,6 +206,12 @@ These may run as optional signal (nightly/manual/canary), but are not required f
 - legacy fuzzing lanes (8 targets in `runtime/fuzz/fuzz_targets/`; only `fuzz_lexer_simple`, `fuzz_glr_parser`, and `fuzz_incremental_edits` run, in the `ci.yml` `Fuzz Testing` job on schedule or `workflow_dispatch` with `run_full_ci`; the other 5 targets have no CI job). All eight construct their grammar or subtrees by hand (`GLRLexer`, `GLRParser`, the subtree bridge or `adze-ir` directly) and none drives a generated parser, so none is generated-route evidence ([#1071](https://github.com/EffortlessMetrics/adze-swarm/issues/1071)). The five without a job are recorded as legacy and are deliberately not scheduled.
 - generated replay (`generated-replay.yml`, schedule or `workflow_dispatch` only): the five #1071 suites plus one seeded mutation campaign of at most 2048 cases, with the seed and logs retained as an artifact. A run without a finding is evidence for those bounded cases, not proof of absence.
 - wide platform matrices (`ci.yml` for Linux and cross-compilation, `windows.yml` for every workspace test on Windows; both schedule/`workflow_dispatch` only)
+- Five tests of `example/` with `glr`, which
+  [`ci-supported.sh`](../../scripts/ci-supported.sh) skips by name. Three compare
+  error reports that differ between the two parsers (#875). Two expect the other
+  reading of a lambda grammar that declares no level for `let`.
+- `Advisory / Minimal Versions` in `ci.yml`, which fails. Adze is not tested with
+  the oldest dependency versions that its manifests allow.
 - workflow_dispatch-only CI lanes and manual opt-ins (e.g. feature-matrix examples/burn-in paths)
 - performance regression canaries (`criterion-smoke.yml` weekly/dispatch and manual `pure-rust-ci.yml` jobs)
 - All other `.github/workflows/ci.yml` jobs are optional unless explicitly promoted in settings.
@@ -315,7 +334,7 @@ Notes:
 |---|---|---|
 | `runtime2/`, `cli/`, `lsp-generator/`, `playground/`, `wasm-demo/`, `golden-tests/`, `benchmarks/`, `grammars/*`, `crates/*` | Still real | All directories exist; none is in the 7-crate `scripts/ci-supported.sh` list. Several appear only as bounded product canaries below. |
 | Fuzzing | Real, count corrected | 8 targets (above); `ci.yml` triggers are only `schedule` + `workflow_dispatch`. |
-| Generated replay | Added 2026-12-25 | `generated-replay.yml` has only `schedule` + `workflow_dispatch` triggers; advisory, not a merge gate. No hosted run is recorded here yet. |
+| Generated replay | Added 2026-12-25 | `generated-replay.yml` has only `schedule` + `workflow_dispatch` triggers; advisory, not a merge gate. The [scheduled run of 2026-12-30](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52671759695) passed at `efe7b4fb`. |
 | Wide matrices / dispatch-only / perf canaries | Still real | `ci.yml`, `criterion-smoke.yml`, `pure-rust-ci.yml` triggers/jobs as corrected above. |
 | Deployment (mdBook/pages) | Stale — removed | No workflow in `.github/workflows/` (19 files) references mdBook, Pages, or deployment. |
 | Other `ci.yml` jobs optional | Still real | `.github/settings.yml` requires only `Rust Small Result` and `Product Proof Result`. |

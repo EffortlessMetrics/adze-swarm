@@ -2,20 +2,6 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
-
-- **General regex tokens**: a leaf pattern with no specialized matcher, such
-  as `-?\d+`, `[a-z]+(-[a-z]+)*` or `(?s)/\*.*?\*/`, now compiles to a byte
-  automaton in the generated lexer and matches what the `regex` crate
-  matches at the cursor. Zero-width patterns, anchors, word boundaries and
-  automata over 4,096 states are still refused during generation.
-- `\d`, `\w` and `\s` in a token pattern match ASCII only, as in Tree-sitter.
-  Before, `\d+` was ASCII but `-?\d+` also accepted digits such as `٣`, and
-  `\s+` stopped at a vertical tab. Write `\p{Nd}` or `\p{L}` for Unicode
-  (#876).
-- A named pattern rule accepts named groups such as `(?P<id>a)`, as an inline
-  pattern already did (#876).
-
 ## [0.10.0] - In development
 
 Changes for 0.10.0 include streaming GLR parsing, fallible token conversion,
@@ -67,11 +53,25 @@ for publication and install verification.
   `adze::glr_parser` and `ValidationWarning` in `adze-ir` are now
   `#[non_exhaustive]`, and `LexicalSelectionReason` in `adze-glr-core` has a new
   variant, `EarlierStart`. Add an arm for each (#871, #897, #1743).
+- **Breaking change for direct users of `parser_v4::Tree`.** `root_node` and
+  `get_node` return nodes that borrow the tree. Keep the tree in a variable
+  while you use them. See
+  [API stability](./docs/status/API_STABILITY.md#0100-migration-for-arena-nodes)
+  (#1629).
 - **Breaking change for direct users of `ForestNode`.**
   `adze::glr_incremental::ForestNode` implements `Drop`, so its fields can't be
   moved out of an owned node. Clone the field or use `std::mem::take` (#1787).
 
 ### Added
+- **General regex tokens**: a leaf pattern with no specialized matcher, such
+  as `-?\d+`, `[a-z]+(-[a-z]+)*` or `(?s)/\*.*?\*/`, now compiles to a byte
+  automaton in the generated lexer and matches what the `regex` crate
+  matches at the cursor. Zero-width patterns, anchors, word boundaries and
+  automata over 4,096 states are still refused during generation (#876).
+- `adze_tool::try_build_parsers` returns a build failure as an error, so a
+  build script can end with `?`. `build_parsers` still panics (#985).
+- `ts_compat::Language::from_generated` gives the Tree-sitter-shaped view the
+  same checked document that `parse_document` returns (#878).
 - **Experimental:** `AdzeDocument::reparse` takes the new source and a list of
   `adze::document::SourceEdit`, and returns the next document. It parses the
   whole source for now and records that in the metadata. Documents from parsers
@@ -166,6 +166,12 @@ for publication and install verification.
   terms. The caller provides the stack. The default stays 1,024 levels (#879).
 
 ### Changed
+- `\d`, `\w` and `\s` in a token pattern match ASCII only, as in Tree-sitter.
+  Before, `\d+` was ASCII but `-?\d+` also accepted digits such as `٣`, and
+  `\s+` stopped at a vertical tab. Write `\p{Nd}` or `\p{L}` for Unicode
+  (#876).
+- `adze parse` prints the outcome and each diagnostic with its position to
+  standard error beside the default tree. Standard output is unchanged (#875).
 - The label of a field such as `r#type` is `type` in trees, queries, node types
   and accessors. It was `r#type` (#864).
 - **Experimental:** `pure_incremental::IncrementalParser` and the
@@ -276,6 +282,19 @@ for publication and install verification.
   8,000 chained references take 9 s instead of 39 s (#876).
 
 ### Fixed
+- `parse` returns an error when other text follows a complete value. It could
+  drop that text and return the value, so `1 2` gave `1`. See the
+  [upgrade guide](./docs/how-to/upgrade-a-parser.md#text-after-a-complete-value).
+- A named pattern rule accepts named groups such as `(?P<id>a)`, as an inline
+  pattern already did (#876).
+- A field whose type is not a struct or enum of the grammar module is reported at
+  that type, and so is a second `#[adze::language]` at the attribute (#876, #1128).
+- An anchor or a repeated capture in a document query no longer stops at
+  punctuation or a comment (#1191).
+- `adze doctor` checks the toolchain that the project selects. It used to report
+  the one it inherited from `cargo run` or rustup (#1131).
+- Parsers run on `wasm32-unknown-unknown` without a timeout. They used to trap
+  because they read a clock that doesn't exist there (#1634).
 - One syntax mistake now gives one error in grammars without conflicts. The
   parser used to report each character of an unexpected word and often lost
   the text after it. It now reports the whole word, keeps the statements

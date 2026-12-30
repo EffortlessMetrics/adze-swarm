@@ -1,6 +1,6 @@
 # Product Objective Audit
 
-**December 20, 2026** · Full 0.10.0 qualification is incomplete.
+**December 30, 2026** · Full 0.10.0 qualification is incomplete.
 
 Use [Support tiers](SUPPORT_TIERS.md) to check the scope of a feature,
 the [proof map](PRODUCT_PROOF_MAP.md) to find its tests and the
@@ -11,11 +11,35 @@ evidence for one revision. This page tracks the gaps between those steps.
 
 | Area | What is implemented | What remains to be checked |
 | --- | --- | --- |
-| Parsing and extraction | The [cookbook](../reference/parser-cookbook.md) shows generated typed parsing and document projections. [Grammar diagnostics](../../cli/README.md#fixing-a-grammar-error) cover specific authoring errors. | Tests cover refused lexer patterns and keeping the previous parser after a failed build. [#876](https://github.com/EffortlessMetrics/adze-swarm/issues/876) tracks the wider set of grammar features. |
-| Native document | [AdzeDocument](../../runtime/src/document.rs) shares a snapshot with a flat selected tree, source, diagnostics and ambiguity summaries. The [tree builder](../../runtime/src/document/tree_builder.rs) constructs the flat records. | Verify child order, field identities and spans against independent expectations for repeated and optional elements. See [#1061](https://github.com/EffortlessMetrics/adze-swarm/issues/1061) and [#870](https://github.com/EffortlessMetrics/adze-swarm/issues/870). |
-| Queries | [Document queries](../reference/query-compatibility.md) compile against the document schema and match its text. The [CSV example](../reference/parser-cookbook.md#query-captures) reads capture ranges. | Check each promised matcher, range and schema behavior separately. Compatibility with upstream implementations is compared separately in [#870](https://github.com/EffortlessMetrics/adze-swarm/issues/870) and [#878](https://github.com/EffortlessMetrics/adze-swarm/issues/878). |
+| Parsing and extraction | The [cookbook](../reference/parser-cookbook.md) shows generated typed parsing and document projections. [Grammar diagnostics](../../cli/README.md#fixing-a-grammar-error) cover specific authoring errors. | Tests cover refused lexer patterns and keeping the previous parser after a failed build. Fixes for wrong values refer to [#864](https://github.com/EffortlessMetrics/adze-swarm/issues/864), and [#876](https://github.com/EffortlessMetrics/adze-swarm/issues/876) tracks the wider set of grammar features. |
+| Native document | [AdzeDocument](../../runtime/src/document.rs) shares a snapshot with a flat selected tree, source, diagnostics and ambiguity summaries. The [tree builder](../../runtime/src/document/tree_builder.rs) constructs the flat records. | The [projection matrix](../../runtime/tests/projection_equivalence) compares the views of a document and lists what it leaves out. [#1061](https://github.com/EffortlessMetrics/adze-swarm/issues/1061) tracks the experimental typed syntax handles. |
+| Queries | [Document queries](../reference/query-compatibility.md) compile against the document schema and match its text. The [CSV example](../reference/parser-cookbook.md#query-captures) reads capture ranges. | The comparison with Tree-sitter ([#870](https://github.com/EffortlessMetrics/adze-swarm/issues/870), [#878](https://github.com/EffortlessMetrics/adze-swarm/issues/878)) covers the documented subset. Check a pattern outside it yourself. |
 | Project diagnosis | [Doctor](../../cli/README.md#inspecting-a-project) probes the selected project and inspects its manifest, existing lockfile and supported feature forwarding. | An incomplete probe leaves the result unknown. Run the actual build and tests to establish that the project works. Track remaining cases in [#1131](https://github.com/EffortlessMetrics/adze-swarm/issues/1131). |
 | API and upgrade | The [six runtime API snapshots](api-snapshot/README.md) include `tree-sitter-standard`. The [upgrade guide](../how-to/upgrade-a-parser.md) exercises a preserved 0.9.0 consumer and a handwritten extractor. | The snapshots cover documented items on specific profiles. The [release index](api-snapshot/release-index.json) classifies the public items of the other release libraries. Verify downstream behavior for each claimed profile. See [#1139](https://github.com/EffortlessMetrics/adze-swarm/issues/1139). |
+
+## What did the third candidate show?
+
+Commit [`eef82508`](https://github.com/EffortlessMetrics/adze-swarm/commit/eef8250824bfd0e645d773ebb4f10c68bf3a42f8)
+was tested on December 28, 2026. These results hold for that commit only.
+
+| Check | Result |
+| --- | --- |
+| Installation from a local registry, and the starter | Passed on [Linux](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52258459443) and [Windows](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52258460056) |
+| Upgrade of the preserved 0.9.0 consumer | [Passed on Linux and Windows](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52258459888) |
+| Package-wide commands of the support page | [All 30 passed](SUPPORT_TIERS.md#package-wide-result-for-0100) on Linux |
+| Full CI, core tests, generated replay | Passed ([CI](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52258517170), [core tests](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52258520085), [replay](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52258522663)). The advisory minimal versions job failed |
+| Eight developer tasks | [One agent finished all of them](https://github.com/EffortlessMetrics/adze-swarm/issues/1140#issuecomment-8144795911), no person has tried them |
+
+It was [replaced the same day](https://github.com/EffortlessMetrics/adze-swarm/issues/853#issuecomment-8150934500).
+With `glr` and an ambiguous grammar, a list of optional structs lost the contents
+of every element after the first, without an error
+([#1882](https://github.com/EffortlessMetrics/adze-swarm/pull/1882)). The fourth
+candidate has not been chosen. It needs all of these runs again, and these are
+open for every candidate so far:
+
+- the byte comparison of the Linux and Windows receipt files;
+- a performance baseline from a fixed machine ([#869](https://github.com/EffortlessMetrics/adze-swarm/issues/869));
+- the promotion packet ([#881](https://github.com/EffortlessMetrics/adze-swarm/issues/881)).
 
 ## What would qualify a candidate?
 

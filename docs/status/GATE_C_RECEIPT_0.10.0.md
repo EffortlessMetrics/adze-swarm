@@ -1,5 +1,8 @@
 # Gate C receipt — 0.10.0 at origin/main (bounded, audit-only)
 
+> This receipt describes `d2791474` and is kept as a record. For later
+> candidates, see the [objective audit](PRODUCT_OBJECTIVE_AUDIT.md).
+>
 > Executed 2026-11-29 on Windows `x86_64-pc-windows-msvc`, rustc/cargo
 > 1.95.0. This is bounded current-main evidence, **not** a Gate C pass:
 > C1 stays `stale`, C2 stays `missing` at gate scope (no fixed-runner or

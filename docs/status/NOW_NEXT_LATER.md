@@ -1,6 +1,6 @@
 # Now / Next / Later
 
-**December 20, 2026** · Adze 0.10.0 · Release qualification is open.
+**December 30, 2026** · Adze 0.10.0 · Release qualification is open.
 
 The [release decision](https://github.com/EffortlessMetrics/adze-swarm/issues/1125#issuecomment-7245948769)
 selects the full set of criteria in [#853](https://github.com/EffortlessMetrics/adze-swarm/issues/853).
@@ -23,9 +23,13 @@ the release criteria still need work.
 - **Now.** Check the [objective audit](PRODUCT_OBJECTIVE_AUDIT.md) for
   the current implementation and remaining work. Use the [proof map](PRODUCT_PROOF_MAP.md)
   to distinguish pull request checks from tests run by the merge queue.
-- **Next.** Freeze a candidate using the [receipt plan](../release/candidate-receipt-plan-0.10.0.md).
+  Land the last fixes. The third candidate, `eef82508`, passed its
+  planned runs on December 28 and was then
+  [replaced](PRODUCT_OBJECTIVE_AUDIT.md#what-did-the-third-candidate-show)
+  because of a wrong value.
+- **Next.** Freeze the fourth candidate using the [receipt plan](../release/candidate-receipt-plan-0.10.0.md).
   Check the same source, package graph and version on Linux and Windows.
-  Record fixed-runner measurements and identify any tasks that have
+  Its results have to come from new runs. Record fixed-runner measurements and identify any tasks that have
   not been evaluated.
 - **Later.** Assemble the [promotion packet](https://github.com/EffortlessMetrics/adze-swarm/issues/881)
   only after the technical evidence is complete. Public promotion,

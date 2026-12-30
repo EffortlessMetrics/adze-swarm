@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.10.0] - In development
 
 Read the [development changelog](https://github.com/EffortlessMetrics/adze-swarm/blob/main/CHANGELOG.md) for the current
 0.10.0 changes. The [upgrade guide](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/how-to/upgrade-a-parser.md)
