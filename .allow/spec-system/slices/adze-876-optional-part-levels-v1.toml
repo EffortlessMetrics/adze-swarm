@@ -1,0 +1,35 @@
+schema_version = "2.0"
+id = "adze.slice.876.optional-part-levels.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0012#shared-operator-precedence"
+change_class = "behavior_change"
+claim_boundary = "The generated rule of an optional or repeated part takes part in a conflict with the declared level of the rule around it, so the level gives one grouping whether or not the part is present."
+non_goals = ["No change to how declared levels compare, to imported grammar.js levels, or to a choice between leaving a part out and reading it. No support tier change."]
+return_conditions = ["Rerun the generated consumer and the random comparison when conflict resolution or the naming of generated rules changes."]
+owned_seams = [
+    ".allow/spec-system/slices/adze-876-optional-part-levels-v1.toml",
+    "glr-core/src/automaton/optional_levels.rs",
+    "glr-core/tests/optional_part_levels.rs",
+    "tool/tests/fixtures/level_cases.rs",
+    "tool/tests/optional_part_levels.rs",
+]
+shared_seams = [
+    "docs/how-to/handle-precedence.md",
+    "glr-core/src/automaton/mod.rs",
+    "glr-core/src/automaton/precedence.rs",
+]
+forbidden_seams = ["ir/src", "tool/src", "runtime/src", "macro/src", "tablegen/src", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#shared-operator-precedence"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

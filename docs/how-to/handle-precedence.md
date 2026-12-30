@@ -33,7 +33,9 @@ The level applies to every token in the rule. Put `#[adze::prec_left(5)]` on
 an `Index` variant such as `Expr "[" Expr "]"` to make `-a[i]` negate the
 indexed value when negation has a lower level. The level also applies when
 the token is inside a separate type, such as `Call(Box<Expr>, Arguments)` or
-`Sum(Box<Expr>, SumOperator, Box<Expr>)`.
+`Sum(Box<Expr>, SumOperator, Box<Expr>)`. An optional or repeated part, such as
+the `Option<()>` for `not` in `a not in b`, does not change the level of the
+rule around it.
 
 Put the attribute on the rule that holds the operands, not on the operator.
 All operators in one `SumOperator` enum share the level of `Sum`. If `*` must

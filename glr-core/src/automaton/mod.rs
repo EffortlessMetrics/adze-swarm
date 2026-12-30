@@ -3,6 +3,7 @@ mod augmentation;
 pub(crate) mod lex_modes;
 mod merge;
 mod metadata;
+mod optional_levels;
 mod precedence;
 mod rows;
 mod steps;
@@ -13,8 +14,9 @@ use self::augmentation::augment_grammar;
 pub use self::merge::LexicalInterference;
 use self::merge::Merger;
 use self::metadata::{build_external_scanner_states, build_symbol_metadata};
+use self::optional_levels::{Meaning, OptionalLevels};
 use self::precedence::{
-    PrecDecision, PrecTables, ShiftItems, build_prec_tables, decide_reduce_reduce,
+    Continuing, PrecDecision, PrecTables, build_prec_tables, decide_reduce_reduce,
     decide_with_precedence,
 };
 use self::rows::{Conflict, RowBuilder, Step};
@@ -159,6 +161,12 @@ fn build_table(
         first_follow,
         steps,
     });
+    let parts = OptionalLevels::new(
+        augmented_grammar,
+        &indexed_rules,
+        first_follow,
+        &prec_tables,
+    );
     let column_symbols = build_reverse_symbol_index(&symbol_to_index);
 
     let rows = RowBuilder {
@@ -181,8 +189,8 @@ fn build_table(
             if let Some(symbol) = column_symbols.get(conflict.column) {
                 resolver.resolve(conflict.items, *symbol, cell);
             }
-        } else {
-            resolve_by_rule_level(conflict, cell, &prec_tables, &indexed_rules);
+        } else if let Some(symbol) = column_symbols.get(conflict.column) {
+            resolve_by_rule_level(conflict, *symbol, cell, &prec_tables, &parts);
         }
     })?;
 
@@ -264,34 +272,55 @@ fn build_table(
 /// Resolve one cell by the level that each rule declares.
 fn resolve_by_rule_level(
     conflict: &Conflict<'_>,
+    token: SymbolId,
     cell: &mut Vec<Step>,
     prec_tables: &PrecTables,
-    rules: &RuleIndex<'_>,
+    parts: &OptionalLevels<'_>,
 ) {
+    // Rules that go on, and for each reduction that ends a rule: that rule,
+    // and whether it leaves out a part that it could go on with.
+    let mut continuing = Continuing::default();
+    let mut endings = BTreeMap::new();
+    for step in cell.iter() {
+        let Step::Reduce(id) = step else {
+            continue;
+        };
+        match parts.meaning(*id, conflict.items, token) {
+            Some(Meaning::GoesOn(rules)) => continuing.extend(rules),
+            Some(Meaning::Ends { rule, leaves_out }) => {
+                endings.insert(*id, (rule, leaves_out));
+            }
+            None => {
+                endings.insert(*id, (*id, false));
+            }
+        }
+    }
+
     // Preserve the existing reduce/reduce decision. A tie leaves the
     // whole set unresolved. A lower or unranked alternative may be
     // the only one that accepts the following input.
-    let reductions = cell.iter().filter_map(|step| match step {
-        Step::Reduce(id) => Some(id.0),
-        _ => None,
-    });
-    if let Some(winner) = decide_reduce_reduce(reductions, prec_tables) {
-        cell.retain(|step| !matches!(step, Step::Reduce(id) if id.0 != winner));
+    let rules = endings.iter().map(|(id, (rule, _))| (*id, *rule));
+    if let Some(winner) = decide_reduce_reduce(rules, prec_tables) {
+        cell.retain(
+            |step| !matches!(step, Step::Reduce(id) if *id != winner && endings.contains_key(id)),
+        );
+        endings.retain(|id, _| *id == winner);
     }
 
     // Only resolve a shift if all remaining reductions agree. A tie
     // in level need not imply a tie in associativity.
-    if !cell.iter().any(Step::shifts) {
+    let ends = |step: &Step| matches!(step, Step::Reduce(id) if endings.contains_key(id));
+    if cell.iter().any(Step::shifts) {
+        // No rule reads an extra that is skipped, so no level can rank that.
+        let Some(shifted) = conflict.shifted else {
+            return;
+        };
+        continuing.shift(parts.shift_items(conflict.items, shifted));
+    } else if cell.iter().all(ends) {
         return;
     }
-    let shift = conflict.shifted.map(|shifted| ShiftItems {
-        source: conflict.items,
-        shifted,
-        rules,
-    });
-    let mut decisions = cell.iter().filter_map(|step| match step {
-        Step::Reduce(id) => Some(decide_with_precedence(id.0, prec_tables, shift)),
-        _ => None,
+    let mut decisions = endings.values().map(|(rule, leaves_out)| {
+        decide_with_precedence(*rule, prec_tables, &continuing, leaves_out.then_some(*rule))
     });
     let Some(first) = decisions.next() else {
         return;
@@ -300,8 +329,8 @@ fn resolve_by_rule_level(
         return;
     }
     match first {
-        PrecDecision::PreferShift => cell.retain(Step::shifts),
-        PrecDecision::PreferReduce => cell.retain(|step| !step.shifts()),
+        PrecDecision::PreferShift => cell.retain(|step| !ends(step)),
+        PrecDecision::PreferReduce => cell.retain(ends),
         PrecDecision::Error | PrecDecision::NoInfo => {}
     }
 }
