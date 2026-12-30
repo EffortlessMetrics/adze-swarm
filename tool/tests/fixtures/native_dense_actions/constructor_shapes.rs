@@ -840,7 +840,9 @@ mod sole_token_fields {
     }
 
     #[derive(Debug, PartialEq)]
-    pub struct Words(#[adze::leaf(pattern = "[a-z]", transform = |v| v.to_string())] pub Vec<String>);
+    pub struct Words(
+        #[adze::leaf(pattern = "[a-z]", transform = |v| v.to_string())] pub Vec<String>,
+    );
 
     #[derive(Debug, PartialEq)]
     pub enum Mark {
