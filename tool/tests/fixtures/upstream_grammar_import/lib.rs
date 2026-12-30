@@ -1114,6 +1114,7 @@ fn a_keyword_pattern_does_not_match_the_start_of_a_word() {
         "Select in IN IN;",
         "count no a; count noo b; count nob; count x1 b;",
         "mark all b; mark al all;",
+        "&x1; &t_Co; &t_x1; &x;",
     );
     let mut parser = tree_sitter::Parser::new();
     parser.set_language(&upstream.into()).unwrap();
