@@ -9,6 +9,7 @@
 # there too: it is an uncompiled sketch, so nothing it describes is proved.
 adze adze_document_alpha all-features
 adze adze_document_json all-features
+adze ambiguity_limit all-features
 adze ambiguous_grammar_test all-features
 adze bdd_parser_scenarios all-features
 adze common none
