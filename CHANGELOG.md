@@ -304,6 +304,11 @@ for publication and install verification.
 - With `glr`, `#[adze::prec_right]` keeps an optional or repeated ending with the
   inner rule, so the `else` in `if a then if b then c else d` belongs to the
   second `if` (#876).
+- A keyword written as a pattern no longer matches the start of a longer word:
+  `INSERT` is not read as `IN` followed by `SERT`. In Rust grammars with
+  `#[adze::word]` this covers patterns for any letter case, such as `(?i)in`. In
+  imported grammars it covers the patterns that Tree-sitter takes as keywords
+  (#876).
 - `#[adze::word]` on the field of a tuple variant or tuple struct, or on such a
   variant, takes effect. It was ignored, so a keyword could match the start of a
   longer name: `1 orb` parsed as `1 or b` (#876).
@@ -386,6 +391,11 @@ for publication and install verification.
   tokens, such as `Words(Vec<String>)`, reads all of its tokens. It used to accept
   one token and give an empty list, and an absent `Option` was refused. Such a
   variant now has its own node in the tree (#864).
+- An enum variant whose only field is a named list with a separator type of its own
+  or an optional separator, such as
+  `Digits { #[adze::delimited(Comma)] digits: Vec<Digit> }`, can be read. Every
+  input used to fail with "Could not determine enum variant from tree structure".
+  The Tree-sitter C backends failed with any separator (#864).
 - `document.ast()` no longer counts the space after a one-element list in the span
   of a value that ends with the list (#864).
 - An enum variant that holds only a `Vec` or `Option` no longer stops the build

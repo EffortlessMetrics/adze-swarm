@@ -188,6 +188,9 @@ tokens or a list with optional elements, as in
 `Words { words: Option<Vec<String>> }`. Such a variant used to be refused when
 the field was absent.
 
+A tuple variant whose only field is a list or optional field of tokens, such as
+`Words(Vec<String>)`, also has its own node now. It used to lose its list.
+
 #### Queries on lists, renamed nodes and quoted tokens
 
 Queries now see the same nodes as in Tree-sitter:
@@ -284,6 +287,19 @@ A level now also applies when the operator token is inside its own type, as in
 from the right there. The build now warns when no level decides which operator
 takes a shared operand. See
 [Choose a grouping](handle-precedence.md#choose-a-grouping).
+
+#### Levels beside optional parts
+
+A level now also applies where a rule has an optional or repeated part, such as
+an optional `not` before `in`. Input can group differently there, and input whose
+only reading goes against the level is refused. Compare the trees of such rules.
+
+#### Keywords and longer words
+
+With `#[adze::word]`, two more kinds of keyword no longer match the start of a
+longer word: patterns for any letter case, such as `(?i)in`, and keywords in a
+grammar whose word token is a field of a tuple variant or tuple struct. Input such as
+`1 orb`, which was read as `1 or b`, is now an error.
 
 #### Predicates in `glr_query`
 
