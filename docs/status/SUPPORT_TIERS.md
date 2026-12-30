@@ -18,6 +18,10 @@ This document maps major Adze surfaces to five tiers:
 
 ## Feature-to-proof map
 
+The [grammar feature matrix](../product/GENERATED_GRAMMAR_FEATURE_MATRIX.md)
+lists the Rust types and annotations that have tests for exact values, and the
+known gaps. It doesn't change a tier below.
+
 README rows marked **Stable** are limited to the
 Stable rows below and are guarded by
 `cargo test -p adze-cli readme_stable_claims_are_in_stable_product_lane -- --exact --nocapture`.
