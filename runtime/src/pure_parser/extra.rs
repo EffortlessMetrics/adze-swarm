@@ -1,0 +1,285 @@
+//! Extras that consist of several tokens, such as the comments of Rust.
+//!
+//! The lexer returns the first token of such an extra, wherever a comment is
+//! allowed. That token names a state in which only the extra can be parsed.
+//! The parse of the extra runs above the stack of the outer parse, which then
+//! treats the finished node like any other extra.
+
+use super::helpers::advance_point;
+use super::progress::ProgressBudget;
+use super::timeout::ParseTimeout;
+use super::types::{StackEntry, Subtree};
+use super::{Action, Parser, Point, TSLanguage, TSStateId, TSSymbol, Token};
+#[cfg(all(feature = "glr", feature = "pure-rust"))]
+use crate::lex::native_callback::LexContext;
+
+/// A complete extra and where it ends.
+pub(super) struct ParsedExtra {
+    pub(super) tree: Subtree,
+    pub(super) position: usize,
+    /// One past the last byte that decided it.
+    pub(super) settled: usize,
+}
+
+impl Parser {
+    /// The state in which the extra that `symbol` opens is parsed. A token
+    /// that is an extra by itself has none.
+    pub(super) fn extra_start(&self, language: &TSLanguage, symbol: TSSymbol) -> Option<TSStateId> {
+        if !self.is_extra_symbol(language, symbol) {
+            return None;
+        }
+        // Other extras stay in the initial state.
+        match self.get_action(language, 0, symbol) {
+            Action::Shift(inside) if inside != 0 => Some(inside),
+            _ => None,
+        }
+    }
+
+    /// Parse one extra from `state`. `opening` is the token that was found at
+    /// `position`. Returns `None`, and leaves the parser as it was, if the
+    /// text is no such extra.
+    pub(super) fn parse_extra(
+        &mut self,
+        language: &'static TSLanguage,
+        source: &[u8],
+        state: TSStateId,
+        opening: &Token,
+        (position, point): (usize, Point),
+        timeout: &ParseTimeout,
+    ) -> Option<ParsedExtra> {
+        let outer = std::mem::take(&mut self.stack);
+        let external = self
+            .lexer
+            .as_ref()
+            .and_then(|lexer| lexer.external.as_ref());
+        let committed = external.and_then(|external| external.committed.clone());
+        self.stack.push(StackEntry::base(state, position, point));
+        let found = self.run_extra(language, source, opening, timeout);
+        self.discard_stack_iteratively();
+        self.stack = outer;
+        if found.is_none()
+            && let Some(external) = self
+                .lexer
+                .as_mut()
+                .and_then(|lexer| lexer.external.as_mut())
+        {
+            external.committed = committed;
+            external.pending = None;
+        }
+        found
+    }
+
+    fn run_extra(
+        &mut self,
+        language: &'static TSLanguage,
+        source: &[u8],
+        opening: &Token,
+        timeout: &ParseTimeout,
+    ) -> Option<ParsedExtra> {
+        // A scanner is not asked again for a token that it already returned.
+        // A token of the lexer has another symbol inside the extra.
+        let ready = |token: &Token| token.is_external.then_some(*token);
+        let mut next = ready(opening);
+        // Extras can hold extras. Each begins at one of these stack entries.
+        let mut begins = vec![0];
+        let mut settled = 0;
+        let mut progress = ProgressBudget::new(1);
+        loop {
+            let (depth, top) = (self.stack.len(), self.stack.last()?);
+            let (state, position, point) = (top.state, top.position, top.point);
+            progress.admit_iteration(position, depth).ok()?;
+            if timeout.expired() || self.cancelled() {
+                return None;
+            }
+            let given = next.is_some();
+            let token = next
+                .take()
+                .unwrap_or_else(|| self.lex_token(language, state, position));
+            settled = settled.max(token.settled);
+            let mut target = None;
+            if !token.is_invalid && token.symbol != language.eof_symbol {
+                target = match self.get_action(language, state, token.symbol) {
+                    Action::Shift(target) => Some(target),
+                    Action::Error if token.is_extra => Some(state),
+                    _ => None,
+                };
+            }
+            // What follows an extra never decides where it ends. So a state
+            // that can end one does, unless a part of the extra comes next.
+            let action = self.get_action(language, state, language.eof_symbol);
+            let ends = !given && target.is_none_or(|target| target == state);
+            if ends && matches!(action, Action::Accept) {
+                self.invalid_lexer_result = None;
+                let tree = self.stack.pop()?.subtree?;
+                self.stack.pop()?;
+                begins.pop()?;
+                let tree = Subtree {
+                    is_extra: true,
+                    ..tree
+                };
+                let Some(top) = self.stack.last_mut() else {
+                    return Some(ParsedExtra {
+                        tree,
+                        position,
+                        settled,
+                    });
+                };
+                top.pending.push(tree);
+                (top.position, top.point) = (position, point);
+                continue;
+            }
+            let floor = begins.last()? + 1;
+            if ends && let Action::Reduce(rule) = action {
+                self.invalid_lexer_result = None;
+                self.reduce_extra(language, rule, source, floor)?;
+                continue;
+            }
+            if self.invalid_lexer_result.is_some() {
+                return None;
+            }
+            let Some(target) = target else {
+                // Another token inside the extra may still complete a part.
+                let Action::Reduce(rule) = self.get_action(language, state, token.symbol) else {
+                    return None;
+                };
+                if token.is_invalid || token.symbol == language.eof_symbol {
+                    return None;
+                }
+                self.reduce_extra(language, rule, source, floor)?;
+                continue;
+            };
+            let end = position.checked_add(token.length)?;
+            let text = source.get(position..end)?;
+            let is_extra = token.is_extra && target == state;
+            if is_extra && let Some(inside) = self.extra_start(language, token.symbol) {
+                next = ready(&token);
+                begins.push(depth);
+                self.stack.push(StackEntry::base(inside, position, point));
+                continue;
+            }
+            self.commit_external_state(&token);
+            let end_point = advance_point(point, text);
+            let leaf = Subtree {
+                symbol: token.symbol,
+                children: Vec::new(),
+                start_byte: position + token.padding,
+                end_byte: end,
+                start_point: advance_point(point, text.get(..token.padding)?),
+                end_point,
+                is_extra,
+                is_error: false,
+                is_missing: false,
+                display_alias: None,
+                field_id: None,
+                promoted_from: None,
+                reuse: None,
+            };
+            if is_extra {
+                self.skip_extra(language, token.symbol, position..end);
+                let top = self.stack.last_mut()?;
+                top.subtree.as_ref()?;
+                top.pending.push(leaf);
+                (top.position, top.point) = (end, end_point);
+            } else {
+                self.stack.push(StackEntry {
+                    subtree: Some(leaf),
+                    ..StackEntry::base(target, end, end_point)
+                });
+            }
+        }
+    }
+
+    fn reduce_extra(
+        &mut self,
+        language: &TSLanguage,
+        rule: u16,
+        source: &[u8],
+        floor: usize,
+    ) -> Option<()> {
+        self.reduce(
+            language,
+            rule,
+            source,
+            floor,
+            None,
+            &mut |_, _, _, _, _, _| {},
+        )
+        .then_some(())
+    }
+}
+
+/// Parses extras with parts for the GLR driver, which skips one token.
+#[cfg(all(feature = "glr", feature = "pure-rust"))]
+pub(crate) struct ExtraParser {
+    language: &'static TSLanguage,
+    parser: Parser,
+    loaded: bool,
+}
+
+/// A token that opens an extra, as the lexer or the scanner returned it.
+#[cfg(all(feature = "glr", feature = "pure-rust"))]
+pub(crate) struct Opening {
+    pub(crate) symbol: TSSymbol,
+    pub(crate) range: std::ops::Range<usize>,
+    pub(crate) is_external: bool,
+}
+
+#[cfg(all(feature = "glr", feature = "pure-rust"))]
+impl ExtraParser {
+    pub(crate) fn new(language: &'static TSLanguage) -> Self {
+        Self {
+            language,
+            parser: Parser::new(),
+            loaded: false,
+        }
+    }
+
+    /// Whether `symbol` opens an extra with parts.
+    pub(crate) fn opens(&self, symbol: TSSymbol) -> bool {
+        self.parser.extra_start(self.language, symbol).is_some()
+    }
+
+    /// Parse the extra that `opening` begins. `scanner` is the state of the
+    /// external scanner after that token, and becomes its state after the
+    /// extra. Returns `None` if the text is no such extra.
+    pub(crate) fn parse(
+        &mut self,
+        input: &str,
+        opening: &Opening,
+        scanner: &mut Option<Vec<u8>>,
+    ) -> Option<Subtree> {
+        let start = opening.range.start;
+        let inside = self.parser.extra_start(self.language, opening.symbol)?;
+        if !self.loaded {
+            self.parser.set_language(self.language).ok()?;
+            self.parser
+                .start(input.as_bytes(), LexContext::GeneratedDriver);
+            self.loaded = true;
+        }
+        self.parser.invalid_lexer_result = None;
+        let lexer = self.parser.lexer.as_mut()?;
+        lexer.adjacency.restart(start, false);
+        if let Some(external) = &mut lexer.external {
+            // Without its state, the scanner cannot continue from here.
+            external.committed = Some(scanner.take()?);
+            external.pending = None;
+            external.declined = None;
+        }
+        let token = Token {
+            is_external: opening.is_external,
+            ..Token::internal(opening.symbol, opening.range.len(), true)
+        };
+        let extra = self.parser.parse_extra(
+            self.language,
+            input.as_bytes(),
+            inside,
+            &token,
+            // The driver keeps byte offsets only.
+            (start, Point::default()),
+            &ParseTimeout::start(0),
+        )?;
+        let external = self.parser.lexer.as_ref()?.external.as_ref();
+        *scanner = external.and_then(|external| external.committed.clone());
+        Some(extra.tree)
+    }
+}

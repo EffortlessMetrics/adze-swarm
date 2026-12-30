@@ -393,8 +393,8 @@ fn an_import_reports_what_it_cannot_represent() {
         ),
         (
             "extras: $ => [$.b],",
-            "a: $ => same('a'), b: $ => seq('x', $.a)",
-            "extra 'b' must be a token",
+            "a: $ => seq('x', same('a')), b: $ => seq('x', 'y')",
+            "another rule also uses the token that it begins with",
         ),
         ("", r"a: $ => same(/a\b/)", "word boundaries"),
         ("", "a: $ => prec(70000, same('a'))", "out of range"),
@@ -406,7 +406,8 @@ fn an_import_reports_what_it_cannot_represent() {
         // This number stands for a named level inside the importer.
         ("", "a: $ => prec.left(1048576, same('a'))", "out of range"),
     ] {
-        let error = format!("{:#}", import(&grammar(members, rules)).unwrap_err());
+        let result = import(&grammar(members, rules)).map(|_| ());
+        let error = format!("{:#}", result.expect_err(rules));
         assert!(error.contains(expected), "{rules}: {error}");
     }
 }
@@ -615,6 +616,40 @@ fn a_required_module_can_define_the_grammar() {
         error.contains("define.js: grammar.js threw: no huge"),
         "{error}"
     );
+}
+
+/// The older readers skip statements that they don't know. A grammar that
+/// stops itself must not reach them.
+#[test]
+fn a_grammar_that_stops_itself_builds_no_parser() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("grammar.js");
+    for (statement, reason) in [
+        (
+            "if (true) throw new Error('unsupported version');",
+            "grammar.js threw: unsupported version",
+        ),
+        ("const f = () => f(); f();", "nest more than"),
+        (
+            "const f = n => n === 0 ? 0 : [f(n - 1), f(n - 1)]; f(40);",
+            "evaluates more than",
+        ),
+    ] {
+        let source = format!(
+            "{statement}\nmodule.exports = grammar({{ name: 'stopped', rules: {{ start: $ => 'a' }} }});"
+        );
+        std::fs::write(&path, source).unwrap();
+        let options = BuildOptions {
+            out_dir: directory.path().display().to_string(),
+            emit_artifacts: false,
+            compress_tables: true,
+        };
+        let error = match build_parser_from_grammar_js(&path, options) {
+            Ok(_) => panic!("`{statement}` was skipped"),
+            Err(error) => format!("{error:#}"),
+        };
+        assert!(error.contains(reason), "{error}");
+    }
 }
 
 #[test]

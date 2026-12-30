@@ -78,6 +78,18 @@ impl LexContext {
     }
 }
 
+/// Whether `symbol` is an extra after which an external scanner is not asked
+/// again. Tree-sitter skips whitespace inside the lexer, so a scanner that
+/// declined the position in front of it never sees the one behind it.
+pub(crate) fn is_separator(language: &TSLanguage, symbol: u16) -> bool {
+    const SEPARATOR: u8 = 0x20;
+    let metadata = language.symbol_metadata;
+    // SAFETY: a generated language has one byte for each symbol.
+    !metadata.is_null()
+        && u32::from(symbol) < language.symbol_count
+        && unsafe { *metadata.add(usize::from(symbol)) & SEPARATOR != 0 }
+}
+
 /// Whether whitespace came right before the token being lexed.
 ///
 /// `token.immediate(...)` in a grammar allows no whitespace in front of the

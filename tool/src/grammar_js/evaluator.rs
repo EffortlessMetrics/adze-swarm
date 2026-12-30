@@ -26,6 +26,21 @@ mod syntax;
 
 use syntax::{Binding, Body, Expr, ExprKind, Function, Item, Kind, Pattern, Property, Statement};
 
+/// The grammar stopped itself, or used up a limit. Reading its source in
+/// another way would only hide that.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(super) struct Stopped(String);
+
+/// Give `error` the text `message`, and keep whether the grammar stopped.
+fn reworded(error: &anyhow::Error, message: String) -> anyhow::Error {
+    if error.is::<Stopped>() {
+        Stopped(message).into()
+    } else {
+        anyhow::Error::msg(message)
+    }
+}
+
 /// Evaluated expressions in one grammar.
 const MAX_STEPS: usize = 1_000_000;
 /// Expressions, statements and calls that are active at the same time.
@@ -653,7 +668,9 @@ impl Machine {
     fn step(&mut self, line: usize) -> Result<()> {
         self.steps += 1;
         if self.steps > MAX_STEPS {
-            bail!("line {line}: grammar.js evaluates more than {MAX_STEPS} expressions");
+            bail!(Stopped(format!(
+                "line {line}: grammar.js evaluates more than {MAX_STEPS} expressions"
+            )));
         }
         Ok(())
     }
@@ -680,7 +697,9 @@ impl Machine {
 
     fn descend<T>(&mut self, run: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         if self.depth >= MAX_DEPTH {
-            bail!("grammar.js calls and expressions nest more than {MAX_DEPTH} levels");
+            bail!(Stopped(format!(
+                "grammar.js calls and expressions nest more than {MAX_DEPTH} levels"
+            )));
         }
         self.depth += 1;
         let result = run(self);
@@ -801,7 +820,7 @@ impl Machine {
                 if place.starts_with("line ") && place.contains(" of ") {
                     error
                 } else {
-                    anyhow::anyhow!("{}: {text}", path.display())
+                    reworded(&error, format!("{}: {text}", path.display()))
                 }
             })
     }
@@ -979,7 +998,9 @@ impl Machine {
                 let message = self.eval(value, scope)?;
                 let message = message.text().unwrap_or_else(|_| "an error".into());
                 let place = self.place(line, scope);
-                bail!("{place}: grammar.js threw: {message:.256}");
+                bail!(Stopped(format!(
+                    "{place}: grammar.js threw: {message:.256}"
+                )));
             }
             Statement::ExportDefault(value) => {
                 let exports = self.eval(value, scope)?;
@@ -1055,7 +1076,8 @@ impl Machine {
             if format!("{error:#}").starts_with("line ") {
                 error
             } else {
-                anyhow::anyhow!("{}: {error:#}", self.place(expression.line, scope))
+                let place = self.place(expression.line, scope);
+                reworded(&error, format!("{place}: {error:#}"))
             }
         })
     }

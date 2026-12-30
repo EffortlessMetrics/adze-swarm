@@ -83,7 +83,11 @@ fn build_table(
     let nonterminal_symbols = &partitions.nonterminal_symbols;
     let eof_symbol = partitions.eof_symbol;
 
-    let augmented = augment_grammar(grammar, partitions.max_symbol)?;
+    let augmented = augment_grammar(
+        grammar,
+        partitions.max_symbol,
+        steps.map_or(&[], |steps| &steps.structured_extras),
+    )?;
     let augmented_grammar = &augmented.grammar;
     let original_start = augmented.original_start;
     let augmented_start = augmented.augmented_start;

@@ -20,12 +20,11 @@
 use adze_glr_core::LexMode;
 use adze_glr_core::driver::{BranchExternalScanner, ExternalScannerSnapshot};
 use adze_glr_core::ts_lexer::NextToken;
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 
 use crate::external_scanner::generated::{LanguageScanner, MAX_STATE_BYTES, StateError};
-use crate::glr_streaming_internal_lexer::driver_extra;
-use crate::glr_streaming_runtime::SkippedExtras;
+use crate::glr_streaming_runtime::ExtraReader;
 use crate::pure_parser::TSLanguage;
 
 /// Maximum bytes captured by a single generated-scanner snapshot.
@@ -103,8 +102,9 @@ pub struct GeneratedExternalStreamingScanner<'a> {
     oversized: Cell<Option<usize>>,
     /// Whether the internal lexer reads right after a token next.
     follows: Rc<Cell<bool>>,
-    /// Where to note comments and other extras that the scanner reads.
-    extras: Option<&'a RefCell<SkippedExtras>>,
+    /// Notes comments and other extras that the scanner reads, and reads the
+    /// rest of one that begins with a scanned token.
+    extras: Option<&'a ExtraReader>,
 }
 
 impl<'a> GeneratedExternalStreamingScanner<'a> {
@@ -118,9 +118,9 @@ impl<'a> GeneratedExternalStreamingScanner<'a> {
         }
     }
 
-    /// Note each extra that the scanner reads in `extras`. The driver steps
+    /// Pass each extra that the scanner reads to `extras`. The driver steps
     /// over them, so the tree gets them back from there.
-    pub(crate) fn with_extras(mut self, extras: &'a RefCell<SkippedExtras>) -> Self {
+    pub(crate) fn with_extras(mut self, extras: &'a ExtraReader) -> Self {
         self.extras = Some(extras);
         self
     }
@@ -173,23 +173,19 @@ impl<'a> GeneratedExternalStreamingScanner<'a> {
                 pos,
             });
         }
-        // The driver checks the range, but only after this narrowing.
-        let end = u32::try_from(token.end).unwrap_or(u32::MAX);
-        let token = NextToken {
-            kind: u32::from(self.scanner.column(token.slot)),
-            start: token.start as u32,
-            end,
+        let symbol = self.scanner.column(token.slot);
+        let end = match self.extras {
+            Some(extras) => extras
+                .scanned(input, symbol, token.start..token.end, &mut self.scanner)
+                .ok_or(StreamingExternalScanError::NoProgress { pos })?,
+            None => token.end,
         };
-        if let Some(extras) = self.extras
-            && token.start < token.end
-            && let Some(symbol) = driver_extra(self.scanner.language(), &token)
-        {
-            let span = token.start as usize..token.end as usize;
-            extras
-                .borrow_mut()
-                .record(self.scanner.language(), symbol, span);
-        }
-        Ok(Some(token))
+        Ok(Some(NextToken {
+            kind: u32::from(symbol),
+            start: token.start as u32,
+            // The driver checks the range, but only after this narrowing.
+            end: u32::try_from(end).unwrap_or(u32::MAX),
+        }))
     }
 
     /// Capture the current scanner state for one GLR branch.
@@ -240,6 +236,9 @@ impl BranchExternalScanner for GeneratedExternalStreamingScanner<'_> {
         }
     }
     fn restore(&mut self, snapshot: &ExternalScannerSnapshot) -> bool {
+        if let Some(extras) = self.extras {
+            extras.restored(snapshot.as_bytes());
+        }
         GeneratedExternalStreamingScanner::restore(self, snapshot.as_bytes()).is_ok()
     }
     fn scan(
@@ -253,6 +252,17 @@ impl BranchExternalScanner for GeneratedExternalStreamingScanner<'_> {
     }
     fn before_internal_lexer(&mut self, follows: bool) {
         self.follows.set(follows);
+    }
+    fn after_extra(
+        &mut self,
+        input: &str,
+        extra: NextToken,
+        before: &ExternalScannerSnapshot,
+    ) -> Option<ExternalScannerSnapshot> {
+        let span = extra.start as usize..extra.end as usize;
+        self.extras?
+            .state_after(input, span, before.as_bytes())
+            .map(ExternalScannerSnapshot::new)
     }
 }
 

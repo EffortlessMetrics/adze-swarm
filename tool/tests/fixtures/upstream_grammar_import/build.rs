@@ -25,6 +25,31 @@ fn read(path: &str) -> String {
     std::fs::read_to_string(path).unwrap()
 }
 
+/// Import the grammar in `comments.js`, once as it is and once with a pair
+/// that only the token after its second word tells from a mark and a call.
+fn comments(name: &str, out: &Path) {
+    let directory = out.join(format!("{name}_source"));
+    std::fs::create_dir_all(&directory).unwrap();
+    let mut grammar = read("comments.js");
+    if name != "comments" {
+        for (old, new) in [
+            ("name: 'comments'", format!("name: '{name}'")),
+            ("$.item, '=', $.item", "$.item, ':', $.item".to_owned()),
+        ] {
+            assert!(grammar.contains(old));
+            grammar = grammar.replace(old, &new);
+        }
+    }
+    let scanner =
+        read("comments.c").replace("tree_sitter_comments", &format!("tree_sitter_{name}"));
+    std::fs::write(directory.join("scanner.c"), scanner).unwrap();
+    let path = directory.join("grammar.js");
+    std::fs::write(&path, &grammar).unwrap();
+    build_parser_from_grammar_js(&path, options(out)).unwrap();
+    let document = adze_tool::grammar_js::evaluate_grammar_js(&grammar).unwrap();
+    reference(name, &document.to_string(), out);
+}
+
 /// Build Tree-sitter's own parser from a `grammar.json` document.
 fn reference(name: &str, document: &str, out: &Path) {
     let (_, c) =
@@ -53,12 +78,14 @@ fn main() {
     assert_eq!(from_json.parser_code, tokens.parser_code);
 
     import(Path::new("wrapped.js"), &out);
+    import(Path::new("spaces.js"), &out);
     import(Path::new("trivia.js"), &out);
     import(Path::new("joined.js"), &out);
     // These also compile and link the scanner beside the grammar.
     import(Path::new("scanned.js"), &out);
     import(Path::new("readings/grammar.js"), &out);
     for (name, path) in [
+        ("spaces", "spaces.js"),
         ("trivia", "trivia.js"),
         ("scanned", "scanned.js"),
         ("readings", "readings/grammar.js"),
@@ -67,6 +94,9 @@ fn main() {
         let document = adze_tool::grammar_js::evaluate_grammar_js(&source).unwrap();
         reference(name, &document.to_string(), &out);
     }
+
+    comments("comments", &out);
+    comments("forked_comments", &out);
 
     // The test passes the grammar.js files of the published crates.
     println!("cargo::rerun-if-env-changed=UPSTREAM_JSON");

@@ -644,7 +644,7 @@ impl Parser {
         if let Some(token) = &token
             && token.is_extra
         {
-            self.skip_extra(position..position + token.length);
+            self.skip_extra(language, token.symbol, position..position + token.length);
         }
         let length = token
             .filter(|token| token.length > 0)
@@ -867,12 +867,6 @@ impl Parser {
         }
     }
 
-    fn skip_extra(&mut self, extra: std::ops::Range<usize>) {
-        if let Some(lexer) = &mut self.lexer {
-            lexer.adjacency.skip(&lexer.input, extra);
-        }
-    }
-
     /// What the external scanner has kept of the text before.
     fn external_state(&mut self) -> Option<&mut Vec<u8>> {
         self.lexer.as_mut()?.external.as_mut()?.committed.as_mut()
@@ -914,7 +908,7 @@ impl Parser {
                 match found {
                     Ok(Some(token)) if token.is_extra => {
                         let end = read.position + token.length;
-                        self.skip_extra(read.position..end);
+                        self.skip_extra(language, token.symbol, read.position..end);
                         read.point = self.point_after(read.point, read.position, end);
                         read.position = end;
                         continue;

@@ -16,21 +16,30 @@ macro_rules! imported {
     };
 }
 
+imported!(comments, "/grammar_comments/parser_comments.rs");
 imported!(features, "/grammar_features/parser_features.rs");
 imported!(tokens, "/grammar_tokens/parser_tokens.rs");
 imported!(json, "/grammar_json/parser_json.rs");
 imported!(joined, "/grammar_joined/parser_joined.rs");
 imported!(readings, "/grammar_readings/parser_readings.rs");
 imported!(scanned, "/grammar_scanned/parser_scanned.rs");
+imported!(spaces, "/grammar_spaces/parser_spaces.rs");
 imported!(trivia, "/grammar_trivia/parser_trivia.rs");
 imported!(wrapped, "/grammar_wrapped/parser_wrapped.rs");
+imported!(
+    forked_comments,
+    "/grammar_forked_comments/parser_forked_comments.rs"
+);
 #[cfg(feature = "go")]
 imported!(go, "/grammar_go/parser_go.rs");
 
 unsafe extern "C" {
+    fn tree_sitter_comments() -> *const ();
     fn tree_sitter_features() -> *const ();
     fn tree_sitter_readings() -> *const ();
+    fn tree_sitter_forked_comments() -> *const ();
     fn tree_sitter_scanned() -> *const ();
+    fn tree_sitter_spaces() -> *const ();
     fn tree_sitter_tokens() -> *const ();
     fn tree_sitter_trivia() -> *const ();
 }
@@ -87,7 +96,8 @@ fn reference(language: LanguageFn, source: &str) -> Vec<String> {
 
 fn imported(document: &AdzeDocument) -> Vec<String> {
     fn walk(node: AdzeNode<'_>, depth: usize, field: Option<&str>, out: &mut Vec<String>) {
-        let field = node.field_name().or(field);
+        // An extra between the parts of a hidden node is not part of its field.
+        let field = node.field_name().or(field.filter(|_| !node.is_extra()));
         let shown = depth == 0 || node.is_visible();
         if shown {
             out.push(describe(
@@ -400,6 +410,52 @@ fn an_extra_can_also_be_required() {
     }
 }
 
+#[test]
+fn literals_of_hidden_rules_and_underscores_are_shown() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_trivia) };
+    same!(trivia, language, "_ * a _", "*");
+}
+
+#[test]
+fn an_operator_is_no_keyword() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_trivia) };
+    same!(trivia, language, "[=a end", "[ = a end b=c");
+    for bad in ["[=a ends", "[=a =end"] {
+        let document = trivia::parse_document(bad).unwrap();
+        assert!(!document.diagnostics().is_empty(), "{bad:?} must fail");
+    }
+}
+
+/// Text of low precedence may begin with a space. What follows the space can
+/// still take it.
+#[test]
+fn a_literal_line_break_takes_the_empty_lines_after_it() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_spaces) };
+    same!(
+        spaces,
+        language,
+        "#a\nb",
+        "#a\n\n\nb\n\n",
+        "#a \n \n\n b",
+        "#a\r\n\r\n#b\n\t\n",
+        "#a\\\n\n\n\\\n\nb",
+    );
+}
+
+#[test]
+fn a_space_belongs_to_the_token_behind_it() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_spaces) };
+    same!(
+        spaces,
+        language,
+        r#""a b" " a " "a $b c $d""#,
+        r#"" $a" "  $a" "$a $b" "$a 	
+ $b""#,
+        r#""" " " "$a " "$a  b""#,
+        "\"$a\n $b\" \"\n\" \"\\\n$a\" \"$a \\\n \"",
+    );
+}
+
 /// The driver sees each comment when a scanner could follow it.
 #[test]
 fn comments_stay_beside_an_external_scanner() {
@@ -491,6 +547,124 @@ fn comments_around_scanner_tokens_stay_in_the_tree() {
         let document = readings::parse_document(bad).unwrap();
         assert!(!document.diagnostics().is_empty(), "{bad:?} must fail");
     }
+}
+
+/// The lexer or the scanner finds the first token of a comment, and the rest
+/// is parsed on its own. Both engines keep the parts of the comment.
+#[test]
+fn comments_can_have_parts() {
+    macro_rules! both {
+        ($($source:expr),+ $(,)?) => {
+            let plain = unsafe { LanguageFn::from_raw(tree_sitter_comments) };
+            let forked = unsafe { LanguageFn::from_raw(tree_sitter_forked_comments) };
+            same!(comments, plain, $($source),+);
+            same!(forked_comments, forked, $($source),+);
+        };
+    }
+    both!(
+        "# one\na: # two\nb ( # three\n ) # four",
+        "#!tag\na: #!tag and text\nb: #\nc: #",
+        "#!tag no # comment /* here */ [[ either ]]\na:",
+        "/* one */a/**/: b ( /* two * / # */ c ) /* three */",
+        "[[ one ]]a: b[==[ two ]] ]=] ]==]( [=[]=] c ) [[]]",
+        "[[ one ]] /* two */ # three\n [=[ four\n]=]\n\na:",
+        "a/* [[ */: b[[ /* ]]: c #x [[ /*\n: d ( )",
+    );
+    let many = "a [=[ x ]=] ( b /* y */ c #!d e\n ) ".repeat(200);
+    both!(&many);
+    same!(
+        comments,
+        unsafe { LanguageFn::from_raw(tree_sitter_comments) },
+        "a # one\n = /* two */ [[ three ]] b [[ four ]] c:",
+    );
+    same!(
+        forked_comments,
+        unsafe { LanguageFn::from_raw(tree_sitter_forked_comments) },
+        "a # one\n : /* two */ [[ three ]] b [[ four ]] c:",
+        "a: # one\n b /* two */ : [[ three ]] c [[ four ]] ( )",
+    );
+    for bad in [
+        "/* open",
+        "a: [[ open",
+        "a: [=[ open ]]",
+        "a # late",
+        "/ a:",
+    ] {
+        for document in [
+            comments::parse_document(bad).unwrap(),
+            forked_comments::parse_document(bad).unwrap(),
+        ] {
+            assert!(!document.diagnostics().is_empty(), "{bad:?} must fail");
+        }
+    }
+}
+
+/// A comment with parts goes into the tree as one node, so an edit inside it
+/// must parse it again.
+#[test]
+fn an_edit_changes_a_comment_with_parts() {
+    let old = "a: #!b c\nd/* e */: [=[ f ]=] g ( h ) # i";
+    let typed = [" ", "=", "]=]", "*/", "/*", "\n", "#", "!"];
+    edit_everywhere(&comments::LANGUAGE, old, &typed, |_| {});
+}
+
+/// A scanner that declined the space in front of a token is not asked again
+/// behind that space, but it is after a comment.
+#[test]
+fn a_scanner_sees_the_space_in_front_of_a_token() {
+    macro_rules! both {
+        ($($source:expr),+ $(,)?) => {
+            let plain = unsafe { LanguageFn::from_raw(tree_sitter_comments) };
+            let forked = unsafe { LanguageFn::from_raw(tree_sitter_forked_comments) };
+            same!(comments, plain, $($source),+);
+            same!(forked_comments, forked, $($source),+);
+        };
+    }
+    both!(
+        r#""a""b" "c" "" "d""#,
+        "\"a\"/* note */\"b\"\n",
+        "\"a\" [[ note ]]\"b\"[=[ note ]=] \"c\"  ",
+        "a: \"b\" # note\n\"c\"\"d\" e:",
+    );
+}
+
+/// The lexer finds the first token of a comment, and the scanner reads the
+/// rest. What the scanner remembers of it applies behind the comment.
+#[test]
+fn a_comment_can_change_the_state_of_the_scanner() {
+    macro_rules! both {
+        ($($source:expr),+ $(,)?) => {
+            let plain = unsafe { LanguageFn::from_raw(tree_sitter_comments) };
+            let forked = unsafe { LanguageFn::from_raw(tree_sitter_forked_comments) };
+            same!(comments, plain, $($source),+);
+            same!(forked_comments, forked, $($source),+);
+        };
+    }
+    both!(
+        r#""a""b"%-"c""d"%+"e""f""#,
+        r#""a"%-%+"b" a: %- "c""d" b ( %+ c ) "e""f""#,
+        "%-\"a\"\"b\" [=[ %+ ]=]\"c\"\"d\"\n%+# no %-\n\"e\"\"f\"%-",
+    );
+}
+
+/// The word token does not beat a pattern that comes before it, so neither
+/// does a keyword.
+#[test]
+fn a_pattern_before_the_word_token_beats_keywords() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_comments) };
+    same!(
+        comments,
+        language,
+        "f ( true on once false truest )",
+        "on: true:"
+    );
+}
+
+/// Text that is empty still has its node.
+#[test]
+fn an_empty_token_keeps_its_node() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_comments) };
+    same!(comments, language, r#""""#, r#""" "a b" "  " a: """#);
 }
 
 /// Insert each of `typed` everywhere in `old` and delete each character of it.
