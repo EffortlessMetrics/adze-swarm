@@ -656,8 +656,10 @@ impl<'a> Node<'a> {
 
     /// Check if this node is extra after applying alias-visible identity.
     pub fn is_extra(&self) -> bool {
-        if let Some(kind) = self.document_kind() {
-            return kind.is_extra();
+        if let Some(record) = self.record()
+            && (record.flags().is_extra() || self.document_kind().is_some())
+        {
+            return record.flags().is_extra();
         }
         let visible_symbol = self.kind_id();
         self.tree

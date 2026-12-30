@@ -940,10 +940,7 @@ impl SyntaxTree {
                 };
                 // Extras (e.g. whitespace) are not RHS children; they ride
                 // along as unfielded edges but carry no child grant.
-                if language
-                    .symbol(child_record.grammar_id())
-                    .is_some_and(|kind| kind.is_extra())
-                {
+                if child_record.flags().is_extra() {
                     continue;
                 }
                 // Anonymous tokens (e.g. "-") are not named children:
@@ -2385,7 +2382,7 @@ impl<'doc> AdzeNode<'doc> {
         self.flags().is_visible()
     }
 
-    /// Return whether this node is an extra syntax node according to metadata.
+    /// Return whether the parser skipped this node, such as a comment.
     pub fn is_extra(&self) -> bool {
         self.flags().is_extra()
     }

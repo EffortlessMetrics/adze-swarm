@@ -66,12 +66,14 @@ fn describe(
     field: Option<&str>,
     kind: &str,
     named: bool,
+    extra: bool,
     range: std::ops::Range<usize>,
 ) -> String {
     let field = field.map(|name| format!("{name}: ")).unwrap_or_default();
     let quote = if named { "" } else { "'" };
+    let extra = if extra { " (extra)" } else { "" };
     format!(
-        "{}{field}{quote}{kind}{quote} {range:?}",
+        "{}{field}{quote}{kind}{quote} {range:?}{extra}",
         "  ".repeat(depth)
     )
 }
@@ -84,6 +86,7 @@ fn reference(language: LanguageFn, source: &str) -> Vec<String> {
             cursor.field_name(),
             node.kind(),
             node.is_named(),
+            node.is_extra(),
             node.byte_range(),
         ));
         if cursor.goto_first_child() {
@@ -119,6 +122,7 @@ fn imported(document: &AdzeDocument) -> Vec<String> {
                 field,
                 node.kind_name().unwrap(),
                 node.is_named(),
+                node.is_extra(),
                 node.byte_range(),
             ));
         }
@@ -149,7 +153,14 @@ fn compatible_named(root: adze::ts_compat::Node<'_>) -> Vec<String> {
     fn walk(node: adze::ts_compat::Node<'_>, depth: usize, out: &mut Vec<String>) {
         if depth == 0 || node.is_named() {
             let (field, range) = (node.field_name(), node.byte_range());
-            out.push(describe(depth, field, node.kind(), true, range));
+            out.push(describe(
+                depth,
+                field,
+                node.kind(),
+                true,
+                node.is_extra(),
+                range,
+            ));
         }
         for index in 0..node.child_count() {
             walk(node.child(index).unwrap(), depth + 1, out);

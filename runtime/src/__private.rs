@@ -1123,10 +1123,12 @@ fn adze_document_from_streaming_parse_with_schema(
         trailing_separator(source.as_bytes(), &missing, &doc_leaves, &aligned),
     );
     let error_count = diagnostics.len();
+    let mut nodes = crate::document::SourceNodes::from_parse_node(&root);
+    nodes.mark_extras(&skipped_nodes(&parsed.root));
 
     crate::document::AdzeDocument::from_parse_result_with_diagnostics_and_ambiguities(
         &indexed,
-        crate::document::SourceNodes::from_parse_node(&root),
+        nodes,
         error_count,
         crate::document::DocumentRuntime {
             language_name: grammar_name,
@@ -2299,11 +2301,25 @@ fn convert_subtree_to_pure(
             } else {
                 Some(edge.field_id)
             };
+            converted.is_extra |= edge.is_extra;
             siblings.push(converted);
         } else {
             return converted;
         }
     }
+}
+
+/// Whether the parser skipped each node of a tree, in preorder.
+#[cfg(all(feature = "glr", feature = "pure-rust"))]
+fn skipped_nodes(root: &crate::subtree::Subtree) -> Vec<bool> {
+    let mut extras = Vec::new();
+    let mut pending = vec![(root, false)];
+    while let Some((node, extra)) = pending.pop() {
+        extras.push(extra);
+        let children = node.children.iter().rev();
+        pending.extend(children.map(|edge| (&*edge.subtree, edge.is_extra)));
+    }
+    extras
 }
 
 #[cfg(all(feature = "glr", feature = "pure-rust"))]
@@ -2531,6 +2547,7 @@ fn document_nodes_from_parsed<'a>(
         let (tag, symbol_id) = document_node_ids(lang, node.symbol, is_error);
         let mut row =
             crate::document::SourceNode::new(symbol_id, node.start_byte..node.end_byte, tag.0 == 0);
+        row.is_extra = node.is_extra;
         row.field = node
             .field_id
             .map(usize::from)
