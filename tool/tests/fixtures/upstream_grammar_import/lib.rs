@@ -28,6 +28,7 @@ imported!(overlap, "/grammar_overlap/parser_overlap.rs");
 imported!(readings, "/grammar_readings/parser_readings.rs");
 imported!(renamed, "/grammar_renamed/parser_renamed.rs");
 imported!(scanned, "/grammar_scanned/parser_scanned.rs");
+imported!(stacks, "/grammar_stacks/parser_stacks.rs");
 imported!(spaces, "/grammar_spaces/parser_spaces.rs");
 imported!(trivia, "/grammar_trivia/parser_trivia.rs");
 imported!(wrapped, "/grammar_wrapped/parser_wrapped.rs");
@@ -50,6 +51,7 @@ unsafe extern "C" {
     fn tree_sitter_forked_comments() -> *const ();
     fn tree_sitter_scanned() -> *const ();
     fn tree_sitter_spaces() -> *const ();
+    fn tree_sitter_stacks() -> *const ();
     fn tree_sitter_tokens() -> *const ();
     fn tree_sitter_trivia() -> *const ();
     fn tree_sitter_wrapped() -> *const ();
@@ -625,6 +627,27 @@ fn a_scanner_token_does_not_decide_for_other_readings() {
         "a |b;",
     ] {
         let document = readings::parse_document(bad).unwrap();
+        assert!(!document.diagnostics().is_empty(), "{bad:?} must fail");
+    }
+}
+
+/// Each stack reads its own token, also when both have the same text.
+#[test]
+fn stacks_can_read_one_text_as_different_tokens() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_stacks) };
+    same!(
+        stacks,
+        language,
+        "[ a ];",
+        "[ a -b c ];",
+        "[a -b c -d e];",
+        "[ a b < c ];",
+        "[ a -b c ] < d ];",
+        "a ] [ b;",
+        "a -b c; [ a -b c ]; a -b ];",
+    );
+    for bad in ["[ a -b ];", "[ a b ];", "[ a -b c ] ];"] {
+        let document = stacks::parse_document(bad).unwrap();
         assert!(!document.diagnostics().is_empty(), "{bad:?} must fail");
     }
 }

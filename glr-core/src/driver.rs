@@ -202,6 +202,8 @@ pub struct Driver<'t> {
     shared_link_limit: usize,
     /// [`Self::MAX_ACTIVE_STACKS`], except in tests of the bound.
     shared_links_per_token: usize,
+    /// Set by [`Self::read_tokens_per_stack`].
+    tokens_per_stack: bool,
     /// Telemetry instance for performance monitoring
     #[cfg(feature = "glr_telemetry")]
     telemetry: Option<&'t Telemetry>,
@@ -470,9 +472,19 @@ impl<'t> Driver<'t> {
             stack_limit: None,
             shared_link_limit: Self::MAX_SHARED_LINKS,
             shared_links_per_token: Self::MAX_ACTIVE_STACKS,
+            tokens_per_stack: false,
             #[cfg(feature = "glr_telemetry")]
             telemetry: None,
         }
+    }
+
+    /// Let every stack read its own token, as Tree-sitter does.
+    ///
+    /// By default all stacks share one token, and only a shorter operator is
+    /// read apart. A grammar written for Tree-sitter can give one text two
+    /// tokens on purpose, such as the `<` of a template and of a comparison.
+    pub fn read_tokens_per_stack(&mut self) {
+        self.tokens_per_stack = true;
     }
 
     /// Return `(byte_checkpoint, limit)` when the last parse refused to
@@ -1027,7 +1039,13 @@ impl<'t> Driver<'t> {
                 // Stacks that read a shorter operator wait their turn. All
                 // others share the first token, whatever they read alone.
                 let shorter = |own: &Option<TokenCandidate>| {
-                    own.is_some_and(|own| splits_operator(input, first, own.token))
+                    own.is_some_and(|own| {
+                        if self.tokens_per_stack {
+                            own.token != first
+                        } else {
+                            splits_operator(input, first, own.token)
+                        }
+                    })
                 };
                 if own_tokens.iter().any(shorter) {
                     let heads = std::mem::take(&mut state.heads);

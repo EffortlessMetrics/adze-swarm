@@ -62,6 +62,8 @@ pub struct StepPrecedences {
     /// the symbol never appears without one. Its states do not keep such an
     /// alias apart.
     pub default_aliases: BTreeSet<(ProductionId, usize)>,
+    /// Helper rules that `repeat` and `repeat1` stand for.
+    pub repetitions: BTreeSet<SymbolId>,
 }
 
 impl StepPrecedences {
@@ -152,6 +154,48 @@ impl StepResolver<'_> {
         }
     }
 
+    /// Whether a completed element starts a second repetition, though the first
+    /// one can take it and the next element too.
+    ///
+    /// In `repeat(blank) optional("=") repeat(blank)`, every split of the
+    /// blanks is valid. Tree-sitter keeps such a choice in its table with the
+    /// shift marked as a repetition, and its parser never follows that shift.
+    /// So the first repetition goes on while the next token can begin another
+    /// element, and `=` cannot become part of what follows the second one.
+    fn starts_again(&self, element: &Rule, reductions: &[&Rule], lookahead: SymbolId) -> bool {
+        let list = element.lhs;
+        let longer = |rule: &&Rule| match rule.rhs.split_first() {
+            Some((Symbol::NonTerminal(first), rest)) => {
+                rule.lhs == list && *first == list && rest == element.rhs
+            }
+            _ => false,
+        };
+        self.steps.repetitions.contains(&list)
+            && self.can_shift(element, 0, lookahead)
+            && reductions.iter().any(longer)
+            && !self.goes_on_after(list, lookahead)
+    }
+
+    /// Whether any rule can read `lookahead` right after the repetition `list`,
+    /// other than as its next element. The author's precedence decides there.
+    fn goes_on_after(&self, list: SymbolId, lookahead: SymbolId) -> bool {
+        let mut rules = self.rules.rules().filter(|rule| rule.lhs != list);
+        rules.any(|rule| {
+            let places = rule.rhs.iter().enumerate();
+            let mut places = places.filter(|(_, child)| **child == Symbol::NonTerminal(list));
+            places.any(|(place, _)| {
+                if place + 1 < rule.rhs.len() {
+                    // A second repetition is the choice in question.
+                    rule.rhs.get(place + 1) != Some(&Symbol::NonTerminal(list))
+                        && self.can_shift(rule, place + 1, lookahead)
+                } else {
+                    let follow = self.first_follow.follow(rule.lhs);
+                    follow.is_some_and(|follow| follow.contains(usize::from(lookahead.0)))
+                }
+            })
+        })
+    }
+
     /// Resolve one cell of the state with these items. Alternatives that the
     /// grammar does not rank stay in the cell for the GLR driver.
     pub(super) fn resolve(
@@ -160,6 +204,17 @@ impl StepResolver<'_> {
         lookahead: SymbolId,
         cell: &mut Vec<Step>,
     ) {
+        let completed: Vec<_> = (cell.iter())
+            .filter_map(|step| match step {
+                Step::Reduce(id) => self.rules.get(*id),
+                _ => None,
+            })
+            .collect();
+        cell.retain(|step| match step {
+            Step::Reduce(id) => (self.rules.get(*id))
+                .is_none_or(|rule| !self.starts_again(rule, &completed, lookahead)),
+            _ => true,
+        });
         let mut reductions = BTreeMap::new();
         for action in cell.iter() {
             if let Step::Reduce(id) = action
