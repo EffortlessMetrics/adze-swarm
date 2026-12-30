@@ -220,9 +220,7 @@ These may run as optional signal (nightly/manual/canary), but are not required f
 - `Advisory / Minimal Versions` in `ci.yml`. It runs
   [`check-oldest-dependencies.py`](../../scripts/check-oldest-dependencies.py),
   which builds the published crates on Linux with the oldest dependency versions
-  that Cargo accepts together, then runs the downstream sample's tests. In
-  0.10.0, `adze-tool` accepts `unicode-normalization` 0.1.0 and 0.1.1 but needs
-  0.1.2. Only a lockfile that already holds one of those versions is affected.
+  that Cargo accepts together, then runs the downstream sample's tests.
 - workflow_dispatch-only CI lanes and manual opt-ins (e.g. feature-matrix examples/burn-in paths)
 - performance regression canaries (`criterion-smoke.yml` weekly/dispatch and manual `pure-rust-ci.yml` jobs)
 - All other `.github/workflows/ci.yml` jobs are optional unless explicitly promoted in settings.
