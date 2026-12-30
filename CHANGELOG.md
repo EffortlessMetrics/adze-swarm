@@ -183,8 +183,9 @@ for publication and install verification.
   (#876).
 - A parser built from a Tree-sitter `grammar.js` or `grammar.json` breaks ties
   between equally ranked readings as Tree-sitter does, so `(a)(b)` in C is a
-  call. Very ambiguous input can take longer to parse there. Grammars written in
-  Rust keep their order. See
+  call. Very ambiguous input can take longer to parse there. After error recovery,
+  or past 4,096 steps for one token, Adze's own order decides. Grammars written
+  in Rust keep their order. See
   [Ties in an imported grammar](./docs/reference/tree-sitter-compatibility.md#ties-in-an-imported-grammar)
   (#876).
 - `adze parse` prints the outcome and each diagnostic with its position to
