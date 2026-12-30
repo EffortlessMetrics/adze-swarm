@@ -118,6 +118,10 @@ opt-level = 2
             include_str!("fixtures/upstream_grammar_import/readings_scanner.c"),
         ),
         (
+            "renamed.js",
+            include_str!("fixtures/upstream_grammar_import/renamed.js"),
+        ),
+        (
             "scanned.js",
             include_str!("fixtures/upstream_grammar_import/scanned.js"),
         ),
@@ -172,7 +176,7 @@ opt-level = 2
         "stdout:\n{stdout}\nstderr:\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let passed = format!("test result: ok. {} passed; 0 failed", 24 + usize::from(go));
+    let passed = format!("test result: ok. {} passed; 0 failed", 25 + usize::from(go));
     anyhow::ensure!(stdout.contains(&passed), "{stdout}");
     Ok(())
 }

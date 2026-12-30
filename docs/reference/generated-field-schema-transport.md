@@ -122,8 +122,9 @@ uses format version 1 and a separate interpretation revision.
 | 5 | Generated vector fields, including the nonempty base, recursive tail, token separator and optional entry |
 
 For a multi-alternative owner, the runtime matches prepared symbol identities
-against the selected children. Exactly one alternative must match. A missing
-or ambiguous match gives `Incomplete`. An owner without a usable program gives
+against the selected children. Exactly one alternative must match, where
+alternatives with the same symbols and fields, such as two that differ only in
+an alias, count as one. A missing or ambiguous match gives `Incomplete`. An owner without a usable program gives
 `Unavailable`, even when field facts exist. Hidden steps must identify the
 helper and slot explicitly. An arbitrary search through descendants could
 select a sibling with the same field name.
