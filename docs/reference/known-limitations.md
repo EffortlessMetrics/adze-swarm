@@ -55,6 +55,42 @@ Generated `grammar::syntax` wrappers for typed syntax nodes are
 **Experimental**. An application that needs only Rust values can stay
 with typed extraction.
 
+## How large an input can I accept?
+
+Generated parsers have no time limit. If the text comes from someone you
+don't trust, check its length before you parse it.
+
+This matters most with the `glr` feature and an ambiguous grammar. The parser
+then keeps every reading of the input. Take `if` with an optional `else`, and
+no precedence to say which `if` an `else` belongs to. The time and memory grow
+at least with the square of the nesting depth:
+
+| Nested `if … else` | Time | Peak memory |
+| ---: | ---: | ---: |
+| 1,000 levels | 2.3 s | 390 MB |
+| 2,000 levels | 12 s | 1.5 GB |
+| 4,000 levels | refused after 26 s | 2.5 GB |
+
+These are single optimized runs on one Linux machine, so read them as orders
+of magnitude. The refusal is the [limit on shared links](parser-engine-ownership.md),
+which bounds the work but is no substitute for a length check.
+
+Precedence removes the cost. Write `if` and `if … else` as two variants and
+put the same `prec_right` on both. Each `else` then joins the nearest `if`,
+and 1,000 levels took about 3 ms on the same machine:
+
+```rust
+#[adze::prec_right(1)]
+If(#[adze::leaf(text = "if")] (), Box<Stmt>),
+#[adze::prec_right(1)]
+IfElse(
+    #[adze::leaf(text = "if")] (),
+    Box<Stmt>,
+    #[adze::leaf(text = "else")] (),
+    Box<Stmt>,
+),
+```
+
 ## Will my editor integration work unchanged?
 
 - **Tree traversal.** The [Tree-sitter adapter](tree-sitter-compatibility.md#how-to-use-the-adapter)

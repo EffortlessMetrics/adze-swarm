@@ -121,6 +121,19 @@ pub trait BranchExternalScanner {
     /// ends right there (`follows`), or for stacks that skipped an extra since.
     #[doc(hidden)]
     fn before_internal_lexer(&mut self, _follows: bool) {}
+    /// State of a branch in state `before` once it skips `extra`, which the
+    /// internal lexer found. `None` keeps `before`. Only an extra whose rest
+    /// the scanner has read changes the state.
+    #[doc(hidden)]
+    fn after_extra(
+        &mut self,
+        input: &str,
+        extra: crate::ts_lexer::NextToken,
+        before: &ExternalScannerSnapshot,
+    ) -> Option<ExternalScannerSnapshot> {
+        let _ = (input, extra, before);
+        None
+    }
 }
 struct LegacyScanner<E>(E);
 impl<E> BranchExternalScanner for LegacyScanner<E>
@@ -1092,6 +1105,15 @@ impl<'t> Driver<'t> {
                 if branch_posts.values().all(|(token, _)| *token != lookahead)
                     && tops.iter().all(passes)
                 {
+                    if let Some(scanner) = external_scanner.as_deref_mut() {
+                        for head in &mut state.heads {
+                            if let Some(before) = &head.snapshot
+                                && let Some(after) = scanner.after_extra(input, lookahead, before)
+                            {
+                                head.snapshot = Some(after);
+                            }
+                        }
+                    }
                     pos = token_end;
                     zero_width_shifts = 0;
                     continue;

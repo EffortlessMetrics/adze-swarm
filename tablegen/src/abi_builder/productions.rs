@@ -170,7 +170,11 @@ impl<'a> AbiLanguageBuilder<'a> {
             if let Some(token) = self.grammar.tokens.get(id)
                 && let Some(&column) = table.symbol_to_index.get(id)
             {
+                let inside = table.structured_extra(*id);
                 for (state, row) in table.action_table.iter().enumerate() {
+                    if state == usize::from(table.initial_state.0) && inside.is_some() {
+                        continue;
+                    }
                     let cell = row.get(column).ok_or_else(|| {
                         invalid(format!("state {state}: missing extra column {column}"))
                     })?;
@@ -185,6 +189,14 @@ impl<'a> AbiLanguageBuilder<'a> {
                 }
             }
         }
+        // A scanner token that opens an extra with parts is shifted in the
+        // initial state, and in the states where such an extra begins.
+        let begins: std::collections::BTreeSet<usize> = extras
+            .iter()
+            .filter_map(|opening| table.structured_extra(*opening))
+            .flat_map(|inside| [table.initial_state, inside])
+            .map(|state| usize::from(state.0))
+            .collect();
         // A supplied automaton can bind the right symbols and widths but
         // omit a required scanner slot or the loop for a wrapped extra.
         for (slot, token) in self.grammar.externals.iter().enumerate() {
@@ -201,7 +213,7 @@ impl<'a> AbiLanguageBuilder<'a> {
                 })?;
                 crate::conflict_abi::validate_abi_cell(cell)?;
                 let leaves = crate::conflict_abi::abi_leaf_actions(cell);
-                if extra && !stays(&leaves, state) {
+                if extra && !begins.contains(&state) && !stays(&leaves, state) {
                     return Err(invalid(format!(
                         "state {state}: external extra '{}' in scanner slot {slot} requires a self-loop. Register its token as an extra before constructing the automaton and use a distinct token for required input",
                         token.name
