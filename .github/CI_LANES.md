@@ -129,7 +129,7 @@ These jobs use nightly toolchains, unstable features, or are explicitly marked
 |----------|----------|---------|-------------|
 | `ci.yml` | `Advisory / Miri (${{ matrix.crate }})` | Schedule + dispatch | Nightly miri; `continue-on-error` |
 | `ci.yml` | `Advisory / Sanitizers` | Schedule + dispatch | Nightly + `-Zbuild-std`; `continue-on-error` |
-| `ci.yml` | `Advisory / Minimal Versions` | Schedule + dispatch | Nightly + `-Z direct-minimal-versions`; `continue-on-error` |
+| `ci.yml` | `Advisory / Minimal Versions` | Schedule + dispatch | Runs `scripts/check-oldest-dependencies.py`; new dependency releases can change what resolves; `continue-on-error` |
 | `ci.yml` | `Advisory / Cross Compilation (${{ matrix.target }})` | Schedule + dispatch | Cross toolchain drift; `continue-on-error` |
 | `ci.yml` | `Advisory / WASM Build` | Schedule + dispatch | Compile-check only; `continue-on-error` |
 | `ci.yml` | `Advisory / Unsafe Audit` | Schedule + dispatch | `cargo-geiger` may lag toolchain; `continue-on-error` |

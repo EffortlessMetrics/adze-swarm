@@ -17,7 +17,8 @@ directly so an old remote-tracking ref cannot select the source.
 set -euo pipefail
 unset UPDATE_GOLDEN INSTA_FORCE_UPDATE INSTA_FORCE_UPDATE_SNAPSHOTS
 export INSTA_UPDATE=no INSTA_FORCE_PASS=0
-git fetch --no-tags origin refs/heads/main
+ref=refs/heads/main   # or the branch of a replacement candidate, see section 7
+git fetch --no-tags origin "$ref"
 C=$(git rev-parse --verify 'FETCH_HEAD^{commit}')
 T=$(git rev-parse --verify "$C^{tree}")
 git worktree add --detach "../adze-candidate-$C" "$C"
@@ -59,7 +60,7 @@ no broader platform claim (#1137 contract).
 
 | # | Gate row (#853) | Exact command at $C | Platform | Evidence artifact |
 |---|---|---|---|---|
-| A1 | Cheap H admission, actual G qualification and landing, refusal paths | Trace the PR that produced the selected main revision through §7. Check `Rust Small Result` and `Product Proof Result` against their workflow producers and use the refusal tests in A7. | Linux hosted | H, PR test merge, G, M and both result job URLs for each required phase |
+| A1 | Cheap H admission, actual G qualification and landing, refusal paths | Trace the PR that produced the selected main revision through §7. Check `Rust Small Result` and `Product Proof Result` against their workflow producers and use the refusal tests in A7. For a replacement candidate, use the runs in §7. | Linux hosted | H, PR test merge, G, M and both result job URLs for each required phase |
 | A2 | Nonempty selections and terminal outcomes (#995/#998/#1058) | `cargo test --locked -p xtask --test executed_proof --test proof_receipts --test proof_negative_controls --test support_tier_proof_commands -- --nocapture` then `python3 -B scripts/test_support_tier_qualification.py` | Linux+Win | Separate summaries for all four Rust targets and the Python suite, plus selected labels and executed counts from the proof jobs |
 | A3 | Init/build/test and file preservation (#997/#1073/#874) | `just ci-supported` then `cargo test --locked -p adze-cli --test cli_test -- --nocapture` | Linux+Win | Panic ceiling, formatting, strict Clippy, seven core crates, GLR doctests, developer checks and CLI results. The merge group also checks proof receipt targets. |
 | A4 | Invalid input, no prefix parse and one-time fallible conversion | `cargo test --locked -p adze --features pure-rust --test typed_ast_contract --test fallible_transforms -- --nocapture` then `cargo test --locked -p adze --features pure-rust,glr --test engine_convergence_dispatch parser_selection_conversion_failure_runs_exactly_once -- --exact --nocapture` | Linux+Win | Both suites and one exact conversion result |
@@ -560,6 +561,41 @@ Freeze the selected main commit as `C` in §1. A PR adding the later
 packet and receipts has its own head, checks and landing. Its source field
 still identifies `C`. Keep protections and required checks intact.
 #325 remains a separate decision.
+
+### A replacement candidate after main has moved on
+
+If a blocker turns up while `main` already holds other changes, build the
+next candidate from the previous one plus only the fixes:
+
+1. Land each fix on `main` first, through its own PR and the queue.
+2. Create a branch at the previous candidate and add the fixes with
+   `git cherry-pick -x`. Put their changelog lines under 0.10.0.
+3. Compare the branch with the previous candidate. The difference must be
+   the fixes and nothing else.
+4. Freeze the branch tip as `C`, with `ref` in §1 set to that branch.
+5. Repeat every row. Results of the previous candidate don't count.
+
+Start the hosted workflows from the branch, because they test the ref they
+start from. `local-release-receipt.yml` also needs `candidate_sha`. The branch
+never passes the merge queue, so for A1 start `em-ci-routed-rust.yml` and
+`product-proof.yml` on it and record `Rust Small Result` and
+`Product Proof Result` from those runs. Record the queue runs of the fixes as
+well. Also start `ci-policy.yml`, which otherwise runs when `main` changes.
+
+Two checks run only in a queue. Run them at `C`, with the previous candidate
+as the base:
+
+```bash
+set -euo pipefail
+base=PREVIOUS_CANDIDATE_SHA
+event=$(mktemp)
+printf '{"merge_group":{"base_sha":"%s","head_sha":"%s"}}' "$base" "$C" >"$event"
+GITHUB_EVENT_PATH=$event bash scripts/check-proof-receipt-targets.sh
+BASE_SHA=$base EXPECTED_HEAD=$C bash scripts/check-config-edit-journey.sh
+```
+
+Don't move or delete the branch before the release is published. No other ref
+holds the commit.
 
 ## 8. Focused proof for this docs slice
 
