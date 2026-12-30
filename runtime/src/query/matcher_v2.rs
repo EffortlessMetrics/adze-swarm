@@ -115,6 +115,10 @@ trait ViewNode<'s>: Clone + Copy {
     }
     /// Whether this node is extra (skipped while sequencing)
     fn is_extra(self) -> bool;
+    /// Whether this is a token that Tree-sitter leaves out of the tree, for
+    /// example the text of a pattern inside a rule. Such a token stays when it
+    /// has a field, because no other node carries that field.
+    fn is_hidden_token(self) -> bool;
     /// Whether Tree-sitter shows this node to wildcards. Skipped white space
     /// and text that the parser could not read are not shown.
     fn fits_wildcard(self) -> bool;
@@ -191,11 +195,17 @@ fn without_hidden<'s, V: ViewNode<'s>>(siblings: Siblings<'_, V>) -> Option<Vec<
         .rev()
         .filter_map(|index| siblings.child(index))
         .collect();
-    if !pending.iter().any(|child| child.is_hidden()) {
+    if !pending
+        .iter()
+        .any(|child| child.is_hidden() || child.is_hidden_token())
+    {
         return None;
     }
     let mut shown = Vec::new();
     while let Some(child) = pending.pop() {
+        if child.is_hidden_token() {
+            continue;
+        }
         if !child.is_hidden() {
             shown.push(child);
             continue;
@@ -288,6 +298,13 @@ impl<'s> ViewNode<'s> for ParsedView<'s> {
     fn is_hidden(self) -> bool {
         self.visible()
             .is_some_and(|metadata| !metadata.is_visible && !metadata.is_terminal)
+    }
+
+    fn is_hidden_token(self) -> bool {
+        self.field.is_none()
+            && self.visible().is_some_and(|metadata| {
+                !metadata.is_visible && metadata.is_terminal && !metadata.is_extra
+            })
     }
 
     fn with_field(self, field: Option<&'s str>) -> Self {
@@ -403,6 +420,16 @@ impl<'s> ViewNode<'s> for FlatView<'s> {
     fn is_hidden(self) -> bool {
         self.record()
             .is_some_and(|record| self.document.language().hides(record))
+    }
+
+    fn is_hidden_token(self) -> bool {
+        self.field.is_none()
+            && self
+                .record()
+                .is_some_and(|record| !record.flags().is_error() && !record.flags().is_missing())
+            && self
+                .visible()
+                .is_some_and(|kind| !kind.is_visible() && kind.is_terminal() && !kind.is_extra())
     }
 
     fn with_field(self, field: Option<&'s str>) -> Self {
@@ -1667,8 +1694,8 @@ impl<'a> QueryMatcher<'a> {
             }
             // Without metadata nothing tells names from tokens, so nothing matches.
             NodeTest::AnyNamed => node.fits_wildcard() && node.shown_named() == Some(true),
-            NodeTest::Any => node.fits_wildcard(),
-            NodeTest::Token(text) => node.is_token(text),
+            NodeTest::Any => !node.is_hidden_token() && node.fits_wildcard(),
+            NodeTest::Token(text) => !node.is_hidden_token() && node.is_token(text),
             // Its branches are matched instead.
             NodeTest::OneOf(_) => false,
         }
@@ -1688,7 +1715,7 @@ impl<'a> QueryMatcher<'a> {
         let mut found = Vec::new();
         for branch in branches {
             match branch {
-                PatternChild::Token(text) if node.is_token(text) => {
+                PatternChild::Token(text) if !node.is_hidden_token() && node.is_token(text) => {
                     found.push(MatchState::empty());
                 }
                 PatternChild::Field { name, .. } if node.field_name() != Some(name) => {}

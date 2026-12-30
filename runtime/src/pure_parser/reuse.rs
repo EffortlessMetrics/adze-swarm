@@ -572,10 +572,11 @@ fn fits(root: &ParsedNode, piece: &Piece<'_>, entry: &StackEntry, change: &Chang
     let Some(reuse) = new.reuse.as_deref() else {
         return false;
     };
-    // The parent assigned the old node a name or field, or left its own.
-    // When it left its own, a different one here is not ours to resolve.
-    let field =
-        piece.node.field_id != piece.reuse.field_id || reuse.field_id == piece.reuse.field_id;
+    // A parent treats a node with a field of its own differently from one
+    // without.
+    let field = reuse.field_id == piece.reuse.field_id;
+    // The parent gave the old node a name, or left its own. When it left its
+    // own, a different one here is not ours to resolve.
     let alias = piece.node.display_alias != piece.reuse.display_alias
         || reuse.display_alias == piece.reuse.display_alias;
     field

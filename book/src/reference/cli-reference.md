@@ -316,6 +316,10 @@ The command finds the grammar mistakes that stop a Cargo build. It doesn't
 check Rust types and names, such as the type that a `transform` returns. Run
 `cargo build` for those.
 
+A valid grammar can still print a warning such as `true` can never match. The
+command succeeds, but the parser reads that text as something else. See
+[literals that can never match](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/reference/diagnostics-and-recovery.md#literals-that-can-never-match).
+
 For a Rust syntax error, follow the first file, line and column to the source
 that needs fixing. The numbers start at one. When an imported file fails,
 the next line points to the module declaration. For instance, a missing

@@ -33,6 +33,7 @@ fn build_stats_strategy() -> impl Strategy<Value = BuildStats> {
             symbol_count,
             conflict_cells,
             conflicts: Vec::new(),
+            shadowed_literals: Vec::new(),
         },
     )
 }
@@ -271,7 +272,7 @@ proptest! {
         let stats = BuildStats {
             state_count,
             symbol_count,
-            conflict_cells, conflicts: Vec::new()
+            conflict_cells, conflicts: Vec::new(), shadowed_literals: Vec::new()
         };
         prop_assert_eq!(stats.state_count, state_count);
         prop_assert_eq!(stats.symbol_count, symbol_count);

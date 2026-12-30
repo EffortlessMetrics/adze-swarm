@@ -57,6 +57,7 @@ declaration, with a one-based line and character column:
 | `#[adze::leef(...)]` | The attribute is unknown. A name within two edits of a known one is suggested. |
 | A leaf that sets a parameter twice, sets both `transform` and `try_transform`, or is declared twice for one token | Which one to keep or combine. |
 | `#[adze::skip]` without exactly one value | It needs the value for the field, as in `#[adze::skip(false)]`. |
+| Two `#[adze::skip]` attributes on one field, also when one is written as `::adze::skip` or `r#skip` | The second one is a duplicate, or the spelling to change. |
 | A grammar type with generic parameters or lifetimes | Use concrete types. A parameter with a default is accepted. |
 | `#[adze::repeat(nonempty = true)]` or `non_empty = 1` | The only setting is `non_empty`, and it takes `true` or `false`. |
 | `#[adze::delimited(",")]` | The separator must be a field, such as `#[adze::delimited(#[adze::leaf(text = ",")] ())]`. |
@@ -74,6 +75,39 @@ pass it, and `cargo build` reports them.
 A leaf that sets both `text` and `pattern` is accepted, and `pattern` is
 used. A variant that can never finish is also accepted while the root still
 has another form that can.
+
+## Literals that can never match
+
+`build.rs` and `adze check` warn when a pattern always takes the text of a
+literal. The grammar still builds, and the text is read as the pattern
+without an error:
+
+```text
+grammar 'settings': `true` can never match, because `/[a-z]+/` reads the same
+text and comes first. Give the literal a struct of its own, above every type
+that uses the pattern.
+```
+
+When two tokens match the same text, the one that comes first in the grammar
+wins. A keyword struct above every type that uses the identifier comes first:
+
+```rust,ignore
+pub struct True(#[adze::leaf(text = "true")] ());
+
+pub enum Value {
+    True(True),
+    Name(Ident),
+}
+
+pub struct Ident(#[adze::leaf(pattern = "[a-z]+")] String);
+```
+
+A keyword inside an enum variant can come second even if the enum is above
+`Ident`, because a variant that uses `Ident` can place its pattern first.
+
+`build.rs` names the first such literal and counts the others. `adze check`
+lists them all. A literal that can still match somewhere in the grammar is not
+reported, so test a keyword in each place that allows it.
 
 ## Lexer errors during generation
 

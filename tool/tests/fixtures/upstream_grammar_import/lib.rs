@@ -18,6 +18,7 @@ macro_rules! imported {
 
 imported!(features, "/grammar_features/parser_features.rs");
 imported!(tokens, "/grammar_tokens/parser_tokens.rs");
+imported!(helpers, "/grammar_helpers/parser_helpers.rs");
 imported!(json, "/grammar_json/parser_json.rs");
 imported!(joined, "/grammar_joined/parser_joined.rs");
 imported!(readings, "/grammar_readings/parser_readings.rs");
@@ -29,13 +30,16 @@ imported!(go, "/grammar_go/parser_go.rs");
 
 unsafe extern "C" {
     fn tree_sitter_features() -> *const ();
+    fn tree_sitter_helpers() -> *const ();
     fn tree_sitter_readings() -> *const ();
     fn tree_sitter_scanned() -> *const ();
     fn tree_sitter_tokens() -> *const ();
     fn tree_sitter_trivia() -> *const ();
+    fn tree_sitter_wrapped() -> *const ();
 }
 
 const FEATURES: LanguageFn = unsafe { LanguageFn::from_raw(tree_sitter_features) };
+const HELPERS: LanguageFn = unsafe { LanguageFn::from_raw(tree_sitter_helpers) };
 const TOKENS: LanguageFn = unsafe { LanguageFn::from_raw(tree_sitter_tokens) };
 
 fn describe(
@@ -358,6 +362,66 @@ fn queries_see_aliases() {
     assert!(hidden.is_empty(), "{hidden:?}");
 }
 
+/// A list with one element has no helper rule of its own in the document.
+#[test]
+fn a_field_beside_a_list_without_a_field_is_found() {
+    for source in ["open=(;", "open=((;", "open=(((;"] {
+        let document = helpers::parse_document(source).unwrap();
+        let patterns = [
+            "(open mark: \"=\" @m)",
+            "(open mark: _ @m \"(\" @p)",
+            "(open mark: _ @m . \"(\" @p)",
+            "(open mark: _ \"(\"+ @p . \";\" @e)",
+        ];
+        same!(helpers, HELPERS, source);
+        same_captures(&document, HELPERS, source, &patterns);
+    }
+    for source in ["both A ! 1x %", "both A !! 1x %"] {
+        let document = helpers::parse_document(source).unwrap();
+        let patterns = [
+            "(both left: (word) @l)",
+            "(both right: (number) @r)",
+            "(both left: (word) @l right: (number) @r)",
+            // Naming a field keeps the other parts of its hidden rule.
+            "(both left: (word) @l \"!\" @m)",
+            "(both left: (word) @l (number) @n)",
+            "(both \"!\" @m . right: (number) @r . \"%\" @e)",
+        ];
+        same!(helpers, HELPERS, source);
+        same_captures(&document, HELPERS, source, &patterns);
+    }
+}
+
+#[test]
+fn a_field_sees_the_alias_of_a_supertype() {
+    for source in ["as A;", "as (A);"] {
+        let document = helpers::parse_document(source).unwrap();
+        same!(helpers, HELPERS, source);
+        let patterns = ["(cast type: (type) @t)", "(cast type: (_) @t . \";\" @e)"];
+        same_captures(&document, HELPERS, source, &patterns);
+    }
+    let source = "as (A); as B;";
+    let document = helpers::parse_document(source).unwrap();
+    let pattern = "(cast type: (type (word) @w))";
+    same_captures(&document, HELPERS, source, &[pattern]);
+}
+
+/// The text of a pattern without a rule of its own is not a node.
+#[test]
+fn queries_do_not_see_hidden_tokens() {
+    for source in ["raw 1,.", "raw ,1,2,,.", "raw 12 34 ,."] {
+        let document = helpers::parse_document(source).unwrap();
+        same!(helpers, HELPERS, source);
+        let patterns = [
+            "_ @n",
+            "(raw _ @n)",
+            "(raw . \"raw\" . \",\" @c)",
+            "(raw \",\"+ @c . \".\" @e)",
+        ];
+        same_captures(&document, HELPERS, source, &patterns);
+    }
+}
+
 #[test]
 fn json_documents() {
     let language = tree_sitter_json::LANGUAGE;
@@ -507,7 +571,12 @@ fn edit_everywhere(
 
     fn show(node: &ParsedNode, out: &mut Vec<String>, depth: usize) {
         let (start, end) = (node.start_byte(), node.end_byte());
-        out.push(format!("{:depth$}{} {start}..{end}", "", node.kind()));
+        let field = node.field_name().unwrap_or("-");
+        out.push(format!(
+            "{:depth$}{} {field} {start}..{end}",
+            "",
+            node.kind()
+        ));
         for child in node.children() {
             show(child, out, depth + 1);
         }
@@ -542,14 +611,19 @@ fn edit_everywhere(
     }
 }
 
-/// Reusing a node must not lose the hidden rule that an alias brings back.
+/// Neither an alias nor a field of a hidden rule may replace what its only
+/// child has. Reusing a node must not lose that rule either.
 #[test]
-fn an_edit_keeps_an_aliased_hidden_rule() {
-    let old = "one = a (b c) d; two = e; three = f;";
+fn a_hidden_rule_keeps_its_own_alias_and_field() {
+    let old = "one = a (b c) d; two = e: x; three = f;";
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_wrapped) };
+    same!(wrapped, language, old, "a = b : c;");
     edit_everywhere(&wrapped::LANGUAGE, old, &["x", " ", "(z) "], |fresh| {
         if fresh[0] == "0 errors" {
             let keys = fresh.iter().filter(|l| l.trim_start().starts_with("_key "));
             assert_eq!(keys.count(), 3, "{fresh:?}");
+            let count = |field| fresh.iter().filter(|l| l.contains(field)).count();
+            assert_eq!(count(" note "), count(" text "), "{fresh:?}");
         }
     });
 }

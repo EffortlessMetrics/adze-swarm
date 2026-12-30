@@ -224,3 +224,24 @@ fn the_last_tied_reduction_still_ranks_the_shift() {
         "{conflicts:?}"
     );
 }
+
+/// `s = | "a"`. Each rule holds one symbol, but only the second pops one.
+#[test]
+fn a_token_does_not_share_the_reduction_of_an_empty_alternative() {
+    let builder = GrammarBuilder::new("optional_token")
+        .token("a", "a")
+        .rule("s", vec![])
+        .rule("s", vec!["a"])
+        .start("s");
+    let grammar = numbered(builder.build());
+    let table = build(&grammar, &StepPrecedences::default());
+    let forest = Driver::new(&table)
+        .parse_tokens([(1, 0, 1)])
+        .expect("a single token is valid");
+    let view = forest.view();
+    let [root] = *view.roots() else {
+        panic!("one tree expected");
+    };
+    assert_eq!((view.span(root).start, view.span(root).end), (0, 1));
+    assert_eq!(view.best_children(root).len(), 1);
+}

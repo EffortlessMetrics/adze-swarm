@@ -4,6 +4,8 @@
 //! several alternatives is matched to exactly one of them by the selected
 //! children's identities; a node matching none, or more than one, is reported
 //! as `Incomplete` instead of borrowing another alternative's targets.
+#[cfg(feature = "query")]
+use super::AdzeEdge;
 use super::{AdzeDocument, AdzeNode, NodeId, ParseOutcome};
 use crate::generated_schema::GeneratedFieldProjectionV1;
 use adze_tablegen::field_projection::{
@@ -530,6 +532,7 @@ impl AdzeDocument {
             // once, including when every requested occurrence is absent.
             let first = slots.partition_point(|slot| slot.child < child);
             let mut replaced = false;
+            let mut targets = Vec::new();
             for slot in slots
                 .get(first..)
                 .ok_or(())?
@@ -538,9 +541,19 @@ impl AdzeDocument {
                 .filter(|slot| requested(&slot.name))
             {
                 replaced = true;
-                let (name, targets) = fields.get_key_value(&slot.name).ok_or(())?;
-                let occurrences = targets.get(slot.occurrences.clone()).ok_or(())?;
-                sequence.extend(occurrences.iter().map(|&id| view(id, Some(name.as_str()))));
+                let (name, all) = fields.get_key_value(&slot.name).ok_or(())?;
+                let occurrences = all.get(slot.occurrences.clone()).ok_or(())?;
+                targets.extend(occurrences.iter().map(|&id| (id, name.as_str())));
+            }
+            if replaced {
+                match self.hidden_siblings(edge, &targets, projection.positional) {
+                    Some(nodes) => {
+                        sequence.extend(nodes.into_iter().map(|(id, name)| view(id, name)));
+                    }
+                    None => {
+                        sequence.extend(targets.iter().map(|&(id, name)| view(id, Some(name))));
+                    }
+                }
             }
             if !replaced {
                 // Revision 1 establishes positions without certifying any
@@ -555,6 +568,47 @@ impl AdzeDocument {
             }
         }
         Ok(Some(sequence))
+    }
+
+    /// The nodes that stand in the place of a hidden helper, with the verified
+    /// `targets` under their fields. The helper can also hold parts that no
+    /// requested field covers, such as an operator between two operands.
+    /// `None` when `helper` is not hidden or a target lies elsewhere.
+    #[cfg(feature = "query")]
+    fn hidden_siblings<'a>(
+        &'a self,
+        helper: AdzeEdge<'a>,
+        targets: &[(NodeId, &'a str)],
+        positional: bool,
+    ) -> Option<Vec<(NodeId, Option<&'a str>)>> {
+        let label = |edge: &AdzeEdge<'a>| edge.field_name().filter(|_| !positional);
+        let root = helper.child()?;
+        // Another carrier, such as that of an absent optional field, has no
+        // parts to show beside the targets.
+        if !self.language().hides(root.record()) {
+            return None;
+        }
+        let mut nodes = Vec::new();
+        let mut found = 0;
+        let mut pending = vec![(root, label(&helper))];
+        while let Some((node, outer)) = pending.pop() {
+            let target = targets.iter().find(|(id, _)| *id == node.node_id());
+            if let Some((id, name)) = target {
+                found += 1;
+                nodes.push((*id, Some(*name)));
+            } else if self.language().hides(node.record()) {
+                let first = pending.len();
+                for edge in node.child_edges() {
+                    let child = edge.child()?;
+                    let outer = outer.filter(|_| !child.is_extra());
+                    pending.push((child, label(&edge).or(outer)));
+                }
+                pending.get_mut(first..)?.reverse();
+            } else {
+                nodes.push((node.node_id(), outer));
+            }
+        }
+        (found == targets.len()).then_some(nodes)
     }
 
     /// Strictly validate fields on one owner using the producer's shared projection.
@@ -643,6 +697,7 @@ fn check_node(
 }
 
 struct Programs<'a> {
+    language: &'a super::LanguageMetadata,
     owners: BTreeMap<adze_ir::SymbolId, &'a OwnerProjection>,
     // Empty sets represent a declared but unproved transition.
     hidden: BTreeMap<adze_ir::SymbolId, BTreeSet<adze_ir::SymbolId>>,
@@ -651,8 +706,9 @@ struct Programs<'a> {
 }
 
 impl<'a> Programs<'a> {
-    fn new(owners: &'a [OwnerProjection], document: &AdzeDocument, source: FieldSource) -> Self {
+    fn new(owners: &'a [OwnerProjection], document: &'a AdzeDocument, source: FieldSource) -> Self {
         let mut programs = Self {
+            language: document.language(),
             owners: owners.iter().map(|owner| (owner.owner, owner)).collect(),
             hidden: BTreeMap::new(),
             nominal: BTreeMap::new(),
@@ -781,6 +837,33 @@ impl<'a> Programs<'a> {
                 }))
     }
 
+    /// Whether `actual` can stand for a declared field target. The target can
+    /// be a hidden rule whose only child the native parser left in its place.
+    /// A supertype follows its declared subtypes alone, because typed handles
+    /// promise one of them.
+    fn holds(&self, target: adze_ir::SymbolId, actual: adze_ir::SymbolId) -> bool {
+        self.matches(target, actual)
+            || (self
+                .language
+                .symbol(target)
+                .is_some_and(|kind| !kind.is_supertype())
+                && self.elides(target, actual))
+    }
+
+    /// See [`hidden_unary_holds`].
+    fn elides(&self, helper: adze_ir::SymbolId, actual: adze_ir::SymbolId) -> bool {
+        hidden_unary_holds(self.language, helper, actual, |id| {
+            let rules = self.owners.get(&id).map(|owner| &owner.alternatives);
+            rules
+                .into_iter()
+                .flatten()
+                .filter_map(|rule| match rule.rhs.as_slice() {
+                    [symbol] if rule.fields.is_empty() => Some(*symbol),
+                    _ => None,
+                })
+        })
+    }
+
     fn matches(&self, expected: adze_ir::SymbolId, actual: adze_ir::SymbolId) -> bool {
         expected == actual
             || self
@@ -828,7 +911,7 @@ fn direct_bindings_match(
         && rule.fields.iter().all(|field| {
             children.get(field.position).is_some_and(|child| {
                 child.field_name() == Some(field.name.as_str())
-                    && programs.matches(field.target, child.grammar_id())
+                    && programs.holds(field.target, child.grammar_id())
             })
         })
 }
@@ -838,7 +921,7 @@ fn direct_bindings_match(
 /// Match each position against the recorded alternative. A hidden supertype
 /// can be replaced by its proven concrete child, including inside the
 /// single explicitly recorded transparent wrapper. With `elided`, a slot without
-/// a field also accepts the symbol inside its optional helper.
+/// a field also accepts the only symbol inside its hidden helper.
 fn alternative_matches(
     alternative: &OwnerAlternative,
     children: &[AdzeNode<'_>],
@@ -855,11 +938,12 @@ fn alternative_matches(
                 programs.matches(*expected, child.grammar_id())
                     || alternative.fields.iter().any(|field| {
                         field.position == position
-                            && programs.matches(field.target, child.grammar_id())
-                            && (field
-                                .optional
-                                .as_ref()
-                                .is_some_and(|optional| optional.helper == *expected)
+                            && programs.holds(field.target, child.grammar_id())
+                            && (field.target == *expected
+                                || field
+                                    .optional
+                                    .as_ref()
+                                    .is_some_and(|optional| optional.helper == *expected)
                                 || field.transparent.as_ref().is_some_and(|transparent| {
                                     transparent.helper == *expected
                                         && transparent.position == 0
@@ -872,31 +956,36 @@ fn alternative_matches(
                             .fields
                             .iter()
                             .all(|field| field.position != position)
-                        && optional_helper_holds(programs, *expected, child.grammar_id()))
+                        && programs.elides(*expected, child.grammar_id()))
             })
 }
 
-/// Whether `helper` is declared as either empty or exactly `actual`.
-fn optional_helper_holds(
-    programs: &Programs<'_>,
+/// Whether the native parser can leave `actual` in place of `helper`.
+///
+/// It drops the node of a hidden rule that has a single child, for example
+/// that of a list with one element. Follow only declared alternatives with one
+/// symbol and no field, through any number of hidden rules.
+pub(super) fn hidden_unary_holds<I: IntoIterator<Item = adze_ir::SymbolId>>(
+    language: &super::LanguageMetadata,
     helper: adze_ir::SymbolId,
     actual: adze_ir::SymbolId,
+    single_symbols: impl Fn(adze_ir::SymbolId) -> I,
 ) -> bool {
-    let Some([first, second]) = programs
-        .owners
-        .get(&helper)
-        .map(|owner| owner.alternatives.as_slice())
-    else {
-        return false;
-    };
-    [(first, second), (second, first)]
-        .into_iter()
-        .any(|(present, empty)| {
-            present.rhs == [actual]
-                && empty.rhs.is_empty()
-                && present.fields.is_empty()
-                && empty.fields.is_empty()
-        })
+    let mut seen = BTreeSet::new();
+    let mut pending = vec![helper];
+    while let Some(id) = pending.pop() {
+        let hidden = language.symbol(id).is_some_and(|kind| !kind.is_visible());
+        if !hidden || !seen.insert(id) {
+            continue;
+        }
+        for symbol in single_symbols(id) {
+            if symbol == actual {
+                return true;
+            }
+            pending.push(symbol);
+        }
+    }
+    false
 }
 
 /// Select the single alternative matching the selected children.
@@ -910,7 +999,7 @@ fn alternative_for<'projection, 'doc>(
     source: FieldSource,
 ) -> Option<&'projection OwnerAlternative> {
     // An alternative that names these exact children wins over one that only
-    // reaches them through an omitted optional helper.
+    // reaches them through an omitted hidden helper.
     let elided = !owner
         .alternatives
         .iter()
@@ -1144,7 +1233,7 @@ fn project_owner(
                     // Left-recursion-transformed loop: `loop -> item loop`.
                     [item, tail]
                         if tail.grammar_id() == repeat.helper
-                            && programs.matches(field.target, item.grammar_id()) =>
+                            && programs.holds(field.target, item.grammar_id()) =>
                     {
                         work.push(Work::Visit(tail.node_id()));
                         work.push(Work::Emit(item.node_id()));
@@ -1152,7 +1241,7 @@ fn project_owner(
                     // Untransformed loop: `helper -> helper item`.
                     [inner, item]
                         if inner.grammar_id() == repeat.helper
-                            && programs.matches(field.target, item.grammar_id()) =>
+                            && programs.holds(field.target, item.grammar_id()) =>
                     {
                         work.push(Work::Emit(item.node_id()));
                         work.push(Work::Visit(inner.node_id()));
@@ -1165,7 +1254,7 @@ fn project_owner(
                     // `OneOrMore` base: a single item with no empty
                     // occurrence. `ZeroOrMore` carriers only produce empty
                     // or recursive nodes from their admitted alternatives.
-                    [item] if programs.matches(field.target, item.grammar_id()) => {
+                    [item] if programs.holds(field.target, item.grammar_id()) => {
                         targets.push(item.node_id());
                     }
                     _ => return Err(incomplete()),
@@ -1176,12 +1265,12 @@ fn project_owner(
                 let selected_children = rhs_children(*selected, source).ok_or_else(incomplete)?;
                 match selected_children.as_slice() {
                     [] => {}
-                    [child] if programs.matches(field.target, child.grammar_id()) => {
+                    [child] if programs.holds(field.target, child.grammar_id()) => {
                         targets.push(child.node_id())
                     }
                     _ => return Err(incomplete()),
                 }
-            } else if programs.matches(field.target, selected.grammar_id()) {
+            } else if programs.holds(field.target, selected.grammar_id()) {
                 targets.push(selected.node_id());
             } else {
                 return Err(incomplete());
@@ -1198,7 +1287,7 @@ fn project_owner(
                         .iter()
                         .zip(&helper.rhs)
                         .any(|(child, expected)| {
-                            !programs.matches(*expected, child.grammar_id())
+                            !programs.holds(*expected, child.grammar_id())
                                 || child.is_error()
                                 || child.is_missing()
                         })
@@ -1220,18 +1309,18 @@ fn project_owner(
                 } else {
                     selected.field_name().is_none() && inner.field_name() == name
                 };
-                if !binding_matches || !programs.matches(field.target, inner.grammar_id()) {
+                if !binding_matches || !programs.holds(field.target, inner.grammar_id()) {
                     return Err(incomplete());
                 }
                 targets.push(inner.node_id());
-            } else if programs.matches(field.target, selected.grammar_id())
+            } else if programs.holds(field.target, selected.grammar_id())
                 && selected.field_name() == direct_certified.then_some(field.name.as_str())
             {
                 targets.push(selected.node_id());
             } else {
                 return Err(incomplete());
             }
-        } else if programs.matches(field.target, selected.grammar_id())
+        } else if programs.holds(field.target, selected.grammar_id())
             && (!direct_certified || selected.field_name() == Some(field.name.as_str()))
         {
             targets.push(selected.node_id());
@@ -1241,7 +1330,9 @@ fn project_owner(
         if let Some(allowed) = programs.hidden.get(&field.target) {
             for id in targets.iter_mut().skip(first) {
                 let target = document.tree().node(*id).ok_or_else(incomplete)?;
-                if target.grammar_id() == field.target {
+                if target.record().alias_symbol_id().is_some() {
+                    // The tree shows this rule under the name of its alias.
+                } else if target.grammar_id() == field.target {
                     let children = rhs_children(target, source).ok_or_else(incomplete)?;
                     let [concrete] = children.as_slice() else {
                         return Err(incomplete());
@@ -1331,7 +1422,7 @@ fn validate_observed_fields(
             if !fact
                 .target_kinds
                 .iter()
-                .any(|target| programs.matches(*target, actual))
+                .any(|target| programs.holds(*target, actual))
             {
                 return Err(FieldProjectionError::WrongTarget {
                     node,

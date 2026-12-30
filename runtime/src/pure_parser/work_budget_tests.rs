@@ -504,14 +504,18 @@ fn test_selected_rule_keeps_its_observed_fields_before_unary_elision() {
                 2,
                 0..2,
                 false,
-                vec![(1, 0..1, None), (1, 1..2, Some(1))]
+                vec![(1, 0..1, None), (2, 1..2, Some(1))]
             ),
         ]
     );
+    // The hidden node carries `tail`, so that its child can keep `atom`.
     let root = result.root.unwrap();
     assert_eq!(root.children.len(), 2);
-    assert_eq!(root.children[1].symbol, 1);
-    assert_eq!(root.children[1].field_id, Some(1));
+    let hidden = &root.children[1];
+    assert_eq!((hidden.symbol, hidden.field_name()), (2, Some("tail")));
+    assert_eq!(hidden.children.len(), 1);
+    let atom = &hidden.children[0];
+    assert_eq!((atom.symbol, atom.field_name()), (1, Some("atom")));
 }
 
 #[test]
