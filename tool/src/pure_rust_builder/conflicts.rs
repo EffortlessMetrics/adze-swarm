@@ -1,6 +1,7 @@
 //! Name the rules and tokens behind each conflict in a parse table.
 
-use adze_glr_core::{Action, ParseTable, StateId, conflict_inspection::effective_actions};
+use super::kernels::Kernels;
+use adze_glr_core::{Action, ParseTable, conflict_inspection::effective_actions};
 use adze_ir::{Grammar, PrecedenceKind, Rule, RuleId, Symbol, SymbolId, TokenPattern};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
@@ -52,12 +53,20 @@ pub(super) struct Clash {
     continuing: BTreeSet<RuleId>,
 }
 
+/// Whether a cell offers no choice. Nearly every cell has one action or none.
+pub(super) fn decided(cell: &[Action]) -> bool {
+    cell.len() < 2 && !matches!(cell.first(), Some(Action::Fork(_)))
+}
+
 pub(super) fn find(grammar: &Grammar, table: &ParseTable) -> Vec<Clash> {
     let end = table.symbol_to_index.get(&table.eof_symbol).copied();
     let mut kernels = None;
     let mut found = Vec::new();
     for (state, row) in table.action_table.iter().enumerate() {
         for (column, cell) in row.iter().enumerate() {
+            if decided(cell) {
+                continue;
+            }
             let actions = effective_actions(cell);
             let (true, Some(&token)) = (actions.len() > 1, table.index_to_symbol.get(column))
             else {
@@ -309,137 +318,6 @@ pub(super) fn token_text(grammar: &Grammar, id: SymbolId) -> String {
         Some(TokenPattern::String(text)) => format!("`{text}`"),
         Some(TokenPattern::Regex(pattern)) => format!("`/{pattern}/`"),
         None => format!("`{}`", external_name(grammar, id)),
-    }
-}
-
-/// The rules in progress in each state.
-///
-/// A parse table does not keep its item sets. Every path into a state reads
-/// the same symbols of the same rules, so one path is enough to restore them.
-struct Kernels<'a> {
-    rules: BTreeMap<RuleId, &'a Rule>,
-    by_symbol: BTreeMap<SymbolId, Vec<RuleId>>,
-    states: Vec<BTreeSet<(RuleId, usize)>>,
-}
-
-impl<'a> Kernels<'a> {
-    fn new(grammar: &'a Grammar, table: &ParseTable) -> Self {
-        let rules: BTreeMap<RuleId, &Rule> = grammar.all_rules_with_ids().collect();
-        let mut by_symbol: BTreeMap<SymbolId, Vec<RuleId>> = BTreeMap::new();
-        for (id, rule) in &rules {
-            by_symbol.entry(rule.lhs).or_default().push(*id);
-        }
-        let mut states = vec![BTreeSet::new(); table.action_table.len()];
-        let initial = usize::from(table.initial_state.0);
-        if let Some(kernel) = states.get_mut(initial) {
-            let start = by_symbol.get(&table.start_symbol).into_iter().flatten();
-            kernel.extend(start.map(|&rule| (rule, 0)));
-        }
-        let mut pending = VecDeque::from([initial]);
-        while let Some(state) = pending.pop_front() {
-            let Some(kernel) = states.get(state) else {
-                continue;
-            };
-            let mut advanced: BTreeMap<&Symbol, BTreeSet<(RuleId, usize)>> = BTreeMap::new();
-            let mut opened = BTreeSet::new();
-            let mut items: Vec<_> = kernel.iter().copied().collect();
-            while let Some((id, dot)) = items.pop() {
-                let Some(next) = rules.get(&id).and_then(|rule| rule.rhs.get(dot)) else {
-                    continue;
-                };
-                advanced.entry(next).or_default().insert((id, dot + 1));
-                if let Symbol::NonTerminal(symbol) = next
-                    && opened.insert(*symbol)
-                {
-                    let starts = by_symbol.get(symbol).into_iter().flatten();
-                    items.extend(starts.map(|&rule| (rule, 0)));
-                }
-            }
-            for (symbol, kernel) in advanced {
-                for target in targets(table, state, symbol) {
-                    if let Some(slot) = states.get_mut(usize::from(target.0))
-                        && slot.is_empty()
-                    {
-                        slot.clone_from(&kernel);
-                        pending.push_back(usize::from(target.0));
-                    }
-                }
-            }
-        }
-        Self {
-            rules,
-            by_symbol,
-            states,
-        }
-    }
-
-    /// Rules in progress in `state` that shift `token` next.
-    fn continuing(&self, state: usize, token: SymbolId) -> BTreeSet<RuleId> {
-        let mut found = BTreeSet::new();
-        let mut seen = BTreeSet::new();
-        let mut pending: Vec<_> = self.states.get(state).into_iter().flatten().collect();
-        let mut opened: Vec<(RuleId, usize)> = Vec::new();
-        loop {
-            let next = pending.pop().copied().or_else(|| opened.pop());
-            let Some((id, dot)) = next else { return found };
-            let Some(rule) = self.rules.get(&id) else {
-                continue;
-            };
-            let Some(symbol) = rule.rhs.get(dot) else {
-                continue;
-            };
-            if !seen.insert((id, dot)) || !self.shifts(symbol, token) {
-                continue;
-            }
-            // Before the first token only the start rule is in progress. If
-            // it stands for another rule, the choice is between that rule's
-            // alternatives.
-            match (dot, rule.rhs.as_slice()) {
-                (0, [Symbol::NonTerminal(target)]) => {
-                    let rules = self.by_symbol.get(target).into_iter().flatten();
-                    opened.extend(rules.map(|&rule| (rule, 0)));
-                }
-                _ => {
-                    found.insert(id);
-                }
-            }
-        }
-    }
-
-    /// Whether `token` can be shifted at the start of `symbol`. An empty rule
-    /// in front of the token must be reduced first, so it doesn't count.
-    fn shifts(&self, symbol: &Symbol, token: SymbolId) -> bool {
-        let mut seen = BTreeSet::new();
-        let mut pending = vec![symbol];
-        while let Some(symbol) = pending.pop() {
-            match symbol {
-                Symbol::Terminal(id) | Symbol::External(id) if *id == token => return true,
-                Symbol::NonTerminal(id) if seen.insert(*id) => {
-                    let rules = self.by_symbol.get(id).into_iter().flatten();
-                    let rules = rules.filter_map(|rule| self.rules.get(rule));
-                    pending.extend(rules.filter_map(|rule| rule.rhs.first()));
-                }
-                _ => {}
-            }
-        }
-        false
-    }
-}
-
-fn targets(table: &ParseTable, state: usize, symbol: &Symbol) -> Vec<StateId> {
-    let Ok(state) = u16::try_from(state).map(StateId) else {
-        return Vec::new();
-    };
-    match symbol {
-        Symbol::NonTerminal(id) => table.goto(state, *id).into_iter().collect(),
-        Symbol::Terminal(id) | Symbol::External(id) => effective_actions(table.actions(state, *id))
-            .into_iter()
-            .filter_map(|action| match action {
-                Action::Shift(target) => Some(target),
-                _ => None,
-            })
-            .collect(),
-        _ => Vec::new(),
     }
 }
 
