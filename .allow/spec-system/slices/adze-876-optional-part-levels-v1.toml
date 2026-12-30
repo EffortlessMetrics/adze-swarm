@@ -4,8 +4,8 @@ generation = 1
 source_issue = "issue:876"
 design_reference = "ADZE-SPEC-0012#shared-operator-precedence"
 change_class = "behavior_change"
-claim_boundary = "The generated rule of an optional or repeated part takes part in a conflict with the declared level of the rule around it, so the level gives one grouping whether or not the part is present."
-non_goals = ["No change to how declared levels compare, to imported grammar.js levels, or to a choice between leaving a part out and reading it. No support tier change."]
+claim_boundary = "The generated rule of an optional or repeated part takes part in a conflict with the declared level of the rule around it, so the level gives one grouping whether or not the part is present. A prec_right rule keeps its own optional or repeated ending with its inner use."
+non_goals = ["No change to how declared levels compare, to imported grammar.js levels, or to a rule with prec_left or prec that can end or read its own part. No support tier change."]
 return_conditions = ["Rerun the generated consumer and the random comparison when conflict resolution or the naming of generated rules changes."]
 owned_seams = [
     ".allow/spec-system/slices/adze-876-optional-part-levels-v1.toml",

@@ -48,11 +48,7 @@ mod levels_beside_an_optional_operand {
     pub enum Expr {
         Name(#[adze::leaf(pattern = "[a-z]", transform = |v| v.to_string())] String),
         #[adze::prec_left(5)]
-        Range(
-            Box<Expr>,
-            #[adze::leaf(text = "..")] (),
-            Option<Box<Expr>>,
-        ),
+        Range(Box<Expr>, #[adze::leaf(text = "..")] (), Option<Box<Expr>>),
         #[adze::prec_left(2)]
         Add(Box<Expr>, #[adze::leaf(text = "+")] (), Box<Expr>),
         #[adze::prec_left(6)]
@@ -87,6 +83,61 @@ mod levels_beside_an_optional_operand {
     }
 }
 
+#[adze::grammar("levels_beside_an_optional_ending")]
+mod levels_beside_an_optional_ending {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub enum Expr {
+        Name(#[adze::leaf(pattern = "[a-z]", transform = |v| v.to_string())] String),
+        Group(
+            #[adze::leaf(text = "(")] (),
+            Box<Expr>,
+            #[adze::leaf(text = ")")] (),
+        ),
+        #[adze::prec_left(5)]
+        Call(
+            Box<Expr>,
+            #[adze::leaf(text = "(")] (),
+            Box<Expr>,
+            #[adze::leaf(text = ")")] (),
+        ),
+        #[adze::prec_right(1)]
+        If(
+            #[adze::leaf(text = "IF")] (),
+            Box<Expr>,
+            #[adze::leaf(text = "THEN")] (),
+            Box<Expr>,
+            Option<Else>,
+        ),
+        #[adze::prec_right(1)]
+        Return(#[adze::leaf(text = "RETURN")] (), Option<Box<Expr>>),
+    }
+
+    #[adze::prec_right(1)]
+    #[derive(Debug, PartialEq)]
+    pub struct Else(#[adze::leaf(text = "ELSE")] (), Box<Expr>);
+
+    #[adze::extra]
+    struct Space {
+        #[adze::leaf(pattern = " ")]
+        _space: (),
+    }
+
+    pub fn show(expr: &Expr) -> String {
+        match expr {
+            Expr::Name(name) => name.clone(),
+            Expr::Group((), a, ()) => show(a),
+            Expr::Call(a, (), b, ()) => format!("{}({})", show(a), show(b)),
+            Expr::If((), a, (), b, None) => format!("[IF {} THEN {}]", show(a), show(b)),
+            Expr::If((), a, (), b, Some(Else((), c))) => {
+                format!("[IF {} THEN {} ELSE {}]", show(a), show(b), show(c))
+            }
+            Expr::Return((), None) => "[RETURN]".into(),
+            Expr::Return((), Some(a)) => format!("[RETURN {}]", show(a)),
+        }
+    }
+}
+
 mod level_tests {
     #[test]
     fn a_level_counts_where_an_optional_word_is_left_out() {
@@ -115,6 +166,27 @@ mod level_tests {
             ("RETURN", "(RETURN )"),
             ("RETURN a[b]", "(RETURN (a[b]))"),
             ("RETURN a + b..", "(RETURN (a + (b..)))"),
+        ] {
+            assert_eq!(show(&parse(source).unwrap()), expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn prec_right_keeps_an_optional_ending_with_the_inner_rule() {
+        use super::levels_beside_an_optional_ending::{parse, show};
+        for (source, expected) in [
+            (
+                "IF a THEN IF b THEN c ELSE d",
+                "[IF a THEN [IF b THEN c ELSE d]]",
+            ),
+            (
+                "IF a THEN IF b THEN c ELSE d ELSE e",
+                "[IF a THEN [IF b THEN c ELSE d] ELSE e]",
+            ),
+            ("RETURN (a)", "[RETURN a]"),
+            ("RETURN RETURN (a)", "[RETURN [RETURN a]]"),
+            ("RETURN a(b)", "[RETURN a(b)]"),
+            ("(RETURN)(a)", "[RETURN](a)"),
         ] {
             assert_eq!(show(&parse(source).unwrap()), expected, "{source}");
         }

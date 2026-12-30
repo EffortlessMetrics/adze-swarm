@@ -89,7 +89,8 @@ impl<'a> OptionalLevels<'a> {
         let reduced = self.rules.get(id)?;
         let empty = matches!(reduced.rhs.as_slice(), [] | [Symbol::Epsilon]);
         let mut part = reduced.lhs;
-        loop {
+        // Hidden rules that a grammar author wrote can form a cycle.
+        for _ in 0..=self.parents.len() {
             let &(parent, after) = self.parents.get(&part)?;
             // Another element of a list, not the end of it.
             let mut recursions = self.rules.alternatives(part)?.iter().filter_map(|rule| {
@@ -132,6 +133,21 @@ impl<'a> OptionalLevels<'a> {
                 leaves_out: empty,
             });
         }
+        None
+    }
+
+    /// The rule with a level around `rule`, if expansion added `rule`.
+    pub(super) fn owner(&self, rule: RuleId) -> Option<RuleId> {
+        self.prec.level(rule).is_none().then_some(())?;
+        let mut owner = rule;
+        // Hidden rules that a grammar author wrote can form a cycle.
+        for _ in 0..=self.parents.len() {
+            owner = self.parents.get(&self.rules.get(owner)?.lhs)?.0;
+            if self.prec.level(owner).is_some() {
+                return Some(owner);
+            }
+        }
+        None
     }
 
     fn starts(&self, rest: &[Symbol], token: SymbolId) -> (bool, bool) {

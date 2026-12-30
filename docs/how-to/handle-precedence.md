@@ -37,6 +37,10 @@ the token is inside a separate type, such as `Call(Box<Expr>, Arguments)` or
 the `Option<()>` for `not` in `a not in b`, does not change the level of the
 rule around it.
 
+A rule that ends with an optional or repeated part can compete with itself, as
+in `if a then if b then c else d`. `prec_right` keeps the `else` with the inner
+`if`. With `prec_left` or `prec` the choice stays open.
+
 Put the attribute on the rule that holds the operands, not on the operator.
 All operators in one `SumOperator` enum share the level of `Sum`. If `*` must
 bind before `+`, give it its own variant, such as `Product`, with a higher

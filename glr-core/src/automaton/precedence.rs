@@ -128,14 +128,24 @@ pub(super) fn enclosing(
 #[derive(Default)]
 pub(super) struct Continuing {
     ranked: BTreeSet<RuleId>,
+    /// Some of them go on by reducing an optional part.
+    by_reduction: bool,
+    /// Those that go on with one of their optional or repeated parts.
+    by_part: BTreeSet<RuleId>,
 }
 
 impl Continuing {
     pub(super) fn extend(&mut self, rules: impl IntoIterator<Item = RuleId>) {
         self.ranked.extend(rules);
+        self.by_reduction = true;
     }
 
-    pub(super) fn shift(&mut self, shift: ShiftItems<'_>) {
+    /// `owner` gives the written rule around a rule that expansion added.
+    pub(super) fn shift(
+        &mut self,
+        shift: ShiftItems<'_>,
+        owner: impl Fn(RuleId) -> Option<RuleId>,
+    ) {
         // Only kernel items in the destination actually shifted this terminal.
         // A prefix '-' must not lend its stronger precedence to an infix '-'.
         for &((rule_id, position), _) in shift.shifted {
@@ -150,10 +160,15 @@ impl Continuing {
             } else {
                 BTreeSet::new()
             };
-            if around.is_empty() {
-                self.ranked.insert(rule_id);
+            let rules = if around.is_empty() {
+                BTreeSet::from([rule_id])
             } else {
-                self.ranked.extend(around);
+                around
+            };
+            for rule in rules {
+                let owner = owner(rule);
+                self.by_part.extend(owner);
+                self.ranked.insert(owner.unwrap_or(rule));
             }
         }
     }
@@ -161,33 +176,60 @@ impl Continuing {
 
 /// Choose between ending `ending` and going on with `continuing`.
 ///
-/// Only declared levels count. `except` is a rule that ends by leaving out the
-/// part that it could also go on with. Its level cannot rank that choice.
+/// Only declared levels count. A rule can also compete with itself: `ending`
+/// ends without a part, or without more of it (`leaves_out`), and an outer use
+/// of the same rule would take that part. Only `prec_right` decides there. It
+/// keeps the part with the inner rule, like the `else` after two `if`s.
 pub(super) fn decide_with_precedence(
     ending: RuleId,
     prec: &PrecTables,
     continuing: &Continuing,
-    except: Option<RuleId>,
+    leaves_out: bool,
 ) -> PrecDecision {
     let Some(rulep) = prec.rule_prec.get(usize::from(ending.0)) else {
         return PrecDecision::NoInfo;
     };
 
+    // The inner rule keeps its own part if it is `prec_right`. Otherwise the
+    // level cannot rank that choice.
+    let itself =
+        (leaves_out || continuing.by_part.contains(&ending)) && continuing.ranked.contains(&ending);
+    let right = matches!(rulep.assoc, Assoc::Right);
+
     // Preserve the usual highest level when several such rules are viable.
     let mut declared = None;
+    let mut lowest = None;
     let mut unranked = false;
     for rule in &continuing.ranked {
-        if Some(*rule) == except {
+        if itself && !right && *rule == ending {
             continue;
         }
         match prec.level(*rule) {
-            Some(level) => declared = declared.max(Some(level)),
+            Some(level) => {
+                declared = declared.max(Some(level));
+                lowest = Some(lowest.map_or(level, |lowest: i16| lowest.min(level)));
+            }
             None => unranked = true,
         }
     }
     let (Some(shift), Some(reduce)) = (declared, rulep.prec) else {
         return PrecDecision::NoInfo;
     };
+
+    // The level of one rule must not take the token from another one that
+    // needs an optional part to end here. Keep the choice open if they
+    // disagree. Against a tie alone, the weaker rule lets `ending` end.
+    let weaker = lowest.is_some_and(|lowest| lowest < reduce);
+    if weaker && itself {
+        return PrecDecision::NoInfo;
+    }
+    if weaker && continuing.by_reduction && shift >= reduce {
+        return if shift > reduce {
+            PrecDecision::NoInfo
+        } else {
+            PrecDecision::PreferReduce
+        };
+    }
 
     use core::cmp::Ordering::*;
     match (shift.cmp(&reduce), rulep.assoc) {
@@ -297,23 +339,80 @@ mod tests {
         let prec = tables_for_decision(vec![(1, Assoc::Right), (0, Assoc::None)]);
         // The last rule is outside the table.
         for rule in [0, 1, 5].map(RuleId) {
-            let decision = decide_with_precedence(rule, &prec, &Continuing::default(), None);
+            let decision = decide_with_precedence(rule, &prec, &Continuing::default(), false);
             assert_eq!(decision, PrecDecision::NoInfo);
         }
     }
 
     #[test]
-    fn a_rule_that_leaves_a_part_out_is_not_ranked_against_itself() {
-        let prec = tables_for_decision(vec![(1, Assoc::Left), (2, Assoc::Left)]);
-        let mut itself = Continuing::default();
-        itself.extend([RuleId(0)]);
-        let decide = |continuing: &Continuing, except| {
-            decide_with_precedence(RuleId(0), &prec, continuing, except)
+    fn only_prec_right_ranks_a_rule_against_its_own_part() {
+        for (assoc, own_part) in [
+            (Assoc::Left, PrecDecision::NoInfo),
+            (Assoc::None, PrecDecision::NoInfo),
+            (Assoc::Right, PrecDecision::PreferShift),
+        ] {
+            let prec = tables_for_decision(vec![(1, assoc), (2, Assoc::Left)]);
+            let decide = |continuing: &Continuing, leaves_out| {
+                decide_with_precedence(RuleId(0), &prec, continuing, leaves_out)
+            };
+            let mut itself = Continuing::default();
+            itself.extend([RuleId(0)]);
+            assert_ne!(decide(&itself, false), PrecDecision::NoInfo);
+            assert_eq!(decide(&itself, true), own_part);
+            itself.by_part.insert(RuleId(0));
+            assert_eq!(decide(&itself, false), own_part);
+            itself.extend([RuleId(1)]);
+            assert_eq!(decide(&itself, true), PrecDecision::PreferShift);
+        }
+    }
+
+    /// Rules at levels 1, 2 and 3. The one at level 2 ends, and `rules` go on.
+    fn ending_at_two(rules: &[u16], by_reduction: bool, leaves_out: bool) -> PrecDecision {
+        let prec = tables_for_decision(vec![
+            (1, Assoc::Left),
+            (2, Assoc::Left),
+            (3, Assoc::Left),
+            (2, Assoc::Left),
+        ]);
+        let continuing = Continuing {
+            ranked: rules.iter().copied().map(RuleId).collect(),
+            by_reduction,
+            by_part: BTreeSet::new(),
         };
-        assert_eq!(decide(&itself, None), PrecDecision::PreferReduce);
-        assert_eq!(decide(&itself, Some(RuleId(0))), PrecDecision::NoInfo);
-        itself.extend([RuleId(1)]);
-        assert_eq!(decide(&itself, Some(RuleId(0))), PrecDecision::PreferShift);
+        decide_with_precedence(RuleId(1), &prec, &continuing, leaves_out)
+    }
+
+    #[test]
+    fn a_rule_that_leaves_a_part_out_is_not_ranked_against_itself() {
+        assert_eq!(
+            ending_at_two(&[1], false, false),
+            PrecDecision::PreferReduce
+        );
+        assert_eq!(ending_at_two(&[1], false, true), PrecDecision::NoInfo);
+        assert_eq!(
+            ending_at_two(&[1, 2], false, true),
+            PrecDecision::PreferShift
+        );
+        // The weaker rule must not end the rule that can still take its part.
+        assert_eq!(ending_at_two(&[0, 1], false, true), PrecDecision::NoInfo);
+        assert_eq!(ending_at_two(&[0], false, true), PrecDecision::PreferReduce);
+    }
+
+    #[test]
+    fn rules_that_disagree_beside_an_optional_part_stay_open() {
+        assert_eq!(
+            ending_at_two(&[0, 2], false, false),
+            PrecDecision::PreferShift
+        );
+        assert_eq!(ending_at_two(&[0, 2], true, false), PrecDecision::NoInfo);
+        assert_eq!(
+            ending_at_two(&[0, 3], true, false),
+            PrecDecision::PreferReduce
+        );
+        assert_eq!(
+            ending_at_two(&[2, 3], true, false),
+            PrecDecision::PreferShift
+        );
     }
 
     // ---- decide_reduce_reduce ------------------------------------------

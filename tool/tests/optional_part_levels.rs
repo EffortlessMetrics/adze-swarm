@@ -54,7 +54,7 @@ adze-tool = {{ path = {:?} }}
             .output()?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         println!("{backend}\n{stdout}");
-        if !stdout.contains("test result: ok. 2 passed; 0 failed; 0 ignored;") {
+        if !stdout.contains("test result: ok. 3 passed; 0 failed; 0 ignored;") {
             println!("{}", String::from_utf8_lossy(&output.stderr));
             failed.push(backend);
         }

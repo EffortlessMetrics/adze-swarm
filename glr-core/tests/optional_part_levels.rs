@@ -1,7 +1,7 @@
 //! A generated rule for an optional part has no level. Reducing it must not
 //! hide the level of the rule that contains the part.
 
-use adze_glr_core::{Action, FirstFollowSets, build_lr1_automaton};
+use adze_glr_core::{Action, Driver, FirstFollowSets, build_lr1_automaton};
 use adze_ir::{Associativity, Grammar, SymbolId, builder::GrammarBuilder};
 
 fn token(grammar: &Grammar, name: &str) -> SymbolId {
@@ -89,4 +89,40 @@ fn a_present_part_is_decided_the_same_way() {
 fn a_part_of_a_rule_without_a_level_still_counts_as_level_zero() {
     let cells = choices(&grammar(None), "in");
     assert!(cells.iter().any(|cell| *cell == ["e"]), "{cells:?}");
+}
+
+/// `e: g t c [right 1] | g _part [right 2] | t e c [left 3] | x`, `t: c e` and
+/// `_part: e |`. After `g`, a `c` can continue the first rule, or start a part
+/// of the second one.
+#[test]
+fn a_weaker_rule_does_not_make_valid_input_unreadable() {
+    let mut grammar = GrammarBuilder::new("disagree");
+    for name in ["g", "c", "x"] {
+        grammar = grammar.token(name, name);
+    }
+    let grammar = grammar
+        .rule_with_precedence("e", vec!["g", "t", "c"], 1, Associativity::Right)
+        .rule_with_precedence("e", vec!["g", "_part"], 2, Associativity::Right)
+        .rule_with_precedence("e", vec!["t", "e", "c"], 3, Associativity::Left)
+        .rule("e", vec!["x"])
+        .rule("t", vec!["c", "e"])
+        .rule("_part", vec!["e"])
+        .rule("_part", vec![])
+        .start("e")
+        .build();
+    let sets = FirstFollowSets::compute(&grammar).unwrap();
+    let table = build_lr1_automaton(&grammar, &sets).unwrap();
+    for (input, valid) in [
+        ("gcxc", true),
+        ("gcgc", true),
+        ("gcgcxcc", true),
+        ("gc", false),
+    ] {
+        let tokens = input.chars().zip(0..).map(|(name, at)| {
+            let id = token(&grammar, &name.to_string());
+            (u32::from(id.0), at, at + 1)
+        });
+        let parsed = Driver::new(&table).parse_tokens(tokens);
+        assert_eq!(parsed.is_ok(), valid, "{input}");
+    }
 }

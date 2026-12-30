@@ -315,12 +315,14 @@ fn resolve_by_rule_level(
         let Some(shifted) = conflict.shifted else {
             return;
         };
-        continuing.shift(parts.shift_items(conflict.items, shifted));
+        continuing.shift(parts.shift_items(conflict.items, shifted), |rule| {
+            parts.owner(rule)
+        });
     } else if cell.iter().all(ends) {
         return;
     }
     let mut decisions = endings.values().map(|(rule, leaves_out)| {
-        decide_with_precedence(*rule, prec_tables, &continuing, leaves_out.then_some(*rule))
+        decide_with_precedence(*rule, prec_tables, &continuing, *leaves_out)
     });
     let Some(first) = decisions.next() else {
         return;
