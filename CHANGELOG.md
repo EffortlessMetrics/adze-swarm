@@ -285,6 +285,10 @@ for publication and install verification.
 - `parse` returns an error when other text follows a complete value. It could
   drop that text and return the value, so `1 2` gave `1`. See the
   [upgrade guide](./docs/how-to/upgrade-a-parser.md#text-after-a-complete-value).
+- A grammar name that can't be an identifier, such as `retry-policy`, is reported
+  at the name. The macro used to panic, and only the build named the cause (#879).
+- **Experimental:** `IncrementalGLRParser` no longer overflows on an edit that
+  shifts the text by an extreme amount (#879).
 - `#[adze::word]` on the field of a tuple variant or tuple struct, or on such a
   variant, takes effect. It was ignored, so a keyword could match the start of a
   longer name: `1 orb` parsed as `1 or b` (#876).
