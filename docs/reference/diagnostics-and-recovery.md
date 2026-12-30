@@ -105,6 +105,23 @@ pub struct Ident(#[adze::leaf(pattern = "[a-z]+")] String);
 A keyword inside an enum variant can come second even if the enum is above
 `Ident`, because a variant that uses `Ident` can place its pattern first.
 
+The same warning names a pattern that always loses to an equal pattern. That
+happens when both can come next, because the first one can be absent:
+
+```rust,ignore
+pub struct Pair {
+    pub mark: Mark,
+    #[adze::leaf(pattern = "[ef]")]
+    pub last: Option<()>,
+}
+
+pub struct Mark(#[adze::leaf(pattern = "[ef]")] Option<()>);
+```
+
+Here `ef` is refused: the leaf in `Pair` comes first in the grammar, so `e` is
+read as `last` and nothing can follow it. With `Mark` above `Pair`, `e` is read
+as `mark` and all input is accepted.
+
 `build.rs` names the first such literal and counts the others. `adze check`
 lists them all. A literal that can still match somewhere in the grammar is not
 reported, so test a keyword in each place that allows it.

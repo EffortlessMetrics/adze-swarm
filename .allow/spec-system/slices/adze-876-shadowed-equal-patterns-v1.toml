@@ -1,0 +1,31 @@
+schema_version = "2.0"
+id = "adze.slice.876.shadowed-equal-patterns.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0012#generated-lexer-selection"
+change_class = "behavior_change"
+claim_boundary = "Build scripts and adze check also warn about a pattern that loses to an equal pattern in every lexer mode that offers it. The selection rule and the generated parsers do not change."
+non_goals = ["No change to token order or selection. No report for a pattern that can match in some mode."]
+return_conditions = ["Rerun the shadowed literal tests when candidate eligibility, equal-length ties or token numbering change."]
+owned_seams = [".allow/spec-system/slices/adze-876-shadowed-equal-patterns-v1.toml"]
+shared_seams = [
+    "CHANGELOG.md",
+    "docs/reference/diagnostics-and-recovery.md",
+    "docs/status/api-snapshot/release-index.json",
+    "tablegen/src/lexer_gen/shadowed.rs",
+    "tool/src/pure_rust_builder/shadowed.rs",
+]
+forbidden_seams = ["ir/src", "glr-core/src", "runtime/src", "macro/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#generated-lexer-selection"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
