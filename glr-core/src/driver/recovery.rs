@@ -9,7 +9,7 @@
 use super::graph::{self, Arrival, Head, Mark};
 use super::{
     BranchExternalScanner, Driver, ExternalScannerSnapshot, GlrError, GlrState, GlrUnexpectedToken,
-    Parked, leaf_actions, splits_operator,
+    Parked, leaf_actions,
 };
 use crate::forest_view::Forest;
 use crate::lexical_commitment::{CandidateOrigin, TokenCandidate, select_global_lexical_candidate};
@@ -477,7 +477,7 @@ impl Driver<'_> {
         };
         let nodes = (input.len() / 10).max(64);
         let mut state = GlrState::new(self.tables, input.to_string(), nodes, start_state);
-        let mut pos = 0;
+        let mut pos = self.first_byte;
         let mut zero_width = 0;
         let mut frontier = Frontier::default();
         // The last repair left out a token, and nothing was read since.
@@ -876,7 +876,7 @@ impl Driver<'_> {
     }
 
     /// Group stacks by the token they take: all share the best one, except
-    /// those that read a shorter operator (#928).
+    /// those that wait for their own.
     fn share_tokens(
         &self,
         input: &str,
@@ -906,7 +906,7 @@ impl Driver<'_> {
             let first = select_global_lexical_candidate(self.tables, &candidates, &users)?.token;
             let (shorter, sharing): (Vec<_>, Vec<_>) = unread
                 .into_iter()
-                .partition(|(_, own)| own.is_some_and(|own| splits_operator(input, first, own)));
+                .partition(|(_, own)| own.is_some_and(|own| self.waits(input, first, own)));
             groups.push((Some(first), sharing.iter().map(index).collect()));
             unread = shorter;
         }

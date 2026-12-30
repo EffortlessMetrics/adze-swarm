@@ -23,10 +23,12 @@ imported!(helpers, "/grammar_helpers/parser_helpers.rs");
 imported!(json, "/grammar_json/parser_json.rs");
 imported!(joined, "/grammar_joined/parser_joined.rs");
 imported!(keywords, "/grammar_keywords/parser_keywords.rs");
+imported!(marks, "/grammar_marks/parser_marks.rs");
 imported!(overlap, "/grammar_overlap/parser_overlap.rs");
 imported!(readings, "/grammar_readings/parser_readings.rs");
 imported!(renamed, "/grammar_renamed/parser_renamed.rs");
 imported!(scanned, "/grammar_scanned/parser_scanned.rs");
+imported!(stacks, "/grammar_stacks/parser_stacks.rs");
 imported!(spaces, "/grammar_spaces/parser_spaces.rs");
 imported!(trivia, "/grammar_trivia/parser_trivia.rs");
 imported!(wrapped, "/grammar_wrapped/parser_wrapped.rs");
@@ -42,12 +44,14 @@ unsafe extern "C" {
     fn tree_sitter_features() -> *const ();
     fn tree_sitter_keywords() -> *const ();
     fn tree_sitter_helpers() -> *const ();
+    fn tree_sitter_marks() -> *const ();
     fn tree_sitter_overlap() -> *const ();
     fn tree_sitter_readings() -> *const ();
     fn tree_sitter_renamed() -> *const ();
     fn tree_sitter_forked_comments() -> *const ();
     fn tree_sitter_scanned() -> *const ();
     fn tree_sitter_spaces() -> *const ();
+    fn tree_sitter_stacks() -> *const ();
     fn tree_sitter_tokens() -> *const ();
     fn tree_sitter_trivia() -> *const ();
     fn tree_sitter_wrapped() -> *const ();
@@ -623,6 +627,98 @@ fn a_scanner_token_does_not_decide_for_other_readings() {
         "a |b;",
     ] {
         let document = readings::parse_document(bad).unwrap();
+        assert!(!document.diagnostics().is_empty(), "{bad:?} must fail");
+    }
+}
+
+/// Each stack reads its own token, also when both have the same text.
+#[test]
+fn stacks_can_read_one_text_as_different_tokens() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_stacks) };
+    same!(
+        stacks,
+        language,
+        "[ a ];",
+        "[ a -b c ];",
+        "[a -b c -d e];",
+        "[ a b < c ];",
+        "[ a -b c ] < d ];",
+        "a ] [ b;",
+        "a -b c; [ a -b c ]; a -b ];",
+        "3 x x x -;",
+        "3 x x x x x x -;",
+        "% ~ ~ ~ -;",
+        "% ~ ~ ~ ~ -;",
+        "% ~ ~ = ~ ~ ~ -;",
+        "% ~ ~ ~ : ~ -;",
+    );
+    for bad in [
+        "3 x x -;",
+        "% ~ ~ -;",
+        "[ a -b ];",
+        "[ a b ];",
+        "[ a -b c ] ];",
+    ] {
+        let document = stacks::parse_document(bad).unwrap();
+        assert!(!document.diagnostics().is_empty(), "{bad:?} must fail");
+    }
+}
+
+/// Recovery reads the text around a mistake as the plain parse would.
+#[test]
+fn stacks_read_their_own_tokens_beside_a_mistake() {
+    for (prefix, good) in [("", "[ a -b c ];"), ("\u{feff}", "[ a -b c ] < d ];")] {
+        let source = format!("{prefix}{good} a ? b; {good}");
+        let document = stacks::parse_document(&source).unwrap();
+        let mistakes: Vec<_> = (document.diagnostics().iter())
+            .map(|mistake| &source[mistake.byte_span()])
+            .collect();
+        assert_eq!(mistakes, ["?"], "{source:?}");
+        let mut nodes = vec![document.tree().root()];
+        let mut tests = Vec::new();
+        while let Some(node) = nodes.pop() {
+            nodes.extend((0..node.child_count()).filter_map(|at| node.child(at)));
+            if node.kind_name() == Some("test") {
+                tests.push(&source[node.byte_range()]);
+            }
+        }
+        let test = good.trim_end_matches(';');
+        assert_eq!(tests, [test, test], "{source:?}");
+    }
+}
+
+/// The search for Tree-sitter's order takes each empty token once. It read the
+/// mark for ever before, until it had used up the memory for the whole input.
+#[test]
+fn ties_follow_tree_sitter_beside_repeated_empty_tokens() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_marks) };
+    same!(
+        marks,
+        language,
+        "a + b + c;",
+        "$a + b + c;",
+        "a + $b + c + d;",
+        "a + b + $c + d;",
+        "a; $b + c + d + e;",
+    );
+}
+
+/// Tree-sitter's lexer steps over a byte order mark at the start of the text.
+#[test]
+fn a_byte_order_mark_is_not_part_of_the_text() {
+    let readings = unsafe { LanguageFn::from_raw(tree_sitter_readings) };
+    let marks = unsafe { LanguageFn::from_raw(tree_sitter_marks) };
+    same!(
+        json,
+        tree_sitter_json::LANGUAGE,
+        "\u{feff}{\"a\": [1]}",
+        "\u{feff}\"\u{feff}\"",
+        "\u{feff}",
+    );
+    same!(readings, readings, "\u{feff}a b;", "\u{feff}a\n");
+    same!(marks, marks, "\u{feff}$a + b + c;", "\u{feff}");
+    for bad in ["\u{feff}\u{feff}{}", " \u{feff}{}", "{}\u{feff}"] {
+        let document = json::parse_document(bad).unwrap();
         assert!(!document.diagnostics().is_empty(), "{bad:?} must fail");
     }
 }

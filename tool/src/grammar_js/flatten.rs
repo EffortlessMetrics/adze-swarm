@@ -475,6 +475,7 @@ impl Lowering<'_> {
 
     fn repeat_productions(&mut self, id: SymbolId, name: &str, content: &JsRule) -> Result<()> {
         let elements = self.expand(content, name)?;
+        self.steps.repetitions.insert(id);
         let mut productions = Vec::with_capacity(elements.len() * 2);
         for element in elements {
             ensure!(

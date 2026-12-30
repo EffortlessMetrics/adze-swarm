@@ -14,7 +14,8 @@
 
 use super::{ERROR_SYMBOL, SkippedExtras, fields_for_production};
 use crate::pure_parser::TSLanguage;
-use adze_glr_core::{Action, Forest, ParseTable};
+use adze_glr_core::ts_lexer::NextToken;
+use adze_glr_core::{Action, Forest, LexMode, ParseTable};
 use adze_ir::{RuleId, StateId, SymbolId};
 use smallvec::{SmallVec, smallvec};
 use std::cell::Cell;
@@ -32,6 +33,12 @@ const MAX_LINKS: usize = 8;
 const MAX_PATHS: usize = 64;
 /// Subtrees per token before the replay gives up.
 const MAX_TREES_PER_TOKEN: usize = 1 << 10;
+/// Subtrees in a long input before the replay gives up, plus
+/// [`MAX_AVERAGE_TREES`] for each token. One place that needs many cannot use
+/// up what the rest of the input leaves over.
+const MAX_TREES: usize = 1 << 20;
+/// Subtrees that an ordinary token may need.
+const MAX_AVERAGE_TREES: usize = 1 << 5;
 /// Steps per token before the replay gives up. Stacks and trees share parts,
 /// so a walk over them can meet the same part again and again. Tokens without
 /// text can even make stacks that lead back to themselves.
@@ -68,7 +75,7 @@ impl<'a> TreeSitterOrder<'a> {
         language: &'static TSLanguage,
         table: &'a ParseTable,
         primary_states: &'a [u16],
-        extras: &SkippedExtras,
+        extras: &'a SkippedExtras,
     ) -> Option<Self> {
         let tokens = Tokens::new(forest, root, table, extras)?;
         let mut replay = Replay::new(table, primary_states, tokens);
@@ -129,26 +136,70 @@ struct Token {
     extra: bool,
 }
 
+/// Tokens that lexer modes read in one place where they differ. Two stacks can
+/// read one text as different tokens. A state that has actions for both still
+/// reads only one of them, and only the lexer knows which.
+#[derive(Default)]
+pub(crate) struct Readings {
+    at: HashMap<u32, SmallVec<[(LexMode, NextToken); 2]>>,
+    /// The tokens read last, all from one start.
+    last: SmallVec<[(LexMode, NextToken); 2]>,
+}
+
+impl Readings {
+    pub(super) fn note(&mut self, token: NextToken, mode: LexMode) {
+        if (self.last.first()).is_some_and(|(_, first)| first.start != token.start) {
+            self.last.clear();
+        }
+        if self.last.iter().any(|(known, _)| *known == mode) {
+            return;
+        }
+        self.last.push((mode, token));
+        if self.last.iter().any(|(_, other)| *other != token) {
+            self.at.insert(token.start, self.last.clone());
+        }
+    }
+
+    /// Whether `mode` is known to read `token` at `start`.
+    fn has(&self, start: u32, mode: LexMode, token: Token) -> bool {
+        let known = self.at.get(&start).into_iter().flatten();
+        let mut known = known.filter(|(known, _)| *known == mode);
+        known.any(|(_, read)| read.kind == token.symbol && read.end == token.end)
+    }
+}
+
 /// Every token of the surviving readings, with the visible extras between
 /// them. A hidden extra is taken as white space, which Tree-sitter keeps
 /// inside the next token.
-struct Tokens {
-    /// Tokens by start.
+struct Tokens<'a> {
+    readings: &'a Readings,
+    /// Tokens with text, by start.
     at: HashMap<u32, SmallVec<[Token; 1]>>,
+    /// Tokens without text, by place, in the order in which they were read.
+    /// Only a scanner gives them. The replay does not have its state, which
+    /// tells the scanner that it has given a token already.
+    empty: HashMap<u32, SmallVec<[Token; 1]>>,
     /// Where the text after a token goes on, past any white space.
     after: HashMap<u32, SmallVec<[u32; 1]>>,
     count: usize,
     end: u32,
 }
 
-impl Tokens {
+impl<'a> Tokens<'a> {
     /// `None` after error recovery, which Tree-sitter does in its own way. The
     /// tokens that recovery inserts have no text and could be read for ever.
-    fn new(forest: &Forest, root: u32, table: &ParseTable, extras: &SkippedExtras) -> Option<Self> {
+    fn new(
+        forest: &Forest,
+        root: u32,
+        table: &ParseTable,
+        extras: &'a SkippedExtras,
+    ) -> Option<Self> {
         let view = forest.view();
         let whole = view.span(root);
         let mut tokens = Self {
+            readings: &extras.readings,
             at: HashMap::new(),
+            empty: HashMap::new(),
             after: HashMap::new(),
             count: 0,
             end: whole.end,
@@ -156,6 +207,7 @@ impl Tokens {
         let mut gaps = HashSet::from([(0, whole.start), (whole.end, u32::MAX)]);
         let mut seen = HashSet::from([root]);
         let mut pending = vec![root];
+        let mut empty = Vec::new();
         while let Some(id) = pending.pop() {
             let recovery = view.error_meta(id);
             if recovery.is_error || recovery.missing || view.kind(id) == u32::from(ERROR_SYMBOL.0) {
@@ -164,7 +216,12 @@ impl Tokens {
             if forest.reduction_rule(id).is_none() {
                 let (symbol, start, end) = node_key(forest, id);
                 let extra = false;
-                tokens.add(start, Token { symbol, end, extra });
+                let token = Token { symbol, end, extra };
+                if start == end {
+                    empty.push((id, start, token));
+                } else {
+                    tokens.add(start, token);
+                }
                 continue;
             }
             let later = forest.later_derivations(id).iter();
@@ -177,6 +234,12 @@ impl Tokens {
                 }
                 pending.extend(children.iter().copied().filter(|&child| seen.insert(child)));
             }
+        }
+        // The driver adds a node for each token that it reads.
+        empty.sort_unstable_by_key(|(id, ..)| *id);
+        for (_, start, token) in empty {
+            tokens.empty.entry(start).or_default().push(token);
+            tokens.count += 1;
         }
         for (mut end, start) in gaps {
             // An extra with parts counts as one token. Its place is the same in
@@ -235,18 +298,34 @@ impl Tokens {
     }
 
     /// Start and token that a stack in `state` reads after byte `end`. A
-    /// scanner goes before the lexer, so a token without text comes first.
-    fn next(&self, states: &States<'_>, state: StateId, end: u32) -> Option<(u32, Token)> {
-        let usable = |token: &&Token| {
+    /// scanner goes before the lexer, so a token without text comes first. The
+    /// stack goes on after those that it has `read`.
+    fn next(
+        &self,
+        states: &States<'_>,
+        state: StateId,
+        end: u32,
+        read: Empties,
+    ) -> Option<(u32, Token, Empties)> {
+        let usable = |token: &Token| {
             token.extra
                 || u16::try_from(token.symbol)
                     .is_ok_and(|symbol| !states.actions(state, SymbolId(symbol)).is_empty())
         };
         let mut starts = self.after.get(&end).into_iter().flatten();
         let found = starts.find_map(|&start| {
-            let tokens = self.at.get(&start)?.iter().filter(usable);
-            let token = tokens.max_by_key(|token| (token.end == start, token.end, !token.extra))?;
-            Some((start, *token))
+            let known = if read.at == start { read.count } else { 0 };
+            let empty = self.empty.get(&start).into_iter().flatten().enumerate();
+            let mut empty = empty.skip(known).filter(|(_, token)| usable(token));
+            if let Some((index, token)) = empty.next() {
+                let count = index + 1;
+                return Some((start, *token, Empties { at: start, count }));
+            }
+            let tokens = self.at.get(&start)?.iter().filter(|token| usable(token));
+            let mode = states.table.lex_mode(state);
+            let read = |token| self.readings.has(start, mode, token);
+            let token = tokens.max_by_key(|token| (token.end, !token.extra, read(**token)))?;
+            Some((start, *token, Empties::default()))
         });
         let at_end = || {
             let eof = Token {
@@ -254,10 +333,17 @@ impl Tokens {
                 end: self.end,
                 extra: false,
             };
-            (self.end, eof)
+            (self.end, eof, read)
         };
         found.or_else(|| (end >= self.end).then(at_end))
     }
+}
+
+/// How many of the tokens without text at one place a stack is past.
+#[derive(Clone, Copy, Default)]
+struct Empties {
+    at: u32,
+    count: usize,
 }
 
 /// The parse table with the states that Tree-sitter has.
@@ -334,6 +420,7 @@ struct Link {
 struct Stack {
     node: usize,
     ended: bool,
+    read: Empties,
 }
 
 /// The trees of one path down a stack, from the bottom up.
@@ -347,7 +434,7 @@ struct Replay<'a> {
     states: States<'a>,
     /// Place of each rule's left side in the grammar.
     places: HashMap<SymbolId, usize>,
-    tokens: Tokens,
+    tokens: Tokens<'a>,
     trees: Vec<Tree>,
     nodes: Vec<Node>,
     stacks: Vec<Stack>,
@@ -357,7 +444,7 @@ struct Replay<'a> {
 }
 
 impl<'a> Replay<'a> {
-    fn new(table: &'a ParseTable, primary_states: &'a [u16], tokens: Tokens) -> Self {
+    fn new(table: &'a ParseTable, primary_states: &'a [u16], tokens: Tokens<'a>) -> Self {
         let mut places = HashMap::new();
         for rule in &table.rules {
             let next = places.len();
@@ -379,6 +466,7 @@ impl<'a> Replay<'a> {
             stacks: vec![Stack {
                 node: 0,
                 ended: false,
+                read: Empties::default(),
             }],
             finished: None,
             steps: Cell::new(steps),
@@ -393,7 +481,12 @@ impl<'a> Replay<'a> {
 
     /// `ts_parser_parse`.
     fn run(&mut self) -> Option<usize> {
-        let limit = MAX_TREES_PER_TOKEN.saturating_mul(self.tokens.count.saturating_add(1));
+        let count = self.tokens.count.saturating_add(1);
+        let limit = (MAX_TREES_PER_TOKEN.saturating_mul(count)).min(
+            MAX_AVERAGE_TREES
+                .saturating_mul(count)
+                .saturating_add(MAX_TREES),
+        );
         let mut last = 0;
         while !self.stacks.is_empty() {
             let mut index = 0;
@@ -420,8 +513,10 @@ impl<'a> Replay<'a> {
 
     /// `ts_parser__advance`: read one token, after every reduction on it.
     fn advance(&mut self, index: usize) -> Option<()> {
-        let node = self.nodes.get(self.stacks.get(index)?.node)?;
-        let Some((start, token)) = self.tokens.next(&self.states, node.state, node.end) else {
+        let stack = *self.stacks.get(index)?;
+        let node = self.nodes.get(stack.node)?;
+        let next = (self.tokens).next(&self.states, node.state, node.end, stack.read);
+        let Some((start, token, read)) = next else {
             self.stacks.get_mut(index)?.ended = true;
             return Some(());
         };
@@ -451,6 +546,7 @@ impl<'a> Replay<'a> {
             }
             if let Some(target) = shift {
                 let tree = self.add(leaf);
+                self.stacks.get_mut(index)?.read = read;
                 return self.push(index, tree, target);
             }
             // The stack of the last reduction takes this one's place.
@@ -536,6 +632,7 @@ impl<'a> Replay<'a> {
         let (lhs, length) = (syntax.lhs, usize::from(syntax.rhs_len));
         let scores = &self.table.dynamic_prec_by_rule;
         let score = scores.get(usize::from(rule.0)).copied().unwrap_or(0);
+        let read = self.stacks.get(index)?.read;
         let first = self.stacks.len();
         let ended = self.stacks.iter().filter(|stack| stack.ended).count();
         for (base, paths) in self.pop(self.stacks.get(index)?.node, Some(length))? {
@@ -566,6 +663,7 @@ impl<'a> Replay<'a> {
             self.stacks.push(Stack {
                 node: base,
                 ended: false,
+                read,
             });
             let (tree, trailing) = best?;
             for tree in std::iter::once(tree).chain(trailing) {
@@ -805,9 +903,11 @@ mod tests {
     use super::*;
 
     /// Two stack nodes at one place, each on top of the other.
-    fn circular<'a>(table: &'a ParseTable) -> Replay<'a> {
+    fn circular<'a>(table: &'a ParseTable, readings: &'a Readings) -> Replay<'a> {
         let tokens = Tokens {
+            readings,
             at: HashMap::new(),
+            empty: HashMap::new(),
             after: HashMap::new(),
             count: 1,
             end: 0,
@@ -838,7 +938,8 @@ mod tests {
 
     #[test]
     fn a_walk_without_an_end_gives_up() {
-        let table = ParseTable::default();
+        let (table, readings) = (ParseTable::default(), Readings::default());
+        let circular = |table| circular(table, &readings);
         // Every step finds two more nodes to join.
         assert!(circular(&table).add_links(0, 2).is_none());
         // There is no way to the bottom.

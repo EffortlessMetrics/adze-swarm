@@ -40,6 +40,7 @@ pub(crate) use forest_symbols::forest_rule_id;
 pub(crate) use forest_symbols::match_rule_id;
 use forest_symbols::root_uses_table_symbols;
 use packed::{Built, RootTrees, closer_reason};
+use tree_sitter_order::Readings;
 
 use crate::glr_streaming_external_scanner::{
     GeneratedExternalStreamingScanner, StreamingExternalScanError,
@@ -331,6 +332,10 @@ fn parse_streaming_inner(
     parse_table.grammar = grammar.clone();
     let parse_table = prepare_streaming_parse_table(language, parse_table);
     let mut driver = Driver::new(&parse_table);
+    if language.is_imported() {
+        driver.read_tokens_per_stack();
+        driver.start_at(language.text_start(input.as_bytes()));
+    }
     #[cfg(all(feature = "runtime-e2e", feature = "pure-rust"))]
     crate::__private::engine_observation::record(
         crate::__private::engine_observation::Event::StreamingInput,
@@ -524,6 +529,7 @@ fn parse_unrepaired(
     let mut later = adjacency;
     let mut position = 0;
     let mut token_ends = Vec::new();
+    let mut readings = Readings::default();
     let internal_lexer = |source: &str, pos, mode| {
         // An ordinary no-match in one mode can be superseded by another
         // candidate. Invalid ABI output cannot establish trustworthy
@@ -556,6 +562,9 @@ fn parse_unrepaired(
                 lex_failure_pos = None;
                 if driver_extra(language, &token).is_none() {
                     token_ends.push(token.end as usize);
+                }
+                if language.is_imported() {
+                    readings.note(token, mode);
                 }
                 Some(token)
             }
@@ -601,7 +610,8 @@ fn parse_unrepaired(
         }
     };
 
-    let extras = extras.take_skipped();
+    let mut extras = extras.take_skipped();
+    extras.readings = readings;
     let mut parsed = materialize_roots_with_extras(
         &forest,
         forest.view().roots(),
