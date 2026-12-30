@@ -472,19 +472,16 @@ jobs:
     if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.run_full_ci)
     name: Advisory / Minimal Versions
     runs-on: ubuntu-latest
-    continue-on-error: true   # advisory — minimal-versions resolution can lag behind
+    continue-on-error: true   # advisory: new dependency releases can change what resolves
     steps:
       - uses: actions/checkout@v6.0.2
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@1.95.0
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Update to minimal versions
-        run: cargo +nightly update -Z direct-minimal-versions
-
-      - name: Build with minimal versions
-        run: cargo build --workspace --all-features
+      - name: Build the published crates with their oldest dependencies
+        run: python3 scripts/check-oldest-dependencies.py
 
   semver-checks:
     name: API Breaking Change Detection

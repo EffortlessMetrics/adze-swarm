@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- `adze-tool` now requires `unicode-normalization` 0.1.2 or later. It accepted
+  0.1.0 and 0.1.1, which lack a function it calls, so a project whose lockfile
+  held one of them could not build.
+
 ## [0.10.0] - In development
 
 Changes for 0.10.0 include streaming GLR parsing, fallible token conversion,
