@@ -1,4 +1,4 @@
-//! Find fixed text that the generated lexer can never return.
+//! Find tokens that the generated lexer can never return.
 
 use super::dfa::DfaPattern;
 use super::{
@@ -17,6 +17,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// an equal match by priority or symbol index. A literal that can match in
 /// some mode is left out, and so is one that no mode offers. Two literals with
 /// the same text are not compared.
+///
+/// A pattern is listed in the same way if an equal pattern always beats it.
 #[doc(hidden)]
 pub fn shadowed_literals(
     grammar: &Grammar,
@@ -26,6 +28,7 @@ pub fn shadowed_literals(
     let modes = build_mode_candidates(grammar, columns, Some(parse_table), word_terminal(grammar))?;
     let mut literals = BTreeMap::new();
     let mut patterns = BTreeMap::new();
+    let mut texts = BTreeMap::new();
     for (&id, token) in &grammar.tokens {
         let Some(column) = columns.get(&id).and_then(|&it| u16::try_from(it).ok()) else {
             continue;
@@ -36,21 +39,30 @@ pub fn shadowed_literals(
             }
             None => {
                 patterns.insert(column, (id, automaton(&token.pattern)));
+                texts.insert(column, (id, &token.pattern));
             }
         }
     }
 
-    // `None` marks a literal that can match in at least one mode.
+    // `None` marks a token that can match in at least one mode.
     let mut found: BTreeMap<SymbolId, Option<BTreeSet<SymbolId>>> = BTreeMap::new();
     for mode in modes.values() {
-        for literal in &mode.eligible {
-            let Some((id, text)) = literals.get(&literal.symbol_index) else {
+        for token in &mode.eligible {
+            let (id, winner) = if let Some((id, text)) = literals.get(&token.symbol_index) {
+                let winner = mode.eligible.iter().find_map(|other| {
+                    let (winner, automaton) = patterns.get(&other.symbol_index)?;
+                    (wins_tie(other, token) && reads(automaton.as_ref()?, text)).then_some(*winner)
+                });
+                (id, winner)
+            } else if let Some((id, pattern)) = texts.get(&token.symbol_index) {
+                let winner = mode.eligible.iter().find_map(|other| {
+                    let (winner, other_pattern) = texts.get(&other.symbol_index)?;
+                    (outranks(other, token) && pattern == other_pattern).then_some(*winner)
+                });
+                (id, winner)
+            } else {
                 continue;
             };
-            let winner = mode.eligible.iter().find_map(|other| {
-                let (winner, automaton) = patterns.get(&other.symbol_index)?;
-                (wins_tie(other, literal) && reads(automaton.as_ref()?, text)).then_some(*winner)
-            });
             let winners = found.entry(*id).or_insert_with(|| Some(BTreeSet::new()));
             match (winner, winners.as_mut()) {
                 (Some(winner), Some(winners)) => {
@@ -62,24 +74,28 @@ pub fn shadowed_literals(
     }
     Ok(found
         .into_iter()
-        .filter_map(|(literal, winners)| Some((literal, winners?)))
+        .filter_map(|(token, winners)| Some((token, winners?)))
         .collect())
 }
 
 /// Whether the generated lexer prefers `pattern` when both read the same text.
 fn wins_tie(pattern: &LexCandidate, literal: &LexCandidate) -> bool {
-    // An immediate token is not offered after whitespace. This number matcher
-    // refuses a number that touches a name, so a shorter literal can match.
-    if (pattern.metadata.immediate && !literal.metadata.immediate)
-        || matches!(pattern.pattern, CandidatePattern::DecimalNumber)
-    {
+    // This number matcher refuses a number that touches a name, so a shorter
+    // literal can match.
+    !matches!(pattern.pattern, CandidatePattern::DecimalNumber) && outranks(pattern, literal)
+}
+
+/// Whether `first` wins an equal match by priority or symbol index.
+fn outranks(first: &LexCandidate, second: &LexCandidate) -> bool {
+    // An immediate token is not offered after whitespace.
+    if first.metadata.immediate && !second.metadata.immediate {
         return false;
     }
-    let (rank, literal_rank) = (
-        pattern.metadata.lexical_priority,
-        literal.metadata.lexical_priority,
+    let (rank, other) = (
+        first.metadata.lexical_priority,
+        second.metadata.lexical_priority,
     );
-    rank > literal_rank || (rank == literal_rank && pattern.symbol_index < literal.symbol_index)
+    rank > other || (rank == other && first.symbol_index < second.symbol_index)
 }
 
 /// Whether the pattern reads at least `text`, whatever comes after it.
@@ -214,6 +230,21 @@ mod tests {
         // The name is not offered after whitespace, where the text can match.
         assert_eq!(order(&IMMEDIATE, plain), (false, false));
         assert_eq!(order(&IMMEDIATE, &IMMEDIATE), (true, false));
+    }
+
+    #[test]
+    fn test_the_first_of_two_equal_patterns_shadows_the_other() {
+        let plain = &LexicalMetadata::default();
+        for pattern in ["[a-z]", r"(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?"] {
+            let pattern = &regex(pattern);
+            assert_eq!(
+                shadowed(("n", pattern, plain), ("m", pattern, plain)),
+                ["m"]
+            );
+            assert!(shadowed(("n", pattern, &IMMEDIATE), ("m", pattern, plain)).is_empty());
+        }
+        let (one, two) = (&regex("[a-z]"), &regex("[a-y]"));
+        assert!(shadowed(("n", one, plain), ("m", two, plain)).is_empty());
     }
 
     #[test]

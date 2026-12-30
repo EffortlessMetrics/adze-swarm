@@ -128,8 +128,9 @@ for publication and install verification.
   [Find conflicts](./docs/how-to/handle-precedence.md#find-conflicts) (#876).
 - `build.rs` and `adze check` warn about a keyword or other literal that can
   never match because a pattern reads the same text and comes first. Such a
-  parser read `true` as a name without an error. Which token wins has not
-  changed. `BuildStats` has a new `shadowed_literals` field. See
+  parser read `true` as a name without an error. They also warn about a leaf
+  that always loses to another leaf with an equal pattern. Which token wins has
+  not changed. `BuildStats` has a new `shadowed_literals` field. See
   [Literals that can never match](./docs/reference/diagnostics-and-recovery.md#literals-that-can-never-match)
   (#876).
 - **Conformance profile**: nullable/FIRST/FOLLOW spec, corpus, independent Python reference, and denominator-complete Rust/Python agreement receipt (#974–#977)
