@@ -287,6 +287,7 @@ fn parse_streaming_inner(
     let extras = ExtraReader::new(language);
     let imported = language.is_imported();
     let mut driver = Driver::new(&parse_table);
+    driver.lower_shared_link_limit(crate::ambiguity_budget::ambiguity_limit());
     if imported {
         driver.read_tokens_per_stack();
         driver.start_at(language.text_start(input.as_bytes()));

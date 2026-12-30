@@ -203,6 +203,8 @@ pub struct Driver<'t> {
     shared_link_limit: usize,
     /// [`Self::MAX_ACTIVE_STACKS`], except in tests of the bound.
     shared_links_per_token: usize,
+    /// A stricter limit that the caller set, however long the input is.
+    shared_link_cap: usize,
     /// Set by [`Self::read_tokens_per_stack`].
     tokens_per_stack: bool,
     /// Set by [`Self::start_at`].
@@ -475,11 +477,19 @@ impl<'t> Driver<'t> {
             stack_limit: None,
             shared_link_limit: Self::MAX_SHARED_LINKS,
             shared_links_per_token: Self::MAX_ACTIVE_STACKS,
+            shared_link_cap: usize::MAX,
             tokens_per_stack: false,
             first_byte: 0,
             #[cfg(feature = "glr_telemetry")]
             telemetry: None,
         }
+    }
+
+    /// Retain at most `limit` shared links and packed derivations in each
+    /// later parse. The built-in bound still applies, so a higher value has no
+    /// effect.
+    pub fn lower_shared_link_limit(&mut self, limit: usize) {
+        self.shared_link_cap = limit;
     }
 
     /// Let every stack read its own token, as Tree-sitter does.
@@ -499,8 +509,9 @@ impl<'t> Driver<'t> {
 
     /// Return `(byte_checkpoint, limit)` when the last parse refused to
     /// retain more ambiguity. `limit` is the bound that was reached:
-    /// [`Self::MAX_ACTIVE_STACKS`], [`Self::MAX_SHARED_LINKS`], or the larger
-    /// link bound of a parse over 1,024 tokens. The checkpoint is
+    /// [`Self::MAX_ACTIVE_STACKS`], [`Self::MAX_SHARED_LINKS`], the larger
+    /// link bound of a parse over 1,024 tokens, or the one set with
+    /// [`Self::lower_shared_link_limit`]. The checkpoint is
     /// the refused stack's input cursor. It does not identify an offending
     /// input token.
     ///
@@ -1344,7 +1355,7 @@ impl<'t> Driver<'t> {
         let grown = state
             .shifted_tokens
             .saturating_mul(self.shared_links_per_token);
-        self.shared_link_limit.max(grown)
+        self.shared_link_limit.max(grown).min(self.shared_link_cap)
     }
 
     /// Bound the links that make stacks share a head or a derivation.

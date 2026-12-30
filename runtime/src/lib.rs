@@ -94,6 +94,8 @@
 /// Private implementation details exposed for macro use only.
 #[doc(hidden)]
 pub mod __private;
+#[cfg(all(feature = "glr", feature = "pure-rust"))]
+pub mod ambiguity_budget;
 /// Concurrency caps for thread pools and parallel operations
 #[doc(hidden)]
 pub mod concurrency_caps;
@@ -2063,7 +2065,9 @@ pub mod errors {
         GlrStackLimit {
             /// The driver bound that was reached, either
             /// `Driver::MAX_ACTIVE_STACKS` or `Driver::MAX_SHARED_LINKS`.
-            /// The second one grows with input over 1,024 tokens.
+            /// The second one grows with input over 1,024 tokens, and
+            /// [`with_ambiguity_limit`](crate::ambiguity_budget::with_ambiguity_limit)
+            /// can set a lower one.
             limit: usize,
         },
         /// The conflicted language has a lexer but no compatible streaming

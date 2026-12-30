@@ -137,6 +137,8 @@ cube of the operand count, instead of one stack for each. Two bounds remain:
   retain 1,024 for each token. A single live stack uses none. The
   `Expr + Expr` example reaches the bound at the 185th operand.
 
+`adze::ambiguity_budget::with_ambiguity_limit` sets a stricter limit on links for
+one closure, whatever the input length.
 `GlrStackLimit { limit }` carries whichever bound was reached. Declaring
 precedence and associativity removes the ambiguity and the cost.
 

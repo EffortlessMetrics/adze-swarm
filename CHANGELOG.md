@@ -6,8 +6,21 @@ All notable changes to this project will be documented in this file.
 
 Changes for the release after 0.10.0.
 
+### Added
+
+- `adze::ambiguity_budget::with_ambiguity_limit` sets a lower limit on the
+  ambiguity that a parse with the `glr` feature may keep, for text that you do
+  not trust. Input over the limit returns `GlrStackLimit`. The default is
+  unchanged. `Driver::lower_shared_link_limit` in `adze-glr-core` does the same
+  for direct users of the driver (#879).
+
 ### Changed
 
+- With the `glr` feature, ambiguous input takes less time and memory. The time
+  for nested optional parts, such as `if` with an optional `else` and no
+  precedence, grew with the cube of the nesting depth and now grows with its
+  square. `parse()` no longer lists alternative trees that it does not return.
+  Trees, ambiguity summaries, errors and limits are unchanged (#879).
 - `adze doctor` names the project's versions of `adze` and `adze-tool` when
   they differ from the CLI's version. It used to point at the lockfile, which
   could be correct. The check stays incomplete, with exit code 2 (#1131).

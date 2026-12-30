@@ -205,7 +205,9 @@ The main user-facing crate. Re-exports `adze-macro` proc-macros at the top level
 > The driver keeps its existing `GlrError` variants. It exposes its
 > bounds as `Driver::MAX_ACTIVE_STACKS` and `Driver::MAX_SHARED_LINKS`.
 > Input over 1,024 tokens may retain 1,024 links per token instead.
-> `GlrStackLimit` carries the one that was reached. The new
+> `GlrStackLimit` carries the one that was reached. After 0.10.0,
+> `ambiguity_budget::with_ambiguity_limit` sets a stricter limit on links for one
+> closure, and `Driver::lower_shared_link_limit` for one driver. The
 > `active_stack_limit_failure()` query returns the byte and bound for
 > the latest attempt. The next attempt clears this record.
 >
