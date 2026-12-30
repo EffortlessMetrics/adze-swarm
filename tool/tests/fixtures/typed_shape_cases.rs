@@ -159,6 +159,41 @@ mod named_reference {
     );
 }
 
+// The only field of each type is a list of tokens, not one token.
+#[adze::grammar("token_lists")]
+mod token_lists {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub struct Items {
+        #[adze::repeat(non_empty = true)]
+        #[adze::delimited(#[adze::leaf(text = "/")] ())]
+        pub items: Vec<Item>,
+    }
+
+    #[derive(Debug, PartialEq)]
+    pub enum Item {
+        Letters(
+            #[adze::repeat(non_empty = true)]
+            #[adze::leaf(pattern = "[a-z]", transform = |v| v.to_string())]
+            Vec<String>,
+        ),
+        Dots(
+            #[adze::repeat(non_empty = true)]
+            #[adze::delimited(#[adze::leaf(text = ",")] ())]
+            #[adze::leaf(text = ".")]
+            Vec<()>,
+        ),
+        Digits(Digits),
+    }
+
+    #[derive(Debug, PartialEq)]
+    pub struct Digits(
+        #[adze::repeat(non_empty = true)]
+        #[adze::leaf(pattern = "[0-9]", transform = |v| v.to_string())]
+        pub Vec<String>,
+    );
+}
+
 #[cfg(test)]
 mod shape_tests {
     #[test]
@@ -248,6 +283,23 @@ mod shape_tests {
                     value: digit("3"),
                     mark: Mark((), Some(())),
                 },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_tuple_can_hold_only_a_list_of_tokens() {
+        use super::token_lists::{Digits, Item, parse};
+        let texts = |texts: &[&str]| texts.iter().map(|text| text.to_string()).collect();
+        assert_eq!(
+            parse("./12/a/.,.,./3/bcd").unwrap().items,
+            [
+                Item::Dots(vec![()]),
+                Item::Digits(Digits(texts(&["1", "2"]))),
+                Item::Letters(texts(&["a"])),
+                Item::Dots(vec![(), (), ()]),
+                Item::Digits(Digits(texts(&["3"]))),
+                Item::Letters(texts(&["b", "c", "d"])),
             ]
         );
     }

@@ -1387,7 +1387,7 @@ fn main() {
         },
     )
     .unwrap();
-    assert_eq!(typed.len(), 5);
+    assert_eq!(typed.len(), 6);
     let lists = adze_tool::build_parser_for_crate(
         std::path::Path::new("src/optional_lists.rs"),
         BuildOptions {
@@ -1423,7 +1423,7 @@ fn main() {
         },
     )
     .unwrap();
-    assert_eq!(shapes.len(), 11);
+    assert_eq!(shapes.len(), 12);
     let accessors = adze_tool::build_parser_for_crate(
         std::path::Path::new("src/accessor_names.rs"),
         BuildOptions {

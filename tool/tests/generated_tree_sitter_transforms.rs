@@ -144,7 +144,7 @@ cc = "1"
         assert!(output.status.success(), "{backend}: {stdout}\n{stderr}");
         assert!(
             stdout.contains(
-                "test result: ok. 45 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
+                "test result: ok. 46 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
             ),
             "{backend}: {stdout}"
         );
@@ -217,6 +217,7 @@ cc = "1"
                 "raw_names_keep_their_values",
                 "a_variant_can_hold_only_a_list",
                 "a_sole_reference_is_not_the_start_of_a_longer_variant",
+                "a_tuple_can_hold_only_a_list_of_tokens",
             ]
             .map(|case| format!("shape_tests::{case}")),
         ) {
