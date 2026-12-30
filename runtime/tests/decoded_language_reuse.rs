@@ -6,11 +6,11 @@ use adze::__private::parse_document_with_identity;
 use adze::errors::ParseErrorReason;
 use adze::generated_identity::NativeIdentityError;
 use adze_example::{
-    dangling_else::grammar as conditional, repetitions::grammar as list,
-    typed_ast_contract::grammar as arithmetic,
+    csv_list::streaming as csv, dangling_else::grammar as conditional,
+    repetitions::grammar as list, typed_ast_contract::grammar as arithmetic,
 };
 
-/// Everything three grammars, one of them ambiguous, report for good and bad
+/// Everything four grammars, two of them ambiguous, report for good and bad
 /// input.
 fn results() -> Vec<String> {
     let mut results = Vec::new();
@@ -23,7 +23,16 @@ fn results() -> Vec<String> {
         results.push(format!("{:?}", list::parse(source).map(|_| ())));
         results.push(format!("{:?}", list::parse_document(source).unwrap()));
     }
-    for source in ["if a then if b then other else other", "if a then"] {
+    for source in ["a, b", "a, b,", ", a", "@"] {
+        results.push(format!("{:?}", csv::parse(source).map(|_| ())));
+        results.push(format!("{:?}", csv::parse_document(source).unwrap()));
+    }
+    for source in [
+        "if a then if b then other else other",
+        "if a then",
+        "then",
+        "",
+    ] {
         results.push(format!("{:?}", conditional::parse(source)));
         let document = conditional::parse_document(source).unwrap();
         results.push(format!("{document:?}"));
