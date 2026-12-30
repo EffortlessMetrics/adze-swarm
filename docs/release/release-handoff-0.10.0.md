@@ -5,8 +5,14 @@
 > [#325](https://github.com/EffortlessMetrics/adze-swarm/issues/325). The
 > recorded decision is Option B, a read-only audit.
 
-Status: waiting for the fourth candidate
+Status: **superseded. Do not publish `9ee0c2d8`.** A fifth candidate will replace it
 Owner: release ([#881](https://github.com/EffortlessMetrics/adze-swarm/issues/881))
+
+Tests with real files after the runs found faults in the fourth candidate.
+With `glr`, imported grammars can use about 5 GB of memory on a common shell
+script, and can refuse valid C++ files or give a wrong tree. The fifth candidate
+will be `9ee0c2d8` plus only those fixes. Everything below describes the fourth
+candidate and has to be repeated on the fifth.
 
 This page holds what a maintainer needs to decide and carry out the release.
 The generated [promotion packet](promotion-packet-0.10.0.md) holds the exact
@@ -24,8 +30,8 @@ The copy inside the candidate keeps its blanks, so read the one on `main`.
 | How the files reach public `adze` | [One commit with the tested files](history-preserving-promotion-procedure.md#choose-a-method-under-325) | TO FILL |
 | Open the public promotion pull request (Option C) | After every gate in section 3 has a receipt or an accepted gap | TO FILL |
 | Publish to crates.io (Option D) | Only after the landed public commit passes section 5 | TO FILL |
-| Ship without a speed baseline (#869) | Accept, and make no speed claim, unless a fixed machine is available | TO FILL |
-| Accept an agent's run of the eight user tasks (#1140), or have a person do them | The maintainer's choice | TO FILL |
+| Ship without a speed baseline (#869) | Accept, and make no speed claim, unless a fixed machine is available | Confirmed by the maintainer on December 30, 2026: 0.10.0 ships without speed claims |
+| Accept an agent's run of the eight user tasks (#1140), or have a person do them | Accept, labelled agent-only | Confirmed by the maintainer on December 30, 2026: the agent's run counts, labelled agent-only |
 
 | Role | Name |
 | --- | --- |
@@ -40,14 +46,23 @@ The copy inside the candidate keeps its blanks, so read the one on `main`.
 | Field | Value |
 | --- | --- |
 | Version | 0.10.0 |
-| Candidate commit `C`, used as `H` in the promotion procedure | TO FILL |
-| Candidate tree | TO FILL |
-| `Cargo.lock` SHA-256 | TO FILL |
-| Release graph blob | TO FILL |
-| Public target `P` | `6263c6a80046d13fb98e3ad319dfe726f32f1010`, read December 30, 2026. Read it again |
+| Candidate commit `C`, used as `H` in the promotion procedure | `9ee0c2d88cba2488b2c358504a1f471d91cabb0c` |
+| Candidate tree | `ddcd90598c1e17d32f9f434e05abb035b160e568` |
+| `Cargo.lock` SHA-256 | `a239291e4c87b35f7c005f713328d97dc20f4c5681466f0ba4bfce4e4f30d847` |
+| Release graph blob | `44eece2d4ce2b083d72cce4d108b688dc365ae7a` |
+| Public target `P` | `6263c6a80046d13fb98e3ad319dfe726f32f1010`, read again at the freeze on December 30, 2026. Read it once more before promoting |
 | Public target tree | `565e5ea130a18cb3afcd2bbc03156de228cb8cba` |
-| Promotion commit `S`, or `J` for a join | TO FILL |
+| Promotion commit `S`, or `J` for a join | TO FILL. Create it when the method is chosen |
 | Landed public commit `M` | TO FILL after the promotion |
+
+Publish `C`, not the tip of swarm `main`. Tests and documents may land after the
+freeze, and no run on `C` covers them.
+
+If a fault needs a new candidate, start a branch at `C`, add only the fix and
+freeze that commit. The first step of the receipt plan takes the tip of `main`,
+so set its commit by hand. Start the hosted runs from that branch. A run on
+`main` would test other files. The merge queue only covers `main`, so row A1
+needs its own run or an accepted gap.
 
 With `C` and `P` set, this prints the candidate's values:
 
@@ -69,21 +84,54 @@ Results from earlier candidates don't count. Each row needs a link to a run on
 
 | Rows | What it shows | Result on `C` |
 | --- | --- | --- |
-| A1 to A4 | Landing checks, executed tests, first project, invalid input | TO FILL |
-| A5, C1, C2 | All 12 packages install and work on Linux and Windows | TO FILL |
-| A6, A7 | Ambiguity and the public claims | TO FILL |
-| B1 to B5 | Parser, compiler, documents, queries, diagnostics | TO FILL |
-| B6 | Panic policy, API profiles, users of the API | TO FILL |
-| B7 | Developer journey and recipes | TO FILL |
-| C2, speed part | Baseline on a fixed machine (#869) | TO FILL |
-| C3 to C6 | Command line, specifications, documents, handoff | TO FILL |
-| Upgrade (#1139) | The preserved 0.9.0 application on both systems | TO FILL |
-| Package-wide proof (#1058), replay (#879), nightly | Hosted runs started on `C` | TO FILL |
-| Eight user tasks (#1140) | Done from the public documents alone | TO FILL |
+| A1 to A4 | Landing checks, executed tests, first project, invalid input | A1: [Rust](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52794371420) and [Product on Linux and Windows](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52794371402) passed in the merge queue on `C` itself. A2: 94 Rust and 180 Python tests passed. A3: 65 command-line tests passed. `just ci-supported` passed [on GitHub](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52798883962/job/163430934861) with 71,307 tests, 17 ignored. **The local run of it failed**, see below. A4: 29 tests passed |
+| A5, C1, C2 | All 12 packages install and work on Linux and Windows | All seven checks passed on [Linux](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52798943050) and [Windows](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52798954064), with three starter tests on each. The two receipt files are not compared byte for byte yet, because the project can't reach their download host (`*.blob.core.windows.net`): TO FILL. C1 passed locally on Linux |
+| A6, A7 | Ambiguity and the public claims | Passed locally on Linux: the precedence test, 93 product tests, 59 refusal tests and the README claim test |
+| B1 to B5 | Parser, compiler, documents, queries, diagnostics | Passed. B1: 11,387 tests. B2: 26,278. B3: 55. B4: 35. B5: 41 |
+| B6 | Panic policy, API profiles, users of the API | **One failure**, see below. The policy checks, the six API profiles, the API record and 14 API contract tests passed |
+| B7 | Developer journey and recipes | The first-hour journey and 84 cookbook tests passed |
+| C2, speed part | Baseline on a fixed machine (#869) | Not measured. Accepted gap, so 0.10.0 makes no speed claim |
+| C3 to C6 | Command line, specifications, documents, handoff | C3: the process checks passed in the [Product run](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52798933439) on Linux and Windows, and 158 tests passed locally on Linux. C4: no blocking finding, and 211 advisory notes about overlapping work areas, so the script exits with 1. C5: book check, documentation builds and 28 example tests passed. C6: section 1 |
+| Upgrade (#1139) | The preserved 0.9.0 application on both systems | [Passed on Linux and Windows](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52798933439) |
+| Package-wide proof (#1058), replay (#879), nightly | Hosted runs started on `C` | [Package-wide](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52798921737) passed: 30 commands, 12,274 tests, 10 ignored. [Replay](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52798904186) passed. [Core tests](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52798893967) passed: 10,907 tests. [Windows](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52798913733) passed: 69,237 tests, 43 ignored. [Full CI](https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52798883962): 57 jobs passed. The advisory Minimal Versions job failed, as before, and two jobs that only run on pull requests were skipped |
+| Eight user tasks (#1140) | Done from the public documents alone | Agent-only evidence. One fresh agent finished all eight on Linux without help and with no wrong value. How well people manage is not evaluated |
 
-Known gaps that ship: TO FILL from [KNOWN_RED](../status/KNOWN_RED.md) and
-[support tiers](../status/SUPPORT_TIERS.md), each with its effect on a user and
-its issue.
+The local runs used Linux. Their exit codes and counts are in
+[`receipts/9ee0c2d8`](receipts/9ee0c2d88cba2488b2c358504a1f471d91cabb0c/), one file for each gate. The optional
+feature runs passed too, with 13,694 runtime and 255 example tests among them.
+
+**Three local commands didn't exit cleanly on `C`:**
+
+- **B6, `closed_output_pipe_does_not_panic`** in `samples/downstream-demo` failed
+  once. The other 42 tests passed, and so did 10,000 repeats and one
+  single-threaded run of the file. The likely cause is a race in the test, not a
+  fault in Adze: a child that a neighbouring test starts can briefly keep the
+  closed pipe open, so the write succeeds. A small program showed the same
+  effect, but the cause of the original failure is not proven. The project decided
+  that it doesn't stop the candidate. A fix for the test is
+  ready but isn't in `C`.
+- **A3, `just ci-supported`** ended with exit 101. All 71,207 tests had passed
+  when the disk filled up. In a repeat of the tooling stage,
+  `test_clean_filter_cannot_hide_distinct_source` failed, because Git in that
+  environment doesn't run filter programs. The commands after it passed one by
+  one. The run on GitHub passed, with that test.
+- **C4, `scripts/spec-system.sh`** exits with 1 over the 211 advisory notes.
+
+Known gaps that ship. The full list is under "Limits users meet" in
+[KNOWN_RED](../status/KNOWN_RED.md), and [support tiers](../status/SUPPORT_TIERS.md)
+says how far each feature can be relied on.
+
+| Gap | Effect on a user | Issue |
+| --- | --- | --- |
+| Recovery in ambiguous grammars | With `glr`, a grammar with conflicts stops at the first mistake and keeps no tree | #875 |
+| No time limit | Long ambiguous input can take seconds and gigabytes of memory | |
+| Two leaves with the same pattern | Valid input can be refused when the later one is declared first | #876 |
+| Imported Tree-sitter grammars | Can refuse files or give another tree | #876 |
+| Reparsing | Always parses the whole source | |
+| Dynamic loading | `adze parse --dynamic` is refused | #872 |
+| Implementation modules | Still in the public documentation and can change | #897 |
+| macOS | No test runs there | |
+| Oldest allowed dependency versions | Not tested. The advisory job fails | |
 
 The packet generator always prints "#853 not complete" and leaves the roadmap
 counts uncomputed. It cannot state that the freeze is finished, so this table
@@ -91,16 +139,15 @@ and the #853 record have to.
 
 ## 4. What changes in the public repository
 
-Measured between public `6263c6a8` and swarm `efe7b4fb` on December 30, 2026.
-Repeat it for `C`.
+Measured between public `6263c6a8` and `C`.
 
 | Part | Change |
 | --- | --- |
-| Files | 2,665 paths: 1,216 added, 110 deleted, 1,339 changed |
+| Files | 2,710 paths: 1,258 added, 111 deleted, 1,341 changed |
 | Workspace | Adds `grammars/python-subset`. Removes `test-mini` and `testing` |
 | Published crates | 12, set by `policy/release-graph.toml`, which public doesn't have yet |
 | Workflows | Adds five and removes one. None of the triggers publishes anything |
-| Public API | [Upgrade guide](../how-to/upgrade-a-parser.md). Imports lost since public: TO FILL. The third candidate lost 15 |
+| Public API | [Upgrade guide](../how-to/upgrade-a-parser.md). The third candidate lost 15 imports that public had. The API record lists no item removed since then |
 
 ```bash
 git diff --no-renames --name-status "$P" "$C" | cut -c1 | sort | uniq -c
@@ -156,11 +203,11 @@ Stop at the first step that fails. Nothing here starts without its decision.
 cargo run -q -p xtask -- verify-crates-io-install adze-cli --bin adze --version 0.10.0 --locked
 ```
 
-8. **Announce.** Publish the 0.10.0 section of the [changelog](../../CHANGELOG.md)
-   as the release notes. The newest `adze` on crates.io is 0.8.0, so the notes
-   must link [Upgrading from 0.8.0](../how-to/upgrade-a-parser.md#upgrading-from-080).
+8. **Announce.** Publish the 0.10.0 section of the changelog **at `C`** as the
+   release notes: `git show "$C:CHANGELOG.md"`. The one on swarm `main` moves
+   on. The newest `adze` on crates.io is 0.8.0, so the notes must link
+   [Upgrading from 0.8.0](../how-to/upgrade-a-parser.md#upgrading-from-080).
    The upgrade proof starts from 0.9.0, which was never published there.
-   Before the freeze, move the entries under "Unreleased" into 0.10.0.
 
 ## 6. Stop and undo
 
@@ -175,15 +222,17 @@ cargo run -q -p xtask -- verify-crates-io-install adze-cli --bin adze --version 
 
 ## 7. Rehearsal record
 
-December 30, 2026, in a local clone. Nothing was pushed to public `adze`, and no
-crate or tag was published.
+December 30, 2026, on `C` in a local clone. Nothing was pushed to public
+`adze`, and no crate or tag was published.
 
+- An ordinary merge still has 272 conflicts.
 - The recommended method and the join commit both landed with exactly the
-  candidate's files, a second promotion worked, and a revert restored the old
-  public files.
-- All 12 crates packaged at swarm `efe7b4fb` and again at a promotion commit
-  with the same files. The archives differed only as described in step 4.
+  candidate's files. The checks refused a wrong candidate, base, tree, trailer
+  and landed commit. A revert restored the old public files.
+- `./scripts/dry-run-publish.sh` packaged and built all 12 crates from their
+  archives on a rehearsal promotion commit.
+- The 12 archives from `C` and from that commit differed only as described in
+  step 4.
+- The three new crate names were still free on crates.io.
 - Not rehearsed: GitHub's own squash, public branch protection and an upload to
   crates.io.
-
-Repeat the promotion commit and its checks for `C`: TO FILL

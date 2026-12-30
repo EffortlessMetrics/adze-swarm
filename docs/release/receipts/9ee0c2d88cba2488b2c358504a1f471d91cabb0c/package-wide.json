@@ -1,0 +1,13 @@
+{
+  "name": "Package-wide support commands",
+  "command": "xtask package-wide support proof, 30 rows (package-wide-proof.yml)",
+  "exit_code": 0,
+  "executed_counts": {
+    "passed": 12274,
+    "failed": 0,
+    "ignored": 10
+  },
+  "source_commit": "9ee0c2d88cba2488b2c358504a1f471d91cabb0c",
+  "timestamp_utc": "2026-12-30T17:24:33Z",
+  "artifact": "https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52798921737/job/163431064307"
+}
