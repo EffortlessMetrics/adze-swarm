@@ -218,6 +218,94 @@ pub mod fallible {
     }
 }
 
+// Recipe 5: nested block comments from a Rust external scanner (Experimental).
+// Prerequisites: Recipe 1. The parser calls `NestedComment` between tokens
+// because no rule uses `Comment`. Expected output: the typed words, plus one
+// `Comment` node with exact bytes for each comment in the document.
+// Limits: lowercase ASCII words. An unterminated comment is a syntax error.
+// Run: cargo run --locked --manifest-path examples/cookbook/Cargo.toml --example external_scanner
+#[adze::grammar("cookbook_comments")]
+pub mod comments {
+    #[adze::external_scanner]
+    type Scanner = super::NestedComment;
+
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub struct Words {
+        #[adze::repeat(non_empty = true)]
+        pub words: Vec<Word>,
+    }
+
+    #[derive(Debug, PartialEq)]
+    pub struct Word {
+        #[adze::leaf(pattern = r"[a-z]+", transform = |v| v.to_string())]
+        pub text: String,
+    }
+
+    // No field has this type, so a comment can appear between any tokens.
+    #[adze::external]
+    pub struct Comment;
+
+    #[adze::extra]
+    #[allow(dead_code)]
+    struct Whitespace {
+        #[adze::leaf(pattern = r"\s+")]
+        _ws: (),
+    }
+}
+
+use adze::external_scanner::{ExternalScanner, Lexer, ScanResult};
+
+/// Position of `Comment` among the grammar's `#[adze::external]` types.
+const BLOCK_COMMENT: u16 = 0;
+
+/// Recognizes `/* ... */` with comments nested to any depth.
+#[derive(Default)]
+pub struct NestedComment;
+
+impl ExternalScanner for NestedComment {
+    fn scan(&mut self, lexer: &mut dyn Lexer, valid_symbols: &[bool]) -> Option<ScanResult> {
+        // The parser lists which external tokens it can accept here.
+        if valid_symbols.get(usize::from(BLOCK_COMMENT)) != Some(&true) {
+            return None;
+        }
+        let mut depth = 0_usize;
+        let mut length = 0_usize;
+        loop {
+            // End of input inside a comment returns `None`: no token.
+            let width = match (lexer.lookahead_n(0)?, lexer.lookahead_n(1)) {
+                (b'/', Some(b'*')) => {
+                    depth += 1;
+                    2
+                }
+                (b'*', Some(b'/')) if depth > 0 => {
+                    depth -= 1;
+                    2
+                }
+                // Look before advancing. Nothing is consumed on a mismatch.
+                _ if depth == 0 => return None,
+                // One step over CRLF consumes both bytes.
+                (b'\r', Some(b'\n')) => 2,
+                _ => 1,
+            };
+            lexer.advance(width);
+            length += width;
+            if depth == 0 {
+                lexer.mark_end();
+                return Some(ScanResult {
+                    symbol: BLOCK_COMMENT,
+                    length,
+                });
+            }
+        }
+    }
+
+    // The depth never outlives one token, so there is no state to save.
+    fn serialize(&self, _buffer: &mut Vec<u8>) {}
+
+    fn deserialize(&mut self, _buffer: &[u8]) {}
+}
+
 #[cfg(test)]
 mod arithmetic_tests {
     use super::arithmetic::{self, Expr};
