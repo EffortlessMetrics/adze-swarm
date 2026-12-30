@@ -820,3 +820,114 @@ fn the_only_named_field_of_a_variant_can_be_absent() {
     assert_eq!(items.mark, Mark::Loud(()));
     assert_eq!(items.row, Row::Empty(()));
 }
+
+// The one part of `Head` can be absent, and `Head` is a node either way. `Sum`
+// has no level, so this grammar runs on the ambiguous parser with `glr`.
+#[adze::grammar("nullable_child")]
+mod nullable_child {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub struct Row {
+        #[adze::leaf(text = "<")]
+        _open: (),
+        pub head: Head,
+        #[adze::leaf(text = ":")]
+        _colon: (),
+        pub tail: Option<Tail>,
+        #[adze::leaf(text = ">")]
+        _close: (),
+        pub sum: Sum,
+    }
+
+    #[derive(Debug, PartialEq)]
+    pub enum Sum {
+        One(#[adze::leaf(text = "x")] ()),
+        Add(Box<Sum>, #[adze::leaf(text = "+")] (), Box<Sum>),
+    }
+
+    #[derive(Debug, PartialEq)]
+    pub struct Head {
+        #[adze::leaf(pattern = "[a-zλ]+", transform = |v| v.to_string())]
+        pub word: Option<String>,
+    }
+
+    #[derive(Debug, PartialEq)]
+    pub struct Tail {
+        #[adze::leaf(text = "!")]
+        _mark: (),
+        pub inner: Head,
+    }
+
+    #[adze::extra]
+    struct Space {
+        #[adze::leaf(pattern = " +")]
+        _space: (),
+    }
+}
+
+#[test]
+fn a_child_whose_only_part_is_absent_can_be_cast() {
+    use nullable_child::{Head, Row, parse, parse_document, syntax};
+    for (source, head, tail) in [
+        ("<:>x", None, None),
+        ("<a:>x", Some("a"), None),
+        ("< λb : > x + x", Some("λb"), None),
+        ("<:!>x+x+x", None, Some(None)),
+        ("<:!b>x", None, Some(Some("b"))),
+        ("<a:!>x+x", Some("a"), Some(None)),
+        ("<a:!a>x+x+x", Some("a"), Some(Some("a"))),
+    ] {
+        let row = parse(source).unwrap();
+        let text = |head: &Head| head.word.clone();
+        assert_eq!(text(&row.head).as_deref(), head, "{source}");
+        let inner = row.tail.as_ref().map(|tail| text(&tail.inner));
+        assert_eq!(inner.as_ref().map(|word| word.as_deref()), tail, "{source}");
+        let document = parse_document(source).unwrap();
+        assert_eq!(document.ast::<Row>().unwrap(), row, "{source}");
+
+        let mut words = Vec::new();
+        let (mut rows, mut tails) = (0, 0);
+        let mut pending = vec![document.tree().root()];
+        while let Some(node) = pending.pop() {
+            let id = node.node_id();
+            match node.kind_name() {
+                Some("Head") => {
+                    assert_eq!(document.validate_fields_strict_at(id), Ok(()), "{source}");
+                    assert!(syntax::Head::cast(&document, id).is_some(), "{source}");
+                    let view = document.field_projection_view(id, &["word"]).unwrap();
+                    let found: Vec<_> = view
+                        .nodes("word")
+                        .map(|word| {
+                            document
+                                .tree()
+                                .node(word.node_id())
+                                .unwrap()
+                                .utf8_text()
+                                .unwrap()
+                        })
+                        .collect();
+                    assert!(found.len() < 2, "{source}");
+                    words.push(found.first().map(|word| word.to_string()));
+                }
+                Some("Tail") => {
+                    assert!(syntax::Tail::cast(&document, id).is_some(), "{source}");
+                    tails += 1;
+                }
+                Some("Row") => {
+                    assert!(syntax::Row::cast(&document, id).is_some(), "{source}");
+                    rows += 1;
+                }
+                _ => {}
+            }
+            let count = node.child_count();
+            pending.extend((0..count).rev().filter_map(|index| node.child(index)));
+        }
+        assert_eq!((rows, tails), (1, usize::from(tail.is_some())), "{source}");
+        let mut expected = vec![head.map(String::from)];
+        expected.extend(tail.map(|word| word.map(String::from)));
+        assert_eq!(words, expected, "{source}");
+    }
+    for source in ["", "<>x", "<a b:>x", "<a:b>x", "<:!", "<:>", "<@:>x"] {
+        assert!(parse(source).is_err(), "{source}");
+    }
+}

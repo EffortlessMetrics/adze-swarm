@@ -55,6 +55,9 @@ pub struct StepPrecedences {
     /// The `precedences` lists. Two entries compare by the first list that
     /// holds both of them, and are equal when none does.
     pub orderings: Vec<Vec<RankedEntry>>,
+    /// Extras with parts: the token that opens one, and the rule to parse
+    /// from there. The rule covers the opening token again.
+    pub structured_extras: Vec<(SymbolId, SymbolId)>,
 }
 
 impl StepPrecedences {

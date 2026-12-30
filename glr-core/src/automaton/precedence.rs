@@ -25,7 +25,7 @@ pub(super) struct PrecTables {
 }
 
 impl PrecTables {
-    fn level(&self, rule: RuleId) -> Option<i16> {
+    pub(super) fn level(&self, rule: RuleId) -> Option<i16> {
         self.rule_prec.get(usize::from(rule.0))?.prec
     }
 }
@@ -91,93 +91,145 @@ pub(super) struct ShiftItems<'a> {
     pub(super) rules: &'a RuleIndex<'a>,
 }
 
-impl ShiftItems<'_> {
-    /// Rules already in progress that `rule` can begin the next child of.
-    ///
-    /// `+` in `Op -> "+"` continues `Expr -> Expr . Op Expr`, so that rule's
-    /// level decides the shift. A rule that would only start here is skipped.
-    fn enclosing(&self, rule: RuleId) -> BTreeSet<RuleId> {
-        let mut found = BTreeSet::new();
-        let mut seen = BTreeSet::new();
-        let mut pending: Vec<_> = self
-            .rules
-            .get(rule)
-            .map(|rule| rule.lhs)
-            .into_iter()
-            .collect();
-        while let Some(lhs) = pending.pop() {
-            if !seen.insert(lhs) {
+/// Rules already in progress that `rule` can begin the next child of.
+///
+/// `+` in `Op -> "+"` continues `Expr -> Expr . Op Expr`, so that rule's
+/// level decides the shift. A rule that would only start here is skipped.
+pub(super) fn enclosing(
+    rules: &RuleIndex<'_>,
+    source: &[(Core, usize)],
+    rule: RuleId,
+) -> BTreeSet<RuleId> {
+    let mut found = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    let mut pending: Vec<_> = rules.get(rule).map(|rule| rule.lhs).into_iter().collect();
+    while let Some(lhs) = pending.pop() {
+        if !seen.insert(lhs) {
+            continue;
+        }
+        for &((rule_id, position), _) in source {
+            let Some(parent) = rules.get(rule_id) else {
+                continue;
+            };
+            if parent.rhs.get(position) != Some(&Symbol::NonTerminal(lhs)) {
                 continue;
             }
-            for &((rule_id, position), _) in self.source {
-                let Some(parent) = self.rules.get(rule_id) else {
-                    continue;
-                };
-                if parent.rhs.get(position) != Some(&Symbol::NonTerminal(lhs)) {
-                    continue;
-                }
-                if position == 0 {
-                    pending.push(parent.lhs);
-                } else {
-                    found.insert(rule_id);
-                }
+            if position == 0 {
+                pending.push(parent.lhs);
+            } else {
+                found.insert(rule_id);
             }
         }
-        found
+    }
+    found
+}
+
+/// Rules that go on with the token.
+#[derive(Default)]
+pub(super) struct Continuing {
+    ranked: BTreeSet<RuleId>,
+    /// Some of them go on by reducing an optional part.
+    by_reduction: bool,
+    /// Those that go on with one of their optional or repeated parts.
+    by_part: BTreeSet<RuleId>,
+}
+
+impl Continuing {
+    pub(super) fn extend(&mut self, rules: impl IntoIterator<Item = RuleId>) {
+        self.ranked.extend(rules);
+        self.by_reduction = true;
+    }
+
+    /// `owner` gives the written rule around a rule that expansion added.
+    pub(super) fn shift(
+        &mut self,
+        shift: ShiftItems<'_>,
+        owner: impl Fn(RuleId) -> Option<RuleId>,
+    ) {
+        // Only kernel items in the destination actually shifted this terminal.
+        // A prefix '-' must not lend its stronger precedence to an infix '-'.
+        for &((rule_id, position), _) in shift.shifted {
+            if position == 0 {
+                continue;
+            }
+            // A rule that starts at this token competes for the rule in
+            // progress, and so at that rule's level. Its own level orders it
+            // only once its operands are complete.
+            let around = if position == 1 {
+                enclosing(shift.rules, shift.source, rule_id)
+            } else {
+                BTreeSet::new()
+            };
+            let rules = if around.is_empty() {
+                BTreeSet::from([rule_id])
+            } else {
+                around
+            };
+            for rule in rules {
+                let owner = owner(rule);
+                self.by_part.extend(owner);
+                self.ranked.insert(owner.unwrap_or(rule));
+            }
+        }
     }
 }
 
-/// Choose between a reduction and a shift of the same token.
+/// Choose between ending `ending` and going on with `continuing`.
 ///
-/// Only declared levels count. `shift` is absent when the shift skips an
-/// extra. No rule reads that token, so no level can rank the skip.
-#[inline]
+/// Only declared levels count. A rule can also compete with itself: `ending`
+/// ends without a part, or without more of it (`leaves_out`), and an outer use
+/// of the same rule would take that part. Only `prec_right` decides there. It
+/// keeps the part with the inner rule, like the `else` after two `if`s.
 pub(super) fn decide_with_precedence(
-    reduce_rule_id: u16,
+    ending: RuleId,
     prec: &PrecTables,
-    shift: Option<ShiftItems<'_>>,
+    continuing: &Continuing,
+    leaves_out: bool,
 ) -> PrecDecision {
-    if reduce_rule_id as usize >= prec.rule_prec.len() {
+    let Some(rulep) = prec.rule_prec.get(usize::from(ending.0)) else {
         return PrecDecision::NoInfo;
-    }
+    };
 
-    let rulep = prec.rule_prec[reduce_rule_id as usize];
+    // The inner rule keeps its own part if it is `prec_right`. Otherwise the
+    // level cannot rank that choice.
+    let itself =
+        (leaves_out || continuing.by_part.contains(&ending)) && continuing.ranked.contains(&ending);
+    let right = matches!(rulep.assoc, Assoc::Right);
 
-    // Only kernel items in the destination actually shifted this terminal.
-    // A prefix '-' must not lend its stronger precedence to an infix '-'.
     // Preserve the usual highest level when several such rules are viable.
     let mut declared = None;
+    let mut lowest = None;
     let mut unranked = false;
-    let mut compete = |level: Option<i16>| match level {
-        Some(level) => declared = declared.max(Some(level)),
-        None => unranked = true,
-    };
-    let Some(shift) = shift else {
-        return PrecDecision::NoInfo;
-    };
-    for &((rule_id, position), _) in shift.shifted {
-        if position == 0 {
+    for rule in &continuing.ranked {
+        if itself && !right && *rule == ending {
             continue;
         }
-        let own = prec.level(rule_id);
-        // A rule that starts at this token competes for the rule in
-        // progress, and so at that rule's level. Its own level orders it
-        // only once its operands are complete.
-        let enclosing = if position == 1 {
-            shift.enclosing(rule_id)
-        } else {
-            BTreeSet::new()
-        };
-        if enclosing.is_empty() {
-            compete(own);
-        }
-        for parent in enclosing {
-            compete(prec.level(parent));
+        match prec.level(*rule) {
+            Some(level) => {
+                declared = declared.max(Some(level));
+                lowest = Some(lowest.map_or(level, |lowest: i16| lowest.min(level)));
+            }
+            None => unranked = true,
         }
     }
     let (Some(shift), Some(reduce)) = (declared, rulep.prec) else {
         return PrecDecision::NoInfo;
     };
+
+    // The level of one rule must not take the token from another one that
+    // needs an optional part to end here. Keep the choice open if they
+    // disagree. Against a tie alone, the weaker rule lets `ending` end.
+    let weaker = lowest.is_some_and(|lowest| lowest < reduce);
+    if weaker && itself {
+        return PrecDecision::NoInfo;
+    }
+    if weaker && continuing.by_reduction && shift >= reduce {
+        return if shift > reduce {
+            PrecDecision::NoInfo
+        } else {
+            PrecDecision::PreferReduce
+        };
+    }
 
     use core::cmp::Ordering::*;
     match (shift.cmp(&reduce), rulep.assoc) {
@@ -195,18 +247,14 @@ pub(super) fn decide_with_precedence(
 /// Any tie leaves this cell unresolved. Comparing only the running
 /// winner misses a lower tie when a stronger rule appears between its
 /// two members. Rule order can change when normalization emits helpers.
+/// Each reduction comes with the rule whose level it takes.
 pub(super) fn decide_reduce_reduce(
-    reductions: impl IntoIterator<Item = u16>,
+    reductions: impl IntoIterator<Item = (RuleId, RuleId)>,
     prec: &PrecTables,
-) -> Option<u16> {
-    let mut ranked = reductions.into_iter().map(|id| {
-        let level = prec
-            .rule_prec
-            .get(usize::from(id))
-            .and_then(|r| r.prec)
-            .unwrap_or(0);
-        (level, id)
-    });
+) -> Option<RuleId> {
+    let mut ranked = reductions
+        .into_iter()
+        .map(|(id, ending)| (prec.level(ending).unwrap_or(0), id));
     let first = ranked.next()?;
     let Some(second) = ranked.next() else {
         return Some(first.1);
@@ -279,16 +327,92 @@ mod tests {
         }
     }
 
+    /// Reductions that each end the rule they complete.
+    fn choose<const N: usize>(rules: [u16; N], prec: &PrecTables) -> Option<u16> {
+        decide_reduce_reduce(rules.map(|id| (RuleId(id), RuleId(id))), prec).map(|id| id.0)
+    }
+
     // ---- decide_with_precedence ----------------------------------------
 
     #[test]
-    fn no_level_ranks_a_skipped_extra() {
+    fn no_level_ranks_a_rule_that_nothing_competes_with() {
         let prec = tables_for_decision(vec![(1, Assoc::Right), (0, Assoc::None)]);
         // The last rule is outside the table.
-        for rule in [0, 1, 5] {
-            let decision = decide_with_precedence(rule, &prec, None);
+        for rule in [0, 1, 5].map(RuleId) {
+            let decision = decide_with_precedence(rule, &prec, &Continuing::default(), false);
             assert_eq!(decision, PrecDecision::NoInfo);
         }
+    }
+
+    #[test]
+    fn only_prec_right_ranks_a_rule_against_its_own_part() {
+        for (assoc, own_part) in [
+            (Assoc::Left, PrecDecision::NoInfo),
+            (Assoc::None, PrecDecision::NoInfo),
+            (Assoc::Right, PrecDecision::PreferShift),
+        ] {
+            let prec = tables_for_decision(vec![(1, assoc), (2, Assoc::Left)]);
+            let decide = |continuing: &Continuing, leaves_out| {
+                decide_with_precedence(RuleId(0), &prec, continuing, leaves_out)
+            };
+            let mut itself = Continuing::default();
+            itself.extend([RuleId(0)]);
+            assert_ne!(decide(&itself, false), PrecDecision::NoInfo);
+            assert_eq!(decide(&itself, true), own_part);
+            itself.by_part.insert(RuleId(0));
+            assert_eq!(decide(&itself, false), own_part);
+            itself.extend([RuleId(1)]);
+            assert_eq!(decide(&itself, true), PrecDecision::PreferShift);
+        }
+    }
+
+    /// Rules at levels 1, 2 and 3. The one at level 2 ends, and `rules` go on.
+    fn ending_at_two(rules: &[u16], by_reduction: bool, leaves_out: bool) -> PrecDecision {
+        let prec = tables_for_decision(vec![
+            (1, Assoc::Left),
+            (2, Assoc::Left),
+            (3, Assoc::Left),
+            (2, Assoc::Left),
+        ]);
+        let continuing = Continuing {
+            ranked: rules.iter().copied().map(RuleId).collect(),
+            by_reduction,
+            by_part: BTreeSet::new(),
+        };
+        decide_with_precedence(RuleId(1), &prec, &continuing, leaves_out)
+    }
+
+    #[test]
+    fn a_rule_that_leaves_a_part_out_is_not_ranked_against_itself() {
+        assert_eq!(
+            ending_at_two(&[1], false, false),
+            PrecDecision::PreferReduce
+        );
+        assert_eq!(ending_at_two(&[1], false, true), PrecDecision::NoInfo);
+        assert_eq!(
+            ending_at_two(&[1, 2], false, true),
+            PrecDecision::PreferShift
+        );
+        // The weaker rule must not end the rule that can still take its part.
+        assert_eq!(ending_at_two(&[0, 1], false, true), PrecDecision::NoInfo);
+        assert_eq!(ending_at_two(&[0], false, true), PrecDecision::PreferReduce);
+    }
+
+    #[test]
+    fn rules_that_disagree_beside_an_optional_part_stay_open() {
+        assert_eq!(
+            ending_at_two(&[0, 2], false, false),
+            PrecDecision::PreferShift
+        );
+        assert_eq!(ending_at_two(&[0, 2], true, false), PrecDecision::NoInfo);
+        assert_eq!(
+            ending_at_two(&[0, 3], true, false),
+            PrecDecision::PreferReduce
+        );
+        assert_eq!(
+            ending_at_two(&[2, 3], true, false),
+            PrecDecision::PreferShift
+        );
     }
 
     // ---- decide_reduce_reduce ------------------------------------------
@@ -296,26 +420,26 @@ mod tests {
     #[test]
     fn decide_reduce_reduce_higher_a_wins() {
         let prec = tables_for_decision(vec![(3, Assoc::Left), (1, Assoc::Left)]);
-        assert_eq!(decide_reduce_reduce([0, 1], &prec), Some(0));
+        assert_eq!(choose([0, 1], &prec), Some(0));
     }
 
     #[test]
     fn decide_reduce_reduce_higher_b_wins() {
         let prec = tables_for_decision(vec![(1, Assoc::Left), (3, Assoc::Left)]);
-        assert_eq!(decide_reduce_reduce([0, 1], &prec), Some(1));
+        assert_eq!(choose([0, 1], &prec), Some(1));
     }
 
     #[test]
     fn decide_reduce_reduce_equal_preserves_conflict() {
         let prec = tables_for_decision(vec![(2, Assoc::Left), (2, Assoc::Left)]);
-        assert_eq!(decide_reduce_reduce([0, 1], &prec), None);
+        assert_eq!(choose([0, 1], &prec), None);
     }
 
     #[test]
     fn decide_reduce_reduce_out_of_bounds_preserves_conflict() {
         // Both ids out of range -> both default precs are 0 -> tie -> no resolution.
         let prec = tables_for_decision(vec![]);
-        assert_eq!(decide_reduce_reduce([7, 4], &prec), None);
+        assert_eq!(choose([7, 4], &prec), None);
     }
 
     #[test]
@@ -330,13 +454,13 @@ mod tests {
             [2, 0, 1],
             [2, 1, 0],
         ] {
-            assert_eq!(decide_reduce_reduce(order, &prec), None);
+            assert_eq!(choose(order, &prec), None);
             assert_eq!(
-                decide_reduce_reduce(order.map(|id| if id == 2 { 3 } else { id }), &prec),
+                choose(order.map(|id| if id == 2 { 3 } else { id }), &prec),
                 Some(1)
             );
         }
-        assert_eq!(decide_reduce_reduce([1, 3, 0, 4, 2], &prec), None);
+        assert_eq!(choose([1, 3, 0, 4, 2], &prec), None);
     }
 
     // ---- build_prec_tables --------------------------------------------

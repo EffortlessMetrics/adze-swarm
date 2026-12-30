@@ -117,8 +117,13 @@ pub(crate) fn symbol_metadata_byte(
     hidden: bool,
     supertype: bool,
 ) -> u8 {
-    let immediate = grammar.lexical_metadata_for(symbol_id).immediate;
-    create_symbol_metadata(visible, named, hidden, immediate, supertype)
+    let lexical = grammar.lexical_metadata_for(symbol_id);
+    let flags = create_symbol_metadata(visible, named, hidden, lexical.immediate, supertype);
+    if hidden && lexical.lexical_priority == adze_ir::SEPARATOR_PRIORITY {
+        flags | crate::abi::symbol_metadata::SEPARATOR
+    } else {
+        flags
+    }
 }
 
 /// Static and serialized inventories can be inspected on partial grammars.

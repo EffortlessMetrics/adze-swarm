@@ -356,7 +356,8 @@ pub(crate) enum Imported {
 ///
 /// The evaluator follows the grammar's own constants and helper functions.
 /// Source it cannot evaluate goes to the older declaration readers, which
-/// also know a few helpers that a grammar may use without defining them.
+/// also know a few helpers that a grammar may use without defining them. They
+/// skip statements they don't know, so a grammar that throws goes no further.
 pub(crate) fn import_grammar_js(source: &str, path: &Path) -> Result<Imported> {
     let unevaluated = match evaluator::evaluate(source, Some(path)) {
         Ok(grammar) => {
@@ -366,7 +367,7 @@ pub(crate) fn import_grammar_js(source: &str, path: &Path) -> Result<Imported> {
         }
         Err(error) => error,
     };
-    GrammarJsConverter::new(read_declarations(source, &unevaluated)?)
+    GrammarJsConverter::new(read_declarations(source, unevaluated)?)
         .convert()
         .map(Imported::Declarations)
         .context("Failed to convert grammar.js to IR")
@@ -382,12 +383,15 @@ pub(crate) fn import_grammar_json(document: Value) -> Result<FlatGrammar> {
 pub(crate) fn read_grammar_js(source: &str, path: &Path) -> Result<GrammarJs> {
     match evaluator::evaluate(source, Some(path)) {
         Ok(grammar) => from_evaluated(grammar.document).map(|(grammar, _)| grammar),
-        Err(error) => read_declarations(source, &error),
+        Err(error) => read_declarations(source, error),
     }
 }
 
 /// Read source that the evaluator refused with the older readers.
-fn read_declarations(source: &str, unevaluated: &anyhow::Error) -> Result<GrammarJs> {
+fn read_declarations(source: &str, unevaluated: anyhow::Error) -> Result<GrammarJs> {
+    if unevaluated.is::<evaluator::Stopped>() {
+        return Err(unevaluated);
+    }
     match GrammarJsParserV3::new(source.to_owned()).parse() {
         Ok(grammar) => Ok(grammar),
         // V2 may recognize another supported declaration. If neither does,
