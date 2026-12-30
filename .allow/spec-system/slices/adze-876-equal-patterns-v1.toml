@@ -1,0 +1,36 @@
+schema_version = "2.0"
+id = "adze.slice.876.equal-patterns.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0010#lexical-wrapper-identity"
+change_class = "behavior_change"
+claim_boundary = "In a native parser from annotated Rust, private leaf tokens with equal patterns and lexical metadata become one token if a parser state allows two of them and one token adds no conflict before precedence and changes no token that the lexer returned in any parser state. Every declared rule, wrapper relation, field and converter stays apart. An inline leaf keeps its node kind."
+non_goals = ["No change to grammars in which no state allows two equal patterns. No sharing for word tokens, extras, scanner tokens or imported grammars. No expansion of optional parts or lists that would let one more token decide."]
+return_conditions = ["Rerun the native dense consumer and the comparison of random grammars after changing token identity, the automaton's conflict handling or inline leaf extraction."]
+owned_seams = [
+    "tool/src/pure_rust_builder/shared_patterns.rs",
+    "tool/tests/fixtures/native_dense_actions/shared_patterns.rs",
+]
+shared_seams = [
+    "docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md",
+    "macro/src/expansion.rs",
+    "tool/src/pure_rust_builder.rs",
+    "tool/src/pure_rust_builder/build_pipeline.rs",
+    "tool/tests/fixtures/native_dense_actions/build.rs",
+    "tool/tests/fixtures/native_dense_actions/lib.rs",
+    "tool/tests/native_dense_actions.rs",
+]
+forbidden_seams = ["runtime/src", "ir/src", "glr-core/src", "tablegen/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#lexical-wrapper-identity"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

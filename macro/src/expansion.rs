@@ -1567,9 +1567,16 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                             quote!(node.end_byte()),
                         )
                     };
-                    let leaf_detection = (!leaf_variant_detection.is_empty()).then(|| quote! {
-                        if child_count == 0 {
-                            #(#leaf_variant_detection)*
+                    // Where several leaves have the same pattern, the kind of an
+                    // inline one can be a rule around their common token. No
+                    // rule that a grammar declares has a slash in its name.
+                    let leaf_detection = (!leaf_variant_detection.is_empty()).then(|| {
+                        let around_token = cfg!(feature = "pure-rust")
+                            .then(|| quote!(|| (child_count == 1 && #kind.starts_with('/'))));
+                        quote! {
+                            if child_count == 0 #around_token {
+                                #(#leaf_variant_detection)*
+                            }
                         }
                     });
                     let vector_detection = (!vector_variants.is_empty()).then(|| quote! {

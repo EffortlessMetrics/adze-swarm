@@ -354,6 +354,9 @@ for publication and install verification.
 - Importing a `grammar.js` file that throws, or that uses up a limit of the
   evaluator, stops with that error instead of building a parser from part of it
   (#876).
+- Two leaves with the same pattern can begin different variants or types, as in
+  `Number(digits)` and `Range(digits, "..", digits)`. Before, the parser refused
+  every form but one (#876).
 - With `glr`, a comment in the tree of an imported grammar no longer shows an
   alias that another form of the same rule gives to the child at its place
   (#876).

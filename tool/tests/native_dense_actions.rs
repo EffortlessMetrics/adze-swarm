@@ -80,6 +80,11 @@ serde_json = "1"
     )
     .unwrap();
     std::fs::write(
+        dir.join("src/shared_patterns.rs"),
+        include_str!("fixtures/native_dense_actions/shared_patterns.rs"),
+    )
+    .unwrap();
+    std::fs::write(
         dir.join("src/alternatives.rs"),
         include_str!("fixtures/native_dense_actions/alternatives.rs"),
     )
@@ -168,6 +173,11 @@ serde_json = "1"
             "field_labels::label_tests::a_short_operator_separates_two_fields_with_one_label",
             "field_labels::label_tests::vector_retains_its_disjoint_helper",
             "field_labels::label_tests::absent_optional_does_not_convert_the_later_field",
+            "shared_patterns::a_later_operator_selects_the_constructor",
+            "shared_patterns::only_the_selected_converter_runs",
+            "shared_patterns::a_pattern_alone_competes_with_longer_forms",
+            "shared_patterns::tokens_stay_apart_where_the_next_one_does_not_decide",
+            "shared_patterns::one_token_never_changes_which_token_wins",
             "alternatives::selected_operators_and_conversions",
             "alternatives::literal_and_pattern_slots_are_jointly_discriminating",
             "alternatives::indistinguishable_constructors_do_not_run_converters",

@@ -155,8 +155,25 @@ The seven `constructor_shapes::` tests in the same consumers cover
 [optional and repeated parts](../../tool/tests/fixtures/native_dense_actions/constructor_shapes.rs).
 The content of such a part never identifies the constructor.
 `variants_of_one_length_need_no_token_of_their_own` covers the named nodes
-described above. Separately, lexical selection can make a later suffix unreachable when alternatives
-begin with identical regex leaves. Track that producer case in #876.
+described above.
+
+### Leaves with the same pattern
+
+The lexer returns one token for a text. Where a grammar allows two leaves with
+the same pattern at one place, what comes next selects the constructor. In
+[these grammars](../../tool/tests/fixtures/native_dense_actions/shared_patterns.rs),
+`2+` and `2-` select the operator in either declaration order, and `2`,
+`2 .. 35`, `2%` and `2 m` select four forms that all begin with `[0-9]+`. Only
+the converter of the selected leaf runs. The `shared_patterns::` tests run in
+the native consumer with and without `glr`.
+
+This needs a grammar in which the next token decides. In a `Vec` of
+`digits ";"` followed by digits, the parser has to end the empty list before it
+sees whether a `;` follows. Such leaves keep separate tokens, and the input
+`1;2;3.` is still refused, also with `glr`. They also keep separate tokens where
+one token could change what the lexer returned before, as when a keyword that
+the pattern matches is declared between the two. The word token and extras always
+keep their own token.
 
 ## Generated C parser extraction
 

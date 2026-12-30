@@ -76,6 +76,7 @@ mod declared_inline;
 mod format;
 mod grouping;
 mod shadowed;
+mod shared_patterns;
 pub use conflicts::GrammarConflict;
 pub use shadowed::ShadowedLiteral;
 mod vector_fields;

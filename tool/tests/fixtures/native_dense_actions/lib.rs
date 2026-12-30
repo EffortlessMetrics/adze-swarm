@@ -3,6 +3,9 @@ use adze::pure_parser::{Parser, TSLanguage};
 use adze_glr_core::Action;
 use adze_ir::{FieldId, ProductionId, RuleId, SymbolId};
 use std::collections::BTreeSet;
+mod shared_patterns {
+    include!("shared_patterns.rs");
+}
 mod field_labels {
     include!("field_labels.rs");
 }
