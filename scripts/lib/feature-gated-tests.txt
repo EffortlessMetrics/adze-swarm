@@ -33,6 +33,7 @@ adze generated_streaming_extra_eof all-features
 adze generated_streaming_modes all-features
 adze glr_ambiguity_parity_probe all-features
 adze glr_conflict_matrix all-features
+adze glr_error_recovery all-features
 adze glr_incremental_comprehensive all-features
 adze glr_route_gate_equivalence all-features
 adze glr_streaming_lex_modes all-features

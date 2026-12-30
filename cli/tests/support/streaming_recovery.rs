@@ -22,9 +22,9 @@ pub(super) fn check(project: &Path) {
         ("7 + 2", "complete", None),
         ("7 +", "recovered", Some(3..3)),
         ("7 +\r\n  ", "recovered", Some(7..7)),
-        ("7 + + 2", "failed", Some(4..5)),
-        ("7 +\r\n λ", "failed", Some(6..8)),
-        ("7 +\0", "failed", Some(3..4)),
+        ("7 + + 2", "recovered", Some(4..5)),
+        ("7 +\r\n λ", "recovered", Some(6..8)),
+        ("7 +\0", "recovered", Some(3..4)),
         // Valid syntax. Only the fallible i32 conversion fails.
         ("2147483648", "complete", None),
         ("7 + 2", "complete", None),
@@ -109,11 +109,17 @@ fn check_failure(document: &Value, source: &str, span: Range<usize>) {
             todo.push(&edge["node"]);
         }
     }
-    let [error] = errors.as_slice() else {
-        panic!("one flagged node required for {source:?}: {errors:?}");
-    };
+    // Text that ends in a mistake also lacks its last number.
     let eof = span.is_empty();
-    assert_eq!(error["flags"]["missing"], eof);
+    let (missing, unexpected): (Vec<&Value>, Vec<&Value>) = errors
+        .iter()
+        .copied()
+        .partition(|node| node["flags"]["missing"] == true);
+    assert_eq!(missing.len(), usize::from(span.end == source.len()));
+    let error: &Value = match (eof, missing.as_slice(), unexpected.as_slice()) {
+        (true, [error], []) | (false, _, [error]) => error,
+        _ => panic!("one flagged node required for {source:?}: {errors:?}"),
+    };
     let point = |index: usize| {
         let prefix = &source[..index];
         let row = prefix.matches('\n').count();
@@ -132,10 +138,7 @@ fn check_failure(document: &Value, source: &str, span: Range<usize>) {
         ("end of input", "unexpected end of input".to_owned())
     } else {
         let found = &source[span.clone()];
-        (
-            found,
-            format!("unexpected token {found:?}, expected one of: number at bytes {span:?}"),
-        )
+        (found, format!("{found}; expected one of: number"))
     };
     assert_eq!(
         document["diagnostics"],
