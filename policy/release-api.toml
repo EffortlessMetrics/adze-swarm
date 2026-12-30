@@ -628,3 +628,17 @@ class = "accidental"
 desired = "not-public"
 owner = "#876"
 note = "The build tool sets the state layout. It isn't an option for applications."
+
+[[surface]]
+path = "adze_glr_core::automaton::build_imported_automaton"
+class = "accidental"
+desired = "not-public"
+owner = "#876"
+note = "Table construction entry for the grammar.js importer that also names the states Tree-sitter would not tell apart."
+
+[[surface]]
+path = "adze_tablegen::abi_builder::AbiLanguageBuilder::with_primary_states"
+class = "accidental"
+desired = "not-public"
+owner = "#876"
+note = "The build tool sets it for imported grammars. It isn't an option for applications."

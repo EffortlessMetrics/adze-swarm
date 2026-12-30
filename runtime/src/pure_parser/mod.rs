@@ -219,7 +219,23 @@ pub type Language = TSLanguage;
 pub struct TSRule {
     pub lhs: u16,    // SymbolId of LHS
     pub rhs_len: u8, // number of symbols on RHS
-    pub _pad: u8,    // keep alignment
+    pub _pad: u8,    // TREE_SITTER_ORDER for an imported grammar, else 0
+}
+
+/// Value of [`TSRule::_pad`] in a parser generated from a Tree-sitter grammar.
+#[cfg(all(feature = "glr", feature = "pure-rust"))]
+const TREE_SITTER_ORDER: u8 = 1;
+
+#[cfg(all(feature = "glr", feature = "pure-rust"))]
+impl TSLanguage {
+    /// Whether the parser was generated from a Tree-sitter grammar. Where Adze
+    /// and Tree-sitter choose differently, such a parser follows Tree-sitter.
+    pub(crate) fn is_imported(&self) -> bool {
+        // SAFETY: `rules` has `rule_count` entries, so at least one.
+        !self.rules.is_null()
+            && self.rule_count > 0
+            && unsafe { (*self.rules)._pad } == TREE_SITTER_ORDER
+    }
 }
 
 /// Friendly name for [`TSRule`]; both names denote the same type.

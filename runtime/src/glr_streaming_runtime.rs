@@ -31,6 +31,7 @@ mod extras;
 mod fixed_tokens;
 mod forest_symbols;
 mod packed;
+mod tree_sitter_order;
 pub(crate) use extras::ExtraReader;
 use extras::SkippedExtras;
 pub(crate) use forest_symbols::forest_rule_id;

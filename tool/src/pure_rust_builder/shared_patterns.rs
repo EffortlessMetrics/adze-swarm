@@ -36,7 +36,7 @@ impl Drop for Scratch {
 pub(super) fn unite(
     grammar: &mut Grammar,
     table: &ParseTable,
-    build: impl Fn(&Grammar, &FirstFollowSets) -> Result<ParseTable>,
+    build: impl Fn(&Grammar, &FirstFollowSets) -> Result<BuildTable>,
 ) -> Result<bool> {
     let all = equal_patterns(grammar);
     let meeting: Vec<_> = all.iter().filter(|it| meet(table, it)).cloned().collect();
@@ -143,7 +143,7 @@ fn meet(table: &ParseTable, group: &[SymbolId]) -> bool {
 /// The table before precedence removes any action.
 fn unranked(
     grammar: &Grammar,
-    build: impl Fn(&Grammar, &FirstFollowSets) -> Result<ParseTable>,
+    build: impl Fn(&Grammar, &FirstFollowSets) -> Result<BuildTable>,
 ) -> Result<BuildTable> {
     let mut unranked = Scratch(grammar.clone());
     for rule in unranked.0.rules.values_mut().flatten() {
@@ -151,7 +151,7 @@ fn unranked(
         rule.associativity = None;
     }
     let sets = FirstFollowSets::compute(&unranked.0)?;
-    Ok(BuildTable(build(&unranked.0, &sets)?))
+    build(&unranked.0, &sets)
 }
 
 /// Every choice that the next token leaves open before precedence decides.

@@ -23,6 +23,7 @@ use std::collections::{HashMap, HashSet};
 
 #[cfg(test)]
 mod limit_tests;
+mod twin_order;
 
 /// Alternatives of one rule after expanding its choices.
 const MAX_PRODUCTIONS: usize = 4096;
@@ -319,6 +320,7 @@ impl Lowering<'_> {
             let name = self.grammar.rule_names.get(&id).cloned();
             self.repeat_productions(id, &name.unwrap_or_default(), &body)?;
         }
+        self.order_twins();
         self.declare_alias_kinds()?;
         self.roles()?;
         self.grammar.fields = self.fields.drain(..).map(|(name, id)| (id, name)).collect();

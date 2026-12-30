@@ -4,7 +4,8 @@
 //! `lib.rs` also lists every derivation from these rules by itself.
 
 /// A right-hand side: symbols with an optional field name. A name with rules
-/// is a node. Any other name is a literal token of one byte.
+/// is a node. Any other name is a literal token of one byte. In an imported
+/// grammar, `=name` in place of a field gives the symbol that alias.
 pub struct Production {
     pub rhs: &'static [(&'static str, Option<&'static str>)],
     /// Static level and left associativity.
@@ -16,10 +17,15 @@ pub struct Production {
 pub struct Spec {
     pub name: &'static str,
     pub rules: &'static [(&'static str, &'static [Production])],
+    /// A `#` is a comment, which only the imported grammars have.
     pub inputs: &'static [&'static str],
 }
 
 impl Spec {
+    pub fn has_comments(&self) -> bool {
+        self.inputs.iter().any(|input| input.contains('#'))
+    }
+
     pub fn productions(&self, name: &str) -> Option<&'static [Production]> {
         self.rules
             .iter()
@@ -239,5 +245,221 @@ pub const SPECS: &[Spec] = &[
             "aaa", "ab", "abab", "a[aa]ab", "a,a,b", "a,a,[aa]", "aabaa", "aa[aa]aa", "b[aa]",
             "[aa][aa]", "baba", "[aa]aba",
         ],
+    },
+];
+
+/// More grammars for the imported parsers, whose ties follow Tree-sitter.
+/// Each has a tie that no order on finished trees gets right.
+pub const IMPORTED: &[Spec] = &[
+    // As in C, `(x)(x)` is a cast or a call. Tree-sitter takes the call.
+    Spec {
+        name: "cast",
+        rules: &[
+            ("source_file", &[plain(&[("expr", None), (";", None)])]),
+            (
+                "expr",
+                &[
+                    plain(&[("call", None)]),
+                    plain(&[("cast", None)]),
+                    plain(&[("group", None)]),
+                    plain(&[("x", None)]),
+                ],
+            ),
+            ("call", &[plain(&[("expr", None), ("group", None)])]),
+            (
+                "cast",
+                &[plain(&[
+                    ("(", None),
+                    ("type", None),
+                    (")", None),
+                    ("expr", None),
+                ])],
+            ),
+            (
+                "group",
+                &[plain(&[("(", None), ("expr", None), (")", None)])],
+            ),
+            ("type", &[plain(&[("x", None)])]),
+        ],
+        inputs: &["(x)(x);", "x(x);", "(x)x;", "(x)(x)(x);", "(x)((x)(x));"],
+    },
+    // Tree-sitter has one state after both rules of `n2`, so stacks join there.
+    Spec {
+        name: "twin",
+        rules: &[
+            ("source_file", &[plain(&[("n0", None), ("e", None)])]),
+            (
+                "n0",
+                &[
+                    plain(&[("b", None), ("b", None)]),
+                    plain(&[("n2", None)]),
+                    plain(&[("b", None)]),
+                ],
+            ),
+            (
+                "n1",
+                &[
+                    plain(&[("n0", None), ("a", None), ("n2", None)]),
+                    plain(&[("b", None), ("n2", None)]),
+                    plain(&[("a", None), ("n0", None), ("n3", None)]),
+                    plain(&[("a", None), ("a", None)]),
+                ],
+            ),
+            (
+                "n2",
+                &[
+                    plain(&[("n2", None), ("n1", None)]),
+                    plain(&[("n0", None), ("a", None)]),
+                    plain(&[("a", None), ("b", None)]),
+                ],
+            ),
+            (
+                "n3",
+                &[
+                    plain(&[("a", None), ("n3", None)]),
+                    plain(&[("a", None), ("a", None)]),
+                ],
+            ),
+        ],
+        inputs: &["abaae", "baaae", "baae"],
+    },
+    // Shorter reductions come first, whatever the order of the rules.
+    Spec {
+        name: "lengths",
+        rules: &[
+            ("source_file", &[plain(&[("n0", None), ("e", None)])]),
+            (
+                "n0",
+                &[
+                    plain(&[("n1", None), ("a", None), ("a", None)]),
+                    plain(&[("c", None), ("c", None), ("n2", None)]),
+                    plain(&[("n1", None), ("n1", None)]),
+                    plain(&[("a", None), ("b", None)]),
+                ],
+            ),
+            (
+                "n1",
+                &[
+                    plain(&[("n0", None), ("b", None), ("d", None)]),
+                    plain(&[("a", None)]),
+                    plain(&[("a", None), ("n1", None)]),
+                ],
+            ),
+            (
+                "n2",
+                &[
+                    plain(&[("c", None), ("n1", None), ("b", None)]),
+                    plain(&[("n1", None), ("b", None), ("a", None)]),
+                    plain(&[("c", None), ("c", None)]),
+                ],
+            ),
+        ],
+        inputs: &["aaae", "aaaae", "aae"],
+    },
+    // A state that a token leads back to is still shared.
+    Spec {
+        name: "again",
+        rules: &[
+            ("source_file", &[plain(&[("n0", None), ("e", None)])]),
+            (
+                "n0",
+                &[
+                    plain(&[("b", None), ("n0", None), ("n0", None)]),
+                    plain(&[("n0", None), ("b", None), ("n0", None)]),
+                    plain(&[("b", None)]),
+                ],
+            ),
+        ],
+        inputs: &["bbbe", "bbbbbe", "bbbbbbbe"],
+    },
+    // Readings with different numbers of children join on a later token.
+    Spec {
+        name: "sizes",
+        rules: &[
+            ("source_file", &[plain(&[("n0", None), ("e", None)])]),
+            (
+                "n0",
+                &[
+                    plain(&[("n1", None), ("a", None)]),
+                    plain(&[("b", None)]),
+                    plain(&[("b", None), ("n0", None)]),
+                ],
+            ),
+            (
+                "n1",
+                &[
+                    plain(&[("a", None), ("a", None), ("a", None)]),
+                    plain(&[("a", None), ("n0", None), ("n0", None)]),
+                ],
+            ),
+        ],
+        inputs: &["abbbae", "abbbbae", "babbbbae", "abbaaaaae"],
+    },
+    // A comment is a child too. It ends up in one reading's inner node and in
+    // the other one's outer node, and the smaller outer node wins.
+    Spec {
+        name: "comments",
+        rules: &[
+            ("source_file", &[plain(&[("sum", None)])]),
+            (
+                "sum",
+                &[
+                    plain(&[("sum", LEFT), ("+", None), ("sum", RIGHT)]),
+                    plain(&[("n", None)]),
+                ],
+            ),
+        ],
+        inputs: &[
+            "n+n+n",
+            "n+n#+n",
+            "n+#n+n",
+            "n#+n+n",
+            "n+n+#n",
+            "#n+n+n#",
+            "n+n##+n#+n",
+            "n+n#+n+n",
+        ],
+    },
+    // Two rules over the same children differ in a field or an alias only.
+    // The last rule has an alias where another node has a comment.
+    Spec {
+        name: "labels",
+        rules: &[
+            ("source_file", &[plain(&[("pair", None)])]),
+            (
+                "pair",
+                &[
+                    plain(&[("first", Some("mark")), ("second", None)]),
+                    plain(&[("first", None), ("second", Some("mark"))]),
+                    plain(&[("second", Some("=late")), ("first", None)]),
+                    plain(&[("second", Some("=early")), ("first", None)]),
+                    plain(&[("second", None), ("first", Some("=late"))]),
+                    plain(&[("first", None), ("first", Some("=late")), ("second", None)]),
+                ],
+            ),
+            ("first", &[plain(&[("a", None)])]),
+            ("second", &[plain(&[("b", None)])]),
+        ],
+        inputs: &["ab", "a#b", "ba", "b#a", "aab"],
+    },
+    // `late` and `c` never appear without an alias. Tree-sitter takes their
+    // most frequent alias as their own name, and it no longer counts in a tie.
+    Spec {
+        name: "names",
+        rules: &[
+            ("source_file", &[plain(&[("pair", None)])]),
+            (
+                "pair",
+                &[
+                    plain(&[("b", None), ("early", None)]),
+                    plain(&[("b", None), ("late", Some("=always"))]),
+                    plain(&[("c", Some("=zeta")), ("a", Some("mark"))]),
+                    plain(&[("c", Some("=alpha")), ("a", None)]),
+                ],
+            ),
+            ("early", &[plain(&[("a", None)])]),
+            ("late", &[plain(&[("a", Some("mark"))])]),
+        ],
+        inputs: &["ba", "ca"],
     },
 ];

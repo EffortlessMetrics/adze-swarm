@@ -55,7 +55,7 @@ impl SkippedExtras {
     /// The visible extras of the reading that skipped this gap. It has them end
     /// to end from the start of the gap. An extra that starts inside one of
     /// them belongs to another reading, which stopped there.
-    fn within(&self, gap: Range<usize>) -> impl Iterator<Item = ChildEdge> + '_ {
+    pub(super) fn nodes(&self, gap: Range<usize>) -> impl Iterator<Item = &Arc<Subtree>> {
         let mut at = if self.any_visible { gap.start } else { gap.end };
         std::iter::from_fn(move || {
             while at < gap.end {
@@ -67,16 +67,19 @@ impl SkippedExtras {
                 }
                 at = (*stop).max(start + 1);
                 if let Some(extra) = extra {
-                    return Some(ChildEdge {
-                        subtree: Arc::clone(extra),
-                        field_id: FIELD_NONE,
-                        // No rule names an extra, whatever its place among the
-                        // children.
-                        alias: EdgeAlias::Resolved(None),
-                    });
+                    return Some(extra);
                 }
             }
             None
+        })
+    }
+
+    fn within(&self, gap: Range<usize>) -> impl Iterator<Item = ChildEdge> + '_ {
+        self.nodes(gap).map(|extra| ChildEdge {
+            subtree: Arc::clone(extra),
+            field_id: FIELD_NONE,
+            // No rule names an extra, whatever its place among the children.
+            alias: EdgeAlias::Resolved(None),
         })
     }
 

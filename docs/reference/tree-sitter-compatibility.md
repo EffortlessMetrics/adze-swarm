@@ -238,7 +238,8 @@ importing aliases.
 ### Ambiguous Input
 
 Another downstream crate builds ten small grammars for both parsers. It also
-lists every derivation of each input straight from the rules.
+lists every derivation of each input straight from the rules, and builds these
+grammars and five more from a `grammar.js`.
 
 ```bash
 cargo test --locked -p adze-tool --test ambiguous_equivalence
@@ -257,9 +258,9 @@ On every input:
   apart from the [listed anchor cases](query-compatibility.md#field-constraints-and-anchors)
   and [one kind of shorter match](query-compatibility.md#how-many-matches-a-pattern-gives).
 
-A tie is broken differently, on purpose. Adze compares the trees and takes the
-one with the smallest structure in source order, so the choice depends only on
-the grammar and the text. Tree-sitter compares scores and then symbols. When
+A tie in a grammar written in Rust is broken differently, on purpose. Adze
+compares the trees and takes the one with the smallest structure in source
+order, so the choice depends only on the grammar and the text. Tree-sitter compares scores and then symbols. When
 those are equal it keeps the subtree that reached the shared stack first.
 
 | Input without levels | Adze | Tree-sitter |
@@ -277,6 +278,30 @@ each difference. Other grammars can differ elsewhere. With another
 rule order, for example, Tree-sitter can give the `else` to an outer `if`.
 Declare a level when the grouping matters.
 
+#### Ties in an imported grammar
+
+A parser built from a `grammar.js` or `grammar.json` breaks ties as
+Tree-sitter does, because its authors tested against that choice. In C, for
+example, `(a)(b)` is a call and not a cast. The selection reason is
+`TreeSitterOrder`. To find that choice, Adze repeats the order in which
+Tree-sitter's parser handles its stacks, with the same limits.
+
+The highest total score still wins first. Tree-sitter can lose that reading,
+because it follows at most 6 stacks and stores 8 ways down from one stack
+entry. Adze keeps it, so the trees differ there. In Go this happens in a
+parameter list with ten or more entries.
+
+In a comparison of random imported grammars without scores, the trees matched
+on 950 of 954 ambiguous inputs. With scores, 427 of 431 matched. In the other
+four, Tree-sitter's reading has a lower score.
+
+A comment counts as a child there, so it can change the choice: `n+n+n` groups
+left without levels, and `n+n/*c*/+n` groups right. Two rules over the same
+children can differ in a field or an alias only. Tree-sitter takes the one that
+sorts first by those names, and one without a name before one with it. Random
+grammars with comments, fields and aliases matched on 4,726 of 4,741 ambiguous
+inputs.
+
 A document keeps at most 1,024 alternatives, so a longer input can have more
 derivations than it lists.
 
@@ -292,26 +317,28 @@ range and anonymous token agrees.
 | Grammar | Generates | Equal trees | What differs |
 | --- | --- | --- | --- |
 | JSON | yes | 293 of 294 valid files | The root covers the whole file, also a line break in front of the first token. |
-| Go | yes | 112 of 119 valid files | Equal readings: some long parameter lists and type conversions. |
-| JavaScript | yes | 119 of 120 files | Equal readings: `await (x)` becomes a call. |
+| Go | yes | 116 of 119 valid files | A list of ten or more parameters keeps the reading with the higher score, which [Tree-sitter drops](#ties-in-an-imported-grammar). |
+| JavaScript | yes | 119 of 120 files | Equal readings: `await (x)` became a call. |
 | Python | yes | 120 of 120 files | Nothing in this sample. |
 | PHP | yes | 109 of 109 files | Nothing in this sample. |
 | YAML | yes | 108 of 108 files | Nothing in this sample. |
 | Lua | yes | 119 of 120 files | A comment line that starts with `----=`. |
 | Java | yes | 120 of 120 files | Nothing in this sample. |
 | Rust | yes | 117 of 117 files | Nothing in this sample. |
-| C | yes | 43 of 47 valid files | Four choose a cast over a call in `(a)(b)`. |
+| C | yes | 43 of 47 valid files | Equal readings: four chose a cast over a call in `(a)(b)`. |
 | TOML | yes | 119 of 119 valid files | Nothing in this sample. |
 | CSS | yes | 104 of 107 files | The start of the root, as for JSON. |
 | HTML | yes | 102 of 109 valid files | The start of the root, as for JSON. |
 | TypeScript | yes | 117 of 117 valid files | Nothing in this sample. |
 | Ruby | yes | 39 of 39 files | Nothing in this sample. |
-| C# | yes | 18 of 25 files | Equal readings: `a.b` becomes a type name. |
+| C# | yes | 18 of 25 files | Equal readings: `a.b` became a type name. |
 | Bash | yes | 104 of 117 valid files | 12 are refused, such as tests like `[ "$x" -gt 0 ]`. |
 | C++ | yes | 25 of 41 valid files | Six are refused, and templates such as `f<a>(b)` can become comparisons. |
 
-"Equal readings" are two parses of a declared conflict that no precedence decides.
-Tree-sitter keeps the one it finds last. Adze has its own order.
+The JavaScript, C, C++ and C# rows were counted before ties followed Tree-sitter. "Equal
+readings" there are two parses of a declared conflict that no precedence
+decides. They now follow [Tree-sitter's order](#ties-in-an-imported-grammar), so
+fewer files should differ.
 
 The generated Java, C, C++, C#, PHP, Ruby, Rust and TypeScript parsers are large. `rustc` needs over a minute for
 each.
