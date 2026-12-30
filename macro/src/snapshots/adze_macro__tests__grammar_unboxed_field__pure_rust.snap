@@ -127,7 +127,7 @@ mod grammar {
                         )?,
                     ));
                 }
-                if child_count == 0 {
+                if child_count == 0 || (child_count == 1 && __adze_kind.starts_with('/')) {
                     if __adze_kind == "/\\d+/" {
                         return ::core::result::Result::Ok(Expression::Number(<adze::WithLeaf<
                             i32,
