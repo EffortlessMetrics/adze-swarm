@@ -23,8 +23,8 @@ absent, such as `,1`. It also refuses a `Vec` without a delimiter when its
 elements can be empty, as in `Vec<Option<T>>`.
 
 Two leaves with the same pattern can both come next when the first one can be
-absent, as in `mark: Mark` followed by an optional leaf with the pattern of
-`Mark`. The lexer returns the leaf that is declared first in the grammar. If
+absent. An example is `mark: Mark`, where `Mark` holds only an optional leaf,
+followed by a field with the same pattern. The lexer returns the leaf that is declared first in the grammar. If
 that is the later one, valid input such as `ef` is refused, with and without
 `glr`. Declare the type that is read first above the other one, or use one type
 in both places. `build.rs` and `adze check`

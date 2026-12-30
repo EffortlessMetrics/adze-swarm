@@ -179,8 +179,8 @@ for publication and install verification.
 ### Changed
 - `\d`, `\w` and `\s` in a token pattern match ASCII only, as in Tree-sitter.
   Before, `\d+` was ASCII but `-?\d+` also accepted digits such as `٣`, and
-  `\s+` stopped at a vertical tab. Write `\p{Nd}` or `\p{L}` for Unicode
-  (#876).
+  `\s+` stopped at a vertical tab. Write `\p{Nd}` or `\p{L}` for Unicode.
+  Under `(?i)`, a bracketed `[\w]` still matches `ſ` and the Kelvin sign (#876).
 - A parser built from a Tree-sitter `grammar.js` or `grammar.json` breaks ties
   between equally ranked readings as Tree-sitter does, so `(a)(b)` in C is a
   call. Very ambiguous input can take longer to parse there. After error recovery,
