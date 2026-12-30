@@ -295,3 +295,33 @@ fn one_token_never_changes_which_token_wins() {
         ),
     ]);
 }
+
+// The form that docs/reference/diagnostics-and-recovery.md recommends for a
+// list in front of a required field with the same pattern.
+#[adze::grammar("shared_type_after_list")]
+mod type_after_list {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub struct List {
+        pub items: Vec<Item>,
+        pub last: Item,
+    }
+
+    #[derive(Debug, PartialEq)]
+    pub struct Item(#[adze::leaf(pattern = "[ef]")] pub ());
+}
+
+#[test]
+fn one_type_after_a_list_needs_glr() {
+    use type_after_list::{Item, List};
+    if cfg!(feature = "glr") {
+        check!(type_after_list, List, [
+            "e" => List { items: vec![], last: Item(()) },
+            "ef" => List { items: vec![Item(())], last: Item(()) },
+            "efe" => List { items: vec![Item(()), Item(())], last: Item(()) },
+        ]);
+    } else {
+        assert!(type_after_list::parse("ef").is_err());
+    }
+    assert!(type_after_list::parse("").is_err());
+}
