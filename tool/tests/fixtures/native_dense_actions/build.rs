@@ -1397,6 +1397,15 @@ fn main() {
     )
     .unwrap();
     assert_eq!(lists.len(), 2);
+    let words = adze_tool::build_parser_for_crate(
+        std::path::Path::new("src/words.rs"),
+        BuildOptions {
+            compress_tables: std::env::var_os("CARGO_FEATURE_GLR").is_some(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(words.len(), 4);
     let elements = adze_tool::build_parser_for_crate(
         std::path::Path::new("src/optional_elements.rs"),
         BuildOptions {

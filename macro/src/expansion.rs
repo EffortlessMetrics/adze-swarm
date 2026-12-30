@@ -1180,6 +1180,22 @@ fn generated_extract(
     }
 }
 
+/// Refuse a name that cannot end the generated `tree_sitter_<name>` function.
+/// The build tool refuses the same names with the same message.
+fn check_grammar_name(name: &syn::LitStr) -> Result<()> {
+    let function = format!("tree_sitter_{}", name.value());
+    if syn::parse_str::<Ident>(&function).is_ok_and(|ident| ident == function) {
+        return Ok(());
+    }
+    Err(syn::Error::new(
+        name.span(),
+        format!(
+            "grammar name {:?} cannot be used in a function name. Use only letters, digits and underscores, such as \"my_grammar\"",
+            name.value()
+        ),
+    ))
+}
+
 /// Expands an annotated Rust module into grammar definitions and parser code.
 pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
     let grammar_name_str = input
@@ -1193,7 +1209,7 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                     lit: Lit::Str(s),
                 })) = grammar_name_expr
                 {
-                    Some(Ok(s.value()))
+                    Some(check_grammar_name(&s).map(|()| s.value()))
                 } else {
                     Some(Err(syn::Error::new(
                         Span::call_site(),

@@ -65,6 +65,11 @@ serde_json = "1"
     )
     .unwrap();
     std::fs::write(
+        dir.join("src/words.rs"),
+        include_str!("fixtures/word_cases.rs"),
+    )
+    .unwrap();
+    std::fs::write(
         dir.join("src/optional_elements.rs"),
         include_str!("fixtures/native_dense_actions/optional_elements.rs"),
     )
@@ -141,6 +146,11 @@ serde_json = "1"
             "optional_list_cases::an_absent_list_leaves_the_fields_of_its_siblings_available",
             "optional_list_cases::optional_list_tests::a_struct_keeps_the_elements_of_an_optional_list",
             "optional_list_cases::optional_list_tests::a_variant_keeps_the_elements_of_an_optional_list",
+            "words::word_tests::in_a_tuple_variant",
+            "words::word_tests::on_a_variant",
+            "words::word_tests::in_a_scored_variant",
+            "words::word_tests::in_a_tuple_struct",
+            "words::word_tests::a_word_keeps_its_value",
             "optional_elements::a_present_optional_element_keeps_its_parts",
             "optional_elements::a_present_optional_element_keeps_its_span",
             "source_file_root::source_file_tests::a_struct_named_source_file_keeps_its_value",
