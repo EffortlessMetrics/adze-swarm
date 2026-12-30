@@ -1,0 +1,34 @@
+schema_version = "2.0"
+id = "adze.slice.876.shadowed-literals.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0012#generated-lexer-selection"
+change_class = "behavior_change"
+claim_boundary = "Warn from build scripts and adze check about a literal that loses to a pattern in every lexer mode that offers it. The selection rule and the generated parsers do not change."
+non_goals = ["No change to token order or selection. No report for a literal that can match in some mode, or for two literals with the same text."]
+return_conditions = ["Rerun the shadowed literal tests when candidate eligibility, equal-length ties or token numbering change."]
+owned_seams = [
+    "tablegen/src/lexer_gen/shadowed.rs",
+    "tool/src/pure_rust_builder/shadowed.rs",
+]
+shared_seams = [
+    "tablegen/src/lexer_gen.rs",
+    "tool/src/pure_rust_builder.rs",
+    "tool/src/pure_rust_builder/build_pipeline.rs",
+    "tool/src/build_parsers/pure_rust.rs",
+    "cli/src/main.rs",
+]
+forbidden_seams = ["ir/src", "glr-core/src", "runtime/src", "macro/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#generated-lexer-selection"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

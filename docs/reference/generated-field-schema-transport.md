@@ -131,8 +131,10 @@ select a sibling with the same field name.
 A slot without a field can hold an optional helper, for example the list in
 the tuple variant `Items((), Vec<Word>, ())`. The projection then also lists the
 helper's own two rules, one empty and one with the present symbol. The
-tree can hold that symbol in place of the helper. The runtime accepts this
-only when no alternative matches the children exactly.
+tree can hold that symbol in place of the helper. The same holds for any hidden
+rule with an alternative of one symbol without a field, such as a repetition
+with one element, and for a chain of such rules. The runtime accepts this only
+when no alternative matches the children exactly.
 
 ## Fields declared through hidden supertypes
 

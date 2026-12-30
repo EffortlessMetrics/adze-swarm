@@ -644,7 +644,11 @@ fn checked_fields_share_a_helper_only_at_distinct_inner_positions() {
         [["7", "x"]]
     );
     assert!(checked_text(&doc, "(Payload other: (word @y) value: (num @x))").is_empty());
-    assert!(checked_text(&doc, "(Payload value: (num @x) (word @y))").is_empty());
+    // As in Tree-sitter, naming one field keeps the helper's other parts.
+    assert_eq!(
+        checked_text(&doc, "(Payload value: (num @x) (word @y))"),
+        [["7", "x"]]
+    );
 }
 
 #[test]

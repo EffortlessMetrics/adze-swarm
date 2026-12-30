@@ -1,0 +1,38 @@
+schema_version = "2.0"
+id = "adze.slice.876.imported-reductions.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "In an imported grammar, a rule with one token no longer shares the reduction of an empty rule stored as one epsilon symbol. Without a conflict in the grammar, a field on a hidden rule no longer replaces the field of its only child."
+non_goals = ["No change to conflict resolution, table format, lexer selection, public API or support tier."]
+return_conditions = ["Run the random grammar reference and the import fixture again when reductions are shared differently or when the LR engine stores hidden rules differently."]
+owned_seams = [
+    ".allow/spec-system/slices/adze-876-imported-reductions-v1.toml",
+]
+shared_seams = [
+    "glr-core/src/lr_items.rs",
+    "glr-core/tests/differential_reference.rs",
+    "glr-core/tests/joined_alternatives.rs",
+    "runtime/src/pure_parser/mod.rs",
+    "runtime/src/pure_parser/reuse.rs",
+    "runtime/src/pure_parser/types.rs",
+    "runtime/src/pure_parser/work_budget_tests.rs",
+    "tool/tests/fixtures/upstream_grammar_import/build.rs",
+    "tool/tests/fixtures/upstream_grammar_import/lib.rs",
+    "tool/tests/fixtures/upstream_grammar_import/wrapped.js",
+]
+forbidden_seams = ["ir/src", "tablegen/src", "tool/src", "grammars", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

@@ -124,6 +124,35 @@ pub(crate) struct Subtree {
     pub(crate) reuse: Option<Box<NodeReuse>>,
 }
 
+impl Subtree {
+    /// Bring the node of a hidden rule back around the only child that had
+    /// replaced it. Returns whether there was one.
+    pub(crate) fn restore_hidden(&mut self) -> bool {
+        let Some(symbol) = self.promoted_from.take() else {
+            return false;
+        };
+        let wrapper = Self {
+            symbol,
+            children: Vec::with_capacity(1),
+            start_byte: self.start_byte,
+            end_byte: self.end_byte,
+            start_point: self.start_point,
+            end_point: self.end_point,
+            is_extra: false,
+            is_error: false,
+            is_missing: false,
+            display_alias: None,
+            field_id: None,
+            promoted_from: None,
+            // A later parse takes the child and wraps it again.
+            reuse: None,
+        };
+        let only = std::mem::replace(self, wrapper);
+        self.children.push(only);
+        true
+    }
+}
+
 /// The result of a parse operation.
 ///
 /// On success, `root` contains the root [`ParsedNode`] of the concrete syntax

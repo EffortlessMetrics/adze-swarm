@@ -102,6 +102,7 @@ fn direct_construction_zero_values() {
         symbol_count: 0,
         conflict_cells: 0,
         conflicts: Vec::new(),
+        shadowed_literals: Vec::new(),
     };
     assert_eq!(s.state_count, 0);
     assert_eq!(s.symbol_count, 0);
@@ -115,6 +116,7 @@ fn direct_construction_nonzero_values() {
         symbol_count: 10,
         conflict_cells: 3,
         conflicts: Vec::new(),
+        shadowed_literals: Vec::new(),
     };
     assert_eq!(s.state_count, 42);
     assert_eq!(s.symbol_count, 10);
@@ -128,6 +130,7 @@ fn direct_construction_large_values() {
         symbol_count: 50_000,
         conflict_cells: 25_000,
         conflicts: Vec::new(),
+        shadowed_literals: Vec::new(),
     };
     assert_eq!(s.state_count, 100_000);
     assert_eq!(s.symbol_count, 50_000);
@@ -145,6 +148,7 @@ fn debug_format_contains_field_names() {
         symbol_count: 3,
         conflict_cells: 1,
         conflicts: Vec::new(),
+        shadowed_literals: Vec::new(),
     };
     let dbg = format!("{:?}", s);
     assert!(dbg.contains("state_count"));
@@ -159,6 +163,7 @@ fn debug_format_contains_values() {
         symbol_count: 4,
         conflict_cells: 2,
         conflicts: Vec::new(),
+        shadowed_literals: Vec::new(),
     };
     let dbg = format!("{:?}", s);
     assert!(dbg.contains("7"), "debug should contain state_count value");
@@ -176,6 +181,7 @@ fn debug_format_zero_stats() {
         symbol_count: 0,
         conflict_cells: 0,
         conflicts: Vec::new(),
+        shadowed_literals: Vec::new(),
     };
     let dbg = format!("{:?}", s);
     assert!(!dbg.is_empty());

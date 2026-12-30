@@ -507,6 +507,7 @@ fn test_check_refuses_declarations_that_the_grammar_macro_refuses() {
         skip(&format!(
             "#[adze::skip(false)] #[adze::leaf({plain}, {checked})]"
         )),
+        "struct Count { #[adze::skip(7)] a: u8, #[adze::skip(13)] b: u8, #[adze::leaf(text = \"x\")] c: () }".into(),
         format!("struct Count<T = u8> {{ #[adze::leaf({digits}, {plain})] value: T }}"),
     ] {
         check(&valid).success();
@@ -562,6 +563,48 @@ fn test_check_refuses_declarations_that_the_grammar_macro_refuses() {
             "Give one value for the field, such as `#[adze::skip(false)]`",
         ),
         (
+            skip("#[adze::skip(true)] >>#[adze::skip(false)]"),
+            "`Count`, field `seen`",
+            "duplicate `#[adze::skip]` attribute",
+        ),
+        (
+            skip("/* λ */ #[adze::skip(true)] >>#[adze::skip]"),
+            "`Count`, field `seen`",
+            "duplicate `#[adze::skip]` attribute",
+        ),
+        (
+            "enum Count { A(#[adze::leaf(text = \"a\")] (), #[adze::skip(1)] >>#[adze::skip(2)] u8) }"
+                .into(),
+            "`Count::A`",
+            "duplicate `#[adze::skip]` attribute",
+        ),
+        // Another spelling next to a plain `skip`, in either order.
+        (
+            skip("#[adze::skip(true)] #[>>::adze::skip(false)]"),
+            "`Count`, field `seen`",
+            "remove the leading `::`",
+        ),
+        (
+            skip("#[>>::adze::skip(false)] #[adze::skip(true)]"),
+            "`Count`, field `seen`",
+            "remove the leading `::`",
+        ),
+        (
+            skip("#[adze::skip(true)] #[adze::>>r#skip(false)]"),
+            "`Count`, field `seen`",
+            "write `skip` instead of `r#skip`",
+        ),
+        (
+            skip("#[adze::>>r#skip(false)] #[adze::skip(true)]"),
+            "`Count`, field `seen`",
+            "write `skip` instead of `r#skip`",
+        ),
+        (
+            skip("#[adze::skip(true)] #[>>r#adze::skip(false)]"),
+            "`Count`, field `seen`",
+            "write `adze` instead of `r#adze`",
+        ),
+        (
             format!("struct Count<>>T> {{ #[adze::leaf({digits}, {plain})] value: T }}"),
             "`Count`",
             "grammar type `Count` cannot have generic parameters",
@@ -573,7 +616,7 @@ fn test_check_refuses_declarations_that_the_grammar_macro_refuses() {
         ),
     ] {
         let (before, _) = marked.split_once(">>").unwrap();
-        let column = before.rsplit('\n').next().unwrap().len() + 1;
+        let column = before.rsplit('\n').next().unwrap().chars().count() + 1;
         let failed = check(&marked.replacen(">>", "", 1)).failure();
         let stderr = String::from_utf8_lossy(&failed.get_output().stderr);
         for message in [&format!("grammar.rs:4:{column}: "), owner, reason] {

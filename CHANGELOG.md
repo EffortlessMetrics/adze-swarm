@@ -15,6 +15,10 @@ All notable changes to this project will be documented in this file.
   (#876).
 - A named pattern rule accepts named groups such as `(?P<id>a)`, as an inline
   pattern already did (#876).
+- Checked queries on imported grammars no longer miss matches when a field
+  stands beside a one-element list, inside a hidden rule with other parts, or
+  names an aliased supertype. `_` and quoted text no longer match tokens that
+  Tree-sitter leaves out of the tree (#876).
 
 ## [0.10.0] - In development
 
@@ -125,6 +129,12 @@ for publication and install verification.
   `BuildStats` has a new `conflicts` field, so code that builds one by hand
   must supply it. See
   [Find conflicts](./docs/how-to/handle-precedence.md#find-conflicts) (#876).
+- `build.rs` and `adze check` warn about a keyword or other literal that can
+  never match because a pattern reads the same text and comes first. Such a
+  parser read `true` as a name without an error. Which token wins has not
+  changed. `BuildStats` has a new `shadowed_literals` field. See
+  [Literals that can never match](./docs/reference/diagnostics-and-recovery.md#literals-that-can-never-match)
+  (#876).
 - **Conformance profile**: nullable/FIRST/FOLLOW spec, corpus, independent Python reference, and denominator-complete Rust/Python agreement receipt (#974–#977)
 - **`Spanned` comparisons**: `adze::Spanned<T>` implements `PartialEq`, `Eq` and `Hash` when `T` does, comparing the value and the span, so grammar types with spanned fields can derive them (#871)
 - **Root node path for handwritten `Extract`**: `adze::ParsedNode` and `adze::ParsedNodeBuilder` name the pure-Rust node type without importing `pure_parser`, and a checked manifest classifies every public `adze` item (#871, #1072)
@@ -341,6 +351,8 @@ for publication and install verification.
 - `adze check` refuses repeated or conflicting `#[adze::leaf]` parameters,
   `#[adze::skip]` without a value and generic grammar types. It used to call them
   valid, and `cargo build` failed (#1130).
+- Two `#[adze::skip]` attributes on one field are refused at the second one. The
+  field used to take the value of the first without an error (#1130).
 - Queries find every element of a repetition. Before, `(array (number) @n)`
   could stop at the first element. Queries and the Tree-sitter-shaped view
   (`ts_compat`) leave out hidden rules such as repetition helpers, supertypes

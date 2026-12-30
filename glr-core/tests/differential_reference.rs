@@ -10,7 +10,10 @@
 //! driver may refuse an input explicitly at its stack or reduction-cycle
 //! limit. Those inputs are counted as inconclusive, never as agreement.
 
-use adze_glr_core::{Driver, FirstFollowSets, Forest, ForestView, ParseTable, build_lr1_automaton};
+use adze_glr_core::{
+    Driver, FirstFollowSets, Forest, ForestView, Level, LexicalInterference, ParseTable,
+    ProductionPrecedence, StepPrecedences, build_lr1_automaton, build_lr1_automaton_with_steps,
+};
 use adze_ir::{
     Associativity, Grammar, PrecedenceKind, ProductionId, Rule, Symbol, SymbolId, Token,
     TokenPattern,
@@ -70,6 +73,20 @@ fn table(grammar: &mut Grammar) -> ParseTable {
     build_lr1_automaton(grammar, &sets).expect("LR(1) table")
 }
 
+/// The table that an imported grammar gets, with merged states.
+fn merged_table(
+    grammar: &mut Grammar,
+    steps: &StepPrecedences,
+    interference: &LexicalInterference,
+) -> ParseTable {
+    let sets = FirstFollowSets::compute_normalized(grammar).expect("FIRST/FOLLOW");
+    build_lr1_automaton_with_steps(grammar, &sets, steps, interference).expect("merged table")
+}
+
+fn unranked_merged_table(grammar: &mut Grammar) -> ParseTable {
+    merged_table(grammar, &StepPrecedences::default(), &BTreeSet::new())
+}
+
 fn parse(table: &ParseTable, input: &[u16]) -> Result<Forest, String> {
     let tokens = input
         .iter()
@@ -80,23 +97,30 @@ fn parse(table: &ParseTable, input: &[u16]) -> Result<Forest, String> {
         .map_err(|error| error.to_string())
 }
 
-/// Every tree below a node as `(rule child child ...)`, with terminals as
+/// What a tree calls a node: its rule, or its symbol. The children still tell
+/// the rule, which a table with joined alternatives does not always name.
+type Name = fn(symbol: u32, rule: usize) -> usize;
+const BY_RULE: Name = |_, rule| rule;
+const BY_SYMBOL: Name = |symbol, _| symbol as usize;
+
+/// Every tree below a node as `(name child child ...)`, with terminals as
 /// bare symbol IDs. A derivation that needed error recovery gives none.
-fn trees(forest: &Forest, view: &dyn ForestView, id: u32) -> Vec<String> {
+fn trees(forest: &Forest, view: &dyn ForestView, id: u32, name: Name) -> Vec<String> {
     let meta = view.error_meta(id);
     if meta.missing || meta.is_error {
         return Vec::new();
     }
+    let kind = view.kind(id);
     let Some(rule) = forest.reduction_rule(id) else {
-        return vec![view.kind(id).to_string()];
+        return vec![kind.to_string()];
     };
     let later = forest.later_derivations(id);
     iter::once((view.best_children(id), rule))
         .chain(later.iter().map(|(children, rule)| (&children[..], *rule)))
         .flat_map(|(children, rule)| {
-            let start = vec![format!("({}", rule.0)];
+            let start = vec![format!("({}", name(kind, usize::from(rule.0)))];
             let texts = children.iter().fold(start, |prefixes, child| {
-                let below = trees(forest, view, *child);
+                let below = trees(forest, view, *child, name);
                 prefixes
                     .iter()
                     .flat_map(|prefix| below.iter().map(move |tree| format!("{prefix} {tree}")))
@@ -108,11 +132,11 @@ fn trees(forest: &Forest, view: &dyn ForestView, id: u32) -> Vec<String> {
 }
 
 /// Trees that consume the input as written, without error recovery.
-fn clean_trees(forest: &Forest) -> Vec<String> {
+fn clean_trees(forest: &Forest, name: Name) -> Vec<String> {
     let view = forest.view();
     view.roots()
         .iter()
-        .flat_map(|root| trees(forest, view, *root))
+        .flat_map(|root| trees(forest, view, *root, name))
         .collect()
 }
 
@@ -246,6 +270,7 @@ struct Derivations<'a> {
     rules: Vec<&'a Rule>,
     chart: &'a Chart<'a>,
     active: Vec<(SymbolId, usize, usize)>,
+    name: Name,
 }
 
 impl Derivations<'_> {
@@ -257,12 +282,16 @@ impl Derivations<'_> {
             return None;
         }
         self.active.push((symbol, start, end));
-        let mut trees = Vec::new();
+        let (name, mut trees) = (self.name, Vec::new());
         for id in 0..self.rules.len() {
             let rule = self.rules[id];
             if rule.lhs == symbol {
                 let bodies = self.sequence(&rule.rhs, start, end)?;
-                trees.extend(bodies.into_iter().map(|body| format!("({id}{body})")));
+                trees.extend(
+                    bodies
+                        .into_iter()
+                        .map(|body| format!("({}{body})", name(symbol.0.into(), id))),
+                );
             }
         }
         self.active.pop();
@@ -334,7 +363,12 @@ struct Tally {
     refused_at_limit: usize,
 }
 
-fn compare_random_grammars(seeds: std::ops::Range<u64>, symbol_depth: usize) -> Tally {
+fn compare_random_grammars(
+    seeds: std::ops::Range<u64>,
+    symbol_depth: usize,
+    table: fn(&mut Grammar) -> ParseTable,
+    name: Name,
+) -> Tally {
     let inputs = all_inputs();
     let mut tally = Tally::default();
     for seed in seeds {
@@ -364,7 +398,7 @@ fn compare_random_grammars(seeds: std::ops::Range<u64>, symbol_depth: usize) -> 
                     continue;
                 }
             };
-            let trees = clean_trees(&forest);
+            let trees = clean_trees(&forest, name);
             if !valid {
                 assert!(
                     trees.is_empty(),
@@ -384,6 +418,7 @@ fn compare_random_grammars(seeds: std::ops::Range<u64>, symbol_depth: usize) -> 
                 rules: normalized.all_rules().collect(),
                 chart: &chart,
                 active: Vec::new(),
+                name,
             };
             let Some(expected) = derivations.nonterminal(START, 0, input.len()) else {
                 assert!(!trees.is_empty(), "no tree: {}", case());
@@ -399,7 +434,7 @@ fn compare_random_grammars(seeds: std::ops::Range<u64>, symbol_depth: usize) -> 
 
 #[test]
 fn random_primitive_grammars_match_the_reference() {
-    let tally = compare_random_grammars(0..600, 0);
+    let tally = compare_random_grammars(0..600, 0, table, BY_RULE);
     println!("{tally:?}");
     assert!(tally.trees_compared > 1_000, "{tally:?}");
     assert!(tally.rejected > 10_000, "{tally:?}");
@@ -407,10 +442,84 @@ fn random_primitive_grammars_match_the_reference() {
 
 #[test]
 fn random_composite_grammars_match_the_reference() {
-    let tally = compare_random_grammars(0..300, 2);
+    let tally = compare_random_grammars(0..300, 2, table, BY_RULE);
     println!("{tally:?}");
     assert!(tally.trees_compared > 800, "{tally:?}");
     assert!(tally.rejected > 5_000, "{tally:?}");
+}
+
+#[test]
+fn merged_primitive_grammars_match_the_reference() {
+    let tally = compare_random_grammars(0..600, 0, unranked_merged_table, BY_SYMBOL);
+    println!("{tally:?}");
+    assert!(tally.trees_compared > 1_000, "{tally:?}");
+    assert!(tally.rejected > 10_000, "{tally:?}");
+}
+
+#[test]
+fn merged_composite_grammars_match_the_reference() {
+    let tally = compare_random_grammars(0..300, 2, unranked_merged_table, BY_SYMBOL);
+    println!("{tally:?}");
+    assert!(tally.trees_compared > 800, "{tally:?}");
+    assert!(tally.rejected > 5_000, "{tally:?}");
+}
+
+/// Levels, sides and scores for about half of the productions.
+fn random_steps(rng: &mut Rng, grammar: &Grammar) -> StepPrecedences {
+    let mut steps = StepPrecedences::default();
+    for rule in grammar.all_rules() {
+        if rng.below(2) == 0 {
+            continue;
+        }
+        let side = [None, Some(Associativity::Left), Some(Associativity::Right)][rng.below(3)];
+        let level = match rng.below(3) {
+            0 => Level::Unranked,
+            _ => Level::Number(rng.below(5) as i16 - 2),
+        };
+        let precedence = ProductionPrecedence {
+            steps: vec![(level, side); rule.rhs.len()],
+            dynamic: 0,
+        };
+        steps.productions.insert(rule.production_id, precedence);
+    }
+    steps
+}
+
+/// If any token can take text from any other, no state may gain a token. So
+/// that table keeps apart what the usual one merges, and both must agree.
+#[test]
+fn merging_states_changes_no_tree_where_levels_settle_conflicts() {
+    let inputs = all_inputs();
+    let every_pair: LexicalInterference = (1..=TERMINALS)
+        .flat_map(|a| (1..=TERMINALS).map(move |b| (SymbolId(a), SymbolId(b))))
+        .collect();
+    let (mut merged_states, mut trees_compared) = (0, 0);
+    for seed in 0..600 {
+        let mut grammar = random_grammar(seed, if seed % 2 == 0 { 0 } else { 2 });
+        FirstFollowSets::compute_normalized(&mut grammar).expect("FIRST/FOLLOW");
+        let steps = random_steps(&mut Rng(!seed), &grammar);
+        let merged = merged_table(&mut grammar.clone(), &steps, &BTreeSet::new());
+        let apart = merged_table(&mut grammar.clone(), &steps, &every_pair);
+        merged_states += apart.state_count - merged.state_count;
+        for input in &inputs {
+            let trees = |table| match parse(table, input) {
+                Err(error) if error.contains("parse aborted") => None,
+                Err(_) => Some(BTreeSet::new()),
+                Ok(forest) => Some(clean_trees(&forest, BY_SYMBOL).into_iter().collect()),
+            };
+            let (Some(expected), Some(found)) = (trees(&apart), trees(&merged)) else {
+                continue;
+            };
+            assert_eq!(
+                found, expected,
+                "seed {seed}, input {input:?}, {steps:?}, {:#?}",
+                grammar.rules
+            );
+            trees_compared += found.len();
+        }
+    }
+    println!("{merged_states} states merged, {trees_compared} trees");
+    assert!(merged_states > 100 && trees_compared > 1_000);
 }
 
 // ---------------------------------------------------------------------------
@@ -583,7 +692,7 @@ fn operator_grouping_matches_precedence_climbing() {
                 .into_iter()
                 .collect();
             let found = match parse(&table, &input) {
-                Ok(forest) => clean_trees(&forest),
+                Ok(forest) => clean_trees(&forest, BY_RULE),
                 // These short expressions never need more than the limits. An
                 // aborted parse is not evidence that the input is invalid.
                 Err(error) if error.contains("parse aborted") => {
