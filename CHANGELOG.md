@@ -156,9 +156,8 @@ for publication and install verification.
   `adze-gen generate` evaluate the JavaScript in the file, including
   constants, helper functions and array methods. A grammar can require other
   `.js` files and extend a base grammar. The JSON, Go, JavaScript, Python, Java,
-  C, Rust, PHP, Ruby, Lua, YAML, CSS, HTML, TOML and TypeScript grammars
-  published for Tree-sitter now generate parsers. C++, C# and Bash generate too,
-  but some of their files in a sample were refused or got a different tree.
+  C, C++, C#, Rust, PHP, Ruby, Lua, YAML, CSS, HTML, TOML, Bash and TypeScript
+  grammars published for Tree-sitter now generate parsers.
   `build_parser_from_grammar_json` accepts the `grammar.json` that
   `tree-sitter generate` writes. Tokens that match the same text follow
   Tree-sitter's order, and `token.immediate` allows no whitespace in front.
@@ -328,6 +327,18 @@ for publication and install verification.
 - With `glr`, `#[adze::prec_right]` keeps an optional or repeated ending with the
   inner rule, so the `else` in `if a then if b then c else d` belongs to the
   second `if` (#876).
+- With `glr`, an imported grammar whose scanner gives a token without text, such
+  as Bash, no longer needs gigabytes of memory for some valid files. The search
+  for Tree-sitter's order read that token again and again. A 243 KB `ltmain.sh`
+  took 5 GB and 8 seconds, and now takes 0.4 GB and under a second (#876).
+- With `glr`, each reading of an ambiguous input in an imported grammar takes its
+  own token, as in Tree-sitter. All readings had to share one, so most C++ files
+  with templates and Bash tests such as `[ $x -gt 0 ]` were refused or got a
+  different tree. Grammars written in Rust keep the shared token. See
+  [Tokens shared by stacks](./docs/reference/parser-engine-ownership.md#tokens-shared-by-stacks)
+  (#876).
+- Imported grammars skip a byte order mark at the start of the text, as
+  Tree-sitter does. Most of them refused such a file (#876).
 - A keyword written as a pattern no longer matches the start of a longer word:
   `INSERT` is not read as `IN` followed by `SERT`. In Rust grammars with
   `#[adze::word]` this covers patterns for any letter case, such as `(?i)in`. In

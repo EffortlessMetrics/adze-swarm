@@ -245,3 +245,46 @@ fn a_token_does_not_share_the_reduction_of_an_empty_alternative() {
     assert_eq!((view.span(root).start, view.span(root).end), (0, 1));
     assert_eq!(view.best_children(root).len(), 1);
 }
+
+/// Choices on `b` where the marks `b` before and after an optional `=` form two
+/// repetitions. `last` ends the rule.
+fn choices_between_repetitions(last: &[&'static str], declared: bool) -> usize {
+    let after = |start: &[&'static str]| [start, last].concat();
+    let builder = GrammarBuilder::new("repetitions")
+        .token("k", "k")
+        .token("b", "b")
+        .token("equal", "=")
+        .token("v", "v")
+        .rule("s", after(&["k", "marks", "equal", "marks"]))
+        .rule("s", after(&["k", "marks", "marks"]))
+        .rule("marks", vec!["b"])
+        .rule("marks", vec!["marks", "b"])
+        .start("s");
+    let grammar = numbered(builder.build());
+    let id = |name| {
+        let mut names = grammar.rule_names.iter();
+        *names.find(|(_, known)| *known == name).unwrap().0
+    };
+    let mut steps = StepPrecedences::default();
+    if declared {
+        steps.repetitions.insert(id("marks"));
+    }
+    let table = build(&grammar, &steps);
+    let mark = grammar.tokens.iter().find(|(_, token)| token.name == "b");
+    let mark = *mark.unwrap().0;
+    let states = (0..table.state_count).map(|state| adze_ir::StateId(state as u16));
+    states
+        .filter(|&state| table.actions(state, mark).len() > 1)
+        .count()
+}
+
+/// Tree-sitter's first repetition takes every element that it can. If the rule
+/// goes on with another element, or the author wrote the repetition out, both
+/// readings stay.
+#[test]
+fn a_repetition_does_not_start_again_beside_itself() {
+    assert_eq!(choices_between_repetitions(&["v"], true), 0);
+    assert_ne!(choices_between_repetitions(&["v"], false), 0);
+    assert_ne!(choices_between_repetitions(&["b"], true), 0);
+    assert_ne!(choices_between_repetitions(&["marks", "v"], true), 0);
+}
