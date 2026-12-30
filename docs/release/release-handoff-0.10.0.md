@@ -5,8 +5,14 @@
 > [#325](https://github.com/EffortlessMetrics/adze-swarm/issues/325). The
 > recorded decision is Option B, a read-only audit.
 
-Status: fourth candidate frozen on December 30, 2026, and its runs have ended. The maintainer decisions are open
+Status: **superseded. Do not publish `9ee0c2d8`.** A fifth candidate will replace it
 Owner: release ([#881](https://github.com/EffortlessMetrics/adze-swarm/issues/881))
+
+Tests with real files after the runs found faults in the fourth candidate.
+With `glr`, imported grammars can use about 5 GB of memory on a common shell
+script, and can refuse valid C++ files or give a wrong tree. The fifth candidate
+will be `9ee0c2d8` plus only those fixes. Everything below describes the fourth
+candidate and has to be repeated on the fifth.
 
 This page holds what a maintainer needs to decide and carry out the release.
 The generated [promotion packet](promotion-packet-0.10.0.md) holds the exact
