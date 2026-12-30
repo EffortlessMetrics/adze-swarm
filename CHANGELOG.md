@@ -322,6 +322,8 @@ for publication and install verification.
   different tree. Grammars written in Rust keep the shared token. See
   [Tokens shared by stacks](./docs/reference/parser-engine-ownership.md#tokens-shared-by-stacks)
   (#876).
+- Imported grammars skip a byte order mark at the start of the text, as
+  Tree-sitter does. Most of them refused such a file (#876).
 - A keyword written as a pattern no longer matches the start of a longer word:
   `INSERT` is not read as `IN` followed by `SERT`. In Rust grammars with
   `#[adze::word]` this covers patterns for any letter case, such as `(?i)in`. In

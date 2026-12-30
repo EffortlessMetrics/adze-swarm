@@ -268,6 +268,7 @@ fn parse_streaming_inner(
     let mut driver = Driver::new(&parse_table);
     if imported {
         driver.read_tokens_per_stack();
+        driver.start_at(language.text_start(input.as_bytes()));
     }
     let mut lex_failure_pos = None;
     let mut invalid_candidate = None;

@@ -339,6 +339,10 @@ range and anonymous token agrees.
 The JavaScript, C, C++, C# and Bash rows were counted with `glr` on source
 packages of a Linux distribution.
 
+A byte order mark at the start of the text is not part of it. The root node
+starts after the mark, as in Tree-sitter, and byte positions still count it. A
+grammar written in Rust has to accept the mark itself.
+
 The generated Java, C, C++, C#, PHP, Ruby, Rust and TypeScript parsers are large. `rustc` needs over a minute for
 each.
 

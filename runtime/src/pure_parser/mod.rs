@@ -223,10 +223,8 @@ pub struct TSRule {
 }
 
 /// Value of [`TSRule::_pad`] in a parser generated from a Tree-sitter grammar.
-#[cfg(all(feature = "glr", feature = "pure-rust"))]
 const TREE_SITTER_ORDER: u8 = 1;
 
-#[cfg(all(feature = "glr", feature = "pure-rust"))]
 impl TSLanguage {
     /// Whether the parser was generated from a Tree-sitter grammar. Where Adze
     /// and Tree-sitter choose differently, such a parser follows Tree-sitter.
@@ -235,6 +233,17 @@ impl TSLanguage {
         !self.rules.is_null()
             && self.rule_count > 0
             && unsafe { (*self.rules)._pad } == TREE_SITTER_ORDER
+    }
+
+    /// Where parsing starts. Tree-sitter's lexer steps over a byte order mark
+    /// at the start of the text, and grammars written for it do not allow one.
+    pub(crate) fn text_start(&self, source: &[u8]) -> usize {
+        const BYTE_ORDER_MARK: &[u8] = "\u{FEFF}".as_bytes();
+        if source.starts_with(BYTE_ORDER_MARK) && self.is_imported() {
+            BYTE_ORDER_MARK.len()
+        } else {
+            0
+        }
     }
 }
 
@@ -645,10 +654,12 @@ impl Parser {
         // The initial state is always state 0 in a properly generated parser
         if goal.is_none() {
             self.discard_stack_iteratively();
-            let start = Point { row: 0, column: 0 };
-            self.stack.push(StackEntry::base(0, 0, start));
+            let position = language.text_start(source);
+            let column = position as u32;
+            let start = Point { row: 0, column };
+            self.stack.push(StackEntry::base(0, position, start));
             if let Some(lexer) = &mut self.lexer {
-                lexer.adjacency.restart(0, false);
+                lexer.adjacency.restart(position, false);
             }
         }
         self.invalid_lexer_result = None;

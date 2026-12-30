@@ -668,6 +668,26 @@ fn ties_follow_tree_sitter_beside_repeated_empty_tokens() {
     );
 }
 
+/// Tree-sitter's lexer steps over a byte order mark at the start of the text.
+#[test]
+fn a_byte_order_mark_is_not_part_of_the_text() {
+    let readings = unsafe { LanguageFn::from_raw(tree_sitter_readings) };
+    let marks = unsafe { LanguageFn::from_raw(tree_sitter_marks) };
+    same!(
+        json,
+        tree_sitter_json::LANGUAGE,
+        "\u{feff}{\"a\": [1]}",
+        "\u{feff}\"\u{feff}\"",
+        "\u{feff}",
+    );
+    same!(readings, readings, "\u{feff}a b;", "\u{feff}a\n");
+    same!(marks, marks, "\u{feff}$a + b + c;", "\u{feff}");
+    for bad in ["\u{feff}\u{feff}{}", " \u{feff}{}", "{}\u{feff}"] {
+        let document = json::parse_document(bad).unwrap();
+        assert!(!document.diagnostics().is_empty(), "{bad:?} must fail");
+    }
+}
+
 /// Comments keep their place whoever reads them, also after an empty token.
 #[test]
 fn comments_around_scanner_tokens_stay_in_the_tree() {
