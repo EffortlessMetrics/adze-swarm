@@ -145,19 +145,33 @@ the keyword and reject typed extraction.
 
 When identifiers and keywords overlap, the lexer chooses the longest match
 among tokens allowed at the current position. Lexical priority breaks
-equal-length ties, then the token declared first in the grammar module wins.
+equal-length ties, then the token that comes first in the grammar wins.
 
 That order matters when a keyword and a name are both allowed at the same
-place, as in a value that is `true` or a variable. If the type that holds the
-name pattern comes before the type that holds the keyword, `true` is read as a
-name. There is no error or warning, and `#[adze::word]` does not change it.
-Put the types with keywords first and the identifier type last. In one enum,
-put the keyword variants above the variant with the pattern. The
-[keyword order grammars](../../example/src/keyword_order.rs) show both results
-for `ready=true`.
+place, as in a value that is `true` or a variable. If the name comes first,
+`true` is read as a name, and `#[adze::word]` does not change it. Give such a
+keyword a type of its own and declare that type at the top of the module, above
+every type that uses the name.
 
-To keep a keyword from splitting a longer word even where an identifier cannot be shifted, mark the
-identifier leaf with `#[adze::word]`. In the
+```rust
+pub struct True(#[adze::leaf(text = "true")] ());
+
+pub enum Value {
+    True(True),
+    Name(Ident),
+}
+
+pub struct Ident(#[adze::leaf(pattern = r"[a-z]+")] pub String);
+```
+
+Placing the keyword variant above `Name(Ident)` is not enough here. A tuple
+struct with one pattern, such as `Ident`, takes its place in the order from the
+first type that uses it. A struct with named fields takes it from its own
+declaration. The [keyword order grammars](../../example/src/keyword_order.rs)
+test these cases on `ready=true`.
+
+To keep a keyword from splitting a longer word even where an identifier
+cannot be shifted, mark the identifier leaf with `#[adze::word]`. In the
 [words grammar](../../example/src/words.rs), this field follows a literal
 `if` and accepts only lowercase ASCII letters and underscores.
 
@@ -180,8 +194,7 @@ written as a pattern, such as `(?i)in` for any letter case, also matches the
 start of a longer word where no identifier is allowed: `x INSERT` can then be
 read as `x IN SERT`. If such input must be refused, list the accepted
 spellings as `text` leaves, for example the enum variants `in` and `IN`.
-Declare keywords before the identifier pattern. Otherwise the identifier wins
-every tie, and the keyword is never read where both are allowed.
+The order described above applies to these keywords too.
 
 For a keyword boundary, an identifier can rule out a literal as soon as
 the match is longer. A word pattern with a required suffix may need to

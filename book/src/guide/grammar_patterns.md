@@ -142,10 +142,11 @@ The words example accepts `if iffy` and rejects `ifhello` as a single
 word where the grammar expects a keyword followed by an identifier.
 
 When a keyword and an identifier are both allowed, as in a value that is
-`true` or a variable, the token declared first in the module wins. Declare the
-identifier type last. Otherwise `true` is read as a variable without an error.
-The [keyword order grammars](https://github.com/EffortlessMetrics/adze-swarm/blob/main/example/src/keyword_order.rs)
-show both results. Add a test for each keyword value.
+`true` or a variable, the token that comes first in the grammar wins. Give the
+keyword a type of its own at the top of the module, above every type that uses
+the identifier. Otherwise `true` can be read as a variable. The
+[cookbook](https://github.com/EffortlessMetrics/adze-swarm/blob/main/docs/reference/parser-cookbook.md#fixed-tokens-and-identifiers)
+has an example. Add a test for each keyword value.
 
 ## Error recovery patterns
 

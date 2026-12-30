@@ -4,9 +4,9 @@ generation = 1
 source_issue = "issue:882"
 design_reference = "ADZE-SPEC-0012#generated-lexer-selection"
 change_class = "spec_or_policy_change"
-claim_boundary = "Document that a keyword and an identifier of equal length resolve to the token declared first, with a tested pair of grammars. The selection rule does not change."
+claim_boundary = "Document that a keyword and an identifier of equal length resolve to the token that comes first in the grammar, with tested grammars for named and tuple identifiers. The selection rule does not change."
 non_goals = ["No change to token selection and no new build warning."]
-return_conditions = ["Update the guides and both grammars if equal-length ties are resolved differently."]
+return_conditions = ["Update the guides and the grammars if equal-length ties are resolved differently."]
 owned_seams = ["example/src/keyword_order.rs"]
 shared_seams = [
     "example/src/lib.rs",
