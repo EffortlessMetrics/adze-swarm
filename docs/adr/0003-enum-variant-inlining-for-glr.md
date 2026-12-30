@@ -58,6 +58,9 @@ Enum variants will be inlined directly into CHOICE members by default, eliminati
    `adze_common::name_indistinct_variants` makes this decision for both the
    generator and the macro. Two inline variants with identical syntax are a
    build error, because no node name can tell which one was meant.
+5. **Not a sole list or optional of tokens** (added for #864): a tuple variant
+   whose only field is a list or optional field of tokens, such as
+   `Words(Vec<String>)`, keeps its named rule. No label or token names it.
 
 ### New Attribute: `#[adze::no_inline]`
 

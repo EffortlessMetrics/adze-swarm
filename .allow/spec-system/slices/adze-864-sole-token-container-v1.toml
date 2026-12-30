@@ -11,6 +11,7 @@ owned_seams = [".allow/spec-system/slices/adze-864-sole-token-container-v1.toml"
 shared_seams = [
     "common/src/alternatives.rs",
     "common/src/lib.rs",
+    "docs/status/api-snapshot/release-index.json",
     "macro/src/expansion.rs",
     "runtime/src/lib.rs",
     "tool/src/expansion.rs",
