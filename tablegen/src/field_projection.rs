@@ -529,7 +529,13 @@ fn alternative_program(
     rule: &adze_ir::Rule,
     hoists: &std::collections::BTreeSet<(SymbolId, usize)>,
 ) -> Option<OwnerAlternative> {
-    let rhs = rule.rhs.iter().map(leaf).collect::<Option<Vec<_>>>()?;
+    // A lone epsilon is the empty alternative: it has no slots. Epsilon beside
+    // other symbols stays refused, because it would shift their positions.
+    let slots: &[Symbol] = match rule.rhs.as_slice() {
+        [Symbol::Epsilon] => &[],
+        slots => slots,
+    };
+    let rhs = slots.iter().map(leaf).collect::<Option<Vec<_>>>()?;
     let mut bindings = rule.fields.clone();
     for origin in &grammar.optional_field_origins {
         if origin.source_rule.owner == owner && origin.source_rule.alternative == alternative {
@@ -912,6 +918,56 @@ mod tests {
                 .any(|owner| owner.owner == SymbolId(10)),
             "no name/shape discovery may grant a carrier transition"
         );
+    }
+    #[test]
+    fn test_projection_admits_a_lone_epsilon_as_the_empty_alternative() {
+        let grammar = |empty: Vec<Symbol>| {
+            let mut grammar = Grammar::new("empty_alternative".into());
+            // Without a name, this shape is an optional helper.
+            grammar.rule_names.insert(SymbolId(10), "head".into());
+            grammar.fields.insert(FieldId(0), "value".into());
+            for (production, rhs, fields) in [
+                (0, empty, vec![]),
+                (
+                    1,
+                    vec![Symbol::Terminal(SymbolId(1))],
+                    vec![(FieldId(0), 0)],
+                ),
+            ] {
+                grammar.add_rule(Rule {
+                    lhs: SymbolId(10),
+                    rhs,
+                    fields,
+                    precedence: None,
+                    associativity: None,
+                    production_id: ProductionId(production),
+                });
+            }
+            grammar
+        };
+        let owner = |grammar: &Grammar| {
+            for_grammar(grammar)
+                .into_iter()
+                .find(|owner| owner.owner == SymbolId(10))
+        };
+        for empty in [vec![Symbol::Epsilon], vec![]] {
+            let owner = owner(&grammar(empty)).unwrap();
+            assert!(owner.alternatives[0].rhs.is_empty());
+            assert!(owner.alternatives[0].fields.is_empty());
+            assert_eq!(owner.alternatives[1].rhs, [SymbolId(1)]);
+            assert_eq!(owner.alternatives[1].fields[0].target, SymbolId(1));
+        }
+        for mixed in [
+            vec![Symbol::Epsilon, Symbol::Terminal(SymbolId(2))],
+            vec![Symbol::Terminal(SymbolId(2)), Symbol::Epsilon],
+            vec![Symbol::Epsilon, Symbol::Epsilon],
+        ] {
+            assert_eq!(owner(&grammar(mixed.clone())), None, "{mixed:?}");
+        }
+        // A field cannot name the empty alternative.
+        let mut bound = grammar(vec![Symbol::Epsilon]);
+        bound.rules.get_mut(&SymbolId(10)).unwrap()[0].fields = vec![(FieldId(0), 0)];
+        assert_eq!(owner(&bound), None);
     }
     fn repeat_fixture() -> Grammar {
         let mut grammar = Grammar::new("repeat_projection".into());

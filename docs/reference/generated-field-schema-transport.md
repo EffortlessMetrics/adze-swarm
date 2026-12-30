@@ -136,6 +136,10 @@ rule with an alternative of one symbol without a field, such as a repetition
 with one element, and for a chain of such rules. The runtime accepts this only
 when no alternative matches the children exactly.
 
+A type whose only part can be absent has an alternative without slots. The
+projection lists it with an empty `rhs`, and a node without children selects
+it. A rule that puts an empty symbol beside other symbols stays unsupported.
+
 ## Fields declared through hidden supertypes
 
 For a field such as `part: _value` with `_value → number | name`, the
