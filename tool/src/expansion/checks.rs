@@ -206,7 +206,13 @@ fn fields(fields: &Fields) -> syn::Result<()> {
             }
         }
         // A skipped field is never read, so its other attributes are inert.
-        if !skipped {
+        // Another spelling of `skip` would hide a second value.
+        if skipped {
+            check_attribute_spelling(field.attrs.iter().filter(|attr| {
+                let name = attr.path().segments.last();
+                name.is_some_and(|name| name.ident.unraw() == "skip")
+            }))?;
+        } else {
             list_field(field)?;
         }
     }

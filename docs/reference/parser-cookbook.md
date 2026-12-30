@@ -440,74 +440,86 @@ these cases and [Query compatibility](query-compatibility.md) for the limits.
 
 ## External Scanners
 
-Find nested block comments such as `/* one /* two */ still one */`. A
-leaf pattern cannot count nesting depth, so a scanner written in Rust
-recognizes the whole token. External scanners are Experimental. This
-recipe tests a scanner on its own through the scanner registry and the
-lexer adapter. It does not connect the scanner to a generated grammar.
+Skip nested block comments such as `/* one /* two */ still one */` between
+words. A leaf pattern cannot count nesting depth, so a scanner written in
+Rust recognizes each comment as one token and the generated parser calls it.
+External scanners are Experimental. They need no feature beyond
+`adze/pure-rust`.
 
-In your own crate, enable `adze/external_scanners` alongside
-`adze/pure-rust`. In this checkout the cookbook's `external-scanner`
-feature does that for the [runnable example](../../examples/cookbook/examples/external_scanner.rs).
+The [grammar and scanner](../../examples/cookbook/src/lib.rs) are in the
+cookbook library. The [runnable example](../../examples/cookbook/examples/external_scanner.rs)
+parses a line with them.
 
 ```bash
-cargo run --locked --quiet --manifest-path examples/cookbook/Cargo.toml --features external-scanner --example external_scanner
+cargo run --locked --quiet --manifest-path examples/cookbook/Cargo.toml --example external_scanner
 ```
 
-For `a /* one /* two */ still one */ b /* three */` the output gives two
-half-open byte ranges. The first comment ends at byte 31. A scan that
-stopped at the first `*/` would end at byte 18.
+For `a /* one /* two */ still one */ b /* three */` the typed value holds the
+two words. The document also has a `Comment` node for each comment. The first
+one ends at byte 31. A scan that stopped at the first `*/` would end at
+byte 18.
 
 ```text
+words: a b
 2..31 /* one /* two */ still one */
 34..45 /* three */
-2 comments
 ```
 
-1. Implement `adze::external_scanner::ExternalScanner`. The `valid_symbols`
-   slice has one entry for each external token, in declaration order.
-   Return `None` when your token is not allowed at this position.
-2. Look ahead with `lookahead_n` before you call `advance`. The lexer
+The grammar module declares the token and names its scanner.
+
+```rust
+#[adze::external_scanner]
+type Scanner = super::NestedComment;
+
+#[adze::external]
+pub struct Comment;
+```
+
+1. Decide where the token can appear. No field here has the `Comment` type,
+   so a comment can appear between any tokens. A field of that type would
+   require one at that position instead.
+2. Implement `adze::external_scanner::ExternalScanner` for a type with
+   `Default`. The `valid_symbols` slice has one entry for each external
+   token, in declaration order. Return `None` when your token is not allowed
+   at this position.
+3. Look ahead with `lookahead_n` before you call `advance`. The lexer
    cannot rewind, so a mismatch should consume nothing.
-3. Count the bytes you consume, call `mark_end` and return the count as
-   `ScanResult::length`. One `advance` step over a CRLF pair consumes
-   both bytes.
-4. Register the scanner under the grammar's name with
-   `ScannerRegistry::register_rust_scanner`. Each `create_scanner` call
-   builds a fresh instance with `Default`. The example keeps its own
-   registry. `adze::scanner_registry::register_rust_scanner` adds a scanner
-   to the registry shared by the whole process.
+4. Count the bytes you consume and call `mark_end`. Return the count as
+   `ScanResult::length` and the token's place in declaration order as
+   `ScanResult::symbol`. Here that is 0. One `advance` step over a CRLF pair
+   consumes both bytes.
 
 This scanner keeps no state between tokens, so `serialize` and
 `deserialize` are empty. A scanner that tracks indentation would write its
 stack there.
 
-A comment that never closes produces no token. The example reports it on
-standard error, exits with status 1 and leaves standard output empty.
+A comment that never closes produces no token, so its opener is a syntax
+error. The example reports it on standard error, exits with status 1 and
+leaves standard output empty.
 
 ```bash
-cargo run --locked --quiet --manifest-path examples/cookbook/Cargo.toml --features external-scanner --example external_scanner -- "ok /* open /* closed */"
+cargo run --locked --quiet --manifest-path examples/cookbook/Cargo.toml --example external_scanner -- "ok /* open /* closed */"
 ```
 
 ```text
-unterminated block comment at bytes 3..23
+/*; expected one of: end of input, identifier at 1:4 (bytes 3..5)
+ok /* open /* closed */
+   ^^
 ```
 
 Know these limits before you depend on a scanner.
 
-- This recipe does not use a generated grammar. To connect a scanner to one,
-  follow [the scanner guide](../how-to/external-scanners.md#declare-an-external-token-in-a-grammar).
-  External scanners stay outside the 0.10 core contract
+- External scanners stay outside the 0.10 core contract
   ([#931](https://github.com/EffortlessMetrics/adze-swarm/issues/931)).
-- A grammar can declare `#[adze::external]` tokens without a scanner. The
-  [external token grammar](../../example/src/external_word_example.rs)
-  tests the diagnostics: input that needs such a token is a syntax error.
-- The [example tests](#proof) cover byte ranges, CRLF, an unterminated
-  comment and a position where the token is not valid. They do not cover
-  recovery after a scanner token or C scanners.
-- See [External Scanners](../how-to/external-scanners.md) for C scanners
-  and scanner state. The External scanners row in the
-  [support tiers](../status/SUPPORT_TIERS.md) lists the parser tests.
+- Each unterminated opener makes this scanner read to the end of the input.
+  Limit the input size if you parse untrusted text.
+- The [example tests](#proof) cover typed values, byte ranges, CRLF, a long
+  line, an unterminated comment and a comment after a syntax error. One test
+  runs the scanner without a parser and needs `adze/external_scanners`. They
+  do not cover scanner state or C scanners.
+- See [the scanner guide](../how-to/external-scanners.md) for C scanners,
+  scanner state and testing a scanner alone. The External scanners row in
+  the [support tiers](../status/SUPPORT_TIERS.md) lists the parser tests.
 
 ## Performance Receipt
 

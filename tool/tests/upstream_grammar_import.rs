@@ -110,6 +110,10 @@ opt-level = 2
             include_str!("fixtures/upstream_grammar_import/features.json"),
         ),
         (
+            "helpers.js",
+            include_str!("fixtures/upstream_grammar_import/helpers.js"),
+        ),
+        (
             "joined.js",
             include_str!("fixtures/upstream_grammar_import/joined.js"),
         ),
@@ -180,7 +184,7 @@ opt-level = 2
         "stdout:\n{stdout}\nstderr:\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let passed = format!("test result: ok. {} passed; 0 failed", 31 + usize::from(go));
+    let passed = format!("test result: ok. {} passed; 0 failed", 34 + usize::from(go));
     anyhow::ensure!(stdout.contains(&passed), "{stdout}");
     Ok(())
 }
@@ -202,11 +206,13 @@ fn code_blocks<'a>(guide: &'a str, language: &str) -> Vec<&'a str> {
 /// Build the project that the guide describes and compare what it prints.
 #[test]
 fn the_import_guide_prints_what_it_says() -> anyhow::Result<()> {
-    let guide = include_str!("../../docs/how-to/import-a-tree-sitter-grammar.md");
+    // A Windows checkout can have CRLF line ends.
+    let guide =
+        include_str!("../../docs/how-to/import-a-tree-sitter-grammar.md").replace("\r\n", "\n");
     let (tables, rust, text) = (
-        code_blocks(guide, "toml"),
-        code_blocks(guide, "rust"),
-        code_blocks(guide, "text"),
+        code_blocks(&guide, "toml"),
+        code_blocks(&guide, "rust"),
+        code_blocks(&guide, "text"),
     );
     let (&[tables], &[build, program], &[_, printed]) = (&tables[..], &rust[..], &text[..]) else {
         anyhow::bail!("the guide has other code blocks now, so update this test");

@@ -76,6 +76,11 @@ comments and other extras. So `(array (number) @n)` on `[1, 2, 3]` gives
 three matches, although the document nests the last two. A captured node keeps
 its own place in the document.
 
+A pattern or token function written inside a larger rule has no name, and
+Tree-sitter leaves its text out of the tree. The document keeps such a token,
+but a query does not see it. `_` and quoted text don't match it, and it doesn't
+come between two siblings. A token that has a field is still seen.
+
 ### Wildcards and alternatives
 
 ```scheme
@@ -379,7 +384,7 @@ and the existing `note` at bytes `4..6`.
 Only fields named in this parent pattern use their verified occurrences.
 For example, when two fields are hoisted from one hidden helper, a
 pattern that requests both sees their targets in inner slot order. A
-pattern that requests one sees only that field from the helper. A
+pattern that requests one still sees the helper's other parts as siblings. A
 verified absent occurrence contributes no child.
 The physical parent of each capture stays unchanged. Unchecked matching
 and patterns that name no fields on that parent only

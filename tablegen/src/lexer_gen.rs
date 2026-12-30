@@ -9,6 +9,7 @@
 mod byte_pattern;
 mod dfa;
 mod interference;
+mod shadowed;
 mod shared;
 mod shorthand;
 mod simple;
@@ -26,6 +27,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use interference::spaced_tokens;
 pub use interference::{keywords, lexical_interference};
+#[doc(hidden)]
+pub use shadowed::shadowed_literals;
 #[doc(hidden)]
 pub use shorthand::ascii_shorthand_classes;
 

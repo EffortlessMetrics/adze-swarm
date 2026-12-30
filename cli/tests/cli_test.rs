@@ -1153,6 +1153,36 @@ pub mod grammar {
 }
 
 #[test]
+fn test_check_warns_about_every_keyword_declared_below_the_identifier() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let grammar = temp.path().join("grammar.rs");
+    let ident = r#"pub struct Ident { #[adze::leaf(pattern = "[a-z]+")] text: String }"#;
+    let value = r#"
+    #[adze::language]
+    pub enum Value {
+        True(#[adze::leaf(text = "true")] ()),
+        False(#[adze::leaf(text = "false")] ()),
+        Name(Ident),
+    }"#;
+    let check = |first: &str, second: &str| {
+        let source = format!("#[adze::grammar(\"g\")]\nmod grammar {{ {first} {second} }}\n");
+        std::fs::write(&grammar, source).expect("write grammar");
+        cargo_bin_cmd!("adze")
+            .arg("check")
+            .arg(&grammar)
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("Grammar syntax is valid"))
+    };
+    check(ident, value)
+        .stderr(predicate::str::contains(
+            "warning: grammar 'g': `true` can never match, because `/[a-z]+/` reads the same text",
+        ))
+        .stderr(predicate::str::contains("`false` can never match"));
+    check(value, ident).stderr(predicate::str::contains("can never match").not());
+}
+
+#[test]
 fn test_stats_lists_the_rules_and_token_of_a_conflict() {
     let temp = tempfile::tempdir().expect("tempdir");
     let grammar = temp.path().join("grammar.rs");

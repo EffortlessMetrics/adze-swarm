@@ -122,7 +122,7 @@ pub(super) fn run_pure_rust_builder(root_file: &Path, scanner: ScannerBuild) -> 
                 BuildWarning::Grouping(text) => text,
                 // GLR follows every reading, so these conflicts reject nothing.
                 BuildWarning::Conflict(_) if uses_glr() => return,
-                BuildWarning::Conflict(text) => text,
+                BuildWarning::Conflict(text) | BuildWarning::Shadowed(text) => text,
             };
             println!("cargo:warning={}", text.replace(['\r', '\n'], " "));
         },

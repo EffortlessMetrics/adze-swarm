@@ -1,0 +1,37 @@
+schema_version = "2.0"
+id = "adze.slice.879.crash-hunt-fixes.v1"
+generation = 1
+source_issue = "issue:879"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "The grammar macro reports a grammar name that cannot be part of a function name as an error at that name instead of panicking. The suffix comparison of the experimental token-level GLR reparse accepts every byte shift without an arithmetic overflow."
+non_goals = ["No change to accepted names, generated parsers, reuse decisions, support tiers or performance."]
+return_conditions = ["Recheck when the macro and the build tool share the check of grammar names, or when suffix reuse is used by a generated parser."]
+owned_seams = [
+    ".allow/spec-system/slices/adze-879-crash-hunt-fixes-v1.toml",
+]
+shared_seams = [
+    "macro/src/expansion.rs",
+    "macro/tests/ui.rs",
+    "macro/tests/ui",
+    "runtime/src/glr_incremental.rs",
+]
+forbidden_seams = [
+    "docs/status/SUPPORT_TIERS.md",
+    "policy/release-graph.toml",
+    "glr-core",
+    "tablegen",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

@@ -4,6 +4,7 @@
 //! only the listed helper identities. Element subtrees and aliases are opaque.
 //! Positions are assigned in the same preorder as the flat tree builder.
 
+use super::field_projection::hidden_unary_holds;
 use super::source_nodes::{SourceNode, SourceNodes};
 use super::*;
 use crate::generated_schema::{
@@ -149,23 +150,23 @@ fn elided_child(
         )
 }
 
-/// Whether `helper` is declared as either empty or exactly `actual`.
-fn optional_helper_holds(
+/// See [`hidden_unary_holds`].
+fn hidden_child(
+    language: &LanguageMetadata,
     programs: &BTreeMap<u16, &GeneratedOwnerProjection>,
     helper: u16,
     actual: u16,
 ) -> bool {
-    let Some([first, second]) = programs.get(&helper).map(|owner| owner.alternatives) else {
-        return false;
-    };
-    [(first, second), (second, first)]
-        .into_iter()
-        .any(|(present, empty)| {
-            present.rhs == [actual]
-                && empty.rhs.is_empty()
-                && present.fields.is_empty()
-                && empty.fields.is_empty()
-        })
+    hidden_unary_holds(language, SymbolId(helper), SymbolId(actual), |id| {
+        let rules = programs.get(&id.0).map(|owner| owner.alternatives);
+        rules
+            .into_iter()
+            .flatten()
+            .filter_map(|rule| match rule.rhs {
+                [symbol] if rule.fields.is_empty() => Some(SymbolId(*symbol)),
+                _ => None,
+            })
+    })
 }
 
 fn promote(
@@ -192,13 +193,13 @@ fn promote(
                     actual == *expected
                         || (elided
                             && fields.clone().next().is_none()
-                            && optional_helper_holds(programs, *expected, actual))
+                            && hidden_child(language, programs, *expected, actual))
                         || fields.any(|field| elided_child(field, *expected, actual, programs))
                 },
             )
     };
     // An exact alternative wins over one that only matches through an omitted
-    // optional helper, as in `alternative_for`.
+    // hidden helper, as in `alternative_for`.
     let elided = !owner.alternatives.iter().any(|rule| describes(rule, false));
     let mut matches = owner
         .alternatives
