@@ -61,6 +61,7 @@ fn main() {
     for (name, path) in [
         ("trivia", "trivia.js"),
         ("scanned", "scanned.js"),
+        ("wrapped", "wrapped.js"),
         ("readings", "readings/grammar.js"),
     ] {
         let source = read(path);

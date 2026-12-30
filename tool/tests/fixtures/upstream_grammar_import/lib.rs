@@ -33,6 +33,7 @@ unsafe extern "C" {
     fn tree_sitter_scanned() -> *const ();
     fn tree_sitter_tokens() -> *const ();
     fn tree_sitter_trivia() -> *const ();
+    fn tree_sitter_wrapped() -> *const ();
 }
 
 const FEATURES: LanguageFn = unsafe { LanguageFn::from_raw(tree_sitter_features) };
@@ -507,7 +508,12 @@ fn edit_everywhere(
 
     fn show(node: &ParsedNode, out: &mut Vec<String>, depth: usize) {
         let (start, end) = (node.start_byte(), node.end_byte());
-        out.push(format!("{:depth$}{} {start}..{end}", "", node.kind()));
+        let field = node.field_name().unwrap_or("-");
+        out.push(format!(
+            "{:depth$}{} {field} {start}..{end}",
+            "",
+            node.kind()
+        ));
         for child in node.children() {
             show(child, out, depth + 1);
         }
@@ -542,14 +548,19 @@ fn edit_everywhere(
     }
 }
 
-/// Reusing a node must not lose the hidden rule that an alias brings back.
+/// Neither an alias nor a field of a hidden rule may replace what its only
+/// child has. Reusing a node must not lose that rule either.
 #[test]
-fn an_edit_keeps_an_aliased_hidden_rule() {
-    let old = "one = a (b c) d; two = e; three = f;";
+fn a_hidden_rule_keeps_its_own_alias_and_field() {
+    let old = "one = a (b c) d; two = e: x; three = f;";
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_wrapped) };
+    same!(wrapped, language, old, "a = b : c;");
     edit_everywhere(&wrapped::LANGUAGE, old, &["x", " ", "(z) "], |fresh| {
         if fresh[0] == "0 errors" {
             let keys = fresh.iter().filter(|l| l.trim_start().starts_with("_key "));
             assert_eq!(keys.count(), 3, "{fresh:?}");
+            let count = |field| fresh.iter().filter(|l| l.contains(field)).count();
+            assert_eq!(count(" note "), count(" text "), "{fresh:?}");
         }
     });
 }
