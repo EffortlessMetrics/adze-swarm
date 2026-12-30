@@ -95,9 +95,17 @@ impl<'a> AbiLanguageBuilder<'a> {
             })
             .collect()
     }
-    /// Generate primary state IDs
+    /// Generate primary state IDs. Without a merge by Tree-sitter's rules,
+    /// every state is its own.
     pub(super) fn generate_primary_state_ids(&self) -> Vec<u16> {
-        (0..=u16::MAX).take(self.parse_table.state_count).collect()
+        (0..=u16::MAX)
+            .take(self.parse_table.state_count)
+            .map(|state| {
+                let known = self.primary_states;
+                let known = known.and_then(|states| states.get(usize::from(state)));
+                known.copied().unwrap_or(state)
+            })
+            .collect()
     }
     /// Generate variant to symbol ID mapping for Extract trait
     pub(super) fn generate_variant_symbol_map(&self) -> crate::Result<TokenStream> {

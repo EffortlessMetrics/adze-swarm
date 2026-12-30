@@ -16,7 +16,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Precedence of one step.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Level {
     /// The step has no declared level, which ranks as zero.
     #[default]
@@ -58,6 +58,10 @@ pub struct StepPrecedences {
     /// Extras with parts: the token that opens one, and the rule to parse
     /// from there. The rule covers the opening token again.
     pub structured_extras: Vec<(SymbolId, SymbolId)>,
+    /// Children whose alias Tree-sitter takes as the symbol's own name, because
+    /// the symbol never appears without one. Its states do not keep such an
+    /// alias apart.
+    pub default_aliases: BTreeSet<(ProductionId, usize)>,
 }
 
 impl StepPrecedences {

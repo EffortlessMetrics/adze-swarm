@@ -85,7 +85,7 @@ fn steps(
         ]
         .into(),
         orderings,
-        structured_extras: Vec::new(),
+        ..Default::default()
     }
 }
 
