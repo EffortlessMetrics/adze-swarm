@@ -30,7 +30,7 @@ use crate::canonical::CanonicalCollection;
 use crate::lr_items::{MAX_STATES, RuleIndex};
 use crate::*;
 use adze_ir::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Build an LR(1) parse table from a grammar and its FIRST and FOLLOW sets.
 ///
@@ -80,6 +80,29 @@ pub fn build_imported_automaton(
 /// The largest published grammars have about 110,000 states.
 const MAX_UNMERGED_STATES: usize = 1 << 20;
 
+/// FIRST and FOLLOW where each rule in `ends` stands for a token at the end of
+/// the input. As an empty rule, it would hand the start of the next statement
+/// to the one before it, which needs a terminator.
+fn sets_with_ends(
+    grammar: &Grammar,
+    ends: &BTreeSet<SymbolId>,
+    eof: SymbolId,
+) -> Result<FirstFollowSets, GLRError> {
+    let mut grammar = grammar.clone();
+    let end = adze_ir::Token {
+        name: "end".to_owned(),
+        pattern: adze_ir::TokenPattern::String("\0".to_owned()),
+        fragile: false,
+    };
+    grammar.tokens.insert(eof, end);
+    for end in ends {
+        for alternative in grammar.rules.get_mut(end).into_iter().flatten() {
+            alternative.rhs = vec![Symbol::Terminal(eof)];
+        }
+    }
+    FirstFollowSets::compute(&grammar)
+}
+
 fn build_table(
     grammar: &Grammar,
     first_follow: &FirstFollowSets,
@@ -98,6 +121,12 @@ fn build_table(
     let partitions = SymbolPartitions::collect(grammar)?;
     let nonterminal_symbols = &partitions.nonterminal_symbols;
     let eof_symbol = partitions.eof_symbol;
+
+    let with_ends = steps
+        .filter(|steps| !steps.ends.is_empty())
+        .map(|steps| sets_with_ends(grammar, &steps.ends, eof_symbol))
+        .transpose()?;
+    let first_follow = with_ends.as_ref().unwrap_or(first_follow);
 
     let augmented = augment_grammar(
         grammar,
@@ -194,6 +223,7 @@ fn build_table(
         extras: &augmented_grammar.extras,
         augmented_start,
         eof: eof_symbol,
+        ends: steps.map(|steps| &steps.ends),
     }
     .build(|conflict, cell| {
         // Terminals occupy indices [0, first_nonterminal_idx).
