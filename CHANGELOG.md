@@ -318,6 +318,9 @@ for publication and install verification.
 - **Experimental:** a generated syntax handle can be cast on a node whose variant
   holds a non-empty `Vec` without a field label, when another variant has
   labelled fields. `cast` used to return `None` (#1061).
+- **Experimental:** a generated syntax handle can be cast on a node whose only
+  part is optional, such as `struct Head { word: Option<String> }`, and on the
+  nodes that hold it. `cast` used to return `None` for every input (#1061).
 - `parse_document` accepts grammars with a `non_empty` list in an `Option`
   (#864).
 - An absent `Option<Vec<T>>` no longer makes the other fields of its node
