@@ -116,12 +116,13 @@ candidate through an explicit public promotion PR. If the trees differ, stop
 and run the public promotion plan before continuing. Run this comparison from
 the `adze-swarm` preflight checkout with `origin` pointing at
 `EffortlessMetrics/adze-swarm` and `public` pointing at
-`EffortlessMetrics/adze`:
+`EffortlessMetrics/adze`. Set `C` to the full SHA of the selected candidate.
+Swarm `main` moves on after the freeze, so compare with the candidate itself:
 
 ```bash
 git fetch origin --prune
 git fetch public --prune
-git diff --quiet public/main..origin/main
+git diff --quiet "${C:?Set the candidate commit}" public/main
 ```
 
 Treat a non-empty diff as a release blocker, not as a reason to publish from

@@ -1,0 +1,32 @@
+schema_version = "2.0"
+id = "adze.slice.1061.nullable-children.v1"
+generation = 1
+source_issue = "issue:1061"
+design_reference = "ADZE-SPEC-0010#shared-language-schema"
+change_class = "behavior_change"
+claim_boundary = "On the native backend, a node whose only part can be absent, and the nodes that hold it, pass the strict field check, so their generated handles can be cast."
+non_goals = ["No change to typed values, to parse tables, to engines, to the C backends or to support tiers."]
+return_conditions = ["Run the generated native consumer after changing how the generator describes an empty alternative."]
+owned_seams = [".allow/spec-system/slices/adze-1061-nullable-children-v1.toml"]
+shared_seams = [
+    "CHANGELOG.md",
+    "docs/reference/generated-field-schema-transport.md",
+    "tablegen/src/field_projection.rs",
+    "tool/tests/fixtures/native_dense_actions/build.rs",
+    "tool/tests/fixtures/native_dense_actions/constructor_shapes.rs",
+    "tool/tests/native_dense_actions.rs",
+]
+forbidden_seams = ["ir/src", "runtime/src", "glr-core/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#shared-language-schema"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

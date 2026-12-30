@@ -165,12 +165,20 @@ token. Fix that declaration and run `cargo test --lib` again. See
 [lexer generation errors](./docs/reference/diagnostics-and-recovery.md#lexer-errors-during-generation)
 for supported alternatives.
 
-### Build fails with "conflict detected"
+### The build warns about a conflict
 
-Reduce the input to the operators or choices that overlap. If the grouping
-is intentional, specify precedence or associativity and check the exact
-tree. For intentional ambiguity, consult the [support tiers](./docs/status/SUPPORT_TIERS.md)
-before enabling `glr`.
+The build continues, but without the `glr` feature the parser follows one rule
+there and can reject valid input. Run `adze stats src/lib.rs` to list every
+conflict. Then [rewrite the rules or add a level](./docs/how-to/handle-precedence.md#find-conflicts)
+and check the exact tree. For intentional ambiguity, consult the
+[support tiers](./docs/status/SUPPORT_TIERS.md) before enabling `glr`.
+
+### Why is my keyword read as a name?
+
+When a keyword and an identifier match the same text with equal lexical
+priority, the token that comes first in the grammar wins. A longer match always
+wins. Give the keyword a type of its own at the top of the module,
+above every type that uses the identifier. See [fixed tokens and identifiers](./docs/reference/parser-cookbook.md#fixed-tokens-and-identifiers).
 
 ### How do I see what the parser is doing?
 

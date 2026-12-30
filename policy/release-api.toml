@@ -256,6 +256,20 @@ owner = "#876"
 note = "Shared by the generated lexer and the runtime to mark whitespace in front of a token."
 
 [[surface]]
+path = "adze_ir::SEPARATOR_PRIORITY"
+class = "accidental"
+desired = "not-public"
+owner = "#876"
+note = "Marks a pattern that only separates tokens, after which the external scanner does not run again."
+
+[[surface]]
+path = "adze_ir::lexical::SEPARATOR_PRIORITY"
+class = "accidental"
+desired = "not-public"
+owner = "#876"
+note = "Marks a pattern that only separates tokens, after which the external scanner does not run again."
+
+[[surface]]
 path = "adze_ir::repeat_field_origin"
 class = "compat"
 desired = "not-public"

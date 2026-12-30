@@ -181,6 +181,7 @@ serde_json = "1"
             "constructor_shapes::the_only_named_field_of_a_variant_can_be_absent",
             "constructor_shapes::a_sole_tuple_field_of_tokens_can_be_absent_or_repeated",
             "constructor_shapes::a_list_without_a_label_leaves_the_node_usable",
+            "constructor_shapes::a_child_whose_only_part_is_absent_can_be_cast",
             "constructor_shapes::a_final_separator_ends_a_list_after_an_absent_suffix",
             "constructor_shapes::a_present_optional_field_survives_an_unnamed_operator_before_it",
             "constructor_shapes::variants_of_one_length_need_no_token_of_their_own",

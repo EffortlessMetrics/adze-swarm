@@ -143,9 +143,9 @@ for publication and install verification.
   `adze-gen generate` evaluate the JavaScript in the file, including
   constants, helper functions and array methods. A grammar can require other
   `.js` files and extend a base grammar. The JSON, Go, JavaScript, Python, Java,
-  C, CSS, HTML, TOML and TypeScript grammars published for Tree-sitter now
-  generate parsers. C++ and Bash generate too, but about half of the C++ files
-  and all Bash scripts in a sample were refused or got a different tree.
+  C, Rust, PHP, Ruby, Lua, YAML, CSS, HTML, TOML and TypeScript grammars
+  published for Tree-sitter now generate parsers. C++, C# and Bash generate too,
+  but some of their files in a sample were refused or got a different tree.
   `build_parser_from_grammar_json` accepts the `grammar.json` that
   `tree-sitter generate` writes. Tokens that match the same text follow
   Tree-sitter's order, and `token.immediate` allows no whitespace in front.
@@ -154,6 +154,9 @@ for publication and install verification.
   JavaScript and Python need. See
   [importing grammars](./docs/reference/tree-sitter-compatibility.md#importing-grammarjs)
   (#876).
+- Imported grammars may have comments that consist of several tokens, as in Rust,
+  PHP and C#. Their nodes have the children and fields that Tree-sitter gives
+  them (#876).
 - A [guide](./docs/how-to/import-a-tree-sitter-grammar.md) for building a parser
   from an existing Tree-sitter `grammar.js`.
 - Queries accept wildcards (`_`, `(_)`), alternatives (`[ ... ]`), captures on
@@ -315,6 +318,9 @@ for publication and install verification.
 - **Experimental:** a generated syntax handle can be cast on a node whose variant
   holds a non-empty `Vec` without a field label, when another variant has
   labelled fields. `cast` used to return `None` (#1061).
+- **Experimental:** a generated syntax handle can be cast on a node whose only
+  part is optional, such as `struct Head { word: Option<String> }`, and on the
+  nodes that hold it. `cast` used to return `None` for every input (#1061).
 - `parse_document` accepts grammars with a `non_empty` list in an `Option`
   (#864).
 - An absent `Option<Vec<T>>` no longer makes the other fields of its node
@@ -345,6 +351,12 @@ for publication and install verification.
   one-token field is recognised (#864).
 - With `glr`, comments that an external scanner reads are in the tree, and a
   comment after an empty scanner token comes after it (#931).
+- Imported grammars match Tree-sitter for line breaks before empty lines,
+  whitespace before scanner tokens, keywords ranked by `word`, named tokens that
+  match nothing, and tokens that begin with whitespace (#876).
+- Importing a `grammar.js` file that throws, or that uses up a limit of the
+  evaluator, stops with that error instead of building a parser from part of it
+  (#876).
 - With `glr`, a comment in the tree of an imported grammar no longer shows an
   alias that another form of the same rule gives to the child at its place
   (#876).

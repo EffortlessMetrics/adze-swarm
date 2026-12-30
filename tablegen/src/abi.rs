@@ -143,6 +143,9 @@ pub mod symbol_metadata {
     pub const HIDDEN: u8 = 0x04;
     pub const AUXILIARY: u8 = 0x08;
     pub const SUPERTYPE: u8 = 0x10;
+    /// An extra after which an external scanner is not asked again.
+    #[doc(hidden)]
+    pub const SEPARATOR: u8 = 0x20;
 }
 
 /// Create a symbol metadata byte from flags

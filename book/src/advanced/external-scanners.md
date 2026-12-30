@@ -37,7 +37,8 @@ The type needs `Default` and
 [`ExternalScanner`](https://github.com/EffortlessMetrics/adze-swarm/blob/main/runtime/src/external_scanner/types.rs).
 
 - `scan` runs before the lexer, and before whitespace is skipped. It runs
-  again after each comment or other extra, and at the end of the input.
+  again after each comment or other extra, and at the end of the input. In an
+  imported grammar it does not run again after whitespace, as in Tree-sitter.
 - `valid_symbols` has one entry per external token, in declaration order.
   Set `ScanResult::symbol` to an index into it.
 - `ScanResult::length` counts bytes from where the scan began. Zero is
