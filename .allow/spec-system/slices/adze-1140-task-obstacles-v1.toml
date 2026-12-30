@@ -17,6 +17,7 @@ shared_seams = [
     "docs/reference/diagnostics-and-recovery.md",
     "samples/config-dsl/README.md",
     "README.md",
+    "CHANGELOG.md",
 ]
 forbidden_seams = ["runtime/src", "tablegen/src", "docs/status/SUPPORT_TIERS.md"]
 
