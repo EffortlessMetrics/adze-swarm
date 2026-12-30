@@ -145,7 +145,9 @@ impl<'g> RuleIndex<'g> {
                 let rival = rival.map(|(id, _)| *id);
                 rivals.push((id, rule));
 
-                let open = open.entry((rule.lhs, rule.rhs.len())).or_default();
+                // An empty rule pops nothing, however it is written.
+                let popped = rule.rhs.iter().filter(|s| **s != Symbol::Epsilon).count();
+                let open = open.entry((rule.lhs, popped)).or_default();
                 match open.iter_mut().find(|(_, first)| alike(rule, first)) {
                     Some((first, _)) if rival.is_none_or(|rival| rival <= *first) => *first,
                     Some(group) => {
