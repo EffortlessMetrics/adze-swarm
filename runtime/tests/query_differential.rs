@@ -259,7 +259,8 @@ fn unresolved_alias_uses_grammar_namedness_and_extra_flags() {
                 assert_eq!(hit.captures[0].node.start_byte, 2);
             }
             let found = QueryMatcher::new(&operator, "+ a", rows).matches(&tree);
-            assert_eq!(found.len(), usize::from(named && !extra));
+            // A pattern that names an extra selects it, as in Tree-sitter.
+            assert_eq!(found.len(), usize::from(named));
             let found = QueryMatcher::new(&literal, "+ a", rows).matches(&tree);
             assert_eq!(found.len(), usize::from(!named && !extra));
         }

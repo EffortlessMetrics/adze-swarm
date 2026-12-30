@@ -4,7 +4,7 @@ generation = 1
 source_issue = "issue:876"
 design_reference = "ADZE-SPEC-0013#checked-query-matching"
 change_class = "behavior_change"
-claim_boundary = "Alternatives of a rule with the same symbols and the same fields count as one when the runtime projects fields, so a checked field query matches when the forms differ only in an alias."
+claim_boundary = "Alternatives of a rule with the same symbols and the same fields count as one when the runtime projects fields, so a checked field query matches when the forms differ only in an alias. A query can name a comment or another extra inside a node, and that list of children then treats it like any other child."
 non_goals = ["No changes to parsing, document trees, generated tables, query syntax, the number of matches per parent or support tiers."]
 return_conditions = ["Rerun the imported grammar comparison, the field projection tests and the document query tests when field projection or the alternatives of generated owners change."]
 owned_seams = [
@@ -12,6 +12,11 @@ owned_seams = [
 ]
 shared_seams = [
     "runtime/src/document/field_projection.rs",
+    "runtime/src/query/compiler.rs",
+    "runtime/src/query/matcher_v2.rs",
+    "docs/reference/query-compatibility.md",
+    "CHANGELOG.md",
+    "runtime/tests/query_differential.rs",
     "tool/tests/fixtures/upstream_grammar_import/build.rs",
     "tool/tests/fixtures/upstream_grammar_import/lib.rs",
     "tool/tests/upstream_grammar_import.rs",

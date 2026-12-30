@@ -91,8 +91,10 @@ come between two siblings. A token that has a field is still seen.
 
 `(_)` matches any named node. `_` also matches anonymous tokens, but not skipped
 white space. As a child pattern, neither matches a comment or another extra, so
-`(array (_) @c)` skips a comment in the array. Tree-sitter returns it. Select
-comments with a pattern of their own, `(comment) @c`. Neither matches an error node. Without source text and metadata,
+`(array (_) @c)` skips a comment in the array. Tree-sitter returns it. Name the
+comment to select it, as in `(comment) @c` or `(array (comment) @c)`. Beside a
+pattern that names it, a comment counts like any other child, also for
+wildcards, anchors and runs. Neither matches an error node. Without source text and metadata,
 `query::matcher::QueryMatcher` can't tell the two apart, so there `(_)` matches
 nothing.
 
