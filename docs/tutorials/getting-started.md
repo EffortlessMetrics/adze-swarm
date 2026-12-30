@@ -243,6 +243,9 @@ through these choices.
 - **Input fails at a space or delimiter.** Check the `Whitespace` extra,
   the order of fields and the separator. In the example, a space cannot
   replace a comma.
+- **A keyword such as `true` is read as a name.** Move the type with the
+  identifier pattern below the types that contain keywords. See
+  [fixed tokens and identifiers](../reference/parser-cookbook.md#fixed-tokens-and-identifiers).
 - **The input matches but conversion fails.** The port must be in
   `0..=65535`. Print `first.display_with_source(input)` to show the original
   line and a caret under the offending digits.

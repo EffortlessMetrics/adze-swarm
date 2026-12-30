@@ -145,8 +145,18 @@ the keyword and reject typed extraction.
 
 When identifiers and keywords overlap, the lexer chooses the longest match
 among tokens allowed at the current position. Lexical priority breaks
-equal-length ties, then the lower symbol index wins. To keep a keyword from
-splitting a longer word even where an identifier cannot be shifted, mark the
+equal-length ties, then the token declared first in the grammar module wins.
+
+That order matters when a keyword and a name are both allowed at the same
+place, as in a value that is `true` or a variable. If the type that holds the
+name pattern comes before the type that holds the keyword, `true` is read as a
+name. There is no error or warning, and `#[adze::word]` does not change it.
+Put the types with keywords first and the identifier type last. In one enum,
+put the keyword variants above the variant with the pattern. The
+[keyword order grammars](../../example/src/keyword_order.rs) show both results
+for `ready=true`.
+
+To keep a keyword from splitting a longer word even where an identifier cannot be shifted, mark the
 identifier leaf with `#[adze::word]`. In the
 [words grammar](../../example/src/words.rs), this field follows a literal
 `if` and accepts only lowercase ASCII letters and underscores.

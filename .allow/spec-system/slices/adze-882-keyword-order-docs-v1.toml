@@ -1,0 +1,31 @@
+schema_version = "2.0"
+id = "adze.slice.882.keyword-order-docs.v1"
+generation = 1
+source_issue = "issue:882"
+design_reference = "ADZE-SPEC-0012#generated-lexer-selection"
+change_class = "spec_or_policy_change"
+claim_boundary = "Document that a keyword and an identifier of equal length resolve to the token declared first, with a tested pair of grammars. The selection rule does not change."
+non_goals = ["No change to token selection and no new build warning."]
+return_conditions = ["Update the guides and both grammars if equal-length ties are resolved differently."]
+owned_seams = ["example/src/keyword_order.rs"]
+shared_seams = [
+    "example/src/lib.rs",
+    "docs/reference/parser-cookbook.md",
+    "docs/tutorials/getting-started.md",
+    "book/src/guide/grammar_patterns.md",
+    "FAQ.md",
+]
+forbidden_seams = ["tablegen/src", "runtime/src", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#generated-lexer-selection"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

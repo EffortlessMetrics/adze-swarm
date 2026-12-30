@@ -28,6 +28,7 @@ pub mod fielded_repeat_left_recursion_contract;
 pub mod fielded_typed_cst_contract;
 pub mod ini_file;
 pub mod json_like;
+pub mod keyword_order;
 pub mod lambda_calculus;
 pub mod named_separators;
 pub mod native_failure_facts_1030;

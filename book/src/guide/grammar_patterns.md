@@ -141,6 +141,12 @@ For an identifier that shares a prefix with a keyword, use a
 The words example accepts `if iffy` and rejects `ifhello` as a single
 word where the grammar expects a keyword followed by an identifier.
 
+When a keyword and an identifier are both allowed, as in a value that is
+`true` or a variable, the token declared first in the module wins. Declare the
+identifier type last. Otherwise `true` is read as a variable without an error.
+The [keyword order grammars](https://github.com/EffortlessMetrics/adze-swarm/blob/main/example/src/keyword_order.rs)
+show both results. Add a test for each keyword value.
+
 ## Error recovery patterns
 
 Test the first failure a user is likely to see.
