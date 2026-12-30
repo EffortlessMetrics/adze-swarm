@@ -1,0 +1,36 @@
+schema_version = "2.0"
+id = "adze.slice.876.overlapping-keywords.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0012#generated-lexer-selection"
+change_class = "behavior_change"
+claim_boundary = "In an imported grammar, the lexer generator chooses the keywords of the declared word token from the declared preference between tokens and from the lexer modes. Only then does it rank them like the word. Where keyword patterns overlap each other or another token, the choice is the one that Tree-sitter makes."
+non_goals = ["No change to grammars written in Rust, to the declared priorities in the IR, to public API or to support tiers."]
+return_conditions = ["Run the upstream comparison again after changing how keywords are chosen or ranked."]
+owned_seams = [
+    ".allow/spec-system/slices/adze-876-overlapping-keywords-v1.toml",
+    "tool/tests/fixtures/upstream_grammar_import/overlap.js",
+]
+shared_seams = [
+    "tablegen/src/lexer_gen.rs",
+    "tablegen/src/lexer_gen/interference.rs",
+    "tablegen/src/lexer_gen/keywords.rs",
+    "tool/src/grammar_js/flatten.rs",
+    "tool/tests/fixtures/upstream_grammar_import/build.rs",
+    "tool/tests/fixtures/upstream_grammar_import/lib.rs",
+    "tool/tests/upstream_grammar_import.rs",
+]
+forbidden_seams = ["runtime/src", "glr-core/src", "ir/src", "macro/src", "grammars", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#generated-lexer-selection"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

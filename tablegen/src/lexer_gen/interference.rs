@@ -1,7 +1,7 @@
 //! Decide whether offering one more token can change what the lexer returns.
 
 use super::dfa::DfaPattern;
-use super::keywords::Keywords;
+use super::keywords::{Keywords, imported_word, ranks};
 use super::{
     CandidatePattern, LEXICAL_PRECEDENCE_STEP, LONGEST_MATCH_PREFIX, ascii_shorthand_classes,
     fixed_text_len, matched_pattern, pattern_to_candidate, word_terminal,
@@ -27,15 +27,23 @@ const MAX_TOTAL_STATES: usize = 1 << 21;
 /// offer it: `if` is not found at the start of `iffy`. Offering the word ends
 /// that check. A keyword that outranks the word would then match, so such a
 /// pair is listed too.
+///
+/// In an imported grammar, keywords have the priority of the word. Whether a
+/// token is a keyword also depends on the parser states, which are not known
+/// yet. A pair is therefore listed if it interferes with either priority.
 pub fn lexical_interference(grammar: &Grammar) -> BTreeSet<(SymbolId, SymbolId)> {
     let tokens = automata(grammar);
     let word = word_terminal(grammar);
     let mut pairs = BTreeSet::new();
     let mut budget = MAX_TOTAL_STATES;
     let spaced = spaced(&tokens);
+    let ranked = imported_word(grammar)
+        .map(|word| ranks(grammar, word, &keywords(grammar, word)))
+        .unwrap_or_default();
+    let rank = |id: &SymbolId, declared: i16| ranked.get(id).copied().unwrap_or(declared);
     for (added, added_dfa, added_rank, _) in &tokens {
         for (present, present_dfa, present_rank, present_is_text) in &tokens {
-            let wins = match (added_dfa, present_dfa) {
+            let mut wins = |added_rank: &i16, present_rank: &i16| match (added_dfa, present_dfa) {
                 _ if added == present => false,
                 _ if spaced.contains(present) && band(*added_rank) > band(*present_rank) => true,
                 (Some(left), Some(right)) => {
@@ -52,7 +60,11 @@ pub fn lexical_interference(grammar: &Grammar) -> BTreeSet<(SymbolId, SymbolId)>
                 }
                 _ => true,
             };
-            if wins {
+            let as_word = (rank(added, *added_rank), rank(present, *present_rank));
+            let order =
+                |added: i16, present: i16| (band(added), band(present), added.cmp(&present));
+            let moved = order(as_word.0, as_word.1) != order(*added_rank, *present_rank);
+            if wins(added_rank, present_rank) || (moved && wins(&as_word.0, &as_word.1)) {
                 pairs.insert((*added, *present));
             }
         }

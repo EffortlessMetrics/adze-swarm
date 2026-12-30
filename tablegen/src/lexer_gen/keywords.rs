@@ -4,11 +4,15 @@
 //! the start of a longer word. It decides by what a token matches and not by
 //! how it is written: `/[iI][nN]/` is a keyword like `'in'`. This module
 //! follows `identify_keywords` in `tree-sitter-generate`.
+//!
+//! The choice depends on the declared preference between two tokens, and it
+//! then changes that preference. The grammar therefore keeps the declared
+//! priorities, and [`ranks`] derives the others.
 
 use super::dfa::DfaPattern;
 use super::interference::{band, token_automaton};
-use super::{LONGEST_MATCH_PREFIX, matched_pattern, word_terminal};
-use adze_ir::{Grammar, SymbolId, TokenPattern};
+use super::{LEXICAL_PRECEDENCE_STEP, LONGEST_MATCH_PREFIX, matched_pattern, word_terminal};
+use adze_ir::{Grammar, SEPARATOR_PRIORITY, SymbolId, TokenPattern};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// Pairs of automaton states to visit for one pair of tokens. Beyond that, the
@@ -56,18 +60,14 @@ pub(super) struct Keywords {
 }
 
 impl Keywords {
-    /// `None` if the grammar has no authored pattern that matches only words.
+    /// `None` if the grammar is not an imported one with a word token.
     pub(super) fn new(grammar: &Grammar) -> Option<Self> {
-        let word = word_terminal(grammar)?;
+        let word = imported_word(grammar)?;
         let authored = |pattern: &TokenPattern| match pattern {
             TokenPattern::Regex(text) => is_authored(text),
             TokenPattern::String(_) => false,
         };
         let others = |id: &SymbolId| *id != word;
-        let mut patterns = grammar.tokens.iter().filter(|(id, _)| others(id));
-        if !patterns.any(|(_, token)| authored(&token.pattern)) {
-            return None;
-        }
         let lexemes: BTreeMap<_, _> = grammar
             .tokens
             .iter()
@@ -83,7 +83,7 @@ impl Keywords {
             })
             .collect();
         let word_lexeme = lexemes.get(&word)?;
-        let candidates: BTreeSet<_> = lexemes
+        let candidates = lexemes
             .iter()
             .filter(|(id, lexeme)| {
                 others(id)
@@ -94,19 +94,15 @@ impl Keywords {
             })
             .map(|(id, _)| *id)
             .collect();
-        let found = candidates
-            .iter()
-            .any(|id| lexemes.get(id).is_some_and(|lexeme| lexeme.authored));
-        found.then_some(Self {
+        Some(Self {
             lexemes,
             word,
             candidates,
         })
     }
 
-    /// The authored patterns among the candidates, without those that a
-    /// preferred candidate also matches.
-    fn patterns(&self) -> impl Iterator<Item = (SymbolId, &Lexeme)> {
+    /// The candidates without those that a preferred candidate also matches.
+    fn preferred(&self) -> impl Iterator<Item = (SymbolId, &Lexeme)> {
         let candidates = || {
             self.lexemes
                 .iter()
@@ -114,34 +110,47 @@ impl Keywords {
                 .filter(|(id, _)| self.candidates.contains(id))
         };
         candidates().filter(move |&(id, lexeme)| {
-            lexeme.authored
-                && candidates().all(|other| {
-                    other.0 == id
-                        || relation(other, (id, lexeme))
-                            .is_some_and(|relation| !relation.matches_same_string)
-                })
+            candidates().all(|other| {
+                other.0 == id
+                    || relation(other, (id, lexeme))
+                        .is_some_and(|relation| !relation.matches_same_string)
+            })
         })
     }
 
     /// Patterns that can become keywords, whatever the lexer modes are.
     pub(super) fn possible(&self) -> BTreeSet<SymbolId> {
-        self.patterns().map(|(id, _)| id).collect()
+        let patterns = self.preferred().filter(|(_, lexeme)| lexeme.authored);
+        patterns.map(|(id, _)| id).collect()
     }
 
-    /// Each keyword pattern with the length of its longest match. `modes` are
-    /// the tokens that each lexer mode offers.
+    pub(super) fn word(&self) -> SymbolId {
+        self.word
+    }
+
+    /// The length of the longest match of an authored pattern.
+    pub(super) fn longest(&self, id: SymbolId) -> Option<usize> {
+        let lexeme = self.lexemes.get(&id)?;
+        lexeme.authored.then_some(lexeme.automaton.max_length)
+    }
+
+    /// The keywords. `modes` are the tokens that each lexer mode offers.
     ///
-    /// A pattern is left out if reading the word in its place would change
+    /// A token is left out if reading the word in its place would change
     /// what the lexer decides about another token of the same mode.
     pub(super) fn select<'m>(
         &self,
         modes: impl Iterator<Item = &'m BTreeSet<SymbolId>> + Clone,
-    ) -> BTreeMap<SymbolId, usize> {
+    ) -> BTreeSet<SymbolId> {
         let Some(word) = self.lexemes.get(&self.word) else {
-            return BTreeMap::new();
+            return BTreeSet::new();
         };
-        let patterns = self.patterns();
-        patterns
+        let of_word: BTreeMap<_, _> = self
+            .lexemes
+            .iter()
+            .map(|(id, rival)| (*id, relation((self.word, word), (*id, rival))))
+            .collect();
+        self.preferred()
             .filter(|&(id, lexeme)| {
                 let beside: BTreeSet<_> = modes
                     .clone()
@@ -152,13 +161,45 @@ impl Keywords {
                 beside.into_iter().all(|other| {
                     self.lexemes.get(other).is_some_and(|rival| {
                         let own = relation((id, lexeme), (*other, rival));
-                        own.is_some() && own == relation((self.word, word), (*other, rival))
+                        own.is_some() && of_word.get(other) == Some(&own)
                     })
                 })
             })
-            .map(|(id, lexeme)| (id, lexeme.automaton.max_length))
+            .map(|(id, _)| id)
             .collect()
     }
+}
+
+/// The word token, if the grammar is an imported one. Only the importer puts
+/// a pattern in a group.
+pub(super) fn imported_word(grammar: &Grammar) -> Option<SymbolId> {
+    let word = word_terminal(grammar)?;
+    let pattern = &grammar.tokens.get(&word)?.pattern;
+    matches!(pattern, TokenPattern::Regex(text) if is_authored(text)).then_some(word)
+}
+
+/// The lexical priority of every token once `keywords` are read as `word`.
+///
+/// Tree-sitter reads a keyword as the word token first. A token that is
+/// preferred to the word is therefore preferred to every keyword, however
+/// early or literal the keyword is. PHP reads `true` that way.
+pub(super) fn ranks(
+    grammar: &Grammar,
+    word: SymbolId,
+    keywords: &BTreeSet<SymbolId>,
+) -> BTreeMap<SymbolId, i16> {
+    let step = LEXICAL_PRECEDENCE_STEP;
+    // A tie moves the priority by less than half a step.
+    let level = |priority: i16| (priority + step / 2).div_euclid(step) * step;
+    // Leave room between two ranks for the keywords.
+    let spread = |priority: i16| level(priority) + (priority - level(priority)) * 4;
+    let declared = grammar.lexical_metadata_for(word).lexical_priority;
+    let rank = |id: SymbolId| match grammar.lexical_metadata_for(id).lexical_priority {
+        SEPARATOR_PRIORITY => SEPARATOR_PRIORITY,
+        _ if keywords.contains(&id) => spread(declared) + 1,
+        priority => spread(priority) + 2 * i16::from(priority == declared && id < word),
+    };
+    grammar.tokens.keys().map(|&id| (id, rank(id))).collect()
 }
 
 /// The importer keeps an authored pattern in a capture group.
@@ -250,11 +291,12 @@ mod tests {
         grammar.word_token = Some(SymbolId(100));
         let mut mode: BTreeSet<_> = grammar.tokens.keys().copied().collect();
         mode.remove(&SymbolId(100));
-        let found = Keywords::new(&grammar);
-        let found = found.map(|keywords| keywords.select(std::iter::once(&mode)));
-        let found = found.into_iter().flatten();
+        let Some(keywords) = Keywords::new(&grammar) else {
+            return Vec::new();
+        };
+        let found = keywords.select(std::iter::once(&mode)).into_iter();
         found
-            .map(|(id, length)| (usize::from(id.0) - 1, length))
+            .filter_map(|id| Some((usize::from(id.0) - 1, keywords.longest(id)?)))
             .collect()
     }
 
@@ -273,6 +315,43 @@ mod tests {
     #[test]
     fn only_the_preferred_of_two_patterns_for_one_text_is_a_keyword() {
         assert_eq!(keywords("[a-z]+", &["i[a-z]", "in"]), [(0, 2)]);
+    }
+
+    #[test]
+    fn keywords_rank_just_above_the_word() {
+        let mut grammar = Grammar::new("ranks".into());
+        for (id, pattern, priority) in [
+            (1, "x+", 0),
+            (2, "[a-z]", 0),
+            (3, "in", 2),
+            (4, "[0-9]", LEXICAL_PRECEDENCE_STEP),
+            (5, "[a-z]+", 0),
+            (6, " ", SEPARATOR_PRIORITY),
+            (7, "[0-9]+", 1),
+        ] {
+            let token = Token {
+                name: format!("t{id}"),
+                pattern: TokenPattern::Regex(format!("{LONGEST_MATCH_PREFIX}({pattern})")),
+                fragile: false,
+            };
+            grammar.tokens.insert(SymbolId(id), token);
+            let metadata = adze_ir::LexicalMetadata {
+                immediate: false,
+                lexical_priority: priority,
+            };
+            grammar.set_lexical_metadata(SymbolId(id), metadata);
+        }
+        grammar.word_token = Some(SymbolId(5));
+        let found = Keywords::new(&grammar).unwrap();
+        let selected = found.select(std::iter::empty());
+        assert_eq!(selected, BTreeSet::from([SymbolId(1), SymbolId(3)]));
+        let ranks = ranks(&grammar, SymbolId(5), &selected);
+        let step = LEXICAL_PRECEDENCE_STEP;
+        // `t2` beats the word, and with it every keyword.
+        assert_eq!(
+            ranks.into_values().collect::<Vec<_>>(),
+            [1, 2, 1, step, 0, SEPARATOR_PRIORITY, 4]
+        );
     }
 
     #[test]

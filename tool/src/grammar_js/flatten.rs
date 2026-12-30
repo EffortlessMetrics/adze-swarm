@@ -15,7 +15,7 @@ use adze_ir::{
     Grammar, LexicalMetadata, PrecedenceKind, ProductionId, Rule, Symbol, SymbolId, Token,
     TokenPattern,
 };
-use adze_tablegen::lexer_gen::{LEXICAL_PRECEDENCE_STEP, LONGEST_MATCH_PREFIX};
+use adze_tablegen::lexer_gen::LONGEST_MATCH_PREFIX;
 use anyhow::{Context, Result, bail, ensure};
 use indexmap::{IndexMap, IndexSet};
 use regex_syntax::hir::{Hir, HirKind};
@@ -990,39 +990,12 @@ impl Lowering<'_> {
         Ok(())
     }
 
-    /// Tree-sitter reads a keyword as the word token first. A token that is
-    /// preferred to the word is therefore preferred to every keyword, however
-    /// early or literal the keyword is. PHP reads `true` that way.
-    fn rank_keywords(&mut self, word: SymbolId) {
-        let step = LEXICAL_PRECEDENCE_STEP;
-        // A tie moves the priority by less than half a step.
-        let level = |priority: i16| (priority + step / 2).div_euclid(step) * step;
-        let keywords = adze_tablegen::lexer_gen::keywords(&self.grammar, word);
-        let declared = self.grammar.lexical_metadata_for(word).lexical_priority;
-        let ids: Vec<_> = self.grammar.tokens.keys().copied().collect();
-        for id in ids {
-            let mut metadata = self.grammar.lexical_metadata_for(id);
-            let priority = metadata.lexical_priority;
-            // Leave room between two ranks for the keywords.
-            let spread = |priority: i16| level(priority) + (priority - level(priority)) * 4;
-            metadata.lexical_priority = if keywords.contains(&id) {
-                spread(declared) + 1
-            } else {
-                spread(priority) + 2 * i16::from(priority == declared && id < word)
-            };
-            if metadata != LexicalMetadata::default() {
-                self.grammar.set_lexical_metadata(id, metadata);
-            }
-        }
-    }
-
     fn roles(&mut self) -> Result<()> {
         if let Some(word) = &self.source.word {
             let id = self.lexical.get(word).copied().with_context(|| {
                 format!("word rule '{word}' must be a token that no other rule repeats")
             })?;
             self.grammar.word_token = Some(id);
-            self.rank_keywords(id);
         }
         let separator = || LexicalMetadata {
             immediate: false,

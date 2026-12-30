@@ -23,6 +23,7 @@ imported!(helpers, "/grammar_helpers/parser_helpers.rs");
 imported!(json, "/grammar_json/parser_json.rs");
 imported!(joined, "/grammar_joined/parser_joined.rs");
 imported!(keywords, "/grammar_keywords/parser_keywords.rs");
+imported!(overlap, "/grammar_overlap/parser_overlap.rs");
 imported!(readings, "/grammar_readings/parser_readings.rs");
 imported!(renamed, "/grammar_renamed/parser_renamed.rs");
 imported!(scanned, "/grammar_scanned/parser_scanned.rs");
@@ -41,6 +42,7 @@ unsafe extern "C" {
     fn tree_sitter_features() -> *const ();
     fn tree_sitter_keywords() -> *const ();
     fn tree_sitter_helpers() -> *const ();
+    fn tree_sitter_overlap() -> *const ();
     fn tree_sitter_readings() -> *const ();
     fn tree_sitter_renamed() -> *const ();
     fn tree_sitter_forked_comments() -> *const ();
@@ -949,6 +951,27 @@ fn the_first_of_two_equal_patterns_wins() {
 }
 
 /// A pattern that matches only words is a keyword, as a literal is.
+#[test]
+fn overlapping_keywords_follow_the_declared_preference() {
+    let upstream = unsafe { LanguageFn::from_raw(tree_sitter_overlap) };
+    same!(
+        overlap,
+        upstream,
+        "run x a; run xx b;",
+        "pair ina; pair ixa; pair ix a; pair in 1;",
+        "within in a; within in 1;",
+        "pick o; pick oo; pick o1; pick a; call o; call in;",
+    );
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&upstream.into()).unwrap();
+    for source in ["run xa;", "run xxa;", "within ina;"] {
+        let tree = parser.parse(source, None).unwrap();
+        assert!(tree.root_node().has_error(), "{source:?}");
+        let document = overlap::parse_document(source).unwrap();
+        assert!(!document.diagnostics().is_empty(), "{source:?}");
+    }
+}
+
 #[test]
 fn a_keyword_pattern_does_not_match_the_start_of_a_word() {
     let upstream = unsafe { LanguageFn::from_raw(tree_sitter_keywords) };
