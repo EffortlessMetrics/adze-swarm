@@ -175,8 +175,9 @@ and check the exact tree. For intentional ambiguity, consult the
 
 ### Why is my keyword read as a name?
 
-When a keyword and an identifier are both allowed, the token that comes first
-in the grammar wins. Give the keyword a type of its own at the top of the module,
+When a keyword and an identifier match the same text with equal lexical
+priority, the token that comes first in the grammar wins. A longer match always
+wins. Give the keyword a type of its own at the top of the module,
 above every type that uses the identifier. See [fixed tokens and identifiers](./docs/reference/parser-cookbook.md#fixed-tokens-and-identifiers).
 
 ### How do I see what the parser is doing?
