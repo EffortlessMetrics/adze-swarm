@@ -27,7 +27,10 @@ absent, as in `mark: Mark` followed by an optional leaf with the pattern of
 `Mark`. The lexer returns the leaf that is declared first in the grammar. If
 that is the later one, valid input such as `ef` is refused, with and without
 `glr`. Declare the type that is read first above the other one, or use one type
-in both places.
+in both places. `build.rs` and `adze check`
+[warn when a leaf can never match](diagnostics-and-recovery.md#literals-that-can-never-match)
+for this reason. They do not warn when it can still match somewhere else in the
+grammar.
 
 Core `ParseTable` serialization in `adze-glr-core` is **Stable**. Runtime
 tree projections and CLI output have separate formats. With the runtime
