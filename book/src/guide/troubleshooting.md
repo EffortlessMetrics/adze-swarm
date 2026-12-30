@@ -116,8 +116,8 @@ cargo run --locked --example parse -- "1 + 2 * 3"
 
 - **Grammar missing or changes ignored.** Check that `src/lib.rs` includes
   the grammar module. The starter's `build.rs` calls
-  `adze_tool::build_parsers` on `src/lib.rs` and asks Cargo to watch both
-  source files. When moving the grammar, update the module path and the
+  `adze_tool::try_build_parsers` on `src/lib.rs` and asks Cargo to watch
+  both source files. When moving the grammar, update the module path and the
   `cargo:rerun-if-changed` lines. Look at the first build error before
   clearing any build artifacts.
 - **Unexpected grouping or conflicts.** In the starter, the outer expression

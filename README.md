@@ -95,6 +95,10 @@ default = ["pure-rust"]
 pure-rust = ["adze/pure-rust"]
 ```
 
+`pure-rust` is Adze's only default feature, so this selects the same parser as
+the starter, which leaves out `default-features = false`. With the setting, your
+crate's own features decide which backend Adze uses.
+
 Add a `build.rs` pointing to the file that contains your `#[adze::grammar]` module:
 
 ```rust
@@ -128,6 +132,8 @@ grammar shapes, precedence for expressions like the one above, and core
 parse-table serialization. The starter CLI and native document API are Stabilizing. See
 [Support tiers](./docs/status/SUPPORT_TIERS.md) for exact scope and proof and
 [Known limitations](./docs/reference/known-limitations.md) for gaps. The
+[grammar feature matrix](./docs/product/GENERATED_GRAMMAR_FEATURE_MATRIX.md)
+lists the grammar shapes with tests that check exact values. The
 [release tracker](https://github.com/EffortlessMetrics/adze-swarm/issues/325)
 records publication and crates.io install verification separately from checkout builds.
 
