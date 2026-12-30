@@ -12,7 +12,7 @@ use syn::{
 /// The token a field always contributes: whether it is a pattern, and its text.
 type Token = (bool, String);
 
-/// The tuple structs of a grammar that hold one matched token, by name.
+/// The tuple structs of a grammar that hold exactly one matched token, by name.
 ///
 /// A field that refers to such a type looks like the token itself, without a
 /// node for the type.
@@ -46,7 +46,7 @@ fn token_type(item: &Item) -> Option<(String, Token)> {
         return None;
     };
     let field = tuple.unnamed.first()?;
-    if tuple.unnamed.len() != 1 || is_skipped_field(field) || is_list(&field.ty) {
+    if tuple.unnamed.len() != 1 || is_skipped_field(field) || is_container(&field.ty) {
         return None;
     }
     let token = leaf_token(&field.attrs).or_else(|| leaf_token(&item.attrs))?;
@@ -98,10 +98,16 @@ fn name(variant: &mut Variant) {
 
 /// Whether a variant holds one named field: an optional token, an optional
 /// list of tokens, or a list with optional elements. A field that refers to a
-/// rule outside a list gets a wrapper without this.
+/// rule outside a list gets a wrapper without this. A tuple field with a token
+/// has no label either, so any list or optional token needs the wrapper.
 fn sole_field_can_be_absent(variant: &Variant) -> bool {
-    let Fields::Named(fields) = &variant.fields else {
-        return false;
+    let fields = match &variant.fields {
+        Fields::Named(fields) => fields,
+        Fields::Unnamed(tuple) => {
+            return !variant_has_explicit_wrapper(&variant.attrs)
+                && sole_token_container(&tuple.unnamed, &variant.attrs).is_some();
+        }
+        Fields::Unit => return false,
     };
     let mut fields = fields.named.iter();
     let (Some(field), None) = (fields.next(), fields.next()) else {
@@ -115,6 +121,24 @@ fn sole_field_can_be_absent(variant: &Variant) -> bool {
         (element, Some(_)) => container(element).1.is_some_and(|name| name == "Option"),
         (_, None) => false,
     }
+}
+
+/// The only field of a tuple struct or tuple variant, if it is a list or
+/// optional field of tokens. The matcher can be on the field or on the struct
+/// or variant itself.
+///
+/// Such a field has zero or more tokens. It is never the token itself.
+#[must_use]
+pub fn sole_token_container<'a>(
+    tuple: impl IntoIterator<Item = &'a Field>,
+    owner: &[Attribute],
+) -> Option<&'a Field> {
+    let mut fields = tuple.into_iter();
+    let (Some(field), None) = (fields.next(), fields.next()) else {
+        return None;
+    };
+    let token = || leaf_token(&field.attrs).or_else(|| leaf_token(owner));
+    (!is_skipped_field(field) && is_container(&field.ty) && token().is_some()).then_some(field)
 }
 
 /// The first two inline variants whose fields accept exactly the same input.
@@ -188,6 +212,11 @@ fn slot(field: &Field, tokens: &TokenTypes) -> Slot {
         mandatory,
         possible,
     }
+}
+
+/// Whether a type is a list or optional, so that it can hold no value or many.
+fn is_container(ty: &Type) -> bool {
+    container(ty).1.is_some()
 }
 
 /// Whether a type is a list, or an optional one.
@@ -317,7 +346,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sole_named_field_that_can_be_absent_names_its_variant() {
+    fn a_sole_field_that_can_be_absent_names_its_variant() {
         assert_eq!(
             named(syn::parse_quote! {
                 enum Value {
@@ -328,9 +357,13 @@ mod tests {
                     List { value: Vec<Cell> },
                     Rule { value: Option<Cell> },
                     Tuple(#[adze::leaf(text = "d")] Option<()>),
+                    #[adze::leaf(text = "e")]
+                    Outer(Vec<()>),
+                    One(#[adze::leaf(text = "f")] Box<()>),
+                    Rules(Vec<Cell>),
                 }
             }),
-            ["Token", "Tokens", "Cells"]
+            ["Token", "Tokens", "Cells", "Tuple", "Outer"]
         );
     }
 

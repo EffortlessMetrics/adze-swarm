@@ -931,3 +931,86 @@ fn a_child_whose_only_part_is_absent_can_be_cast() {
         assert!(parse(source).is_err(), "{source}");
     }
 }
+
+// Each type holds one tuple field of tokens that may be absent or repeated.
+#[adze::grammar("sole_token_fields")]
+mod sole_token_fields {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub struct Items {
+        pub words: Words,
+        #[adze::leaf(text = "(")]
+        _open: (),
+        pub mark: Mark,
+        #[adze::leaf(text = ")")]
+        _close: (),
+        pub last: adze::Spanned<Last>,
+        #[adze::leaf(text = "=")]
+        _equals: (),
+        pub sum: Sum,
+    }
+
+    #[derive(Debug, PartialEq)]
+    pub struct Words(
+        #[adze::leaf(pattern = "[a-z]", transform = |v| v.to_string())] pub Vec<String>,
+    );
+
+    #[derive(Debug, PartialEq)]
+    pub enum Mark {
+        Loud(#[adze::leaf(text = "!")] ()),
+        #[adze::leaf(text = "?")]
+        Maybe(Option<()>),
+    }
+
+    #[derive(Debug, PartialEq)]
+    pub struct Last {
+        pub mark: Dash,
+        #[adze::repeat(non_empty = true)]
+        #[adze::delimited(#[adze::leaf(text = ",")] ())]
+        #[adze::leaf(pattern = "[0-9]", try_transform = |v| v.parse::<u8>())]
+        pub digits: Vec<u8>,
+    }
+
+    #[derive(Debug, PartialEq)]
+    pub struct Dash(#[adze::leaf(text = "-")] pub Option<()>);
+
+    // No level decides how `x+x+x` groups, so `glr` runs the ambiguous parser.
+    #[derive(Debug, PartialEq)]
+    pub enum Sum {
+        One(#[adze::leaf(text = "x")] ()),
+        Add(Box<Sum>, #[adze::leaf(text = "+")] (), Box<Sum>),
+    }
+
+    #[adze::extra]
+    struct Space(#[adze::leaf(pattern = " ")] ());
+}
+
+#[test]
+fn a_sole_tuple_field_of_tokens_can_be_absent_or_repeated() {
+    use sole_token_fields::{Dash, Items, Last, Mark, Sum, parse, parse_document};
+    for (source, words, mark, dash, digits, span) in [
+        ("(!)1=x", &[][..], Mark::Loud(()), None, &[1][..], (3, 4)),
+        ("a()1  =x", &["a"], Mark::Maybe(None), None, &[1], (3, 4)),
+        (
+            "a b(?) -1 , 2  =x",
+            &["a", "b"],
+            Mark::Maybe(Some(())),
+            Some(()),
+            &[1, 2],
+            (7, 13),
+        ),
+    ] {
+        let document = parse_document(source).unwrap();
+        for items in [parse(source).unwrap(), document.ast::<Items>().unwrap()] {
+            assert_eq!(items.words.0, words, "{source}");
+            assert_eq!(items.mark, mark, "{source}");
+            let last = Last {
+                mark: Dash(dash),
+                digits: digits.to_vec(),
+            };
+            assert_eq!(items.last.value, last, "{source}");
+            assert_eq!(items.last.span, span, "{source}");
+            assert_eq!(items.sum, Sum::One(()), "{source}");
+        }
+    }
+}

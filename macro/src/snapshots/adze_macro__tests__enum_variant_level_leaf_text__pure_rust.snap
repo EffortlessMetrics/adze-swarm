@@ -69,7 +69,7 @@ mod grammar {
                         ::core::option::Option::Some(&|_| false),
                     )?));
                 }
-                if child_count == 0 {
+                if child_count == 0 || (child_count == 1 && __adze_kind.starts_with('/')) {
                     if ::adze::__private::extraction::same_language(node, &LANGUAGE)
                         && !node.is_named()
                         && (__adze_kind == "true" || __adze_kind == "\"true\"")

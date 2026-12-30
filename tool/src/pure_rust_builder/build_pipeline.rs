@@ -33,7 +33,7 @@ pub(super) struct BuildPipeline {
 }
 
 // The table owns its own copy of all retained source expressions.
-struct BuildTable(ParseTable);
+pub(super) struct BuildTable(pub(super) ParseTable);
 
 impl Drop for BuildTable {
     fn drop(&mut self) {
@@ -155,7 +155,23 @@ impl BuildPipeline {
     }
 
     pub(super) fn generate(mut self) -> Result<GeneratedParser> {
-        let first_follow = self.prepare_grammar()?;
+        let mut first_follow = self.prepare_grammar()?;
+        let mut parse_table = BuildTable(self.build_parse_table(&self.grammar, &first_follow)?);
+        // An imported grammar has one token for equal patterns already.
+        if self.steps.is_none() {
+            let mut grammar = std::mem::take(&mut self.grammar);
+            let changed = super::shared_patterns::unite(
+                &mut grammar,
+                &parse_table.0,
+                |grammar, first_follow| self.build_parse_table(grammar, first_follow),
+            );
+            self.grammar = grammar;
+            if changed? {
+                first_follow = FirstFollowSets::compute(&self.grammar)
+                    .with_context(|| "Failed to compute FIRST/FOLLOW sets")?;
+                parse_table = BuildTable(self.build_parse_table(&self.grammar, &first_follow)?);
+            }
+        }
         #[cfg(debug_assertions)]
         let mut debug_file = self
             .trace_file
@@ -167,7 +183,7 @@ impl BuildPipeline {
             self.write_grammar_debug(&mut debug_file);
         }
 
-        let table = BuildTable(self.build_parse_table(&first_follow)?);
+        let table = parse_table;
         let parse_table = &table.0;
         if self.options.emit_artifacts {
             self.check_artifact_depth()?;
@@ -249,15 +265,19 @@ impl BuildPipeline {
             .with_context(|| "Failed to compute FIRST/FOLLOW sets")
     }
 
-    fn build_parse_table(&self, first_follow: &FirstFollowSets) -> Result<ParseTable> {
+    fn build_parse_table(
+        &self,
+        grammar: &Grammar,
+        first_follow: &FirstFollowSets,
+    ) -> Result<ParseTable> {
         let table = match &self.steps {
             Some(steps) => build_lr1_automaton_with_steps(
-                &self.grammar,
+                grammar,
                 first_follow,
                 steps,
-                &adze_tablegen::lexer_gen::lexical_interference(&self.grammar),
+                &adze_tablegen::lexer_gen::lexical_interference(grammar),
             ),
-            None => build_lr1_automaton(&self.grammar, first_follow),
+            None => build_lr1_automaton(grammar, first_follow),
         };
         match table {
             Ok(table) => {
@@ -276,7 +296,7 @@ impl BuildPipeline {
                 let normalized = if self.steps.is_some() {
                     table
                 } else {
-                    adze_tablegen::compress::state_merge::merge_states_to_fit(&self.grammar, table)
+                    adze_tablegen::compress::state_merge::merge_states_to_fit(grammar, table)
                 };
 
                 // Ensure invariants
@@ -294,9 +314,9 @@ impl BuildPipeline {
                 );
                 eprintln!(
                     "Grammar stats: {} tokens, {} rules, {} externals",
-                    self.grammar.tokens.len(),
-                    self.grammar.rules.len(),
-                    self.grammar.externals.len()
+                    grammar.tokens.len(),
+                    grammar.rules.len(),
+                    grammar.externals.len()
                 );
                 if matches!(
                     &e,

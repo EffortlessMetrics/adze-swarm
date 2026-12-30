@@ -77,6 +77,31 @@ fn edits_that_do_not_describe_the_new_text_are_reported() {
     }
 }
 
+/// An empty list is a complete document, so a reparse can also start from one.
+#[test]
+fn a_document_can_become_empty_and_be_filled_again() {
+    use adze_example::repetitions::grammar2::{NumberList, parse_document};
+    let mut document = parse_document("").unwrap();
+    let mut length = 0;
+    for (source, numbers) in [
+        ("1 2", &[1, 2][..]),
+        ("", &[]),
+        ("", &[]),
+        (" 34\n", &[34]),
+        ("", &[]),
+    ] {
+        let edits = [edit(0, length, source.len())];
+        document = document
+            .reparse(source, &edits, ParseOptions::default())
+            .unwrap();
+        length = source.len();
+        assert_eq!(facts(&document), facts(&parse_document(source).unwrap()));
+        let list = document.ast::<NumberList>().unwrap().numbers;
+        let found: Vec<_> = list.value.iter().map(|number| number.value).collect();
+        assert_eq!(found, numbers, "{source:?}");
+    }
+}
+
 #[test]
 fn a_reparsed_or_cloned_document_can_be_reparsed() {
     let mut document = parse_document("1").unwrap();

@@ -12,6 +12,7 @@ pub mod syntax;
 
 pub use alternatives::{
     TokenTypes, identical_variants, is_non_empty_list, name_indistinct_variants,
+    sole_token_container,
 };
 #[doc(hidden)]
 pub use helper_names::generated_field_helpers;

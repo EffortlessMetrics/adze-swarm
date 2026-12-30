@@ -351,6 +351,58 @@ fn empty_reductions_do_not_consume_the_adjacent_zero_width_token() {
     assert!(!p.last_parse_status().full_reparse_fallback);
 }
 
+/// Delete the whole text and type it again, with a grammar that accepts an empty
+/// text and one that does not.
+#[test]
+fn an_empty_text_is_reparsed_like_any_other() {
+    let list = GrammarBuilder::new("list")
+        .token("N", r"/[0-9]+/")
+        .rule("source_file", vec!["source_file", "N"])
+        .rule("source_file", vec![])
+        .start("source_file")
+        .build();
+    for (g, text, accepts_empty) in [(list, "1 2 3", true), (arithmetic(), "1+2", false)] {
+        let mut p = parser(&g);
+        let full = lex(&g, text);
+        let whole = |old: &[GLRToken], new: &[GLRToken], text: &str, forest: &Arc<ForestNode>| {
+            let end = old.last().map_or(0, |token| token.end_byte);
+            GLREdit {
+                old_range: 0..end,
+                new_text: text.into(),
+                old_token_range: 0..old.len(),
+                new_tokens: new.to_vec(),
+                old_tokens: old.to_vec(),
+                old_forest: Some(Arc::clone(forest)),
+            }
+        };
+        let fresh = parser(&g).parse_incremental(&full, &[]);
+        let expected = format!("{:?}", fresh.unwrap());
+        let mut before = p.parse_incremental(&full, &[]).unwrap();
+        assert_eq!(format!("{before:?}"), expected);
+        assert_eq!(before.token_range, 0..full.len());
+        for _ in 0..2 {
+            let fresh = parser(&g).parse_incremental(&[], &[]);
+            assert_eq!(fresh.is_ok(), accepts_empty, "{}", g.name);
+            let empty = p.parse_incremental(&[], &[whole(&full, &[], "", &before)]);
+            assert_eq!(format!("{empty:?}"), format!("{fresh:?}"), "{}", g.name);
+            assert_eq!(p.last_parse_status().reused_node_count, 0, "{}", g.name);
+            if let Ok(empty) = empty {
+                assert_eq!((&empty.byte_range, &empty.token_range), (&(0..0), &(0..0)));
+                // Nothing changes when an empty text is parsed again.
+                let again = p.parse_incremental(&[], &[whole(&[], &[], "", &empty)]);
+                assert_eq!(format!("{again:?}"), format!("{fresh:?}"));
+                before = p
+                    .parse_incremental(&full, &[whole(&[], &full, text, &empty)])
+                    .unwrap();
+            } else {
+                // The last forest still describes the text before the deletion.
+                before = p.parse_incremental(&full, &[]).unwrap();
+            }
+            assert_eq!(format!("{before:?}"), expected);
+        }
+    }
+}
+
 /// Type into a list long enough to thin out the saved parser states, and into
 /// an ambiguous sum. Each result must equal a parse by a new parser.
 #[test]

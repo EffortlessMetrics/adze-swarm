@@ -81,6 +81,7 @@ fn main() {
     import(Path::new("spaces.js"), &out);
     import(Path::new("trivia.js"), &out);
     import(Path::new("helpers.js"), &out);
+    import(Path::new("renamed.js"), &out);
     import(Path::new("joined.js"), &out);
     // These also compile and link the scanner beside the grammar.
     import(Path::new("scanned.js"), &out);
@@ -89,6 +90,7 @@ fn main() {
         ("spaces", "spaces.js"),
         ("trivia", "trivia.js"),
         ("helpers", "helpers.js"),
+        ("renamed", "renamed.js"),
         ("scanned", "scanned.js"),
         ("wrapped", "wrapped.js"),
         ("readings", "readings/grammar.js"),

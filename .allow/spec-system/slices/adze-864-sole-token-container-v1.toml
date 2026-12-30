@@ -1,0 +1,37 @@
+schema_version = "2.0"
+id = "adze.slice.864.sole-token-container.v1"
+generation = 1
+source_issue = "issue:864"
+design_reference = "ADZE-SPEC-0004#fallible-typed-extraction"
+change_class = "behavior_change"
+claim_boundary = "A tuple struct or tuple variant whose only field is a list or optional field of tokens reads that list or optional value instead of one token. A span ends at its last token, also when a one-element list ends the value."
+non_goals = ["No change to other declarations, to engines, to document node ranges or to support tiers."]
+return_conditions = ["Run the generated native and Tree-sitter consumers after changing how a one-field tuple is lowered or extracted."]
+owned_seams = [".allow/spec-system/slices/adze-864-sole-token-container-v1.toml"]
+shared_seams = [
+    "common/src/alternatives.rs",
+    "common/src/lib.rs",
+    "docs/status/api-snapshot/release-index.json",
+    "macro/src/expansion.rs",
+    "runtime/src/lib.rs",
+    "tool/src/expansion.rs",
+    "tool/tests/fixtures/typed_shape_cases.rs",
+    "tool/tests/generated_tree_sitter_transforms.rs",
+    "tool/tests/fixtures/native_dense_actions/build.rs",
+    "tool/tests/fixtures/native_dense_actions/constructor_shapes.rs",
+    "tool/tests/native_dense_actions.rs",
+]
+forbidden_seams = ["ir/src", "tablegen/src", "glr-core/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0004#fallible-typed-extraction"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

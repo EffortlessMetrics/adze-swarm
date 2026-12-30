@@ -91,8 +91,10 @@ come between two siblings. A token that has a field is still seen.
 
 `(_)` matches any named node. `_` also matches anonymous tokens, but not skipped
 white space. As a child pattern, neither matches a comment or another extra, so
-`(array (_) @c)` skips a comment in the array. Tree-sitter returns it. Select
-comments with a pattern of their own, `(comment) @c`. Neither matches an error node. Without source text and metadata,
+`(array (_) @c)` skips a comment in the array. Tree-sitter returns it. Name the
+comment to select it, as in `(comment) @c` or `(array (comment) @c)`. Beside a
+pattern that names it, a comment counts like any other child, also for
+wildcards, anchors and runs. Neither matches an error node. Without source text and metadata,
 `query::matcher::QueryMatcher` can't tell the two apart, so there `(_)` matches
 nothing.
 
@@ -196,7 +198,8 @@ The matcher uses the earliest nonempty run that satisfies the remaining
 pattern. It does not go on to later runs, and neither does Tree-sitter. The
 run gives back its last children when the next pattern can take them, and
 each such choice is a match. For `*`, it tries an empty run at the original position only after
-the nonempty choices fail. Extras do not interrupt a run. An intervening
+the nonempty choices fail. Extras do not interrupt a run, unless a pattern
+beside it names them. An intervening
 non-extra child that does not match ends the run, even if it is punctuation.
 For example, on a two-entry JSON-like object, `(Object entries: (Entry @e)*)`
 captures the first entry after the opening brace. The comma ends the run.

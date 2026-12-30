@@ -341,9 +341,9 @@ comparison for JSON and for grammars that combine the features below. Add
   [Experimental](https://github.com/EffortlessMetrics/adze-swarm/issues/931).
 - `token.immediate` allows no whitespace and no line continuation in front.
   In a grammar with a `word` token, Tree-sitter ignores it for keywords and for a
-  pattern that matches exactly what `word` matches. Adze does not, so it reports
-  an error where whitespace stands before such a token. `reserved` word sets are
-  ignored.
+  pattern that matches exactly what `word` matches. Adze does not. Where
+  whitespace stands before such a token, it reports an error, or reads a keyword
+  as a `word` if the grammar allows one there. `reserved` word sets are ignored.
 - Of two tokens that match the same text, the one with the higher precedence
   wins, then a string, then an immediate token, then the token that the grammar
   uses first. Whitespace yields to tokens, except those below precedence zero.

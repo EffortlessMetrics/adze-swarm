@@ -753,6 +753,8 @@ fn keep_longest<'s, V: ViewNode<'s>>(found: &mut Vec<MatchState<V>>) {
 struct ChildSearch<'a> {
     consumed: &'a [usize],
     child_count: usize,
+    /// The kinds that the child patterns name. See `passes_over`.
+    named: Vec<SymbolId>,
     // A failed suffix at this cursor cannot succeed with different captures.
     failed: FailedCursors,
     failed_anchored: FailedCursors,
@@ -1853,13 +1855,13 @@ impl<'a> QueryMatcher<'a> {
         found
     }
 
-    /// Determine if a node should be treated as an "extra" node that should
-    /// be ignored during pattern matching.
-    fn node_is_extra<'s, V>(&self, node: V) -> bool
+    /// Whether a list of child patterns passes over this node. A list that
+    /// names an extra, such as `(comment)`, sees it like any other child.
+    fn passes_over<'s, V>(&self, node: V, named: &[SymbolId]) -> bool
     where
         V: ViewNode<'s>,
     {
-        node.is_extra()
+        node.is_extra() && !named.contains(&node.shown_symbol())
     }
 
     /// List every way a sequence of pattern children matches node children.
@@ -1887,6 +1889,7 @@ impl<'a> QueryMatcher<'a> {
         let mut search = ChildSearch {
             consumed,
             child_count: parent.child_count(),
+            named: named_kinds(pattern_children),
             failed: FailedCursors::default(),
             failed_anchored: FailedCursors::default(),
             failed_occurrences: FailedCursors::default(),
@@ -2045,7 +2048,7 @@ impl<'a> QueryMatcher<'a> {
             && (search.consumed.contains(&at.node_idx)
                 || parent
                     .child(at.node_idx)
-                    .is_some_and(|child| self.node_is_extra(child)))
+                    .is_some_and(|child| self.passes_over(child, &search.named)))
         {
             at.node_idx += 1;
         }
@@ -2178,7 +2181,7 @@ impl<'a> QueryMatcher<'a> {
                         frame.at.pattern_idx,
                         parent,
                         frame.at.node_idx,
-                        search.consumed,
+                        search,
                     );
                 return satisfied.then(|| Continuation {
                     takes_next: frame.at.takes_next,
@@ -2375,7 +2378,7 @@ impl<'a> QueryMatcher<'a> {
             let Some(child) = parent.child(index) else {
                 break;
             };
-            if search.consumed.contains(&index) || self.node_is_extra(child) {
+            if search.consumed.contains(&index) || self.passes_over(child, &search.named) {
                 continue;
             }
             let field_fits = match next {
@@ -2408,15 +2411,15 @@ impl<'a> QueryMatcher<'a> {
         pattern_idx: usize,
         parent: Siblings<'_, V>,
         node_idx: usize,
-        consumed: &[usize],
+        search: &ChildSearch<'_>,
     ) -> bool
     where
         V: ViewNode<'s>,
     {
         let ignorable = |index: usize| {
-            consumed.contains(&index)
+            search.consumed.contains(&index)
                 || parent.child(index).is_some_and(|child| {
-                    self.node_is_extra(child) || child.shown_named() == Some(false)
+                    self.passes_over(child, &search.named) || child.shown_named() == Some(false)
                 })
         };
         if pattern_idx == 0 {
@@ -2455,7 +2458,7 @@ impl<'a> QueryMatcher<'a> {
             let Some(child) = parent.child(index) else {
                 continue;
             };
-            if search.consumed.contains(&index) || self.node_is_extra(child) {
+            if search.consumed.contains(&index) || self.passes_over(child, &search.named) {
                 continue;
             }
             // Anchors constrain named siblings. Keep punctuation available
@@ -2493,7 +2496,7 @@ impl<'a> QueryMatcher<'a> {
             let Some(child) = parent.child(index) else {
                 break;
             };
-            if search.consumed.contains(&index) || self.node_is_extra(child) {
+            if search.consumed.contains(&index) || self.passes_over(child, &search.named) {
                 continue;
             }
             if field_name.is_some_and(|name| child.field_name() != Some(name)) {
@@ -2509,6 +2512,19 @@ impl<'a> QueryMatcher<'a> {
         }
         run
     }
+}
+
+/// The kinds that a list of child patterns names, also in `[...]`.
+fn named_kinds(patterns: &[PatternChild]) -> Vec<SymbolId> {
+    patterns
+        .iter()
+        .filter_map(child_node)
+        .flat_map(PatternNode::branches)
+        .filter_map(|branch| match branch {
+            Branch::Node(_, node) if matches!(node.test, NodeTest::Kind) => Some(node.symbol),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Iterator over query matches

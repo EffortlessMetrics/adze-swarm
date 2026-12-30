@@ -23,6 +23,7 @@ imported!(helpers, "/grammar_helpers/parser_helpers.rs");
 imported!(json, "/grammar_json/parser_json.rs");
 imported!(joined, "/grammar_joined/parser_joined.rs");
 imported!(readings, "/grammar_readings/parser_readings.rs");
+imported!(renamed, "/grammar_renamed/parser_renamed.rs");
 imported!(scanned, "/grammar_scanned/parser_scanned.rs");
 imported!(spaces, "/grammar_spaces/parser_spaces.rs");
 imported!(trivia, "/grammar_trivia/parser_trivia.rs");
@@ -39,6 +40,7 @@ unsafe extern "C" {
     fn tree_sitter_features() -> *const ();
     fn tree_sitter_helpers() -> *const ();
     fn tree_sitter_readings() -> *const ();
+    fn tree_sitter_renamed() -> *const ();
     fn tree_sitter_forked_comments() -> *const ();
     fn tree_sitter_scanned() -> *const ();
     fn tree_sitter_spaces() -> *const ();
@@ -414,6 +416,41 @@ fn a_field_sees_the_alias_of_a_supertype() {
     let document = helpers::parse_document(source).unwrap();
     let pattern = "(cast type: (type (word) @w))";
     same_captures(&document, HELPERS, source, &[pattern]);
+}
+
+/// Which name the first word gets does not change where the field is.
+#[test]
+fn a_field_is_found_when_forms_differ_only_in_an_alias() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_renamed) };
+    let source = "a = b; c = d;";
+    let document = renamed::parse_document(source).unwrap();
+    let patterns = [
+        "(pair value: (word) @v)",
+        "(pair \"=\" @e . value: (_) @v . \";\")",
+    ];
+    same_captures(&document, language, source, &patterns);
+}
+
+#[test]
+fn a_query_can_name_a_comment_inside_a_node() {
+    let source = "[1, /* a */ /* b */ 2, 3 /* c */]\n// end\n";
+    let document = json::parse_document(source).unwrap();
+    let patterns = [
+        "(_ (comment) @c)",
+        "(array (comment) @c)",
+        "(array (comment)+ @c)",
+        "(array (comment)+ @c . (number) @n)",
+        "(array (number) @n . (comment) @c)",
+        "(array (comment) @c (number) @n)",
+        "(array [(comment) (number)] @c)",
+        "(document (comment) @c .)",
+    ];
+    same_captures(&document, tree_sitter_json::LANGUAGE, source, &patterns);
+    // A comment has no field and nothing inside it.
+    for pattern in ["(pair value: (comment) @c)", "(comment (comment) @c)"] {
+        let refused = compile_query_for_document(pattern, &document);
+        assert!(refused.is_err(), "{pattern}");
+    }
 }
 
 /// The text of a pattern without a rule of its own is not a node.

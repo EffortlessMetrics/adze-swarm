@@ -317,6 +317,8 @@ for publication and install verification.
   stands beside a one-element list, inside a hidden rule with other parts, or
   names an aliased supertype. `_` and quoted text no longer match tokens that
   Tree-sitter leaves out of the tree (#876).
+- A query can name a comment inside a node, as in `(array (comment) @c)`. It
+  was refused, and below a wildcard or an alias it matched nothing (#876).
 - In imported grammars, a rule with one token no longer shares the reduction of an
   empty rule, which put the wrong number of parts into a node (#876).
 - In imported grammars without conflicts, a field on a hidden rule no longer
@@ -380,6 +382,12 @@ for publication and install verification.
   are exiting (#1066).
 - Enum variants with a one-token struct or an optional token no longer refuse
   valid input when a sibling of the same length has that token (#864).
+- A tuple struct or tuple variant whose only field is a list or optional field of
+  tokens, such as `Words(Vec<String>)`, reads all of its tokens. It used to accept
+  one token and give an empty list, and an absent `Option` was refused. Such a
+  variant now has its own node in the tree (#864).
+- `document.ast()` no longer counts the space after a one-element list in the span
+  of a value that ends with the list (#864).
 - An enum variant that holds only a `Vec` or `Option` no longer stops the build
   (#864).
 - An enum variant whose only field is named and optional, such as
@@ -396,6 +404,9 @@ for publication and install verification.
 - Importing a `grammar.js` file that throws, or that uses up a limit of the
   evaluator, stops with that error instead of building a parser from part of it
   (#876).
+- Two leaves with the same pattern can begin different variants or types, as in
+  `Number(digits)` and `Range(digits, "..", digits)`. Before, the parser refused
+  every form but one (#876).
 - With `glr`, a comment in the tree of an imported grammar no longer shows an
   alias that another form of the same rule gives to the child at its place
   (#876).
