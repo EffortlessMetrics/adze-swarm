@@ -54,6 +54,7 @@ declaration, with a one-based line and character column:
 
 | Mistake | What the error says |
 | --- | --- |
+| A missing comma, as in `#[adze::leaf(pattern = "a" transform = f)]` | A `,` was expected, at the first token after the gap. |
 | `#[adze::leef(...)]` | The attribute is unknown. A name within two edits of a known one is suggested. |
 | A leaf that sets a parameter twice, sets both `transform` and `try_transform`, or is declared twice for one token | Which one to keep or combine. |
 | `#[adze::skip]` without exactly one value | It needs the value for the field, as in `#[adze::skip(false)]`. |

@@ -144,7 +144,9 @@ checked.
 
 Doctor reads the manifest and an existing Cargo.lock (format 3 or 4).
 It checks the selected package and direct dependency versions, including
-the matching Adze runtime and build tool. It recognizes standalone
+the matching Adze runtime and build tool. If the project uses another Adze
+version than the CLI, the row names both and the check is incomplete. It
+recognizes standalone
 projects and simple literal workspace members like `calc` and `./calc`.
 If the workspace manifest has an `exclude` list, or names the member with a
 pattern such as `crates/*`, the check is incomplete and the exit code is 2.

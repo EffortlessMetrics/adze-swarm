@@ -80,6 +80,24 @@ adze-tool = {{ path = {:?} }}
         "expected exact build-script source path and cause {expected:?}; stderr:\n{stderr}"
     );
 
+    // Required Rust generation prints the located cause itself. The panic that
+    // stops the script must not print it a second time.
+    let output = run(true)?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "malformed grammar accepted");
+    assert!(
+        stderr.contains("Failed to build pure-Rust parser: ")
+            && stderr.contains(&format!(
+                "adze: failed to generate pure-Rust parsers from {}",
+                grammar.display()
+            ))
+            && stderr
+                .matches("struct Root has no non-skipped fields")
+                .count()
+                == 1,
+        "expected the cause exactly once; stderr:\n{stderr}"
+    );
+
     // The documented entry uses Cargo's Result termination. An Err from
     // generation must reach it without a panic or a successful fallback.
     std::fs::write(

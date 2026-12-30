@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+Changes for the release after 0.10.0.
+
 ### Added
 
 - `adze::ambiguity_budget::with_ambiguity_limit` sets a lower limit on the
@@ -19,6 +21,14 @@ All notable changes to this project will be documented in this file.
   precedence, grew with the cube of the nesting depth and now grows with its
   square. `parse()` no longer lists alternative trees that it does not return.
   Trees, ambiguity summaries, errors and limits are unchanged (#879).
+- `adze doctor` names the project's versions of `adze` and `adze-tool` when
+  they differ from the CLI's version. It used to point at the lockfile, which
+  could be correct. The check stays incomplete, with exit code 2 (#1131).
+
+### Fixed
+
+- A build script that calls `build_parsers` prints the cause of a grammar error
+  once. The panic that stops the build no longer repeats it (#1130).
 
 ## [0.10.0] - In development
 
