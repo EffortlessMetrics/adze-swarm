@@ -1,6 +1,7 @@
 //! Decide whether offering one more token can change what the lexer returns.
 
 use super::dfa::DfaPattern;
+use super::keywords::Keywords;
 use super::{
     CandidatePattern, LEXICAL_PRECEDENCE_STEP, LONGEST_MATCH_PREFIX, ascii_shorthand_classes,
     fixed_text_len, pattern_to_candidate, word_terminal,
@@ -26,32 +27,19 @@ const MAX_TOTAL_STATES: usize = 1 << 21;
 /// that check. A keyword that outranks the word would then match, so such a
 /// pair is listed too.
 pub fn lexical_interference(grammar: &Grammar) -> BTreeSet<(SymbolId, SymbolId)> {
+    let keywords = Keywords::new(grammar)
+        .map(|keywords| keywords.possible())
+        .unwrap_or_default();
     let tokens: Vec<_> = grammar
         .tokens
         .iter()
         .map(|(&id, token)| {
-            let pattern = match &token.pattern {
-                TokenPattern::String(text) => {
-                    format!("{LONGEST_MATCH_PREFIX}{}", regex_syntax::escape(text))
-                }
-                // The matcher for these spellings also starts at `_`, and it
-                // accepts every alphanumeric character.
-                TokenPattern::Regex(_)
-                    if matches!(
-                        pattern_to_candidate(&token.pattern, false),
-                        Some(CandidatePattern::UnicodeIdentifier)
-                    ) =>
-                {
-                    r"[_\p{XID_Start}\p{Alphabetic}][_\p{XID_Continue}\p{Alphabetic}\p{N}\x{1AB0}-\x{1AFF}\x{1DC0}-\x{1DFF}\x{20D0}-\x{20FF}\x{FE20}-\x{FE2F}]*".to_owned()
-                }
-                TokenPattern::Regex(pattern) => pattern.clone(),
-            };
-            // Read the pattern as the generated lexer does.
-            let automaton =
-                ascii_shorthand_classes(&pattern).and_then(|pattern| DfaPattern::lower(&pattern));
+            let automaton = token_automaton(&token.pattern);
             let text = match &token.pattern {
                 TokenPattern::String(_) => true,
-                TokenPattern::Regex(text) => fixed_text_len(text).is_some(),
+                TokenPattern::Regex(text) => {
+                    fixed_text_len(text).is_some() || keywords.contains(&id)
+                }
             };
             (
                 id,
@@ -90,9 +78,30 @@ pub fn lexical_interference(grammar: &Grammar) -> BTreeSet<(SymbolId, SymbolId)>
     pairs
 }
 
+/// The automaton of a token as the generated lexer matches it.
+pub(super) fn token_automaton(pattern: &TokenPattern) -> Option<DfaPattern> {
+    let text = match pattern {
+        TokenPattern::String(text) => {
+            format!("{LONGEST_MATCH_PREFIX}{}", regex_syntax::escape(text))
+        }
+        // The matcher for these spellings also starts at `_`, and it accepts
+        // every alphanumeric character.
+        TokenPattern::Regex(_)
+            if matches!(
+                pattern_to_candidate(pattern, false),
+                Some(CandidatePattern::UnicodeIdentifier)
+            ) =>
+        {
+            r"[_\p{XID_Start}\p{Alphabetic}][_\p{XID_Continue}\p{Alphabetic}\p{N}\x{1AB0}-\x{1AFF}\x{1DC0}-\x{1DFF}\x{20D0}-\x{20FF}\x{FE20}-\x{FE2F}]*".to_owned()
+        }
+        TokenPattern::Regex(pattern) => pattern.clone(),
+    };
+    ascii_shorthand_classes(&text).and_then(|text| DfaPattern::lower(&text))
+}
+
 /// The precedence level of a priority. Rounded as in the generated lexer, so a
 /// small tie-breaking priority never reaches the next level.
-fn band(rank: i16) -> i32 {
+pub(super) fn band(rank: i16) -> i32 {
     let step = i32::from(LEXICAL_PRECEDENCE_STEP);
     (i32::from(rank) + step / 2).div_euclid(step)
 }

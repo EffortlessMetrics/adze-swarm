@@ -58,6 +58,42 @@ pub mod binding {
     }
 }
 
+/// Keywords in any letter case, as in SQL. `select x INSERT` is refused, since
+/// `IN` does not match the start of a longer word.
+#[adze::grammar("any_case_keywords")]
+pub mod any_case {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub struct Query {
+        #[adze::leaf(pattern = "(?i)select")]
+        pub select: (),
+        pub column: Name,
+        pub source: Option<Source>,
+    }
+
+    #[derive(Debug, PartialEq)]
+    pub struct Source {
+        #[adze::leaf(pattern = "[Ii][Nn]")]
+        pub in_: (),
+        pub table: Name,
+    }
+
+    // Declared after the keywords, which therefore win a tie.
+    #[derive(Debug, PartialEq)]
+    #[adze::word]
+    pub struct Name {
+        #[adze::leaf(pattern = "[a-zA-Z_]+")]
+        pub text: String,
+    }
+
+    #[adze::extra]
+    #[allow(dead_code)]
+    struct Whitespace {
+        #[adze::leaf(pattern = r"\s+")]
+        _space: (),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

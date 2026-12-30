@@ -54,11 +54,13 @@ fn main() {
 
     import(Path::new("wrapped.js"), &out);
     import(Path::new("trivia.js"), &out);
+    import(Path::new("keywords.js"), &out);
     import(Path::new("joined.js"), &out);
     // These also compile and link the scanner beside the grammar.
     import(Path::new("scanned.js"), &out);
     import(Path::new("readings/grammar.js"), &out);
     for (name, path) in [
+        ("keywords", "keywords.js"),
         ("trivia", "trivia.js"),
         ("scanned", "scanned.js"),
         ("readings", "readings/grammar.js"),

@@ -108,10 +108,12 @@ pub(super) fn generate_word_matchers(modes: &BTreeMap<u16, ModeCandidates>) -> V
         .map(|(longest, word)| {
             // A rejected word may be retried at each subsequent byte during
             // recovery. For greedy runs, one scalar past the longest literal
-            // settles every boundary in a mode without scanning the tail.
+            // settles every boundary in a mode without scanning the tail. A
+            // keyword pattern without a longest match needs the whole word.
+            let limit = (longest != usize::MAX).then_some(longest);
             generate_matcher_fn(
                 &word_matcher_name(longest),
-                &generate_match_expr(word, Some(longest)),
+                &generate_match_expr(word, limit),
             )
         })
         .collect()
