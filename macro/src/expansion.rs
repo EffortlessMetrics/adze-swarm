@@ -546,13 +546,24 @@ fn extract_own_kind(kind: &str, extract: Expr) -> Expr {
     })
 }
 
-/// The parts of an inline variant with several of them. The Tree-sitter
-/// backends use them to recognise a variant that no token of its own
-/// identifies. The labels and kinds are the ones that the generator emits.
+fn holds_only_a_named_list(fields: &Fields) -> bool {
+    let Fields::Named(named) = fields else {
+        return false;
+    };
+    let mut fields = named.named.iter();
+    fields
+        .next()
+        .is_some_and(|field| !is_skipped_field(field) && vector_field(field))
+        && fields.next().is_none()
+}
+
+/// The parts of an inline variant with several of them, or with only a named
+/// list. The Tree-sitter backends use them to recognise a variant that no token
+/// of its own identifies. The labels and kinds are the ones that the generator emits.
 fn tree_sitter_variant_shape(variant: &Variant, path: &str) -> Result<Option<Vec<ShapePart>>> {
     if cfg!(feature = "pure-rust")
         || variant_has_explicit_wrapper(&variant.attrs)
-        || parsed_field_count(&variant.fields) < 2
+        || (parsed_field_count(&variant.fields) < 2 && !holds_only_a_named_list(&variant.fields))
     {
         return Ok(None);
     }

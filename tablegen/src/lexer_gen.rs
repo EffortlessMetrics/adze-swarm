@@ -9,6 +9,7 @@
 mod byte_pattern;
 mod dfa;
 mod interference;
+mod keywords;
 mod shadowed;
 mod shared;
 mod shorthand;
@@ -21,6 +22,7 @@ use adze_ir::{
 use byte_pattern::BytePattern;
 use proc_macro2::TokenStream;
 use quote::quote;
+use regex_syntax::ast::{Ast, ClassSet, ClassSetItem, Flag, Flags, Literal};
 use shared::{generate_shared_tokens, generate_word_matchers, shared_tokens, word_matcher_name};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -60,9 +62,9 @@ struct ModeCandidates {
 #[derive(Debug, Clone)]
 struct LexCandidate {
     symbol_index: u16,
-    // A regex can also lower to a byte literal. Only a declared text token
-    // that begins like a word participates in the extra boundary check
-    // against an ineligible word.
+    // Set for a token that stands for fixed words, see `fixed_text_len` and
+    // `keywords`. Only these take part in the boundary check against an
+    // ineligible word. A regex can also lower to a byte literal.
     text_len: Option<usize>,
     is_word: bool,
     pattern: CandidatePattern,
@@ -689,10 +691,14 @@ fn build_mode_candidates(
         .into_iter()
         .filter_map(|id| symbol_to_index.get(&id).copied())
         .collect();
+    let mut eligibility = eligibility;
+    for columns in eligibility.values_mut() {
+        columns.extend(&extras);
+    }
+    mark_keyword_patterns(grammar, symbol_to_index, &eligibility, &mut all_candidates);
     let word = all_candidates.iter().find(|candidate| candidate.is_word);
     let mut modes = BTreeMap::new();
-    for (lex_state, mut columns) in eligibility {
-        columns.extend(&extras);
+    for (lex_state, columns) in eligibility {
         let mode_candidates = all_candidates
             .iter()
             .filter(|candidate| columns.contains(&(candidate.symbol_index as usize)))
@@ -719,6 +725,37 @@ fn build_mode_candidates(
     }
 
     Ok(modes)
+}
+
+/// Give the keyword patterns of an imported grammar the boundary of a text.
+fn mark_keyword_patterns(
+    grammar: &Grammar,
+    symbol_to_index: &BTreeMap<SymbolId, usize>,
+    eligibility: &BTreeMap<u16, BTreeSet<usize>>,
+    candidates: &mut [LexCandidate],
+) {
+    let Some(keywords) = keywords::Keywords::new(grammar) else {
+        return;
+    };
+    let modes: Vec<BTreeSet<SymbolId>> = eligibility
+        .values()
+        .map(|columns| {
+            let tokens = grammar.tokens.keys().copied();
+            let offered = |id: &SymbolId| {
+                let column = symbol_to_index.get(id);
+                column.is_some_and(|column| columns.contains(column))
+            };
+            tokens.filter(offered).collect()
+        })
+        .collect();
+    for (id, longest) in keywords.select(modes.iter()) {
+        let column = symbol_to_index.get(&id).copied();
+        let mut own = candidates.iter_mut();
+        let own = own.find(|candidate| Some(usize::from(candidate.symbol_index)) == column);
+        if let Some(candidate) = own {
+            candidate.text_len = Some(longest);
+        }
+    }
 }
 
 fn collect_candidates(
@@ -795,36 +832,80 @@ fn begins_word(text: &[u8]) -> bool {
         .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_' || !byte.is_ascii())
 }
 
-/// Longest text of an imported token that is built from literals only, such as
-/// `true: $ => 'true'` or `token(choice('if', 'for'))`. It obeys the word
-/// boundary. The importer captures authored patterns, which do not. Neither
-/// does a pattern with a character class, whoever wrote it.
+/// Longest text of a pattern that stands for fixed words. Like a text leaf,
+/// such a token obeys the word boundary.
+///
+/// An imported token qualifies when it is built from literals, such as
+/// `true: $ => 'true'` or `token(choice('if', 'for'))`. The importer captures
+/// authored patterns, and [`keywords`] decides about those. In a grammar
+/// written in Rust, a pattern qualifies when it stands for words in any letter
+/// case, such as `(?i)select` or `[Ii][Nn]`. No text leaf can express those.
+/// A pattern with one exact spelling, such as `a`, stays without a boundary,
+/// and so does a text that does not begin like a word.
 fn fixed_text_len(pattern: &str) -> Option<usize> {
-    fn is_text(ast: &Ast) -> bool {
-        match ast {
-            Ast::Empty(_) | Ast::Literal(_) => true,
-            Ast::Repetition(repeated) => is_text(&repeated.ast),
-            Ast::Group(group) => is_text(&group.ast),
-            Ast::Alternation(members) => members.asts.iter().all(is_text),
-            Ast::Concat(parts) => parts.asts.iter().all(is_text),
-            _ => false,
-        }
-    }
-    use regex_syntax::ast::Ast;
-    let text = pattern.strip_prefix(LONGEST_MATCH_PREFIX)?;
+    let (text, imported) = match pattern.strip_prefix(LONGEST_MATCH_PREFIX) {
+        Some(text) => (text, true),
+        None => (pattern, false),
+    };
     let ast = regex_syntax::ast::parse::Parser::new().parse(text).ok()?;
-    if !is_text(&ast) {
-        return None;
-    }
+    let any_case = fixed_text_in_any_case(&ast)?;
     let hir = regex_syntax::Parser::new().parse(text).ok()?;
     let texts = regex_syntax::hir::literal::Extractor::new().extract(&hir);
     let words = texts
         .literals()
         .is_none_or(|texts| texts.iter().all(|text| begins_word(text.as_bytes())));
     let properties = hir.properties();
-    (words && properties.explicit_captures_len() == 0)
+    let qualifies = if imported {
+        !any_case && properties.explicit_captures_len() == 0
+    } else {
+        any_case
+    };
+    (words && qualifies)
         .then(|| properties.maximum_len())
         .flatten()
+}
+
+/// Whether some part of a fixed text is open in its letter case, or `None`
+/// when `ast` holds anything other than fixed text.
+fn fixed_text_in_any_case(ast: &Ast) -> Option<bool> {
+    let ignores_case = |flags: &Flags| flags.flag_state(Flag::CaseInsensitive) == Some(true);
+    // Look at every part, since a later one may not be fixed.
+    let any = |parts: &[Ast]| {
+        parts.iter().try_fold(false, |found, part| {
+            Some(fixed_text_in_any_case(part)? || found)
+        })
+    };
+    match ast {
+        Ast::Empty(_) | Ast::Literal(_) => Some(false),
+        Ast::Flags(set) => Some(ignores_case(&set.flags)),
+        Ast::ClassBracketed(class) if !class.negated && is_one_letter(&class.kind) => Some(true),
+        Ast::Repetition(repeated) => fixed_text_in_any_case(&repeated.ast),
+        Ast::Group(group) => {
+            let inner = fixed_text_in_any_case(&group.ast)?;
+            Some(inner || group.flags().is_some_and(ignores_case))
+        }
+        Ast::Alternation(members) => any(&members.asts),
+        Ast::Concat(parts) => any(&parts.asts),
+        _ => None,
+    }
+}
+
+/// Whether a class lists the cases of one letter, such as `[Ii]`.
+fn is_one_letter(class: &ClassSet) -> bool {
+    let lower = |literal: &Literal| literal.c.to_lowercase().collect::<String>();
+    match class {
+        ClassSet::Item(ClassSetItem::Union(union)) => {
+            let mut letters = union.items.iter().map(|item| match item {
+                ClassSetItem::Literal(literal) => Some(lower(literal)),
+                _ => None,
+            });
+            letters
+                .next()
+                .flatten()
+                .is_some_and(|first| letters.all(|letter| letter.as_ref() == Some(&first)))
+        }
+        _ => false,
+    }
 }
 
 /// The pattern that the lexer matches for a token.
@@ -2193,6 +2274,35 @@ mod unicode_candidate_tests {
             !tokens.contains("is_word_char"),
             "Unicode word matching must not add an implicit ASCII word class"
         );
+    }
+
+    #[test]
+    fn fixed_words_are_recognized_in_any_letter_case() {
+        for (pattern, longest) in [
+            ("(?i)in", Some(2)),
+            // The Kelvin sign is a third case of `k`, in three bytes.
+            ("(?i:key)", Some(5)),
+            ("[Ii][Nn]", Some(2)),
+            ("(?i)(temporary|temp)", Some(9)),
+            ("(?i)not( null)?", Some(8)),
+            // One spelling: a pattern keeps its meaning, unlike a text leaf.
+            ("select", None),
+            ("in|IN", None),
+            ("[i]n", None),
+            ("[a-z]+", None),
+            ("[ab]", None),
+            ("(?i)in[0-9]", None),
+            ("[^i]", None),
+            (r"\d", None),
+            ("i.", None),
+            ("a+", None),
+            // Imported: only literals of the source, and no authored pattern.
+            ("(?-U)(?:if|for)", Some(3)),
+            ("(?-U)(if)", None),
+            ("(?-U)[Ii]f", None),
+        ] {
+            assert_eq!(fixed_text_len(pattern), longest, "{pattern}");
+        }
     }
 
     #[test]

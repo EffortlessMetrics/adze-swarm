@@ -385,6 +385,32 @@ fn test_keyword_boundary_word_token_exact_values() {
     }
 }
 
+/// Row: a keyword pattern that leaves only the letter case open keeps the
+/// boundary of a text keyword.
+#[test]
+fn test_any_case_keyword_boundary() {
+    use adze_example::words::any_case::{parse, parse_document};
+
+    for (source, column, table) in [
+        ("select x", "x", None),
+        ("SELECT inner iN selected", "inner", Some("selected")),
+        ("Select x in\ny", "x", Some("y")),
+    ] {
+        let query = parse(source).unwrap_or_else(|errors| panic!("{source:?}: {errors:?}"));
+        assert_eq!(query.column.text, column, "{source:?}");
+        let found = query
+            .source
+            .as_ref()
+            .map(|source| source.table.text.as_str());
+        assert_eq!(found, table, "{source:?}");
+    }
+    for source in ["selectx", "SELECTED", "select x INSERT", "select x iny"] {
+        assert!(parse(source).is_err(), "{source:?} must be rejected");
+        let document = parse_document(source).expect("a document with errors");
+        assert!(!document.diagnostics().is_empty(), "{source:?}");
+    }
+}
+
 /// Row: a word's byte span excludes the keyword, comments and surrounding trivia.
 #[test]
 fn test_word_leaf_byte_spans() {

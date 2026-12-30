@@ -611,13 +611,14 @@ mod tests {
         assert_ne!(child.grammar_id().0, wrapper);
     }
     #[test]
-    fn test_keyword_boundaries_follow_wrapped_literals_only() {
+    fn test_keyword_boundaries_follow_what_a_token_matches() {
         type Parse = fn(&str) -> Result<AdzeDocument, Vec<adze::errors::ParseError>>;
         for (parse, words) in [
             (one_kw::parse_document as Parse, &["if"][..]),
             (seq_kw::parse_document, &["if"]),
             (many_kw::parse_document, &["if", "for", "i"]),
             (named_kw::parse_document, &["if", "for"]),
+            (regex_kw::parse_document, &["if", "for"]),
         ] {
             for word in words {
                 let doc = parse(&format!("{word} hello")).unwrap();
@@ -635,11 +636,6 @@ mod tests {
                 // The whole word is wrong, not its first letter.
                 assert_eq!(bad.diagnostics()[0].byte_span(), 0..word.len() + 5);
             }
-        }
-        for input in ["ifhello", "forhello"] {
-            let doc = regex_kw::parse_document(input).unwrap();
-            assert_eq!(doc.outcome(), ParseOutcome::Complete, "{input}: {doc:?}");
-            assert!(doc.diagnostics().is_empty());
         }
     }
 

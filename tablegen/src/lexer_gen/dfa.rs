@@ -196,6 +196,15 @@ impl DfaPattern {
             .unwrap_or(false)
     }
 
+    /// Whether some further input, or none, completes a match. A state that
+    /// only reports the match in front of its last byte is not live.
+    pub(super) fn live_states(&self) -> Vec<bool> {
+        let rows = self.transitions.chunks(self.class_count.max(1));
+        rows.zip(&self.matched_at_end)
+            .map(|(row, ends)| *ends || row.iter().any(|next| *next != DEAD))
+            .collect()
+    }
+
     pub(super) fn name(&self) -> &str {
         &self.name
     }

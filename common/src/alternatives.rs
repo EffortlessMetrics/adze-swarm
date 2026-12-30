@@ -2,7 +2,10 @@
 //!
 //! The generator and the macro must reach the same answer, so both apply this
 //! pass to the declaration before they read it.
-use crate::{NameValueExpr, is_skipped_field, parsed_field_count, variant_has_explicit_wrapper};
+use crate::{
+    FieldThenParams, NameValueExpr, is_skipped_field, parsed_field_count,
+    variant_has_explicit_wrapper,
+};
 use std::collections::HashMap;
 use syn::{
     Attribute, Expr, ExprLit, Field, Fields, Item, ItemEnum, Lit, Token, Type, Variant,
@@ -63,7 +66,8 @@ fn token_type(item: &Item) -> Option<(String, Token)> {
 /// a variant without such a token beside another of its length, because the C
 /// backends can only recognise an inline variant by a token. So does a variant
 /// whose only field is named and may leave out a value, because an absent value
-/// leaves no node with its name.
+/// leaves no node with its name. So does one whose only field is a list with a
+/// separator that is not one token, because the parser does not label that list.
 pub fn name_indistinct_variants(item: &mut ItemEnum, tokens: &TokenTypes) {
     let signatures: Vec<_> = item
         .variants
@@ -86,7 +90,7 @@ pub fn name_indistinct_variants(item: &mut ItemEnum, tokens: &TokenTypes) {
         }
     }
     for variant in &mut item.variants {
-        if sole_field_can_be_absent(variant) {
+        if sole_field_needs_a_name(variant) {
             name(variant);
         }
     }
@@ -97,10 +101,11 @@ fn name(variant: &mut Variant) {
 }
 
 /// Whether a variant holds one named field: an optional token, an optional
-/// list of tokens, or a list with optional elements. A field that refers to a
-/// rule outside a list gets a wrapper without this. A tuple field with a token
-/// has no label either, so any list or optional token needs the wrapper.
-fn sole_field_can_be_absent(variant: &Variant) -> bool {
+/// list of tokens, a list with optional elements, or a list whose separator is
+/// not one token. A field that refers to a rule outside a list gets a wrapper
+/// without this. A tuple field with a token has no label either, so any list or
+/// optional token needs the wrapper.
+fn sole_field_needs_a_name(variant: &Variant) -> bool {
     let fields = match &variant.fields {
         Fields::Named(fields) => fields,
         Fields::Unnamed(tuple) => {
@@ -118,7 +123,10 @@ fn sole_field_can_be_absent(variant: &Variant) -> bool {
     }
     match container(&field.ty) {
         (_, Some(name)) if name == "Option" => leaf_token(&field.attrs).is_some(),
-        (element, Some(_)) => container(element).1.is_some_and(|name| name == "Option"),
+        (element, Some(_)) => {
+            container(element).1.is_some_and(|name| name == "Option")
+                || !has_token_separator(&field.attrs)
+        }
         (_, None) => false,
     }
 }
@@ -212,6 +220,18 @@ fn slot(field: &Field, tokens: &TokenTypes) -> Slot {
         mandatory,
         possible,
     }
+}
+
+/// Whether the elements of a list have exactly one token between them, or
+/// nothing. A separator can also be a type of its own, or optional.
+fn has_token_separator(attrs: &[Attribute]) -> bool {
+    attrs
+        .iter()
+        .find(|attr| attr.path() == &syn::parse_quote!(adze::delimited))
+        .and_then(|attr| attr.parse_args::<FieldThenParams>().ok())
+        .is_none_or(|FieldThenParams { field, .. }| {
+            leaf_token(&field.attrs).is_some() && !is_container(&field.ty)
+        })
 }
 
 /// Whether a type is a list or optional, so that it can hold no value or many.
@@ -346,7 +366,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sole_field_that_can_be_absent_names_its_variant() {
+    fn a_sole_field_without_a_label_names_its_variant() {
         assert_eq!(
             named(syn::parse_quote! {
                 enum Value {
@@ -361,9 +381,14 @@ mod tests {
                     Outer(Vec<()>),
                     One(#[adze::leaf(text = "f")] Box<()>),
                     Rules(Vec<Cell>),
+                    Split { #[adze::delimited(Comma)] value: Vec<Cell> },
+                    Loose { #[adze::delimited(#[adze::leaf(text = ",")] Option<()>)] value: Vec<Cell> },
+                    Comma { #[adze::delimited(#[adze::leaf(text = ",")] ())] value: Vec<Cell> },
                 }
             }),
-            ["Token", "Tokens", "Cells", "Tuple", "Outer"]
+            [
+                "Token", "Tokens", "Cells", "Tuple", "Outer", "Split", "Loose"
+            ]
         );
     }
 

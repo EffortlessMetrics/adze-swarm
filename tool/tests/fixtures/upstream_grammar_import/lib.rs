@@ -22,6 +22,7 @@ imported!(tokens, "/grammar_tokens/parser_tokens.rs");
 imported!(helpers, "/grammar_helpers/parser_helpers.rs");
 imported!(json, "/grammar_json/parser_json.rs");
 imported!(joined, "/grammar_joined/parser_joined.rs");
+imported!(keywords, "/grammar_keywords/parser_keywords.rs");
 imported!(readings, "/grammar_readings/parser_readings.rs");
 imported!(renamed, "/grammar_renamed/parser_renamed.rs");
 imported!(scanned, "/grammar_scanned/parser_scanned.rs");
@@ -38,6 +39,7 @@ imported!(go, "/grammar_go/parser_go.rs");
 unsafe extern "C" {
     fn tree_sitter_comments() -> *const ();
     fn tree_sitter_features() -> *const ();
+    fn tree_sitter_keywords() -> *const ();
     fn tree_sitter_helpers() -> *const ();
     fn tree_sitter_readings() -> *const ();
     fn tree_sitter_renamed() -> *const ();
@@ -944,6 +946,33 @@ fn the_first_of_two_equal_patterns_wins() {
         "#includes;",
         "#other;"
     );
+}
+
+/// A pattern that matches only words is a keyword, as a literal is.
+#[test]
+fn a_keyword_pattern_does_not_match_the_start_of_a_word() {
+    let upstream = unsafe { LanguageFn::from_raw(tree_sitter_keywords) };
+    same!(
+        keywords,
+        upstream,
+        "select a; SELECT inner iN selected;",
+        "Select in IN IN;",
+        "count no a; count noo b; count nob; count x1 b;",
+        "mark all b; mark al all;",
+    );
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&upstream.into()).unwrap();
+    for source in [
+        "selecta;",
+        "select x INSERT;",
+        "select x iny;",
+        "mark allb;",
+    ] {
+        let tree = parser.parse(source, None).unwrap();
+        assert!(tree.root_node().has_error(), "{source:?}");
+        let document = keywords::parse_document(source).unwrap();
+        assert!(!document.diagnostics().is_empty(), "{source:?}");
+    }
 }
 
 #[test]

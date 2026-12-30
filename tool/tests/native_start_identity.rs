@@ -152,7 +152,7 @@ cc = {{ version = "1", optional = true }}
         for name in [
             "test_lexical_repeat_consumes_one_full_token",
             "test_wrapped_sequences_and_choices_are_one_full_token",
-            "test_keyword_boundaries_follow_wrapped_literals_only",
+            "test_keyword_boundaries_follow_what_a_token_matches",
             "test_nested_choice_keeps_both_literal_branches",
             "test_optional_reference_keeps_its_empty_arm_in_either_order",
             "test_imported_literal_named_like_its_rule_preserves_the_choice",
