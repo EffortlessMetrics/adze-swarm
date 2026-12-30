@@ -1219,6 +1219,36 @@ fn test_validator_marks_cfg_disabled_targets_unsupported() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// The pinned spec-system reader takes every table line of this section for a
+/// support row. That comparison only runs after a merge, so check it here.
+#[test]
+fn test_feature_to_proof_map_is_the_only_table_of_its_section() {
+    let markdown = std::fs::read_to_string(workspace_root().join("docs/status/SUPPORT_TIERS.md"))
+        .expect("read SUPPORT_TIERS.md")
+        .replace("\r\n", "\n");
+    let (_, section) = markdown
+        .split_once("## Feature-to-proof map\n")
+        .expect("the page has a feature-to-proof map");
+    let section = section.split("\n## ").next().unwrap_or(section);
+    let rows: Vec<(usize, &str)> = section
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| line.trim_start().starts_with('|'))
+        .collect();
+    let (first, header) = *rows.first().expect("the section has a table");
+    assert!(
+        header.starts_with("| Surface | Tier | Claim | Proof command |"),
+        "{header}"
+    );
+    for (offset, (line, text)) in rows.iter().enumerate() {
+        assert_eq!(
+            *line,
+            first + offset,
+            "a second table in this section breaks the CI Policy comparison: {text}"
+        );
+    }
+}
+
 #[test]
 fn test_historical_enumeration_does_not_lift_package_wide_quarantine() {
     let root = workspace_root();

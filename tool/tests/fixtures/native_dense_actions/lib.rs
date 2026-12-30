@@ -9,6 +9,9 @@ mod field_labels {
 mod source_file_root {
     include!("source_file_root.rs");
 }
+mod words {
+    include!("words.rs");
+}
 mod optional_list_cases {
     include!("optional_lists.rs");
 
