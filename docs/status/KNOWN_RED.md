@@ -129,6 +129,10 @@ These limits are known and open. For what each feature supports, see
   [how large an input can I accept](../reference/known-limitations.md#how-large-an-input-can-i-accept).
 - Some lists with elements that can be empty are refused. See
   [the stable surface](../reference/known-limitations.md#stable-product-surface).
+- Valid input can be refused when two leaves with the same pattern can both come
+  next and the later one is declared first. See
+  [the stable surface](../reference/known-limitations.md#stable-product-surface)
+  ([#876](https://github.com/EffortlessMetrics/adze-swarm/issues/876)).
 - `AdzeDocument::reparse` always parses the whole source.
 - `adze parse --dynamic` is refused in every build. No grammar library is loaded
   ([#872](https://github.com/EffortlessMetrics/adze-swarm/issues/872)).

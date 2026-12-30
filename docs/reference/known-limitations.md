@@ -22,6 +22,13 @@ The pure-Rust parser refuses a delimited `Vec<Option<T>>` whose first element is
 absent, such as `,1`. It also refuses a `Vec` without a delimiter when its
 elements can be empty, as in `Vec<Option<T>>`.
 
+Two leaves with the same pattern can both come next when the first one can be
+absent, as in `mark: Mark` followed by an optional leaf with the pattern of
+`Mark`. The lexer returns the leaf that is declared first in the grammar. If
+that is the later one, valid input such as `ef` is refused, with and without
+`glr`. Declare the type that is read first above the other one, or use one type
+in both places.
+
 Core `ParseTable` serialization in `adze-glr-core` is **Stable**. Runtime
 tree projections and CLI output have separate formats. With the runtime
 `serialization` feature, use `SExpr::to_canonical_sexpr()` for values you

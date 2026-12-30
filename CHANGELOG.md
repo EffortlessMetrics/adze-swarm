@@ -179,6 +179,12 @@ for publication and install verification.
   Before, `\d+` was ASCII but `-?\d+` also accepted digits such as `٣`, and
   `\s+` stopped at a vertical tab. Write `\p{Nd}` or `\p{L}` for Unicode
   (#876).
+- A parser built from a Tree-sitter `grammar.js` or `grammar.json` breaks ties
+  between equally ranked readings as Tree-sitter does, so `(a)(b)` in C is a
+  call. Very ambiguous input can take longer to parse there. Grammars written in
+  Rust keep their order. See
+  [Ties in an imported grammar](./docs/reference/tree-sitter-compatibility.md#ties-in-an-imported-grammar)
+  (#876).
 - `adze parse` prints the outcome and each diagnostic with its position to
   standard error beside the default tree. Standard output is unchanged (#875).
 - The label of a field such as `r#type` is `type` in trees, queries, node types
@@ -610,6 +616,10 @@ for publication and install verification.
   as `,1`. Later elements can be absent.
 - A `Vec` without a separator refuses its input when its elements can be empty, as
   in `Vec<Option<T>>`.
+- Valid input can be refused when two leaves with the same pattern can both come
+  next and the later one is declared first. See
+  [the stable surface](./docs/reference/known-limitations.md#stable-product-surface)
+  (#876).
 - Check the [Linux and Windows installation results](https://github.com/EffortlessMetrics/adze-swarm/issues/880)
   for the exact candidate. A local registry rehearsal only covers the tested revision.
 - Installation of the 0.10.0 packages from crates.io is not verified.
