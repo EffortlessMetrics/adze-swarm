@@ -1,14 +1,17 @@
 //! Name each literal that a pattern always beats, such as a keyword declared
-//! below the identifier.
+//! below the identifier, and each pattern that an equal one always beats.
 
 use super::conflicts::token_text;
 use adze_glr_core::ParseTable;
-use adze_ir::Grammar;
+use adze_ir::{Grammar, Symbol, SymbolId};
 use adze_tablegen::lexer_gen::shadowed_literals;
 use anyhow::Result;
 use std::fmt;
 
 /// A literal that the parser never sees, because a pattern reads its text.
+///
+/// It can also be a pattern that loses to an equal one. Then each text also
+/// names a rule that uses the pattern.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ShadowedLiteral {
@@ -18,6 +21,8 @@ pub struct ShadowedLiteral {
     pub patterns: Vec<String>,
     /// Whether they win only because they come first in the grammar
     pub order_decides: bool,
+    /// Whether this is a pattern that loses to an equal one
+    equal_patterns: bool,
 }
 
 impl fmt::Display for ShadowedLiteral {
@@ -30,7 +35,9 @@ impl fmt::Display for ShadowedLiteral {
             out,
             "{literal} can never match, because {patterns} reads the same text and "
         )?;
-        out.write_str(if self.order_decides {
+        out.write_str(if self.order_decides && self.equal_patterns {
+            "comes first. Declare the type that uses it above the other one, or use one type in both places"
+        } else if self.order_decides {
             "comes first. Give the literal a struct of its own, above every type that uses the pattern"
         } else {
             "has a higher lexical precedence"
@@ -41,17 +48,37 @@ impl fmt::Display for ShadowedLiteral {
 pub(super) fn find(grammar: &Grammar, table: &ParseTable) -> Result<Vec<ShadowedLiteral>> {
     let rank = |id| grammar.lexical_metadata_for(id).lexical_priority;
     let found = shadowed_literals(grammar, table)?;
+    let pattern = |id| grammar.tokens.get(&id).map(|token| &token.pattern);
     Ok(found
         .into_iter()
-        .map(|(literal, patterns)| ShadowedLiteral {
-            literal: token_text(grammar, literal),
-            order_decides: patterns.iter().all(|&id| rank(id) == rank(literal)),
-            patterns: patterns
-                .into_iter()
-                .map(|id| token_text(grammar, id))
-                .collect(),
+        .map(|(token, winners)| {
+            let equal_patterns = winners.iter().any(|&id| pattern(id) == pattern(token));
+            let text = |id| {
+                if equal_patterns {
+                    format!("{}{}", token_text(grammar, id), user(grammar, id))
+                } else {
+                    token_text(grammar, id)
+                }
+            };
+            ShadowedLiteral {
+                literal: text(token),
+                order_decides: winners.iter().all(|&id| rank(id) == rank(token)),
+                patterns: winners.iter().map(|&id| text(id)).collect(),
+                equal_patterns,
+            }
         })
         .collect())
+}
+
+/// The rule that uses a token, by its shortest name from the grammar.
+fn user(grammar: &Grammar, token: SymbolId) -> String {
+    grammar
+        .all_rules()
+        .filter(|rule| rule.rhs.contains(&Symbol::Terminal(token)))
+        .filter_map(|rule| grammar.rule_names.get(&rule.lhs))
+        .filter(|name| !name.starts_with('_'))
+        .min_by_key(|name| (name.len(), *name))
+        .map_or_else(String::new, |name| format!(" in `{name}`"))
 }
 
 pub(super) fn warning(grammar: &Grammar, found: &[ShadowedLiteral]) -> Option<String> {
@@ -133,6 +160,24 @@ mod tests {
                 "grammar 'g': `true` {why}. 1 more literal can never match. Run `adze check` on this file to list both."
             )
         );
+    }
+
+    #[test]
+    fn test_a_leaf_behind_an_equal_optional_one_is_listed() {
+        // `Mark` can be absent, so both leaves can start the pair.
+        let pair = r#"
+            #[adze::language]
+            pub struct Pair { mark: Mark, #[adze::leaf(pattern = "[ef]")] last: Option<()> }"#;
+        let mark = r#"pub struct Mark(#[adze::leaf(pattern = "[ef]")] Option<()>);"#;
+        let (list, warning) = shadowed(&format!("{pair}{mark}"));
+        assert_eq!(
+            list,
+            [
+                "`/[ef]/` in `Mark` can never match, because `/[ef]/` in `Pair_last` reads the same text and comes first. Declare the type that uses it above the other one, or use one type in both places"
+            ]
+        );
+        assert!(warning.unwrap().contains(&list[0]));
+        assert_eq!(shadowed(&format!("{mark}{pair}")), (vec![], None));
     }
 
     #[test]
