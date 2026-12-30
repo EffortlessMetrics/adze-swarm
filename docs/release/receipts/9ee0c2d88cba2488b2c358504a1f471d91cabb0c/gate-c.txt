@@ -1,0 +1,4 @@
+C1-graph exit=0 81s start=2026-12-30T17:15:32Z dirty=0
+C1-boundary exit=0 1s start=2026-12-30T17:16:53Z dirty=0
+C4-spec exit=1 67s start=2026-12-30T17:16:54Z dirty=0
+C5-docs exit=0 581s start=2026-12-30T17:18:01Z dirty=0

@@ -5,10 +5,10 @@
   "candidate_status": "usable-core candidate, #853 not complete",
   "claim_boundary": "Evidence assembly only; not a selection, promotion, or publication decision.",
   "selected_candidate": {
-    "commit": "b26bd4d838cd2e7077ef55da7e310c8fbbae3dfd",
-    "tree": "3dad1ead7461dff6bcecc1130edbc4b31d83eaa2"
+    "commit": "9ee0c2d88cba2488b2c358504a1f471d91cabb0c",
+    "tree": "ddcd90598c1e17d32f9f434e05abb035b160e568"
   },
-  "packet_commit": "b26bd4d838cd2e7077ef55da7e310c8fbbae3dfd",
+  "packet_commit": "9ee0c2d88cba2488b2c358504a1f471d91cabb0c",
   "public_target": {
     "commit": "6263c6a80046d13fb98e3ad319dfe726f32f1010",
     "tree": "565e5ea130a18cb3afcd2bbc03156de228cb8cba"
@@ -75,14 +75,132 @@
       "version": "0.10.0"
     }
   ],
-  "cargo_lock_sha256": "7ecec53ba37c7d26bddb80aba4f9c2cd028273a25d9ae7a8fdc485031ea8f0c1",
-  "receipts": [],
+  "cargo_lock_sha256": "a239291e4c87b35f7c005f713328d97dc20f4c5681466f0ba4bfce4e4f30d847",
+  "receipts": [
+    {
+      "name": "Supported lane, Linux",
+      "command": "just ci-supported (ci.yml)",
+      "exit_code": 0,
+      "executed_counts": {
+        "passed": 71307,
+        "failed": 0,
+        "ignored": 17
+      },
+      "source_commit": "9ee0c2d88cba2488b2c358504a1f471d91cabb0c",
+      "timestamp_utc": "2026-12-30T17:52:25Z",
+      "artifact": "https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52798883962/job/163430934861"
+    },
+    {
+      "name": "Core tests, Linux",
+      "command": "core-tests.yml",
+      "exit_code": 0,
+      "executed_counts": {
+        "passed": 10907,
+        "failed": 0,
+        "ignored": 0
+      },
+      "source_commit": "9ee0c2d88cba2488b2c358504a1f471d91cabb0c",
+      "timestamp_utc": "2026-12-30T17:27:53Z",
+      "artifact": "https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52798893967/job/163430965048"
+    },
+    {
+      "name": "Packaged install and starter, Linux",
+      "kind": "journey",
+      "command": "cargo run --locked -q -p xtask -- verify-local-release-install --version 0.10.0 (local-release-receipt.yml, linux)",
+      "exit_code": 0,
+      "executed_counts": {
+        "passed": 3,
+        "failed": 0,
+        "ignored": 0
+      },
+      "source_commit": "9ee0c2d88cba2488b2c358504a1f471d91cabb0c",
+      "timestamp_utc": "2026-12-30T17:13:45Z",
+      "artifact": "https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52798943050/job/163431138388"
+    },
+    {
+      "name": "Package-wide support commands",
+      "command": "xtask package-wide support proof, 30 rows (package-wide-proof.yml)",
+      "exit_code": 0,
+      "executed_counts": {
+        "passed": 12274,
+        "failed": 0,
+        "ignored": 10
+      },
+      "source_commit": "9ee0c2d88cba2488b2c358504a1f471d91cabb0c",
+      "timestamp_utc": "2026-12-30T17:24:33Z",
+      "artifact": "https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52798921737/job/163431064307"
+    },
+    {
+      "name": "Packaged install and starter, Windows",
+      "kind": "journey",
+      "command": "cargo run --locked -q -p xtask -- verify-local-release-install --version 0.10.0 (local-release-receipt.yml, windows)",
+      "exit_code": 0,
+      "executed_counts": {
+        "passed": 3,
+        "failed": 0,
+        "ignored": 0
+      },
+      "source_commit": "9ee0c2d88cba2488b2c358504a1f471d91cabb0c",
+      "timestamp_utc": "2026-12-30T17:21:50Z",
+      "artifact": "https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52798954064/job/163431171420"
+    },
+    {
+      "name": "Preserved 0.9.0 consumer upgrade, Linux",
+      "command": "preserved_consumer_upgrade (product-proof.yml, lane stable-with-upgrade)",
+      "exit_code": 0,
+      "executed_counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "source_commit": "9ee0c2d88cba2488b2c358504a1f471d91cabb0c",
+      "timestamp_utc": "2026-12-30T17:24:27Z",
+      "artifact": "https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52798933439/job/163431471000"
+    },
+    {
+      "name": "Preserved 0.9.0 consumer upgrade, Windows",
+      "command": "preserved_consumer_upgrade (product-proof.yml, lane stable-with-upgrade)",
+      "exit_code": 0,
+      "executed_counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "source_commit": "9ee0c2d88cba2488b2c358504a1f471d91cabb0c",
+      "timestamp_utc": "2026-12-30T17:21:49Z",
+      "artifact": "https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52798933439/job/163431470914"
+    },
+    {
+      "name": "Workspace tests, Windows",
+      "command": "windows.yml, eight jobs",
+      "exit_code": 0,
+      "executed_counts": {
+        "passed": 69237,
+        "failed": 0,
+        "ignored": 43
+      },
+      "source_commit": "9ee0c2d88cba2488b2c358504a1f471d91cabb0c",
+      "timestamp_utc": "2026-12-30T17:50:57Z",
+      "artifact": "https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52798913733"
+    }
+  ],
+  "receipt_files": [
+    "docs/release/receipts/9ee0c2d88cba2488b2c358504a1f471d91cabb0c/ci-supported.json",
+    "docs/release/receipts/9ee0c2d88cba2488b2c358504a1f471d91cabb0c/core-tests.json",
+    "docs/release/receipts/9ee0c2d88cba2488b2c358504a1f471d91cabb0c/package-linux.json",
+    "docs/release/receipts/9ee0c2d88cba2488b2c358504a1f471d91cabb0c/package-wide.json",
+    "docs/release/receipts/9ee0c2d88cba2488b2c358504a1f471d91cabb0c/package-windows.json",
+    "docs/release/receipts/9ee0c2d88cba2488b2c358504a1f471d91cabb0c/upgrade-linux.json",
+    "docs/release/receipts/9ee0c2d88cba2488b2c358504a1f471d91cabb0c/upgrade-windows.json",
+    "docs/release/receipts/9ee0c2d88cba2488b2c358504a1f471d91cabb0c/windows.json"
+  ],
   "non_claims": [
     "This packet does not authorize promotion or publication; #325 still owns authorization.",
     "#853 is not complete; this packet claims a usable-core candidate only.",
     "Roadmap/gate counts were not recomputed from the live GitHub issue graph; see roadmap_counts (uncomputed).",
     "No crates.io publication, tag, or signing is claimed by this packet.",
-    "journey (local-registry package-first install): no durable receipt attached"
+    "journey (local-registry package-first install): a receipt is attached, but this packet does not verify full package/install provenance (#1065) or same-candidate Linux and Windows qualification (#880)",
+    "Remote journey links are references only. Their contents and digests were not verified offline."
   ],
   "roadmap_counts": {
     "status": "uncomputed"
