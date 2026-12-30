@@ -908,6 +908,7 @@ fn parse_document_with_true_glr_runtime(
         parse_table,
         &parse_table.grammar,
         dispatch,
+        crate::glr_streaming_runtime::Ambiguities::Summarize,
     ) {
         Ok(parsed) => parsed,
         Err(failure) => {
@@ -1941,6 +1942,7 @@ fn parse_with_true_glr_runtime<T: Extract<T>>(
         parse_table,
         &parse_table.grammar,
         dispatch,
+        crate::glr_streaming_runtime::Ambiguities::Skip,
     )
     .map_err(|failure| vec![failure.error])?;
     let source = input.as_bytes();

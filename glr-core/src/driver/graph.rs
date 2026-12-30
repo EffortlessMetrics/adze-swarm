@@ -20,6 +20,12 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::{SmallVec, smallvec};
 use std::collections::{HashMap, HashSet};
 
+#[cfg(test)]
+thread_local! {
+    /// Links that [`StackGraph::paths`] has looked at on this thread.
+    pub(super) static PATH_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Forest node IDs in source order.
 pub(super) type Children = SmallVec<[usize; 4]>;
 
@@ -92,6 +98,9 @@ pub(super) struct Closure {
     /// An empty reduction stacked one vertex of this closure on another.
     /// Only then can a new link extend the paths of some other vertex.
     nested: bool,
+    /// Links from one vertex of this closure to another, by upper vertex, in
+    /// the order the vertex holds them. Only these lead to a later link.
+    inner: FxHashMap<usize, SmallVec<[usize; 2]>>,
     /// Derivations of a node, once `nested` makes a repeat possible.
     known: FxHashMap<usize, FxHashSet<(Option<RuleId>, Children)>>,
     /// Children of a node, built in this closure, that cover its whole span.
@@ -113,6 +122,24 @@ impl Closure {
 
     pub(super) fn is_nested(&self) -> bool {
         self.nested
+    }
+
+    /// The first link of `vertex` at or after `cursor` that is `required` or
+    /// stays inside this closure.
+    ///
+    /// Below the closure's vertices the required link can no longer occur, so
+    /// a path that has yet to take it need not try the vertex's other links.
+    /// An ambiguous vertex can hold one for each earlier token.
+    fn link_toward(&self, vertex: usize, cursor: usize, required: (usize, usize)) -> Option<usize> {
+        let inner = self.inner.get(&vertex).and_then(|links| {
+            let from = links.partition_point(|&link| link < cursor);
+            links.get(from).copied()
+        });
+        let own = (required.0 == vertex && required.1 >= cursor).then_some(required.1);
+        match (inner, own) {
+            (Some(inner), Some(own)) => Some(inner.min(own)),
+            (inner, own) => inner.or(own),
+        }
     }
 
     /// Vertices from this ID on were added by the closure.
@@ -260,6 +287,7 @@ impl StackGraph {
             vertices: FxHashMap::default(),
             nodes: FxHashMap::default(),
             nested: false,
+            inner: FxHashMap::default(),
             known: FxHashMap::default(),
             nested_in: FxHashMap::default(),
         }
@@ -294,6 +322,8 @@ impl StackGraph {
         // How often the path so far takes the required link.
         let mut uses = 0usize;
         while let Some(frame) = frames.last_mut() {
+            #[cfg(test)]
+            PATH_STEPS.set(PATH_STEPS.get() + 1);
             let (at, cursor) = *frame;
             let here = self.vertex(at)?;
             let complete = remaining == 0 && !here.skipped;
@@ -310,16 +340,15 @@ impl StackGraph {
                     available: labels.len(),
                 });
             }
-            // Below this closure's vertices the link can no longer occur.
             let next = match required {
                 _ if complete => None,
                 _ if only(at).is_some_and(|link| link != cursor) => None,
-                Some(_) if uses == 0 && at < closure.first_vertex => None,
+                Some(required) if uses == 0 => closure.link_toward(at, cursor, required),
                 _ => Some(cursor),
             };
-            if let Some(link) = next.and_then(|index| here.links.get(index)) {
-                uses += usize::from(required == Some((at, cursor)));
-                frame.1 += 1;
+            if let Some((index, link)) = next.and_then(|at| Some((at, here.links.get(at)?))) {
+                uses += usize::from(required == Some((at, index)));
+                frame.1 = index + 1;
                 labels.push(link.node);
                 remaining -= usize::from(!here.skipped);
                 frames.push(start(link.to));
@@ -397,9 +426,7 @@ impl StackGraph {
             }
             return Ok(Reduced::SameStacks);
         }
-        if below >= closure.first_vertex {
-            closure.nested = true;
-        }
+        closure.nested |= below >= closure.first_vertex;
 
         let id = push_node(forest, lhs, span, children.to_vec());
         // Nothing contains a new node yet, so its children need no walk.
@@ -410,6 +437,9 @@ impl StackGraph {
         reductions.record(id, rule);
         closure.nodes.insert(key, id);
         let links = &mut self.vertex_mut(vertex)?.links;
+        if below >= closure.first_vertex {
+            closure.inner.entry(vertex).or_default().push(links.len());
+        }
         links.push(Link {
             to: below,
             node: id,

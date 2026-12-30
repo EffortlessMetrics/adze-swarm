@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- With the `glr` feature, ambiguous input takes less time and memory. The time
+  for nested optional parts, such as `if` with an optional `else` and no
+  precedence, grew with the cube of the nesting depth and now grows with its
+  square. `parse()` no longer lists alternative trees that it does not return.
+  Trees, ambiguity summaries, errors and limits are unchanged (#879).
+
 ## [0.10.0] - In development
 
 Changes for 0.10.0 include streaming GLR parsing, fallible token conversion,

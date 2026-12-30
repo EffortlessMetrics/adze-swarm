@@ -77,9 +77,9 @@ at least with the square of the nesting depth:
 
 | Nested `if … else` | Time | Peak memory |
 | ---: | ---: | ---: |
-| 1,000 levels | 2.3 s | 390 MB |
-| 2,000 levels | 12 s | 1.5 GB |
-| 4,000 levels | refused after 26 s | 2.5 GB |
+| 500 levels | 0.8 s | 190 MB |
+| 1,000 levels | 4.9 s | 730 MB |
+| 2,000 levels | refused after 11 s | 1.2 GB |
 
 These are single optimized runs on one Linux machine, so read them as orders
 of magnitude. The refusal is the [limit on shared links](parser-engine-ownership.md),

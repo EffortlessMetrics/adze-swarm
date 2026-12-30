@@ -1,0 +1,35 @@
+schema_version = "2.0"
+id = "adze.slice.879.ambiguous-parse-cost.v1"
+generation = 1
+source_issue = "issue:879"
+design_reference = "ADZE-SPEC-0012#streaming-glr"
+change_class = "behavior_change"
+claim_boundary = "Reduce the time and memory of ambiguous input in the streaming GLR route. The search for paths over a new stack link skips links that cannot lead to it. The forest view keeps only what it reports. Selection compares a node's trees once unless an alias is involved, and typed parsing skips the ambiguity summary that it discards. Trees, node order, summaries, errors and limits are unchanged."
+non_goals = ["No change to lexical commitment, recovery, conflict resolution, generated tables, the bounds on retained ambiguity, public API or support tiers."]
+return_conditions = ["Repeat the step count test and compare path results with a full search after changing path search, closure links or empty reductions."]
+owned_seams = [
+    ".allow/spec-system/slices/adze-879-ambiguous-parse-cost-v1.toml",
+]
+shared_seams = [
+    "glr-core/src/driver.rs",
+    "glr-core/src/driver/graph.rs",
+    "glr-core/src/driver/tests.rs",
+    "runtime/src/__private.rs",
+    "runtime/src/glr_streaming_runtime.rs",
+    "runtime/src/glr_streaming_runtime/fixed_tokens.rs",
+    "runtime/src/glr_streaming_runtime/packed.rs",
+]
+forbidden_seams = ["ir", "macro", "tablegen", "tool/src", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#streaming-glr"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
