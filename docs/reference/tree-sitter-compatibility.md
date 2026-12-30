@@ -284,7 +284,8 @@ A parser built from a `grammar.js` or `grammar.json` breaks ties as
 Tree-sitter does, because its authors tested against that choice. In C, for
 example, `(a)(b)` is a call and not a cast. The selection reason is
 `TreeSitterOrder`. To find that choice, Adze repeats the order in which
-Tree-sitter's parser handles its stacks, with the same limits.
+Tree-sitter's parser handles its stacks, with the same limits. After error
+recovery, or if that takes too many steps, Adze's own order decides.
 
 The highest total score still wins first. Tree-sitter can lose that reading,
 because it follows at most 6 stacks and stores 8 ways down from one stack

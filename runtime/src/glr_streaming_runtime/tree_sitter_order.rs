@@ -12,11 +12,12 @@
 //! the preference. The comments name the functions of Tree-sitter's
 //! `parser.c` and `stack.c` that each step follows.
 
-use super::{SkippedExtras, fields_for_production};
+use super::{ERROR_SYMBOL, SkippedExtras, fields_for_production};
 use crate::pure_parser::TSLanguage;
 use adze_glr_core::{Action, Forest, ParseTable};
 use adze_ir::{RuleId, StateId, SymbolId};
 use smallvec::{SmallVec, smallvec};
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -31,6 +32,10 @@ const MAX_LINKS: usize = 8;
 const MAX_PATHS: usize = 64;
 /// Subtrees per token before the replay gives up.
 const MAX_TREES_PER_TOKEN: usize = 1 << 10;
+/// Steps per token before the replay gives up. Stacks and trees share parts,
+/// so a walk over them can meet the same part again and again. Tokens without
+/// text can even make stacks that lead back to themselves.
+const MAX_STEPS_PER_TOKEN: usize = 1 << 12;
 
 /// Symbol and byte span of a forest node.
 pub(super) type NodeKey = (u32, u32, u32);
@@ -65,7 +70,7 @@ impl<'a> TreeSitterOrder<'a> {
         primary_states: &'a [u16],
         extras: &SkippedExtras,
     ) -> Option<Self> {
-        let tokens = Tokens::new(forest, root, table, extras);
+        let tokens = Tokens::new(forest, root, table, extras)?;
         let mut replay = Replay::new(table, primary_states, tokens);
         let tree = replay.run()?;
         let nodes = replay.nodes_below(tree)?;
@@ -137,7 +142,9 @@ struct Tokens {
 }
 
 impl Tokens {
-    fn new(forest: &Forest, root: u32, table: &ParseTable, extras: &SkippedExtras) -> Self {
+    /// `None` after error recovery, which Tree-sitter does in its own way. The
+    /// tokens that recovery inserts have no text and could be read for ever.
+    fn new(forest: &Forest, root: u32, table: &ParseTable, extras: &SkippedExtras) -> Option<Self> {
         let view = forest.view();
         let whole = view.span(root);
         let mut tokens = Self {
@@ -150,6 +157,10 @@ impl Tokens {
         let mut seen = HashSet::from([root]);
         let mut pending = vec![root];
         while let Some(id) = pending.pop() {
+            let recovery = view.error_meta(id);
+            if recovery.is_error || recovery.missing || view.kind(id) == u32::from(ERROR_SYMBOL.0) {
+                return None;
+            }
             if forest.reduction_rule(id).is_none() {
                 let (symbol, start, end) = node_key(forest, id);
                 let extra = false;
@@ -205,7 +216,7 @@ impl Tokens {
         for starts in tokens.after.values_mut() {
             starts.sort_unstable();
         }
-        tokens
+        Some(tokens)
     }
 
     fn add(&mut self, start: u32, token: Token) {
@@ -341,6 +352,8 @@ struct Replay<'a> {
     nodes: Vec<Node>,
     stacks: Vec<Stack>,
     finished: Option<usize>,
+    /// Steps left before the replay gives up.
+    steps: Cell<usize>,
 }
 
 impl<'a> Replay<'a> {
@@ -350,6 +363,7 @@ impl<'a> Replay<'a> {
             let next = places.len();
             places.entry(rule.lhs).or_insert(next);
         }
+        let steps = MAX_STEPS_PER_TOKEN.saturating_mul(tokens.count.saturating_add(1));
         Self {
             table,
             states: States::new(table, primary_states),
@@ -367,7 +381,14 @@ impl<'a> Replay<'a> {
                 ended: false,
             }],
             finished: None,
+            steps: Cell::new(steps),
         }
+    }
+
+    /// Count work whose amount the input does not limit.
+    fn spend(&self, steps: usize) -> Option<()> {
+        self.steps.set(self.steps.get().checked_sub(steps)?);
+        Some(())
     }
 
     /// `ts_parser_parse`.
@@ -377,6 +398,7 @@ impl<'a> Replay<'a> {
         while !self.stacks.is_empty() {
             let mut index = 0;
             while let Some(&stack) = self.stacks.get(index) {
+                self.spend(1)?;
                 if !stack.ended {
                     self.advance(index)?;
                     if self.trees.len() > limit {
@@ -568,7 +590,10 @@ impl<'a> Replay<'a> {
             let mut index = 0;
             let mut before = paths.len();
             while index < before {
-                let (base, count, _) = *paths.get(index)?;
+                let (base, count, ref path) = *paths.get(index)?;
+                // Another way down copies the path.
+                let size = path.len() + 1;
+                self.spend(size)?;
                 let links = &self.nodes.get(base)?.links;
                 let done = length.map_or(links.is_empty(), |length| count == length);
                 let Some((first, others)) = links.split_first().filter(|_| !done) else {
@@ -587,6 +612,7 @@ impl<'a> Replay<'a> {
                     if paths.len() >= MAX_PATHS {
                         break;
                     }
+                    self.spend(size)?;
                     let mut path = paths.get(index)?.clone();
                     self.follow(&mut path, *link);
                     paths.push(path);
@@ -613,6 +639,7 @@ impl<'a> Replay<'a> {
         // `ts_subtree_compare`.
         let mut pending = vec![(known, other)];
         while let Some((left, right)) = pending.pop() {
+            self.spend(1)?;
             if left == right {
                 continue;
             }
@@ -684,12 +711,14 @@ impl<'a> Replay<'a> {
         };
         pending.extend(links(&self.nodes, into, from)?);
         'links: while let Some((into, link)) = pending.pop() {
+            self.spend(1)?;
             if link.below == into {
                 continue;
             }
             let under = self.nodes.get(link.below)?.score;
             let score = under.saturating_add(self.trees.get(link.tree)?.score);
             for index in 0..self.nodes.get(into)?.links.len() {
+                self.spend(1)?;
                 let known = *self.nodes.get(into)?.links.get(index)?;
                 if !self.alike(known.tree, link.tree)? {
                     continue;
@@ -753,6 +782,7 @@ impl<'a> Replay<'a> {
         let mut nodes = HashMap::new();
         let mut pending = vec![root];
         while let Some(tree) = pending.pop() {
+            self.spend(1)?;
             let tree = self.trees.get(tree)?;
             let Some(rule) = tree.rule.filter(|_| !tree.children.is_empty()) else {
                 continue;
@@ -767,5 +797,53 @@ impl<'a> Replay<'a> {
             nodes.insert(tree.key, (rule, children));
         }
         Some(nodes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two stack nodes at one place, each on top of the other.
+    fn circular<'a>(table: &'a ParseTable) -> Replay<'a> {
+        let tokens = Tokens {
+            at: HashMap::new(),
+            after: HashMap::new(),
+            count: 1,
+            end: 0,
+        };
+        let mut replay = Replay::new(table, &[], tokens);
+        let leaf = || Tree {
+            key: (1, 0, 0),
+            rule: None,
+            extra: false,
+            children: SmallVec::new(),
+            score: 0,
+        };
+        let trees = [replay.add(leaf()), replay.add(leaf())];
+        let node = |below, tree| Node {
+            state: StateId(0),
+            end: 0,
+            score: 0,
+            links: smallvec![Link { below, tree }],
+        };
+        replay.nodes = vec![
+            node(1, trees[0]),
+            node(0, trees[0]),
+            node(3, trees[1]),
+            node(2, trees[1]),
+        ];
+        replay
+    }
+
+    #[test]
+    fn a_walk_without_an_end_gives_up() {
+        let table = ParseTable::default();
+        // Every step finds two more nodes to join.
+        assert!(circular(&table).add_links(0, 2).is_none());
+        // There is no way to the bottom.
+        assert!(circular(&table).pop(0, None).is_none());
+        // A path of a set length ends.
+        assert!(circular(&table).pop(0, Some(5)).is_some());
     }
 }

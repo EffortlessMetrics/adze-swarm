@@ -4,7 +4,7 @@ use adze_ir::{
     Associativity, FieldId, Grammar, PrecedenceKind, ProductionId, Rule, Symbol, SymbolId, Token,
     TokenPattern,
 };
-use adze_tool::pure_rust_builder::build_parser_from_grammar_js;
+use adze_tool::pure_rust_builder::{build_parser_from_grammar_js, build_parser_from_grammar_json};
 use grammars::{IMPORTED, SPECS, Spec};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -87,6 +87,15 @@ fn main() {
         )
         .unwrap();
     }
+    let path = out.join("recovered.json");
+    std::fs::write(&path, recovered().to_string()).unwrap();
+    let options = adze_tool::BuildOptions {
+        out_dir: out.to_str().unwrap().to_owned(),
+        ..Default::default()
+    };
+    let parser = build_parser_from_grammar_json(&path, options).unwrap();
+    let path = parser.parser_path;
+    writeln!(modules, "pub mod recovered {{ include!({path:?}); }}").unwrap();
     compiler.compile("ambiguous_reference");
     std::fs::write(
         out.join("parsers.rs"),
@@ -97,6 +106,35 @@ fn main() {
         ),
     )
     .unwrap();
+}
+
+/// For `0999 ab`, recovery inserts tokens without text at the end of the input.
+fn recovered() -> Value {
+    let text = |value: &str| json!({ "type": "STRING", "value": value });
+    let number = json!({ "type": "PATTERN", "value": "[0-9]+" });
+    let rule = |name: &str| json!({ "type": "SYMBOL", "name": name });
+    let seq = |members: Value| json!({ "type": "SEQ", "members": members });
+    let choice = |members: Value| json!({ "type": "CHOICE", "members": members });
+    let some = |content: Value| json!({ "type": "REPEAT1", "content": content });
+    let immediate = |content: Value| json!({ "type": "IMMEDIATE_TOKEN", "content": content });
+    let list = choice(json!([number.clone(), text("if"), rule("_item")]));
+    let rules = json!({
+        "source": choice(json!([seq(json!([rule("_list"), rule("_item")])), { "type": "BLANK" }])),
+        "_list": { "type": "PREC_DYNAMIC", "value": 2, "content": list },
+        "_item": seq(json!([
+            choice(json!([
+                choice(json!([text("("), immediate(number), text("b")])),
+                some(rule("_list")),
+            ])),
+            text("ab"),
+        ])),
+    });
+    json!({
+        "name": "recovered", "rules": rules,
+        "conflicts": [["source", "_item"], ["_item"]],
+        "extras": [{ "type": "PATTERN", "value": "\\s" }],
+        "precedences": [], "externals": [], "inline": [], "supertypes": [],
+    })
 }
 
 /// Write the grammar as an author of a Tree-sitter grammar would.
