@@ -16,9 +16,6 @@ Changes for the release after 0.10.0.
 
 - A build script that calls `build_parsers` prints the cause of a grammar error
   once. The panic that stops the build no longer repeats it (#1130).
-- `adze-tool` now requires `unicode-normalization` 0.1.2 or later. It accepted
-  0.1.0 and 0.1.1, which lack a function it calls, so a project whose lockfile
-  held one of them could not build.
 
 ## [0.10.0] - In development
 
@@ -630,6 +627,9 @@ for publication and install verification.
   the `Cargo.toml` lines that select it.
 - The [mini-language example](./examples/comprehensive/README.md) builds
   from the checkout and parses its sample program.
+- `adze-tool` now requires `unicode-normalization` 0.1.2 or later. It accepted
+  0.1.0 and 0.1.1, which lack a function it calls, so a project whose lockfile
+  held one of them could not build.
 
 ### Known limitations
 - `GrammarJsConverter` and `build_parser_from_json` reject `ALIAS`. They keep dynamic precedence (`PREC_DYNAMIC`) on a whole rule and on members of a nested choice, and drop it elsewhere (#1076). `build_parser_from_grammar_js` supports both.
