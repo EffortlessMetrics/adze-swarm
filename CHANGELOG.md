@@ -341,6 +341,8 @@ for publication and install verification.
 - `adze check` refuses repeated or conflicting `#[adze::leaf]` parameters,
   `#[adze::skip]` without a value and generic grammar types. It used to call them
   valid, and `cargo build` failed (#1130).
+- Two `#[adze::skip]` attributes on one field are refused at the second one. The
+  field used to take the value of the first without an error (#1130).
 - Queries find every element of a repetition. Before, `(array (number) @n)`
   could stop at the first element. Queries and the Tree-sitter-shaped view
   (`ts_compat`) leave out hidden rules such as repetition helpers, supertypes

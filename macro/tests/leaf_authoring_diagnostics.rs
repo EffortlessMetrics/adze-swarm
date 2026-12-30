@@ -107,6 +107,19 @@ fn test_authoring_duplicate_leaf_attribute_is_not_first_wins() {
 }
 
 #[test]
+fn test_authoring_duplicate_skip_attribute_is_not_first_wins() {
+    // The second value can be valid, equal to the first or malformed.
+    for second in ["(13)", "(7)", "(,)", ""] {
+        let source = numeric_field(&format!("#[adze::skip(7)]\n        #[adze::skip{second}]"));
+        let error = error_on_line(&source, 6);
+        assert!(
+            error.to_string().contains("duplicate `#[adze::skip]`"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn test_authoring_valid_conversion_forms_still_expand() {
     let fallible = numeric_field(
         r##"#[adze::leaf(pattern = "[0-9]+", try_transform = |s| s.parse::<u16>())]"##,

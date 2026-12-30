@@ -1113,7 +1113,7 @@ fn check_container_inner_type(mut ty: &Type) -> ToolResult<()> {
 
 /// Refuse `#[adze::r#leaf]`, `#[::adze::leaf]` and the like. Attributes are
 /// matched by their plain spelling, so the others would be ignored.
-fn check_attribute_spelling(attrs: &[Attribute]) -> ToolResult<()> {
+fn check_attribute_spelling<'a>(attrs: impl IntoIterator<Item = &'a Attribute>) -> syn::Result<()> {
     for attr in attrs {
         let segments = &attr.path().segments;
         if segments.len() != 2
@@ -1127,8 +1127,7 @@ fn check_attribute_spelling(attrs: &[Attribute]) -> ToolResult<()> {
             return Err(syn::Error::new_spanned(
                 colons,
                 "remove the leading `::`. Write this attribute as `#[adze::...]`",
-            )
-            .into());
+            ));
         }
         if let Some(raw) = segments
             .iter()
@@ -1138,8 +1137,7 @@ fn check_attribute_spelling(attrs: &[Attribute]) -> ToolResult<()> {
             return Err(syn::Error::new(
                 raw.ident.span(),
                 format!("write `{plain}` instead of `r#{plain}` in this attribute"),
-            )
-            .into());
+            ));
         }
     }
     Ok(())

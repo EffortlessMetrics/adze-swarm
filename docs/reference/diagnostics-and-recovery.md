@@ -57,6 +57,7 @@ declaration, with a one-based line and character column:
 | `#[adze::leef(...)]` | The attribute is unknown. A name within two edits of a known one is suggested. |
 | A leaf that sets a parameter twice, sets both `transform` and `try_transform`, or is declared twice for one token | Which one to keep or combine. |
 | `#[adze::skip]` without exactly one value | It needs the value for the field, as in `#[adze::skip(false)]`. |
+| Two `#[adze::skip]` attributes on one field, also when one is written as `::adze::skip` or `r#skip` | The second one is a duplicate, or the spelling to change. |
 | A grammar type with generic parameters or lifetimes | Use concrete types. A parameter with a default is accepted. |
 | `#[adze::repeat(nonempty = true)]` or `non_empty = 1` | The only setting is `non_empty`, and it takes `true` or `false`. |
 | `#[adze::delimited(",")]` | The separator must be a field, such as `#[adze::delimited(#[adze::leaf(text = ",")] ())]`. |
