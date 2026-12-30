@@ -61,6 +61,10 @@ Enum variants will be inlined directly into CHOICE members by default, eliminati
 5. **Not a sole list or optional of tokens** (added for #864): a tuple variant
    whose only field is a list or optional field of tokens, such as
    `Words(Vec<String>)`, keeps its named rule. No label or token names it.
+6. **Not a sole list with a separator rule** (added for #864): a variant whose
+   only field is a named list keeps its named rule if the separator is a type
+   of its own, such as `#[adze::delimited(Comma)]`, or optional. The parser
+   labels only a list whose separator is one token.
 
 ### New Attribute: `#[adze::no_inline]`
 
