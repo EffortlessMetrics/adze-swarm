@@ -89,6 +89,7 @@ fn main() {
     import(Path::new("scanned.js"), &out);
     import(Path::new("readings/grammar.js"), &out);
     import(Path::new("marks/grammar.js"), &out);
+    import(Path::new("lines/grammar.js"), &out);
     import(Path::new("stacks.js"), &out);
     for (name, path) in [
         ("keywords", "keywords.js"),
@@ -101,6 +102,7 @@ fn main() {
         ("wrapped", "wrapped.js"),
         ("readings", "readings/grammar.js"),
         ("marks", "marks/grammar.js"),
+        ("lines", "lines/grammar.js"),
         ("stacks", "stacks.js"),
     ] {
         let source = read(path);

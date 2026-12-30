@@ -390,7 +390,11 @@ comparison for JSON and for grammars that combine the features below. Add
   adze the outer comment ends there.
 - A named token that can match nothing has a node also when it is empty.
 - The external scanner is not called again after text that a pattern in `extras`
-  matched, such as whitespace. It is called again after a named comment.
+  matched, such as whitespace. It is called again after a named comment, and
+  after a pattern that a rule also requires, such as Elixir's line break.
+- A `'\0'` in a rule also matches the end of the input and leaves an empty node,
+  so the last statement of a Go file needs no line break. `tree-sitter generate`
+  supports this only for some lexer states.
 - `build_parser_from_grammar_json` builds the same parser from the
   `grammar.json` that `tree-sitter generate` writes.
 - A newline written as the string `'\n'` ends at the first line break. The

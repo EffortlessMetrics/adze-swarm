@@ -586,6 +586,7 @@ impl<'a> RootTrees<'a> {
                             subtree,
                             field_id: FIELD_NONE,
                             alias: EdgeAlias::Resolved(None),
+                            is_extra: false,
                         };
                     }
                     let child_index = slot;
@@ -613,6 +614,7 @@ impl<'a> RootTrees<'a> {
                         subtree,
                         field_id,
                         alias: EdgeAlias::Resolved(alias),
+                        is_extra: false,
                     }
                 })
                 .collect()

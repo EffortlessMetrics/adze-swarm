@@ -33,6 +33,11 @@ pub struct ChildEdge {
     /// The selected parent reduction determines the display identity.
     #[cfg(all(feature = "glr", feature = "pure-rust"))]
     pub(crate) alias: EdgeAlias,
+
+    /// The parser skipped this child, such as a comment. Its symbol alone does
+    /// not tell, because a rule can also stand where the grammar expects it.
+    #[cfg(all(feature = "glr", feature = "pure-rust"))]
+    pub(crate) is_extra: bool,
 }
 
 /// Hand-built subtrees lack a reduction. An explicitly unaliased slot
@@ -58,6 +63,8 @@ impl ChildEdge {
             field_id,
             #[cfg(all(feature = "glr", feature = "pure-rust"))]
             alias: EdgeAlias::Unresolved,
+            #[cfg(all(feature = "glr", feature = "pure-rust"))]
+            is_extra: false,
         }
     }
 

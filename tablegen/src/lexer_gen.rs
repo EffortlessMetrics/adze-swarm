@@ -731,7 +731,8 @@ fn build_mode_candidates(
 }
 
 /// Rank the keywords of an imported grammar like its word token, and give
-/// those that are patterns the boundary of a text.
+/// those that are patterns the boundary of a text. A word that is not a keyword
+/// has none: Vim's option `t_Co` is `t_` and a name.
 fn mark_keywords(
     grammar: &Grammar,
     symbol_to_index: &BTreeMap<SymbolId, usize>,
@@ -762,6 +763,8 @@ fn mark_keywords(
             candidate.metadata.lexical_priority = rank;
             if selected.contains(&id) {
                 candidate.text_len = keywords.longest(id).or(candidate.text_len);
+            } else if keywords.is_candidate(id) {
+                candidate.text_len = None;
             }
         }
     }

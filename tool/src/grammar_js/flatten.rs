@@ -91,6 +91,9 @@ struct Lowering<'a> {
     nullable: IndexSet<SymbolId>,
     /// The rule that adds an empty node to such a token.
     emptiable: HashMap<SymbolId, SymbolId>,
+    /// The token for a NUL character, with the empty rule that replaces it at
+    /// the end of the input.
+    nul: Option<(SymbolId, SymbolId)>,
     fields: IndexMap<String, FieldId>,
     repeats: HashMap<String, SymbolId>,
     pending: Vec<(SymbolId, JsRule)>,
@@ -220,6 +223,7 @@ impl<'a> Lowering<'a> {
             tokens: HashMap::new(),
             nullable: IndexSet::new(),
             emptiable: HashMap::new(),
+            nul: None,
             fields: IndexMap::new(),
             repeats: HashMap::new(),
             pending: Vec::new(),
@@ -409,6 +413,9 @@ impl Lowering<'_> {
         self.tokens.insert(key, id);
         if nullable {
             self.nullable.insert(id);
+        }
+        if matches!(body, JsRule::String { value } if value == "\0") {
+            self.nul = Some((id, self.symbol()?));
         }
         Ok(id)
     }
@@ -753,6 +760,9 @@ impl Lowering<'_> {
     ) -> Result<Vec<Production>> {
         let id = match symbol {
             Symbol::Terminal(id) if self.nullable.contains(&id) => id,
+            Symbol::Terminal(id) if self.nul.is_some_and(|(token, _)| token == id) => {
+                return self.nul_or_end(symbol, name, context);
+            }
             _ => return Ok(vec![single(symbol, context)]),
         };
         let name = name.filter(|name| !name.starts_with('_'));
@@ -776,6 +786,34 @@ impl Lowering<'_> {
             }
         };
         Ok(vec![single(Symbol::NonTerminal(rule), context)])
+    }
+
+    /// Tree-sitter's lexer reads a NUL character at the end of the input too.
+    /// Go and Groovy end the last statement of a file this way.
+    fn nul_or_end(
+        &mut self,
+        symbol: Symbol,
+        name: Option<&str>,
+        context: &Annotations,
+    ) -> Result<Vec<Production>> {
+        let Some((_, end)) = self.nul else {
+            return Ok(vec![single(symbol, context)]);
+        };
+        if self.steps.ends.insert(end) {
+            let rule = self.free_name("_end")?;
+            self.grammar.rule_names.insert(end, rule.clone());
+            self.emit(end, &rule, vec![Production::default()])?;
+        }
+        let mut at_end = context.clone();
+        // The same node as for the character, which only a hidden name lacks.
+        if at_end.alias.is_none() && name.is_none_or(|name| !name.starts_with('_')) {
+            at_end.alias = Some(Alias {
+                name: name.unwrap_or("\0").to_owned(),
+                named: name.is_some(),
+            });
+        }
+        let end = single(Symbol::NonTerminal(end), &at_end);
+        Ok(vec![single(symbol, context), end])
     }
 
     /// Read the annotations written directly around one expression. They form
@@ -825,6 +863,16 @@ impl Lowering<'_> {
         Ok((found, rule))
     }
 
+    fn free_name(&self, base: &str) -> Result<String> {
+        (1..)
+            .map(|index| format!("{base}{index}"))
+            .find(|name| {
+                !self.source.rules.contains_key(name)
+                    && !self.grammar.rule_names.values().any(|used| used == name)
+            })
+            .context("no free name for a helper rule")
+    }
+
     fn repeat(&mut self, content: &JsRule, owner: &str) -> Result<Symbol> {
         let key = token_key(content)?;
         if let Some(&id) = self.repeats.get(&key) {
@@ -832,13 +880,7 @@ impl Lowering<'_> {
         }
         let id = self.symbol()?;
         let base = format!("_{}_repeat", owner.trim_start_matches('_'));
-        let name = (1..)
-            .map(|index| format!("{base}{index}"))
-            .find(|name| {
-                !self.source.rules.contains_key(name)
-                    && !self.grammar.rule_names.values().any(|used| used == name)
-            })
-            .context("no free name for a repetition")?;
+        let name = self.free_name(&base)?;
         self.grammar.rule_names.insert(id, name);
         self.repeats.insert(key, id);
         self.pending.push((id, content.clone()));
@@ -1056,10 +1098,8 @@ impl Lowering<'_> {
             if required.contains(&id)
                 && let Some(token) = self.grammar.tokens.get(&id).cloned()
             {
-                let metadata = match extra {
-                    JsRule::Symbol { .. } => self.grammar.lexical_metadata_for(id),
-                    _ => separator(),
-                };
+                // It stays a token, so a scanner is asked again after it.
+                let metadata = self.grammar.lexical_metadata_for(id);
                 id = self.symbol()?;
                 self.grammar.tokens.insert(id, token);
                 self.grammar.set_lexical_metadata(id, metadata);

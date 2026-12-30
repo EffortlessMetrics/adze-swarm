@@ -23,6 +23,7 @@ imported!(helpers, "/grammar_helpers/parser_helpers.rs");
 imported!(json, "/grammar_json/parser_json.rs");
 imported!(joined, "/grammar_joined/parser_joined.rs");
 imported!(keywords, "/grammar_keywords/parser_keywords.rs");
+imported!(lines, "/grammar_lines/parser_lines.rs");
 imported!(marks, "/grammar_marks/parser_marks.rs");
 imported!(overlap, "/grammar_overlap/parser_overlap.rs");
 imported!(readings, "/grammar_readings/parser_readings.rs");
@@ -44,6 +45,7 @@ unsafe extern "C" {
     fn tree_sitter_features() -> *const ();
     fn tree_sitter_keywords() -> *const ();
     fn tree_sitter_helpers() -> *const ();
+    fn tree_sitter_lines() -> *const ();
     fn tree_sitter_marks() -> *const ();
     fn tree_sitter_overlap() -> *const ();
     fn tree_sitter_readings() -> *const ();
@@ -66,12 +68,14 @@ fn describe(
     field: Option<&str>,
     kind: &str,
     named: bool,
+    extra: bool,
     range: std::ops::Range<usize>,
 ) -> String {
     let field = field.map(|name| format!("{name}: ")).unwrap_or_default();
     let quote = if named { "" } else { "'" };
+    let extra = if extra { " (extra)" } else { "" };
     format!(
-        "{}{field}{quote}{kind}{quote} {range:?}",
+        "{}{field}{quote}{kind}{quote} {range:?}{extra}",
         "  ".repeat(depth)
     )
 }
@@ -84,6 +88,7 @@ fn reference(language: LanguageFn, source: &str) -> Vec<String> {
             cursor.field_name(),
             node.kind(),
             node.is_named(),
+            node.is_extra(),
             node.byte_range(),
         ));
         if cursor.goto_first_child() {
@@ -119,6 +124,7 @@ fn imported(document: &AdzeDocument) -> Vec<String> {
                 field,
                 node.kind_name().unwrap(),
                 node.is_named(),
+                node.is_extra(),
                 node.byte_range(),
             ));
         }
@@ -149,7 +155,14 @@ fn compatible_named(root: adze::ts_compat::Node<'_>) -> Vec<String> {
     fn walk(node: adze::ts_compat::Node<'_>, depth: usize, out: &mut Vec<String>) {
         if depth == 0 || node.is_named() {
             let (field, range) = (node.field_name(), node.byte_range());
-            out.push(describe(depth, field, node.kind(), true, range));
+            out.push(describe(
+                depth,
+                field,
+                node.kind(),
+                true,
+                node.is_extra(),
+                range,
+            ));
         }
         for index in 0..node.child_count() {
             walk(node.child(index).unwrap(), depth + 1, out);
@@ -680,6 +693,52 @@ fn ties_follow_tree_sitter_beside_repeated_empty_tokens() {
     );
 }
 
+/// Tree-sitter's lexer reads a NUL character at the end of the input.
+#[test]
+fn a_nul_token_also_matches_the_end_of_the_input() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_lines) };
+    same!(
+        lines,
+        language,
+        "a = b",
+        "a = b\nc = d # last",
+        "a = b\0",
+        "a = b;c = d {}",
+        "a = b { c }",
+        "a = b\n{ c = d\n }",
+        "{ c = d; }\n",
+        "a = b kg;d = e %;",
+        "!",
+        "a = b; ! ",
+        "",
+    );
+    for bad in [
+        "a = b c = d",
+        "a =",
+        "{ a = b",
+        "{ a = b }",
+        "{} {}",
+        "! a = b",
+    ] {
+        let document = lines::parse_document(bad).unwrap();
+        assert!(!document.diagnostics().is_empty(), "{bad:?} must fail");
+    }
+}
+
+/// An extra that a rule also requires is a token, and the scanner goes on
+/// after it.
+#[test]
+fn a_scanner_is_asked_again_after_an_extra_that_is_a_token() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_lines) };
+    same!(
+        lines,
+        language,
+        "a = [\n:\"b\"]\n",
+        "a = [ :b,\n  :\"c\", # note\n\n :\"d\",\n\n:e\n];",
+        "a =\n\n :\"b\"",
+    );
+}
+
 /// Tree-sitter's lexer steps over a byte order mark at the start of the text.
 #[test]
 fn a_byte_order_mark_is_not_part_of_the_text() {
@@ -1055,6 +1114,7 @@ fn a_keyword_pattern_does_not_match_the_start_of_a_word() {
         "Select in IN IN;",
         "count no a; count noo b; count nob; count x1 b;",
         "mark all b; mark al all;",
+        "&x1; &t_Co; &t_x1; &x;",
     );
     let mut parser = tree_sitter::Parser::new();
     parser.set_language(&upstream.into()).unwrap();

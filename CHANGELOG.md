@@ -29,6 +29,15 @@ Changes for the release after 0.10.0.
 
 - A build script that calls `build_parsers` prints the cause of a grammar error
   once. The panic that stops the build no longer repeats it (#1130).
+- A comment that consists of several tokens, as in imported Rust, C# and PHP
+  grammars, is an extra in trees and documents: `is_extra()` returned false (#876).
+- Imported grammars accept a file whose last statement ends without a line
+  break where the grammar has `'\0'` for that, as those of Go and Groovy do (#876).
+- An imported external scanner is called again after an extra that a rule also
+  requires. Elixir grammars refused `:"name"` at the start of a line (#876).
+- In an imported grammar with a `word` token, a literal that Tree-sitter does not
+  treat as a keyword can be followed directly by a name. Vim grammars refused
+  `&t_Co`, and Common Lisp grammars some symbols behind `loop` (#876).
 
 ## [0.10.0] - In development
 

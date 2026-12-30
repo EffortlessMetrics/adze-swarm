@@ -13,6 +13,8 @@ pub(crate) struct SourceNode {
     pub(crate) symbol_id: SymbolId,
     pub(crate) alias_symbol_id: Option<SymbolId>,
     pub(crate) is_error: bool,
+    /// The parser skipped this node, whatever its symbol says.
+    pub(crate) is_extra: bool,
     pub(crate) bytes: Range<usize>,
     /// Position in [`SourceNodes::field_names`].
     pub(crate) field: Option<usize>,
@@ -25,6 +27,7 @@ impl SourceNode {
             symbol_id,
             alias_symbol_id: None,
             is_error,
+            is_extra: false,
             bytes,
             field: None,
             children: 0..0,
@@ -157,6 +160,15 @@ impl<'a> SourceNodes<'a> {
                 self.field_names.push(name);
                 self.field_names.len() - 1
             })
+    }
+
+    /// Mark the rows that the parser skipped. `extras` tells it for the last
+    /// rows, in preorder. Nodes that wrap the parser's tree come before them.
+    #[cfg(all(feature = "glr", feature = "pure-rust"))]
+    pub(crate) fn mark_extras(&mut self, extras: &[bool]) {
+        for (node, extra) in self.nodes.iter_mut().rev().zip(extras.iter().rev()) {
+            node.is_extra = *extra;
+        }
     }
 
     pub(super) fn set_field(&mut self, row: usize, field: usize) {

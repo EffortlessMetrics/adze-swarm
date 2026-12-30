@@ -124,6 +124,12 @@ impl Keywords {
         patterns.map(|(id, _)| id).collect()
     }
 
+    /// Whether a token matches only words, so that it is read as a keyword or
+    /// else can match the start of a longer word.
+    pub(super) fn is_candidate(&self, id: SymbolId) -> bool {
+        self.candidates.contains(&id)
+    }
+
     pub(super) fn word(&self) -> SymbolId {
         self.word
     }
