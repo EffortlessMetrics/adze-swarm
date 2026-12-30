@@ -96,6 +96,7 @@ SUITES = [
     ]),
     Suite("standalone", "external scanner example",
           [*STANDALONE, "--features", "external-scanner", "--example", "external_scanner"], [
+        "tests::cookbook_external_scanner_continues_after_a_syntax_error",
         "tests::cookbook_external_scanner_finds_nested_comments_and_their_ranges",
         "tests::cookbook_external_scanner_keeps_exact_ranges_on_one_long_line",
         "tests::cookbook_external_scanner_reports_an_unterminated_comment",
@@ -134,11 +135,11 @@ QUERY = Example("standalone", ["--quiet", *STANDALONE, "--features", "query", "-
 NO_MATCH = Example("standalone", [*QUERY.args, "--", "blueberry, red"], "0 matches\n")
 BAD_ROW = Example("standalone", [*QUERY.args, "--", "blue, @"], "",
                   "@; expected one of: identifier at 1:7 (bytes 6..7)\nblue, @\n      ^\n")
-SCANNER = Example("standalone", ["--quiet", *STANDALONE, "--features", "external-scanner",
-                                 "--example", "external_scanner"],
-                  "2..31 /* one /* two */ still one */\n34..45 /* three */\n2 comments\n")
+SCANNER = Example("standalone", ["--quiet", *STANDALONE, "--example", "external_scanner"],
+                  "words: a b\n2..31 /* one /* two */ still one */\n34..45 /* three */\n")
 UNTERMINATED = Example("standalone", [*SCANNER.args, "--", "ok /* open /* closed */"], "",
-                       "unterminated block comment at bytes 3..23\n")
+                       "/*; expected one of: end of input, identifier at 1:4 (bytes 3..5)\n"
+                       "ok /* open /* closed */\n   ^^\n")
 # The index prints a plan and times nothing. The guide quotes its heading.
 RECEIPT = Example("runtime", ["--quiet", "-p", "xtask", "--", "perf-receipt", "--profile", "product-smoke"], """\
 perf-receipt profile: product-smoke
