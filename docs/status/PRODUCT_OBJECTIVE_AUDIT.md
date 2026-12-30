@@ -37,7 +37,8 @@ of every element after the first, without an error
 candidate has not been chosen. It needs all of these runs again, and these are
 open for every candidate so far:
 
-- the byte comparison of the Linux and Windows receipt files;
+- the byte comparison of `receipt.json` with `journey-observations.json`, for the
+  Linux run and for the Windows run;
 - a performance baseline from a fixed machine ([#869](https://github.com/EffortlessMetrics/adze-swarm/issues/869));
 - the promotion packet ([#881](https://github.com/EffortlessMetrics/adze-swarm/issues/881)).
 

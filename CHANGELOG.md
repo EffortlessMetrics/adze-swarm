@@ -66,7 +66,8 @@ for publication and install verification.
 - **General regex tokens**: a leaf pattern with no specialized matcher, such
   as `-?\d+`, `[a-z]+(-[a-z]+)*` or `(?s)/\*.*?\*/`, now compiles to a byte
   automaton in the generated lexer and matches what the `regex` crate
-  matches at the cursor. Zero-width patterns, anchors, word boundaries and
+  matches at the cursor, except that `\d`, `\w` and `\s` match ASCII only.
+  Zero-width patterns, anchors, word boundaries and
   automata over 4,096 states are still refused during generation (#876).
 - `adze_tool::try_build_parsers` returns a build failure as an error, so a
   build script can end with `?`. `build_parsers` still panics (#985).
