@@ -15,6 +15,10 @@ All notable changes to this project will be documented in this file.
   (#876).
 - A named pattern rule accepts named groups such as `(?P<id>a)`, as an inline
   pattern already did (#876).
+- Checked queries on imported grammars no longer miss matches when a field
+  stands beside a one-element list, inside a hidden rule with other parts, or
+  names an aliased supertype. `_` and quoted text no longer match tokens that
+  Tree-sitter leaves out of the tree (#876).
 
 ## [0.10.0] - In development
 
