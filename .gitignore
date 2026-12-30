@@ -66,6 +66,9 @@ benchmarks/results/
 # Proptest regression files
 *.proptest-regressions
 
+# Heap profiler output of glr-core/tests/memory_automaton.rs
+dhat-heap.json
+
 # Coverage reports
 lcov.info
 coverage.json
