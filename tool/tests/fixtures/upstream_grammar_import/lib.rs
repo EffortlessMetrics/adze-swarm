@@ -645,8 +645,20 @@ fn stacks_can_read_one_text_as_different_tokens() {
         "[ a -b c ] < d ];",
         "a ] [ b;",
         "a -b c; [ a -b c ]; a -b ];",
+        "3 x x x -;",
+        "3 x x x x x x -;",
+        "% ~ ~ ~ -;",
+        "% ~ ~ ~ ~ -;",
+        "% ~ ~ = ~ ~ ~ -;",
+        "% ~ ~ ~ : ~ -;",
     );
-    for bad in ["[ a -b ];", "[ a b ];", "[ a -b c ] ];"] {
+    for bad in [
+        "3 x x -;",
+        "% ~ ~ -;",
+        "[ a -b ];",
+        "[ a b ];",
+        "[ a -b c ] ];",
+    ] {
         let document = stacks::parse_document(bad).unwrap();
         assert!(!document.diagnostics().is_empty(), "{bad:?} must fail");
     }

@@ -184,10 +184,12 @@ impl StepResolver<'_> {
             let places = rule.rhs.iter().enumerate();
             let mut places = places.filter(|(_, child)| **child == Symbol::NonTerminal(list));
             places.any(|(place, _)| {
+                let is_list = |child| rule.rhs.get(child) == Some(&Symbol::NonTerminal(list));
                 if place + 1 < rule.rhs.len() {
-                    // A second repetition is the choice in question.
-                    rule.rhs.get(place + 1) != Some(&Symbol::NonTerminal(list))
-                        && self.can_shift(rule, place + 1, lookahead)
+                    // The first of two repetitions is the choice in question.
+                    // After a second one, a third could need the element.
+                    let first = !place.checked_sub(1).is_some_and(is_list);
+                    !(first && is_list(place + 1)) && self.can_shift(rule, place + 1, lookahead)
                 } else {
                     let follow = self.first_follow.follow(rule.lhs);
                     follow.is_some_and(|follow| follow.contains(usize::from(lookahead.0)))

@@ -248,14 +248,15 @@ fn a_token_does_not_share_the_reduction_of_an_empty_alternative() {
 
 /// Choices on `b` where the marks `b` before and after an optional `=` form two
 /// repetitions. `last` ends the rule.
-fn choices_between_repetitions(last: &str, declared: bool) -> usize {
+fn choices_between_repetitions(last: &[&'static str], declared: bool) -> usize {
+    let after = |start: &[&'static str]| [start, last].concat();
     let builder = GrammarBuilder::new("repetitions")
         .token("k", "k")
         .token("b", "b")
         .token("equal", "=")
         .token("v", "v")
-        .rule("s", vec!["k", "marks", "equal", "marks", last])
-        .rule("s", vec!["k", "marks", "marks", last])
+        .rule("s", after(&["k", "marks", "equal", "marks"]))
+        .rule("s", after(&["k", "marks", "marks"]))
         .rule("marks", vec!["b"])
         .rule("marks", vec!["marks", "b"])
         .start("s");
@@ -277,11 +278,13 @@ fn choices_between_repetitions(last: &str, declared: bool) -> usize {
         .count()
 }
 
-/// Tree-sitter's first repetition takes every element that it can. Another
-/// rule, or a repetition that the author wrote out, keeps both readings.
+/// Tree-sitter's first repetition takes every element that it can. If the rule
+/// goes on with another element, or the author wrote the repetition out, both
+/// readings stay.
 #[test]
 fn a_repetition_does_not_start_again_beside_itself() {
-    assert_eq!(choices_between_repetitions("v", true), 0);
-    assert_ne!(choices_between_repetitions("v", false), 0);
-    assert_ne!(choices_between_repetitions("b", true), 0);
+    assert_eq!(choices_between_repetitions(&["v"], true), 0);
+    assert_ne!(choices_between_repetitions(&["v"], false), 0);
+    assert_ne!(choices_between_repetitions(&["b"], true), 0);
+    assert_ne!(choices_between_repetitions(&["marks", "v"], true), 0);
 }
