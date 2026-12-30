@@ -313,6 +313,10 @@ for publication and install verification.
 - With `glr`, `#[adze::prec_right]` keeps an optional or repeated ending with the
   inner rule, so the `else` in `if a then if b then c else d` belongs to the
   second `if` (#876).
+- With `glr`, an imported grammar whose scanner gives a token without text, such
+  as Bash, no longer needs gigabytes of memory for some valid files. The search
+  for Tree-sitter's order read that token again and again. A 243 KB `ltmain.sh`
+  took 5 GB and 8 seconds, and now takes 0.4 GB and under a second (#876).
 - A keyword written as a pattern no longer matches the start of a longer word:
   `INSERT` is not read as `IN` followed by `SERT`. In Rust grammars with
   `#[adze::word]` this covers patterns for any letter case, such as `(?i)in`. In

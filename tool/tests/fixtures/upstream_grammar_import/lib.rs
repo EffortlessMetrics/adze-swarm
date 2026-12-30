@@ -23,6 +23,7 @@ imported!(helpers, "/grammar_helpers/parser_helpers.rs");
 imported!(json, "/grammar_json/parser_json.rs");
 imported!(joined, "/grammar_joined/parser_joined.rs");
 imported!(keywords, "/grammar_keywords/parser_keywords.rs");
+imported!(marks, "/grammar_marks/parser_marks.rs");
 imported!(overlap, "/grammar_overlap/parser_overlap.rs");
 imported!(readings, "/grammar_readings/parser_readings.rs");
 imported!(renamed, "/grammar_renamed/parser_renamed.rs");
@@ -42,6 +43,7 @@ unsafe extern "C" {
     fn tree_sitter_features() -> *const ();
     fn tree_sitter_keywords() -> *const ();
     fn tree_sitter_helpers() -> *const ();
+    fn tree_sitter_marks() -> *const ();
     fn tree_sitter_overlap() -> *const ();
     fn tree_sitter_readings() -> *const ();
     fn tree_sitter_renamed() -> *const ();
@@ -625,6 +627,22 @@ fn a_scanner_token_does_not_decide_for_other_readings() {
         let document = readings::parse_document(bad).unwrap();
         assert!(!document.diagnostics().is_empty(), "{bad:?} must fail");
     }
+}
+
+/// The search for Tree-sitter's order takes each empty token once. It read the
+/// mark for ever before, until it had used up the memory for the whole input.
+#[test]
+fn ties_follow_tree_sitter_beside_repeated_empty_tokens() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_marks) };
+    same!(
+        marks,
+        language,
+        "a + b + c;",
+        "$a + b + c;",
+        "a + $b + c + d;",
+        "a + b + $c + d;",
+        "a; $b + c + d + e;",
+    );
 }
 
 /// Comments keep their place whoever reads them, also after an empty token.
