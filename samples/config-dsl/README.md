@@ -51,11 +51,11 @@ range still refers to the complete input.
 
 ## Compare a syntax check with a typed conversion
 
-With the matching `adze` executable on your PATH, run both commands from
-the repository root.
+Run both commands from the repository root. The first one builds the `adze`
+command from this checkout.
 
 ```sh
-adze parse samples/config-dsl/src/lib.rs samples/config-dsl/fixtures/overflow.policy --output document-json
+cargo run --quiet --locked -p adze-cli -- parse samples/config-dsl/src/lib.rs samples/config-dsl/fixtures/overflow.policy --output document-json
 cargo run --quiet --locked --manifest-path samples/config-dsl/Cargo.toml -- samples/config-dsl/fixtures/overflow.policy
 ```
 

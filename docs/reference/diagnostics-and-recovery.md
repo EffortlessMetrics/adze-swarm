@@ -54,6 +54,7 @@ declaration, with a one-based line and character column:
 
 | Mistake | What the error says |
 | --- | --- |
+| A missing comma, as in `#[adze::leaf(pattern = "a" transform = f)]` | A `,` was expected, at the first token after the gap. |
 | `#[adze::leef(...)]` | The attribute is unknown. A name within two edits of a known one is suggested. |
 | A leaf that sets a parameter twice, sets both `transform` and `try_transform`, or is declared twice for one token | Which one to keep or combine. |
 | `#[adze::skip]` without exactly one value | It needs the value for the field, as in `#[adze::skip(false)]`. |
@@ -125,6 +126,30 @@ as `mark` and all input is accepted.
 `build.rs` names the first such literal and counts the others. `adze check`
 lists them all. A literal that can still match somewhere in the grammar is not
 reported, so test a keyword in each place that allows it.
+
+### Equal patterns after an optional part
+
+Changing the order is not enough when the later field is required:
+
+```rust,ignore
+pub struct List {
+    pub items: Vec<Item>,
+    #[adze::leaf(pattern = "[ef]")]
+    pub last: (),
+}
+
+pub struct Item(#[adze::leaf(pattern = "[ef]")] ());
+```
+
+In `ef`, `e` is an item and `f` is `last`, but both leaves match both letters
+and the lexer always returns the same one. Use one leaf type for both, with
+`pub last: Item`, and enable the `glr` feature. The parser then has one token
+and tries both readings. Without `glr`, one shared type does not help here,
+because the parser would have to know that no other item follows.
+
+Sharing a type can change the value of input that has two valid readings. With
+`Option<Item>` followed by `Option<Item>`, `glr` reads a single `e` as the
+second field, and the default parser reads it as the first.
 
 ## Lexer errors during generation
 

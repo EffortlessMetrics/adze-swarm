@@ -22,7 +22,8 @@ fn parse_with(
     let mut grammar = builder.start("S").build();
     let ff = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
     let table = build_lr1_automaton(&grammar, &ff).unwrap();
-    let tokens = input.char_indices().map(|(at, letter)| {
+    let letters = input.char_indices().filter(|(_, letter)| *letter != ' ');
+    let tokens = letters.map(|(at, letter)| {
         let symbol = grammar.find_symbol_by_name(&letter.to_string()).unwrap();
         (u32::from(symbol.0), at as u32, at as u32 + 1)
     });
@@ -61,6 +62,32 @@ fn a_long_right_recursive_list_takes_linear_time() {
     let (result, _) = parse(builder, &"z".repeat(60_000), 0);
     let forest = result.unwrap();
     assert_eq!(forest.view().span(forest.view().roots()[0]).end, 60_000);
+}
+
+// Every `e` can belong to any open `i`, so the forest grows with the square of
+// the depth. An empty `T` starts after the space and a full one ends before it,
+// so links with two spans join a state one by one. Each of them once made the
+// driver look at all earlier links of that state again.
+#[test]
+fn nested_optional_parts_take_quadratic_time() {
+    let steps = |depth: usize| {
+        let builder = GrammarBuilder::new("dangling_else")
+            .token("i", "i")
+            .token("e", "e")
+            .token("x", "x")
+            .rule("S", vec!["i", "S", "T"])
+            .rule("S", vec!["x"])
+            .rule("T", vec!["e", "S"])
+            .rule("T", vec![]);
+        let input = format!("{}x{}", "i".repeat(depth), " e x".repeat(depth / 2));
+        graph::PATH_STEPS.set(0);
+        let (result, _) = parse(builder, &input, Driver::MAX_SHARED_LINKS);
+        assert!(result.unwrap().is_packed());
+        graph::PATH_STEPS.get()
+    };
+    // Twice the depth is 4 times the work, or 8 times if it is cubic.
+    let (short, long) = (steps(80), steps(160));
+    assert!(long < 5 * short, "{short} steps, then {long}");
 }
 
 #[test]

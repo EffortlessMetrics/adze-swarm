@@ -121,6 +121,8 @@ struct Choice<'a> {
     /// For each child of the best derivation, whether an alias follows it.
     /// Empty when no child's choice depends on that.
     follows: SmallVec<[bool; 4]>,
+    /// Some derivation shows a display alias.
+    aliased: bool,
 }
 
 /// Every tree below one forest node.
@@ -253,8 +255,8 @@ impl<'a> RootTrees<'a> {
             }
 
             let last = self.choose(id, &mut derivations, false)?;
-            let depends = last.best.stats.aliased
-                || derivations.len() > 1
+            // Without an alias in any derivation, what follows changes no contest.
+            let depends = last.aliased
                 || self.any_followed(last.derivations.iter().flat_map(|(ids, _)| *ids))?;
             let followed = if depends {
                 let choice = self.choose(id, &mut derivations, true)?;
@@ -298,8 +300,10 @@ impl<'a> RootTrees<'a> {
         let mut same_children: HashMap<&[u32], SmallVec<[usize; 1]>> = HashMap::new();
         let mut best: Option<(usize, SmallVec<[bool; 4]>)> = None;
         let mut reason: Option<SelectionReason> = None;
+        let mut aliased = false;
         for &(child_ids, rule) in derivations.iter() {
             let (built, follows) = self.derive(id, child_ids, rule, aliases_follow)?;
+            aliased |= built.stats.aliased;
             // Over the same children, equal keys mean equal fields, aliases
             // and score, whichever tree each child takes.
             let rivals = same_children.entry(child_ids).or_default();
@@ -350,6 +354,7 @@ impl<'a> RootTrees<'a> {
             reason,
             derivations: derivations.clone(),
             follows,
+            aliased,
         })
     }
 

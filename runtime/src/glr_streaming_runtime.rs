@@ -86,6 +86,14 @@ pub struct StreamingGlrParseResult {
     pub ambiguities: Option<AmbiguitySummary>,
 }
 
+/// Whether the caller reads the ambiguity summary. Listing the trees for it
+/// can take most of a short parse, and typed parsing has no use for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ambiguities {
+    Summarize,
+    Skip,
+}
+
 /// Return whether generated dispatch can use the streaming driver.
 /// Reconstructing scanner masks alone cannot recover the producer's
 /// internal lexer mode numbers.
@@ -193,6 +201,7 @@ pub fn parse_with_streaming_driver(
         language,
         parse_table,
         grammar,
+        Ambiguities::Summarize,
         &mut FailureContext::default(),
         Mistakes::Stop,
     )
@@ -242,6 +251,7 @@ pub(crate) fn parse_dispatched_glr(
     parse_table: &ParseTable,
     grammar: &Grammar,
     dispatch: crate::__private::EngineDispatch,
+    ambiguities: Ambiguities,
 ) -> Result<DispatchedParse, Vec<StreamingFailure>> {
     use crate::__private::EngineDispatch;
     let mut failure = FailureContext::default();
@@ -259,13 +269,19 @@ pub(crate) fn parse_dispatched_glr(
             language,
             parse_table.clone(),
             grammar,
+            ambiguities,
             &mut failure,
             Mistakes::Repair,
         ),
-        EngineDispatch::LegacyGlrWithoutLexFn if language.lex_fn.is_none() => {
-            fixed_tokens::parse(input, language, parse_table.clone(), grammar, &mut failure)
-                .map(|result| (result, Vec::new()))
-        }
+        EngineDispatch::LegacyGlrWithoutLexFn if language.lex_fn.is_none() => fixed_tokens::parse(
+            input,
+            language,
+            parse_table.clone(),
+            grammar,
+            ambiguities,
+            &mut failure,
+        )
+        .map(|result| (result, Vec::new())),
         _ => {
             return Err(vec![StreamingFailure {
                 error: crate::errors::ParseError {
@@ -300,6 +316,7 @@ fn parse_streaming_inner(
     language: &'static TSLanguage,
     parse_table: ParseTable,
     grammar: &Grammar,
+    ambiguities: Ambiguities,
     failure: &mut FailureContext,
     mistakes: Mistakes,
 ) -> Result<(StreamingGlrParseResult, Vec<GlrUnexpectedToken>), GlrError> {
@@ -321,7 +338,14 @@ fn parse_streaming_inner(
     let scans = language.external_scanner.scan.is_some();
     // This parse decides whether the input is valid. Only then does the other
     // one describe the mistakes, so repairs never change valid input.
-    let parsed = parse_unrepaired(&mut driver, input, language, &parse_table, failure);
+    let parsed = parse_unrepaired(
+        &mut driver,
+        input,
+        language,
+        &parse_table,
+        ambiguities,
+        failure,
+    );
     if mistakes == Mistakes::Stop {
         return parsed.map(|result| (result, Vec::new()));
     }
@@ -338,6 +362,7 @@ fn parse_streaming_inner(
             input,
             language,
             &parse_table,
+            ambiguities,
             &mut context,
             &ExtraReader::new(language),
             None,
@@ -361,6 +386,7 @@ fn parse_streaming_inner(
                 input,
                 language,
                 &parse_table,
+                ambiguities,
                 &mut context,
                 &extras,
                 Some(&mut scanner),
@@ -397,11 +423,13 @@ fn has_repairs(root: &Subtree) -> bool {
 
 /// Parse and report every mistake. A scanner sees each extra and shares
 /// `extras`.
+#[allow(clippy::too_many_arguments)]
 fn parse_repairing(
     driver: &mut Driver<'_>,
     input: &str,
     language: &'static TSLanguage,
     parse_table: &ParseTable,
+    ambiguities: Ambiguities,
     failure: &mut FailureContext,
     extras: &ExtraReader,
     scanner: Option<&mut dyn BranchExternalScanner>,
@@ -458,6 +486,7 @@ fn parse_repairing(
         parse_table,
         &parse_table.grammar,
         &extras,
+        ambiguities,
     )?;
     result.root = extras.around(result.root, input.len());
     Ok((result, parsed.errors))
@@ -469,6 +498,7 @@ fn parse_unrepaired(
     input: &str,
     language: &'static TSLanguage,
     parse_table: &ParseTable,
+    ambiguities: Ambiguities,
     failure: &mut FailureContext,
 ) -> Result<StreamingGlrParseResult, GlrError> {
     let extras = ExtraReader::new(language);
@@ -579,6 +609,7 @@ fn parse_unrepaired(
         parse_table,
         &parse_table.grammar,
         &extras,
+        ambiguities,
     )?;
     parsed.root = extras.around(parsed.root, input.len());
     Ok(parsed)
@@ -622,6 +653,7 @@ pub fn materialize_streaming_forest(
         language,
         parse_table,
         grammar,
+        Ambiguities::Summarize,
     )
 }
 
@@ -637,9 +669,18 @@ fn materialize_roots(
     language: &'static TSLanguage,
     parse_table: &ParseTable,
     grammar: &Grammar,
+    ambiguities: Ambiguities,
 ) -> Result<StreamingGlrParseResult, GlrError> {
     let extras = SkippedExtras::default();
-    materialize_roots_with_extras(forest, roots, language, parse_table, grammar, &extras)
+    materialize_roots_with_extras(
+        forest,
+        roots,
+        language,
+        parse_table,
+        grammar,
+        &extras,
+        ambiguities,
+    )
 }
 
 /// Also place the visible extras that the lexer skipped back into the trees.
@@ -650,6 +691,7 @@ fn materialize_roots_with_extras(
     parse_table: &ParseTable,
     grammar: &Grammar,
     extras: &SkippedExtras,
+    ambiguities: Ambiguities,
 ) -> Result<StreamingGlrParseResult, GlrError> {
     let view = forest.view();
     if roots.is_empty() {
@@ -686,14 +728,16 @@ fn materialize_roots_with_extras(
         .ok_or_else(|| GlrError::Parse("missing forest alternatives".into()))?;
     let root = best.tree.clone();
 
-    let ambiguities = if trees > 1 {
+    let ambiguities = if trees > 1 && ambiguities == Ambiguities::Summarize {
         // Count only different parses toward the limit, and bound the total
         // size of the trees visited to find them. Losing trees can be much
         // larger than the selected one. Always visit two.
         let mut visits = 0usize;
         let mut nodes = 0usize;
         let mut alternatives = Vec::new();
-        let mut known = std::collections::HashMap::new();
+        // Keys can be long, so do not hash them again as the map grows.
+        let mut known =
+            std::collections::HashMap::with_capacity(trees.min(Driver::MAX_ACTIVE_STACKS));
         'roots: for (root_id, _, trees) in &mut forests {
             let span = view.span(*root_id);
             for index in 0..trees.count()? {

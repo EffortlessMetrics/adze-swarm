@@ -7,7 +7,8 @@ use adze_glr_core::{
 use adze_ir::Grammar;
 
 use super::{
-    FailureContext, StreamingGlrParseResult, TrueGlrParseRoute, materialize_roots, record_route,
+    Ambiguities, FailureContext, StreamingGlrParseResult, TrueGlrParseRoute, materialize_roots,
+    record_route,
 };
 use crate::pure_parser::TSLanguage;
 
@@ -19,6 +20,7 @@ pub(super) fn parse(
     language: &'static TSLanguage,
     mut table: ParseTable,
     grammar: &Grammar,
+    ambiguities: Ambiguities,
     failure: &mut FailureContext,
 ) -> Result<StreamingGlrParseResult, GlrError> {
     let offset = |pos| {
@@ -98,7 +100,14 @@ pub(super) fn parse(
     // the rest of the input is trivia. Only compare equally far roots.
     let roots = view.roots();
     let Some(furthest) = roots.iter().map(|&root| view.span(root).end).max() else {
-        return materialize_roots(&forest, roots, language, &table, &table.grammar);
+        return materialize_roots(
+            &forest,
+            roots,
+            language,
+            &table,
+            &table.grammar,
+            ambiguities,
+        );
     };
     if furthest != eof {
         // Lexical extras and same-state extra shifts consume tokens without
@@ -123,5 +132,12 @@ pub(super) fn parse(
         .copied()
         .filter(|&root| view.span(root).end == furthest)
         .collect::<Vec<_>>();
-    materialize_roots(&forest, &complete, language, &table, &table.grammar)
+    materialize_roots(
+        &forest,
+        &complete,
+        language,
+        &table,
+        &table.grammar,
+        ambiguities,
+    )
 }

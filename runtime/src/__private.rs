@@ -908,6 +908,7 @@ fn parse_document_with_true_glr_runtime(
         parse_table,
         &parse_table.grammar,
         dispatch,
+        crate::glr_streaming_runtime::Ambiguities::Summarize,
     ) {
         Ok(parsed) => parsed,
         Err(mut failures) => {
@@ -1995,6 +1996,7 @@ fn parse_with_true_glr_runtime<T: Extract<T>>(
         parse_table,
         &parse_table.grammar,
         dispatch,
+        crate::glr_streaming_runtime::Ambiguities::Skip,
     )
     .map_err(|failures| {
         failures

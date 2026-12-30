@@ -6,6 +6,7 @@ use crate::lexical_commitment::{
 };
 use crate::parse_forest::{ERROR_SYMBOL, ParseForest};
 use crate::{Action, ParseTable, RuleId, StateId, SymbolId};
+use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::OnceLock;
@@ -1922,34 +1923,50 @@ impl<'t> Driver<'t> {
     }
 }
 
+/// What a view reports about one forest node.
+struct NodeView {
+    kind: u32,
+    span: Span,
+    error_meta: crate::parse_forest::ErrorMeta,
+    /// Range of the first derivation in [`ParseForestView::children`].
+    children: std::ops::Range<usize>,
+}
+
+/// Holds only what the view reports. An ambiguous forest can have a node for
+/// most pairs of input positions, so it does not keep the driver's nodes.
 struct ParseForestView {
-    forest: ParseForest,
-    roots_cache: Vec<u32>,
-    children_cache: HashMap<u32, Vec<u32>>,
+    roots: Vec<u32>,
+    nodes: FxHashMap<u32, NodeView>,
+    /// First derivation of every node, one after another.
+    children: Vec<u32>,
 }
 
 impl ParseForestView {
     fn new(forest: ParseForest) -> Self {
-        let roots_cache = forest.roots.iter().map(|n| n.id as u32).collect();
-
-        // Pre-compute children cache
-        let mut children_cache = HashMap::new();
-        for (&id, node) in &forest.nodes {
-            if !node.alternatives.is_empty() {
-                // Take first alternative (best)
-                let children: Vec<u32> = node.alternatives[0]
-                    .children
-                    .iter()
-                    .map(|&c| c as u32)
-                    .collect();
-                children_cache.insert(id as u32, children);
+        let roots = forest.roots.iter().map(|node| node.id as u32).collect();
+        let mut nodes = FxHashMap::default();
+        nodes.reserve(forest.nodes.len());
+        let mut children = Vec::new();
+        for (id, node) in forest.nodes {
+            let from = children.len();
+            if let Some(best) = node.alternatives.first() {
+                children.extend(best.children.iter().map(|&child| child as u32));
             }
+            let (start, end) = u32_span(node.span.0, node.span.1);
+            nodes.insert(
+                id as u32,
+                NodeView {
+                    kind: u32::from(node.symbol.0),
+                    span: Span { start, end },
+                    error_meta: node.error_meta,
+                    children: from..children.len(),
+                },
+            );
         }
-
         Self {
-            forest,
-            roots_cache,
-            children_cache,
+            roots,
+            nodes,
+            children,
         }
     }
 }
@@ -1958,37 +1975,29 @@ impl crate::forest_view::sealed::Sealed for ParseForestView {}
 
 impl ForestView for ParseForestView {
     fn roots(&self) -> &[u32] {
-        &self.roots_cache
+        &self.roots
     }
 
     fn kind(&self, id: u32) -> u32 {
-        if let Some(node) = self.forest.nodes.get(&(id as usize)) {
-            node.symbol.0 as u32
-        } else {
-            0
-        }
+        self.nodes.get(&id).map_or(0, |node| node.kind)
     }
 
     fn span(&self, id: u32) -> Span {
-        if let Some(node) = self.forest.nodes.get(&(id as usize)) {
-            let (start, end) = u32_span(node.span.0, node.span.1);
-            Span { start, end }
-        } else {
-            Span { start: 0, end: 0 }
-        }
+        self.nodes
+            .get(&id)
+            .map_or(Span { start: 0, end: 0 }, |node| node.span)
     }
 
     fn best_children(&self, id: u32) -> &[u32] {
-        self.children_cache
+        self.nodes
             .get(&id)
-            .map(|v| v.as_slice())
+            .and_then(|node| self.children.get(node.children.clone()))
             .unwrap_or(&[])
     }
 
     fn error_meta(&self, id: u32) -> crate::parse_forest::ErrorMeta {
-        self.forest
-            .nodes
-            .get(&(id as usize))
+        self.nodes
+            .get(&id)
             .map(|node| node.error_meta)
             .unwrap_or_default()
     }

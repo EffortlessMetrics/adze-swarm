@@ -26,8 +26,12 @@ Two leaves with the same pattern can both come next when the first one can be
 absent. An example is `mark: Mark`, where `Mark` holds only an optional leaf,
 followed by a field with the same pattern. The lexer returns the leaf that is declared first in the grammar. If
 that is the later one, valid input such as `ef` is refused, with and without
-`glr`. Declare the type that is read first above the other one, or use one type
-in both places. `build.rs` and `adze check`
+`glr`. If the later field is optional too, declare the type that is read first
+above the other one. If the later field is required, as in `Vec<Item>` followed
+by a field with the pattern of `Item`, neither order accepts all valid input:
+use one leaf type in both places and enable `glr`. See
+[an example](diagnostics-and-recovery.md#equal-patterns-after-an-optional-part).
+`build.rs` and `adze check`
 [warn when a leaf can never match](diagnostics-and-recovery.md#literals-that-can-never-match)
 for this reason. They do not warn when it can still match somewhere else in the
 grammar.
@@ -77,9 +81,9 @@ at least with the square of the nesting depth:
 
 | Nested `if … else` | Time | Peak memory |
 | ---: | ---: | ---: |
-| 1,000 levels | 2.3 s | 390 MB |
-| 2,000 levels | 12 s | 1.5 GB |
-| 4,000 levels | refused after 26 s | 2.5 GB |
+| 500 levels | 0.8 s | 190 MB |
+| 1,000 levels | 4.9 s | 730 MB |
+| 2,000 levels | refused after 11 s | 1.2 GB |
 
 These are single optimized runs on one Linux machine, so read them as orders
 of magnitude. The refusal is the [limit on shared links](parser-engine-ownership.md),
