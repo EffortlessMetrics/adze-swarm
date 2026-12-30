@@ -36,13 +36,66 @@ pub(super) fn grammars(root_file: &std::path::Path) -> crate::ToolResult<Vec<Val
                     }
                 }
             }
+            if release_repeated_word(&mut grammar) {
+                println!(
+                    "cargo:warning=adze: the Tree-sitter C generator ignores `#[adze::word]` \
+                     in `{}`, because another leaf repeats its pattern",
+                    module.ident
+                );
+            }
             Ok(grammar)
         })
         .collect()
 }
 
+/// Tree-sitter refuses a word rule whose token has another use. Drop the word
+/// of a rule that is only a pattern when another leaf repeats that pattern.
+fn release_repeated_word(grammar: &mut Value) -> bool {
+    fn uses(value: &Value, pattern: &Value) -> usize {
+        if value == pattern {
+            return 1;
+        }
+        match value {
+            Value::Array(items) => items.iter().map(|item| uses(item, pattern)).sum(),
+            Value::Object(entries) => entries.values().map(|item| uses(item, pattern)).sum(),
+            _ => 0,
+        }
+    }
+    let repeated = grammar
+        .get("word")
+        .and_then(Value::as_str)
+        .zip(grammar.get("rules"))
+        .is_some_and(|(word, rules)| {
+            rules.get(word).is_some_and(|rule| {
+                rule.get("type").is_some_and(|kind| kind == "PATTERN") && uses(rules, rule) > 1
+            })
+        });
+    if repeated && let Some(word) = grammar.get_mut("word") {
+        *word = Value::Null;
+    }
+    repeated
+}
+
 fn alias_inline_patterns(decl: &syn::ItemEnum, grammar: &mut Value) -> crate::ToolResult<()> {
     let name = decl.ident.to_string();
+    let word = grammar.get("word").cloned();
+    // Tree-sitter's word rule must be a plain token, so the score of a scored
+    // variant moves to the place that refers to it.
+    let mut word_score = None;
+    if let Some(rule) = word
+        .as_ref()
+        .and_then(Value::as_str)
+        .filter(|word| {
+            let mut variants = decl.variants.iter();
+            variants.any(|variant| format!("{name}_{}", variant.ident) == *word)
+        })
+        .and_then(|word| grammar.get_mut("rules")?.get_mut(word))
+        && rule.get("type").is_some_and(|kind| kind == "PREC_DYNAMIC")
+        && let Some(token) = rule.get_mut("content").map(Value::take)
+    {
+        word_score = rule.get("value").cloned();
+        *rule = token;
+    }
     // Expansion emits one CHOICE member per Rust variant in source order.
     // Reject drift before pairing a declaration with the wrong matcher.
     let arms = grammar
@@ -56,6 +109,15 @@ fn alias_inline_patterns(decl: &syn::ItemEnum, grammar: &mut Value) -> crate::To
             reason: format!("C grammar for `{name}` must retain one choice per variant"),
         })?;
     for (variant, arm) in decl.variants.iter().zip(arms) {
+        if let Some(score) = &word_score
+            && arm.get("name") == word.as_ref()
+        {
+            let reference = arm.take();
+            *arm = serde_json::json!({
+                "type": "PREC_DYNAMIC", "value": score, "content": reference,
+            });
+            continue;
+        }
         let leaf = if arm.get("type").is_some_and(|kind| kind == "FIELD") {
             let Some(content) = arm.get_mut("content") else {
                 continue;
@@ -65,11 +127,17 @@ fn alias_inline_patterns(decl: &syn::ItemEnum, grammar: &mut Value) -> crate::To
             arm
         };
         if leaf.get("type").is_some_and(|kind| kind == "PATTERN") {
-            let pattern = leaf.take();
-            *leaf = serde_json::json!({
-                "type": "ALIAS", "named": true,
-                "value": format!("{name}_{}", variant.ident), "content": pattern,
-            });
+            let path = format!("{name}_{}", variant.ident);
+            // Tree-sitter requires the word rule to be the only use of its
+            // token. A reference to the rule gives the node the same name.
+            *leaf = if word.as_ref().is_some_and(|word| *word == path) {
+                serde_json::json!({ "type": "SYMBOL", "name": path })
+            } else {
+                let pattern = leaf.take();
+                serde_json::json!({
+                    "type": "ALIAS", "named": true, "value": path, "content": pattern,
+                })
+            };
         }
     }
     Ok(())
@@ -207,6 +275,22 @@ fn library_name(grammar_name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_word_is_kept_unless_another_leaf_repeats_its_pattern() {
+        let mut grammar = serde_json::json!({
+            "word": "Expr_Name",
+            "rules": {
+                "Expr_Name": {"type": "PATTERN", "value": "[a-z]+"},
+                "Expr_Let_1": {"type": "PATTERN", "value": "[a-z]*"}
+            }
+        });
+        assert!(!release_repeated_word(&mut grammar));
+        assert_eq!(grammar["word"], "Expr_Name");
+        grammar["rules"]["Expr_Let_1"] = grammar["rules"]["Expr_Name"].clone();
+        assert!(release_repeated_word(&mut grammar));
+        assert_eq!(grammar["word"], Value::Null);
+    }
 
     #[test]
     fn c_failure_names_the_missing_pure_rust_feature() {
