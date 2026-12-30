@@ -262,6 +262,19 @@ fn imported_grammars_choose_the_tree_that_upstream_does() {
     assert!(ties > 25, "{ties}");
 }
 
+/// Recovery inserts tokens without text. Following Tree-sitter's order over
+/// them would never end, so Adze's own order decides.
+#[test]
+fn a_tie_after_recovery_does_not_hang() {
+    let (done, result) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(recovered::parse_document("0999 ab").map(|it| it.outcome()));
+    });
+    let found = result.recv_timeout(std::time::Duration::from_secs(60));
+    let found = found.expect("the parse takes too long");
+    assert_eq!(found.ok(), Some(ParseOutcome::Failed));
+}
+
 #[test]
 fn compatibility_trees_repeat_the_selected_tree() {
     each_input(|case| {

@@ -2,10 +2,11 @@
 //!
 //! The fixture is a separate crate because it links upstream C parsers.
 
-const TESTS: [&str; 6] = [
+const TESTS: [&str; 7] = [
     "both_parsers_choose_a_derivation_and_adze_reports_all",
     "imported_grammars_choose_the_tree_that_upstream_does",
     "compatibility_trees_repeat_the_selected_tree",
+    "a_tie_after_recovery_does_not_hang",
     "ties_differ_only_where_recorded",
     "queries_return_every_match_that_upstream_does",
     "query_differences_are_the_recorded_ones",
