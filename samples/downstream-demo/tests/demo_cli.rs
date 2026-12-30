@@ -1,11 +1,19 @@
 //! Public behavior of the two paths in the API choice guide.
-use std::process::Command;
+use std::process::{Command, Output};
+use std::sync::Mutex;
+
+/// Held while a test starts the demo or opens a pipe. A child process holds
+/// copies of the parent's open files until it has started its own program, so
+/// a parallel test could otherwise keep a closed pipe open for a moment.
+static STARTING: Mutex<()> = Mutex::new(());
+
+fn output_of(command: &mut Command) -> Output {
+    let _starting = STARTING.lock().unwrap_or_else(|held| held.into_inner());
+    command.output().expect("run the demo")
+}
 
 fn run(args: &[&str], code: i32) -> (String, String) {
-    let output = Command::new(env!("CARGO_BIN_EXE_downstream-demo"))
-        .args(args)
-        .output()
-        .expect("run the demo");
+    let output = output_of(Command::new(env!("CARGO_BIN_EXE_downstream-demo")).args(args));
     assert_eq!(output.status.code(), Some(code), "{args:?}: {output:?}");
     let text = |bytes| String::from_utf8(bytes).unwrap().replace("\r\n", "\n");
     (text(output.stdout), text(output.stderr))
@@ -132,10 +140,10 @@ fn help_and_bad_arguments_do_not_run_the_default_example() {
 #[test]
 fn non_utf8_input_gets_a_usage_error() {
     use std::os::unix::ffi::OsStrExt;
-    let output = Command::new(env!("CARGO_BIN_EXE_downstream-demo"))
-        .arg(std::ffi::OsStr::from_bytes(b"\xff"))
-        .output()
-        .unwrap();
+    let output = output_of(
+        Command::new(env!("CARGO_BIN_EXE_downstream-demo"))
+            .arg(std::ffi::OsStr::from_bytes(b"\xff")),
+    );
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
     assert!(String::from_utf8_lossy(&output.stderr).contains("UTF-8"));
@@ -144,15 +152,19 @@ fn non_utf8_input_gets_a_usage_error() {
 #[test]
 fn closed_output_pipe_does_not_panic() {
     for (source, error_stream) in [("4 + 5", false), ("1 + @", true)] {
-        let (reader, writer) = std::io::pipe().unwrap();
-        drop(reader);
+        let writer = {
+            let _starting = STARTING.lock().unwrap_or_else(|held| held.into_inner());
+            let (reader, writer) = std::io::pipe().unwrap();
+            drop(reader);
+            writer
+        };
         let mut command = Command::new(env!("CARGO_BIN_EXE_downstream-demo"));
         if error_stream {
             command.stderr(writer);
         } else {
             command.stdout(writer);
         }
-        let output = command.arg(source).output().unwrap();
+        let output = output_of(command.arg(source));
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         assert!(!String::from_utf8_lossy(&output.stderr).contains("panicked"));
     }

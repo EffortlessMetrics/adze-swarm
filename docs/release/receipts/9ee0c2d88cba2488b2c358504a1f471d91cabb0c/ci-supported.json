@@ -1,0 +1,13 @@
+{
+  "name": "Supported lane, Linux",
+  "command": "just ci-supported (ci.yml)",
+  "exit_code": 0,
+  "executed_counts": {
+    "passed": 71307,
+    "failed": 0,
+    "ignored": 17
+  },
+  "source_commit": "9ee0c2d88cba2488b2c358504a1f471d91cabb0c",
+  "timestamp_utc": "2026-12-30T17:52:25Z",
+  "artifact": "https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52798883962/job/163430934861"
+}

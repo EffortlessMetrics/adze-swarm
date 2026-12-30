@@ -26,8 +26,12 @@ Two leaves with the same pattern can both come next when the first one can be
 absent. An example is `mark: Mark`, where `Mark` holds only an optional leaf,
 followed by a field with the same pattern. The lexer returns the leaf that is declared first in the grammar. If
 that is the later one, valid input such as `ef` is refused, with and without
-`glr`. Declare the type that is read first above the other one, or use one type
-in both places. `build.rs` and `adze check`
+`glr`. If the later field is optional too, declare the type that is read first
+above the other one. If the later field is required, as in `Vec<Item>` followed
+by a field with the pattern of `Item`, neither order accepts all valid input:
+use one leaf type in both places and enable `glr`. See
+[an example](diagnostics-and-recovery.md#equal-patterns-after-an-optional-part).
+`build.rs` and `adze check`
 [warn when a leaf can never match](diagnostics-and-recovery.md#literals-that-can-never-match)
 for this reason. They do not warn when it can still match somewhere else in the
 grammar.

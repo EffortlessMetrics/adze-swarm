@@ -4,13 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-### Changed
+### Fixed
 
-- With the `glr` feature, ambiguous input takes less time and memory. The time
-  for nested optional parts, such as `if` with an optional `else` and no
-  precedence, grew with the cube of the nesting depth and now grows with its
-  square. `parse()` no longer lists alternative trees that it does not return.
-  Trees, ambiguity summaries, errors and limits are unchanged (#879).
+- `adze-tool` now requires `unicode-normalization` 0.1.2 or later. It accepted
+  0.1.0 and 0.1.1, which lack a function it calls, so a project whose lockfile
+  held one of them could not build.
 
 ## [0.10.0] - In development
 
