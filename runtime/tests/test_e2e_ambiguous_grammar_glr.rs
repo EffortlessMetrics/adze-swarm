@@ -689,11 +689,8 @@ fn generated_ambiguous_expr_parse_document_bad_input_returns_diagnostic_document
         "invalid input should not claim a complete ambiguity summary"
     );
     assert_eq!(diagnostic.byte_span(), 4..5);
-    assert!(
-        diagnostic.message.contains("unexpected token"),
-        "diagnostic should preserve the GLR parse error message: {}",
-        diagnostic.message
-    );
+    assert_eq!(diagnostic.found.as_deref(), Some("@"));
+    assert_eq!(diagnostic.message, "@; expected one of: number");
 }
 
 #[test]

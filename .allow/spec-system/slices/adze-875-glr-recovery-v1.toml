@@ -1,0 +1,45 @@
+schema_version = "2.0"
+id = "adze.slice.875.glr-recovery.v1"
+generation = 1
+source_issue = "issue:875"
+design_reference = "ADZE-SPEC-0005#structured-recovery"
+change_class = "behavior_change"
+claim_boundary = "With glr, a generated conflicted grammar without an external scanner reports every single-token mistake of the statement controls at the same place, with the same found and expected facts and the same intact statements as its deterministic twin. Typed errors and document diagnostics agree."
+non_goals = ["No recovery with a scanner that cannot save its state or with supplied tokens, no change to Driver::parse_streaming or parse_tokens, no equal repairs for every combination of nearby mistakes, no typed value from recovered syntax and no support tier change."]
+return_conditions = ["Rerun the twin controls and the driver recovery tests when either parser changes its repair order or costs, or when the shared stack graph changes."]
+owned_seams = [
+    "glr-core/src/driver/recovery.rs",
+    "runtime/tests/glr_error_recovery.rs",
+]
+shared_seams = [
+    "docs/reference/diagnostics-and-recovery.md",
+    "example/src/statements.rs",
+    "glr-core/src/driver.rs",
+    "glr-core/src/driver/graph.rs",
+    "glr-core/src/driver/tests.rs",
+    "runtime/src/__private.rs",
+    "runtime/src/glr_streaming_runtime.rs",
+    "runtime/src/pure_parser/recovery.rs",
+    "scripts/ci-supported.sh",
+]
+forbidden_seams = [
+    "docs/status/SUPPORT_TIERS.md",
+    "tablegen/src",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0005#structured-recovery"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0005#invalid-input-diagnostics"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

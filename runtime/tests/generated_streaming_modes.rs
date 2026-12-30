@@ -206,7 +206,7 @@ fn generated_streaming_reports_suffix_bytes_and_parses_clean_input_again() {
         };
         assert_eq!(errors[0].byte_span(), 10..source.len());
         let document = py::parse_document(&source).unwrap();
-        assert_eq!(document.outcome(), ParseOutcome::Failed);
+        assert_eq!(document.outcome(), ParseOutcome::Recovered);
         assert_eq!(document.diagnostics()[0].byte_span(), 10..source.len());
         assert!(document.ast::<py::Module>().is_err());
         verify_module(py::parse("x = 1 + 2\nπ=3.14\n").unwrap());
@@ -375,22 +375,44 @@ fn incomplete_parameters_report_physical_eof_without_an_ast() {
     use adze::errors::ParseErrorReason;
 
     // Closing the parameters, adding a colon, a statement and a newline
-    // requires four terminals. The driver allows three insertions at EOF.
-    // The previous decoder lost the entire input and presented a single
+    // requires four terminals. An earlier decoder lost the entire input and presented a single
     // invented identifier at 9..9 as a "recovered" module. Check content.
     let name = r"/[\p{XID_Start}_][\p{XID_Continue}_]*/";
+    let inline_statement = vec![
+        "(",
+        "-",
+        r"/(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?/",
+        name,
+        r"/\n/",
+        "False",
+        "None",
+        "True",
+        "[",
+        "break",
+        "continue",
+        "import",
+        "not",
+        "pass",
+        "return",
+        "string",
+        "{",
+    ];
+    let after_name = vec![
+        "!=", "%", "(", "*", "**", "+", "-", ".", "/", r"/\n/", ";", "<", "=", "==", ">", "[",
+        "and", "or",
+    ];
     for (source, at, outcome, expected, missing) in [
         // Grammar extras cannot satisfy a missing parameter or close token.
-        ("def foo(\n", 9, ParseOutcome::Failed, vec![")", name], 1),
+        ("def foo(\n", 9, ParseOutcome::Recovered, vec![")", name], 4),
         ("def foo(\n)", 10, ParseOutcome::Recovered, vec![":"], 3),
-        ("def foo(\n):", 11, ParseOutcome::Recovered, vec![name], 2),
         (
-            "def foo(\n):x",
-            12,
+            "def foo(\n):",
+            11,
             ParseOutcome::Recovered,
-            vec![r"/\n/"],
-            1,
+            inline_statement.clone(),
+            2,
         ),
+        ("def foo(\n):x", 12, ParseOutcome::Recovered, after_name, 1),
     ] {
         assert_eq!(source.len(), at);
         let Err(errors) = py::parse(source) else {
@@ -432,17 +454,17 @@ fn incomplete_parameters_report_physical_eof_without_an_ast() {
         }
         assert_eq!(linked.len(), missing, "{source:?}");
         assert_eq!(diagnostic.related_nodes, linked);
-        if outcome == ParseOutcome::Failed {
-            assert_eq!(tree.node_count(), 2, "no trustworthy syntax was recovered");
-        } else {
-            for (kind, span) in [("def", 0..3), ("Identifier", 4..7), ("Parameters", 7..10)] {
-                assert!(
-                    nodes().any(|n| n.kind_name() == Some(kind)
-                        && n.byte_range() == span
-                        && !n.flags().has_error()),
-                    "{source:?} lost {kind}"
-                );
-            }
+        let mut kept = vec![("def", 0..3), ("Identifier", 4..7)];
+        if source.contains(')') {
+            kept.push(("Parameters", 7..10));
+        }
+        for (kind, span) in kept {
+            assert!(
+                nodes().any(|n| n.kind_name() == Some(kind)
+                    && n.byte_range() == span
+                    && !n.flags().has_error()),
+                "{source:?} lost {kind}"
+            );
         }
         for errors in [
             document.ast::<py::Module>().map(|_| ()).unwrap_err(),

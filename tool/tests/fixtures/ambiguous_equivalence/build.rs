@@ -87,15 +87,17 @@ fn main() {
         )
         .unwrap();
     }
-    let path = out.join("recovered.json");
-    std::fs::write(&path, recovered().to_string()).unwrap();
-    let options = adze_tool::BuildOptions {
-        out_dir: out.to_str().unwrap().to_owned(),
-        ..Default::default()
-    };
-    let parser = build_parser_from_grammar_json(&path, options).unwrap();
-    let path = parser.parser_path;
-    writeln!(modules, "pub mod recovered {{ include!({path:?}); }}").unwrap();
+    for (name, grammar) in [("recovered", recovered()), ("cyclic", cyclic())] {
+        let path = out.join(format!("{name}.json"));
+        std::fs::write(&path, grammar.to_string()).unwrap();
+        let options = adze_tool::BuildOptions {
+            out_dir: out.to_str().unwrap().to_owned(),
+            ..Default::default()
+        };
+        let parser = build_parser_from_grammar_json(&path, options).unwrap();
+        let path = parser.parser_path;
+        writeln!(modules, "pub mod {name} {{ include!({path:?}); }}").unwrap();
+    }
     compiler.compile("ambiguous_reference");
     std::fs::write(
         out.join("parsers.rs"),
@@ -132,6 +134,24 @@ fn recovered() -> Value {
     json!({
         "name": "recovered", "rules": rules,
         "conflicts": [["source", "_item"], ["_item"]],
+        "extras": [{ "type": "PATTERN", "value": "\\s" }],
+        "precedences": [], "externals": [], "inline": [], "supertypes": [],
+    })
+}
+
+/// An `a` alone has infinitely many parses, because `_item` can hold itself.
+fn cyclic() -> Value {
+    let text = |value: &str| json!({ "type": "STRING", "value": value });
+    let item = json!({ "type": "SYMBOL", "name": "_item" });
+    let seq = |members: Value| json!({ "type": "SEQ", "members": members });
+    let choice = |members: Value| json!({ "type": "CHOICE", "members": members });
+    let prefix = choice(json!([text("b"), { "type": "BLANK" }]));
+    let rules = json!({
+        "source": choice(json!([seq(json!([text("a"), text("c")])), item.clone()])),
+        "_item": choice(json!([seq(json!([prefix, item])), text("a")])),
+    });
+    json!({
+        "name": "cyclic", "rules": rules, "conflicts": [["source", "_item"], ["_item"]],
         "extras": [{ "type": "PATTERN", "value": "\\s" }],
         "precedences": [], "externals": [], "inline": [], "supertypes": [],
     })

@@ -264,6 +264,38 @@ fn unfinished_blocks_are_completed_with_the_scanner() {
 }
 
 #[test]
+#[cfg(feature = "glr")]
+fn a_mistake_on_a_glr_branch_keeps_the_blocks_around_it() {
+    // After the `+`, a line break is only space, so the next `@` is wrong
+    // and starts no block.
+    for (source, error, kept) in [
+        ("@a+b+c\n  d ???\n  @g\n    h\ni+j+k\n", 11..14, 2),
+        ("@a+b+c\n  d + \n  @g\n    h\ni+j+k\n", 16..17, 1),
+        ("@a+b+c\n  d\n  @g h\n    h\ni+j+k\n", 16..17, 2),
+    ] {
+        let document = forked::parse_document(source).unwrap();
+        let errors: Vec<_> = document
+            .diagnostics()
+            .iter()
+            .map(|error| error.byte_span())
+            .collect();
+        assert_eq!(errors, [error], "{source:?}");
+        let mut blocks = 0;
+        let mut pending = vec![document.tree().root()];
+        while let Some(node) = pending.pop() {
+            blocks += usize::from(node.kind_name() == Some("Block"));
+            pending.extend((0..node.child_count()).filter_map(|index| node.child(index)));
+        }
+        assert_eq!(blocks, kept, "{source:?}");
+    }
+    // The end of the input still closes every open block.
+    assert_eq!(
+        forked::parse_document("@a\n  @b+c+").unwrap().outcome(),
+        adze::document::ParseOutcome::Recovered
+    );
+}
+
+#[test]
 fn registered_scanner_is_found_by_grammar_name() {
     assert!(registered::parse("a\nb\n").is_err());
     adze::scanner_registry::register_rust_scanner::<Indentation>("registered");

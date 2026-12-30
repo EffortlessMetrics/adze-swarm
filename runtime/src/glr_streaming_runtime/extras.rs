@@ -189,8 +189,8 @@ impl ExtraReader {
         self.parser.borrow().opens(symbol)
     }
 
-    pub(super) fn into_skipped(self) -> SkippedExtras {
-        self.skipped.into_inner()
+    pub(super) fn take_skipped(&self) -> SkippedExtras {
+        self.skipped.take()
     }
 
     /// Note the state that the next scan starts from.

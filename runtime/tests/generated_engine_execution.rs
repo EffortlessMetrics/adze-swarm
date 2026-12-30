@@ -479,8 +479,9 @@ fn test_generated_documents_share_one_source_index() {
     for (input, outcome) in [
         ("7 + 7", ParseOutcome::Complete),
         ("7 +\r\n  ", ParseOutcome::Recovered),
-        ("7 +\r\n 🦀", ParseOutcome::Failed),
-        ("7 +\0", ParseOutcome::Failed),
+        ("7 +\r\n 🦀", ParseOutcome::Recovered),
+        ("7 +\0", ParseOutcome::Recovered),
+        ("🦀", ParseOutcome::Failed),
     ] {
         assert_eq!(check(input, &CONFLICTED, counted::parse_document), outcome);
     }

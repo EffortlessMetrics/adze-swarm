@@ -372,7 +372,7 @@ fn test_whitespace_only_input_requires_a_number_at_physical_eof() {
     assert_eq!(parse_streaming(source, language).unwrap(), (3, 3));
     let errors = grammar::parse(source).expect_err("missing operand");
     let doc = grammar::parse_document(source).unwrap();
-    assert_eq!(doc.outcome(), ParseOutcome::Recovered);
+    assert_eq!(doc.outcome(), ParseOutcome::Failed);
     assert_eq!(doc.diagnostics().len(), 1);
     let diagnostic = &doc.diagnostics()[0];
     assert_eq!(diagnostic.byte_span(), 3..3);

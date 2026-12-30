@@ -405,15 +405,15 @@ fn parse_document_glr_bad_input_returns_consistent_diagnostic_document() {
         "GLR parse() error span should match document diagnostic span"
     );
 
-    // Keep the native message in structured diagnostics, including JSON. The
-    // document display supplies its own location and should show it only once.
-    assert_eq!(first_diag.message, first_err.to_string());
+    // The input is repaired, so the structured message, including JSON, is the
+    // short summary. The document display supplies the location once.
+    assert_eq!(first_diag.message, "@; expected one of: number");
     #[cfg(feature = "serialization")]
     assert_eq!(
         document.to_json_value()["diagnostics"][0]["message"],
         first_diag.message
     );
-    let heading = r#"unexpected token "@", expected one of: number at 1:5 (bytes 4..5)"#;
+    let heading = "@; expected one of: number at 1:5 (bytes 4..5)";
     assert_eq!(first_diag.to_string(), heading);
     assert_eq!(
         first_diag.display_with_source(input).to_string(),
@@ -478,8 +478,9 @@ fn generated_failure_projects_the_token_instead_of_the_rendered_diagnostic() {
             panic!("{:?}", document.diagnostics())
         };
         assert_eq!(diagnostic.found.as_deref(), Some(found));
-        assert_eq!(diagnostic.message, original.to_string());
+        // The input is repaired, so the message is the short summary.
         let expected = format!("{found}; expected one of: number");
+        assert_eq!(diagnostic.message, expected);
         for errors in [
             document.ast::<Expr>().unwrap_err(),
             document.ast_with_provenance::<Expr>().unwrap_err(),

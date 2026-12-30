@@ -156,13 +156,9 @@ run_example_tests() {
   for features in pure-rust adze/glr; do
     local skipped=()
     if [[ "$features" == adze/glr ]]; then
-      # Known differences with `glr` on, which no check ran before. The first
-      # three are error reports (#875). The last two are the documented choice
-      # between readings when a grammar declares no level (`let ... in f y`).
+      # The documented choice between readings with `glr` when a grammar
+      # declares no level (`let ... in f y`).
       skipped=(
-        --skip external_word_example::tests::external_newline_tokens_keep_raw_bytes_and_one_visible_heading
-        --skip external_word_example::tests::generated_external_grammar_bad_input_matrix_returns_diagnostic_document
-        --skip lambda_calculus::error_empty
         --skip lambda_calculus::tests::lambda_let_binding
         --skip lambda_calculus::let_binding
       )

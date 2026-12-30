@@ -1,7 +1,7 @@
 //! Parse the same source with the imported parser and with Tree-sitter.
 #![cfg(test)]
 
-use adze::document::{AdzeDocument, AdzeNode};
+use adze::document::{AdzeDocument, AdzeNode, ParseOutcome};
 use adze::query::compile_query_for_document;
 use adze::ts_compat::{Language, Tree};
 use std::sync::Arc;
@@ -701,6 +701,54 @@ fn comments_can_have_parts() {
         ] {
             assert!(!document.diagnostics().is_empty(), "{bad:?} must fail");
         }
+    }
+}
+
+/// Both engines keep the comments around a mistake, with their parts. The
+/// forked grammar repairs with the GLR driver.
+#[test]
+fn comments_with_parts_stay_beside_a_mistake() {
+    fn comments_in(document: &AdzeDocument) -> Vec<(String, String, usize)> {
+        let mut found = Vec::new();
+        let mut pending = vec![document.tree().root()];
+        while let Some(node) = pending.pop() {
+            let kind = node.kind_name().unwrap_or_default();
+            if ["line", "block", "long", "switch"].contains(&kind) {
+                let text = document.source_text()[node.byte_range()].to_owned();
+                found.push((kind.to_owned(), text, node.child_count()));
+            }
+            pending.extend(
+                (0..node.child_count())
+                    .rev()
+                    .filter_map(|index| node.child(index)),
+            );
+        }
+        found
+    }
+    for source in [
+        "#!x one\na: /* two */ b ? : [[ three ]] c: # four",
+        "a: [=[ one ]=] = b: /* two */ c:",
+        "a: /* one */ ) # two\n b: [[ three ]] c:",
+        // The rest of a comment changes the state of the scanner here.
+        "\"a\" %- a: ) b: \"c\"\"d\" %+ e: \"f\"\"g\"",
+    ] {
+        let plain = comments::parse_document(source).unwrap();
+        let forked = forked_comments::parse_document(source).unwrap();
+        for document in [&plain, &forked] {
+            assert_eq!(document.outcome(), ParseOutcome::Recovered, "{source:?}");
+            assert_eq!(document.diagnostics().len(), 1, "{source:?}");
+        }
+        let spans = |document: &AdzeDocument| {
+            let diagnostics = document.diagnostics();
+            diagnostics
+                .iter()
+                .map(|it| it.byte_span())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(spans(&plain), spans(&forked), "{source:?}");
+        let expected = comments_in(&plain);
+        assert!(expected.len() >= 2, "{source:?}");
+        assert_eq!(comments_in(&forked), expected, "{source:?}");
     }
 }
 

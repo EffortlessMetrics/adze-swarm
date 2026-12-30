@@ -243,3 +243,204 @@ fn nodes_that_cover_one_span_are_not_walked_for_every_derivation() {
     // Walking every derivation took 4 seconds in an optimized build.
     assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
 }
+
+/// Parse one-byte tokens with recovery, where `p` joins two operands
+/// and `o` and `c` enclose one. `#` is text that breaks the lexer.
+fn recover(input: &str) -> Result<RecoveredParse, RecoveryFailure> {
+    recover_reading(input, |at| at + 1)
+}
+
+/// The same, where `read_to` says how far a failed read from a byte goes.
+fn recover_reading(
+    input: &str,
+    read_to: impl FnMut(usize) -> usize,
+) -> Result<RecoveredParse, RecoveryFailure> {
+    let grammar = GrammarBuilder::new("nested")
+        .token("o", "o")
+        .token("c", "c")
+        .token("a", "a")
+        .token("p", "p")
+        .rule("S", vec!["o", "S", "c"])
+        .rule("S", vec!["S", "p", "S"])
+        .rule("S", vec!["a"])
+        .start("S");
+    recover_in(grammar, input, read_to)
+}
+
+fn recover_in(
+    grammar: GrammarBuilder,
+    input: &str,
+    read_to: impl FnMut(usize) -> usize,
+) -> Result<RecoveredParse, RecoveryFailure> {
+    recover_counting(grammar, input, read_to, &std::cell::Cell::new(0))
+}
+
+/// Count how often the lexer reads a token.
+fn recover_counting(
+    grammar: GrammarBuilder,
+    input: &str,
+    mut read_to: impl FnMut(usize) -> usize,
+    reads: &std::cell::Cell<usize>,
+) -> Result<RecoveredParse, RecoveryFailure> {
+    let mut grammar = grammar.build();
+    let ff = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+    let table = build_lr1_automaton(&grammar, &ff).unwrap();
+    let lexer = |source: &str, at, _, _| {
+        reads.set(reads.get() + 1);
+        let letter = source[at..].chars().next().unwrap();
+        if letter == '#' {
+            return Err(LexRefusal::Broken {
+                at,
+                message: "broken".into(),
+            });
+        }
+        let symbol =
+            grammar
+                .find_symbol_by_name(&letter.to_string())
+                .ok_or(LexRefusal::NoToken {
+                    at,
+                    read_to: read_to(at),
+                })?;
+        Ok(crate::ts_lexer::NextToken {
+            kind: u32::from(symbol.0),
+            start: at as u32,
+            end: at as u32 + 1,
+        })
+    };
+    Driver::new(&table).parse_with_recovery(input, lexer, None)
+}
+
+fn mistakes(input: &str) -> Vec<(usize, usize)> {
+    let parsed = recover(input).unwrap_or_else(|failure| panic!("{input}: {failure:?}"));
+    let view = parsed.forest.view();
+    assert!(!view.roots().is_empty(), "{input}");
+    let spans = parsed.errors.iter();
+    spans
+        .map(|error| (error.byte_start, error.byte_end))
+        .collect()
+}
+
+#[test]
+fn recovery_reports_each_mistake_once() {
+    assert_eq!(mistakes("apoapacpa"), []);
+    for (input, spans) in [
+        ("appa", &[(2, 3)][..]),
+        ("aa", &[(1, 2)]),
+        ("ap??pa", &[(2, 4)]),
+        ("acpa", &[(1, 2)]),
+        ("oapa", &[(4, 4)]),
+        // Nothing is left to reduce after the finished `oac`.
+        ("oac?", &[(3, 4)]),
+        ("ap?ap?a", &[(2, 3), (5, 6)]),
+    ] {
+        assert_eq!(mistakes(input), spans, "{input}");
+    }
+}
+
+/// The part before a token can lack several symbols, here `ooa`.
+#[test]
+fn a_longer_missing_part_is_one_mistake() {
+    assert_eq!(mistakes("cc"), [(0, 1)]);
+}
+
+/// `teas` may stand once after the sum. An unknown name before it must not
+/// be read as that one, or the correct setting becomes a second mistake.
+#[test]
+fn a_guess_does_not_take_the_place_of_a_real_part() {
+    for (unknown, at) in [("?eas", (1, 2)), ("?s", (1, 2)), ("eas", (1, 2))] {
+        let grammar = GrammarBuilder::new("settings")
+            .token("a", "a")
+            .token("p", "p")
+            .token("t", "t")
+            .token("e", "e")
+            .token("s", "s")
+            .rule("S", vec!["E"])
+            .rule("S", vec!["E", "t", "e", "a", "s"])
+            .rule("E", vec!["E", "p", "E"])
+            .rule("E", vec!["a"])
+            .start("S");
+        let input = format!("a{unknown}teas");
+        let parsed = recover_in(grammar, &input, |at| at + 1)
+            .unwrap_or_else(|failure| panic!("{input}: {failure:?}"));
+        let spans: Vec<_> = parsed
+            .errors
+            .iter()
+            .map(|error| (error.byte_start, error.byte_end))
+            .collect();
+        assert_eq!(spans, [at], "{input}");
+    }
+}
+
+#[test]
+fn recovery_closes_deep_nesting() {
+    let depth = 2_000;
+    assert_eq!(mistakes(&"o".repeat(depth)), [(depth, depth)]);
+}
+
+#[test]
+fn recovery_never_passes_a_broken_lexer() {
+    for (input, met) in [("ap#", 0), ("ap?#a", 1), ("a#papapa", 0)] {
+        let Err(failure) = recover(input) else {
+            panic!("{input} was accepted");
+        };
+        assert!(
+            matches!(&failure.error, GlrError::Lex(message) if message == "broken"),
+            "{input}: {failure:?}"
+        );
+        assert_eq!(failure.mistakes.len(), met, "{input}");
+    }
+}
+
+#[test]
+fn input_without_usable_text_fails_with_every_mistake() {
+    let Err(failure) = recover("??") else {
+        panic!("accepted");
+    };
+    assert_eq!(failure.mistakes.len(), 1);
+    assert!(matches!(
+        failure.error,
+        GlrError::UnexpectedToken(error) if error.found_is_eof
+    ));
+    // An abandoned search does not count as reaching a limit.
+    assert!(recover("a").is_ok());
+}
+
+#[test]
+fn recovery_bounds_the_bytes_of_failed_reads() {
+    let end = 100_000;
+    let mut total = 0;
+    // Every failed read covers the rest of the input. Without a bound, they
+    // would read 5,000,000,000 bytes here.
+    let input = format!("ap{}", "?".repeat(end - 2));
+    let parsed = recover_reading(&input, |at| {
+        total += end - at;
+        end
+    });
+    let mistakes = parsed
+        .unwrap_or_else(|failure| panic!("{failure:?}"))
+        .errors;
+    assert_eq!((mistakes[0].byte_start, mistakes[0].byte_end), (2, end));
+    assert!(total < 100_000_000, "{total} bytes");
+}
+
+/// Every token follows many stack links here, so a trial costs far more than
+/// one step for each token.
+#[test]
+fn recovery_pays_for_the_stack_links_it_follows() {
+    let grammar = GrammarBuilder::new("dense")
+        .token("a", "a")
+        .token("b", "b")
+        .token("c", "c")
+        .rule("S", vec!["S", "S"])
+        .rule("S", vec!["S", "S", "S"])
+        .rule("S", vec!["a"])
+        .rule("S", vec!["b", "S", "c"])
+        .start("S");
+    let input = "abc".repeat(31);
+    let reads = std::cell::Cell::new(0);
+    let parsed = recover_counting(grammar, &input, |at| at + 1, &reads);
+    let parsed = parsed.unwrap_or_else(|failure| panic!("{failure:?}"));
+    assert_eq!(parsed.errors.len(), 31);
+    // Without a price for the links, this reads four times as many tokens.
+    assert!(reads.get() < 1_000, "{} reads", reads.get());
+}

@@ -120,8 +120,9 @@ These limits are known and open. For what each feature supports, see
 - Each `adze parse` run builds the parser from the current grammar again. The
   [CLI README](../../cli/README.md#static-runner-builds-and-cache-admission)
   says where compiled dependencies are kept between runs.
-- With `glr`, a grammar with conflicts stops at the first unexpected token and
-  keeps no tree. Other grammars continue after a mistake. See
+- With `glr`, a grammar with conflicts whose external scanner cannot save its
+  state stops at the first unexpected token and keeps no tree. Other grammars
+  continue after a mistake. See
   [one mistake, one error](../reference/diagnostics-and-recovery.md#one-mistake-one-error)
   ([#875](https://github.com/EffortlessMetrics/adze-swarm/issues/875)).
 - Parsers have no time limit. With `glr`, long ambiguous input can take seconds

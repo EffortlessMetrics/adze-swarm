@@ -1,8 +1,5 @@
 //! Exercise the saved Python failures through each generated public view.
-use super::{
-    EngineDispatch, ParseError, ParseOutcome, engine_dispatch_for_language, get_language, parse,
-    py, selected,
-};
+use super::{ParseError, ParseOutcome, parse, py, selected};
 use adze::document::DocumentPoint;
 use adze::errors::ParseErrorReason;
 
@@ -29,12 +26,7 @@ fn syntax_fixture_and_edits_keep_the_first_literal_and_byte_range() {
         );
 
         let document = selected(|| py::parse_document(&source)).unwrap();
-        // Only the LR route keeps the assignments around the broken header.
-        let outcome = match engine_dispatch_for_language(get_language()) {
-            EngineDispatch::DeterministicLr => ParseOutcome::Recovered,
-            _ => ParseOutcome::Failed,
-        };
-        assert_eq!(document.outcome(), outcome);
+        assert_eq!(document.outcome(), ParseOutcome::Recovered);
         assert_eq!(document.source_bytes(), source.as_bytes());
         let first = &document.diagnostics()[0];
         assert_eq!(first.byte_span(), span);
@@ -49,11 +41,7 @@ fn syntax_fixture_and_edits_keep_the_first_literal_and_byte_range() {
         );
         assert_eq!(first.found.as_deref(), Some(found));
         assert_eq!(first.expected, error.expected);
-        if engine_dispatch_for_language(get_language()) == EngineDispatch::DeterministicLr {
-            assert_eq!(first.message, format!("{found}; expected one of: ), ,"));
-        } else {
-            assert_eq!(first.message, error.to_string());
-        }
+        assert_eq!(first.message, format!("{found}; expected one of: ), ,"));
         let summary = format!(r#"unexpected token {found:?}, expected one of: ")", ",""#);
         for display in [
             error.to_string(),
@@ -133,13 +121,9 @@ fn long_expression_never_returns_a_complete_prefix_or_typed_value() {
     let error = syntax.downcast_ref::<ParseError>().unwrap();
     let document = selected(|| py::parse_document(source)).unwrap();
     assert_eq!(document.source_bytes(), source.as_bytes());
-    // Both engines group the long chain and stop at the first comprehension,
-    // which the grammar still lacks.
-    let outcome = match engine_dispatch_for_language(get_language()) {
-        EngineDispatch::StreamingGlr => ParseOutcome::Failed,
-        _ => ParseOutcome::Recovered,
-    };
-    assert_eq!(document.outcome(), outcome);
+    // Both engines finish the 50-operand sum on the first line. They stop at
+    // the comprehension, which the grammar still lacks.
+    assert_eq!(document.outcome(), ParseOutcome::Recovered);
     assert_eq!(error.byte_span(), 264..267);
     assert_eq!(&source[264..267], "for");
     assert!(matches!(error.reason, ParseErrorReason::UnexpectedToken(_)));
