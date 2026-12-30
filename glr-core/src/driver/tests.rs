@@ -582,3 +582,53 @@ fn recovery_bounds_the_bytes_of_long_tokens() {
     assert_eq!(parsed.errors.len(), 1);
     assert!(total < 100_000_000, "{total} bytes");
 }
+
+// An imported grammar has one state after `n`, which reduces before a closing
+// `r` whether or not an opening `l` came before it.
+#[test]
+fn expected_terminals_fit_the_whole_stack() {
+    let mut grammar = GrammarBuilder::new("sum")
+        .token("n", "n")
+        .token("p", "p")
+        .token("l", "l")
+        .token("r", "r")
+        .token("e", "e")
+        .rule("S", vec!["E", "e"])
+        .rule("E", vec!["E", "p", "E"])
+        .rule("E", vec!["l", "E", "r"])
+        .rule("E", vec!["n"])
+        .start("S")
+        .build();
+    let sets = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+    let table = crate::build_lr1_automaton_with_steps(
+        &grammar,
+        &sets,
+        &Default::default(),
+        &Default::default(),
+    )
+    .unwrap();
+    for (input, expected) in [
+        ("nr", ["e", "p"]),
+        ("npnr", ["e", "p"]),
+        // Too many open brackets for the driver to close by itself.
+        ("lllllllllllllllllne", ["p", "r"]),
+        ("lnrn", ["e", "p"]),
+        ("lllllllllllllllllnr", ["p", "r"]),
+    ] {
+        let tokens = input.char_indices().map(|(at, letter)| {
+            let symbol = grammar.find_symbol_by_name(&letter.to_string()).unwrap();
+            (u32::from(symbol.0), at as u32, at as u32 + 1)
+        });
+        let result = Driver::new(&table).parse_tokens(tokens);
+        let Err(GlrError::UnexpectedToken(error)) = result else {
+            panic!("{input:?} is not a sum");
+        };
+        let mut names: Vec<_> = error
+            .expected
+            .iter()
+            .map(|symbol| grammar.tokens[symbol].name.as_str())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, expected, "{input:?}");
+    }
+}

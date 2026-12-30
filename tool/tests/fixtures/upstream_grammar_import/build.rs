@@ -84,6 +84,7 @@ fn main() {
     import(Path::new("overlap.js"), &out);
     import(Path::new("helpers.js"), &out);
     import(Path::new("renamed.js"), &out);
+    import(Path::new("brackets.js"), &out);
     import(Path::new("joined.js"), &out);
     // These also compile and link the scanner beside the grammar.
     import(Path::new("scanned.js"), &out);

@@ -331,7 +331,9 @@ text that is correct.
 
 A repair is a guess about the tree, not a suggested fix. Use the `expected`
 list for suggestions. The search has a fixed limit for each parse, so a long
-file full of mistakes can produce more errors per mistake near its end.
+file full of mistakes can produce more errors per mistake near its end. For an
+imported grammar, the lists there can also name a token that another part of
+the grammar would allow, such as a `)` without a `(`.
 
 An external scanner takes part in the search if it can save its state. For a
 scanner that cannot, the parser still reports whole words, but leaves out each

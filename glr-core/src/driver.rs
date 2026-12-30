@@ -468,6 +468,8 @@ impl InsertionCheckpoint {
 impl<'t> Driver<'t> {
     /// Maximum insertions allowed at a single position before forcing skip
     const MAX_INSERTS_PER_POS: u32 = 3;
+    /// Stack links followed to name the terminals expected at one place.
+    const MAX_EXPECTED_LINKS: usize = 1 << 16;
     /// Bound a scanner that repeatedly emits a marker without advancing.
     const MAX_ZERO_WIDTH_SHIFTS_PER_POS: usize = 1024;
     /// Most parser states that can be live at one input position.
@@ -711,6 +713,61 @@ impl<'t> Driver<'t> {
             }
         }
         expected
+    }
+
+    /// The terminals that some live stack can shift or accept at `pos`.
+    ///
+    /// A state shared by several rules can reduce on a terminal that only one
+    /// of them allows next, so follow the reductions on the real stacks.
+    fn expected_terminals(
+        &mut self,
+        state: &mut GlrState,
+        pos: usize,
+    ) -> Result<Vec<SymbolId>, GlrError> {
+        let mut expected = self.expected_terminals_for_tops(&state.head_states()?);
+        let heads = state.heads.clone();
+        let empty_at = state.symbols_end(pos);
+        let started = state.graph.walked();
+        let (shared_links, repeats) = (state.shared_links, state.repeats);
+        let stack_limit = self.stack_limit;
+        expected.retain(|&symbol| {
+            // A stack that is too costly to follow keeps the table's answer.
+            if state.graph.walked() - started > Self::MAX_EXPECTED_LINKS {
+                return true;
+            }
+            let mark = state.graph.mark(&state.forest);
+            let usable = self
+                .reduce_heads(state, &heads, symbol, empty_at)
+                .and_then(|ready| self.any_use(state, &ready, symbol));
+            state
+                .graph
+                .rewind(mark, &mut state.forest, &mut state.reductions);
+            (state.shared_links, state.repeats) = (shared_links, repeats);
+            usable.unwrap_or(true)
+        });
+        // Limits reached here say nothing about the parse itself.
+        self.stack_limit = stack_limit;
+        Ok(expected)
+    }
+
+    /// Whether any of these reduced stacks shifts or accepts `symbol`.
+    fn any_use(
+        &self,
+        state: &GlrState,
+        heads: &[Head],
+        symbol: SymbolId,
+    ) -> Result<bool, GlrError> {
+        for head in heads {
+            let top = state.graph.head_state(head)?;
+            if leaf_actions(self.tables.actions(top, symbol)).any(|action| match *action {
+                Action::Shift(to) => !self.automatic_extra_shift(top, symbol, to),
+                Action::Accept => true,
+                _ => false,
+            }) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Set telemetry instance for performance monitoring
@@ -1030,14 +1087,14 @@ impl<'t> Driver<'t> {
                     // No token can be lexed at this position in any
                     // surviving stack's lex mode: this is an
                     // unexpected-token failure at `pos`, and the stack
-                    // tops' ACTION rows name the expected terminals.
-                    let tops = state.head_states()?;
+                    // tops name the expected terminals.
+                    let expected = self.expected_terminals(&mut state, pos)?;
                     return Err(GlrError::UnexpectedToken(Box::new(GlrUnexpectedToken {
                         byte_start: pos,
                         byte_end: pos,
                         found: None,
                         found_is_eof: pos >= input.len(),
-                        expected: self.expected_terminals_for_tops(&tops),
+                        expected,
                     })));
                 }
 
@@ -1257,13 +1314,15 @@ impl<'t> Driver<'t> {
                 let (token_start, token_end) = (failed.start as usize, failed.end as usize);
                 heads.extend(before);
                 state.heads = heads;
-                let tops = state.head_states()?;
 
                 // Recovery can insert several terminals at EOF. Preserve the
                 // first failing frontier, before any speculative insertion,
                 // so a failed repair reports what the user needed next.
-                if token_sym == self.tables.eof_symbol && token_start == input.len() {
-                    eof_expected.get_or_insert_with(|| self.expected_terminals_for_tops(&tops));
+                if token_sym == self.tables.eof_symbol
+                    && token_start == input.len()
+                    && eof_expected.is_none()
+                {
+                    eof_expected = Some(self.expected_terminals(&mut state, token_start)?);
                 }
 
                 // At EOF there is nothing to skip. Otherwise retain the
@@ -1303,13 +1362,16 @@ impl<'t> Driver<'t> {
                 }
 
                 // If we can't recover, fail
+                let expected = match eof_expected {
+                    Some(expected) => expected,
+                    None => self.expected_terminals(&mut state, token_start)?,
+                };
                 return Err(GlrError::UnexpectedToken(Box::new(GlrUnexpectedToken {
                     byte_start: token_start,
                     byte_end: token_end,
                     found: Some(token_sym),
                     found_is_eof: token_sym == self.tables.eof_symbol,
-                    expected: eof_expected
-                        .unwrap_or_else(|| self.expected_terminals_for_tops(&tops)),
+                    expected,
                 })));
             } else {
                 // Track forks when we have multiple stacks from a single parent
@@ -1610,9 +1672,9 @@ impl<'t> Driver<'t> {
                 // In a supplied stream, reject a wrong first token. After
                 // a viable prefix, try a bounded repair without losing the
                 // token or the expectations from the original frontier.
-                let tops = state.head_states()?;
-                let expected =
-                    initial_expected.get_or_insert_with(|| self.expected_terminals_for_tops(&tops));
+                if initial_expected.is_none() {
+                    initial_expected = Some(self.expected_terminals(&mut state, start as usize)?);
+                }
                 let mut started = false;
                 for head in &state.heads {
                     started |= !state.graph.is_empty(head)?;
@@ -1631,7 +1693,7 @@ impl<'t> Driver<'t> {
                     byte_end: end as usize,
                     found: Some(lookahead),
                     found_is_eof: lookahead == self.tables.eof_symbol,
-                    expected: std::mem::take(expected),
+                    expected: initial_expected.unwrap_or_default(),
                 })));
             } else {
                 state.heads = next;
@@ -1656,8 +1718,7 @@ impl<'t> Driver<'t> {
         } else {
             state.forest.source.len()
         };
-        let eof_tops = state.head_states()?;
-        let heads = std::mem::take(&mut state.heads);
+        let heads = state.heads.clone();
         for head in self.reduce_heads(&mut state, &heads, eof, eof_byte)? {
             let actions = self.tables.actions(state.graph.head_state(&head)?, eof);
             if leaf_actions(actions).any(|action| matches!(action, Action::Accept)) {
@@ -1668,12 +1729,13 @@ impl<'t> Driver<'t> {
         if !state.forest.roots.is_empty() {
             return state.into_accepted_forest(self.tables);
         }
+        let expected = self.expected_terminals(&mut state, eof_byte)?;
         Err(GlrError::UnexpectedToken(Box::new(GlrUnexpectedToken {
             byte_start: eof_byte,
             byte_end: eof_byte,
             found: Some(eof),
             found_is_eof: true,
-            expected: self.expected_terminals_for_tops(&eof_tops),
+            expected,
         })))
     }
 

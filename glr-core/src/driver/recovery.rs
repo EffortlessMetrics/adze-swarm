@@ -515,12 +515,17 @@ impl Driver<'_> {
                 Some((symbol, end)) => (Some(symbol), end),
                 None => search.whole_token(self, start),
             };
+            let expected = if search.exhausted() {
+                self.expected_terminals_for_tops(&state.head_states()?)
+            } else {
+                self.expected_terminals(&mut state, start)?
+            };
             let mut error = GlrUnexpectedToken {
                 byte_start: start,
                 byte_end: end,
                 found,
                 found_is_eof: found == Some(self.tables.eof_symbol),
-                expected: self.expected_terminals_for_tops(&state.head_states()?),
+                expected,
             };
             // This then belongs to the same mistake. Input without any usable
             // text still reports its end.
