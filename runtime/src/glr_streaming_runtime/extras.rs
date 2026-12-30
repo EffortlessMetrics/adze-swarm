@@ -83,6 +83,7 @@ impl SkippedExtras {
             field_id: FIELD_NONE,
             // No rule names an extra, whatever its place among the children.
             alias: EdgeAlias::Resolved(None),
+            is_extra: true,
         })
     }
 
@@ -294,7 +295,7 @@ impl ExtraReader {
 /// this keeps its own stack.
 fn converted(root: pure_parser::Subtree) -> Arc<Subtree> {
     struct Frame {
-        edge: (u16, EdgeAlias),
+        edge: (u16, EdgeAlias, bool),
         node: SubtreeNode,
         ahead: std::vec::IntoIter<pure_parser::Subtree>,
         done: Vec<ChildEdge>,
@@ -305,6 +306,7 @@ fn converted(root: pure_parser::Subtree) -> Arc<Subtree> {
             edge: (
                 tree.field_id.unwrap_or(FIELD_NONE),
                 alias.map_or(EdgeAlias::Resolved(None), EdgeAlias::Column),
+                tree.is_extra,
             ),
             node: SubtreeNode {
                 symbol_id: SymbolId(tree.symbol),
@@ -326,12 +328,13 @@ fn converted(root: pure_parser::Subtree) -> Arc<Subtree> {
         let Some(parent) = parents.pop() else {
             return subtree;
         };
-        let (field_id, alias) = frame.edge;
+        let (field_id, alias, is_extra) = frame.edge;
         frame = parent;
         frame.done.push(ChildEdge {
             subtree,
             field_id,
             alias,
+            is_extra,
         });
     }
 }

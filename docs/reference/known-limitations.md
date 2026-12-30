@@ -89,6 +89,19 @@ These are single optimized runs on one Linux machine, so read them as orders
 of magnitude. The refusal is the [limit on shared links](parser-engine-ownership.md),
 which bounds the work but is no substitute for a length check.
 
+An application can set a lower limit. Input that needs more ambiguity returns
+`ParseErrorReason::GlrStackLimit`, and all other input parses as before:
+
+```rust
+use adze::ambiguity_budget::with_ambiguity_limit;
+
+let result = with_ambiguity_limit(50_000, || grammar::parse(source));
+```
+
+On the same machine this refused 4,000 nested `if … else` after 0.04 s and
+20 MB. It still accepted 100 levels. Try your own largest valid input to choose
+a limit.
+
 Precedence removes the cost. Write `if` and `if … else` as two variants and
 put the same `prec_right` on both. Each `else` then joins the nearest `if`,
 and 1,000 levels took about 3 ms on the same machine:

@@ -64,6 +64,9 @@ pub struct StepPrecedences {
     pub default_aliases: BTreeSet<(ProductionId, usize)>,
     /// Helper rules that `repeat` and `repeat1` stand for.
     pub repetitions: BTreeSet<SymbolId>,
+    /// Empty rules that stand for a token at the end of the input, where
+    /// Tree-sitter's lexer reads a NUL character.
+    pub ends: BTreeSet<SymbolId>,
 }
 
 impl StepPrecedences {
@@ -206,6 +209,16 @@ impl StepResolver<'_> {
         lookahead: SymbolId,
         cell: &mut Vec<Step>,
     ) {
+        // Tree-sitter tries the end of the input before a NUL character.
+        let at_end = |step: &Step| match step {
+            Step::Reduce(id) => {
+                (self.rules.get(*id)).is_some_and(|rule| self.steps.ends.contains(&rule.lhs))
+            }
+            _ => false,
+        };
+        if !cell.iter().all(at_end) {
+            cell.retain(|step| !at_end(step));
+        }
         let completed: Vec<_> = (cell.iter())
             .filter_map(|step| match step {
                 Step::Reduce(id) => self.rules.get(*id),

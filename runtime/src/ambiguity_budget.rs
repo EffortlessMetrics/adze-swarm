@@ -1,0 +1,54 @@
+//! A lower limit for ambiguous input.
+//!
+//! With the `glr` feature a parser keeps every reading of ambiguous input, so
+//! its time and memory can grow much faster than the input. Every parse stops
+//! at `adze_glr_core::Driver::MAX_SHARED_LINKS`, about a million extra stack
+//! links and readings, or 1,024 for each token of an input over 1,024 tokens.
+//! That can still take several seconds and more than a gigabyte. For text that
+//! you do not trust, set a lower limit with [`with_ambiguity_limit`].
+
+use std::cell::Cell;
+
+thread_local! {
+    static LIMIT: Cell<usize> = const { Cell::new(usize::MAX) };
+}
+
+/// The limit for a parse that starts now on this thread.
+pub(crate) fn ambiguity_limit() -> usize {
+    LIMIT.get()
+}
+
+/// Run `body` with a lower limit on the ambiguity that one parse may keep.
+///
+/// `limit` counts the stack links and readings beyond the first of each kind.
+/// Zero refuses all input for which the parser must keep a second one, even if
+/// later tokens would settle the choice. A grammar without conflicts never
+/// uses any. The built-in limit still applies, so a higher value has no effect.
+///
+/// A parse that needs more stops. `parse` returns
+/// [`GlrStackLimit`](crate::errors::ParseErrorReason::GlrStackLimit) with the
+/// limit, and `parse_document` returns a failed document with that diagnostic.
+/// Input that stays within the limit gives the same result as without it.
+///
+/// The limit holds for every parse that `body` starts on this thread, and the
+/// earlier limit returns when `body` ends or panics. It does not reach threads
+/// that `body` starts. It does not replace a check of the input's length,
+/// because unambiguous text also takes time and memory.
+///
+/// ```
+/// use adze::ambiguity_budget::with_ambiguity_limit;
+///
+/// # mod grammar { pub fn parse(source: &str) -> Result<usize, ()> { Ok(source.len()) } }
+/// let result = with_ambiguity_limit(50_000, || grammar::parse("1 + 2"));
+/// assert!(result.is_ok());
+/// ```
+pub fn with_ambiguity_limit<R>(limit: usize, body: impl FnOnce() -> R) -> R {
+    struct Restore(usize);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            LIMIT.set(self.0);
+        }
+    }
+    let _restore = Restore(LIMIT.replace(limit));
+    body()
+}

@@ -178,6 +178,14 @@ conversions need it too, because they drop the part that was already built.
 Types with very large values can need more. A stack that is too small ends the
 process, so keep the default for input that you do not trust.
 
+### Limit for ambiguous input
+
+With the `glr` feature, a parse stops with `ParseErrorReason::GlrStackLimit`
+when it would keep more than about a million extra stack links and readings.
+`adze::ambiguity_budget::with_ambiguity_limit` sets a lower limit for the parses
+that one closure starts on the current thread. See
+[how large an input can I accept](known-limitations.md#how-large-an-input-can-i-accept).
+
 ## Feature Flags
 
 | Feature | Description | Support |

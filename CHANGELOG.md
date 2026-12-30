@@ -6,8 +6,21 @@ All notable changes to this project will be documented in this file.
 
 Changes for the release after 0.10.0.
 
+### Added
+
+- `adze::ambiguity_budget::with_ambiguity_limit` sets a lower limit on the
+  ambiguity that a parse with the `glr` feature may keep, for text that you do
+  not trust. Input over the limit returns `GlrStackLimit`. The default is
+  unchanged. `Driver::lower_shared_link_limit` in `adze-glr-core` does the same
+  for direct users of the driver (#879).
+
 ### Changed
 
+- With the `glr` feature, ambiguous input takes less time and memory. The time
+  for nested optional parts, such as `if` with an optional `else` and no
+  precedence, grew with the cube of the nesting depth and now grows with its
+  square. `parse()` no longer lists alternative trees that it does not return.
+  Trees, ambiguity summaries, errors and limits are unchanged (#879).
 - `adze doctor` names the project's versions of `adze` and `adze-tool` when
   they differ from the CLI's version. It used to point at the lockfile, which
   could be correct. The check stays incomplete, with exit code 2 (#1131).
@@ -20,6 +33,15 @@ Changes for the release after 0.10.0.
   Direct users of `adze-glr-core` can call `Driver::parse_with_recovery` (#875).
 - A build script that calls `build_parsers` prints the cause of a grammar error
   once. The panic that stops the build no longer repeats it (#1130).
+- A comment that consists of several tokens, as in imported Rust, C# and PHP
+  grammars, is an extra in trees and documents: `is_extra()` returned false (#876).
+- Imported grammars accept a file whose last statement ends without a line
+  break where the grammar has `'\0'` for that, as those of Go and Groovy do (#876).
+- An imported external scanner is called again after an extra that a rule also
+  requires. Elixir grammars refused `:"name"` at the start of a line (#876).
+- In an imported grammar with a `word` token, a literal that Tree-sitter does not
+  treat as a keyword can be followed directly by a name. Vim grammars refused
+  `&t_Co`, and Common Lisp grammars some symbols behind `loop` (#876).
 
 ## [0.10.0] - In development
 

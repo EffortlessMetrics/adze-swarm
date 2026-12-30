@@ -5,7 +5,7 @@ module.exports = grammar({
   word: $ => $.name,
   rules: {
     source: $ => repeat($._statement),
-    _statement: $ => choice($.select, $.count, $.mark),
+    _statement: $ => choice($.select, $.count, $.mark, $.option),
     select: $ => seq(/[sS][eE][lL][eE][cC][tT]/, $.name, optional(seq($.in, $.name)), ';'),
     in: _ => /[iI][nN]/,
     // `no` may end where the rival token goes on, and only a word can end
@@ -16,6 +16,9 @@ module.exports = grammar({
     // Tree-sitter reads keywords without an end of their own, too.
     mark: $ => seq('mark', $.all, $.name, ';'),
     all: _ => /al+/,
+    // A word can go on after `x`. Beside that pattern, `t_` is no keyword, so
+    // a name can follow it directly.
+    option: $ => seq('&', choice(/x[0-9]?/, seq('t_', /[a-zA-Z0-9]+/)), ';'),
     name: _ => /[a-zA-Z_]+/,
   },
 });

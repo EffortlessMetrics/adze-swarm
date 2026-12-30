@@ -18,7 +18,7 @@ impl NodeFlags {
         Self {
             named: kind.is_some_and(NodeKind::is_named),
             visible: kind.is_some_and(NodeKind::is_visible),
-            extra: kind.is_some_and(NodeKind::is_extra),
+            extra: node.is_extra || kind.is_some_and(NodeKind::is_extra),
             // A discarded part keeps its own structure inside the error.
             terminal: kind.is_some_and(NodeKind::is_terminal) && (!error || node.is_leaf()),
             supertype: kind.is_some_and(NodeKind::is_supertype),

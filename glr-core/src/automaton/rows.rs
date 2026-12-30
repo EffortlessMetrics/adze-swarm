@@ -11,7 +11,7 @@ use crate::canonical::{CanonicalCollection, Core};
 use crate::lr_items::RuleIndex;
 use adze_ir::{RuleId, SymbolId};
 use rustc_hash::FxHashMap;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// One action of a state. Unlike [`crate::Action`] it names no other state, so
 /// it means the same in every state of a shape.
@@ -73,6 +73,8 @@ pub(super) struct RowBuilder<'a> {
     /// Its completed rule accepts, and only at the end of input.
     pub(super) augmented_start: SymbolId,
     pub(super) eof: SymbolId,
+    /// Rules that are only reduced at the end of input.
+    pub(super) ends: Option<&'a BTreeSet<SymbolId>>,
 }
 
 /// Everything that a row depends on.
@@ -203,6 +205,15 @@ impl RowBuilder<'_> {
                 .rules
                 .get(rule)
                 .ok_or_else(|| GLRError::StateMachine(format!("Unknown LR(1) rule {}", rule.0)))?;
+            let only_at_end = self.ends.is_some_and(|ends| ends.contains(&source.lhs));
+            if only_at_end {
+                // Its lookaheads are those of what follows the token.
+                let cell = self.symbol_to_index.get(&self.eof);
+                if let Some(cell) = cell.and_then(|&column| cells.get_mut(column)) {
+                    cell.push(Step::Reduce(rule));
+                }
+                continue;
+            }
             let set = self.collection.lookaheads(state, slot);
             for lookahead in self.collection.members(set) {
                 let step = if source.lhs != self.augmented_start {
