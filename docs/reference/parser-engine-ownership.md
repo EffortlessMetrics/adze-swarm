@@ -137,7 +137,7 @@ cube of the operand count, instead of one stack for each. Two bounds remain:
   retain 1,024 for each token. A single live stack uses none. The
   `Expr + Expr` example reaches the bound at the 185th operand.
 
-`adze::ambiguity_budget::with_ambiguity_limit` sets a lower bound on links for
+`adze::ambiguity_budget::with_ambiguity_limit` sets a stricter limit on links for
 one closure, whatever the input length.
 `GlrStackLimit { limit }` carries whichever bound was reached. Declaring
 precedence and associativity removes the ambiguity and the cost.
@@ -174,6 +174,13 @@ runs once for each lex mode, and all stacks share its token.
 White space that one stack skips does not come between a scanner token that
 ends there and the next token of another stack. So a `token.immediate` can
 follow the scanner token.
+
+Parsers built from a `grammar.js` or `grammar.json` have no shared token. Each
+stack takes the token that its own state reads, as in Tree-sitter, also if two
+of them have the same text. The earliest and longest goes first, and the other
+stacks lex again at the same position. Published grammars rely on this: the `<`
+of a C++ template and the one of a comparison are two tokens.
+`Driver::read_tokens_per_stack` turns it on.
 
 If no stack can use any token, recovery and the error start from all of them
 and the longest token.

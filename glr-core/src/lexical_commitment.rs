@@ -15,6 +15,9 @@
 //! read the keyword that another stack expects as a name, or skip the line end
 //! that another stack reads.
 //!
+//! A grammar written for Tree-sitter expects what its parser does: every stack
+//! takes its own token. [`crate::Driver::read_tokens_per_stack`] selects that.
+//!
 //! If no stack can use any token, recovery starts from all of them with the
 //! first token.
 

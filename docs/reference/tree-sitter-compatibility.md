@@ -319,27 +319,29 @@ range and anonymous token agrees.
 | --- | --- | --- | --- |
 | JSON | yes | 293 of 294 valid files | The root covers the whole file, also a line break in front of the first token. |
 | Go | yes | 116 of 119 valid files | A list of ten or more parameters keeps the reading with the higher score, which [Tree-sitter drops](#ties-in-an-imported-grammar). |
-| JavaScript | yes | 119 of 120 files | Equal readings: `await (x)` became a call. |
+| JavaScript | yes | 399 of 399 valid files | Nothing in this sample. |
 | Python | yes | 120 of 120 files | Nothing in this sample. |
 | PHP | yes | 109 of 109 files | Nothing in this sample. |
 | YAML | yes | 108 of 108 files | Nothing in this sample. |
 | Lua | yes | 119 of 120 files | A comment line that starts with `----=`. |
 | Java | yes | 120 of 120 files | Nothing in this sample. |
 | Rust | yes | 117 of 117 files | Nothing in this sample. |
-| C | yes | 43 of 47 valid files | Equal readings: four chose a cast over a call in `(a)(b)`. |
+| C | yes | 286 of 287 valid files | Equal readings: `*((T *)(f(x)) + 5)` became a cast. |
 | TOML | yes | 119 of 119 valid files | Nothing in this sample. |
 | CSS | yes | 104 of 107 files | The start of the root, as for JSON. |
 | HTML | yes | 102 of 109 valid files | The start of the root, as for JSON. |
 | TypeScript | yes | 117 of 117 valid files | Nothing in this sample. |
 | Ruby | yes | 39 of 39 files | Nothing in this sample. |
-| C# | yes | 18 of 25 files | Equal readings: `a.b` became a type name. |
-| Bash | yes | 104 of 117 valid files | 12 are refused, such as tests like `[ "$x" -gt 0 ]`. |
-| C++ | yes | 25 of 41 valid files | Six are refused, and templates such as `f<a>(b)` can become comparisons. |
+| C# | yes | 316 of 316 valid files | Nothing in this sample. |
+| Bash | yes | 514 of 516 valid files | One is refused. In the other, Tree-sitter ends a pipeline early. |
+| C++ | yes | 466 of 469 valid files | A template inside template arguments, `f<T, A<T, B>>(x)`, keeps the reading with the higher score. |
 
-The JavaScript, C, C++ and C# rows were counted before ties followed Tree-sitter. "Equal
-readings" there are two parses of a declared conflict that no precedence
-decides. They now follow [Tree-sitter's order](#ties-in-an-imported-grammar), so
-fewer files should differ.
+The JavaScript, C, C++, C# and Bash rows were counted with `glr` on source
+packages of a Linux distribution.
+
+A byte order mark at the start of the text is not part of it. The root node
+starts after the mark, as in Tree-sitter, and byte positions still count it. A
+grammar written in Rust has to accept the mark itself.
 
 The generated Java, C, C++, C#, PHP, Ruby, Rust and TypeScript parsers are large. `rustc` needs over a minute for
 each.

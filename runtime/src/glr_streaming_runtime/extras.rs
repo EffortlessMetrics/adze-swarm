@@ -5,6 +5,7 @@
 //! the same nodes: an extra belongs to the innermost node that has children
 //! on both sides of it, and an extra at either end of the input to the root.
 
+use super::Readings;
 use crate::external_scanner::generated::LanguageScanner;
 use crate::glr_streaming_internal_lexer::is_extra_symbol;
 use crate::pure_parser::extra::{ExtraParser, Opening};
@@ -23,6 +24,8 @@ pub(crate) struct SkippedExtras {
     /// they show where the next extra of the same reading starts.
     spans: BTreeMap<usize, (usize, Option<Arc<Subtree>>)>,
     any_visible: bool,
+    /// What the lexer read where its modes disagree about a text.
+    pub(super) readings: Readings,
 }
 
 impl SkippedExtras {
@@ -352,6 +355,7 @@ mod tests {
         SkippedExtras {
             spans: spans.map(extra).into(),
             any_visible: true,
+            readings: Readings::default(),
         }
     }
 
