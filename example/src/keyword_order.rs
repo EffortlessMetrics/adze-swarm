@@ -11,7 +11,7 @@ pub mod keyword_first {
     pub struct Setting {
         pub name: Ident,
         #[adze::leaf(text = "=")]
-        _equals: (),
+        pub equals: (),
         pub value: Value,
     }
 
@@ -37,7 +37,7 @@ pub mod name_first {
     pub struct Setting {
         pub name: Ident,
         #[adze::leaf(text = "=")]
-        _equals: (),
+        pub equals: (),
         pub value: Value,
     }
 
@@ -64,7 +64,7 @@ pub mod tuple_name {
     pub struct Setting {
         pub name: Ident,
         #[adze::leaf(text = "=")]
-        _equals: (),
+        pub equals: (),
         pub value: Value,
     }
 
@@ -90,7 +90,7 @@ pub mod keyword_type {
     pub struct Setting {
         pub name: Ident,
         #[adze::leaf(text = "=")]
-        _equals: (),
+        pub equals: (),
         pub value: Value,
     }
 
