@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+Changes for the release after 0.10.0.
+
+### Changed
+
+- `adze doctor` names the project's versions of `adze` and `adze-tool` when
+  they differ from the CLI's version. It used to point at the lockfile, which
+  could be correct. The check stays incomplete, with exit code 2 (#1131).
+
+### Fixed
+
+- A build script that calls `build_parsers` prints the cause of a grammar error
+  once. The panic that stops the build no longer repeats it (#1130).
+
 ## [0.10.0] - In development
 
 Changes for 0.10.0 include streaming GLR parsing, fallible token conversion,

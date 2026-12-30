@@ -28,7 +28,10 @@ Save `Cargo.toml`, `Cargo.lock` and the Git revision of your current Adze
 checkout. If you inherit dependencies, save the workspace `Cargo.toml` too.
 
 Include a valid expression with a known result and a syntax error with a
-known location. Check your hand-written `Extract` implementations too.
+known location. Also include a valid value followed by extra text, such as
+`1 2`. 0.9.0 could
+[drop that text without an error](#text-after-a-complete-value).
+Check your hand-written `Extract` implementations too.
 
 ## 2. Change only the dependencies
 
@@ -167,6 +170,14 @@ construct these structs directly.
 A successful build doesn't show that results stayed the same. Check each
 entry that applies to your grammar or tool. Regenerate the parser with the
 matching runtime first.
+
+#### Text after a complete value
+
+`parse` now returns an error when other text follows a complete value. 0.9.0
+could drop that text and return the value. With an arithmetic grammar, `1 2`
+gave `Number(1)` and `1 + 2 3 + 4` gave the sum of 1 and 2. Both now report the
+extra number. Add such inputs to your tests before you upgrade, because
+tests with only valid input don't show the difference.
 
 #### Grouping of `a[i]`, `f(x)` and `a ? b : c`
 
@@ -520,14 +531,6 @@ In a variant with a precedence and named fields, an operator of one or two
 bytes now has its field name in the tree, as longer operators already had.
 `child_by_field_name("op")` finds it, and `NODE_TYPES.json` lists the field.
 Remove code that worked around an empty `op: String`.
-
-#### Text after a complete value
-
-`parse` now returns an error when other text follows a complete value. 0.9.0
-could drop that text and return the value. With an arithmetic grammar, `1 2`
-gave `Number(1)` and `1 + 2 3 + 4` gave the sum of 1 and 2. Both now report the
-extra number. Add such inputs to your tests before you upgrade, because
-tests with only valid input don't show the difference.
 
 ### Upgrading from 0.8.0
 

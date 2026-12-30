@@ -166,15 +166,16 @@ fn check_direct(dir: &Path, dependency: &Value, package: &Package) -> Option<()>
             return None;
         }
     }
-    if matches!(package.name.as_str(), "adze" | "adze-tool")
-        && package.version != env!("CARGO_PKG_VERSION")
-    {
-        return None;
-    }
     Some(())
 }
 
-fn locked(dir: &Path, manifest: &Table, lockfile: &Path) -> Option<usize> {
+struct Locked {
+    direct: usize,
+    adze: String,
+    adze_tool: String,
+}
+
+fn locked(dir: &Path, manifest: &Table, lockfile: &Path) -> Option<Locked> {
     let text = read_text(lockfile, 8 * 1024 * 1024)?;
     let lock: Lock = toml::from_str(&text).ok()?;
     lock.validate()?;
@@ -213,7 +214,12 @@ fn locked(dir: &Path, manifest: &Table, lockfile: &Path) -> Option<usize> {
             }
         }
     }
-    (direct.len() == required.len()).then_some(direct.len())
+    (direct.len() == required.len()).then_some(())?;
+    Some(Locked {
+        direct: direct.len(),
+        adze: direct.get("adze")?.version.clone(),
+        adze_tool: direct.get("adze-tool")?.version.clone(),
+    })
 }
 
 pub(super) fn dependencies(dir: &Path, manifest: &Table) -> Finding {
@@ -248,17 +254,28 @@ pub(super) fn dependencies(dir: &Path, manifest: &Table) -> Finding {
             "Restore Cargo.lock if tracked. For a new project, run 'cargo generate-lockfile' in the selected package. Rerun the same doctor command from the original directory.",
         );
     }
-    if let Some(count) = locked(dir, manifest, &lockfile) {
-        passed(format!(
-            "Selected package and {count} direct dependency versions match Cargo.lock, including adze and adze-tool {}. Resolution and availability were not tested.",
-            env!("CARGO_PKG_VERSION")
-        ))
-    } else {
-        problem(
+    let own = env!("CARGO_PKG_VERSION");
+    match locked(dir, manifest, &lockfile) {
+        Some(found) if found.adze == own && found.adze_tool == own => passed(format!(
+            "Selected package and {} direct dependency versions match Cargo.lock, including adze and adze-tool {own}. Resolution and availability were not tested.",
+            found.direct
+        )),
+        // Both versions parsed as semver, so they are safe to print.
+        Some(found) => problem(
+            Status::Unknown,
+            format!(
+                "Direct dependency versions match Cargo.lock, but the project uses adze {} and adze-tool {}. This doctor can only confirm {own} projects",
+                found.adze, found.adze_tool
+            ),
+            format!(
+                "To upgrade, point both adze and adze-tool at {own}, then rerun the same doctor command from the original directory. To stay on another version, keep both packages on that version and run the project's tests."
+            ),
+        ),
+        None => problem(
             Status::Unknown,
             "Could not confirm the selected package, direct dependency versions and matching Adze runtime and build tool in Cargo.lock",
             "Check the workspace, adze and adze-tool requirements. Review the lockfile with Cargo, then rerun the same doctor command from the original directory.",
-        )
+        ),
     }
 }
 
