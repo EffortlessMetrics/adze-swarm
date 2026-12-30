@@ -58,6 +58,7 @@ pub(super) fn parse(
 
     let final_token = (u32::from(table.eof_symbol.0), eof, eof);
     let mut driver = Driver::new(&table);
+    driver.lower_shared_link_limit(crate::ambiguity_budget::ambiguity_limit());
     record_route(TrueGlrParseRoute::FixedPretokenizationBridge);
     #[cfg(feature = "runtime-e2e")]
     crate::__private::engine_observation::record(

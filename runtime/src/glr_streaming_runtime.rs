@@ -285,6 +285,7 @@ fn parse_streaming_inner(
     let parse_table = prepare_streaming_parse_table(language, parse_table);
     let extras = ExtraReader::new(language);
     let mut driver = Driver::new(&parse_table);
+    driver.lower_shared_link_limit(crate::ambiguity_budget::ambiguity_limit());
     let mut lex_failure_pos = None;
     let mut invalid_candidate = None;
     let external_scanner = language

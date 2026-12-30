@@ -1,0 +1,37 @@
+schema_version = "2.0"
+id = "adze.slice.879.ambiguity-limit.v1"
+generation = 1
+source_issue = "issue:879"
+design_reference = "ADZE-SPEC-0012#streaming-glr"
+change_class = "behavior_change"
+claim_boundary = "Let a caller lower the bound on shared links and packed derivations for the parses that one closure starts on its own thread. A parse that needs more returns the existing GlrStackLimit refusal. The default bounds and every parse within the limit are unchanged."
+non_goals = ["No time limit, byte limit, process-wide or per-grammar setting, higher bound, change to generated code or support-tier change."]
+return_conditions = ["Repeat the lower limit, zero limit and long input tests after changing how the driver counts retained links or how the runtime creates a driver."]
+owned_seams = [
+    ".allow/spec-system/slices/adze-879-ambiguity-limit-v1.toml",
+    "runtime/src/ambiguity_budget.rs",
+    "runtime/tests/ambiguity_limit.rs",
+]
+shared_seams = [
+    "glr-core/src/driver.rs",
+    "runtime/src/lib.rs",
+    "runtime/src/glr_streaming_runtime.rs",
+    "runtime/src/glr_streaming_runtime/fixed_tokens.rs",
+    "policy/api-facade.toml",
+    "docs/status/API_STABILITY.md",
+    "docs/status/api-snapshot",
+]
+forbidden_seams = ["ir", "macro", "tablegen", "tool/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#streaming-glr"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

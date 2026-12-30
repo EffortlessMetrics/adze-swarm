@@ -91,6 +91,13 @@ owner = "#871"
 note = "Parse errors, diagnostics and the typed extraction depth limit."
 
 [[surface]]
+path = "adze::ambiguity_budget"
+class = "intended"
+desired = "intended"
+owner = "#871"
+note = "Lower limit for ambiguous input with glr."
+
+[[surface]]
 path = "adze::extract_budget"
 class = "intended"
 desired = "intended"
