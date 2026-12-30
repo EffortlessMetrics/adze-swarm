@@ -322,7 +322,7 @@ fn lexical_newtype(item: &Item) -> Option<(String, NativeTerminal)> {
         return None;
     };
     let field = fields.unnamed.first()?;
-    if fields.unnamed.len() != 1 || is_skipped_field(field) || vector_field(field) {
+    if fields.unnamed.len() != 1 || is_skipped_field(field) || variable_field(field) {
         return None;
     }
     let kind = NativeTerminal::from_leaf(&field.attrs, false)
@@ -892,8 +892,13 @@ fn gen_struct_or_variant(
         _ if !variant_has_explicit_wrapper(&container_attrs) => single_named_field(&fields),
         _ => None,
     };
+    // Like the generator, never read a list or optional field as one token.
+    let token_container = match &fields {
+        Fields::Unnamed(tuple) => sole_token_container(&tuple.unnamed, &container_attrs).is_some(),
+        _ => false,
+    };
     let mut lexical_struct = None;
-    if let Some(field) = single_field {
+    if let Some(field) = single_field.filter(|_| !token_container) {
         // The leaf attribute may be on the field or on the variant itself
         // (e.g. `#[adze::leaf(text = "true")] Literal(bool)`); both declare
         // the variant's single token, mirroring adze-tool's grammar expansion.
@@ -1009,7 +1014,8 @@ fn gen_struct_or_variant(
                     let mut slot = field.clone();
                     // A container-level matcher converts the same newtype in
                     // both branches. Its output need not implement Extract.
-                    if lexical_struct.is_some()
+                    // It also names the tokens of a sole list or optional.
+                    if (lexical_struct.is_some() || token_container)
                         && !slot
                             .attrs
                             .iter()

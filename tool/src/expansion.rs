@@ -1186,6 +1186,9 @@ fn gen_struct_or_variant(
         && fields_unnamed.unnamed.len() == 1
         && !fields_unnamed.unnamed.iter().any(is_skipped_field)
     {
+        // A list or optional field is not the token itself. It takes the
+        // matcher from here and is then lowered like any other field.
+        let container = sole_token_container(&fields_unnamed.unnamed, &attrs).is_some();
         let field = &mut fields_unnamed.unnamed[0];
         // As in macro expansion the field annotation takes precedence.
         // Preserve the outer attribute's span for gen_field when only a
@@ -1212,7 +1215,8 @@ fn gen_struct_or_variant(
         // The leaf attribute may be on the field or on the variant itself
         // (e.g. `#[adze::leaf(text = "true")] Literal(bool)`); both declare
         // the variant's single token.
-        if let Some(params) = leaf_parameters(&field.attrs, &mut lexical.validation)? {
+        if !container && let Some(params) = leaf_parameters(&field.attrs, &mut lexical.validation)?
+        {
             if let Some(pattern) = params
                 .iter()
                 .find(|param| param.path == "pattern")

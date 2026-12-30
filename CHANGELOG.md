@@ -19,6 +19,8 @@ All notable changes to this project will be documented in this file.
   stands beside a one-element list, inside a hidden rule with other parts, or
   names an aliased supertype. `_` and quoted text no longer match tokens that
   Tree-sitter leaves out of the tree (#876).
+- A query can name a comment inside a node, as in `(array (comment) @c)`. It
+  was refused, and below a wildcard or an alias it matched nothing (#876).
 
 ## [0.10.0] - In development
 

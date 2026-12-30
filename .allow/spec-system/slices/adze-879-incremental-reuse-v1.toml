@@ -20,6 +20,7 @@ shared_seams = [
     "runtime/src/glr_incremental.rs",
     "runtime/src/glr_parser.rs",
     "runtime/tests/glr_edit_oracle.rs",
+    "runtime/tests/incremental_equiv.rs",
     "tablegen/src/lexer_gen.rs",
     "tablegen/src/lexer_gen/byte_pattern.rs",
     "tablegen/src/lexer_gen/simple.rs",

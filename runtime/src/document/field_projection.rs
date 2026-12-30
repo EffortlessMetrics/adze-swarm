@@ -1009,6 +1009,8 @@ fn alternative_for<'projection, 'doc>(
         .iter()
         .filter(|rule| alternative_matches(rule, children, programs, elided));
     let first = matching.next()?;
+    // Alternatives that differ only in an alias have the same fields.
+    let mut matching = matching.filter(|rule| *rule != first);
     let Some(second) = matching.next() else {
         return Some(first);
     };
@@ -1997,6 +1999,12 @@ mod tests {
         let grammar = direct_grammar();
         let mut plan = plan_for(&grammar, SymbolId(11));
         plan.alternatives[1] = plan.alternatives[0].clone();
+        // An exact copy, as from a second alias, names the same targets.
+        let document = flat_document(&grammar, "7", SymbolId(1));
+        let payload = node_with_id(&document, SymbolId(11));
+        assert!(run_plan(&document, payload, &plan, true, &grammar).is_ok());
+        // Another field for the same symbols is ambiguous.
+        plan.alternatives[1].fields[0].name = "other".into();
         for (source, token) in [("7", 1), ("x", 2)] {
             let document = flat_document(&grammar, source, SymbolId(token));
             let payload = node_with_id(&document, SymbolId(11));

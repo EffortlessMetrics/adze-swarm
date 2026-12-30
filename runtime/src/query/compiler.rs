@@ -48,7 +48,10 @@ pub fn compile_query_validated(
     }
     let is_alias = |id| renamed.contains(&kind_name(grammar, id));
     let is_field = |name: &str| grammar.fields.values().any(|field| field == name);
-    validate(&query, is_alias, is_field, |owner| {
+    let holds_extra = |owner, child: SymbolId| {
+        !grammar.tokens.contains_key(&owner) && grammar.extras.contains(&child)
+    };
+    validate(&query, is_alias, is_field, holds_extra, |owner| {
         children
             .get(&owner)
             .map(|facts| (None, facts))
@@ -121,6 +124,11 @@ pub fn compile_query_for_document(
                     fields.any(|(field, _)| field == name)
                 })
         },
+        |owner, child| {
+            let kind = |id| language.symbol(id);
+            kind(child).is_some_and(|kind| kind.is_extra())
+                && kind(owner).is_some_and(|kind| !kind.is_terminal())
+        },
         |owner| {
             language
                 .child_semantics(owner)
@@ -182,6 +190,8 @@ fn validate<'a, I, T>(
     query: &Query,
     is_alias: impl Fn(SymbolId) -> bool,
     is_field: impl Fn(&str) -> bool,
+    // Whether an extra kind, such as a comment, can stand inside the owner.
+    holds_extra: impl Fn(SymbolId, SymbolId) -> bool,
     carriers: impl Fn(SymbolId) -> I,
 ) -> Result<(), QueryError>
 where
@@ -241,7 +251,13 @@ where
                         .filter(|child| matches!(child.test, NodeTest::Kind))
                         .map(|child| child.symbol)
                         .filter(|symbol| !is_alias(*symbol));
-                    check_place(&place, listed, carriers(node.symbol), query)
+                    let extra = listed.is_some_and(|child| holds_extra(node.symbol, child));
+                    if extra && place.field.is_none() {
+                        // An extra can stand anywhere, any number of times.
+                        Ok(())
+                    } else {
+                        check_place(&place, listed, carriers(node.symbol), query)
+                    }
                 } else {
                     Ok(())
                 };
