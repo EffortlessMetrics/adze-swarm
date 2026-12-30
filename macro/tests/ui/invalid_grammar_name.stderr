@@ -1,0 +1,5 @@
+error: grammar name "retry-policy" cannot be used in a function name. Use only letters, digits and underscores, such as "my_grammar"
+ --> tests/ui/invalid_grammar_name.rs:3:17
+  |
+3 | #[adze::grammar("retry-policy")]
+  |                 ^^^^^^^^^^^^^^

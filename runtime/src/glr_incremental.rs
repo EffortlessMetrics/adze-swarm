@@ -254,8 +254,7 @@ impl ChunkIdentifier {
                 break;
             }
             // Account for byte position shifts due to the edit
-            let adjusted_new_start = (new_tok.start_byte as isize - edit_delta) as usize;
-            if old_tok.start_byte != adjusted_new_start {
+            if old_tok.start_byte.checked_add_signed(edit_delta) != Some(new_tok.start_byte) {
                 break;
             }
             // Tokens must match exactly
@@ -802,6 +801,36 @@ mod tests {
             (edit.new_text.len() as isize) - ((edit.old_range.end - edit.old_range.start) as isize);
         let suffix_len = chunk_id.find_suffix_boundary(&old_tokens, &new_tokens, edit_delta);
         assert_eq!(suffix_len, 1); // Last token is unchanged and after the edit
+    }
+
+    #[test]
+    fn test_suffix_boundary_with_unrepresentable_shift_is_empty() {
+        let token = |start_byte| GLRToken {
+            symbol: SymbolId(1),
+            text: b"1".to_vec(),
+            start_byte,
+            end_byte: start_byte + 1,
+        };
+        let edit = GLREdit {
+            old_range: 0..0,
+            new_text: vec![],
+            old_token_range: 0..0,
+            new_tokens: vec![],
+            old_tokens: vec![],
+            old_forest: None,
+        };
+        let chunk_id = ChunkIdentifier::new(None, &edit);
+        for (start, delta, expected) in [
+            (0, isize::MIN, 0),
+            (4, isize::MIN, 0),
+            (4, isize::MAX, 0),
+            (4, -5, 0),
+            (4, 0, 1),
+        ] {
+            let tokens = [token(start)];
+            let suffix = chunk_id.find_suffix_boundary(&tokens, &tokens, delta);
+            assert_eq!(suffix, expected, "start {start}, delta {delta}");
+        }
     }
 
     #[test]
