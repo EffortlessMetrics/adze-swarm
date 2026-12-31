@@ -72,3 +72,13 @@ fn the_limit_holds_for_long_input_and_ends_with_the_closure() {
     });
     assert_eq!(refused_at(&source), None);
 }
+
+#[test]
+fn an_inner_limit_cannot_lift_the_one_around_it() {
+    let source = sum(30);
+    with_ambiguity_limit(100, || {
+        // A library may set a limit of its own.
+        with_ambiguity_limit(100_000, || assert_eq!(refused_at(&source), Some(100)));
+        assert_eq!(refused_at(&source), Some(100));
+    });
+}

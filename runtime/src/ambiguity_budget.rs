@@ -40,8 +40,9 @@ pub(crate) fn ambiguity_limit() -> usize {
 ///
 /// The limit holds for every parse that `body` starts on this thread, and the
 /// earlier limit returns when `body` ends or panics. It does not reach threads
-/// that `body` starts. It does not replace a check of the input's length,
-/// because unambiguous text also takes time and memory.
+/// that `body` starts. A second limit inside `body` can only lower the first.
+/// The limit does not replace a check of the input's length, because
+/// unambiguous text also takes time and memory.
 ///
 /// ```
 /// use adze::ambiguity_budget::with_ambiguity_limit;
@@ -51,6 +52,15 @@ pub(crate) fn ambiguity_limit() -> usize {
 /// assert!(result.is_ok());
 /// ```
 pub fn with_ambiguity_limit<R>(limit: usize, body: impl FnOnce() -> R) -> R {
+    replace_limit(limit.min(ambiguity_limit()), body)
+}
+
+/// Run `body` with only the built-in limit, whatever the caller has set.
+pub(crate) fn without_ambiguity_limit<R>(body: impl FnOnce() -> R) -> R {
+    replace_limit(usize::MAX, body)
+}
+
+fn replace_limit<R>(limit: usize, body: impl FnOnce() -> R) -> R {
     struct Restore(usize);
     impl Drop for Restore {
         fn drop(&mut self) {
