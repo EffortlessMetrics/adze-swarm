@@ -161,7 +161,8 @@ fn sets_by_state(
     // Behind a rule, the set comes from the rule that follows, if one does. A
     // token that follows has none, not even the word itself.
     let first = first_sets(steps, &rules, word);
-    let mut starts: FxHashMap<SymbolId, Vec<(&[Symbol], SymbolId, usize)>> = FxHashMap::default();
+    type Followed<'a> = (&'a [Symbol], SymbolId, usize);
+    let mut starts: FxHashMap<SymbolId, Vec<Followed<'_>>> = FxHashMap::default();
     for rule in &rules {
         for (at, pair) in rule.rhs.windows(2).enumerate() {
             if let [Symbol::NonTerminal(ended), Symbol::NonTerminal(next)] = pair
