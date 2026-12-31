@@ -73,6 +73,7 @@ shared_seams = [
     "tool/src/pure_rust_builder.rs",
     "tool/src/pure_rust_builder/build_pipeline.rs",
     "tool/tests/fixtures/upstream_grammar_import/openings.js",
+    "tool/tests/fixtures/upstream_grammar_import/scores.js",
 ]
 forbidden_seams = ["macro/src", "ir", "policy", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
 
