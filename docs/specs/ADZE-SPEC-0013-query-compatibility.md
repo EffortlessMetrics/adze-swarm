@@ -60,6 +60,11 @@ and the grammar symbol under it does not.
 `(_)` matches any named node and `_` any node. `[ ... ]` matches what any of its
 branches matches, and a capture or quantifier after it applies to each branch.
 
+A supertype matches the nodes that stand for it in their place, and
+`(supertype/kind)` those of one kind. In checked compilation `(ERROR)` matches an
+error node, `!field` a node without that field, and a group at the start of a
+pattern a sequence of siblings below any node.
+
 ### B4. Captures are stable by query capture index
 
 Captures must preserve query capture indexes and be returned in capture-index

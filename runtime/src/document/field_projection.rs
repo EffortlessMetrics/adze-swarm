@@ -68,6 +68,8 @@ pub enum FieldProjectionError {
 pub(super) struct Projection {
     plan: Option<ProjectionPlan>,
     index: OnceLock<ProjectionIndex>,
+    #[cfg(feature = "query")]
+    supertypes: OnceLock<super::supertypes::SupertypeIndex>,
 }
 
 #[derive(Clone, Debug)]
@@ -372,7 +374,25 @@ impl AdzeDocument {
         std::sync::Arc::make_mut(&mut self.snapshot).projection = Projection {
             plan: Some(plan),
             index: OnceLock::new(),
+            #[cfg(feature = "query")]
+            supertypes: OnceLock::new(),
         };
+    }
+
+    /// What the rules of a generated parser say about supertypes.
+    #[cfg(feature = "query")]
+    pub(super) fn supertype_index(&self) -> Option<&super::supertypes::SupertypeIndex> {
+        let projection = &self.snapshot.projection;
+        let ProjectionOwners::Generated(program) = &projection.plan.as_ref()?.owners else {
+            return None;
+        };
+        let ids = |rhs: &[u16]| rhs.iter().map(|&id| adze_ir::SymbolId(id)).collect();
+        let rules = program.owners.iter().map(|owner| {
+            let rules = owner.alternatives.iter().map(|rule| ids(rule.rhs));
+            (adze_ir::SymbolId(owner.owner), rules.collect())
+        });
+        let index = || super::supertypes::SupertypeIndex::new(self, rules);
+        Some(projection.supertypes.get_or_init(index))
     }
 
     /// The projection of every node, or `None` for a facts-only document.
@@ -474,13 +494,22 @@ impl AdzeDocument {
         };
         let mut found = BTreeMap::<_, BTreeSet<_>>::new();
         for owner in owners {
-            for field in owner.alternatives.iter().flat_map(|rule| &rule.fields) {
+            for (rule, field) in owner
+                .alternatives
+                .iter()
+                .flat_map(|rule| rule.fields.iter().map(move |field| (rule, field)))
+            {
+                let slot = rule.rhs.get(field.position).copied();
                 let helpers = [
+                    slot.filter(|slot| *slot != field.target),
                     field.optional.as_ref().map(|carrier| carrier.helper),
                     field.repeat.as_ref().map(|carrier| carrier.helper),
                     field.transparent.as_ref().map(|carrier| carrier.helper),
                 ];
-                if helpers.into_iter().flatten().any(shown) {
+                // The tree shows the node around a generated list, which the
+                // program does not name behind an optional helper.
+                let list = field.repeat.is_some() && field.transparent.is_some();
+                if list || helpers.into_iter().flatten().any(shown) {
                     let fields = found.entry(owner.owner).or_default();
                     fields.insert(field.name.clone());
                 }

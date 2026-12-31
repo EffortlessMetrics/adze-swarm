@@ -19,6 +19,8 @@ mod reparse;
 mod runtime_metadata;
 mod source_nodes;
 mod source_position;
+#[cfg(feature = "query")]
+mod supertypes;
 mod syntax_tree;
 mod tree_builder;
 mod typed_ast;
@@ -133,6 +135,10 @@ struct DocumentSnapshot {
     #[cfg(all(feature = "pure-rust", feature = "glr"))]
     streaming_rejection: Option<StreamingRejection>,
     ambiguities: Vec<AmbiguitySummary>,
+    /// Whether the tree has a node for each hidden rule. The LR parser leaves
+    /// out those with a single child.
+    #[cfg(all(feature = "pure-rust", feature = "glr"))]
+    keeps_hidden: bool,
     /// Set if the parse did not look for ambiguities.
     #[cfg(all(feature = "pure-rust", feature = "glr"))]
     later_ambiguities: Option<LaterAmbiguities>,
@@ -279,6 +285,8 @@ impl AdzeDocument {
                 streaming_rejection: None,
                 ambiguities,
                 #[cfg(all(feature = "pure-rust", feature = "glr"))]
+                keeps_hidden: false,
+                #[cfg(all(feature = "pure-rust", feature = "glr"))]
                 later_ambiguities: None,
             }),
             metadata: ParseMetadata::new(error_count),
@@ -294,6 +302,12 @@ impl AdzeDocument {
     #[cfg(all(feature = "pure-rust", feature = "glr"))]
     pub(crate) fn with_streaming_rejection(mut self, kind: StreamingRejection) -> Self {
         Arc::make_mut(&mut self.snapshot).streaming_rejection = Some(kind);
+        self
+    }
+
+    #[cfg(all(feature = "pure-rust", feature = "glr"))]
+    pub(crate) fn with_hidden_rules(mut self) -> Self {
+        Arc::make_mut(&mut self.snapshot).keeps_hidden = true;
         self
     }
 

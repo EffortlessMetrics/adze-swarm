@@ -76,32 +76,33 @@ impl<'a> QueryParser<'a> {
 
         while !self.is_at_end() {
             let start_byte = self.position;
-
-            // `((kind) @name (#eq? @name "text"))` keeps a pattern and its
-            // predicates in one group, as Tree-sitter requires.
-            let grouped = self.opens_group();
-            if grouped {
-                self.consume_char('(');
-                self.skip_whitespace();
-            }
-            if !matches!(self.peek_char(), Some('(' | '[' | '"')) && !self.at_wildcard() {
+            let field = self.check_modifiers && self.peek_field_name().is_ok();
+            if !field && !matches!(self.peek_char(), Some('(' | '[' | '"')) && !self.at_wildcard() {
                 return Err(self.syntax_error("Expected '(', '[', '_' or '\"' to start pattern"));
             }
-            let mut root = self.parse_pattern_node(true)?;
+            // `((kind) @name (#eq? @name "text"))` keeps a pattern and its
+            // predicates in one group, as Tree-sitter requires.
+            let mut root = if field {
+                let mut parts = Vec::new();
+                self.parse_parts(&mut parts)?;
+                self.siblings(parts, start_byte)?
+            } else if self.opens_group() {
+                let group_at = self.position;
+                let parts = self.parse_group()?;
+                self.siblings(parts, group_at)?
+            } else {
+                self.parse_pattern_node()?
+            };
 
             self.skip_whitespace();
             while self.peek_ahead("(#") {
                 self.parse_condition()?;
                 self.skip_whitespace();
             }
-
-            if grouped {
-                if !self.consume_char(')') {
-                    return Err(self.syntax_error(
-                        "Expected ')' to close group. A group holds one pattern and its predicates",
-                    ));
-                }
-                self.parse_postfix_modifiers(&mut root, true)?;
+            if self.check_modifiers && root.quantifier != Quantifier::One {
+                let mut siblings = PatternNode::matching(NodeTest::Siblings);
+                siblings.add_child(PatternChild::Node(root));
+                root = siblings;
             }
 
             patterns.push(Pattern {
@@ -127,8 +128,9 @@ impl<'a> QueryParser<'a> {
                     .iter()
                     .filter_map(|kind| {
                         let id = kind.symbol_id();
-                        let targets = language.subtypes(id);
-                        (!targets.is_empty()).then(|| (id, targets.to_vec()))
+                        let mut targets = language.subtypes(id).to_vec();
+                        targets.extend(same_names(language, kind));
+                        (!targets.is_empty()).then_some((id, targets))
                     })
                     .collect(),
             },
@@ -139,6 +141,147 @@ impl<'a> QueryParser<'a> {
         })
     }
 
+    /// Parse `(...)` that holds patterns instead of one node. A group inside a
+    /// group adds its parts to it, unless it has a single part.
+    fn parse_group(&mut self) -> Result<Vec<PatternChild>, QueryError> {
+        self.check_depth()?;
+        self.depth += 1;
+        self.consume_char('(');
+        let mut parts = Vec::new();
+        self.skip_whitespace();
+        while !self.consume_char(')') {
+            if self.is_at_end() {
+                return Err(self.syntax_error("Expected ')' to close group"));
+            }
+            if self.peek_ahead("(#") {
+                self.parse_condition()?;
+            } else {
+                self.parse_parts(&mut parts)?;
+            }
+            self.skip_whitespace();
+        }
+        self.depth -= 1;
+        self.skip_whitespace();
+        let alone = parts.len() == 1;
+        if self.peek_char() == Some('@') || alone {
+            // What stands behind the group belongs to its node. Of several
+            // siblings, Tree-sitter gives a capture to the first.
+            if let Some(first) = parts.first_mut()
+                && let PatternChild::Token(text) = first
+            {
+                let node = PatternNode::matching(NodeTest::Token(std::mem::take(text)));
+                *first = PatternChild::Node(node);
+            }
+            let node = match parts.first_mut() {
+                Some(PatternChild::Node(node)) => Some(node),
+                Some(PatternChild::Field { node, .. }) => Some(&mut **node),
+                _ => None,
+            };
+            if let Some(node) = node {
+                if alone {
+                    self.parse_postfix_modifiers(node)?;
+                }
+                while self.parse_capture(node)? {
+                    self.skip_whitespace();
+                }
+            }
+        }
+        if matches!(self.peek_char(), Some('@' | '?' | '*' | '+')) {
+            return Err(
+                self.syntax_error("A quantifier needs one pattern, not a group of siblings")
+            );
+        }
+        Ok(parts)
+    }
+
+    /// Parse a group below a node. Tree-sitter ignores an anchor at its end.
+    fn parse_inner_group(&mut self) -> Result<Vec<PatternChild>, QueryError> {
+        let mut parts = self.parse_group()?;
+        while matches!(parts.last(), Some(PatternChild::Anchor)) {
+            parts.pop();
+        }
+        Ok(parts)
+    }
+
+    /// Parse one part of a list of children: a node, token, field, anchor or
+    /// group.
+    fn parse_parts(&mut self, parts: &mut Vec<PatternChild>) -> Result<(), QueryError> {
+        if self.opens_group() {
+            parts.extend(self.parse_inner_group()?);
+        } else if let Ok(name) = self.peek_field_name() {
+            self.parse_identifier()?;
+            self.consume_char(':');
+            self.skip_whitespace();
+            let group_at = self.position;
+            let group = if self.opens_group() {
+                self.parse_inner_group()?
+            } else {
+                vec![PatternChild::Node(self.parse_pattern_node()?)]
+            };
+            let nodes = group
+                .iter()
+                .filter(|part| !matches!(part, PatternChild::Anchor));
+            if nodes.count() != 1 {
+                self.single(Vec::new(), group_at)?;
+            }
+            for part in group {
+                parts.push(match part {
+                    PatternChild::Anchor => part,
+                    part => PatternChild::Field {
+                        name: name.clone(),
+                        node: Box::new(self.single(vec![part], group_at)?),
+                    },
+                });
+            }
+        } else {
+            parts.push(self.parse_pattern_child()?);
+        }
+        Ok(())
+    }
+
+    /// The pattern for a group that stands where one pattern is expected.
+    fn single(
+        &self,
+        mut parts: Vec<PatternChild>,
+        group_at: usize,
+    ) -> Result<PatternNode, QueryError> {
+        match (parts.pop(), parts.is_empty()) {
+            (Some(PatternChild::Node(node)), true) => Ok(node),
+            _ => Err(QueryError::SyntaxError {
+                position: group_at,
+                message: "A group of siblings can stand only at the top of a query or in a \
+                          list of children"
+                    .to_string(),
+            }),
+        }
+    }
+
+    /// The root pattern for a group at the top of a query.
+    fn siblings(
+        &self,
+        parts: Vec<PatternChild>,
+        group_at: usize,
+    ) -> Result<PatternNode, QueryError> {
+        let refuse = |message: &str| {
+            Err(QueryError::SyntaxError {
+                position: group_at,
+                message: message.to_string(),
+            })
+        };
+        match parts.as_slice() {
+            [] => refuse("A group needs a pattern"),
+            [PatternChild::Anchor, ..] | [.., PatternChild::Anchor] => {
+                refuse("An anchor at the top of a query needs a pattern on both sides")
+            }
+            [PatternChild::Node(_)] => self.single(parts, group_at),
+            _ => {
+                let mut root = PatternNode::matching(NodeTest::Siblings);
+                root.children = parts;
+                Ok(root)
+            }
+        }
+    }
+
     /// Whether this `(` holds a pattern instead of a node kind.
     fn opens_group(&self) -> bool {
         let Some(inside) = self.rest(self.position).strip_prefix('(') else {
@@ -146,7 +289,7 @@ impl<'a> QueryParser<'a> {
         };
         let start = self.after_whitespace(self.input.len() - inside.len());
         let first = self.rest(start);
-        first.starts_with(['(', '[', '"']) && !first.starts_with("(#")
+        first.starts_with(['(', '[', '"', '.']) && !first.starts_with("(#")
     }
 
     /// Whether `_` stands here on its own.
@@ -244,12 +387,12 @@ impl<'a> QueryParser<'a> {
     fn parse_field(&mut self, name: String) -> Result<PatternChild, QueryError> {
         self.parse_identifier()?;
         self.consume_char(':');
-        let node = Box::new(self.parse_pattern_node(false)?);
+        let node = Box::new(self.parse_pattern_node()?);
         Ok(PatternChild::Field { name, node })
     }
 
     // Grouped and bare nodes share the same inline modifiers.
-    fn parse_node_head(&mut self, is_root: bool, bare: bool) -> Result<PatternNode, QueryError> {
+    fn parse_node_head(&mut self, bare: bool) -> Result<PatternNode, QueryError> {
         self.skip_whitespace();
         let mut node = if self.at_wildcard() {
             self.advance();
@@ -260,13 +403,25 @@ impl<'a> QueryParser<'a> {
             })
         } else {
             let node_type = self.parse_identifier()?;
-            let symbol = self.find_symbol(&node_type)?;
-            PatternNode::new(symbol, self.is_named_symbol(symbol))
+            if node_type == "ERROR" && self.find_symbol("ERROR").is_err() {
+                PatternNode::matching(NodeTest::Error)
+            } else {
+                let symbol = self.find_symbol(&node_type)?;
+                if !bare && self.consume_char('/') {
+                    let kind = self.parse_identifier()?;
+                    let kind = self.find_symbol(&kind)?;
+                    let mut node = PatternNode::new(kind, self.is_named_symbol(kind));
+                    node.supertype = Some(symbol);
+                    node
+                } else {
+                    PatternNode::new(symbol, self.is_named_symbol(symbol))
+                }
+            }
         };
         self.skip_whitespace();
         self.parse_capture(&mut node)?;
         self.skip_whitespace();
-        self.parse_quantifier(&mut node, is_root)?;
+        self.parse_quantifier(&mut node)?;
         Ok(node)
     }
 
@@ -281,10 +436,10 @@ impl<'a> QueryParser<'a> {
     }
 
     /// Parse a pattern node when opening paren already consumed
-    fn parse_pattern_node_no_paren(&mut self, is_root: bool) -> Result<PatternNode, QueryError> {
+    fn parse_pattern_node_no_paren(&mut self) -> Result<PatternNode, QueryError> {
         self.check_depth()?;
         self.depth += 1;
-        let mut node = self.parse_node_head(is_root, false)?;
+        let mut node = self.parse_node_head(false)?;
 
         // Parse children and fields
         self.skip_whitespace();
@@ -301,25 +456,21 @@ impl<'a> QueryParser<'a> {
                 break;
             }
 
-            // Try to parse as field first
-            match self.peek_field_name() {
-                Ok(field_name) => {
-                    if let PatternChild::Field { name, node: field } =
-                        self.parse_field(field_name)?
-                    {
-                        node.add_field(name, *field);
+            if self.consume_char('!') {
+                node.absent_fields.push(self.parse_identifier()?);
+            } else if self.peek_ahead("(#") {
+                self.parse_condition()?;
+            } else {
+                let mut parts = Vec::new();
+                self.parse_parts(&mut parts)?;
+                for part in parts {
+                    match part {
+                        PatternChild::Field { name, node: field } => node.add_field(name, *field),
+                        part => node.add_child(part),
                     }
                 }
-                Err(_) if self.peek_ahead("(#") => self.parse_condition()?,
-                Err(_) => {
-                    // Not a field, parse as regular child
-                    let child = self.parse_pattern_child()?;
-                    node.add_child(child);
-
-                    // Skip whitespace after child to check for more children
-                    self.skip_whitespace();
-                }
             }
+            self.skip_whitespace();
         }
 
         self.depth -= 1;
@@ -327,12 +478,17 @@ impl<'a> QueryParser<'a> {
     }
 
     /// Parse a pattern node
-    fn parse_pattern_node(&mut self, is_root: bool) -> Result<PatternNode, QueryError> {
+    fn parse_pattern_node(&mut self) -> Result<PatternNode, QueryError> {
         self.skip_whitespace();
         let mut node = match self.peek_char() {
+            Some('(') if self.opens_group() => {
+                let group_at = self.position;
+                let parts = self.parse_group()?;
+                self.single(parts, group_at)?
+            }
             Some('(') => {
                 self.advance();
-                let node = self.parse_pattern_node_no_paren(is_root)?;
+                let node = self.parse_pattern_node_no_paren()?;
                 if !self.consume_char(')') {
                     return Err(self.syntax_error("Expected ')' to close node"));
                 }
@@ -342,25 +498,21 @@ impl<'a> QueryParser<'a> {
             Some('"') => PatternNode::matching(NodeTest::Token(self.parse_string()?)),
             _ => {
                 self.check_depth()?;
-                let node = self.parse_node_head(is_root, true)?;
+                let node = self.parse_node_head(true)?;
                 if matches!(node.test, NodeTest::Kind) {
                     return Ok(node);
                 }
                 node
             }
         };
-        self.parse_postfix_modifiers(&mut node, is_root)?;
+        self.parse_postfix_modifiers(&mut node)?;
         Ok(node)
     }
 
-    fn parse_postfix_modifiers(
-        &mut self,
-        node: &mut PatternNode,
-        is_root: bool,
-    ) -> Result<(), QueryError> {
+    fn parse_postfix_modifiers(&mut self, node: &mut PatternNode) -> Result<(), QueryError> {
         loop {
             self.skip_whitespace();
-            if !self.parse_quantifier(node, is_root)? && !self.parse_capture(node)? {
+            if !self.parse_quantifier(node)? && !self.parse_capture(node)? {
                 return Ok(());
             }
         }
@@ -370,37 +522,26 @@ impl<'a> QueryParser<'a> {
         if self.peek_char() != Some('@') {
             return Ok(false);
         }
-        if self.check_modifiers && node.capture.is_some() {
-            return Err(self.syntax_error("Only one capture per pattern node is supported"));
-        }
         self.advance();
         let name = self.parse_identifier()?;
-        node.capture = Some(self.get_or_create_capture(&name));
+        let capture = self.get_or_create_capture(&name);
+        if node.capture.is_none() {
+            node.capture = Some(capture);
+        } else {
+            node.more_captures.push(capture);
+        }
         Ok(true)
     }
 
-    fn parse_quantifier(
-        &mut self,
-        node: &mut PatternNode,
-        is_root: bool,
-    ) -> Result<bool, QueryError> {
+    fn parse_quantifier(&mut self, node: &mut PatternNode) -> Result<bool, QueryError> {
         let quantifier = match self.peek_char() {
             Some('?') => Quantifier::Optional,
             Some('+') => Quantifier::Plus,
             Some('*') => Quantifier::Star,
             _ => return Ok(false),
         };
-        if self.check_modifiers {
-            if is_root {
-                return Err(
-                    self.syntax_error("Quantify a child or field instead of the pattern root")
-                );
-            }
-            if node.quantifier != Quantifier::One {
-                return Err(
-                    self.syntax_error("Only one quantifier per child or field is supported")
-                );
-            }
+        if self.check_modifiers && node.quantifier != Quantifier::One {
+            return Err(self.syntax_error("Only one quantifier per child or field is supported"));
         }
         self.advance();
         node.quantifier = quantifier;
@@ -414,7 +555,7 @@ impl<'a> QueryParser<'a> {
         if self.consume_char('.') {
             Ok(PatternChild::Anchor)
         } else {
-            let node = self.parse_pattern_node(false)?;
+            let node = self.parse_pattern_node()?;
             Ok(match node.test {
                 NodeTest::Token(token)
                     if node.capture.is_none() && node.quantifier == Quantifier::One =>
@@ -431,65 +572,145 @@ impl<'a> QueryParser<'a> {
         let name = self.parse_identifier()?;
 
         match name.as_str() {
-            "eq?" => self.parse_eq_predicate(),
-            "not-eq?" => self.parse_not_eq_predicate(),
+            "eq?" => {
+                let (capture1, capture2, value) = self.parse_comparison()?;
+                Ok(Predicate::Eq {
+                    capture1,
+                    capture2,
+                    value,
+                })
+            }
+            "not-eq?" => {
+                let (capture1, capture2, value) = self.parse_comparison()?;
+                Ok(Predicate::NotEq {
+                    capture1,
+                    capture2,
+                    value,
+                })
+            }
             "match?" => self.parse_match_predicate(),
             "not-match?" => self.parse_not_match_predicate(),
-            "set!" => self.parse_set_directive(),
-            "is?" => self.parse_is_predicate(),
-            "is-not?" => self.parse_is_not_predicate(),
-            "any-of?" => self.parse_any_of_predicate(),
+            "set!" => {
+                let (property, capture, value) = self.parse_property()?;
+                Ok(Predicate::Set {
+                    property,
+                    capture,
+                    value,
+                })
+            }
+            "is?" => {
+                let (property, capture, value) = self.parse_property()?;
+                Ok(Predicate::Is {
+                    property,
+                    capture,
+                    value,
+                })
+            }
+            "is-not?" => {
+                let (property, capture, value) = self.parse_property()?;
+                Ok(Predicate::IsNot {
+                    property,
+                    capture,
+                    value,
+                })
+            }
+            "any-of?" => {
+                let (capture, values) = self.parse_listed()?;
+                Ok(Predicate::AnyOf { capture, values })
+            }
+            "not-any-of?" => {
+                let (capture, values) = self.parse_listed()?;
+                let values: Vec<_> = values.iter().map(|value| regex::escape(value)).collect();
+                Ok(Predicate::NotMatch {
+                    capture,
+                    regex: format!("\\A(?:{})\\z", values.join("|")),
+                })
+            }
+            // Tree-sitter's own library tests these, so ignoring them would
+            // give other matches.
+            "any-eq?" | "any-not-eq?" | "any-match?" | "any-not-match?" => Err(
+                QueryError::InvalidPredicate(format!("Unsupported predicate: #{name}")),
+            ),
+            // The caller reads and applies the others, as with Tree-sitter.
+            _ if self.check_modifiers && name.ends_with(['?', '!']) => Ok(Predicate::Custom {
+                name,
+                args: self.parse_arguments()?,
+            }),
             _ => Err(QueryError::InvalidPredicate(format!(
-                "Unsupported predicate: #{}",
-                name
+                "Unsupported predicate: #{name}"
             ))),
         }
     }
 
-    /// Parse #eq? predicate
-    fn parse_eq_predicate(&mut self) -> Result<Predicate, QueryError> {
+    /// Parse `@capture` and what to compare it with, a capture or a text.
+    fn parse_comparison(&mut self) -> Result<(u32, Option<u32>, Option<String>), QueryError> {
         self.skip_whitespace();
-        let capture1 = self.parse_capture_ref()?;
+        let first = self.parse_capture_ref()?;
         self.skip_whitespace();
-
         if self.peek_char() == Some('@') {
-            let capture2 = self.parse_capture_ref()?;
-            Ok(Predicate::Eq {
-                capture1,
-                capture2: Some(capture2),
-                value: None,
-            })
+            Ok((first, Some(self.parse_capture_ref()?), None))
         } else {
-            let value = self.parse_string()?;
-            Ok(Predicate::Eq {
-                capture1,
-                capture2: None,
-                value: Some(value),
-            })
+            Ok((first, None, Some(self.parse_text()?)))
         }
     }
 
-    // Similar implementations for other predicates...
-    fn parse_not_eq_predicate(&mut self) -> Result<Predicate, QueryError> {
+    /// Parse `@capture` and the texts behind it.
+    fn parse_listed(&mut self) -> Result<(u32, Vec<String>), QueryError> {
         self.skip_whitespace();
-        let capture1 = self.parse_capture_ref()?;
+        let capture = self.parse_capture_ref()?;
+        let mut values = Vec::new();
         self.skip_whitespace();
-
-        if self.peek_char() == Some('@') {
-            let capture2 = self.parse_capture_ref()?;
-            Ok(Predicate::NotEq {
-                capture1,
-                capture2: Some(capture2),
-                value: None,
-            })
-        } else {
-            let value = self.parse_string()?;
-            Ok(Predicate::NotEq {
-                capture1,
-                capture2: None,
-                value: Some(value),
-            })
+        while self.peek_char() != Some(')') {
+            values.push(self.parse_text()?);
+            self.skip_whitespace();
         }
+        Ok((capture, values))
+    }
+
+    /// Parse the key and value of a property, with a capture before or
+    /// behind the key.
+    fn parse_property(&mut self) -> Result<(String, Option<u32>, Option<String>), QueryError> {
+        let mut capture = None;
+        let mut texts = Vec::new();
+        for argument in self.parse_arguments()? {
+            match argument {
+                PredicateArg::Capture(id) if capture.is_none() => capture = Some(id),
+                PredicateArg::String(text) if texts.len() < 2 => texts.push(text),
+                _ => return Err(self.syntax_error("Expected ')' after predicate")),
+            }
+        }
+        let mut texts = texts.into_iter();
+        let key = texts
+            .next()
+            .ok_or_else(|| self.syntax_error("Expected a property name"))?;
+        Ok((key, capture, texts.next()))
+    }
+
+    /// Parse every argument up to the closing parenthesis.
+    fn parse_arguments(&mut self) -> Result<Vec<PredicateArg>, QueryError> {
+        let mut arguments = Vec::new();
+        self.skip_whitespace();
+        while !matches!(self.peek_char(), Some(')') | None) {
+            arguments.push(if self.peek_char() == Some('@') {
+                PredicateArg::Capture(self.parse_capture_ref()?)
+            } else {
+                PredicateArg::String(self.parse_text()?)
+            });
+            self.skip_whitespace();
+        }
+        Ok(arguments)
+    }
+
+    /// Parse a quoted text or a bare word, which stands for itself.
+    fn parse_text(&mut self) -> Result<String, QueryError> {
+        let rest = self.rest(self.position);
+        let end = rest.find(|ch| !is_identifier_char(ch));
+        let word = rest.get(..end.unwrap_or(rest.len())).unwrap_or_default();
+        if word.is_empty() {
+            return self.parse_string();
+        }
+        self.position += word.len();
+        Ok(word.to_string())
     }
 
     fn parse_match_predicate(&mut self) -> Result<Predicate, QueryError> {
@@ -497,7 +718,7 @@ impl<'a> QueryParser<'a> {
         let capture = self.parse_capture_ref()?;
         self.skip_whitespace();
         let regex_position = self.position;
-        let regex = self.parse_string()?;
+        let regex = self.parse_text()?;
         self.validate_predicate_regex(&regex, regex_position)?;
         Ok(Predicate::Match { capture, regex })
     }
@@ -507,7 +728,7 @@ impl<'a> QueryParser<'a> {
         let capture = self.parse_capture_ref()?;
         self.skip_whitespace();
         let regex_position = self.position;
-        let regex = self.parse_string()?;
+        let regex = self.parse_text()?;
         self.validate_predicate_regex(&regex, regex_position)?;
         Ok(Predicate::NotMatch { capture, regex })
     }
@@ -520,80 +741,6 @@ impl<'a> QueryParser<'a> {
                 pattern: regex.to_string(),
                 message: error.to_string(),
             })
-    }
-
-    fn parse_set_directive(&mut self) -> Result<Predicate, QueryError> {
-        self.skip_whitespace();
-        let property = self.parse_identifier()?;
-        self.skip_whitespace();
-
-        let (capture, value) = if self.peek_char() == Some('@') {
-            (Some(self.parse_capture_ref()?), None)
-        } else if self.peek_char() == Some('"') {
-            (None, Some(self.parse_string()?))
-        } else {
-            (None, None)
-        };
-
-        Ok(Predicate::Set {
-            property,
-            capture,
-            value,
-        })
-    }
-
-    fn parse_is_predicate(&mut self) -> Result<Predicate, QueryError> {
-        self.skip_whitespace();
-        let property = self.parse_identifier()?;
-        self.skip_whitespace();
-
-        let (capture, value) = if self.peek_char() == Some('@') {
-            (Some(self.parse_capture_ref()?), None)
-        } else if self.peek_char() == Some('"') {
-            (None, Some(self.parse_string()?))
-        } else {
-            (None, None)
-        };
-
-        Ok(Predicate::Is {
-            property,
-            capture,
-            value,
-        })
-    }
-
-    fn parse_is_not_predicate(&mut self) -> Result<Predicate, QueryError> {
-        self.skip_whitespace();
-        let property = self.parse_identifier()?;
-        self.skip_whitespace();
-
-        let (capture, value) = if self.peek_char() == Some('@') {
-            (Some(self.parse_capture_ref()?), None)
-        } else if self.peek_char() == Some('"') {
-            (None, Some(self.parse_string()?))
-        } else {
-            (None, None)
-        };
-
-        Ok(Predicate::IsNot {
-            property,
-            capture,
-            value,
-        })
-    }
-
-    fn parse_any_of_predicate(&mut self) -> Result<Predicate, QueryError> {
-        self.skip_whitespace();
-        let capture = self.parse_capture_ref()?;
-        let mut values = Vec::new();
-
-        self.skip_whitespace();
-        while self.peek_char() == Some('"') {
-            values.push(self.parse_string()?);
-            self.skip_whitespace();
-        }
-
-        Ok(Predicate::AnyOf { capture, values })
     }
 
     // Helper methods
@@ -642,11 +789,9 @@ impl<'a> QueryParser<'a> {
                     .symbols()
                     .iter()
                     .filter(|kind| kind.name() == name && (kind.is_named() || kind.is_supertype()));
-                let first = candidates.next();
-                if candidates.next().is_some() {
-                    return Err(self.syntax_error(&format!("Ambiguous node type: {name}")));
-                }
-                first.map(|kind| kind.symbol_id())
+                // A rule and an alias can share a name. `same_names` lists the
+                // others beside the first.
+                candidates.next().map(|kind| kind.symbol_id())
             }
         };
         symbol.ok_or_else(|| QueryError::UndefinedNodeType(name.to_string()))
@@ -817,6 +962,20 @@ impl<'a> QueryParser<'a> {
 
 fn is_identifier_char(ch: char) -> bool {
     ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.' | '!' | '?')
+}
+
+/// The other named kinds that the tree shows under the name of `kind`.
+#[cfg(feature = "query")]
+fn same_names<'l>(
+    language: &'l crate::document::LanguageMetadata,
+    kind: &'l crate::document::NodeKind,
+) -> impl Iterator<Item = SymbolId> + 'l {
+    let shown = |kind: &crate::document::NodeKind| kind.is_named() && kind.is_visible();
+    let named = language.symbols().iter().filter(move |_| shown(kind));
+    named
+        .filter(move |other| shown(other) && other.name() == kind.name())
+        .map(|other| other.symbol_id())
+        .filter(move |other| *other != kind.symbol_id())
 }
 
 /// Resolved subtype targets per supertype, from the canonical schema.

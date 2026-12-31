@@ -548,6 +548,21 @@ fn a_field_is_found_where_several_forms_fit_the_children() {
     same_captures(&document, QUERIED, QUERIED_SOURCE, &patterns);
 }
 
+/// The generator once listed the parts of the hidden rule as the field, and the
+/// runtime then refused every text in the language.
+#[test]
+fn a_field_can_hold_a_hidden_rule_under_an_alias() {
+    let source = "> < (a, 2) b; > > () c;";
+    let document = queried::parse_document(source).unwrap();
+    same!(queried, QUERIED, source);
+    let patterns = [
+        "(step from: (pair) @f to: (name) @t)",
+        "(step from: (pair _ @n (list) @l))",
+        "(step from: (_) @f)",
+    ];
+    same_captures(&document, QUERIED, source, &patterns);
+}
+
 /// An error elsewhere does not take the fields away.
 #[test]
 fn fields_are_found_beside_an_error() {
@@ -572,6 +587,79 @@ fn a_quoted_token_can_be_the_name_of_an_alias() {
         "(call \"$\" @d . function: (_) @f)",
     ];
     same_captures(&document, QUERIED, QUERIED_SOURCE, &patterns);
+}
+
+/// Published highlight, tag and local files use each of these forms.
+#[test]
+fn queries_read_the_syntax_of_published_files() {
+    let document = queried::parse_document(QUERIED_SOURCE).unwrap();
+    let patterns = [
+        // A field that must be absent.
+        "(entry !name) @e",
+        "(entry !name value: (_) @v) @e",
+        "(define name: (name) @n !kind) @e",
+        // Several captures, and groups around one pattern.
+        "(name) @a @b",
+        "(entry name: (name) @a @b @c)",
+        "((name)) @a",
+        "(entry (\"=\") @e)",
+        "(entry name: ((name) @n (#eq? @n \"a\")))",
+        // Siblings.
+        "((comment)* @doc . (define name: (name) @name) @def)",
+        "((comment)+ @doc . (define name: (name) @name) @def)",
+        "((comment) @doc . (define) @def)",
+        "((define) @a (entry) @b)",
+        "((comment)? @doc . [(define name: (name) @n) (entry name: (name) @n)] @def)",
+        "(list ((value) @a . \",\" . (value) @b))",
+        "((define) @a . (define) @b) @c",
+        "name: (name) @n",
+        "value: (number) @v",
+        "(entry name: ((name) @n .))",
+        "(list ((number) @r .))",
+        "(comment)+ @c",
+        "((comment)+ @c)",
+        // Predicates.
+        "((name) @n (#is-not? local) (#set! a.b c) (#set! \"x\" \"y\") (#set! p))",
+        "((name) @n (#strip! @n \"a\") (#lua-match? @n \"^a\"))",
+        "((name) @n (#not-any-of? @n \"a\" \"b\"))",
+        "((name) @n (#any-of? @n a b))",
+        "((name) @n (#eq? @n a))",
+    ];
+    same_captures(&document, QUERIED, QUERIED_SOURCE, &patterns);
+
+    let source = "a = b; def c d; ) $f(1);";
+    let document = queried::parse_document(source).unwrap();
+    let patterns = ["(ERROR) @e", "[(ERROR) (name)] @e"];
+    same_captures(&document, QUERIED, source, &patterns);
+}
+
+/// A name is a value or a target in some places only.
+#[test]
+fn a_supertype_selects_only_the_nodes_that_stand_for_it() {
+    let document = queried::parse_document(QUERIED_SOURCE).unwrap();
+    let patterns = [
+        "(value) @v",
+        "(target) @v",
+        "(value/number) @v",
+        "(target/name) @v",
+        "(entry value: (target/name) @v)",
+        "(loop name: (target/name) @v)",
+    ];
+    same_captures(&document, QUERIED, QUERIED_SOURCE, &patterns);
+
+    // A grammar with conflicts, where the document keeps every hidden rule.
+    let source = "let a, b: T = c\nd.e = f(g)\nnew U { h: i }\n";
+    let document = features::parse_document(source).unwrap();
+    let patterns = [
+        "(expression/identifier) @e",
+        "(expression/selector) @e",
+        "(expression) @e",
+        "(assignment right: (expression/call_expression) @c)",
+        "[(expression/identifier) (type_name)] @e",
+    ];
+    same_captures(&document, FEATURES, source, &patterns[..1]);
+    same_captures(&document, FEATURES, source, &patterns[2..]);
+    assert!(captures(&document, patterns[1]).is_empty());
 }
 
 #[test]

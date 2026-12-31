@@ -379,11 +379,8 @@ fn test_document_query_validates_nested_fields_children_quantifiers_and_kinds() 
     use adze_example::fielded_precedence_typed_cst_contract::grammar;
     let doc = grammar::parse_document("1+2").unwrap();
     let error = |pattern| compile_query_for_document(pattern, &doc).unwrap_err();
-    let required = error("(Expr_Add left: (Expr)?)");
-    assert_eq!(
-        required.to_string(),
-        "Quantifier ? on Expr requires an optional child or field in Expr_Add"
-    );
+    // Published queries write `?` on a child that is always there.
+    assert!(compile_query_for_document("(Expr_Add left: (Expr)?)", &doc).is_ok());
     assert_eq!(
         error("(Expr_Add (Expr)*)").to_string(),
         "Quantifier * on Expr requires a repeated child or field in Expr_Add"
@@ -415,12 +412,6 @@ fn document_query_refuses_modifiers_that_cannot_be_represented() {
     use adze_example::fielded_precedence_typed_cst_contract::grammar;
     let doc = grammar::parse_document("1+20").unwrap();
     for (source, reason) in [
-        ("(Expr)* @expr", "root"),
-        ("(Expr)? @expr", "root"),
-        ("(Expr)+ @expr", "root"),
-        ("(Expr+) @expr", "root"),
-        ("(Expr_Add) @a @b", "capture"),
-        ("(Expr_Add (Expr @a) @b)", "capture"),
         ("(Expr_Add (Expr)++ @a)", "quantifier"),
         ("(Expr_Add (Expr)+* @a)", "quantifier"),
         ("(Expr_Add (Expr+)*)", "quantifier"),
@@ -508,6 +499,29 @@ fn every_child_that_fits_gives_a_match() {
     assert_eq!(matched_texts("1+2", "(Expr_Add (Expr)) @sum"), [["1+2"]]);
 }
 
+/// The tree shows the node around a generated list, and the parser labels that
+/// node. Beside an error the field must not select the whole list.
+#[test]
+fn a_list_field_never_selects_the_list_node() {
+    use adze::document::ParseOutcome;
+    use adze_example::trailing_separators::grammar;
+    for (source, outcome, expected) in [
+        ("[a, b] c", ParseOutcome::Complete, vec!["a", "b"]),
+        ("[a, b] ) c", ParseOutcome::Recovered, vec![]),
+    ] {
+        let document = grammar::parse_document(source).unwrap();
+        assert_eq!(document.outcome(), outcome);
+        for pattern in ["(Lists names: (_) @n)", "(Lists names: (Name) @n)"] {
+            let query = compile_query_for_document(pattern, &document).unwrap();
+            let matches = query.matches_document(&document).unwrap();
+            let found: Vec<_> = (matches.iter())
+                .flat_map(|found| captured_texts(&document, source, found))
+                .collect();
+            assert_eq!(found, expected, "{pattern} on {source}");
+        }
+    }
+}
+
 #[test]
 fn a_group_holds_one_pattern_and_its_predicates() {
     let grouped = "((Expr_Add (Expr) @side) @sum (#eq? @side \"2\"))";
@@ -520,9 +534,8 @@ fn a_group_holds_one_pattern_and_its_predicates() {
 
     let (document, _) = document_and_expr_query("1+2");
     for (pattern, at) in [
-        ("((Expr) @a (Expr) @b)", 11),
+        ("((Expr) @a (Expr) @b)+", 21),
         ("((Expr) @a", 10),
-        ("(((Expr) @a))", 2),
         ("((#eq? @a \"1\"))", 1),
         ("(Expr) @a [", 11),
         ("[] @a", 2),
@@ -531,7 +544,6 @@ fn a_group_holds_one_pattern_and_its_predicates() {
         ("[(Expr) . (Expr_Add)]", 8),
         ("(Expr_Add [(Expr)]++)", 19),
         ("Expr @a", 0),
-        ("((Expr) @a) @b", 12),
     ] {
         match compile_query_for_document(pattern, &document) {
             Err(DocumentQueryError::Query(QueryError::SyntaxError { position, .. })) => {

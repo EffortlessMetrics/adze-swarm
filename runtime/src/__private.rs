@@ -1274,6 +1274,7 @@ fn adze_document_from_streaming_parse_with_schema(
         diagnostics,
         ambiguities,
     )
+    .with_hidden_rules()
 }
 
 /// Keep one failure fact per frontier (#1030/#875).

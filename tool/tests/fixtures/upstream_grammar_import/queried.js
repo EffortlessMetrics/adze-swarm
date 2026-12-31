@@ -8,7 +8,7 @@ module.exports = grammar({
   word: $ => $.name,
   supertypes: $ => [$.value, $.target],
   rules: {
-    source: $ => repeat(choice($.define, $.entry, $.call, $.loop)),
+    source: $ => repeat(choice($.define, $.entry, $.call, $.loop, $.step)),
     define: $ => seq('def', field('name', $.name), optional(field('kind', $.name)), ';'),
     entry: $ => choice(
       seq('[', field('name', $.value), ']', '=', field('value', $.value), ';'),
@@ -17,6 +17,10 @@ module.exports = grammar({
     ),
     call: $ => seq(alias($._dollars, '$'), field('function', $.target), $.list, ';'),
     loop: $ => seq('for', field('name', $.target), 'in', field('range', $.value), ';'),
+    // A rule with one form. An alias shows the hidden rule in the field.
+    step: $ => seq('>', field('from', alias($._pair, $.pair)), field('to', $.name), ';'),
+    _pair: $ => seq($._sign, $.list),
+    _sign: _ => choice('<', '>'),
     list: $ => seq('(', optional(seq($.value, repeat(seq(',', $.value)))), ')'),
     value: $ => choice($.target, $.number, $.sum, $.list),
     target: $ => choice($.name, $.member),
