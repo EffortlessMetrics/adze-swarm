@@ -75,6 +75,7 @@ mod conflicts;
 mod declared_inline;
 mod format;
 mod grouping;
+mod kernels;
 mod shadowed;
 mod shared_patterns;
 pub use conflicts::GrammarConflict;

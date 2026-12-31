@@ -117,6 +117,19 @@ pub fn prepare_streaming_parse_table(
     parse_table
 }
 
+/// Prepare a table for every parse that takes this `dispatch`.
+pub(crate) fn prepare_dispatched_table(
+    language: &'static TSLanguage,
+    mut parse_table: ParseTable,
+    dispatch: crate::__private::EngineDispatch,
+) -> ParseTable {
+    if dispatch == crate::__private::EngineDispatch::StreamingGlr {
+        return prepare_streaming_parse_table(language, parse_table);
+    }
+    crate::__private::align_true_glr_parse_table_to_language_symbols(language, &mut parse_table);
+    parse_table
+}
+
 /// Generated lexer mode IDs name arms in the emitted lexer. Rebuilding them
 /// from decoded actions can renumber those arms, even if the same external
 /// scanner masks survive. Reconstruct only without a matching ABI mode table.
@@ -194,14 +207,14 @@ fn lex_modes_from_generated_language(language: &TSLanguage) -> Vec<LexMode> {
 pub fn parse_with_streaming_driver(
     input: &str,
     language: &'static TSLanguage,
-    parse_table: ParseTable,
+    mut parse_table: ParseTable,
     grammar: &Grammar,
 ) -> Result<StreamingGlrParseResult, GlrError> {
+    parse_table.grammar = grammar.clone();
     parse_streaming_inner(
         input,
         language,
-        parse_table,
-        grammar,
+        &prepare_streaming_parse_table(language, parse_table),
         Ambiguities::Summarize,
         &mut FailureContext::default(),
         Mistakes::Stop,
@@ -245,12 +258,12 @@ pub(crate) struct DispatchedParse {
 
 /// Project the selected driver result once for both generated entry points.
 /// Public driver callers still receive GlrError. Capture progress and
-/// capacity before dropping the driver.
+/// capacity before dropping the driver. `parse_table` is the prepared table that
+/// [`prepare_dispatched_table`] made for the same dispatch.
 pub(crate) fn parse_dispatched_glr(
     input: &str,
     language: &'static TSLanguage,
     parse_table: &ParseTable,
-    grammar: &Grammar,
     dispatch: crate::__private::EngineDispatch,
     ambiguities: Ambiguities,
 ) -> Result<DispatchedParse, Vec<StreamingFailure>> {
@@ -268,21 +281,15 @@ pub(crate) fn parse_dispatched_glr(
         EngineDispatch::StreamingGlr => parse_streaming_inner(
             input,
             language,
-            parse_table.clone(),
-            grammar,
+            parse_table,
             ambiguities,
             &mut failure,
             Mistakes::Repair,
         ),
-        EngineDispatch::LegacyGlrWithoutLexFn if language.lex_fn.is_none() => fixed_tokens::parse(
-            input,
-            language,
-            parse_table.clone(),
-            grammar,
-            ambiguities,
-            &mut failure,
-        )
-        .map(|result| (result, Vec::new())),
+        EngineDispatch::LegacyGlrWithoutLexFn if language.lex_fn.is_none() => {
+            fixed_tokens::parse(input, language, parse_table, ambiguities, &mut failure)
+                .map(|result| (result, Vec::new()))
+        }
         _ => {
             return Err(vec![StreamingFailure {
                 error: crate::errors::ParseError {
@@ -315,8 +322,7 @@ pub(crate) fn parse_dispatched_glr(
 fn parse_streaming_inner(
     input: &str,
     language: &'static TSLanguage,
-    parse_table: ParseTable,
-    grammar: &Grammar,
+    parse_table: &ParseTable,
     ambiguities: Ambiguities,
     failure: &mut FailureContext,
     mistakes: Mistakes,
@@ -328,10 +334,7 @@ fn parse_streaming_inner(
     }
 
     record_route(TrueGlrParseRoute::StreamingDriver);
-    let mut parse_table = parse_table;
-    parse_table.grammar = grammar.clone();
-    let parse_table = prepare_streaming_parse_table(language, parse_table);
-    let mut driver = Driver::new(&parse_table);
+    let mut driver = Driver::new(parse_table);
     driver.lower_shared_link_limit(crate::ambiguity_budget::ambiguity_limit());
     if language.is_imported() {
         driver.read_tokens_per_stack();
@@ -348,7 +351,7 @@ fn parse_streaming_inner(
         &mut driver,
         input,
         language,
-        &parse_table,
+        parse_table,
         ambiguities,
         failure,
     );
@@ -367,7 +370,7 @@ fn parse_streaming_inner(
             &mut driver,
             input,
             language,
-            &parse_table,
+            parse_table,
             ambiguities,
             &mut context,
             &ExtraReader::new(language),
@@ -391,7 +394,7 @@ fn parse_streaming_inner(
                 &mut driver,
                 input,
                 language,
-                &parse_table,
+                parse_table,
                 ambiguities,
                 &mut context,
                 &extras,
@@ -999,9 +1002,7 @@ fn project_failure(
     if expected.is_empty() && start == 0 {
         // Native initial-state metadata is available only at the first
         // byte. Do not ask a second engine to reproduce this error.
-        let mut table = parse_table.clone();
-        crate::__private::align_true_glr_parse_table_to_language_symbols(language, &mut table);
-        expected = crate::__private::initial_state_expected_names(language, &table);
+        expected = crate::__private::initial_state_expected_names(language, parse_table);
     }
     let (reason, found) = if eof {
         (ParseErrorReason::UnexpectedEof, "end of input".to_owned())

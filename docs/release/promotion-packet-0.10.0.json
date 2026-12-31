@@ -5,10 +5,10 @@
   "candidate_status": "usable-core candidate, #853 not complete",
   "claim_boundary": "Evidence assembly only; not a selection, promotion, or publication decision.",
   "selected_candidate": {
-    "commit": "9ee0c2d88cba2488b2c358504a1f471d91cabb0c",
-    "tree": "ddcd90598c1e17d32f9f434e05abb035b160e568"
+    "commit": "39e9b14502a347fe54599bb09c7e086a45d47b9f",
+    "tree": "e6f39d2998cfe99f68353d01cddbae2ac203d598"
   },
-  "packet_commit": "9ee0c2d88cba2488b2c358504a1f471d91cabb0c",
+  "packet_commit": "39e9b14502a347fe54599bb09c7e086a45d47b9f",
   "public_target": {
     "commit": "6263c6a80046d13fb98e3ad319dfe726f32f1010",
     "tree": "565e5ea130a18cb3afcd2bbc03156de228cb8cba"
@@ -82,26 +82,26 @@
       "command": "just ci-supported (ci.yml)",
       "exit_code": 0,
       "executed_counts": {
-        "passed": 71307,
+        "passed": 71308,
         "failed": 0,
         "ignored": 17
       },
-      "source_commit": "9ee0c2d88cba2488b2c358504a1f471d91cabb0c",
-      "timestamp_utc": "2026-12-30T17:52:25Z",
-      "artifact": "https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52798883962/job/163430934861"
+      "source_commit": "39e9b14502a347fe54599bb09c7e086a45d47b9f",
+      "timestamp_utc": "2026-12-30T23:12:11Z",
+      "artifact": "https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52854089409/job/163618788794"
     },
     {
       "name": "Core tests, Linux",
       "command": "core-tests.yml",
       "exit_code": 0,
       "executed_counts": {
-        "passed": 10907,
+        "passed": 10908,
         "failed": 0,
         "ignored": 0
       },
-      "source_commit": "9ee0c2d88cba2488b2c358504a1f471d91cabb0c",
-      "timestamp_utc": "2026-12-30T17:27:53Z",
-      "artifact": "https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52798893967/job/163430965048"
+      "source_commit": "39e9b14502a347fe54599bb09c7e086a45d47b9f",
+      "timestamp_utc": "2026-12-30T22:53:59Z",
+      "artifact": "https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52854097497/job/163618812326"
     },
     {
       "name": "Packaged install and starter, Linux",
@@ -113,9 +113,9 @@
         "failed": 0,
         "ignored": 0
       },
-      "source_commit": "9ee0c2d88cba2488b2c358504a1f471d91cabb0c",
-      "timestamp_utc": "2026-12-30T17:13:45Z",
-      "artifact": "https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52798943050/job/163431138388"
+      "source_commit": "39e9b14502a347fe54599bb09c7e086a45d47b9f",
+      "timestamp_utc": "2026-12-30T22:39:57Z",
+      "artifact": "https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52854138236/job/163618958253"
     },
     {
       "name": "Package-wide support commands",
@@ -126,9 +126,9 @@
         "failed": 0,
         "ignored": 10
       },
-      "source_commit": "9ee0c2d88cba2488b2c358504a1f471d91cabb0c",
-      "timestamp_utc": "2026-12-30T17:24:33Z",
-      "artifact": "https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52798921737/job/163431064307"
+      "source_commit": "39e9b14502a347fe54599bb09c7e086a45d47b9f",
+      "timestamp_utc": "2026-12-30T23:00:32Z",
+      "artifact": "https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52854121414/job/163618896459"
     },
     {
       "name": "Packaged install and starter, Windows",
@@ -140,9 +140,9 @@
         "failed": 0,
         "ignored": 0
       },
-      "source_commit": "9ee0c2d88cba2488b2c358504a1f471d91cabb0c",
-      "timestamp_utc": "2026-12-30T17:21:50Z",
-      "artifact": "https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52798954064/job/163431171420"
+      "source_commit": "39e9b14502a347fe54599bb09c7e086a45d47b9f",
+      "timestamp_utc": "2026-12-30T22:49:35Z",
+      "artifact": "https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52854146723/job/163618988207"
     },
     {
       "name": "Preserved 0.9.0 consumer upgrade, Linux",
@@ -153,9 +153,9 @@
         "failed": 0,
         "ignored": 0
       },
-      "source_commit": "9ee0c2d88cba2488b2c358504a1f471d91cabb0c",
-      "timestamp_utc": "2026-12-30T17:24:27Z",
-      "artifact": "https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52798933439/job/163431471000"
+      "source_commit": "39e9b14502a347fe54599bb09c7e086a45d47b9f",
+      "timestamp_utc": "2026-12-30T22:47:01Z",
+      "artifact": "https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52854129665/job/163619283292"
     },
     {
       "name": "Preserved 0.9.0 consumer upgrade, Windows",
@@ -166,33 +166,33 @@
         "failed": 0,
         "ignored": 0
       },
-      "source_commit": "9ee0c2d88cba2488b2c358504a1f471d91cabb0c",
-      "timestamp_utc": "2026-12-30T17:21:49Z",
-      "artifact": "https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52798933439/job/163431470914"
+      "source_commit": "39e9b14502a347fe54599bb09c7e086a45d47b9f",
+      "timestamp_utc": "2026-12-30T22:50:50Z",
+      "artifact": "https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52854129665/job/163619283272"
     },
     {
       "name": "Workspace tests, Windows",
       "command": "windows.yml, eight jobs",
       "exit_code": 0,
       "executed_counts": {
-        "passed": 69237,
+        "passed": 69238,
         "failed": 0,
         "ignored": 43
       },
-      "source_commit": "9ee0c2d88cba2488b2c358504a1f471d91cabb0c",
-      "timestamp_utc": "2026-12-30T17:50:57Z",
-      "artifact": "https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52798913733"
+      "source_commit": "39e9b14502a347fe54599bb09c7e086a45d47b9f",
+      "timestamp_utc": "2026-12-30T23:08:04Z",
+      "artifact": "https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52854113707"
     }
   ],
   "receipt_files": [
-    "docs/release/receipts/9ee0c2d88cba2488b2c358504a1f471d91cabb0c/ci-supported.json",
-    "docs/release/receipts/9ee0c2d88cba2488b2c358504a1f471d91cabb0c/core-tests.json",
-    "docs/release/receipts/9ee0c2d88cba2488b2c358504a1f471d91cabb0c/package-linux.json",
-    "docs/release/receipts/9ee0c2d88cba2488b2c358504a1f471d91cabb0c/package-wide.json",
-    "docs/release/receipts/9ee0c2d88cba2488b2c358504a1f471d91cabb0c/package-windows.json",
-    "docs/release/receipts/9ee0c2d88cba2488b2c358504a1f471d91cabb0c/upgrade-linux.json",
-    "docs/release/receipts/9ee0c2d88cba2488b2c358504a1f471d91cabb0c/upgrade-windows.json",
-    "docs/release/receipts/9ee0c2d88cba2488b2c358504a1f471d91cabb0c/windows.json"
+    "docs/release/receipts/39e9b14502a347fe54599bb09c7e086a45d47b9f/ci-supported.json",
+    "docs/release/receipts/39e9b14502a347fe54599bb09c7e086a45d47b9f/core-tests.json",
+    "docs/release/receipts/39e9b14502a347fe54599bb09c7e086a45d47b9f/package-linux.json",
+    "docs/release/receipts/39e9b14502a347fe54599bb09c7e086a45d47b9f/package-wide.json",
+    "docs/release/receipts/39e9b14502a347fe54599bb09c7e086a45d47b9f/package-windows.json",
+    "docs/release/receipts/39e9b14502a347fe54599bb09c7e086a45d47b9f/upgrade-linux.json",
+    "docs/release/receipts/39e9b14502a347fe54599bb09c7e086a45d47b9f/upgrade-windows.json",
+    "docs/release/receipts/39e9b14502a347fe54599bb09c7e086a45d47b9f/windows.json"
   ],
   "non_claims": [
     "This packet does not authorize promotion or publication; #325 still owns authorization.",

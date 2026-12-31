@@ -62,6 +62,15 @@ pub(crate) struct RuleIndex<'g> {
     stand_ins: Vec<Vec<RuleId>>,
 }
 
+/// The symbols that an item of `rule` moves over. An empty rule may be
+/// written as a lone [`Symbol::Epsilon`], which no dot ever passes.
+fn symbols(rule: &Rule) -> &[Symbol] {
+    match rule.rhs.as_slice() {
+        [Symbol::Epsilon] => &[],
+        symbols => symbols,
+    }
+}
+
 impl<'g> RuleIndex<'g> {
     pub(crate) fn new(grammar: &'g Grammar) -> Result<Self, GLRError> {
         let count = grammar.rules.values().map(Vec::len).sum::<usize>();
@@ -109,7 +118,9 @@ impl<'g> RuleIndex<'g> {
             .zip(self.ordered.iter().zip(groups))
             .map(|(id, (&rule, group))| {
                 let mut stand_in = |position: usize| {
-                    let known = known.entry((group, rule.rhs.get(position..))).or_default();
+                    let known = known
+                        .entry((group, symbols(rule).get(position..)))
+                        .or_default();
                     let joined = known.iter().find(|(_, other)| alike(rule, other, position));
                     if let Some((joined, _)) = joined {
                         return *joined;
@@ -117,7 +128,7 @@ impl<'g> RuleIndex<'g> {
                     known.push((id, rule));
                     id
                 };
-                let after_first = (1..=rule.rhs.len()).map(&mut stand_in);
+                let after_first = (1..=symbols(rule).len()).map(&mut stand_in);
                 std::iter::once(id).chain(after_first).collect()
             })
             .collect();
@@ -131,9 +142,16 @@ impl<'g> RuleIndex<'g> {
     fn order_groups(&self, alike: impl Fn(&Rule, &Rule) -> bool) -> Vec<RuleId> {
         let mut last: FxHashMap<_, Vec<(RuleId, &Rule)>> = FxHashMap::default();
         let mut open: FxHashMap<_, Vec<(RuleId, &Rule)>> = FxHashMap::default();
+        let mut last_empty = None;
         let rules = (0..).map(RuleId).zip(&self.ordered);
         rules
             .map(|(id, &rule)| {
+                // An empty rule can be complete together with any other. It
+                // has no item past the start that could join.
+                if symbols(rule).is_empty() {
+                    last_empty = Some(id);
+                    return id;
+                }
                 // Every path into a state spells the same symbols backwards,
                 // so two rules are complete together only if one ends with
                 // the other.
@@ -142,7 +160,7 @@ impl<'g> RuleIndex<'g> {
                 let rival = rivals_after.find(|(_, other)| {
                     rule.rhs.ends_with(&other.rhs) || other.rhs.ends_with(&rule.rhs)
                 });
-                let rival = rival.map(|(id, _)| *id);
+                let rival = rival.map(|(id, _)| *id).max(last_empty);
                 rivals.push((id, rule));
 
                 // An empty rule pops nothing, however it is written.

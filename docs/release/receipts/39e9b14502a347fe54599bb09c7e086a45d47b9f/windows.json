@@ -1,0 +1,13 @@
+{
+  "name": "Workspace tests, Windows",
+  "command": "windows.yml, eight jobs",
+  "exit_code": 0,
+  "executed_counts": {
+    "passed": 69238,
+    "failed": 0,
+    "ignored": 43
+  },
+  "source_commit": "39e9b14502a347fe54599bb09c7e086a45d47b9f",
+  "timestamp_utc": "2026-12-30T23:08:04Z",
+  "artifact": "https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52854113707"
+}
