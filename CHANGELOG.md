@@ -145,6 +145,9 @@ Changes for the release after 0.10.0.
     the level of that rule decides, as for definitions in jq.
   - No white space is skipped in front of a token that can match nothing, so
     BibTeX refuses `@article{ key}`.
+- In imported grammars, `prec.dynamic` around the element of a repetition no
+  longer counts for every element after the first. Tree-sitter's parser leaves
+  that score out, so ambiguous input could get another tree than there (#876).
 - The parser of an imported grammar no longer refuses valid input when one
   reading accepts it and another reads its end again without success. Most
   MATLAB files failed with "too many reductions without a token" since the

@@ -461,17 +461,9 @@ impl<'a> AbiLanguageBuilder<'a> {
         } else {
             0
         };
-        let mut before: Option<&adze_ir::Rule> = None;
         let units = unit_rules(self.grammar, self.repetitions);
-        for (rule, unit) in self.grammar.all_rules().zip(units) {
-            let continues = self
-                .repetitions
-                .is_some_and(|known| known.contains(&rule.lhs))
-                && rule.rhs.split_first().is_some_and(|(first, element)| {
-                    *first == adze_ir::Symbol::NonTerminal(rule.lhs)
-                        && before.is_some_and(|one| one.lhs == rule.lhs && one.rhs == element)
-                });
-            before = Some(rule);
+        let continues = continuing_rules(self.grammar, self.repetitions);
+        for ((rule, unit), continues) in self.grammar.all_rules().zip(units).zip(continues) {
             let lhs = self.checked_lhs_column(rule)?;
             let rhs_len = self.checked_rhs_len(rule)?;
             let unit = order != 0 && unit;
@@ -531,6 +523,24 @@ fn unit_rules(
     grammar.all_rules().map(unit).collect()
 }
 
+/// For each rule, whether it adds to a repetition what the rule before it begins
+/// one with.
+fn continuing_rules(
+    grammar: &adze_ir::Grammar,
+    repetitions: Option<&BTreeSet<adze_ir::SymbolId>>,
+) -> Vec<bool> {
+    let mut before: Option<&adze_ir::Rule> = None;
+    let continues = |rule| {
+        let one = before.replace(rule);
+        repetitions.is_some_and(|known| known.contains(&rule.lhs))
+            && rule.rhs.split_first().is_some_and(|(first, element)| {
+                *first == adze_ir::Symbol::NonTerminal(rule.lhs)
+                    && one.is_some_and(|one| one.lhs == rule.lhs && one.rhs == element)
+            })
+    };
+    grammar.all_rules().map(continues).collect()
+}
+
 /// Take the score from each hidden rule that Tree-sitter's parser never reduces.
 ///
 /// Its `remove_unit_reductions` leaves out a state that can only give one
@@ -550,7 +560,13 @@ pub fn drop_skipped_scores(
     if extras.any(|extra| grammar.rules.contains_key(extra)) {
         return;
     }
-    let units = unit_rules(grammar, repetitions);
+    let mut units = unit_rules(grammar, repetitions);
+    // Tree-sitter has one rule for the first element and for a later one.
+    for (rule, continues) in continuing_rules(grammar, repetitions).iter().enumerate() {
+        if *continues && let Some([first, later]) = units.get_mut(rule.wrapping_sub(1)..=rule) {
+            *later = *first;
+        }
+    }
     // The rules of each state of Tree-sitter, and whether it is left out.
     let mut states: BTreeMap<u16, (BTreeSet<u16>, bool)> = BTreeMap::new();
     for (first, row) in primary_states.iter().zip(&table.action_table) {
