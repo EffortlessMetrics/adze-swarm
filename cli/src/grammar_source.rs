@@ -43,8 +43,11 @@ pub(super) fn syntax_error(path: &Path, text: &str, error: &syn::Error) -> anyho
         },
         (reason, _) => reason,
     };
+    let excerpt = adze_tool::source_excerpt::line_excerpt(text, line, column.saturating_sub(1), 1)
+        .map(|excerpt| format!("\n{excerpt}"))
+        .unwrap_or_default();
     anyhow!(
-        "Grammar syntax is invalid: {}:{line}:{column}: {reason}",
+        "Grammar syntax is invalid: {}:{line}:{column}: {reason}{excerpt}",
         path.display()
     )
 }
@@ -125,8 +128,16 @@ impl Source {
                     message.push_str(": ");
                     message.push_str(&reason);
                 }
+                // Keep a changed or unreadable file from hiding the error.
+                let excerpt = std::fs::read_to_string(&input.path)
+                    .ok()
+                    .and_then(|text| {
+                        adze_tool::source_excerpt::syntax_error_excerpt(&text, syn_error)
+                    })
+                    .map(|excerpt| format!("\n{excerpt}"))
+                    .unwrap_or_default();
                 return anyhow!(
-                    "{}:{}:{}: {message}",
+                    "{}:{}:{}: {message}{excerpt}",
                     input.path.display(),
                     start.line,
                     start.column + 1

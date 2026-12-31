@@ -65,9 +65,17 @@ fn report_error(source: &str, error: &ParseError) -> bool {
         before
     };
     let after = after.lines().next().unwrap_or_default();
-    if before.len() + after.len() <= WIDTH
-        && before
+    // For unfinished input that ends in a line break, the runtime also shows
+    // the last line with text.
+    let previous = if start == source.len() && before.trim().is_empty() {
+        source.trim_end().rsplit('\n').next().unwrap_or_default()
+    } else {
+        ""
+    };
+    if previous.len().max(before.len() + after.len()) <= WIDTH
+        && previous
             .bytes()
+            .chain(before.bytes())
             .chain(after.bytes())
             .all(|b| b.is_ascii_graphic() || b == b' ')
     {
@@ -98,6 +106,11 @@ fn report_error(source: &str, error: &ParseError) -> bool {
     };
     eprintln!("{heading} at {position} (bytes {start}..{end})");
 
+    if !previous.is_empty() {
+        let (shown, bytes) = fragment(previous, WIDTH, Fragment::Before);
+        let left = if bytes < previous.len() { "…" } else { "" };
+        eprintln!("{left}{shown}");
+    }
     let left = if prefix_len < before.len() { "…" } else { "" };
     let right = if rest_len < after.len() { "…" } else { "" };
     let visible = text.get(..rest_len.min(text.len())).unwrap_or_default();

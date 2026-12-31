@@ -185,7 +185,10 @@ fn selected_operators_and_conversions() {
                 let count = if index == 3 { 1 } else { 3 };
                 assert_eq!(text, &format!("reserved value 13, invocation {count}"));
             } else {
-                assert_eq!(text, &value.parse::<i32>().unwrap_err().to_string());
+                assert_eq!(
+                    text,
+                    "number too large for `i32` (-2147483648 to 2147483647)"
+                );
             }
         }
     }

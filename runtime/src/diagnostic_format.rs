@@ -75,6 +75,17 @@ pub(crate) fn write_with_source(
     };
     let (marked, suffix) = rest.split_at_checked(marked_bytes).unwrap_or_default();
 
+    // Unfinished input often ends in a line break, which leaves nothing on
+    // the line of the insertion point. Show the last text before it too.
+    if span.end <= span.start && after.is_empty() && prefix.trim().is_empty() {
+        let last = before.trim_end().rsplit('\n').next().unwrap_or_default();
+        if !last.is_empty() {
+            append_source(&mut line, last);
+            write!(f, "\n{line}")?;
+            line.clear();
+        }
+    }
+
     append_source(&mut line, prefix);
     let mut indent = line.width();
     append_source(&mut line, marked);

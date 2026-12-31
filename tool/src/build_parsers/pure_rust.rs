@@ -23,6 +23,9 @@ pub(super) fn build_required(root_file: &Path) -> anyhow::Result<()> {
             for cause in error.chain().skip(1) {
                 eprintln!("  Caused by: {cause}");
             }
+            if let Some(excerpt) = crate::source_excerpt::build_error_excerpt(error) {
+                eprintln!("{excerpt}");
+            }
         })
         .with_context(|| {
             format!(

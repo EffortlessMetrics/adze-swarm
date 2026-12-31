@@ -383,6 +383,59 @@ fn fallible_transform_valid_and_boundary_values_parse() {
 }
 
 #[test]
+fn integer_overflow_names_the_type_and_its_limits() {
+    use adze::{Extract, WithTryLeaf, pure_parser::ParsedNode};
+
+    fn failure<T: std::fmt::Debug>(
+        text: &str,
+        convert: &<WithTryLeaf<T> as Extract<T>>::LeafFn,
+    ) -> String {
+        let node = ParsedNode::builder(1, vec![], 0, text.len()).build();
+        let error = WithTryLeaf::<T>::try_extract(Some(&node), text.as_bytes(), 0, Some(convert))
+            .expect_err("text is out of range");
+        assert_eq!(error.byte_span(), 0..text.len());
+        match error.reason {
+            ParseErrorReason::ConversionFailed(message) => message,
+            other => panic!("expected a conversion failure, got {other:?}"),
+        }
+    }
+
+    assert_eq!(
+        failure::<u16>("65536", &|s| s.parse().map_err(|e| format!("{e}"))),
+        "number too large for `u16` (0 to 65535)"
+    );
+    assert_eq!(
+        failure::<i8>("-129", &|s| s.parse().map_err(|e| format!("{e}"))),
+        "number too small for `i8` (-128 to 127)"
+    );
+    // The converter reads a narrower type, so the limits of u32 would mislead.
+    let standard = "256".parse::<u8>().unwrap_err().to_string();
+    assert_eq!(
+        failure::<u32>("256", &|s| s
+            .parse::<u8>()
+            .map(u32::from)
+            .map_err(|e| e.to_string())),
+        standard
+    );
+    // The author's own words, other causes and other types stay as they are.
+    assert_eq!(
+        failure::<u8>("256", &|_| Err("pick a smaller number".into())),
+        "pick a smaller number"
+    );
+    assert_eq!(
+        failure::<u8>("x", &|s| s.parse().map_err(|e| format!("{e}"))),
+        "x".parse::<u8>().unwrap_err().to_string()
+    );
+    assert_eq!(
+        failure::<String>("256", &|s| s
+            .parse::<u8>()
+            .map(|n| n.to_string())
+            .map_err(|e| e.to_string())),
+        standard
+    );
+}
+
+#[test]
 fn fallible_transform_overflow_returns_structured_token_range() {
     let source = "1 + 2147483648";
     let errors = adze_example::typed_ast_contract::grammar::parse(source)
@@ -398,7 +451,9 @@ fn fallible_transform_overflow_returns_structured_token_range() {
     assert_eq!((span.start.line, span.start.column), (1, 5));
     assert_eq!((span.end.line, span.end.column), (1, 15));
     assert!(
-        first.to_string().contains("too large"),
+        first
+            .to_string()
+            .contains("number too large for `i32` (-2147483648 to 2147483647)"),
         "conversion diagnostic should preserve the parse failure text: {first}"
     );
 }

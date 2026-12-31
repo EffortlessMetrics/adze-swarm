@@ -69,6 +69,14 @@ declaration, with a one-based line and character column:
 | `#[adze::grammar("my grammar")]` | The name must work inside a function name. |
 | No type marked `#[adze::language]` | The error points at the grammar module. |
 
+The source line follows the message, with a marker below the reported part:
+
+```text
+src/lib.rs:31:29: grammar `retry_config`, `Policy`, field `timeout`: type `Missing` is not declared ...
+31 |         pub timeout: Option<Missing>,
+   |                             ^^^^^^^
+```
+
 `adze check` does not run the Rust compiler. A transform that returns the wrong
 type, an unknown name in a transform and two types with the same name still
 pass it, and `cargo build` reports them.
@@ -357,7 +365,8 @@ as the two visible characters `\r`, so it cannot move the terminal cursor.
 Both `display_with_source` methods align carets to terminal cells on the
 first affected line. They expand tabs to eight-cell stops and escape
 control characters. For `1 + λ`, the error starts at `1:5` and covers
-bytes `4..6`. A single caret marks `λ`.
+bytes `4..6`. A single caret marks `λ`. When unfinished input ends in a line
+break, the last line with text appears above the empty line with the caret.
 
 The generated decimal matcher checks the next Unicode character before
 ending a number. In the Python example, `x = 50😀` points at the emoji
