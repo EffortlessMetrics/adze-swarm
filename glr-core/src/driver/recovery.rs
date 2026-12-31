@@ -291,9 +291,17 @@ struct Search<'i, 's, L> {
     stopped: usize,
 }
 
-/// The longest token that some mode reads at a place, and where it ends.
-/// `Err` means that the lexer is broken there.
-type Named = Result<Option<(SymbolId, usize)>, ()>;
+/// What some lexer mode reads at a place. `Err` means that the lexer is broken
+/// there.
+type Named = Result<Readable, ()>;
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+struct Readable {
+    /// The longest token that starts here, and where it ends.
+    token: Option<(SymbolId, usize)>,
+    /// An extra starts here, such as a comment.
+    extra: bool,
+}
 
 /// Tokens that a trial read, in order.
 type Tokens = SmallVec<[SymbolId; 4]>;
@@ -456,7 +464,8 @@ where
             }
             modes
         });
-        let mut best: Named = Ok(None);
+        let mut best = Readable::default();
+        let mut broken = false;
         for &mode in &modes {
             if !self.may_scan() {
                 break;
@@ -469,36 +478,43 @@ where
                     let read = end.saturating_sub(at);
                     self.spent += read / BYTES_PER_STEP;
                     self.scanned += read;
-                    let longest = best.ok().flatten().map_or(at, |(_, end)| end);
+                    best.extra |= start > at;
+                    let longest = best.token.map_or(at, |(_, end)| end);
                     if start == at
                         && end > longest
                         && let Some(text) = self.input.get(start..end)
                         && let Ok(kind) = u16::try_from(token.kind)
                         && !self.hides_lines(driver, SymbolId(kind), text, mode)
                     {
-                        best = Ok(Some((SymbolId(kind), end)));
+                        best.token = Some((SymbolId(kind), end));
                     }
                 }
-                Err(LexRefusal::NoToken { read_to, .. }) => {
+                Err(LexRefusal::NoToken { at: start, read_to }) => {
+                    best.extra |= start > at;
                     let read = read_to.saturating_sub(at);
                     self.spent += read / BYTES_PER_STEP;
                     self.scanned += read;
                 }
                 Err(LexRefusal::Broken { .. }) => {
-                    best = Err(());
+                    broken = true;
                     break;
                 }
             }
         }
         self.modes = Some(modes);
+        let best = if broken { Err(()) } else { Ok(best) };
         self.named = Some((at, best));
         best
     }
 
     /// The token at `at` as the reader sees it. Text that no mode reads is
-    /// taken as one run up to the next whitespace.
+    /// taken as one run up to the next whitespace, token or extra.
     fn whole_token(&mut self, driver: &Driver<'_>, at: usize) -> (Option<SymbolId>, usize) {
-        if let Ok(Some((symbol, end))) = self.longest_token(driver, at) {
+        if let Ok(Readable {
+            token: Some((symbol, end)),
+            ..
+        }) = self.longest_token(driver, at)
+        {
             return (Some(symbol), end);
         }
         let mut end = at;
@@ -509,7 +525,11 @@ where
                 // Without any allowance left, the whole word is one mistake.
                 || (end > at && !self.exhausted()
                     && self.may_scan()
-                    && self.longest_token(driver, end) != Ok(None))
+                    && !matches!(
+                        self.longest_token(driver, end),
+                        // White space is taken as one run.
+                        Ok(Readable { token: None, extra }) if space || !extra
+                    ))
             {
                 break;
             }
