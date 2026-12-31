@@ -121,6 +121,10 @@ impl<'a> GeneratedExternalStreamingScanner<'a> {
     /// Pass each extra that the scanner reads to `extras`. The driver steps
     /// over them, so the tree gets them back from there.
     pub(crate) fn with_extras(mut self, extras: &'a ExtraReader) -> Self {
+        // An extra with parts can come before the first scan.
+        if let Ok(state) = self.scanner.save() {
+            extras.restored(&state);
+        }
         self.extras = Some(extras);
         self
     }
@@ -143,16 +147,32 @@ impl<'a> GeneratedExternalStreamingScanner<'a> {
         mode: LexMode,
     ) -> Result<Option<NextToken>, StreamingExternalScanError> {
         self.scanner.forget_line();
-        self.scan_next(input, pos, valid_symbols, mode)
+        self.scan_for(input, pos, valid_symbols, mode, false)
     }
 
     /// [`Self::scan_at`] for callers whose `input` stays the same.
+    ///
+    /// Tree-sitter also gives a stack a token that the stack did not ask for,
+    /// and the stack ends there. Some scanners of published grammars rely on
+    /// it, so an imported language does the same.
     pub(crate) fn scan_next(
         &mut self,
         input: &str,
         pos: usize,
         valid_symbols: &[bool],
+        mode: LexMode,
+    ) -> Result<Option<NextToken>, StreamingExternalScanError> {
+        let unasked = self.scanner.language().is_imported();
+        self.scan_for(input, pos, valid_symbols, mode, unasked)
+    }
+
+    fn scan_for(
+        &mut self,
+        input: &str,
+        pos: usize,
+        valid_symbols: &[bool],
         _mode: LexMode,
+        unasked: bool,
     ) -> Result<Option<NextToken>, StreamingExternalScanError> {
         if self.scanner.language().external_scanner.scan.is_none() {
             return Err(StreamingExternalScanError::MissingScannerFn);
@@ -167,7 +187,8 @@ impl<'a> GeneratedExternalStreamingScanner<'a> {
             .scanner
             .scan(input.as_bytes(), pos, valid_symbols)
             .ok_or(StreamingExternalScanError::NoProgress { pos })?;
-        if valid_symbols.get(token.slot) != Some(&true) {
+        let valid = valid_symbols.get(token.slot).copied();
+        if !(valid == Some(true) || unasked && valid.is_some()) {
             return Err(StreamingExternalScanError::InvalidSymbol {
                 symbol: u16::try_from(token.slot + 1).unwrap_or(u16::MAX),
                 pos,

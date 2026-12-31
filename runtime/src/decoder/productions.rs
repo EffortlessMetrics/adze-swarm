@@ -42,8 +42,8 @@ pub(super) fn decode_metadata_rules(lang: &TSLanguage, rules: &mut IndexMap<Symb
             lang.production_id_count as usize,
         )
         .unwrap_or_else(|| placeholder_rhs(rhs_len));
-        let precedence = dynamic_precedence(lang, production_id as usize)
-            .map(|level| PrecedenceKind::Dynamic(i16::from(level)));
+        let precedence =
+            dynamic_precedence(lang, production_id as usize).map(PrecedenceKind::Dynamic);
         let fields = fields::decode_rule_fields(lang, production_id as usize);
 
         rules.entry(lhs).or_default().push(Rule {
@@ -131,7 +131,7 @@ fn placeholder_rhs(rhs_len: usize) -> Vec<Symbol> {
         .collect()
 }
 
-pub(super) fn dynamic_precedence(lang: &TSLanguage, rule_index: usize) -> Option<i8> {
+pub(super) fn dynamic_precedence(lang: &TSLanguage, rule_index: usize) -> Option<i16> {
     if lang.parse_actions.is_null() || (rule_index as u32) >= lang.production_id_count {
         return None;
     }
@@ -147,5 +147,11 @@ pub(super) fn dynamic_precedence(lang: &TSLanguage, rule_index: usize) -> Option
     let parse_actions_slice =
         unsafe { std::slice::from_raw_parts(lang.parse_actions, production_count) };
     let action = parse_actions_slice[rule_index];
-    (action.dynamic_precedence != 0).then_some(action.dynamic_precedence)
+    // The generator splits a wide score. It is `extra * 256 + low`, where both
+    // bytes are signed.
+    let high = i16::from(action.extra as i8);
+    let score = high
+        .wrapping_mul(256)
+        .wrapping_add(i16::from(action.dynamic_precedence));
+    (score != 0).then_some(score)
 }

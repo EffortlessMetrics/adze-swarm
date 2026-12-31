@@ -636,7 +636,8 @@ impl<'a> Node<'a> {
     /// Check if this node is named after applying alias-visible identity.
     pub fn is_named(&self) -> bool {
         if let Some(kind) = self.document_kind() {
-            return kind.is_named();
+            let aliased = (self.record()).is_some_and(|node| node.alias_symbol_id().is_some());
+            return kind.is_named() || aliased && !kind.is_visible();
         }
         // Older manual trees can have no native kind metadata at all.
         let visible_symbol = self.kind_id();

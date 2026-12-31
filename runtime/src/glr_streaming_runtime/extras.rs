@@ -23,9 +23,14 @@ pub(crate) struct SkippedExtras {
     /// End and, for a visible extra, node. The hidden ones are kept because
     /// they show where the next extra of the same reading starts.
     spans: BTreeMap<usize, (usize, Option<Arc<Subtree>>)>,
+    /// Visible extras without text, such as the second half of a line
+    /// continuation in Fortran. Another extra can start in the same place.
+    empty: BTreeMap<usize, Arc<Subtree>>,
     any_visible: bool,
     /// What the lexer read where its modes disagree about a text.
     pub(super) readings: Readings,
+    /// Length of the text, if known.
+    pub(super) text_end: usize,
 }
 
 impl SkippedExtras {
@@ -46,7 +51,11 @@ impl SkippedExtras {
             Arc::new(Subtree::new(node, Vec::new()))
         });
         self.any_visible |= visible;
-        self.spans.insert(start, (end, node));
+        if start < end {
+            self.spans.insert(start, (end, node));
+        } else if let Some(node) = node {
+            self.empty.insert(start, node);
+        }
     }
 
     fn insert(&mut self, extra: Arc<Subtree>) {
@@ -59,16 +68,33 @@ impl SkippedExtras {
     /// to end from the start of the gap. An extra that starts inside one of
     /// them belongs to another reading, which stopped there.
     pub(super) fn nodes(&self, gap: Range<usize>) -> impl Iterator<Item = &Arc<Subtree>> {
-        let mut at = if self.any_visible { gap.start } else { gap.end };
+        let mut at = gap.start;
+        // Where the next extra without text can be. It goes before one with
+        // text in the same place, and can also stand where the gap ends.
+        let mut empty_at = gap.start;
+        let mut done = !self.any_visible;
         std::iter::from_fn(move || {
-            while at < gap.end {
+            while !done {
                 // Error recovery leaves bytes that are not an extra.
-                let (&start, (stop, extra)) = self.spans.range(at..gap.end).next()?;
+                let next = (at < gap.end).then(|| self.spans.range(at..gap.end).next());
+                let next = next.flatten();
+                let limit = next.map_or(gap.end, |(&start, _)| start);
+                if empty_at <= limit
+                    && let Some((&start, extra)) = self.empty.range(empty_at..=limit).next()
+                {
+                    empty_at = start + 1;
+                    return Some(extra);
+                }
+                let Some((&start, (stop, extra))) = next else {
+                    done = true;
+                    break;
+                };
                 if *stop > gap.end {
                     at = start + 1;
                     continue;
                 }
                 at = (*stop).max(start + 1);
+                empty_at = empty_at.max(at);
                 if let Some(extra) = extra {
                     return Some(extra);
                 }
@@ -265,7 +291,7 @@ impl ExtraReader {
     ) -> Option<usize> {
         if !self.opens(symbol) {
             let end = range.end;
-            if !range.is_empty() && is_extra_symbol(self.language, symbol) {
+            if is_extra_symbol(self.language, symbol) {
                 self.skipped
                     .borrow_mut()
                     .record(self.language, symbol, range);
@@ -356,6 +382,8 @@ mod tests {
             (start, (end, node))
         };
         SkippedExtras {
+            empty: BTreeMap::new(),
+            text_end: 0,
             spans: spans.map(extra).into(),
             any_visible: true,
             readings: Readings::default(),

@@ -31,7 +31,12 @@ impl Record {
         self.scored(width, 0)
     }
 
-    fn scored(self, width: u8, dynamic: i8) -> TokenStream {
+    /// The score fits in one byte in most grammars. The rest of a wider one
+    /// goes to `extra`, which a pair-stream record does not use otherwise.
+    fn scored(self, width: u8, score: i16) -> TokenStream {
+        let dynamic = score as i8;
+        let extra = (score.wrapping_sub(i16::from(dynamic)) >> 8) as u8;
+        let extra = proc_macro2::Literal::u8_unsuffixed(extra);
         let (tag, symbol) = match self {
             Self::Shift(state) => (quote!(Shift), state),
             Self::Reduce(rule) => (quote!(Reduce), rule),
@@ -42,7 +47,7 @@ impl Record {
         quote! {
             TSParseAction {
                 action_type: ::adze::ts_format::TSActionTag::#tag as u8,
-                extra: 0, child_count: #width, dynamic_precedence: #dynamic,
+                extra: #extra, child_count: #width, dynamic_precedence: #dynamic,
                 symbol: #symbol,
             }
         }
@@ -52,7 +57,7 @@ impl Record {
 impl AbiLanguageBuilder<'_> {
     /// Nonzero scores by production. Rules that share a production without
     /// agreeing on a score have none in this layout.
-    fn dynamic_precedences(&self) -> crate::Result<BTreeMap<u16, i8>> {
+    fn dynamic_precedences(&self) -> BTreeMap<u16, i16> {
         let mut scores: BTreeMap<u16, Option<i16>> = BTreeMap::new();
         for (index, rule) in self.grammar.all_rules().enumerate() {
             let score = match rule.precedence {
@@ -72,15 +77,6 @@ impl AbiLanguageBuilder<'_> {
         scores
             .into_iter()
             .filter_map(|(production, score)| Some((production, score.filter(|s| *s != 0)?)))
-            .map(|(production, score)| {
-                let score = i8::try_from(score).map_err(|_| {
-                    TableGenError::InvalidTable(format!(
-                        "grammar '{}' production {production}: dynamic precedence {score} exceeds the native i8 domain",
-                        self.grammar.name
-                    ))
-                })?;
-                Ok((production, score))
-            })
             .collect()
     }
 
@@ -91,7 +87,7 @@ impl AbiLanguageBuilder<'_> {
             .all_rules()
             .map(|rule| self.checked_rhs_len(rule))
             .collect::<crate::Result<Vec<_>>>()?;
-        let mut scores = self.dynamic_precedences()?;
+        let mut scores = self.dynamic_precedences();
         let mut out = NativeActions::default();
         // The explicit uncompressed module path owns dense rows. Do not
         // reinterpret a supplied compressed stream, or turn an incomplete

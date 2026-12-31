@@ -168,11 +168,17 @@ impl<'a> LanguageScanner<'a> {
             .external_scanner
             .create
             .map_or(core::ptr::null_mut(), |create| unsafe { create() });
-        Self {
+        let mut scanner = Self {
             language,
             instance,
             line: LinePosition::default(),
+        };
+        // Tree-sitter resets a new scanner before its first scan, and some
+        // scanners only then reach the state that they begin with.
+        if language.is_imported() && language.external_scanner.deserialize.is_some() {
+            let _ = scanner.restore(&[]);
         }
+        scanner
     }
 
     /// Count the next column from the start of its line, for a source that

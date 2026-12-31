@@ -384,6 +384,11 @@ fn an_import_reports_what_it_cannot_represent() {
         )
     };
     import(&grammar("", "a: $ => repeat(same('a'))")).unwrap();
+    // Only the order of such levels matters. The second number stands for a
+    // named level inside the importer.
+    for level in ["70000", "1048576"] {
+        import(&grammar("", &format!("a: $ => prec({level}, same('a'))"))).unwrap();
+    }
     for (members, rules, expected) in [
         ("", "a: $ => repeat(optional(same('x')))", "can be empty"),
         (
@@ -392,19 +397,27 @@ fn an_import_reports_what_it_cannot_represent() {
             "inline",
         ),
         (
-            "extras: $ => [$.b],",
-            "a: $ => seq('x', same('a')), b: $ => seq('x', 'y')",
-            "another rule also uses the token that it begins with",
+            "extras: $ => [$.b, $.c],",
+            "a: $ => same('a'), b: $ => seq('x', 'y'), c: $ => seq('x', 'z')",
+            "an extra begins with token",
+        ),
+        (
+            "",
+            "a: $ => choice(token(seq(prec(2, /[a-z]+/), '!')), token(prec(1, same('ab'))))",
+            "which can end inside it",
+        ),
+        (
+            "",
+            "a: $ => seq('x', choice(/[0-9]*/, seq(same('y'), 'z')))",
+            "can match nothing",
         ),
         ("", r"a: $ => same(/a\b/)", "word boundaries"),
-        ("", "a: $ => prec(70000, same('a'))", "out of range"),
         (
             "inline: $ => [$.b, $.c, $.d],",
             "a: $ => seq($.b, $.b), b: $ => seq($.c, $.c, $.c, $.c, $.c, $.c, $.c), c: $ => seq($.d, $.d, $.d, $.d, $.d, $.d, $.d), d: $ => seq('x', 'x', 'x', 'x')",
             "more than 255 children",
         ),
-        // This number stands for a named level inside the importer.
-        ("", "a: $ => prec.left(1048576, same('a'))", "out of range"),
+        ("", "a: $ => prec.dynamic(70000, same('a'))", "out of range"),
     ] {
         let result = import(&grammar(members, rules)).map(|_| ());
         let error = format!("{:#}", result.expect_err(rules));

@@ -1206,7 +1206,7 @@ fn adze_document_from_streaming_parse_with_schema(
     };
     let error_count = diagnostics.len();
     let mut nodes = crate::document::SourceNodes::from_parse_node(&root);
-    nodes.mark_extras(&skipped_nodes(&parsed.root));
+    nodes.mark_extras(&skipped_nodes(&parsed.root), language.is_imported());
 
     crate::document::AdzeDocument::from_parse_result_with_diagnostics_and_ambiguities(
         &indexed,
@@ -2631,6 +2631,8 @@ fn document_nodes_from_parsed<'a>(
         .map(|id| field_name_by_id(lang, id))
         .collect();
     let field_names = names.iter().map(|name| name.unwrap_or_default()).collect();
+    // A rule of an imported grammar can also require what others skip.
+    let exact = lang.is_imported();
     crate::document::SourceNodes::collect(root, field_names, |node| {
         // Preserve error/missing facts (#875) instead of keeping only the
         // recognised grammar symbol and dropping the flag.
@@ -2638,7 +2640,7 @@ fn document_nodes_from_parsed<'a>(
         let (tag, symbol_id) = document_node_ids(lang, node.symbol, is_error);
         let mut row =
             crate::document::SourceNode::new(symbol_id, node.start_byte..node.end_byte, tag.0 == 0);
-        row.is_extra = node.is_extra;
+        row.is_extra = (exact || node.is_extra).then_some(node.is_extra);
         row.field = node
             .field_id
             .map(usize::from)

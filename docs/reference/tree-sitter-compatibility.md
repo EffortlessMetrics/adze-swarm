@@ -335,9 +335,28 @@ range and anonymous token agrees.
 | C# | yes | 316 of 316 valid files | Nothing in this sample. |
 | Bash | yes | 514 of 516 valid files | One is refused. In the other, Tree-sitter ends a pipeline early. |
 | C++ | yes | 466 of 469 valid files | A template inside template arguments, `f<T, A<T, B>>(x)`, keeps the reading with the higher score. |
+| Kotlin | yes | 192 of 192 valid files | Nothing in this sample. |
+| Swift | yes | 85 of 85 valid files | Nothing in this sample. |
+| Haskell | yes | 96 of 96 valid files | Nothing in this sample. |
+| Scala | yes | 97 of 97 valid files | Nothing in this sample. |
+| OCaml | yes | 100 of 100 valid files | Nothing in this sample. |
+| SQL | yes | 49 of 50 valid files | One is refused. This grammar is so large that a name is read as a keyword more often than in Tree-sitter. |
+| PowerShell | yes | 86 of 86 valid files | Nothing in this sample. |
+| Fortran | yes | 56 of 56 valid files | Nothing in this sample. |
+| D | yes | 50 of 50 valid files | Nothing in this sample. |
+| Make | yes | 123 of 124 valid files | A `define` inside a conditional is refused. |
 
-The JavaScript, C, C++, C# and Bash rows were counted with `glr` on source
-packages of a Linux distribution.
+The JavaScript, C, C++, C# and Bash rows, and those from Kotlin on, were counted
+with `glr` on source packages of a Linux distribution. Few or no files were at
+hand for Ada, Cap'n Proto, F#, GDScript, INI, Julia, KDL, MATLAB, Odin, Squirrel
+and Thrift. Their grammars generate, and short samples gave equal trees.
+
+The import refuses four grammars, with an error that names the reason:
+
+- Perl and Verilog have a token that can match nothing. There, Tree-sitter's
+  lexer never reads some of the other tokens, and Adze's lexer would.
+- A rule of Objective-C has more than 4,096 forms once its optional parts are
+  written out, and one of Markdown is too large in the same way.
 
 A byte order mark at the start of the text is not part of it. The root node
 starts after the mark, as in Tree-sitter, and byte positions still count it. A
@@ -377,7 +396,9 @@ comparison for JSON and for grammars that combine the features below. Add
 - Of two tokens that match the same text, the one with the higher precedence
   wins, then a string, then an immediate token, then the token that the grammar
   uses first. Whitespace yields to tokens, except those below precedence zero.
-  At `prec(-1)` the longer of a token and whitespace wins, as in Tree-sitter.
+  Where a pattern such as `[^\n]` also matches the whitespace, the lexer goes on
+  behind it, and a token there wins with a higher precedence, or with an equal
+  one if it ends later. At `prec(-1)` the longer of a token and whitespace wins, as in Tree-sitter.
   Below that, adze skips the whitespace first even if the token is longer.
   A token that wins against the `word` token also wins against keywords.
 - A token below precedence zero may begin with whitespace, such as the text of a
@@ -385,9 +406,13 @@ comparison for JSON and for grammars that combine the features below. Add
   its node includes the whitespace, as in Tree-sitter.
 - A rule in `extras` may consist of several tokens. Its node has the children and
   fields that Tree-sitter gives it. The GLR driver reads such a comment as one
-  token and builds its node afterwards. In Tree-sitter such a comment can begin
-  between two tokens of another one even if the next token may be empty. In
-  adze the outer comment ends there.
+  token and builds its node afterwards. Another rule can use the token that it
+  begins with.
+- A rule can also require an extra that the external scanner returns, such as
+  the comments of KDL.
+- A node that gets the name of a hidden rule from `alias` is visible.
+- Precedence levels can be any numbers. Only their order matters, so a grammar
+  whose levels exceed 16 bits gets new numbers in the same order.
 - A named token that can match nothing has a node also when it is empty.
 - The external scanner is not called again after text that a pattern in `extras`
   matched, such as whitespace. It is called again after a named comment, and

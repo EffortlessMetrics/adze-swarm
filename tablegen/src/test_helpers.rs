@@ -169,9 +169,8 @@ pub(crate) mod test {
     /// Grammar whose alias rows cannot all be addressed by `u16` offsets.
     ///
     /// Three productions share the same LHS (so both authorities agree on the
-    /// production count) and only the last production carries an alias
-    /// sequence, whose all-`None` width alone forces an out-of-range row
-    /// offset.
+    /// production count) and the last two carry different alias sequences, so
+    /// that no row can stand for another one.
     pub(crate) fn wide_alias_grammar() -> Grammar {
         let mut grammar = Grammar::new("wide_alias_map".to_string());
         let start = SymbolId(1);
@@ -185,12 +184,13 @@ pub(crate) mod test {
                 production_id: ProductionId(production_id),
             });
         }
-        grammar.alias_sequences.insert(
-            ProductionId(2),
-            AliasSequence {
-                aliases: vec![None; WIDE_ALIAS_STRIDE],
-            },
-        );
+        for production_id in 1..3u16 {
+            let mut aliases = vec![None; WIDE_ALIAS_STRIDE];
+            aliases[0] = Some(format!("name_{production_id}"));
+            grammar
+                .alias_sequences
+                .insert(ProductionId(production_id), AliasSequence { aliases });
+        }
         grammar
     }
 

@@ -13,8 +13,8 @@ pub(crate) struct SourceNode {
     pub(crate) symbol_id: SymbolId,
     pub(crate) alias_symbol_id: Option<SymbolId>,
     pub(crate) is_error: bool,
-    /// The parser skipped this node, whatever its symbol says.
-    pub(crate) is_extra: bool,
+    /// Whether the parser skipped this node. `None` leaves it to the symbol.
+    pub(crate) is_extra: Option<bool>,
     pub(crate) bytes: Range<usize>,
     /// Position in [`SourceNodes::field_names`].
     pub(crate) field: Option<usize>,
@@ -27,7 +27,7 @@ impl SourceNode {
             symbol_id,
             alias_symbol_id: None,
             is_error,
-            is_extra: false,
+            is_extra: None,
             bytes,
             field: None,
             children: 0..0,
@@ -164,10 +164,12 @@ impl<'a> SourceNodes<'a> {
 
     /// Mark the rows that the parser skipped. `extras` tells it for the last
     /// rows, in preorder. Nodes that wrap the parser's tree come before them.
+    /// In an imported grammar a rule can also require such a symbol, so what
+    /// the parser did is `exact`.
     #[cfg(all(feature = "glr", feature = "pure-rust"))]
-    pub(crate) fn mark_extras(&mut self, extras: &[bool]) {
+    pub(crate) fn mark_extras(&mut self, extras: &[bool], exact: bool) {
         for (node, extra) in self.nodes.iter_mut().rev().zip(extras.iter().rev()) {
-            node.is_extra = *extra;
+            node.is_extra = (exact || *extra).then_some(*extra);
         }
     }
 

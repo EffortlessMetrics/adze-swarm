@@ -163,10 +163,14 @@ impl<'a> AbiLanguageBuilder<'a> {
             }
         }
         // The LR lexer skips extras before the parser sees them. A token
-        // with a semantic shift cannot double as an unconditional extra.
+        // with a semantic shift cannot double as an unconditional extra. In an
+        // imported grammar the parser asks each state about a token that a
+        // scanner can also give, because Tree-sitter's grammars rely on it.
         let extras = crate::lexical_abi::extra_tokens(self.grammar)?;
         let stays = |cell: &[Action], state| matches!(cell, [Action::Shift(target)] if usize::from(target.0) == state);
-        for id in &extras {
+        let imported = self.primary_states.is_some();
+        let scanned = |id| imported && self.grammar.externals.iter().any(|e| e.symbol_id == id);
+        for id in extras.iter().filter(|id| !scanned(**id)) {
             if let Some(token) = self.grammar.tokens.get(id)
                 && let Some(&column) = table.symbol_to_index.get(id)
             {
@@ -213,7 +217,8 @@ impl<'a> AbiLanguageBuilder<'a> {
                 })?;
                 crate::conflict_abi::validate_abi_cell(cell)?;
                 let leaves = crate::conflict_abi::abi_leaf_actions(cell);
-                if extra && !begins.contains(&state) && !stays(&leaves, state) {
+                let known = stays(&leaves, state) || imported && !leaves.is_empty();
+                if extra && !begins.contains(&state) && !known {
                     return Err(invalid(format!(
                         "state {state}: external extra '{}' in scanner slot {slot} requires a self-loop. Register its token as an extra before constructing the automaton and use a distinct token for required input",
                         token.name
@@ -448,11 +453,52 @@ impl<'a> AbiLanguageBuilder<'a> {
         // Syntax facts cannot be stored in shareable metadata slots: two
         // rules sharing fields/aliases may have different LHS or RHS length.
         let mut ts_rules = Vec::with_capacity(self.grammar.all_rules().count());
-        // The runtime reads this as `TREE_SITTER_ORDER`.
-        let order = Literal::u8_unsuffixed(self.primary_states.is_some().into());
+        // The runtime reads these as `TREE_SITTER_ORDER`, `CONTINUES`, `UNIT`
+        // and `COUNTED`.
+        let order = if self.primary_states.is_some() {
+            0b1001
+        } else {
+            0
+        };
+        let mut before: Option<&adze_ir::Rule> = None;
+        // Where a rule has another name, its own node is of use.
+        let mut renamed = std::collections::BTreeSet::new();
         for rule in self.grammar.all_rules() {
+            if let Some(names) = self.grammar.alias_sequences.get(&rule.production_id) {
+                let named = rule.rhs.iter().zip(&names.aliases);
+                renamed.extend(named.filter_map(|(symbol, name)| match symbol {
+                    adze_ir::Symbol::NonTerminal(id) if name.is_some() => Some(*id),
+                    _ => None,
+                }));
+            }
+        }
+        let hidden = |id| {
+            self.repetitions.is_some_and(|known| known.contains(&id))
+                || (self.grammar.rule_names.get(&id)).is_some_and(|name| name.starts_with('_'))
+        };
+        let plain = |rule: &adze_ir::Rule| {
+            rule.fields.is_empty()
+                && hidden(rule.lhs)
+                && !renamed.contains(&rule.lhs)
+                && !self.grammar.supertypes.contains(&rule.lhs)
+                && !self.grammar.extras.contains(&rule.lhs)
+                && (self.grammar.alias_sequences.get(&rule.production_id))
+                    .is_none_or(|names| names.aliases.iter().all(Option::is_none))
+        };
+        for rule in self.grammar.all_rules() {
+            let continues = self
+                .repetitions
+                .is_some_and(|known| known.contains(&rule.lhs))
+                && rule.rhs.split_first().is_some_and(|(first, element)| {
+                    *first == adze_ir::Symbol::NonTerminal(rule.lhs)
+                        && before.is_some_and(|one| one.lhs == rule.lhs && one.rhs == element)
+                });
+            before = Some(rule);
             let lhs = self.checked_lhs_column(rule)?;
             let rhs_len = self.checked_rhs_len(rule)?;
+            let unit = order != 0 && rhs_len == 1 && plain(rule);
+            let order =
+                Literal::u8_unsuffixed(order | u8::from(continues) << 1 | u8::from(unit) << 2);
             ts_rules.push(quote! {
                 TSRule {
                     lhs: #lhs,
@@ -649,6 +695,29 @@ mod tests {
             ),
             other => panic!("expected structured InvalidTable error, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn equal_alias_rows_share_one_start_where_there_are_too_many() {
+        let mut grammar = crate::test_helpers::test::wide_alias_grammar();
+        // Only one production has a name now, and the table declares it.
+        let mut row = grammar.alias_sequences[&ProductionId(2)].clone();
+        row.aliases[0] = Some("start".into());
+        grammar.alias_sequences.clear();
+        grammar.alias_sequences.insert(ProductionId(2), row);
+        let mut table = crate::empty_table!(states: 1, terms: 1, nonterms: 1);
+        let start = SymbolId(1);
+        grammar.rule_names.insert(start, "start".into());
+        table.symbol_to_index.clear();
+        table.symbol_to_index.insert(start, 1);
+        table.index_to_symbol[1] = start;
+        let builder = AbiLanguageBuilder::new(&grammar, &table);
+
+        let width = crate::test_helpers::test::WIDE_ALIAS_STRIDE;
+        let tables = builder.generate_alias_tables().unwrap();
+        assert_eq!(tables.map, [0, 0, 40_000]);
+        assert_eq!(tables.cells.len(), 3 * width);
+        assert_eq!(tables.cells.iter().position(|cell| *cell == 1), Some(width));
     }
 
     #[test]

@@ -16,6 +16,12 @@ Changes for the release after 0.10.0.
 
 ### Changed
 
+- The import accepts the published grammars of Swift, Kotlin, Haskell, Scala,
+  OCaml, SQL, PowerShell, Fortran, D, Make, Julia, F#, INI and assembly, which it
+  refused. On more than 900 real files that Tree-sitter accepts, two are refused
+  and all other trees are equal. Perl, Objective-C and Markdown remain refused,
+  and Verilog now is too, because of a token that can match nothing. The [compatibility reference](docs/reference/tree-sitter-compatibility.md#importing-grammarjs)
+  has the numbers (#876).
 - With the `glr` feature, ambiguous input takes less time and memory. The time
   for nested optional parts, such as `if` with an optional `else` and no
   precedence, grew with the cube of the nesting depth and now grows with its
@@ -52,6 +58,14 @@ Changes for the release after 0.10.0.
 - In an imported grammar with a `word` token, a literal that Tree-sitter does not
   treat as a keyword can be followed directly by a name. Vim grammars refused
   `&t_Co`, and Common Lisp grammars some symbols behind `loop` (#876).
+- An imported parser reads a file that begins with a comment of several tokens
+  when the grammar has an external scanner that is not needed before it, and
+  such a comment inside another one that can be empty. Imported Vim grammars
+  read text behind white space as Tree-sitter does (#876).
+- More ambiguous input gives the same tree as Tree-sitter in imported grammars,
+  because hidden rules with one part and repetitions count as they do there (#876).
+- A node that gets the name of a hidden rule from `alias` in an imported grammar
+  is visible (#876).
 
 ## [0.10.0] - In development
 

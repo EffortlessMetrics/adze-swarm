@@ -21,17 +21,21 @@ imported!(features, "/grammar_features/parser_features.rs");
 imported!(tokens, "/grammar_tokens/parser_tokens.rs");
 imported!(helpers, "/grammar_helpers/parser_helpers.rs");
 imported!(json, "/grammar_json/parser_json.rs");
+imported!(behind, "/grammar_behind/parser_behind.rs");
 imported!(brackets, "/grammar_brackets/parser_brackets.rs");
 imported!(joined, "/grammar_joined/parser_joined.rs");
 imported!(keywords, "/grammar_keywords/parser_keywords.rs");
 imported!(lines, "/grammar_lines/parser_lines.rs");
 imported!(marks, "/grammar_marks/parser_marks.rs");
+imported!(notes, "/grammar_notes/parser_notes.rs");
 imported!(overlap, "/grammar_overlap/parser_overlap.rs");
+imported!(parts, "/grammar_parts/parser_parts.rs");
 imported!(readings, "/grammar_readings/parser_readings.rs");
 imported!(renamed, "/grammar_renamed/parser_renamed.rs");
 imported!(scanned, "/grammar_scanned/parser_scanned.rs");
 imported!(stacks, "/grammar_stacks/parser_stacks.rs");
 imported!(spaces, "/grammar_spaces/parser_spaces.rs");
+imported!(ties, "/grammar_ties/parser_ties.rs");
 imported!(trivia, "/grammar_trivia/parser_trivia.rs");
 imported!(wrapped, "/grammar_wrapped/parser_wrapped.rs");
 imported!(
@@ -42,19 +46,23 @@ imported!(
 imported!(go, "/grammar_go/parser_go.rs");
 
 unsafe extern "C" {
+    fn tree_sitter_behind() -> *const ();
     fn tree_sitter_comments() -> *const ();
     fn tree_sitter_features() -> *const ();
     fn tree_sitter_keywords() -> *const ();
     fn tree_sitter_helpers() -> *const ();
     fn tree_sitter_lines() -> *const ();
     fn tree_sitter_marks() -> *const ();
+    fn tree_sitter_notes() -> *const ();
     fn tree_sitter_overlap() -> *const ();
+    fn tree_sitter_parts() -> *const ();
     fn tree_sitter_readings() -> *const ();
     fn tree_sitter_renamed() -> *const ();
     fn tree_sitter_forked_comments() -> *const ();
     fn tree_sitter_scanned() -> *const ();
     fn tree_sitter_spaces() -> *const ();
     fn tree_sitter_stacks() -> *const ();
+    fn tree_sitter_ties() -> *const ();
     fn tree_sitter_tokens() -> *const ();
     fn tree_sitter_trivia() -> *const ();
     fn tree_sitter_wrapped() -> *const ();
@@ -1285,6 +1293,95 @@ fn low_precedence_text_yields_to_other_tokens_and_separators() {
         "#define a \\\r\n  b\r\n",
         "#define a #include\n",
         "#define a a\n#include b",
+    );
+}
+
+/// The first comment comes before any scan, and one can begin inside another.
+#[test]
+fn comments_have_parts_from_the_lexer_and_the_scanner() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_parts) };
+    same!(
+        parts,
+        language,
+        "# a",
+        "##\n\nx:",
+        "##",
+        "#= a #= b =# =# x(y) # c\n#\n",
+        "a(b) c: # ## #\nd",
+        "\n # a\n#=\n=#a:",
+        "a #=x=#: b(c)",
+    );
+}
+
+/// The scanner's comment is an extra in one place and a required part in another.
+#[test]
+fn a_rule_can_require_an_extra_from_the_scanner() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_notes) };
+    same!(
+        notes,
+        language,
+        "a\n",
+        "~x~a 1 ~b~ 2\n",
+        "a~x~1\nb ~x~~y~ \n",
+        " ~n~ a 1.f2\n",
+        "a\n~x~b 3\n",
+    );
+}
+
+/// White space that a pattern also matches does not always end the search.
+#[test]
+fn tokens_behind_white_space_can_win() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_behind) };
+    same!(
+        behind,
+        language,
+        "t:a end\n",
+        "t: a  b end\n",
+        "t:end\n",
+        "t:a b  \n",
+        "l:a bc  d;\n",
+        "b:{ab c {d }\n",
+        "b: x{y  {z}\n",
+    );
+}
+
+/// No precedence decides here, only the order in which Tree-sitter works.
+#[test]
+fn equal_readings_are_chosen_as_in_tree_sitter() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_ties) };
+    same!(
+        ties,
+        language,
+        "a * b;",
+        "a(b);",
+        "a(b)(c);",
+        "a (b), c;",
+        "a b;",
+        "a b c;",
+        "a * b(c);",
+        "a(b * c);",
+        "a b(c * d);",
+        "a b(c * d, e);",
+        "a<b> c;",
+        "a<b> * c;",
+        "a < b, c > (d);",
+        "a<b<c> > d;",
+        "a((b));",
+        "a(*b);",
+        "a * (b);",
+        "const a * b;",
+        "a . . b;",
+        "a (b)(c), *d;",
+        "{a * b; c}",
+        "{a}",
+        "{}",
+        "{a b; {c, d}; {e}}",
+        "{{a}; {}}",
+        "a(b * c(d));",
+        "a(b, c) * d;",
+        "a<b>(c);",
+        "a<b, c>(d)(e);",
+        "a<b * c> * d;",
     );
 }
 

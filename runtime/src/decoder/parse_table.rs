@@ -151,7 +151,7 @@ fn decode_parse_table_inner(
         .map(|rule| {
             lang.production_for_rule(rule)
                 .and_then(|id| super::productions::dynamic_precedence(lang, usize::from(id)))
-                .map_or(0, i16::from)
+                .unwrap_or(0)
         })
         .collect();
 
@@ -467,6 +467,8 @@ fn decode_small_action(lang: &TSLanguage, action_index: usize, rules_len: usize)
         return None;
     } else if action_index == 0xFFFD {
         Action::Recover
+    } else if let Some(state) = lang.wide_shift(action_index) {
+        Action::Shift(StateId(state))
     } else if action_index & 0x8000 != 0 {
         let encoded_rule_id = (action_index & 0x7FFF).checked_sub(1)?;
         // The production map holds one entry per rule (`rule_count`), so the

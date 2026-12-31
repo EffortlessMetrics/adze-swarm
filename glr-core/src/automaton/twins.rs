@@ -1,7 +1,8 @@
 //! Find the states that Tree-sitter would not tell apart.
 //!
 //! Its parse states forget the symbols of the children already read, unless
-//! they carry a field or an alias. So `x: a b` and `x: c b` lead to the same
+//! they carry a field or an alias, or a hidden child gives its fields to the
+//! node. So `x: a b` and `x: c b` lead to the same
 //! state after `b`, and its stacks join there. Adze keeps such states apart,
 //! because each reduction has to name its rule. The runtime still needs to
 //! know them to choose between unranked readings as Tree-sitter does.
@@ -10,12 +11,15 @@ use super::merge::{Facts, Groups, Joined, LexicalInterference, Merger, assign};
 use super::rows::{Row, Step};
 use super::steps::{Level, StepPrecedences};
 use crate::{Action, ActionCell};
-use adze_ir::{Associativity, FieldId, Grammar, RuleId, StateId, Symbol, SymbolId};
+use adze_ir::{Associativity, FieldId, Grammar, Rule, RuleId, StateId, Symbol, SymbolId};
 use indexmap::IndexMap;
-use rustc_hash::{FxBuildHasher, FxHashMap};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
+use std::ops::Range;
 
 /// Numbers for items that Tree-sitter treats as one.
 struct ItemShapes {
+    /// For each item, how many children are read whose symbols count.
+    counted: Vec<u16>,
     /// First number of each rule. The dot position is added to it.
     starts: Vec<usize>,
     shapes: Vec<u32>,
@@ -29,20 +33,67 @@ struct Shape<'a> {
     dynamic: i16,
     steps: Vec<(Level, i8)>,
     read: Vec<(Option<FieldId>, Option<&'a str>)>,
+    /// Whether a child already read is hidden and has fields. The symbols of
+    /// those children then count too, which [`primary_states`] leaves to the
+    /// runtime, because the automaton has joined such items.
+    inherits: bool,
     rest: &'a [Symbol],
+}
+
+/// Hidden rules whose fields end up on the node around them.
+pub(super) fn hidden_with_fields(
+    grammar: &Grammar,
+    precedences: &StepPrecedences,
+) -> FxHashSet<SymbolId> {
+    let hidden = |id| {
+        precedences.repetitions.contains(&id)
+            || grammar.supertypes.contains(&id)
+            || (grammar.rule_names.get(&id)).is_some_and(|name| name.starts_with('_'))
+    };
+    let mut found = FxHashSet::default();
+    loop {
+        let before = found.len();
+        for rule in grammar.all_rules().filter(|rule| hidden(rule.lhs)) {
+            // A child with a name of its own keeps its fields.
+            let aliases = grammar.alias_sequences.get(&rule.production_id);
+            let inherits = rule.rhs.iter().enumerate().any(|(child, symbol)| {
+                let alias = aliases.and_then(|row| row.aliases.get(child)?.as_deref());
+                matches!(symbol, Symbol::NonTerminal(id)
+                    if alias.is_none() && !grammar.supertypes.contains(id) && found.contains(id))
+            });
+            if !rule.fields.is_empty() || inherits {
+                found.insert(rule.lhs);
+            }
+        }
+        if found.len() == before {
+            return found;
+        }
+    }
+}
+
+/// Whether one of these children of `rule` is in `named`.
+pub(super) fn inherits(named: &FxHashSet<SymbolId>, rule: &Rule, children: Range<usize>) -> bool {
+    let children = rule.rhs.get(children).unwrap_or_default();
+    (children.iter()).any(|child| matches!(child, Symbol::NonTerminal(id) if named.contains(id)))
 }
 
 impl ItemShapes {
     fn new(grammar: &Grammar, precedences: &StepPrecedences) -> Self {
         let mut numbers: FxHashMap<Shape<'_>, u32> = FxHashMap::default();
+        let named = hidden_with_fields(grammar, precedences);
         let mut starts = Vec::new();
         let mut shapes = Vec::new();
+        let mut counted = Vec::new();
         for rule in grammar.all_rules() {
             starts.push(shapes.len());
             let aliases = grammar.alias_sequences.get(&rule.production_id);
             let precedence = precedences.productions.get(&rule.production_id);
+            // Tree-sitter reads each element of a repetition on its own, and
+            // so does the replay of its choices. An element after others is
+            // thus the same item as the first one.
+            let skip = usize::from(precedences.continues(rule));
             for position in 0..=rule.rhs.len() {
-                let read = (0..position)
+                let read = (skip..position)
                     .map(|child| {
                         let mut fields = rule.fields.iter();
                         let field = fields.find(|(_, at)| *at == child).map(|(field, _)| *field);
@@ -54,14 +105,14 @@ impl ItemShapes {
                     .collect();
                 let shape = Shape {
                     lhs: rule.lhs,
-                    length: rule.rhs.len(),
+                    length: rule.rhs.len() - skip,
                     dynamic: precedence.map_or(0, |production| production.dynamic),
                     // Of the steps already read, only the last one still
                     // ranks the item.
                     steps: precedence
                         .into_iter()
                         .flat_map(|production| &production.steps)
-                        .skip(position.saturating_sub(1))
+                        .skip(position.saturating_sub(1).max(skip))
                         .map(|(level, side)| match side {
                             Some(Associativity::Left) => (*level, 1),
                             Some(Associativity::Right) => (*level, -1),
@@ -69,14 +120,30 @@ impl ItemShapes {
                         })
                         .collect(),
                     read,
+                    inherits: inherits(&named, rule, skip..position),
                     rest: rule.rhs.get(position..).unwrap_or_default(),
                 };
+                counted.push(if shape.inherits {
+                    (position - skip) as u16
+                } else {
+                    0
+                });
                 let next = numbers.len() as u32;
                 shapes.push(*numbers.entry(shape).or_insert(next));
             }
         }
         starts.push(shapes.len());
-        Self { starts, shapes }
+        Self {
+            starts,
+            shapes,
+            counted,
+        }
+    }
+
+    fn counted(&self, rule: RuleId, position: usize) -> u16 {
+        let start = self.starts.get(usize::from(rule.0)).copied();
+        let item = start.and_then(|start| self.counted.get(start + position));
+        item.copied().unwrap_or(0)
     }
 
     /// Items of the added start rule are not in the grammar and stay apart.
@@ -105,6 +172,8 @@ impl ItemShapes {
 }
 
 /// For each final state, the first one that Tree-sitter would not tell apart.
+/// Behind these, for each state, how many children are read whose symbols it
+/// would tell apart.
 pub(super) fn primary_states(
     grammar: &Grammar,
     precedences: &StepPrecedences,
@@ -114,7 +183,7 @@ pub(super) fn primary_states(
     (actions, gotos): (&[Vec<ActionCell>], &[Vec<StateId>]),
 ) -> Vec<u16> {
     let shapes = ItemShapes::new(grammar, precedences);
-    let facts = Facts::lexical(merger, interference);
+    let facts = Facts::new(merger, interference);
     let representatives = shapes.representatives();
     let rows: Vec<Row> = (0u16..)
         .zip(actions.iter().zip(gotos))
@@ -140,7 +209,7 @@ pub(super) fn primary_states(
             let mut joined = Joined::new(&facts);
             let (kept, moved): (Vec<_>, Vec<_>) = rest.into_iter().partition(|&state| {
                 rows.get(state)
-                    .is_none_or(|row| joined.admit(row, facts.keeps_out(None, row)))
+                    .is_none_or(|row| joined.admit(row, facts.keeps_out(row)))
             });
             twins.push(kept);
             rest = moved;
@@ -186,6 +255,12 @@ pub(super) fn primary_states(
             }
         }
     }
+    let counted = groups.first_members().map(|canonical| {
+        let kernel = merger.kernel(canonical);
+        let counted = kernel.map(|(rule, position)| shapes.counted(rule, position));
+        counted.max().unwrap_or(0)
+    });
+    primary.extend(counted);
     primary
 }
 

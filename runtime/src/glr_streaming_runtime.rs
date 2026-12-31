@@ -616,6 +616,7 @@ fn parse_unrepaired(
 
     let mut extras = extras.take_skipped();
     extras.readings = readings;
+    extras.text_end = input.len();
     let mut parsed = materialize_roots_with_extras(
         &forest,
         forest.view().roots(),

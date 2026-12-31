@@ -224,6 +224,18 @@ pub struct TSRule {
 
 /// Value of [`TSRule::_pad`] in a parser generated from a Tree-sitter grammar.
 const TREE_SITTER_ORDER: u8 = 1;
+/// Bit of [`TSRule::_pad`] for a rule that adds an element to a repetition. The
+/// rule before it reads the first element alone.
+#[cfg(feature = "glr")]
+const CONTINUES: u8 = 2;
+/// Bit of [`TSRule::_pad`] for a hidden rule with one part and no names. Where
+/// a state can do nothing else, Tree-sitter's tables leave the rule out.
+#[cfg(feature = "glr")]
+const UNIT: u8 = 4;
+/// Bit of [`TSRule::_pad`] in an imported grammar whose primary states are
+/// followed by the numbers of trees that count for each state.
+#[cfg(feature = "glr")]
+const COUNTED: u8 = 8;
 
 impl TSLanguage {
     /// Whether the parser was generated from a Tree-sitter grammar. Where Adze
@@ -232,7 +244,46 @@ impl TSLanguage {
         // SAFETY: `rules` has `rule_count` entries, so at least one.
         !self.rules.is_null()
             && self.rule_count > 0
-            && unsafe { (*self.rules)._pad } == TREE_SITTER_ORDER
+            && unsafe { (*self.rules)._pad } & TREE_SITTER_ORDER != 0
+    }
+
+    /// The target of a shift that does not fit below the reduction tag. Such
+    /// states are numbered behind the last rule.
+    pub(crate) fn wide_shift(&self, action_index: usize) -> Option<TSStateId> {
+        let rule_count = usize::from(self.rule_count);
+        let beyond = action_index.checked_sub(0x8001 + rule_count)?;
+        if rule_count == 0 || action_index >= 0xFFFD {
+            return None;
+        }
+        u16::try_from(0x8000 + beyond)
+            .ok()
+            .filter(|state| u32::from(*state) < self.state_count)
+    }
+
+    /// Whether a rule adds an element to a repetition that has some already.
+    #[cfg(feature = "glr")]
+    pub(crate) fn continues(&self, rule: usize) -> bool {
+        rule > 0 && self.has_rule_bit(rule, CONTINUES)
+    }
+
+    /// Whether a rule only gives its one part another hidden name.
+    #[cfg(feature = "glr")]
+    pub(crate) fn is_unit(&self, rule: usize) -> bool {
+        self.has_rule_bit(rule, UNIT)
+    }
+
+    /// Whether `primary_state_ids` has a second number for each state.
+    #[cfg(feature = "glr")]
+    pub(crate) fn has_counted_trees(&self) -> bool {
+        self.has_rule_bit(0, COUNTED)
+    }
+
+    #[cfg(feature = "glr")]
+    fn has_rule_bit(&self, rule: usize, bit: u8) -> bool {
+        // SAFETY: a generated language has `rule_count` rules.
+        !self.rules.is_null()
+            && rule < usize::from(self.rule_count)
+            && unsafe { (*self.rules.add(rule))._pad } & bit != 0
     }
 
     /// Where parsing starts. Tree-sitter's lexer steps over a byte order mark
@@ -778,6 +829,21 @@ impl Parser {
                     found: token.symbol,
                 });
                 break;
+            }
+
+            // A rule can also require a scanner token that is an extra
+            // elsewhere. Only an extra leaves the parser in its state. The
+            // lexer can give such a token too.
+            if token.is_extra
+                && u32::from(token.symbol) >= language.token_count
+                && self.extra_start(language, token.symbol).is_none()
+                && match self.get_action(language, current_state, token.symbol) {
+                    Action::Shift(next) => next != current_state,
+                    Action::Reduce(_) => true,
+                    _ => false,
+                }
+            {
+                token.is_extra = false;
             }
 
             let extra_start = self
@@ -1644,7 +1710,7 @@ impl Parser {
     }
 
     /// Decode action from parse table
-    fn decode_action(&self, _language: &TSLanguage, action_index: usize) -> Action {
+    fn decode_action(&self, language: &TSLanguage, action_index: usize) -> Action {
         // Decode action from index
         //
         // Action Encoding Contract (must match tablegen/src/compress.rs):
@@ -1656,7 +1722,8 @@ impl Parser {
         // │ 0x7FFF   │ Shift(32767) │ 0111111111111111 │
         // │ 0x8000   │ Invalid      │ 1000000000000000 │
         // │ 0x8001   │ Reduce(1)    │ 1000000000000001 │
-        // │ 0xFFFC   │ Reduce(32764)│ 1111111111111100 │
+        // │ 0x8001+n │ Shift(32768) │ after n rules    │
+        // │ 0xFFFC   │ the last one │ 1111111111111100 │
         // │ 0xFFFD   │ Recover      │ 1111111111111101 │
         // │ 0xFFFE   │ Error        │ 1111111111111110 │
         // │ 0xFFFF   │ Accept       │ 1111111111111111 │
@@ -1675,6 +1742,8 @@ impl Parser {
             // As in dense rows, recovery enters the LR error path.
             // No reserved value can select a syntax reduction.
             Action::Error
+        } else if let Some(next_state) = language.wide_shift(action_index) {
+            Action::Shift(next_state)
         } else if action_index & 0x8000 != 0 {
             // Reduce action (high bit set)
             let production_id = (action_index & 0x7FFF) as u16;

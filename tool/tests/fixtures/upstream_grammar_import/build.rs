@@ -91,7 +91,11 @@ fn main() {
     import(Path::new("readings/grammar.js"), &out);
     import(Path::new("marks/grammar.js"), &out);
     import(Path::new("lines/grammar.js"), &out);
+    import(Path::new("parts/grammar.js"), &out);
+    import(Path::new("notes/grammar.js"), &out);
     import(Path::new("stacks.js"), &out);
+    import(Path::new("behind.js"), &out);
+    import(Path::new("ties.js"), &out);
     for (name, path) in [
         ("keywords", "keywords.js"),
         ("overlap", "overlap.js"),
@@ -104,7 +108,11 @@ fn main() {
         ("readings", "readings/grammar.js"),
         ("marks", "marks/grammar.js"),
         ("lines", "lines/grammar.js"),
+        ("parts", "parts/grammar.js"),
+        ("notes", "notes/grammar.js"),
         ("stacks", "stacks.js"),
+        ("behind", "behind.js"),
+        ("ties", "ties.js"),
     ] {
         let source = read(path);
         let document = adze_tool::grammar_js::evaluate_grammar_js(&source).unwrap();

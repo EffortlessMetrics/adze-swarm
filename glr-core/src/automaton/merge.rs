@@ -9,10 +9,9 @@
 
 use super::rows::{Row, Rows, Step};
 use crate::canonical::{CanonicalCollection, Core};
-use crate::lexical_commitment::is_operator;
 use crate::lr_items::MAX_STATES;
 use crate::{Action, ActionCell, GLRError};
-use adze_ir::{StateId, SymbolId, Token, TokenPattern};
+use adze_ir::{StateId, SymbolId};
 use indexmap::{IndexMap, IndexSet};
 use rustc_hash::{FxBuildHasher, FxHashMap};
 use std::collections::BTreeSet;
@@ -21,6 +20,9 @@ use std::collections::BTreeSet;
 /// already accepts `present` can change which token the lexer returns.
 pub type LexicalInterference = BTreeSet<(SymbolId, SymbolId)>;
 
+/// A shift holds its target beside the bit that marks a reduction.
+const MAX_SHIFT_TARGETS: usize = 1 << 15;
+
 pub(super) struct Merger<'a> {
     pub(super) rows: &'a Rows,
     pub(super) collection: &'a CanonicalCollection<'a>,
@@ -28,7 +30,6 @@ pub(super) struct Merger<'a> {
     pub(super) symbols: &'a [SymbolId],
     pub(super) externals: &'a BTreeSet<SymbolId>,
     pub(super) extras: &'a [SymbolId],
-    pub(super) tokens: &'a IndexMap<SymbolId, Token>,
 }
 
 /// The canonical states behind each final state, which are the group's
@@ -109,11 +110,19 @@ impl Merger<'_> {
         }
     }
 
-    pub(super) fn merge(&self, interference: &LexicalInterference) -> Result<Groups, GLRError> {
-        let facts = Facts::new(self, interference);
-        let mut groups = self.candidates();
-        self.split_by_row(&mut groups, &facts);
-        self.split_by_target(&mut groups);
+    /// Tree-sitter always offers a keyword beside the word token. So a name
+    /// that is a keyword elsewhere can become an error. Adze only does that,
+    /// for the pairs in `keywords`, if there are too many states otherwise.
+    pub(super) fn merge(
+        &self,
+        interference: &LexicalInterference,
+        keywords: &LexicalInterference,
+    ) -> Result<Groups, GLRError> {
+        let mut groups = self.merge_by(interference);
+        if groups.members.len() > MAX_SHIFT_TARGETS && !keywords.is_disjoint(interference) {
+            let rest = interference.difference(keywords).copied().collect();
+            groups = self.merge_by(&rest);
+        }
         let Groups {
             mut members,
             mut group_of,
@@ -129,6 +138,14 @@ impl Merger<'_> {
         members.sort_unstable_by_key(|group| group.first().copied());
         assign(&members, &mut group_of);
         Ok(Groups { members, group_of })
+    }
+
+    fn merge_by(&self, interference: &LexicalInterference) -> Groups {
+        let facts = Facts::new(self, interference);
+        let mut groups = self.candidates();
+        self.split_by_row(&mut groups, &facts);
+        self.split_by_target(&mut groups);
+        groups
     }
 
     /// The items of a state that have read something.
@@ -223,9 +240,8 @@ impl Merger<'_> {
                 // Most members share their row, so compare each of them once.
                 let mut distinct: IndexMap<_, Vec<usize>, FxBuildHasher> = IndexMap::default();
                 for state in part {
-                    let token = facts.entered_by.get(state).copied().flatten();
                     let row = self.rows.row_of.get(state).copied();
-                    distinct.entry((row, token)).or_default().push(state);
+                    distinct.entry(row).or_default().push(state);
                 }
                 let mut rest: Vec<_> = distinct.into_values().collect();
                 while !rest.is_empty() {
@@ -234,9 +250,7 @@ impl Merger<'_> {
                     rest.retain_mut(|states| {
                         let stays = states.first().is_some_and(|&state| {
                             let row = self.row(state);
-                            row.is_some_and(|row| {
-                                joined.admit(row, facts.keeps_out(Some(state), row))
-                            })
+                            row.is_some_and(|row| joined.admit(row, facts.keeps_out(row)))
                         });
                         if stays || kept.is_empty() {
                             kept.append(states);
@@ -343,12 +357,6 @@ fn insert(columns: &mut Columns, column: usize) {
     }
 }
 
-fn contains(columns: &Columns, column: usize) -> bool {
-    columns
-        .get(column / 64)
-        .is_some_and(|word| word & (1 << (column % 64)) != 0)
-}
-
 fn overlap(left: &Columns, right: &Columns) -> bool {
     left.iter().zip(right).any(|(a, b)| a & b != 0)
 }
@@ -402,39 +410,17 @@ impl<'r> Joined<'r> {
     }
 }
 
-/// What the lexer allows, by action column.
-///
-/// The active stacks share a token unless one reads a shorter operator or a
-/// token from an external scanner (#928), and the lexer runs right after they
-/// shifted one. So the states that lex together were all entered by the same
-/// token, by operators that end alike, or some by a scanner token.
-/// A token that would beat one accepted in any of those states has to stay out
-/// of all of them.
+/// What the lexer allows, by action column. Each stack lexes for itself, so
+/// only the tokens of one state matter to each other.
 pub(super) struct Facts {
     words: usize,
     /// Columns that would take input from a token.
     beaten_by: Vec<Columns>,
     externals: Columns,
-    /// The token that enters each state, if one does.
-    entered_by: Vec<Option<SymbolId>>,
-    /// Columns that no state entered by the token may gain.
-    refused: FxHashMap<SymbolId, Columns>,
 }
 
 impl Facts {
-    fn new(merger: &Merger<'_>, interference: &LexicalInterference) -> Self {
-        let mut facts = Self::lexical(merger, interference);
-        facts.entered_by = vec![None; merger.collection.len()];
-        // One stack lexes for itself, so nothing is shared.
-        let mut cells = merger.rows.rows.iter().flat_map(Row::cells);
-        if cells.any(|(_, cell)| cell.len() > 1) {
-            facts.share_tokens(merger);
-        }
-        facts
-    }
-
-    /// Only what the tokens of one state do to each other.
-    pub(super) fn lexical(merger: &Merger<'_>, interference: &LexicalInterference) -> Self {
+    pub(super) fn new(merger: &Merger<'_>, interference: &LexicalInterference) -> Self {
         let words = merger.symbols.len().div_ceil(64);
         let mut column_of: FxHashMap<SymbolId, usize> = FxHashMap::default();
         let mut externals = vec![0; words];
@@ -456,8 +442,6 @@ impl Facts {
             words,
             beaten_by,
             externals,
-            entered_by: Vec::new(),
-            refused: FxHashMap::default(),
         }
     }
 
@@ -465,86 +449,10 @@ impl Facts {
         vec![0; self.words]
     }
 
-    /// Merging joins only states that the same token enters. The accepted
-    /// tokens behind each entering token therefore stay the same throughout.
-    fn share_tokens(&mut self, merger: &Merger<'_>) {
-        for state in 0..merger.collection.len() {
-            let targets = merger.collection.targets(state);
-            for (column, step) in merger.row(state).into_iter().flat_map(|row| &row.steps) {
-                if let Step::Shift(to) = step
-                    && let Some(to) = targets.get(*to as usize)
-                    && let Some(entry) = self.entered_by.get_mut(*to as usize)
-                {
-                    *entry = merger.symbols.get(*column).copied();
-                }
-            }
-        }
-        let mut accepted: FxHashMap<SymbolId, Columns> = FxHashMap::default();
-        let entered: BTreeSet<_> = self
-            .entered_by
-            .iter()
-            .zip(&merger.rows.row_of)
-            .filter_map(|(token, row)| Some((token.as_ref().copied()?, *row)))
-            .collect();
-        for (token, row) in entered {
-            let present = accepted.entry(token).or_insert_with(|| self.no_columns());
-            for (column, _) in merger.rows.rows.get(row).into_iter().flat_map(|r| &r.steps) {
-                insert(present, *column);
-            }
-        }
-        // A stack that read `>` twice stands beside one that read `>>`. The
-        // last token of one is then the end of the other's.
-        let operator = |id: &SymbolId| match &merger.tokens.get(id)?.pattern {
-            TokenPattern::String(text) if is_operator(text) => Some(text.as_str()),
-            _ => None,
-        };
-        let operators: Vec<_> = accepted
-            .iter()
-            .filter_map(|(token, present)| Some((*token, operator(token)?, present.clone())))
-            .collect();
-        for (token, text, _) in &operators {
-            let beside = operators.iter().filter(|(other, end, _)| {
-                other != token && (text.ends_with(end) || end.ends_with(text))
-            });
-            if let Some(present) = accepted.get_mut(token) {
-                for (_, _, other) in beside {
-                    add(present, other);
-                }
-            }
-        }
-        // One stack can skip an extra that another one shifts. The first
-        // stays in its state, so it lexes together with the second. A scanner
-        // token moves one stack only. It can be empty or end where any token
-        // of another stack does, so its states lex together with all others.
-        let beside_all =
-            |token: &SymbolId| merger.extras.contains(token) || merger.externals.contains(token);
-        let mut beside = self.no_columns();
-        for (token, present) in &accepted {
-            if beside_all(token) {
-                add(&mut beside, present);
-            }
-        }
-        for (token, mut present) in accepted {
-            add(&mut present, &beside);
-            let mut refused = self.no_columns();
-            for (column, beaten_by) in self.beaten_by.iter().enumerate() {
-                if beside_all(&token) || contains(&present, column) {
-                    add(&mut refused, beaten_by);
-                }
-            }
-            self.refused.insert(token, refused);
-        }
-    }
-
-    /// Columns that a state with this row may not gain. `None` leaves out
-    /// what other states have to do with it.
-    pub(super) fn keeps_out(&self, state: Option<usize>, row: &Row) -> Columns {
+    /// Columns that a state with this row may not gain.
+    pub(super) fn keeps_out(&self, row: &Row) -> Columns {
         // A scanner decides from the whole set of tokens it is offered.
         let mut columns = self.externals.clone();
-        let token = state.and_then(|state| self.entered_by.get(state).copied().flatten());
-        if let Some(refused) = token.and_then(|token| self.refused.get(&token)) {
-            add(&mut columns, refused);
-        }
         for (column, _) in &row.steps {
             if let Some(beaten_by) = self.beaten_by.get(*column) {
                 add(&mut columns, beaten_by);

@@ -4,10 +4,14 @@
 //! reads fixed-width rows. Both the stride and each row start must fit in
 //! `u16`. The last row may extend past cell 65,535. Its start is the only
 //! stored offset, and 65,535 is a valid start. Zero cells indicate no alias.
+//!
+//! A large grammar has more rows than that, but few different ones. Equal rows
+//! then share one start. The cells still fill `productions * stride`, which
+//! the decoder relies on.
 
 use adze_glr_core::ParseTable;
 use adze_ir::{Grammar, ProductionId, TokenPattern};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::{Result, TableGenError};
 
@@ -58,10 +62,20 @@ pub(crate) fn checked_alias_tables(
         });
     }
 
-    // Check each row start before allocating dense storage. After this pass
-    // the entire array is bounded by the final offset plus one stride.
+    // Check each row start before allocating dense storage.
+    let last_start = (production_count - 1).saturating_mul(usize::from(stride));
+    let share = last_start > usize::from(u16::MAX);
+    let mut known = HashMap::new();
     let map = (0..production_count)
-        .map(|index| checked_alias_map_offset(&grammar.name, index, index * usize::from(stride)))
+        .map(|index| {
+            let row = if share {
+                let next = known.len();
+                *known.entry(alias_names(grammar, index)).or_insert(next)
+            } else {
+                index
+            };
+            checked_alias_map_offset(&grammar.name, index, row * usize::from(stride))
+        })
         .collect::<Result<Vec<_>>>()?;
     // The public symbol map is rebuilt from the forward index. Two symbols
     // sharing a column can overwrite one another even if the reverse entry
@@ -106,6 +120,16 @@ pub(crate) fn checked_alias_tables(
         map,
         cells,
     })
+}
+
+/// What makes one alias row differ from another.
+fn alias_names(grammar: &Grammar, production: usize) -> &[Option<String>] {
+    let sequence = u16::try_from(production)
+        .ok()
+        .and_then(|id| grammar.alias_sequences.get(&ProductionId(id)));
+    let names = sequence.map_or(&[][..], |sequence| &sequence.aliases);
+    let last = names.iter().rposition(Option::is_some);
+    last.and_then(|last| names.get(..=last)).unwrap_or_default()
 }
 
 /// Encode one production's alias-row start for the generated ABI.

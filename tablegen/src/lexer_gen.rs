@@ -6,6 +6,7 @@
 // NOTE: Generated code contains `unsafe` blocks that dereference `*mut TsLexer`.
 // The runtime guarantees the pointer is valid for the duration of `lexer_fn`.
 
+mod blanks;
 mod byte_pattern;
 mod dfa;
 mod interference;
@@ -28,7 +29,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use interference::spaced_tokens;
-pub use interference::{keywords, lexical_interference};
+pub use interference::{begins_apart, keywords, lexical_interference, share_a_match};
 #[doc(hidden)]
 pub use shadowed::shadowed_literals;
 #[doc(hidden)]
@@ -143,12 +144,15 @@ pub(crate) fn try_generate_lexer_with_table(
 
     let shared = shared_tokens(&mode_candidates);
     let spaced = spaced_tokens(grammar);
+    let blanks = blanks::Blanks::new(grammar, symbol_to_index, &mode_candidates);
+    // Where a token can end among separators, the search goes by position.
+    let by_position = !spaced.is_empty() || !blanks.is_empty();
     let shared_token_items = generate_shared_tokens(&shared);
     let word_matcher_fns = generate_word_matchers(&mode_candidates);
     let mode_match_arms = mode_candidates
         .iter()
         .map(|(lex_state, candidates)| {
-            generate_mode_arm(*lex_state, candidates, &shared, !spaced.is_empty())
+            generate_mode_arm(*lex_state, candidates, &shared, by_position)
         })
         .collect::<Vec<_>>();
 
@@ -171,10 +175,10 @@ pub(crate) fn try_generate_lexer_with_table(
         (quote! {}, quote! { lex_mode.lex_state })
     };
 
-    let unknown_mode_arm = if spaced.is_empty() {
-        quote! { _ => false, }
-    } else {
+    let unknown_mode_arm = if by_position {
         quote! { _ => (None, 0, i16::MIN), }
+    } else {
+        quote! { _ => false, }
     };
     let match_mode = quote! {
         match #lex_state {
@@ -182,7 +186,7 @@ pub(crate) fn try_generate_lexer_with_table(
             #unknown_mode_arm
         }
     };
-    let (mode_matcher_fns, matched) = if spaced.is_empty() {
+    let (mode_matcher_fns, matched) = if !by_position {
         (quote! {}, match_mode)
     } else {
         let index = |id: &SymbolId| symbol_to_index.get(id).and_then(|&i| u16::try_from(i).ok());
@@ -193,7 +197,7 @@ pub(crate) fn try_generate_lexer_with_table(
             .filter(|candidate| candidate.metadata.lexical_priority == SEPARATOR_PRIORITY)
             .map(|candidate| (candidate.symbol_index, &candidate.pattern))
             .collect::<BTreeMap<_, _>>();
-        // `spaced_tokens` found one.
+        // The grammar has one, or no token could be found by position.
         let separator = separators.keys().next().copied().unwrap_or_default();
         let separators = separators
             .values()
@@ -206,25 +210,8 @@ pub(crate) fn try_generate_lexer_with_table(
         } else {
             quote! { let _ = separated; }
         };
-        let functions = quote! {
-            /// The best match at the current position, as `(symbol, length, priority)`.
-            ///
-            /// SAFETY: `lexer` is the copy made by `lexer_fn`, whose data is a `LexerReads`.
-            #[allow(
-                clippy::redundant_closure_call,
-                clippy::bool_comparison,
-                clippy::nonminimal_bool,
-                clippy::overly_complex_bool_expr
-            )]
-            unsafe fn match_mode(
-                lexer: *mut adze::lex::TsLexer,
-                lex_mode: adze::pure_parser::TSLexState,
-                separated: bool,
-            ) -> (Option<u16>, usize, i16) {
-                #separation
-                #match_mode
-            }
-
+        let behind_separators = (!spaced.is_empty()).then(|| {
+            quote! {
             /// Length of the longest separator here, or zero.
             ///
             /// SAFETY: as for `match_mode`.
@@ -281,16 +268,111 @@ pub(crate) fn try_generate_lexer_with_table(
                 unsafe { lexer_set_pos(lexer, start) };
                 found
             }
+            }
+        });
+        let match_first = if spaced.is_empty() {
+            quote! { match_mode(lexer, lex_mode, false) }
+        } else {
+            quote! { match_behind_separators(lexer, lex_mode) }
+        };
+        let blank_functions = (!blanks.is_empty()).then(|| {
+            let tables = blanks.generate();
+            let separated = if immediate_tokens {
+                let flag = AFTER_SEPARATOR;
+                quote! { lex_mode.lex_state & #flag != 0 }
+            } else {
+                quote! { false }
+            };
+            quote! {
+                #tables
+
+                /// A token that is complete among separators ends the search,
+                /// or a token behind them can still be longer. It then includes
+                /// the separators, as in Tree-sitter.
+                ///
+                /// SAFETY: as for `match_mode`.
+                unsafe fn match_among_separators(
+                    lexer: *mut adze::lex::TsLexer,
+                    lex_mode: adze::pure_parser::TSLexState,
+                ) -> (Option<u16>, usize, i16) {
+                    let blanks = unsafe { read_blanks(lexer, #lex_state, #separated) };
+                    // What only separates is skipped first, as a separator.
+                    let skip = (Some(#separator), blanks.start, #SEPARATOR_PRIORITY);
+                    if blanks.symbol.is_some() {
+                        return if blanks.start > 0 {
+                            skip
+                        } else {
+                            (blanks.symbol, blanks.end, 0)
+                        };
+                    }
+                    let first = unsafe { #match_first };
+                    let read = blanks.behind;
+                    if read == 0 {
+                        return first;
+                    }
+                    let start = unsafe { lexer_pos(lexer) };
+                    unsafe { lexer_set_pos(lexer, start + read) };
+                    let next = unsafe { match_mode(lexer, lex_mode, true) };
+                    unsafe { lexer_set_pos(lexer, start) };
+                    let end = read + next.1;
+                    if next.0.is_some()
+                        && next.2 != #SEPARATOR_PRIORITY
+                        && match lexical_band(next.2).cmp(&lexical_band(first.2)) {
+                            core::cmp::Ordering::Less => false,
+                            core::cmp::Ordering::Equal => {
+                                first.1 <= read
+                                    || end > first.1
+                                    || (end == first.1
+                                        && (next.2 > first.2
+                                            || (next.2 == first.2 && next.0 < first.0)))
+                            }
+                            // A higher precedence ends the longer token.
+                            core::cmp::Ordering::Greater => true,
+                        }
+                    {
+                        if blanks.start > 0 { skip } else { (next.0, end, next.2) }
+                    } else {
+                        first
+                    }
+                }
+            }
+        });
+        let functions = quote! {
+            /// The best match at the current position, as `(symbol, length, priority)`.
+            ///
+            /// SAFETY: `lexer` is the copy made by `lexer_fn`, whose data is a `LexerReads`.
+            #[allow(
+                clippy::redundant_closure_call,
+                clippy::bool_comparison,
+                clippy::nonminimal_bool,
+                clippy::overly_complex_bool_expr
+            )]
+            unsafe fn match_mode(
+                lexer: *mut adze::lex::TsLexer,
+                lex_mode: adze::pure_parser::TSLexState,
+                separated: bool,
+            ) -> (Option<u16>, usize, i16) {
+                #separation
+                #match_mode
+            }
+
+            #behind_separators
+            #blank_functions
+        };
+        let search = if blanks.is_empty() {
+            match_first
+        } else {
+            quote! { match_among_separators(lexer, lex_mode) }
         };
         let matched = quote! {
             {
-                let (best_sym, best_len, _) = unsafe { match_behind_separators(lexer, lex_mode) };
+                let (best_sym, best_len, _) = unsafe { #search };
                 unsafe { accept_match(outer, best_sym, best_len) }
             }
         };
         (functions, matched)
     };
-    let lexer_separation = spaced.is_empty().then_some(&separation);
+    let lexer_separation = (!by_position).then_some(&separation);
     let step = i32::from(LEXICAL_PRECEDENCE_STEP);
     let half_step = step / 2;
 
