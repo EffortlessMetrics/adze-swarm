@@ -26,7 +26,13 @@ pub(crate) fn ensure_tree_sitter_cli_if_required() {
 pub(super) fn grammars(root_file: &std::path::Path) -> crate::ToolResult<Vec<Value>> {
     let file = crate::load_grammar_file(root_file, |_, _| {})?;
     crate::grammar_values(&file.output().items, Some(root_file))
-        .map_err(|e| e.source)?
+        .map_err(|error| {
+            // The caller reports the cause. Show its place here.
+            if let Some(place) = error.place() {
+                eprintln!("{place}");
+            }
+            error.source
+        })?
         .into_iter()
         .map(|(module, mut grammar)| {
             if let Some((_, items)) = &module.content {

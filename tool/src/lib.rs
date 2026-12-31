@@ -87,6 +87,22 @@ struct ExpansionError {
     location: Option<Box<syn::Error>>,
 }
 
+impl ExpansionError {
+    /// The place of the mistake, as a message and its source line. An error
+    /// that already names its place gets the line alone.
+    #[cfg(feature = "build_parsers")]
+    fn place(&self) -> Option<String> {
+        if let Some(location) = &self.location {
+            let excerpt = source_excerpt::located_excerpt(location)?;
+            return Some(format!("{location}\n{excerpt}"));
+        }
+        match &self.source {
+            ToolError::SynError { syn_error } => source_excerpt::located_excerpt(syn_error),
+            _ => None,
+        }
+    }
+}
+
 // A file-backed build keeps its existing best-effort import policy and
 // source lookup. A caller supplying an expanded file owns both operations.
 // Keep each value paired with the exact module that produced it until

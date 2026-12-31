@@ -374,10 +374,56 @@ fn is_word(attrs: &[Attribute]) -> bool {
     attrs.iter().any(is_word_attr)
 }
 
+/// Give an error its place in the source. The caller still gets `error`
+/// itself as the cause, behind a location that says `message`.
+fn located(
+    error: ToolError,
+    span: proc_macro2::Span,
+    message: impl std::fmt::Display,
+    lexical: &mut LexicalExpansion,
+) -> ToolError {
+    lexical.validation = Some(error);
+    syn::Error::new(span, message).into()
+}
+
+/// The same for an error of a whole declaration. One that already has a place
+/// keeps it.
+fn located_at(name: &syn::Ident, error: ToolError, lexical: &mut LexicalExpansion) -> ToolError {
+    match error {
+        ToolError::SynError { .. } => error,
+        ToolError::GrammarValidation { .. } => located(
+            error,
+            name.span(),
+            "a rule name of this declaration is already taken",
+            lexical,
+        ),
+        _ => located(
+            error,
+            name.span(),
+            "this declaration is not a valid rule",
+            lexical,
+        ),
+    }
+}
+
 /// Make the rule named `path` the word token. A grammar has at most one.
-fn declare_word(word_rule: &mut Option<String>, path: &str) -> ToolResult<()> {
+fn declare_word(
+    word_rule: &mut Option<String>,
+    path: &str,
+    attrs: &[Attribute],
+    lexical: &mut LexicalExpansion,
+) -> ToolResult<()> {
     if word_rule.is_some() {
-        return Err(ToolError::MultipleWordRules);
+        let span = attrs
+            .iter()
+            .find(|attr| is_word_attr(attr))
+            .map_or_else(proc_macro2::Span::call_site, Spanned::span);
+        return Err(located(
+            ToolError::MultipleWordRules,
+            span,
+            "this is a second `#[adze::word]`",
+            lexical,
+        ));
     }
     *word_rule = Some(path.to_owned());
     Ok(())
@@ -392,7 +438,7 @@ fn gen_field(
     lexical: &mut LexicalExpansion,
 ) -> ToolResult<(Value, bool)> {
     if is_word(&leaf_attrs) {
-        declare_word(word_rule, &path)?;
+        declare_word(word_rule, &path, &leaf_attrs, lexical)?;
     }
 
     let leaf_params = leaf_parameters(&leaf_attrs, &mut lexical.validation)?;
@@ -526,9 +572,14 @@ fn gen_field(
                         }
                         name
                     } else {
-                        return Err(ToolError::ExpectedSingleSegmentPath {
-                            actual: format!("{}", p.path.segments.len()),
-                        });
+                        return Err(located(
+                            ToolError::ExpectedSingleSegmentPath {
+                                actual: format!("{}", p.path.segments.len()),
+                            },
+                            p.span(),
+                            "write only the name of a struct or enum from this grammar module, without a path",
+                            lexical,
+                        ));
                     }
                 }
                 Type::Tuple(t) if t.elems.is_empty() => {
@@ -542,10 +593,16 @@ fn gen_field(
                     )
                     .into());
                 }
-                _ => {
-                    return Err(ToolError::ExpectedPathType {
-                        actual: "non-path type".to_string(),
-                    });
+                other => {
+                    return Err(located(
+                        ToolError::ExpectedPathType {
+                            actual: "non-path type".to_string(),
+                        },
+                        other.span(),
+                        "a field cannot have this type. Use a struct or enum from this grammar module, \
+                         or set `text` or `pattern` in `#[adze::leaf(...)]` to read the field from a token",
+                        lexical,
+                    ));
                 }
             };
 
@@ -797,7 +854,12 @@ fn gen_field(
         }
 
         if field_optional {
-            return Err(ToolError::NestedOptionType);
+            return Err(located(
+                ToolError::NestedOptionType,
+                leaf_type.span(),
+                "an `Option` cannot hold another one directly",
+                lexical,
+            ));
         }
 
         Ok((field_json, true))
@@ -1236,7 +1298,7 @@ fn gen_struct_or_variant(
                     // none, so it gets one beside the choice that holds it.
                     let word = is_word(&field.attrs);
                     if word {
-                        declare_word(word_rule, &path)?;
+                        declare_word(word_rule, &path, &field.attrs, lexical)?;
                     }
                     if inline {
                         if word {
@@ -1654,6 +1716,74 @@ pub(crate) fn pattern_location<'a>(
     ))
 }
 
+/// The declaration of the scanner token `name`.
+pub(crate) fn external_location(
+    module: &ItemMod,
+    root: Option<&std::path::Path>,
+    grammar: &str,
+    name: &str,
+) -> Option<ToolError> {
+    let (_, items) = module.content.as_ref()?;
+    let item = items.iter().find_map(|item| match item {
+        Item::Struct(item)
+            if item.ident == name
+                && item
+                    .attrs
+                    .iter()
+                    .any(|attr| attr.path() == &syn::parse_quote!(adze::external)) =>
+        {
+            Some(item)
+        }
+        _ => None,
+    })?;
+    Some(declaration_error(
+        syn::Error::new(
+            item.ident.span(),
+            "a token of the external scanner cannot have a rule of the same name",
+        )
+        .into(),
+        root,
+        item.span(),
+        &Fields::Unit,
+        format_args!("grammar `{grammar}`, `{name}`"),
+    ))
+}
+
+/// The first precedence attribute with this level. The C generator accepts
+/// levels that the Rust tables cannot hold, so only the Rust builder asks.
+pub(crate) fn level_location(
+    module: &ItemMod,
+    root: Option<&std::path::Path>,
+    grammar: &str,
+    level: i64,
+) -> Option<ToolError> {
+    let find = |attrs: &[Attribute]| {
+        attrs.iter().find_map(|attr| {
+            Precedence::from_attrs(std::slice::from_ref(attr))
+                .ok()
+                .flatten()
+                .filter(|found| !found.is_dynamic() && found.value == level)?;
+            Some(attr.span())
+        })
+    };
+    let (_, items) = module.content.as_ref()?;
+    let (span, declaration, owner) = items.iter().find_map(|item| match item {
+        Item::Struct(s) => Some((find(&s.attrs)?, s.span(), format!("`{}`", s.ident))),
+        Item::Enum(e) => e.variants.iter().find_map(|v| {
+            let owner = format!("`{}::{}`", e.ident, v.ident);
+            Some((find(&v.attrs)?, v.span(), owner))
+        }),
+        _ => None,
+    })?;
+    Some(declaration_error(
+        syn::Error::new(span, "this level is too large").into(),
+        root,
+        declaration,
+        &Fields::Unit,
+        format_args!("grammar `{grammar}`, {owner}"),
+    ))
+}
+
 #[cfg(test)]
 pub fn generate_grammar(module: &ItemMod) -> ToolResult<Value> {
     generate_grammar_from(module, None).map_err(|e| e.source)
@@ -1870,7 +2000,7 @@ fn expand_module(
                     )
                     .map_err(|error| {
                         declaration_error(
-                            error,
+                            located_at(&v.ident, error, lexical),
                             root_file,
                             v.span(),
                             &v.fields,
@@ -1918,7 +2048,15 @@ fn expand_module(
                 });
 
                 // Insert the CHOICE rule directly (no hidden indirection)
-                insert_rule(&mut rules_map, e.ident.to_string(), rule)?;
+                insert_rule(&mut rules_map, e.ident.to_string(), rule).map_err(|error| {
+                    declaration_error(
+                        located_at(&e.ident, error, lexical),
+                        root_file,
+                        e.span(),
+                        &Fields::Unit,
+                        format_args!("grammar `{grammar_name}`, `{}`", e.ident),
+                    )
+                })?;
 
                 (e.ident.to_string(), e.attrs.clone())
             }
@@ -1938,7 +2076,17 @@ fn expand_module(
 
                 // Check if this is the word token
                 if is_word(&s.attrs) {
-                    declare_word(&mut word_rule, &s.ident.to_string())?;
+                    declare_word(&mut word_rule, &s.ident.to_string(), &s.attrs, lexical).map_err(
+                        |error| {
+                            declaration_error(
+                                error,
+                                root_file,
+                                s.span(),
+                                &Fields::Unit,
+                                format_args!("grammar `{grammar_name}`, `{}`", s.ident),
+                            )
+                        },
+                    )?;
                 }
 
                 // Generate rules for non-external structs AND extra structs (even if they're not referenced)
@@ -1954,7 +2102,7 @@ fn expand_module(
                     )
                     .map_err(|error| {
                         declaration_error(
-                            error,
+                            located_at(&s.ident, error, lexical),
                             root_file,
                             s.span(),
                             &s.fields,

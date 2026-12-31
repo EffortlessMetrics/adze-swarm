@@ -57,6 +57,12 @@ Changes for the release after 0.10.0.
   `adze check`, `adze build` and a build script that generates the Rust
   parser. Such a build script also names the file and position when the
   grammar file is not valid Rust (#1130).
+- More grammar errors have a position and a source line: a field with a type
+  that a grammar cannot read, such as `&Name`, `[Name; 2]` or `path::Name`,
+  `Option<Option<_>>`, a precedence above 32767, a second `#[adze::word]`, two
+  declarations that need one rule name, and an external token with a rule of
+  the same name. A build script that generates the C parser shows the source
+  line too (#1130).
 - When a `try_transform` returns the standard integer overflow error, the
   parse error names the type and its limits, as in ``number too large for `u16`
   (0 to 65535)`` (#864).
