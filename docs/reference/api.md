@@ -186,7 +186,9 @@ when it would keep more than about a million extra stack links and readings.
 that one closure starts on the current thread. See
 [how large an input can I accept](known-limitations.md#how-large-an-input-can-i-accept).
 The parser of an [imported grammar](tree-sitter-compatibility.md#ties-in-an-imported-grammar)
-follows only a few readings of valid text, so it reaches a limit only if you set one.
+usually follows only a few readings of valid text and stays far below the limit.
+The limit still applies to text with a mistake, to a rare text on which that parser
+gives up, and to the search that `document.ambiguities()` starts.
 
 ## Feature Flags
 

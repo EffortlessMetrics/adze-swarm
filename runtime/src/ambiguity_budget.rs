@@ -7,8 +7,9 @@
 //! That can still take several seconds and more than a gigabyte. For text that
 //! you do not trust, set a lower limit with [`with_ambiguity_limit`].
 //!
-//! The parser of a grammar imported from Tree-sitter keeps 6 readings at most
-//! unless such a limit is set or the text has a mistake.
+//! The parser of a grammar imported from Tree-sitter usually keeps 6 readings at
+//! most. It keeps all of them, up to the limit, if you set one, if the text has a
+//! mistake, or in the rare case that the first way does not get to the end.
 
 use std::cell::Cell;
 
