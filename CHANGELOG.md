@@ -119,6 +119,10 @@ Changes for the release after 0.10.0.
 
 ### Fixed
 
+- The parser of an imported grammar no longer refuses valid input when one
+  reading accepts it and another reads its end again without success. Most
+  MATLAB files failed with "too many reductions without a token" since the
+  change for `reserved` word sets below, and a few before it (#876).
 - Imported grammars follow their `reserved` word sets, as Tree-sitter does.
   Python no longer accepts `def False(): pass` or `x.if`, and the same holds for
   JavaScript, PHP, Go, Scala, OCaml, Dart and F#. Where a reserved word decides
