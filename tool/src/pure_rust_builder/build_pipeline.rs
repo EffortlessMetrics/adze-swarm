@@ -223,7 +223,14 @@ impl BuildPipeline {
             super::grouping::undecided(&self.grammar, parse_table, &first_follow).unzip();
         let conflict_warning =
             super::conflicts::warning(&self.grammar, &clashes, &covered.unwrap_or_default());
-        let shadowed = super::shadowed::find(&self.grammar, parse_table)?;
+        let mut shadowed = super::shadowed::find(&self.grammar, parse_table)?;
+        // An imported grammar has one token for equal patterns.
+        if self.steps.is_none() {
+            let hidden = super::empty_parts::find(&self.grammar, |grammar, sets| {
+                self.build_parse_table(grammar, sets)
+            })?;
+            super::shadowed::add_hidden(&self.grammar, &mut shadowed, hidden);
+        }
         let shadowed_warning = super::shadowed::warning(&self.grammar, &shadowed);
         let result = BuildResult {
             grammar_name: self.grammar_name.clone(),
@@ -965,7 +972,7 @@ impl BuildPipeline {
 }
 
 /// The automaton appends an EOF symbol and an augmented start symbol.
-const MAX_AUTOMATON_SYMBOL: u16 = u16::MAX - 2;
+pub(super) const MAX_AUTOMATON_SYMBOL: u16 = u16::MAX - 2;
 
 /// Refuse a grammar whose IDs leave no room for the automaton's own symbols
 /// before any set or table is computed.

@@ -19,11 +19,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Rules that can end, and whether one can go on, at a token. `None` is the
 /// end of the input.
-type Choice = (Option<SymbolId>, BTreeSet<RuleId>, bool);
+pub(super) type Choice = (Option<SymbolId>, BTreeSet<RuleId>, bool);
 
 /// A copy that is dropped without recursion, as the origins of a field can be
 /// deep.
-struct Scratch(Grammar);
+pub(super) struct Scratch(pub(super) Grammar);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
@@ -94,7 +94,7 @@ pub(super) fn unite(
 }
 
 /// Tokens with the same pattern and lexical metadata, and no other role.
-fn equal_patterns(grammar: &Grammar) -> Vec<Vec<SymbolId>> {
+pub(super) fn equal_patterns(grammar: &Grammar) -> Vec<Vec<SymbolId>> {
     let mut roles: BTreeSet<SymbolId> = grammar.extras.iter().copied().collect();
     roles.extend(grammar.word_token);
     roles.extend(grammar.externals.iter().map(|token| token.symbol_id));
@@ -141,7 +141,7 @@ fn meet(table: &ParseTable, group: &[SymbolId]) -> bool {
 }
 
 /// The table before precedence removes any action.
-fn unranked(
+pub(super) fn unranked(
     grammar: &Grammar,
     build: impl Fn(&Grammar, &FirstFollowSets) -> Result<BuildTable>,
 ) -> Result<BuildTable> {
@@ -155,7 +155,7 @@ fn unranked(
 }
 
 /// Every choice that the next token leaves open before precedence decides.
-fn open_choices(table: &ParseTable) -> BTreeSet<Choice> {
+pub(super) fn open_choices(table: &ParseTable) -> BTreeSet<Choice> {
     let end = table.symbol_to_index.get(&table.eof_symbol).copied();
     let mut choices = BTreeSet::new();
     for row in &table.action_table {

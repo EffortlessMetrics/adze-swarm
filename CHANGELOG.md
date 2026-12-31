@@ -13,6 +13,12 @@ Changes for the release after 0.10.0.
   not trust. Input over the limit returns `GlrStackLimit`. The default is
   unchanged. `Driver::lower_shared_link_limit` in `adze-glr-core` does the same
   for direct users of the driver (#879).
+- `build.rs` and `adze check` warn when an optional part or a `Vec` in front of
+  a leaf with the same pattern makes the parser refuse valid input. The warning
+  names both leaves and the optional part, and shows how to write the two forms
+  as an enum. The parser itself is unchanged. See
+  [Equal patterns after an optional part](./docs/reference/diagnostics-and-recovery.md#equal-patterns-after-an-optional-part)
+  (#876).
 
 ### Changed
 
