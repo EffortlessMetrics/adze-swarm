@@ -1,0 +1,14 @@
+{
+  "name": "Packaged install and starter, Linux",
+  "kind": "journey",
+  "command": "cargo run --locked -q -p xtask -- verify-local-release-install --version 0.10.0 (local-release-receipt.yml, linux)",
+  "exit_code": 0,
+  "executed_counts": {
+    "passed": 3,
+    "failed": 0,
+    "ignored": 0
+  },
+  "source_commit": "39e9b14502a347fe54599bb09c7e086a45d47b9f",
+  "timestamp_utc": "2026-12-30T22:39:57Z",
+  "artifact": "https://github.com/EffortlessMetrics/adze-swarm/actions/runs/52854138236/job/163618958253"
+}
