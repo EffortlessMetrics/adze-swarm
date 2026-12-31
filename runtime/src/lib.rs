@@ -770,8 +770,10 @@ impl<L> Extract<L> for WithTryLeaf<L> {
 /// Name the integer type and its limits when a number is outside them.
 ///
 /// The standard message says only that the number doesn't fit "in target type".
-/// The leaf's text must itself overflow the output type. A converter that reads
-/// a narrower type first, or adds its own text, keeps its message.
+/// The leaf's text must itself overflow the output type, so the new message is
+/// true for any converter. One that reads a narrower type first keeps its
+/// message for a number that would fit the leaf's own type. A converter that
+/// adds its own text always keeps it.
 fn integer_range_message<L>(text: &str, message: &str) -> Option<String> {
     fn describe<T>(text: &str, message: &str, min: T, max: T) -> Option<String>
     where

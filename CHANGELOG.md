@@ -26,7 +26,8 @@ Changes for the release after 0.10.0.
   could be correct. The check stays incomplete, with exit code 2 (#1131).
 - A grammar error with a position also shows its source line and a marker, in
   `adze check`, `adze build` and a build script that generates the Rust
-  parser (#1130).
+  parser. Such a build script also names the file and position when the
+  grammar file is not valid Rust (#1130).
 - When a `try_transform` returns the standard integer overflow error, the
   parse error names the type and its limits, as in ``number too large for `u16`
   (0 to 65535)`` (#864).
