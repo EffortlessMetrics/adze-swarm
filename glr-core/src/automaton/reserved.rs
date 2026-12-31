@@ -14,8 +14,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeSet;
 
 /// For each final state, the columns of reserved words that it has no action
-/// for. `reference` has Tree-sitter's state behind each canonical one, which
-/// joins the sets of all its states.
+/// for. `reference` has Tree-sitter's state behind each canonical one.
 pub(super) fn unused_columns(
     grammar: &Grammar,
     steps: &StepPrecedences,
@@ -39,23 +38,48 @@ pub(super) fn unused_columns(
             columns.map(|(column, _)| column).collect()
         })
         .collect();
-    let mut joined: FxHashMap<Option<&usize>, BTreeSet<usize>> = FxHashMap::default();
-    for (state, set) in sets_by_state(grammar, steps, merger, word)
-        .into_iter()
-        .enumerate()
-    {
-        if let Some(set) = set {
-            joined.entry(reference.get(state)).or_default().insert(set);
+    let own = sets_by_state(grammar, steps, merger, word);
+    // Tree-sitter's state joins the sets of its states, and does not reserve
+    // what one of them has an action for.
+    let mut joined: FxHashMap<Option<&usize>, (BTreeSet<usize>, BTreeSet<usize>)> =
+        FxHashMap::default();
+    for (state, set) in own.iter().enumerate() {
+        let (sets, _) = joined.entry(reference.get(state)).or_default();
+        sets.extend(set);
+    }
+    let mut seen = FxHashSet::default();
+    for (state, row) in merger.rows.row_of.iter().enumerate() {
+        let behind = reference.get(state);
+        if seen.insert((behind, row))
+            && let Some((_, used)) = joined.get_mut(&behind)
+            && let Some(row) = merger.rows.rows.get(*row)
+        {
+            used.extend(row.cells().map(|(column, _)| column));
         }
     }
+    let columns = |set: &usize| sets.get(*set).into_iter().flatten().copied();
     groups
-        .first_members()
+        .members()
         .zip(action_table)
-        .map(|(canonical, row)| {
-            let own = joined.get(&reference.get(canonical)).into_iter().flatten();
-            let columns = own.filter_map(|set| sets.get(*set)).flatten().copied();
-            let unused = |column: &usize| row.get(*column).is_some_and(Vec::is_empty);
-            columns.filter(unused).collect()
+        .map(|(members, row)| {
+            let behind = members.first().and_then(|state| reference.get(*state));
+            let (known, used) = joined.get(&behind).cloned().unwrap_or_default();
+            let mut reserved: BTreeSet<usize> = known.iter().flat_map(columns).collect();
+            reserved.retain(|column| !used.contains(column));
+            // Tree-sitter reads a word that only its other states use as the
+            // keyword, and goes back to the name once the rules before it end,
+            // unless the state behind them reserves the word. Here, the states
+            // have to agree on that.
+            let own = members.iter().filter_map(|state| *own.get(*state)?);
+            let own: BTreeSet<usize> = own.collect();
+            if let Some(first) = own.first() {
+                let agreed = columns(first).filter(|column| {
+                    (own.iter()).all(|set| sets.get(*set).is_some_and(|set| set.contains(column)))
+                });
+                reserved.extend(agreed);
+            }
+            reserved.retain(|column| row.get(*column).is_some_and(Vec::is_empty));
+            reserved
         })
         .collect()
 }

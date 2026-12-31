@@ -16,6 +16,7 @@ macro_rules! imported {
     };
 }
 
+imported!(calls, "/grammar_calls/parser_calls.rs");
 imported!(comments, "/grammar_comments/parser_comments.rs");
 imported!(features, "/grammar_features/parser_features.rs");
 imported!(tokens, "/grammar_tokens/parser_tokens.rs");
@@ -59,6 +60,7 @@ imported!(go, "/grammar_go/parser_go.rs");
 unsafe extern "C" {
     fn tree_sitter_again() -> *const ();
     fn tree_sitter_behind() -> *const ();
+    fn tree_sitter_calls() -> *const ();
     fn tree_sitter_bounds() -> *const ();
     fn tree_sitter_breaks() -> *const ();
     fn tree_sitter_forked_breaks() -> *const ();
@@ -1224,6 +1226,8 @@ fn a_reserved_word_is_a_name_only_where_its_set_allows_it() {
             format!("{{ let a; {word} = new; end"),
             format!("~ ({word}) a;"),
             format!("~ (a) {word};"),
+            format!("(a [] {word} [])"),
+            format!("fn a [] {word} a;"),
         ] {
             let valid = !tree_sitter
                 .parse(&source, None)
@@ -1250,6 +1254,7 @@ fn a_reserved_word_is_a_name_only_where_its_set_allows_it() {
         "@ new;",
         "<+ a: end>",
         "let ending;",
+        "(a [] if [])",
     ] {
         assert!(accepted.contains(&source), "{source:?}");
     }
@@ -1532,6 +1537,30 @@ fn a_reading_asks_the_scanner_again_after_a_reduction() {
         "a - b?;",
         "a - b; c - d!; e - f?;",
     );
+}
+
+#[test]
+fn repetitions_calls_and_empty_tokens_end_as_in_tree_sitter() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_calls) };
+    same!(
+        calls,
+        language,
+        "def a: b; def c: d; e",
+        "def a: b; def c: d;",
+        "def a: def b: c; def d: e; f; g(h)",
+        "all let a; let b; let c; d",
+        "all let a; let b;",
+        "def a: b(c) <<x #{f(a) do b end} y>> do d end;",
+        "def a: b <<#{f (a) }#{f do end }#{f}>>;",
+        "<<#{f(a) }>> def a: @12!; @!",
+        "? .b c",
+        "? ..b .c",
+        "? b ..c",
+    );
+    for bad in ["def a: @ 1!;", "def a: @1 2!;", "<<#{f(a) b}>> def a: b;"] {
+        let document = calls::parse_document(bad).unwrap();
+        assert!(!document.diagnostics().is_empty(), "{bad:?} must fail");
+    }
 }
 
 /// Comments with parts, read by the scanner or not, beside equal readings.

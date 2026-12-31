@@ -432,7 +432,8 @@ comparison for JSON and for grammars that combine the features below. Add
   numbers. Only their order matters, so a grammar whose levels exceed 16 bits
   gets new numbers in the same order. `prec.dynamic` adds up, so its scores have
   to fit in 16 bits.
-- A named token that can match nothing has a node also when it is empty.
+- A named token that can match nothing has a node also when it is empty. No
+  whitespace is skipped in front of it, so BibTeX refuses `@article{ key}`.
 - The external scanner is not called again after text that a pattern in `extras`
   matched, such as whitespace. It is called again after a named comment, and
   after a pattern that a rule also requires, such as Elixir's line break.

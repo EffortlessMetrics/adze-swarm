@@ -47,6 +47,11 @@ impl Groups {
             .map(|group| group.first().copied().unwrap_or_default())
     }
 
+    /// The canonical states behind each final state.
+    pub(super) fn members(&self) -> impl Iterator<Item = &[usize]> + '_ {
+        self.members.iter().map(Vec::as_slice)
+    }
+
     /// Build the rows of the final states.
     pub(super) fn tables(&self, merger: &Merger<'_>) -> (Vec<Vec<ActionCell>>, Vec<Vec<StateId>>) {
         // The number of groups was checked, so each one fits a state number.

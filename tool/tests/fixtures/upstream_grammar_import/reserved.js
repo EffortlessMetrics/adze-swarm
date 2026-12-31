@@ -13,6 +13,7 @@ module.exports = grammar({
     source: $ => repeat($._statement),
     _statement: $ => choice(
       $.let, $.member, $.label, $.pair, $.when, $.create, $.assign, $.block, $.mix,
+      $.fn, $.group,
     ),
     let: $ => seq('let', $.name, ';'),
     member: $ => seq('.', reserved('any', $.name), ';'),
@@ -34,6 +35,11 @@ module.exports = grammar({
     // An inlined rule keeps the set of its own place.
     mix: $ => seq('~', reserved('any', $._inner), $.name, ';'),
     _inner: $ => seq('(', $.name, ')'),
+    // Any statement can follow the first body, and any name the second one.
+    fn: $ => seq('fn', $.name, $.body),
+    group: $ => seq('(', repeat($.method), ')'),
+    method: $ => seq(reserved('any', $.name), $.body),
+    body: _ => seq('[', ']'),
     nil: _ => /nil+/,
     name: _ => /[a-z]+/,
   },

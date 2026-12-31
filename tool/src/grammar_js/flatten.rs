@@ -454,6 +454,11 @@ impl Lowering<'_> {
         // this order: an immediate literal, a literal, an immediate pattern
         // and then every other pattern.
         metadata.lexical_priority += 2 * i16::from(literal) + i16::from(metadata.immediate);
+        // White space in front of a token that can match nothing would have to
+        // outrank its empty match, so Tree-sitter's lexer never skips any.
+        if nullable && metadata.lexical_priority >= 0 {
+            metadata.immediate = true;
+        }
         let (display, pattern) = match (name, pattern) {
             // The node kinds of a regex are named and those of a literal are
             // anonymous. Keep a declared literal such as `true` named.

@@ -105,6 +105,7 @@ fn main() {
     import(Path::new("shell/grammar.js"), &out);
     import(Path::new("again/grammar.js"), &out);
     import(Path::new("twigs/grammar.js"), &out);
+    import(Path::new("calls/grammar.js"), &out);
     for (name, path) in [
         ("bounds", "bounds.js"),
         ("keywords", "keywords.js"),
@@ -128,6 +129,7 @@ fn main() {
         ("shell", "shell/grammar.js"),
         ("again", "again/grammar.js"),
         ("twigs", "twigs/grammar.js"),
+        ("calls", "calls/grammar.js"),
     ] {
         let source = read(path);
         let document = adze_tool::grammar_js::evaluate_grammar_js(&source).unwrap();

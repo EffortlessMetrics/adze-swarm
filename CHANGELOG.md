@@ -100,6 +100,17 @@ Changes for the release after 0.10.0.
   between two readings, valid input could give the wrong one, as for `c = new;`
   in SystemVerilog. A reserved word that is no token of the grammar is an error
   when the parser is built (#876).
+- More real files parse in imported grammars as with Tree-sitter (#876):
+  - A keyword that has no use once a rule before it has ended is read as a name.
+    SQL refused `CREATE DATABASE t a DEFAULT b`.
+  - A scanner token stays the same after a reduction, also without ambiguity. In
+    reStructuredText, a line that begins with `.` or `-` had other nodes.
+  - White space inside an interpolation no longer ends a comment or heredoc with
+    parts. Ruby refused `#{f(a) do … end}` in a heredoc.
+  - Where a repetition can be followed by a rule that begins with the same one,
+    the level of that rule decides, as for definitions in jq.
+  - No white space is skipped in front of a token that can match nothing, so
+    BibTeX refuses `@article{ key}`.
 - Imported grammars choose between equal readings as Tree-sitter does where
   repetitions meet, as in `static const a;` of a D-like grammar (#876).
 - Errors in imported grammars list only the tokens that fit the parts that are

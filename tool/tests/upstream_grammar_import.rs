@@ -54,6 +54,7 @@ fn run(go: bool) -> anyhow::Result<()> {
     std::fs::create_dir(path.join("lines"))?;
     std::fs::create_dir(path.join("notes"))?;
     std::fs::create_dir(path.join("parts"))?;
+    std::fs::create_dir(path.join("calls"))?;
     std::fs::create_dir(path.join("breaks"))?;
     let go_dependency = if go {
         "tree-sitter-go = { version = \"=0.25.0\", optional = true }"
@@ -132,6 +133,14 @@ opt-level = 2
         (
             "notes/scanner.c",
             include_str!("fixtures/upstream_grammar_import/notes_scanner.c"),
+        ),
+        (
+            "calls/grammar.js",
+            include_str!("fixtures/upstream_grammar_import/calls.js"),
+        ),
+        (
+            "calls/scanner.c",
+            include_str!("fixtures/upstream_grammar_import/calls_scanner.c"),
         ),
         (
             "parts/grammar.js",
@@ -296,7 +305,7 @@ opt-level = 2
         "stdout:\n{stdout}\nstderr:\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let passed = format!("test result: ok. {} passed; 0 failed", 58 + usize::from(go));
+    let passed = format!("test result: ok. {} passed; 0 failed", 59 + usize::from(go));
     anyhow::ensure!(stdout.contains(&passed), "{stdout}");
     Ok(())
 }

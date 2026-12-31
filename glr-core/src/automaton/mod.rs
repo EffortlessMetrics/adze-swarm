@@ -230,6 +230,7 @@ fn build_table(
         rules: &indexed_rules,
         first_follow,
         steps,
+        second: steps::second_places(&indexed_rules, steps),
     });
     let parts = OptionalLevels::new(
         augmented_grammar,

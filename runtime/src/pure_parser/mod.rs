@@ -735,6 +735,8 @@ impl Parser {
         // Main parsing loop
         let mut progress = ProgressBudget::new(self.stack.len());
         let mut recovery = Recovery::default();
+        // A token of the scanner that has only led to a reduction so far.
+        let mut kept: Option<Token> = None;
         loop {
             if let Err(work_limit) =
                 progress.admit_iteration(position.min(source.len()), self.stack.len())
@@ -826,7 +828,16 @@ impl Parser {
             }
 
             // Lex next token
-            let mut token = self.lex_token(language, current_state, position);
+            // As in Tree-sitter, the scanner is not asked again after a
+            // reduction, unless its token has no use in the new state.
+            let kept_token = kept.take().filter(|token| {
+                !matches!(
+                    self.get_action(language, current_state, token.symbol),
+                    Action::Error
+                )
+            });
+            let mut token =
+                kept_token.unwrap_or_else(|| self.lex_token(language, current_state, position));
             if self.invalid_lexer_result.is_some() {
                 errors.push(ParseError {
                     work_limit: None,
@@ -1047,6 +1058,7 @@ impl Parser {
                 }
 
                 Action::Reduce(rule_id) => {
+                    kept = (token.is_external && language.is_imported()).then_some(token);
                     let settled = record.then_some(token.settled);
                     let floor = usize::from(goal.is_some());
                     if !self.reduce(language, rule_id, source, floor, settled, &mut observe) {
