@@ -9,7 +9,7 @@
 use super::graph::{self, Arrival, Head, Mark};
 use super::{
     BranchExternalScanner, Driver, ExternalScannerSnapshot, GlrError, GlrState, GlrUnexpectedToken,
-    Parked, leaf_actions,
+    Parked, Scan, leaf_actions,
 };
 use crate::forest_view::Forest;
 use crate::lexical_commitment::{CandidateOrigin, TokenCandidate, select_global_lexical_candidate};
@@ -802,7 +802,7 @@ impl Driver<'_> {
                 let mode = self.tables.lex_mode(top);
                 if let Some(scanner) = search.scanner.as_deref_mut()
                     && let Some((token, after)) =
-                        self.scan_branch(scanner, head, top, mode, search.input, pos)
+                        self.scan_branch(scanner, head, top, search.input, pos, Scan::Valid)
                 {
                     scans.push((token, index, after));
                     continue;

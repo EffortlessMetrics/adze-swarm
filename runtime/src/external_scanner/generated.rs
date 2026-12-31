@@ -6,8 +6,8 @@
 //! that lexer for a Tree-sitter C scanner or a Rust scanner.
 
 use crate::lex::TsLexer;
-use crate::pure_parser::TSLanguage;
-use core::cell::Cell;
+use crate::pure_parser::{TSLanguage, TSLexState};
+use core::cell::{Cell, OnceCell};
 use core::ffi::c_void;
 
 /// Most bytes one scanner state can hold, as in Tree-sitter's
@@ -159,6 +159,8 @@ pub(crate) struct LanguageScanner<'a> {
     language: &'a TSLanguage,
     pub(crate) instance: *mut c_void,
     line: LinePosition,
+    /// Every lexer state of the language, once.
+    lex_states: OnceCell<Vec<u16>>,
 }
 
 impl<'a> LanguageScanner<'a> {
@@ -172,6 +174,7 @@ impl<'a> LanguageScanner<'a> {
             language,
             instance,
             line: LinePosition::default(),
+            lex_states: OnceCell::new(),
         };
         // Tree-sitter resets a new scanner before its first scan, and some
         // scanners only then reach the state that they begin with.
@@ -188,7 +191,6 @@ impl<'a> LanguageScanner<'a> {
         self.line = LinePosition::default();
     }
 
-    #[cfg(feature = "glr")]
     pub(crate) fn language(&self) -> &'a TSLanguage {
         self.language
     }
@@ -230,6 +232,44 @@ impl<'a> LanguageScanner<'a> {
         let slot = usize::from(lexer.result_symbol).checked_sub(1)?;
         let (start, end) = cursor.range();
         Some(ScannedToken { slot, start, end })
+    }
+
+    /// Whether a token over `span` that the parser has not asked for can stand.
+    /// Tree-sitter's lexer states each serve several parser states, so it finds
+    /// a token more often than the internal lexer does here. White space, which
+    /// ends a statement in many languages, therefore only stands if no lexer
+    /// state reads a token behind it.
+    pub(crate) fn is_unread(&self, source: &[u8], span: core::ops::Range<usize>) -> bool {
+        let rest = source.get(span.start..).unwrap_or_default();
+        let Some(skipped) = rest.iter().position(|byte| !byte.is_ascii_whitespace()) else {
+            return false;
+        };
+        let start = span.start + skipped;
+        if start < span.end {
+            return true;
+        }
+        let Some(lex) = self.language.lex_fn else {
+            return false;
+        };
+        let states = self.lex_states.get_or_init(|| {
+            if self.language.lex_modes.is_null() {
+                return vec![0];
+            }
+            let mut states: Vec<_> = (0..self.language.state_count as usize)
+                // SAFETY: `lex_modes` holds one entry for each of `state_count` states.
+                .map(|state| unsafe { (*self.language.lex_modes.add(state)).lex_state })
+                .collect();
+            states.sort_unstable();
+            states.dedup();
+            states
+        });
+        states.iter().all(|&lex_state| {
+            let mode = TSLexState {
+                lex_state,
+                external_lex_state: 0,
+            };
+            crate::lex::native_callback::lex_once(lex, source, start, mode).is_none()
+        })
     }
 
     /// Slots that the parser can use in a state. Up to 16 slots, the lex

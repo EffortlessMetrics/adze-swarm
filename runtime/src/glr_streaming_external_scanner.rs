@@ -271,6 +271,9 @@ impl BranchExternalScanner for GeneratedExternalStreamingScanner<'_> {
     ) -> Option<NextToken> {
         self.scan_next(input, pos, valid, mode).ok().flatten()
     }
+    fn is_unread(&self, input: &str, span: std::ops::Range<usize>) -> bool {
+        self.scanner.is_unread(input.as_bytes(), span)
+    }
     fn before_internal_lexer(&mut self, follows: bool) {
         self.follows.set(follows);
     }

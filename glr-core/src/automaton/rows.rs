@@ -127,7 +127,15 @@ impl RowBuilder<'_> {
                 continue;
             }
             self.shifts(shape, &key.loops, &columns, &mut cells);
+            // In Tree-sitter, a reduction also keeps an extra from being skipped.
+            let imported = self.ends.is_some();
+            if !imported {
+                self.skips(&mut cells);
+            }
             self.reductions(state, completed, &mut cells)?;
+            if imported {
+                self.skips(&mut cells);
+            }
             let mut steps = Vec::new();
             for (column, cell) in cells.iter_mut().enumerate() {
                 if cell.len() > 1 {
@@ -179,8 +187,11 @@ impl RowBuilder<'_> {
                 });
             }
         }
-        // An extra may appear anywhere. Where the grammar does not expect it,
-        // the parser skips it and stays in the same state.
+    }
+
+    /// An extra may appear anywhere. Where the grammar does not expect it,
+    /// the parser skips it and stays in the same state.
+    fn skips(&self, cells: &mut [Vec<Step>]) {
         for extra in self.extras {
             if let Some(&column) = self.symbol_to_index.get(extra)
                 && let Some(cell) = cells.get_mut(column)

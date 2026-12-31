@@ -122,6 +122,13 @@ pub trait BranchExternalScanner {
         valid: &[bool],
         mode: crate::LexMode,
     ) -> Option<crate::ts_lexer::NextToken>;
+    /// Whether a stack may take a scanner token over `span` that it has not
+    /// asked for. White space may only become a token if the internal lexer
+    /// reads nothing behind it, whatever the parser accepts there.
+    #[doc(hidden)]
+    fn is_unread(&self, _input: &str, _span: std::ops::Range<usize>) -> bool {
+        false
+    }
     /// Called before the internal lexer reads for stacks whose last token
     /// ends right there (`follows`), or for stacks that skipped an extra since.
     #[doc(hidden)]
@@ -140,6 +147,17 @@ pub trait BranchExternalScanner {
         None
     }
 }
+/// The tokens that a scan may give.
+#[derive(Clone, Copy)]
+enum Scan {
+    /// Those that the parse table marks for the state.
+    Valid,
+    /// All of them. Tree-sitter asks like this once more when neither the
+    /// scanner nor the lexer has found a token. Some scanners only then give
+    /// one that the state has an action for.
+    Any,
+}
+
 struct LegacyScanner<E>(E);
 impl<E> BranchExternalScanner for LegacyScanner<E>
 where
@@ -869,18 +887,27 @@ impl<'t> Driver<'t> {
         scanner: &mut dyn BranchExternalScanner,
         head: &Head,
         top: StateId,
-        mode: crate::LexMode,
         input: &str,
         pos: usize,
+        scan: Scan,
     ) -> Option<(crate::ts_lexer::NextToken, ExternalScannerSnapshot)> {
-        if mode.external_lex_state == 0 {
-            return None;
-        }
-        let valid = self.valid_external_for_top(top);
+        let mode = self.tables.lex_mode(top);
+        let valid = match scan {
+            Scan::Valid if mode.external_lex_state == 0 => return None,
+            Scan::Valid => self.valid_external_for_top(top),
+            Scan::Any => vec![true; self.tables.external_token_count],
+        };
         if !valid.contains(&true) || !scanner.restore(head.snapshot.as_ref()?) {
             return None;
         }
         let token = scanner.scan(input, pos, &valid, mode)?;
+        if matches!(scan, Scan::Any) {
+            let symbol = SymbolId(u16::try_from(token.kind).ok()?);
+            let span = pos..token.end as usize;
+            if self.tables.actions(top, symbol).is_empty() || !scanner.is_unread(input, span) {
+                return None;
+            }
+        }
         // A token whose state cannot be kept would corrupt later scans.
         Some((token, scanner.snapshot()?))
     }
@@ -991,47 +1018,61 @@ impl<'t> Driver<'t> {
                     // Per-branch scan (#931): restore each stack's snapshot,
                     // scan, capture post state for that stack only.
                     let mut internal: SmallVec<[Reader; 2]> = SmallVec::new();
+                    let mut unread = false;
+                    let empty = |token: &crate::ts_lexer::NextToken| {
+                        // A zero-width token goes before all others.
+                        token.start as usize >= pos && token.start == token.end
+                    };
                     for (idx, (head, &top)) in state.heads.iter().zip(&tops).enumerate() {
                         let mode = self.tables.lex_mode(top);
-                        if let Some(ext) = external_scanner.as_deref_mut()
-                            && let Some((token, post)) =
-                                self.scan_branch(ext, head, top, mode, input, pos)
-                        {
-                            branch_posts.insert(idx, (token, post));
-                            // A zero-width token goes before all others.
-                            let empty = |token: &crate::ts_lexer::NextToken| {
-                                token.start as usize >= pos && token.start == token.end
+                        // Stacks in one mode get the same internal token. But
+                        // some tokens fit only right after another one, where
+                        // a different stack may have skipped white space.
+                        let reader = (mode, head.token_end == Some(pos));
+                        let Some(ext) = external_scanner.as_deref_mut() else {
+                            continue;
+                        };
+                        let found = self.scan_branch(ext, head, top, input, pos, Scan::Valid);
+                        if found.is_none() && !internal.contains(&reader) {
+                            internal.push(reader);
+                            ext.before_internal_lexer(reader.1);
+                            let token = if pos >= input.len() {
+                                Some(eof)
+                            } else {
+                                internal_lexer(input, pos, mode)
                             };
+                            let own = token.map(|token| candidate(token, false));
+                            by_mode.push((reader, own.into_iter().collect()));
+                            match token {
+                                Some(token) if !candidates.contains(&(token, false)) => {
+                                    candidates.push((token, false));
+                                }
+                                Some(_) => {}
+                                None => unread = true,
+                            }
+                        }
+                        if let Some((token, post)) = found {
+                            branch_posts.insert(idx, (token, post));
                             if scanned.is_none_or(|first| empty(&token) && !empty(&first)) {
                                 scanned = Some(token);
                             }
                             if !candidates.contains(&(token, true)) {
                                 candidates.push((token, true));
                             }
-                            continue;
                         }
-                        // Stacks in one mode get the same internal token. But
-                        // some tokens fit only right after another one, where
-                        // a different stack may have skipped white space.
-                        let reader = (mode, head.token_end == Some(pos));
-                        if internal.contains(&reader) {
-                            continue;
-                        }
-                        internal.push(reader);
-                        if let Some(ext) = external_scanner.as_deref_mut() {
-                            ext.before_internal_lexer(reader.1);
-                        }
-                        let token = if pos >= input.len() {
-                            Some(eof)
-                        } else {
-                            internal_lexer(input, pos, mode)
-                        };
-                        let own = token.map(|token| candidate(token, false));
-                        by_mode.push((reader, own.into_iter().collect()));
-                        if let Some(token) = token
-                            && !candidates.contains(&(token, false))
-                        {
-                            candidates.push((token, false));
+                    }
+                    // A token that another stack reads here is one that Tree-sitter
+                    // would find for this stack too, and end it.
+                    if candidates.is_empty() && self.tokens_per_stack && unread {
+                        for (idx, (head, &top)) in state.heads.iter().zip(&tops).enumerate() {
+                            if let Some(ext) = external_scanner.as_deref_mut()
+                                && let Some((token, post)) =
+                                    self.scan_branch(ext, head, top, input, pos, Scan::Any)
+                            {
+                                branch_posts.insert(idx, (token, post));
+                                scanned = scanned.or(Some(token));
+                                candidates.push((token, true));
+                            }
                         }
                     }
                 }

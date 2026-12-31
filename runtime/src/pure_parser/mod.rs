@@ -1331,7 +1331,19 @@ impl Parser {
                 position,
                 lexer.adjacency.mode(lex_mode, position),
             ) else {
-                return Token::invalid(language.eof_symbol, &source[position..]);
+                let invalid = Token::invalid(language.eof_symbol, &source[position..]);
+                let external = lexer.external.as_mut().filter(|_| language.is_imported());
+                let Some(found) = external.and_then(|known| known.scan_any(source, position))
+                else {
+                    return invalid;
+                };
+                return match self.get_action(language, state, found.symbol) {
+                    Action::Error => invalid,
+                    _ => Token {
+                        is_extra: self.is_extra_symbol(language, found.symbol),
+                        ..found
+                    },
+                };
             };
             if let Err(error) = lexer.context.check(language, source, position, symbol, end) {
                 self.invalid_lexer_result = Some(error);

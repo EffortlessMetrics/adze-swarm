@@ -102,6 +102,28 @@ impl ExternalState {
         }
         Ok(Some(token))
     }
+
+    /// Scan with every slot valid. Tree-sitter asks like this once more when
+    /// neither the scanner nor the lexer has found a token. Some scanners only
+    /// then give one that the parser can use.
+    pub(super) fn scan_any(&mut self, source: &[u8], position: usize) -> Option<super::Token> {
+        let slots = self.scanner.language().external_token_count as usize;
+        let token = self.scan(source, position, &vec![true; slots]).ok()??;
+        if !self.scanner.is_unread(source, position..token.end) {
+            return None;
+        }
+        let text = std::str::from_utf8(source).ok()?;
+        text.get(token.start..token.end)?;
+        Some(super::Token {
+            symbol: self.scanner.column(token.slot),
+            length: token.end - position,
+            padding: token.start.checked_sub(position)?,
+            is_extra: false,
+            is_invalid: false,
+            is_external: true,
+            settled: usize::MAX,
+        })
+    }
 }
 
 /// Internal node representation during parsing

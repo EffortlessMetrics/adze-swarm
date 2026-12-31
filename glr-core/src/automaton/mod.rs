@@ -5,6 +5,7 @@ mod merge;
 mod metadata;
 mod optional_levels;
 mod precedence;
+mod reference_merge;
 mod rows;
 mod steps;
 mod symbols;
@@ -255,17 +256,22 @@ fn build_table(
         externals: &externals,
         extras: &augmented_grammar.extras,
     };
-    let groups = match imported {
-        Some((steps, interference)) => merger.merge(interference, &steps.keywords)?,
-        None => merger.keep_all(),
-    };
-    let (mut action_table, goto_table) = groups.tables(&merger);
-    let primary_states = imported.map(|(steps, interference)| {
-        let tables = (action_table.as_slice(), goto_table.as_slice());
+    let reference_states = imported.map(|(steps, interference)| {
         // Tree-sitter joins states where only a keyword and the word that it
         // is spelled like get in each other's way.
         let interference = interference.difference(&steps.keywords).copied().collect();
-        twins::primary_states(grammar, steps, &interference, &merger, &groups, tables)
+        reference_merge::reference_states(grammar, steps, &interference, &merger)
+    });
+    let reference_states = reference_states.unwrap_or_default();
+    let groups = match imported {
+        Some((steps, interference)) => {
+            merger.merge(interference, &steps.keywords, &reference_states)?
+        }
+        None => merger.keep_all(),
+    };
+    let (mut action_table, goto_table) = groups.tables(&merger);
+    let primary_states = imported.map(|(steps, _)| {
+        twins::primary_states(grammar, steps, &merger, &groups, &reference_states)
     });
     let state_count = action_table.len();
 

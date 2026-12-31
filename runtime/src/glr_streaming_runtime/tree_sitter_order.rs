@@ -89,7 +89,14 @@ impl<'a> TreeSitterOrder<'a> {
         let tokens = Tokens::new(forest, root, table, extras)?;
         let rules = 0..table.rules.len();
         let continues = rules.clone().map(|rule| language.continues(rule));
-        let units = rules.map(|rule| language.is_unit(rule)).collect();
+        // Tree-sitter has the rule for the first element of a repetition in
+        // place of the one that adds an element.
+        let units = rules.map(|rule| {
+            let own = rule - usize::from(language.continues(rule));
+            let own = own.try_into().map(RuleId).ok()?;
+            language.is_unit(own.0.into()).then_some(own)
+        });
+        let units = units.collect();
         let states = States::new(table, primary_states, units);
         let mut replay = Replay::new(table, states, continues.collect(), tokens);
         let tree = replay.run()?;
@@ -368,14 +375,15 @@ struct States<'a> {
     primary: PrimaryStates,
     /// The states behind each primary state, if there are several.
     twins: HashMap<u16, SmallVec<[StateId; 4]>>,
-    /// Whether each rule only gives its one part another hidden name.
-    units: Vec<bool>,
+    /// For each rule that only gives its one part another hidden name in
+    /// Tree-sitter, the rule that does so.
+    units: Vec<Option<RuleId>>,
     /// The rule of each state that Tree-sitter's tables leave out.
     skipped: RefCell<HashMap<u16, Option<RuleId>>>,
 }
 
 impl<'a> States<'a> {
-    fn new(table: &'a ParseTable, primary: PrimaryStates, units: Vec<bool>) -> Self {
+    fn new(table: &'a ParseTable, primary: PrimaryStates, units: Vec<Option<RuleId>>) -> Self {
         let mut twins: HashMap<u16, SmallVec<[StateId; 4]>> = HashMap::new();
         for (state, &first) in (0u16..).zip(primary.first) {
             if state != first {
@@ -418,11 +426,11 @@ impl<'a> States<'a> {
                 while let Some(action) = pending.pop() {
                     match action {
                         Action::Reduce(rule) => {
-                            let same = only.is_none_or(|known| self.lhs(known) == self.lhs(*rule));
-                            if !same || !*self.units.get(usize::from(rule.0))? {
+                            let unit = (*self.units.get(usize::from(rule.0))?)?;
+                            if only.is_some_and(|known| self.lhs(known) != self.lhs(unit)) {
                                 return None;
                             }
-                            only = only.or(Some(*rule));
+                            only = only.or(Some(unit));
                         }
                         Action::Fork(branches) => pending.extend(branches),
                         Action::Shift(_)
@@ -598,7 +606,13 @@ impl<'a> Replay<'a> {
     fn advance(&mut self, index: usize) -> Option<()> {
         let stack = *self.stacks.get(index)?;
         let node = self.nodes.get(stack.node)?;
-        let next = (self.tokens).next(&self.states, node.state, node.end, stack.read);
+        // Behind two parts of a repetition the same tokens follow as behind
+        // the first, whose state is in the table.
+        let reads = match self.joining(node.state) {
+            Some(_) => self.nodes.get(node.links.first()?.below)?.state,
+            None => node.state,
+        };
+        let next = (self.tokens).next(&self.states, reads, node.end, stack.read);
         let Some((start, token, read)) = next else {
             self.stacks.get_mut(index)?.ended = true;
             return Some(());

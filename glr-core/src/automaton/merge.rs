@@ -113,15 +113,18 @@ impl Merger<'_> {
     /// Tree-sitter always offers a keyword beside the word token. So a name
     /// that is a keyword elsewhere can become an error. Adze only does that,
     /// for the pairs in `keywords`, if there are too many states otherwise.
+    ///
+    /// States with different numbers in `reference` stay apart.
     pub(super) fn merge(
         &self,
         interference: &LexicalInterference,
         keywords: &LexicalInterference,
+        reference: &[usize],
     ) -> Result<Groups, GLRError> {
-        let mut groups = self.merge_by(interference);
+        let mut groups = self.merge_by(interference, reference);
         if groups.members.len() > MAX_SHIFT_TARGETS && !keywords.is_disjoint(interference) {
             let rest = interference.difference(keywords).copied().collect();
-            groups = self.merge_by(&rest);
+            groups = self.merge_by(&rest, reference);
         }
         let Groups {
             mut members,
@@ -140,11 +143,11 @@ impl Merger<'_> {
         Ok(Groups { members, group_of })
     }
 
-    fn merge_by(&self, interference: &LexicalInterference) -> Groups {
+    fn merge_by(&self, interference: &LexicalInterference, reference: &[usize]) -> Groups {
         let facts = Facts::new(self, interference);
-        let mut groups = self.candidates();
+        let mut groups = self.candidates(reference);
         self.split_by_row(&mut groups, &facts);
-        self.split_by_target(&mut groups);
+        self.split_by_target(&mut groups.members, &mut groups.group_of);
         groups
     }
 
@@ -172,14 +175,14 @@ impl Merger<'_> {
 
     /// Candidates share every rule and dot position, so they also leave
     /// through the same symbols.
-    fn candidates(&self) -> Groups {
+    fn candidates(&self, reference: &[usize]) -> Groups {
         let alone: Vec<bool> = self
             .rows
             .rows
             .iter()
             .map(|row| self.expects_extra(row))
             .collect();
-        let mut by_shape = vec![Vec::new(); self.collection.shape_count()];
+        let mut shared: IndexMap<_, Vec<usize>, FxBuildHasher> = IndexMap::default();
         let mut members = Vec::new();
         for (state, row) in self.rows.row_of.iter().enumerate() {
             // The runtime recognizes a skipped extra by a shift to the same
@@ -187,12 +190,14 @@ impl Merger<'_> {
             // that shape, so its source stays alone.
             let alone = alone.get(*row).copied().unwrap_or(true);
             let shape = self.collection.shape_of(state);
-            match shape.and_then(|shape| by_shape.get_mut(shape)) {
-                Some(group) if !alone => group.push(state),
-                _ => members.push(vec![state]),
+            if alone {
+                members.push(vec![state]);
+            } else {
+                let key = (shape, reference.get(state));
+                shared.entry(key).or_default().push(state);
             }
         }
-        members.extend(by_shape.into_iter().filter(|group| !group.is_empty()));
+        members.extend(shared.into_values());
         let mut group_of = vec![0; self.collection.len()];
         assign(&members, &mut group_of);
         Groups { members, group_of }
@@ -268,33 +273,33 @@ impl Merger<'_> {
 
     /// Splitting one group can separate the targets of another, so repeat
     /// for the sources of every state that moved.
-    fn split_by_target(&self, groups: &mut Groups) {
+    pub(super) fn split_by_target(&self, members: &mut Vec<Vec<usize>>, group_of: &mut [usize]) {
         let sources = Sources::new(self.collection);
-        let mut dirty: BTreeSet<usize> = (0..groups.members.len()).collect();
+        let mut dirty: BTreeSet<usize> = (0..members.len()).collect();
         while !dirty.is_empty() {
             let mut moved = Vec::new();
             for index in std::mem::take(&mut dirty) {
-                let Some(group) = groups.members.get_mut(index).filter(|g| g.len() > 1) else {
+                let Some(group) = members.get_mut(index).filter(|g| g.len() > 1) else {
                     continue;
                 };
                 let group = std::mem::take(group);
-                let mut parts = self.by_target(&group, &groups.group_of).into_iter();
-                if let Some(slot) = groups.members.get_mut(index) {
+                let mut parts = self.by_target(&group, group_of).into_iter();
+                if let Some(slot) = members.get_mut(index) {
                     *slot = parts.next().unwrap_or_default();
                 }
                 for part in parts {
-                    moved.extend(part.iter().map(|state| (*state, groups.members.len())));
-                    groups.members.push(part);
+                    moved.extend(part.iter().map(|state| (*state, members.len())));
+                    members.push(part);
                 }
             }
             for &(state, group) in &moved {
-                if let Some(slot) = groups.group_of.get_mut(state) {
+                if let Some(slot) = group_of.get_mut(state) {
                     *slot = group;
                 }
             }
             for (state, _) in moved {
                 let sources = sources.of(state).iter();
-                dirty.extend(sources.filter_map(|source| groups.group_of.get(*source as usize)));
+                dirty.extend(sources.filter_map(|source| group_of.get(*source as usize)));
             }
         }
     }

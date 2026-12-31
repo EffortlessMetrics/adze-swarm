@@ -358,6 +358,8 @@ impl Lowering<'_> {
             let name = self.grammar.rule_names.get(&id).cloned();
             self.repeat_productions(id, &name.unwrap_or_default(), &body)?;
         }
+        self.order_repeats()?;
+        self.order_tokens()?;
         self.order_twins();
         self.declare_alias_kinds()?;
         self.roles()?;
@@ -939,6 +941,74 @@ impl Lowering<'_> {
                     && !self.grammar.rule_names.values().any(|used| used == name)
             })
             .context("no free name for a helper rule")
+    }
+
+    /// Record the order of `extract_tokens`.
+    fn order_tokens(&mut self) -> Result<()> {
+        fn visit(
+            rule: &JsRule,
+            tokens: &HashMap<String, SymbolId>,
+            found: &mut IndexSet<SymbolId>,
+        ) -> Result<()> {
+            if is_token(rule) {
+                found.extend(tokens.get(&token_key(rule)?));
+                return Ok(());
+            }
+            children(rule)
+                .iter()
+                .try_for_each(|child| visit(child, tokens, found))
+        }
+        let mut inner = IndexSet::new();
+        for (name, body) in &self.source.rules {
+            match self.lexical.get(name) {
+                Some(&token) => {
+                    inner.insert(token);
+                }
+                None => visit(body, &self.tokens, &mut inner)?,
+            }
+        }
+        let external = self.grammar.externals.iter();
+        let external = external.map(|external| external.symbol_id);
+        let scanned = external.filter(|id| !inner.contains(id));
+        self.steps.tokens = scanned.chain(inner.iter().copied()).collect();
+        Ok(())
+    }
+
+    /// Put the helpers of repetitions behind the other rules, in the order of
+    /// `expand_repeats`: by their first place in the grammar, and an inner one
+    /// before the outer one. Tree-sitter breaks ties between readings by it.
+    fn order_repeats(&mut self) -> Result<()> {
+        fn visit(rule: &JsRule, found: &mut IndexSet<String>) -> Result<()> {
+            if is_token(rule) {
+                return Ok(());
+            }
+            for child in children(rule) {
+                visit(child, found)?;
+            }
+            if let JsRule::Repeat { content } | JsRule::Repeat1 { content } = rule {
+                found.insert(token_key(content)?);
+            }
+            Ok(())
+        }
+        let mut found = IndexSet::new();
+        for (name, body) in &self.source.rules {
+            match body {
+                // A hidden repetition is its own helper.
+                JsRule::Repeat1 { content } if name.starts_with('_') => {
+                    visit(content, &mut found)?;
+                }
+                body => visit(body, &mut found)?,
+            }
+        }
+        let places = found.iter().enumerate();
+        let places: HashMap<SymbolId, usize> = places
+            .filter_map(|(place, key)| Some((*self.repeats.get(key)?, place)))
+            .collect();
+        // The sort is stable, so the declared rules keep their order.
+        self.grammar
+            .rules
+            .sort_by_cached_key(|id, _| places.get(id).copied());
+        Ok(())
     }
 
     fn repeat(&mut self, content: &JsRule, owner: &str) -> Result<Symbol> {
