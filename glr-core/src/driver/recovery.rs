@@ -1,0 +1,1649 @@
+//! Parse with recovery: one mistake gives one error, and the text around it
+//! stays in the tree.
+//!
+//! Every repair is tried on the real stacks, which are rewound afterwards. A
+//! repair is accepted when the parser can then read the next few tokens or
+//! finish. The deterministic runtime parser follows the same order and costs,
+//! so both engines report the same mistake in the same place.
+
+use super::graph::{self, Arrival, Head, Mark};
+use super::{
+    BranchExternalScanner, Driver, ExternalScannerSnapshot, GlrError, GlrState, GlrUnexpectedToken,
+    Parked, leaf_actions,
+};
+use crate::forest_view::Forest;
+use crate::lexical_commitment::{CandidateOrigin, TokenCandidate, select_global_lexical_candidate};
+use crate::parse_forest::ERROR_SYMBOL;
+use crate::ts_lexer::NextToken;
+use crate::{Action, LexMode, SymbolId};
+use rustc_hash::FxHashMap;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap};
+
+/// Tokens a repair must read before the text after it counts as understood.
+const PROOF: usize = 3;
+/// Lexer and table steps one parse may spend looking for repairs. Input that
+/// uses it up still parses, but skips each bad token as it meets it.
+const SEARCH_STEPS: usize = 1 << 17;
+/// Bytes that a failing lexer reads for the price of one step.
+const BYTES_PER_STEP: usize = 64;
+/// Stack links that a trial follows for the price of one step. An ambiguous
+/// grammar can follow a great many of them for each token.
+const LINKS_PER_STEP: usize = 32;
+/// Bytes that naming whole tokens may read. Afterwards an unusable token is
+/// all the text up to the next whitespace.
+const SCANNED_BYTES: usize = 1 << 25;
+/// Steps one error may take from that allowance.
+const STEPS_PER_ERROR: usize = 1 << 12;
+/// Steps for closing the open parts of an unfinished input, spent at most
+/// once because only the end of the input asks for it.
+const CLOSING_STEPS: usize = 1 << 15;
+/// How far one error may discard input or finished stack entries.
+const MAX_SKIPPED_TOKENS: usize = 16;
+const MAX_DISCARDED_ENTRIES: usize = 64;
+/// How far a guessed symbol is followed to see whether it takes the place of
+/// one that is really there, as in an unknown setting before a known one.
+const GUESS_TOKENS: usize = 8;
+/// What guessing a missing symbol costs next to discarding one token, when
+/// the guess explains only part of what follows.
+const INSERTION_COST: usize = 2;
+/// The most symbols that one repair adds before the unusable token, such as a
+/// whole missing `name = value ;`.
+const MAX_INSERTED: usize = 6;
+/// The same for leaving out only the unusable token.
+const PARTIAL_SKIP_COST: usize = 2;
+/// Extra cost of losing everything before the error.
+const RESTART_COST: usize = 8;
+
+/// Why a lexer mode produced no token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LexRefusal {
+    /// No token of this mode starts at this byte, which follows any skipped
+    /// extras.
+    NoToken {
+        /// Byte where matching stopped.
+        at: usize,
+        /// One past the last byte that the lexer looked at. A pattern such
+        /// as `a+b` can read the whole input before it fails.
+        read_to: usize,
+    },
+    /// The lexer broke its contract. Recovery never reads past this place.
+    Broken {
+        /// Byte where the lexer failed.
+        at: usize,
+        /// What went wrong.
+        message: String,
+    },
+}
+
+/// A parse that reached the end of its input.
+pub struct RecoveredParse {
+    /// Every parse of the repaired input.
+    pub forest: Forest,
+    /// One entry for each mistake, in the order it was met. A mistake lists
+    /// the terminals that were valid before any repair.
+    pub errors: Vec<GlrUnexpectedToken>,
+}
+
+/// Why no tree could be built.
+#[derive(Debug)]
+pub struct RecoveryFailure {
+    /// The error that ended the parse.
+    pub error: GlrError,
+    /// The mistakes met before it, in order.
+    pub mistakes: Vec<GlrUnexpectedToken>,
+}
+
+/// The input at one position, as the live stacks read it.
+enum Read {
+    Token(SymbolId, (usize, usize)),
+    Refused(usize),
+}
+
+/// Stacks that stopped at a token none of them can use.
+struct Rejected {
+    /// The token and its end, unless no live stack reads this text.
+    found: Option<(SymbolId, usize)>,
+    start: usize,
+    heads: Vec<Head>,
+    skipped: Vec<usize>,
+}
+
+/// Stacks beside those in [`GlrState::heads`]. A stack can read a shorter
+/// operator or its own scanner token, so stacks can be at different positions.
+#[derive(Default)]
+struct Frontier {
+    ahead: BTreeMap<usize, Parked>,
+    /// The stacks that got furthest among those that stopped.
+    rejected: Option<Rejected>,
+    /// How much input was read before the last step failed.
+    checkpoint: usize,
+}
+
+impl Frontier {
+    fn reject(&mut self, stopped: Rejected) {
+        match &mut self.rejected {
+            Some(known) if known.start > stopped.start => {}
+            Some(known) if known.start == stopped.start => known.heads.extend(stopped.heads),
+            known => *known = Some(stopped),
+        }
+    }
+}
+
+/// What the stacks shifted, from the least to the most telling.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Shifted {
+    Extra,
+    /// A token without text, such as an automatic semicolon. It fits anywhere
+    /// and proves nothing about the input.
+    Empty,
+    Text,
+}
+
+/// What one step did.
+enum Step {
+    /// The live stacks are now at `pos`. `read` is the end of the text that
+    /// some stack shifted.
+    Moved {
+        pos: usize,
+        read: Option<(usize, Shifted)>,
+    },
+    /// The end of the input was read.
+    Finished,
+    /// No stack can go on. The live stacks are those before the token.
+    Refused {
+        found: Option<(SymbolId, usize)>,
+        start: usize,
+    },
+}
+
+/// What a trial could read.
+struct Advance {
+    tokens: usize,
+    /// Start of the first token that it did not read.
+    position: usize,
+    /// The parse was complete at the end of the input.
+    finished: bool,
+}
+
+/// The way past one unusable token.
+#[derive(Debug)]
+enum Repair {
+    /// Leave out the token.
+    Skip,
+    /// Something was left out before the token.
+    Insert(SymbolId),
+    /// The token stands where this symbol belongs.
+    Replace(SymbolId),
+    /// Several symbols were left out before the token or the end of the input.
+    Complete(Vec<SymbolId>),
+    /// Continue from this lower stack vertex and from the byte `resume`. The
+    /// forest nodes in between are given up, topmost first.
+    Discard {
+        keep: usize,
+        lost: Vec<usize>,
+        resume: usize,
+    },
+    /// Nothing helps.
+    Stop,
+}
+
+/// One stack entry with any skipped input that lies on it.
+struct Entry {
+    vertex: usize,
+    /// Forest nodes that are lost by going down to this entry from the one
+    /// above, topmost first.
+    above: Vec<usize>,
+}
+
+/// The state to return to after a trial.
+struct Undo {
+    heads: Vec<Head>,
+    mark: Mark,
+    shared_links: usize,
+    repeats: usize,
+    roots: usize,
+    rejected_accept: Option<String>,
+    skipped: Vec<usize>,
+}
+
+impl Undo {
+    fn new(state: &GlrState) -> Self {
+        Self {
+            heads: state.heads.clone(),
+            mark: state.graph.mark(&state.forest),
+            shared_links: state.shared_links,
+            repeats: state.repeats,
+            roots: state.forest.roots.len(),
+            rejected_accept: state.rejected_accept.clone(),
+            skipped: state.skipped.clone(),
+        }
+    }
+
+    fn restore(self, state: &mut GlrState) {
+        state
+            .graph
+            .rewind(self.mark, &mut state.forest, &mut state.reductions);
+        state.heads = self.heads;
+        state.shared_links = self.shared_links;
+        state.repeats = self.repeats;
+        state.forest.roots.truncate(self.roots);
+        state.rejected_accept = self.rejected_accept;
+        state.skipped = self.skipped;
+    }
+}
+
+impl GlrState {
+    /// What the scanner has read so far, for a stack that gives up entries.
+    /// The text stays read, so the state does too.
+    fn scanner_state(&self) -> Option<ExternalScannerSnapshot> {
+        self.heads.first().and_then(|head| head.snapshot.clone())
+    }
+}
+
+/// The input, its lexer and the search allowance.
+struct Search<'i, 's, L> {
+    input: &'i str,
+    lexer: L,
+    /// Every distinct way this grammar reads text, found at the first error.
+    modes: Option<Vec<LexMode>>,
+    spent: usize,
+    /// Bytes read while naming whole tokens.
+    scanned: usize,
+    /// Stack links followed when trials last paid for them.
+    walked: usize,
+    /// Extra steps for the bytes that the last read or token search covered.
+    long_reads: usize,
+    /// Where the last read met a broken lexer.
+    broken: Option<usize>,
+    scanner: Option<&'s mut (dyn BranchExternalScanner + 's)>,
+    /// The scanner state after the last token read, for each head that
+    /// scanned it.
+    scanned_states: Vec<(usize, ExternalScannerSnapshot)>,
+    /// The heads that read each token, if the last read found several.
+    split: Vec<Group>,
+    /// Where the last read found no token for some head.
+    stopped: usize,
+}
+
+/// Heads that read the same text. `None` means that they read nothing.
+type Group = (Option<NextToken>, Vec<usize>);
+
+impl<L> Search<'_, '_, L> {
+    /// Take the stack links followed since the last call off `steps`.
+    fn pay_for_links(&mut self, state: &GlrState, steps: &mut usize) {
+        let walked = state.graph.walked() - self.walked;
+        *steps = steps.saturating_sub(walked / LINKS_PER_STEP);
+        self.walked += walked - walked % LINKS_PER_STEP;
+    }
+
+    /// Give each head the scanner state that the last token left behind.
+    fn keep_scanned_states(&mut self, state: &mut GlrState) {
+        for (index, after) in self.scanned_states.drain(..) {
+            if let Some(head) = state.heads.get_mut(index) {
+                head.snapshot = Some(after);
+            }
+        }
+    }
+}
+
+/// Record where the last token of `next` ended, as the plain parse does. An
+/// empty token leaves the white space before it in place.
+fn mark_token_end(next: &mut [Head], before: Option<usize>, span: (usize, usize), extra: bool) {
+    let ended = if span.0 == span.1 {
+        before
+    } else {
+        (!extra).then_some(span.1)
+    };
+    for head in next {
+        head.token_end = ended;
+    }
+}
+
+fn pick(heads: &[Head], members: &[usize]) -> Vec<Head> {
+    let member = |&at: &usize| heads.get(at).cloned();
+    members.iter().filter_map(member).collect()
+}
+
+fn last_token_end(heads: &[Head]) -> Option<usize> {
+    heads.iter().filter_map(|head| head.token_end).max()
+}
+
+impl<L> Search<'_, '_, L>
+where
+    L: FnMut(&str, usize, LexMode, bool) -> Result<NextToken, LexRefusal>,
+{
+    fn exhausted(&self) -> bool {
+        self.spent >= SEARCH_STEPS
+    }
+
+    fn may_scan(&self) -> bool {
+        self.scanned < SCANNED_BYTES
+    }
+
+    /// Whether this token can take lines after a mistake with it: free text,
+    /// which no delimiter ends, and text in delimiters that spans lines, since
+    /// a quote left out or written twice pairs up with one on a later line.
+    fn hides_lines(
+        &mut self,
+        driver: &Driver<'_>,
+        symbol: SymbolId,
+        text: &str,
+        mode: LexMode,
+    ) -> bool {
+        if !driver.declared_extra(symbol) && text.trim_ascii().contains(['\n', '\r']) {
+            return true;
+        }
+        let Ok(sample) = String::from_utf8(free_text_sample(text.as_bytes())) else {
+            return false;
+        };
+        // A broken result here says nothing about the real input.
+        (self.lexer)(&sample, 0, mode, false).is_ok_and(|read| {
+            read.kind == u32::from(symbol.0) && read.start == 0 && read.end as usize == sample.len()
+        })
+    }
+
+    /// The longest token that starts exactly at `at` in any mode, apart from
+    /// those that would hide what follows. `Err` means
+    /// that the lexer is broken there. This runs even after the step
+    /// allowance is spent, because an error must name whole tokens. Only
+    /// [`SCANNED_BYTES`] stops it.
+    fn longest_token(
+        &mut self,
+        driver: &Driver<'_>,
+        at: usize,
+    ) -> Result<Option<(SymbolId, usize)>, ()> {
+        let modes = self.modes.take().unwrap_or_else(|| {
+            let mut modes: Vec<LexMode> = Vec::new();
+            for mode in &driver.tables.lex_modes {
+                if !modes.contains(mode) {
+                    modes.push(*mode);
+                }
+            }
+            modes
+        });
+        let mut best: Result<Option<(SymbolId, usize)>, ()> = Ok(None);
+        for &mode in &modes {
+            if !self.may_scan() {
+                break;
+            }
+            self.spent += 1;
+            self.scanned += BYTES_PER_STEP;
+            match (self.lexer)(self.input, at, mode, false) {
+                Ok(token) => {
+                    let (start, end) = (token.start as usize, token.end as usize);
+                    let read = end.saturating_sub(at);
+                    self.spent += read / BYTES_PER_STEP;
+                    self.scanned += read;
+                    let longest = best.ok().flatten().map_or(at, |(_, end)| end);
+                    if start == at
+                        && end > longest
+                        && let Some(text) = self.input.get(start..end)
+                        && let Ok(kind) = u16::try_from(token.kind)
+                        && !self.hides_lines(driver, SymbolId(kind), text, mode)
+                    {
+                        best = Ok(Some((SymbolId(kind), end)));
+                    }
+                }
+                Err(LexRefusal::NoToken { read_to, .. }) => {
+                    let read = read_to.saturating_sub(at);
+                    self.spent += read / BYTES_PER_STEP;
+                    self.scanned += read;
+                }
+                Err(LexRefusal::Broken { .. }) => {
+                    best = Err(());
+                    break;
+                }
+            }
+        }
+        self.modes = Some(modes);
+        best
+    }
+
+    /// The token at `at` as the reader sees it. Text that no mode reads is
+    /// taken as one run up to the next whitespace.
+    fn whole_token(&mut self, driver: &Driver<'_>, at: usize) -> (Option<SymbolId>, usize) {
+        if let Ok(Some((symbol, end))) = self.longest_token(driver, at) {
+            return (Some(symbol), end);
+        }
+        let mut end = at;
+        let mut spaces = None;
+        while let Some(next) = self.input.get(end..).and_then(|rest| rest.chars().next()) {
+            let space = next.is_ascii_whitespace();
+            if *spaces.get_or_insert(space) != space
+                // Without any allowance left, the whole word is one mistake.
+                || (end > at && !self.exhausted()
+                    && self.may_scan()
+                    && self.longest_token(driver, end) != Ok(None))
+            {
+                break;
+            }
+            end += next.len_utf8();
+        }
+        (None, end)
+    }
+}
+
+impl Driver<'_> {
+    /// Parse `input`, repairing each mistake on the way.
+    ///
+    /// The lexer reports where it stopped, so an error can name text that no
+    /// live stack reads. Its last argument tells whether a token ends right
+    /// at the position. With a scanner, it must return each extra as a token.
+    ///
+    /// # Errors
+    ///
+    /// Fails at a mistake that has no repair, where the lexer breaks its
+    /// contract, and at the usual capacity limits.
+    pub fn parse_with_recovery<L>(
+        &mut self,
+        input: &str,
+        lexer: L,
+        scanner: Option<&mut dyn BranchExternalScanner>,
+    ) -> Result<RecoveredParse, RecoveryFailure>
+    where
+        L: FnMut(&str, usize, LexMode, bool) -> Result<NextToken, LexRefusal>,
+    {
+        let mut mistakes = Vec::new();
+        match self.parse_repairing(input, lexer, scanner, &mut mistakes) {
+            Ok(forest) => Ok(RecoveredParse {
+                forest,
+                errors: mistakes,
+            }),
+            Err(error) => Err(RecoveryFailure { error, mistakes }),
+        }
+    }
+
+    fn parse_repairing<L>(
+        &mut self,
+        input: &str,
+        lexer: L,
+        scanner: Option<&mut dyn BranchExternalScanner>,
+        errors: &mut Vec<GlrUnexpectedToken>,
+    ) -> Result<Forest, GlrError>
+    where
+        L: FnMut(&str, usize, LexMode, bool) -> Result<NextToken, LexRefusal>,
+    {
+        self.stack_limit = None;
+        self.last_token_end = 0;
+        let start_state = scanner.as_ref().and_then(|scanner| scanner.snapshot());
+        let mut search = Search {
+            input,
+            lexer,
+            modes: None,
+            spent: 0,
+            scanned: 0,
+            walked: 0,
+            long_reads: 0,
+            broken: None,
+            scanner,
+            scanned_states: Vec::new(),
+            split: Vec::new(),
+            stopped: 0,
+        };
+        let nodes = (input.len() / 10).max(64);
+        let mut state = GlrState::new(self.tables, input.to_string(), nodes, start_state);
+        let mut pos = self.first_byte;
+        let mut zero_width = 0;
+        let mut frontier = Frontier::default();
+        // The last repair left out a token, and nothing was read since.
+        let mut in_skipped_run = false;
+        loop {
+            let step = self.step(&mut state, &mut search, &mut frontier, pos);
+            self.last_token_end = search.broken.take().unwrap_or(frontier.checkpoint);
+            let (found, start) = match step? {
+                Step::Finished => break,
+                Step::Moved { pos: next, read } => {
+                    state.shifted_tokens += usize::from(read.is_some());
+                    if read.is_some_and(|(_, shifted)| shifted != Shifted::Extra) {
+                        in_skipped_run = false;
+                    }
+                    zero_width = if next > pos { 0 } else { zero_width + 1 };
+                    if zero_width > Self::MAX_ZERO_WIDTH_SHIFTS_PER_POS {
+                        return Err(GlrError::Lex(format!(
+                            "too many zero-width tokens at byte {pos}"
+                        )));
+                    }
+                    pos = next;
+                    continue;
+                }
+                Step::Refused { found, start } => (found, start),
+            };
+
+            // Describe the mistake before any repair changes the stacks.
+            let (found, end) = match found {
+                Some((symbol, end)) => (Some(symbol), end),
+                None => search.whole_token(self, start),
+            };
+            let mut error = GlrUnexpectedToken {
+                byte_start: start,
+                byte_end: end,
+                found,
+                found_is_eof: found == Some(self.tables.eof_symbol),
+                expected: self.expected_terminals_for_tops(&state.head_states()?),
+            };
+            // This then belongs to the same mistake. Input without any usable
+            // text still reports its end.
+            let repeated = in_skipped_run && (end > start || self.descent(&state, 2)?.len() > 1);
+            let repair = if error.found_is_eof {
+                self.repair_end(&mut state, &mut search, &mut error)?
+            } else if end > start {
+                self.repair_token(&mut state, &mut search, &error)?
+            } else {
+                Repair::Stop
+            };
+            if matches!(repair, Repair::Stop) {
+                return Err(GlrError::UnexpectedToken(Box::new(error)));
+            }
+            if !repeated {
+                errors.push(error);
+            }
+            // Without a search, a left out token shows nothing about the ones
+            // after it.
+            in_skipped_run = matches!(repair, Repair::Skip) && !search.exhausted();
+            state.tried_insertions = true;
+            pos = match repair {
+                Repair::Skip | Repair::Stop => {
+                    let chunk = state.forest.push_error_chunk((start, end));
+                    state.skipped.push(chunk);
+                    end
+                }
+                Repair::Insert(symbol) => {
+                    self.insert(&mut state, symbol, start)?;
+                    start
+                }
+                Repair::Replace(symbol) => {
+                    let chunk = state.forest.push_error_chunk((start, end));
+                    state.skipped.push(chunk);
+                    self.insert(&mut state, symbol, end)?;
+                    end
+                }
+                Repair::Complete(symbols) => {
+                    for symbol in symbols {
+                        self.insert(&mut state, symbol, start)?;
+                    }
+                    start
+                }
+                Repair::Discard { keep, lost, resume } => {
+                    let skipped = (resume > start).then_some((start, resume));
+                    self.discard(&mut state, keep, &lost, skipped)?;
+                    resume
+                }
+            };
+            zero_width = 0;
+        }
+        self.complete_eof_phase(state)
+    }
+
+    /// Read one token with the live stacks at `pos`, which are the ones
+    /// furthest behind.
+    fn step<L>(
+        &mut self,
+        state: &mut GlrState,
+        search: &mut Search<'_, '_, L>,
+        frontier: &mut Frontier,
+        pos: usize,
+    ) -> Result<Step, GlrError>
+    where
+        L: FnMut(&str, usize, LexMode, bool) -> Result<NextToken, LexRefusal>,
+    {
+        frontier.checkpoint = pos;
+        let mut read = None;
+        match self.read(state, search, pos)? {
+            Read::Refused(start) => frontier.reject(Rejected {
+                found: None,
+                start,
+                heads: std::mem::take(&mut state.heads),
+                skipped: state.skipped.clone(),
+            }),
+            Read::Token(symbol, span) => {
+                let eof = self.tables.eof_symbol;
+                if symbol == eof {
+                    // Trailing extras are read even if this fails.
+                    frontier.checkpoint = span.0;
+                }
+                let split = std::mem::take(&mut search.split);
+                let at_end = symbol == eof && pos >= search.input.len();
+                if split.is_empty() && (frontier.ahead.is_empty() || at_end) {
+                    let undo = Undo::new(state);
+                    let before = last_token_end(&state.heads);
+                    search.keep_scanned_states(state);
+                    let (mut next, used) = self.process_token(state, symbol, span)?;
+                    mark_token_end(&mut next, before, span, self.declared_extra(symbol));
+                    state.check_accepts()?;
+                    if used {
+                        state.heads = next;
+                        return Ok(if symbol == eof {
+                            Step::Finished
+                        } else {
+                            Step::Moved {
+                                pos: span.1,
+                                read: Some((span.1, self.shifted(symbol, span))),
+                            }
+                        });
+                    }
+                    undo.restore(state);
+                    frontier.reject(Rejected {
+                        found: Some((symbol, span.1)),
+                        start: span.0,
+                        heads: std::mem::take(&mut state.heads),
+                        skipped: state.skipped.clone(),
+                    });
+                } else {
+                    read = self.step_apart(state, search, frontier, split, (symbol, span))?;
+                }
+            }
+        }
+        if let Some((pos, parked)) = frontier.ahead.pop_first() {
+            state.heads = parked.heads;
+            state.skipped.clear();
+            return Ok(Step::Moved { pos, read });
+        }
+        let stopped = frontier
+            .rejected
+            .take()
+            .ok_or_else(|| GlrError::Parse("no stack is left to repair".into()))?;
+        state.heads = stopped.heads;
+        state.skipped = stopped.skipped;
+        Ok(Step::Refused {
+            found: stopped.found,
+            start: stopped.start,
+        })
+    }
+
+    fn shifted(&self, symbol: SymbolId, span: (usize, usize)) -> Shifted {
+        if self.declared_extra(symbol) {
+            Shifted::Extra
+        } else if span.0 == span.1 {
+            Shifted::Empty
+        } else {
+            Shifted::Text
+        }
+    }
+
+    /// Let every group of stacks read its own token and wait at its end.
+    fn step_apart<L>(
+        &mut self,
+        state: &mut GlrState,
+        search: &mut Search<'_, '_, L>,
+        frontier: &mut Frontier,
+        split: Vec<Group>,
+        (symbol, span): (SymbolId, (usize, usize)),
+    ) -> Result<Option<(usize, Shifted)>, GlrError> {
+        let unscanned = state.heads.clone();
+        let heads = std::mem::take(&mut state.heads);
+        let skipped = std::mem::take(&mut state.skipped);
+        let mut groups = Vec::new();
+        if split.is_empty() {
+            groups.push((symbol, span, (0..heads.len()).collect()));
+        }
+        for (token, members) in split {
+            let Some(token) = token else {
+                frontier.reject(Rejected {
+                    found: None,
+                    start: search.stopped,
+                    heads: pick(&heads, &members),
+                    skipped: skipped.clone(),
+                });
+                continue;
+            };
+            let symbol = u16::try_from(token.kind).map(SymbolId).map_err(|_| {
+                GlrError::Lex(format!("terminal ID {} is out of range", token.kind))
+            })?;
+            groups.push((symbol, (token.start as usize, token.end as usize), members));
+        }
+        state.heads = heads;
+        search.keep_scanned_states(state);
+        let heads = std::mem::take(&mut state.heads);
+        let mut read = None;
+        for (symbol, span, members) in groups {
+            state.skipped.clone_from(&skipped);
+            if symbol == self.tables.eof_symbol {
+                // The others are still before the end of the input.
+                let mut heads = pick(&heads, &members);
+                state.lay_skipped(&mut heads)?;
+                self.park(state, &mut frontier.ahead, span.0, &heads)?;
+                continue;
+            }
+            state.heads = pick(&unscanned, &members);
+            let undo = Undo::new(state);
+            state.heads = pick(&heads, &members);
+            let before = last_token_end(&state.heads);
+            let extra = self.declared_extra(symbol);
+            let (mut next, used) = self.process_token(state, symbol, span)?;
+            if used {
+                mark_token_end(&mut next, before, span, extra);
+                // Waiting stacks keep the input skipped so far. An extra
+                // leaves it pending.
+                state.lay_skipped(&mut next)?;
+                self.park(state, &mut frontier.ahead, span.1, &next)?;
+                let shifted = self.shifted(symbol, span);
+                read = Some(
+                    read.map_or((span.1, shifted), |(end, known): (usize, Shifted)| {
+                        (span.1.max(end), shifted.max(known))
+                    }),
+                );
+            } else {
+                undo.restore(state);
+                frontier.reject(Rejected {
+                    found: Some((symbol, span.1)),
+                    start: span.0,
+                    heads: std::mem::take(&mut state.heads),
+                    skipped: skipped.clone(),
+                });
+            }
+        }
+        state.heads.clear();
+        Ok(read)
+    }
+
+    /// Whether `top` stays as it is when it meets this extra.
+    fn steps_over(&self, top: crate::StateId, extra: SymbolId) -> bool {
+        leaf_actions(self.tables.actions(top, extra)).any(|action| {
+            matches!(*action, Action::Shift(to) if self.automatic_extra_shift(top, extra, to))
+        })
+    }
+
+    /// As [`Self::read`], but leave the stacks before any extras.
+    fn peek<L>(
+        &self,
+        state: &mut GlrState,
+        search: &mut Search<'_, '_, L>,
+        pos: usize,
+    ) -> Result<Read, GlrError>
+    where
+        L: FnMut(&str, usize, LexMode, bool) -> Result<NextToken, LexRefusal>,
+    {
+        let heads = state.heads.clone();
+        let read = self.read(state, search, pos);
+        state.heads = heads;
+        read
+    }
+
+    /// Read the next token in the modes of the live stacks. Their scanner
+    /// states then follow the extras before it.
+    fn read<L>(
+        &self,
+        state: &mut GlrState,
+        search: &mut Search<'_, '_, L>,
+        pos: usize,
+    ) -> Result<Read, GlrError>
+    where
+        L: FnMut(&str, usize, LexMode, bool) -> Result<NextToken, LexRefusal>,
+    {
+        let size = search.input.len();
+        let end_of_input = NextToken {
+            kind: u32::from(self.tables.eof_symbol.0),
+            start: size as u32,
+            end: size as u32,
+        };
+        search.broken = None;
+        search.long_reads = 0;
+        search.scanned_states.clear();
+        search.split.clear();
+        if pos >= size && search.scanner.is_none() {
+            return Ok(Read::Token(self.tables.eof_symbol, (size, size)));
+        }
+        let tops = state.head_states()?;
+        let mut pos = pos;
+        let (token, groups, scans) = loop {
+            // Stacks read alike if they have one lex mode and either all or
+            // none of them follow a token directly.
+            let mut known: Vec<((LexMode, bool), Option<NextToken>)> = Vec::new();
+            let mut scans: Vec<(NextToken, usize, ExternalScannerSnapshot)> = Vec::new();
+            let mut unscanned: Vec<(usize, Option<NextToken>)> = Vec::new();
+            let mut stopped = pos;
+            for (index, (head, &top)) in state.heads.iter().zip(&tops).enumerate() {
+                let mode = self.tables.lex_mode(top);
+                if let Some(scanner) = search.scanner.as_deref_mut()
+                    && let Some((token, after)) =
+                        self.scan_branch(scanner, head, top, mode, search.input, pos)
+                {
+                    scans.push((token, index, after));
+                    continue;
+                }
+                let reader = (mode, head.token_end == Some(pos));
+                if let Some((_, own)) = known.iter().find(|(known, _)| *known == reader) {
+                    unscanned.push((index, *own));
+                    continue;
+                }
+                let read = if pos >= size {
+                    Ok(end_of_input)
+                } else {
+                    (search.lexer)(search.input, pos, mode, reader.1)
+                };
+                let own = match read {
+                    Ok(token) => Some(token),
+                    Err(LexRefusal::NoToken { at, read_to }) => {
+                        stopped = stopped.max(at);
+                        search.long_reads += read_to.saturating_sub(pos) / BYTES_PER_STEP;
+                        None
+                    }
+                    Err(LexRefusal::Broken { at, message }) => {
+                        search.broken = Some(at);
+                        return Err(GlrError::Lex(message));
+                    }
+                };
+                known.push((reader, own));
+                unscanned.push((index, own));
+            }
+            search.stopped = stopped;
+            // A scanner token is only for the stacks whose scan gave it.
+            let mut groups: Vec<Group> = Vec::new();
+            for (token, index, _) in &scans {
+                match groups.iter_mut().find(|(own, _)| *own == Some(*token)) {
+                    Some((_, members)) => members.push(*index),
+                    None => groups.push((Some(*token), vec![*index])),
+                }
+            }
+            self.share_tokens(search.input, &tops, unscanned, &mut groups)?;
+            for (own, _) in &mut groups {
+                if own.is_none() && stopped >= size {
+                    *own = Some(end_of_input);
+                }
+            }
+            let Some(token) = groups.iter().find_map(|(own, _)| *own) else {
+                return Ok(Read::Refused(stopped));
+            };
+            // The scanner has to look again after each extra.
+            if search.scanner.is_some()
+                && scans.is_empty()
+                && groups.len() == 1
+                && token.end as usize > pos
+                && u16::try_from(token.kind).is_ok_and(|kind| {
+                    let extra = SymbolId(kind);
+                    self.declared_extra(extra)
+                        && tops.iter().all(|&top| self.steps_over(top, extra))
+                })
+            {
+                if let Some(scanner) = search.scanner.as_deref_mut() {
+                    for head in &mut state.heads {
+                        if let Some(before) = &head.snapshot
+                            && let Some(after) = scanner.after_extra(search.input, token, before)
+                        {
+                            head.snapshot = Some(after);
+                        }
+                    }
+                }
+                pos = token.end as usize;
+                continue;
+            }
+            break (token, groups, scans);
+        };
+        search.scanned_states = scans
+            .into_iter()
+            .map(|(_, index, after)| (index, after))
+            .collect();
+        for token in groups.iter().filter_map(|(own, _)| own.as_ref()) {
+            self.check_range(token, pos, search.input)?;
+        }
+        if groups.len() > 1 {
+            search.split = groups;
+        }
+        let (symbol, span) = self.check_range(&token, pos, search.input)?;
+        Ok(Read::Token(symbol, span))
+    }
+
+    /// Group stacks by the token they take: all share the best one, except
+    /// those that wait for their own.
+    fn share_tokens(
+        &self,
+        input: &str,
+        tops: &[crate::StateId],
+        mut unread: Vec<(usize, Option<NextToken>)>,
+        groups: &mut Vec<Group>,
+    ) -> Result<(), GlrError> {
+        while !unread.is_empty() {
+            let mut candidates: Vec<TokenCandidate> = Vec::new();
+            for token in unread.iter().filter_map(|(_, own)| *own) {
+                if candidates.iter().all(|known| known.token != token) {
+                    candidates.push(TokenCandidate {
+                        token,
+                        origin: CandidateOrigin::Internal,
+                    });
+                }
+            }
+            let index = |(index, _): &(usize, Option<NextToken>)| *index;
+            if candidates.is_empty() {
+                groups.push((None, unread.iter().map(index).collect()));
+                break;
+            }
+            let users: Vec<_> = unread
+                .iter()
+                .filter_map(|(index, _)| tops.get(*index).copied())
+                .collect();
+            let first = select_global_lexical_candidate(self.tables, &candidates, &users)?.token;
+            let (shorter, sharing): (Vec<_>, Vec<_>) = unread
+                .into_iter()
+                .partition(|(_, own)| own.is_some_and(|own| self.waits(input, first, own)));
+            groups.push((Some(first), sharing.iter().map(index).collect()));
+            unread = shorter;
+        }
+        Ok(())
+    }
+
+    /// The symbol and range of a token that the lexer returned at `pos`.
+    fn check_range(
+        &self,
+        token: &NextToken,
+        pos: usize,
+        input: &str,
+    ) -> Result<(SymbolId, (usize, usize)), GlrError> {
+        let size = input.len();
+        let symbol = u16::try_from(token.kind)
+            .map(SymbolId)
+            .map_err(|_| GlrError::Lex(format!("terminal ID {} is out of range", token.kind)))?;
+        let span = (token.start as usize, token.end as usize);
+        if span.0 < pos || input.get(span.0..span.1).is_none() {
+            return Err(GlrError::Lex(format!(
+                "invalid token range {}..{} at byte {pos}",
+                span.0, span.1
+            )));
+        }
+        if symbol == self.tables.eof_symbol && span != (size, size) {
+            return Err(GlrError::Lex(format!(
+                "premature EOF at {}..{} for {size} bytes",
+                span.0, span.1
+            )));
+        }
+        Ok((symbol, span))
+    }
+
+    fn repair_token<L>(
+        &mut self,
+        state: &mut GlrState,
+        search: &mut Search<'_, '_, L>,
+        error: &GlrUnexpectedToken,
+    ) -> Result<Repair, GlrError>
+    where
+        L: FnMut(&str, usize, LexMode, bool) -> Result<NextToken, LexRefusal>,
+    {
+        let (start, end) = (error.byte_start, error.byte_end);
+        let allowance = STEPS_PER_ERROR.min(SEARCH_STEPS.saturating_sub(search.spent));
+        search.walked = state.graph.walked();
+        let mut steps = allowance;
+        let repair = self.search_token(state, search, &error.expected, (start, end), &mut steps);
+        search.spent += allowance - steps;
+        repair
+    }
+
+    fn search_token<L>(
+        &mut self,
+        state: &mut GlrState,
+        search: &mut Search<'_, '_, L>,
+        expected: &[SymbolId],
+        (start, end): (usize, usize),
+        steps: &mut usize,
+    ) -> Result<Repair, GlrError>
+    where
+        L: FnMut(&str, usize, LexMode, bool) -> Result<NextToken, LexRefusal>,
+    {
+        let skipped = self.progress(state, search, end, steps);
+        if skipped == PROOF {
+            return Ok(Repair::Skip);
+        }
+
+        let mut insert = (0, None);
+        let mut replace = None;
+        for &symbol in expected {
+            if symbol == self.tables.eof_symbol || *steps == 0 {
+                continue;
+            }
+            *steps -= 1;
+            let undo = Undo::new(state);
+            if self.insert(state, symbol, start).unwrap_or(false) {
+                let read = self.progress(state, search, start, steps);
+                if read > insert.0 {
+                    insert = (read, Some(symbol));
+                }
+                if read < PROOF
+                    && replace.is_none()
+                    && self.progress(state, search, end, steps) == PROOF
+                {
+                    replace = Some(symbol);
+                }
+            }
+            undo.restore(state);
+            if insert.0 == PROOF {
+                break;
+            }
+        }
+        // Limits reached on a trial say nothing about the parse itself.
+        self.stack_limit = None;
+        let below = self.descent(state, MAX_DISCARDED_ENTRIES + 2)?;
+        let started = below.len() > 1;
+        if let (PROOF, Some(symbol)) = insert {
+            let resume = self.without_guess(state, search, (symbol, start), (start, end), steps);
+            return Ok(resume.map_or(Repair::Insert(symbol), |at| discard_at(&below, 0, at)));
+        }
+        // A tree of guesses about one unusable token would say nothing about
+        // the source.
+        if let Some(symbol) = replace
+            && (started
+                || !matches!(self.peek(state, search, end), Ok(Read::Token(symbol, _)) if symbol == self.tables.eof_symbol))
+        {
+            let resume = self.without_guess(state, search, (symbol, end), (start, end), steps);
+            return Ok(resume.map_or(Repair::Replace(symbol), |at| discard_at(&below, 0, at)));
+        }
+        // An exhausted search has compared nothing fairly.
+        if *steps == 0 {
+            return Ok(Repair::Skip);
+        }
+
+        // Give up the least: input tokens skipped plus stack entries lost.
+        // An unfinished part may have to go, such as the comma in `{a: 1,}`.
+        let mut least: Option<(usize, usize, usize)> = None;
+        let mut later_insert = None;
+        // The unusable token costs one. So does each token or gap after it,
+        // and each character that no live stack reads, as in the
+        // deterministic parser.
+        let mut price = 0;
+        let mut resume = start;
+        for skipped in 0..=MAX_SKIPPED_TOKENS {
+            if price > MAX_SKIPPED_TOKENS
+                || *steps == 0
+                || least.is_some_and(|(cost, ..)| price >= cost)
+            {
+                break;
+            }
+            let limit = least.map_or(usize::MAX, |(cost, ..)| cost - price);
+            // The whole stack was already tried on the text up to `end`.
+            let from = usize::from(skipped < 2);
+            if let Some((cost, lost)) =
+                self.cheapest_discard(state, search, &below, from, resume, limit, steps)
+            {
+                least = Some((price + cost, lost, resume));
+            }
+            // Leaving out several tokens and then adding one is done in steps,
+            // the first of which leaves out this token. An added symbol that
+            // lets the parser read beyond this token keeps more, as when two
+            // statements in a row lack their `;`.
+            let filled = price + INSERTION_COST;
+            if skipped > 0
+                && insert.0 < 2
+                && resume < search.input.len()
+                && least.is_none_or(|(cost, ..)| filled < cost)
+                && expected.iter().any(|&symbol| {
+                    *steps = steps.saturating_sub(1);
+                    let undo = Undo::new(state);
+                    let fits = symbol != self.tables.eof_symbol
+                        && self.insert(state, symbol, start).unwrap_or(false)
+                        && self.progress(state, search, resume, steps) == PROOF;
+                    undo.restore(state);
+                    fits
+                })
+            {
+                later_insert = Some(filled);
+                break;
+            }
+            if resume >= search.input.len() {
+                break;
+            }
+            resume = if skipped == 0 {
+                price = 1;
+                end
+            } else {
+                *steps = steps.saturating_sub(1);
+                let found = self.peek(state, search, resume);
+                *steps = steps.saturating_sub(search.long_reads);
+                match found {
+                    Ok(Read::Token(_, (start, end))) if end > resume => {
+                        price += usize::from(start > resume) + usize::from(end > start);
+                        end
+                    }
+                    Ok(Read::Refused(at)) => {
+                        let end = search.whole_token(self, at).1.max(resume + 1);
+                        let text = search.input.get(at..end).unwrap_or_default();
+                        price += usize::from(at > resume) + text.chars().count();
+                        end
+                    }
+                    _ => break,
+                }
+            };
+        }
+        self.stack_limit = None;
+        // A longer part may be missing, if that loses less than giving up text.
+        let cheapest = later_insert.or(least.map(|(cost, ..)| cost));
+        let affordable = cheapest.map_or(MAX_INSERTED, |cost| {
+            (cost.saturating_sub(1) / INSERTION_COST).min(MAX_INSERTED)
+        });
+        if affordable > 1
+            && let Some(symbols) = self.missing_run(state, search, start, affordable, steps)
+        {
+            return Ok(Repair::Complete(symbols));
+        }
+        if later_insert.is_some() {
+            return Ok(Repair::Skip);
+        }
+        // Leaving out the token let the parser read on until the next mistake.
+        if skipped > 0
+            && skipped >= insert.0
+            && least.is_none_or(|(cost, ..)| cost > PARTIAL_SKIP_COST)
+        {
+            return Ok(Repair::Skip);
+        }
+        // Reading at least the unusable token itself moves forward.
+        if let Some(symbol) = insert.1
+            && least.is_none_or(|(cost, ..)| cost >= INSERTION_COST)
+        {
+            return Ok(Repair::Insert(symbol));
+        }
+        Ok(least.map_or(Repair::Skip, |(_, lost, resume)| {
+            discard_at(&below, lost, resume)
+        }))
+    }
+
+    /// The shortest run of two to `longest` symbols after which the parser reads
+    /// on from the unusable token. A longer guess fits more text by chance, so
+    /// it must explain more of what follows than one symbol does.
+    fn missing_run<L>(
+        &mut self,
+        state: &mut GlrState,
+        search: &mut Search<'_, '_, L>,
+        position: usize,
+        longest: usize,
+        steps: &mut usize,
+    ) -> Option<Vec<SymbolId>>
+    where
+        L: FnMut(&str, usize, LexMode, bool) -> Result<NextToken, LexRefusal>,
+    {
+        // Trials share the graph, so all of them are rewound together.
+        let undo = Undo::new(state);
+        let mut runs = vec![(state.heads.clone(), state.skipped.clone(), Vec::new())];
+        let mut found = None;
+        'search: for length in 1..=longest {
+            let mut longer = Vec::new();
+            for (heads, skipped, symbols) in runs {
+                state.heads.clone_from(&heads);
+                let Ok(tops) = state.head_states() else {
+                    break 'search;
+                };
+                for symbol in self.expected_terminals_for_tops(&tops) {
+                    if *steps == 0 {
+                        break 'search;
+                    }
+                    *steps -= 1;
+                    search.pay_for_links(state, steps);
+                    state.heads.clone_from(&heads);
+                    state.skipped.clone_from(&skipped);
+                    if symbol == self.tables.eof_symbol
+                        || !self.insert(state, symbol, position).unwrap_or(false)
+                    {
+                        continue;
+                    }
+                    let mut symbols: Vec<SymbolId> = symbols.clone();
+                    symbols.push(symbol);
+                    // One missing symbol was already tried.
+                    if length > 1 {
+                        let read = self.read_ahead(state, search, position, GUESS_TOKENS, steps);
+                        if read.finished || read.tokens == GUESS_TOKENS {
+                            found = Some(symbols);
+                            break 'search;
+                        }
+                    }
+                    longer.push((
+                        std::mem::take(&mut state.heads),
+                        std::mem::take(&mut state.skipped),
+                        symbols,
+                    ));
+                }
+            }
+            runs = longer;
+        }
+        undo.restore(state);
+        self.stack_limit = None;
+        found
+    }
+
+    fn repair_end<L>(
+        &mut self,
+        state: &mut GlrState,
+        search: &mut Search<'_, '_, L>,
+        error: &mut GlrUnexpectedToken,
+    ) -> Result<Repair, GlrError>
+    where
+        L: FnMut(&str, usize, LexMode, bool) -> Result<NextToken, LexRefusal>,
+    {
+        let end = error.byte_start;
+        let below = self.descent(state, usize::MAX)?;
+        // Without any accepted token there is nothing to finish.
+        let Some(under) = below.get(1) else {
+            return Ok(Repair::Stop);
+        };
+        // A separator with nothing after it is one item too many, provided
+        // that the input was finished before it.
+        let mut steps = STEPS_PER_ERROR;
+        search.walked = state.graph.walked();
+        let separator = under
+            .above
+            .first()
+            .and_then(|id| state.forest.nodes.get(id))
+            .filter(|node| {
+                state.skipped.is_empty()
+                    && !node.error_meta.is_error
+                    && node.alternatives.iter().all(|alt| alt.children.is_empty())
+                    && matches!(search.input.get(node.span.0..node.span.1), Some("," | ";"))
+            })
+            .map(|node| (node.symbol, node.span));
+        if let Some((symbol, span)) = separator {
+            let undo = Undo::new(state);
+            state.heads = vec![Head::new(under.vertex, state.scanner_state())];
+            let finished = self.progress(state, search, end, &mut steps) == PROOF;
+            undo.restore(state);
+            if finished {
+                (error.byte_start, error.byte_end) = span;
+                error.found = Some(symbol);
+                error.found_is_eof = false;
+                error.expected = vec![self.tables.eof_symbol];
+                return Ok(discard_at(&below, 1, end));
+            }
+        }
+        // Deep nesting needs one symbol for every open part, which is too far
+        // for an exhaustive search. Try the shortest completions first.
+        let mut closing = CLOSING_STEPS;
+        let completion = match self.completion(state, search, &below, end, 0, &mut steps) {
+            None => self.completion(state, search, &below, end, 1, &mut closing),
+            some => some,
+        };
+        self.stack_limit = None;
+        if let Some(symbols) = completion {
+            return Ok(Repair::Complete(symbols));
+        }
+        // Keep the finished part of the input rather than nothing.
+        steps = steps.max(MAX_DISCARDED_ENTRIES);
+        let least = self.cheapest_discard(state, search, &below, 1, end, usize::MAX, &mut steps);
+        self.stack_limit = None;
+        Ok(match least {
+            Some((_, lost)) if lost + 1 < below.len() => discard_at(&below, lost, end),
+            _ => Repair::Stop,
+        })
+    }
+
+    /// Symbols that finish the input when added at its end. Each candidate
+    /// costs its length plus `per_open_entry` for each entry that no added
+    /// symbol has closed, and the cheapest is extended first.
+    fn completion<L>(
+        &mut self,
+        state: &mut GlrState,
+        search: &mut Search<'_, '_, L>,
+        below: &[Entry],
+        end: usize,
+        per_open_entry: usize,
+        steps: &mut usize,
+    ) -> Option<Vec<SymbolId>> {
+        let undo = Undo::new(state);
+        let depths: FxHashMap<usize, usize> = below
+            .iter()
+            .rev()
+            .enumerate()
+            .map(|(depth, entry)| (entry.vertex, depth))
+            .collect();
+        // Trials share the graph, so all of them are rewound together.
+        let mut trials = vec![(state.heads.clone(), Vec::<SymbolId>::new())];
+        let mut pending = BinaryHeap::from([Reverse((0, 0, 0))]);
+        let mut found = None;
+        'search: while let Some(Reverse((_, _, index))) = pending.pop() {
+            let Some((heads, symbols)) = trials.get_mut(index).map(std::mem::take) else {
+                continue;
+            };
+            let Ok(tops) = heads
+                .iter()
+                .map(|head| state.graph.head_state(head))
+                .collect::<Result<Vec<_>, _>>()
+            else {
+                break;
+            };
+            for symbol in self.expected_terminals_for_tops(&tops) {
+                if *steps == 0 {
+                    break 'search;
+                }
+                *steps -= 1;
+                search.pay_for_links(state, steps);
+                state.heads.clone_from(&heads);
+                if symbol == self.tables.eof_symbol {
+                    let roots = state.forest.roots.len();
+                    let accepted = self.process_token(state, symbol, (end, end)).is_ok()
+                        && state.forest.roots.len() > roots;
+                    if accepted {
+                        found = Some(symbols);
+                        break 'search;
+                    }
+                    continue;
+                }
+                if !self.insert(state, symbol, end).unwrap_or(false) {
+                    continue;
+                }
+                let open = state
+                    .heads
+                    .first()
+                    .and_then(|head| self.untouched(state, head, &depths))
+                    .unwrap_or(0)
+                    * per_open_entry;
+                let mut symbols = symbols.clone();
+                symbols.push(symbol);
+                pending.push(Reverse((symbols.len() + open, open, trials.len())));
+                trials.push((std::mem::take(&mut state.heads), symbols));
+            }
+        }
+        undo.restore(state);
+        found
+    }
+
+    /// How many entries of the original stack lie below `head`.
+    fn untouched(
+        &self,
+        state: &GlrState,
+        head: &Head,
+        depths: &FxHashMap<usize, usize>,
+    ) -> Option<usize> {
+        let mut at = head.vertex();
+        // Only entries added at this error can come before the original ones.
+        for _ in 0..=CLOSING_STEPS {
+            if let Some(&depth) = depths.get(&at) {
+                return Some(depth);
+            }
+            at = state.graph.first_link(at)?.0;
+        }
+        None
+    }
+
+    /// The smallest loss, starting with `from` entries, after which the input
+    /// at `position` reads on, with its cost. Losing everything before the
+    /// error costs extra.
+    #[allow(clippy::too_many_arguments)]
+    fn cheapest_discard<L>(
+        &mut self,
+        state: &mut GlrState,
+        search: &mut Search<'_, '_, L>,
+        below: &[Entry],
+        from: usize,
+        position: usize,
+        limit: usize,
+        steps: &mut usize,
+    ) -> Option<(usize, usize)>
+    where
+        L: FnMut(&str, usize, LexMode, bool) -> Result<NextToken, LexRefusal>,
+    {
+        for (lost, entry) in below
+            .iter()
+            .enumerate()
+            .take(MAX_DISCARDED_ENTRIES + 1)
+            .skip(from)
+        {
+            let restart = lost > 0 && lost + 1 == below.len();
+            let cost = lost + if restart { RESTART_COST } else { 0 };
+            if cost >= limit {
+                break;
+            }
+            let undo = Undo::new(state);
+            if lost > 0 {
+                state.heads = vec![Head::new(entry.vertex, state.scanner_state())];
+            }
+            let read = self.progress(state, search, position, steps);
+            undo.restore(state);
+            if read == PROOF {
+                return Some((cost, lost));
+            }
+        }
+        None
+    }
+
+    /// The top `limit` entries of one stack below the first head, topmost
+    /// first.
+    fn descent(&self, state: &GlrState, limit: usize) -> Result<Vec<Entry>, GlrError> {
+        let mut below = Vec::new();
+        let Some(head) = state.heads.first() else {
+            return Ok(below);
+        };
+        let mut seen = rustc_hash::FxHashSet::default();
+        let mut at = head.vertex();
+        let mut above = Vec::new();
+        loop {
+            below.push(Entry { vertex: at, above });
+            if below.len() >= limit {
+                return Ok(below);
+            }
+            above = Vec::new();
+            // Skipped input is no entry of its own.
+            loop {
+                // Repeated empty symbols can put a vertex below itself.
+                if !seen.insert(at) {
+                    return Ok(below);
+                }
+                let skipped = state.graph.is_skipped(at);
+                let Some((to, node)) = state.graph.first_link(at) else {
+                    return Ok(below);
+                };
+                above.push(node);
+                at = to;
+                if !skipped {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// How many tokens the parser reads from `position`, up to [`PROOF`].
+    /// Reaching a finished parse counts as proof. The state is restored.
+    fn progress<L>(
+        &mut self,
+        state: &mut GlrState,
+        search: &mut Search<'_, '_, L>,
+        position: usize,
+        steps: &mut usize,
+    ) -> usize
+    where
+        L: FnMut(&str, usize, LexMode, bool) -> Result<NextToken, LexRefusal>,
+    {
+        let read = self.read_ahead(state, search, position, PROOF, steps);
+        if read.finished { PROOF } else { read.tokens }
+    }
+
+    /// Read up to `limit` tokens and restore the state.
+    fn read_ahead<L>(
+        &mut self,
+        state: &mut GlrState,
+        search: &mut Search<'_, '_, L>,
+        position: usize,
+        limit: usize,
+        steps: &mut usize,
+    ) -> Advance
+    where
+        L: FnMut(&str, usize, LexMode, bool) -> Result<NextToken, LexRefusal>,
+    {
+        let undo = Undo::new(state);
+        let mut read = Advance {
+            tokens: 0,
+            position,
+            finished: false,
+        };
+        let mut frontier = Frontier::default();
+        // Stacks that split up can read the same text as different tokens.
+        let mut counted = position;
+        while read.tokens < limit && *steps > 0 {
+            *steps -= 1;
+            let roots = state.forest.roots.len();
+            let from = read.position;
+            let step = self.step(state, search, &mut frontier, from);
+            *steps = steps.saturating_sub(search.long_reads);
+            search.pay_for_links(state, steps);
+            match step {
+                Ok(Step::Moved { pos, read: shifted }) => {
+                    if let Some((end, shifted)) = shifted
+                        && from >= counted
+                    {
+                        read.tokens += usize::from(shifted == Shifted::Text);
+                        counted = end;
+                    }
+                    read.position = pos;
+                }
+                Ok(Step::Finished) => {
+                    read.finished = state.forest.roots.len() > roots;
+                    break;
+                }
+                Ok(Step::Refused { start, .. }) => {
+                    read.position = start;
+                    break;
+                }
+                Err(_) => break,
+            }
+        }
+        undo.restore(state);
+        read
+    }
+
+    /// Where to continue without a guessed symbol, if the parser stops with it
+    /// at a token that it could have read otherwise. The guess would turn that
+    /// correct token into a second mistake.
+    fn without_guess<L>(
+        &mut self,
+        state: &mut GlrState,
+        search: &mut Search<'_, '_, L>,
+        (symbol, position): (SymbolId, usize),
+        (start, end): (usize, usize),
+        steps: &mut usize,
+    ) -> Option<usize>
+    where
+        L: FnMut(&str, usize, LexMode, bool) -> Result<NextToken, LexRefusal>,
+    {
+        let undo = Undo::new(state);
+        let read = self
+            .insert(state, symbol, start)
+            .unwrap_or(false)
+            .then(|| self.read_ahead(state, search, position, GUESS_TOKENS, steps));
+        undo.restore(state);
+        let read = read?;
+        if read.finished || read.tokens == GUESS_TOKENS || read.position < end {
+            return None;
+        }
+        let resume = read.position;
+        let rest = self.read_ahead(state, search, resume, PROOF, steps);
+        self.stack_limit = None;
+        (rest.tokens == PROOF || (rest.finished && resume < search.input.len())).then_some(resume)
+    }
+
+    /// Shift a symbol the source lacks. Return false, with the stacks as they
+    /// were, if no stack takes it.
+    fn insert(
+        &mut self,
+        state: &mut GlrState,
+        symbol: SymbolId,
+        pos: usize,
+    ) -> Result<bool, GlrError> {
+        const CONTEXT: &str = "inserting a missing token";
+        let heads = std::mem::take(&mut state.heads);
+        let mark = state.graph.mark(&state.forest);
+        let mut missing = None;
+        let mut next = Vec::new();
+        let empty_at = state.symbols_end(pos);
+        let mut ready = self.reduce_heads(state, &heads, symbol, empty_at)?;
+        if !state.skipped.is_empty() && self.any_symbol_shift(state, &ready, symbol)? {
+            state.lay_skipped(&mut ready)?;
+        }
+        for head in ready {
+            for action in leaf_actions(self.tables.actions(state.graph.head_state(&head)?, symbol))
+            {
+                let Action::Shift(target) = action else {
+                    continue;
+                };
+                let node = *missing.get_or_insert_with(|| {
+                    let id = graph::push_node(&mut state.forest, symbol, (pos, pos), vec![]);
+                    if let Some(node) = state.forest.nodes.get_mut(&id) {
+                        node.error_meta.missing = true;
+                        node.error_meta.cost = 1;
+                    }
+                    id
+                });
+                let arrival = (&head, Arrival::Push(*target, node));
+                self.advance(state, &mut next, mark, arrival, pos, CONTEXT)?;
+            }
+        }
+        let inserted = !next.is_empty();
+        state.heads = if inserted { next } else { heads };
+        Ok(inserted)
+    }
+
+    /// Give up the forest nodes `lost`, topmost first, and the source text
+    /// `skipped`. One error node holds both, with the parts that were
+    /// understood as its children.
+    fn discard(
+        &self,
+        state: &mut GlrState,
+        keep: usize,
+        lost: &[usize],
+        skipped: Option<(usize, usize)>,
+    ) -> Result<(), GlrError> {
+        let chunk = skipped.map(|span| state.forest.push_error_chunk(span));
+        if lost.is_empty() {
+            state.skipped.extend(chunk);
+            return Ok(());
+        }
+        let mut children: Vec<usize> = lost.iter().rev().copied().collect();
+        children.append(&mut state.skipped);
+        children.extend(chunk);
+        state.heads = vec![Head::new(keep, state.scanner_state())];
+        let node = match children.as_slice() {
+            [] => return Ok(()),
+            &[only] if state.forest.nodes.get(&only).is_some_and(is_chunk) => only,
+            &[first, ..] => {
+                let edge = |id: Option<&usize>| {
+                    id.and_then(|id| state.forest.nodes.get(id))
+                        .map(|node| node.span)
+                        .ok_or_else(|| GlrError::Parse("missing discarded forest node".into()))
+                };
+                let span = (edge(Some(&first))?.0, edge(children.last())?.1);
+                let id = state.forest.push_error_chunk(span);
+                if let Some(node) = state.forest.nodes.get_mut(&id)
+                    && let Some(alternative) = node.alternatives.first_mut()
+                {
+                    alternative.children = children;
+                }
+                id
+            }
+        };
+        state.skipped.push(node);
+        Ok(())
+    }
+}
+
+/// Text that starts like `token` and that only a token without an end of its
+/// own reads to the last byte. After a closing bracket, or without any
+/// punctuation in front, two words are enough. After other punctuation the
+/// words are on two lines, so a directive or comment that takes the rest of
+/// its line still counts as one whole token.
+#[doc(hidden)]
+pub fn free_text_sample(token: &[u8]) -> Vec<u8> {
+    let opening = token
+        .iter()
+        .take(8)
+        .take_while(|byte| byte.is_ascii_punctuation())
+        .count();
+    let mut sample = token.get(..opening).unwrap_or_default().to_vec();
+    let space = match sample.first() {
+        None | Some(b')' | b']' | b'}' | b'>') => b' ',
+        Some(_) => b'\n',
+    };
+    sample.extend([b'x', space, b'x']);
+    sample
+}
+
+fn is_chunk(node: &crate::parse_forest::ForestNode) -> bool {
+    node.symbol == ERROR_SYMBOL
+}
+
+fn discard_at(below: &[Entry], lost: usize, resume: usize) -> Repair {
+    let Some(entry) = below.get(lost) else {
+        return Repair::Skip;
+    };
+    Repair::Discard {
+        keep: entry.vertex,
+        lost: below
+            .iter()
+            .take(lost + 1)
+            .skip(1)
+            .flat_map(|entry| &entry.above)
+            .copied()
+            .collect(),
+        resume,
+    }
+}

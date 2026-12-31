@@ -1,7 +1,7 @@
 //! Parse the same source with the imported parser and with Tree-sitter.
 #![cfg(test)]
 
-use adze::document::{AdzeDocument, AdzeNode};
+use adze::document::{AdzeDocument, AdzeNode, ParseOutcome};
 use adze::query::compile_query_for_document;
 use adze::ts_compat::{Language, Tree};
 use std::sync::Arc;
@@ -677,6 +677,29 @@ fn stacks_can_read_one_text_as_different_tokens() {
     }
 }
 
+/// Recovery reads the text around a mistake as the plain parse would.
+#[test]
+fn stacks_read_their_own_tokens_beside_a_mistake() {
+    for (prefix, good) in [("", "[ a -b c ];"), ("\u{feff}", "[ a -b c ] < d ];")] {
+        let source = format!("{prefix}{good} a ? b; {good}");
+        let document = stacks::parse_document(&source).unwrap();
+        let mistakes: Vec<_> = (document.diagnostics().iter())
+            .map(|mistake| &source[mistake.byte_span()])
+            .collect();
+        assert_eq!(mistakes, ["?"], "{source:?}");
+        let mut nodes = vec![document.tree().root()];
+        let mut tests = Vec::new();
+        while let Some(node) = nodes.pop() {
+            nodes.extend((0..node.child_count()).filter_map(|at| node.child(at)));
+            if node.kind_name() == Some("test") {
+                tests.push(&source[node.byte_range()]);
+            }
+        }
+        let test = good.trim_end_matches(';');
+        assert_eq!(tests, [test, test], "{source:?}");
+    }
+}
+
 /// The search for Tree-sitter's order takes each empty token once. It read the
 /// mark for ever before, until it had used up the memory for the whole input.
 #[test]
@@ -833,6 +856,54 @@ fn comments_can_have_parts() {
         ] {
             assert!(!document.diagnostics().is_empty(), "{bad:?} must fail");
         }
+    }
+}
+
+/// Both engines keep the comments around a mistake, with their parts. The
+/// forked grammar repairs with the GLR driver.
+#[test]
+fn comments_with_parts_stay_beside_a_mistake() {
+    fn comments_in(document: &AdzeDocument) -> Vec<(String, String, usize)> {
+        let mut found = Vec::new();
+        let mut pending = vec![document.tree().root()];
+        while let Some(node) = pending.pop() {
+            let kind = node.kind_name().unwrap_or_default();
+            if ["line", "block", "long", "switch"].contains(&kind) {
+                let text = document.source_text()[node.byte_range()].to_owned();
+                found.push((kind.to_owned(), text, node.child_count()));
+            }
+            pending.extend(
+                (0..node.child_count())
+                    .rev()
+                    .filter_map(|index| node.child(index)),
+            );
+        }
+        found
+    }
+    for source in [
+        "#!x one\na: /* two */ b ? : [[ three ]] c: # four",
+        "a: [=[ one ]=] = b: /* two */ c:",
+        "a: /* one */ ) # two\n b: [[ three ]] c:",
+        // The rest of a comment changes the state of the scanner here.
+        "\"a\" %- a: ) b: \"c\"\"d\" %+ e: \"f\"\"g\"",
+    ] {
+        let plain = comments::parse_document(source).unwrap();
+        let forked = forked_comments::parse_document(source).unwrap();
+        for document in [&plain, &forked] {
+            assert_eq!(document.outcome(), ParseOutcome::Recovered, "{source:?}");
+            assert_eq!(document.diagnostics().len(), 1, "{source:?}");
+        }
+        let spans = |document: &AdzeDocument| {
+            let diagnostics = document.diagnostics();
+            diagnostics
+                .iter()
+                .map(|it| it.byte_span())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(spans(&plain), spans(&forked), "{source:?}");
+        let expected = comments_in(&plain);
+        assert!(expected.len() >= 2, "{source:?}");
+        assert_eq!(comments_in(&forked), expected, "{source:?}");
     }
 }
 

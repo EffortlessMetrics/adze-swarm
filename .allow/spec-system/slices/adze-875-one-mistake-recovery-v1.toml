@@ -8,11 +8,11 @@ claim_boundary = "On the deterministic parser, each listed single mistake gives 
 non_goals = ["No recovery after an unexpected token in the streaming GLR driver, no complete expected set there at the end of input, no typed value from recovered syntax, no suggested fixes, no stable wording and no support tier change."]
 return_conditions = ["Recheck the statement controls, the document invariants and the broken-lexer control when the repair order, its limits, lexer modes or the shape of error nodes changes."]
 owned_seams = [
-    "example/src/statements.rs",
-    "runtime/src/pure_parser/recovery.rs",
     "runtime/tests/syntax_error_recovery.rs",
 ]
 shared_seams = [
+    "runtime/src/pure_parser/recovery.rs",
+    "example/src/statements.rs",
     "docs/reference/diagnostics-and-recovery.md",
     "docs/reference/parser-cookbook.md",
     "docs/tutorials/quickstart-10-minutes.md",

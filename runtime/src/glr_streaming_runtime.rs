@@ -18,10 +18,11 @@ use crate::glr_streaming_lex_contract::{
 use crate::lex::native_callback::Adjacency;
 use crate::pure_parser::TSLanguage;
 use crate::subtree::{ChildEdge, EdgeAlias, FIELD_NONE, Subtree, SubtreeNode};
+use adze_glr_core::driver::BranchExternalScanner;
 use adze_glr_core::parse_forest::ERROR_SYMBOL;
 use adze_glr_core::{
     Action, Driver, Forest, LexMode, ParseTable, build_lex_modes_from_usable_lookahead,
-    driver::{GlrError, GlrUnexpectedToken},
+    driver::{GlrError, GlrUnexpectedToken, LexRefusal},
 };
 use adze_ir::{Grammar, SymbolId};
 use std::sync::Arc;
@@ -203,13 +204,26 @@ pub fn parse_with_streaming_driver(
         grammar,
         Ambiguities::Summarize,
         &mut FailureContext::default(),
+        Mistakes::Stop,
     )
+    .map(|(result, _)| result)
+}
+
+/// What to do at an unexpected token.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mistakes {
+    /// Repair and report it.
+    Repair,
+    /// Fail, for callers whose result has no place for a report.
+    Stop,
 }
 
 #[derive(Default)]
 struct FailureContext {
     checkpoint: usize,
     stack_limit: Option<(usize, usize)>,
+    /// Mistakes that were repaired before the parse failed.
+    mistakes: Vec<GlrUnexpectedToken>,
 }
 
 /// Keep the found token separate from its rendering. The public error's
@@ -219,6 +233,14 @@ struct FailureContext {
 pub(crate) struct StreamingFailure {
     pub(crate) error: crate::errors::ParseError,
     pub(crate) found: Option<String>,
+}
+
+/// A finished parse and the mistakes that were repaired on the way.
+pub(crate) struct DispatchedParse {
+    pub(crate) result: StreamingGlrParseResult,
+    /// Empty for valid input, and for the routes that describe repairs only
+    /// in their tree: fixed tokens and external scanners.
+    pub(crate) repaired: Vec<StreamingFailure>,
 }
 
 /// Project the selected driver result once for both generated entry points.
@@ -231,9 +253,17 @@ pub(crate) fn parse_dispatched_glr(
     grammar: &Grammar,
     dispatch: crate::__private::EngineDispatch,
     ambiguities: Ambiguities,
-) -> Result<StreamingGlrParseResult, StreamingFailure> {
+) -> Result<DispatchedParse, Vec<StreamingFailure>> {
     use crate::__private::EngineDispatch;
     let mut failure = FailureContext::default();
+    let describe = |mistakes: Vec<GlrUnexpectedToken>| {
+        let describe = |mistake| {
+            let error = GlrError::UnexpectedToken(Box::new(mistake));
+            let context = FailureContext::default();
+            project_failure(input, error, language, parse_table, context)
+        };
+        mistakes.into_iter().map(describe).collect::<Vec<_>>()
+    };
     match dispatch {
         EngineDispatch::StreamingGlr => parse_streaming_inner(
             input,
@@ -242,6 +272,7 @@ pub(crate) fn parse_dispatched_glr(
             grammar,
             ambiguities,
             &mut failure,
+            Mistakes::Repair,
         ),
         EngineDispatch::LegacyGlrWithoutLexFn if language.lex_fn.is_none() => fixed_tokens::parse(
             input,
@@ -250,9 +281,10 @@ pub(crate) fn parse_dispatched_glr(
             grammar,
             ambiguities,
             &mut failure,
-        ),
+        )
+        .map(|result| (result, Vec::new())),
         _ => {
-            return Err(StreamingFailure {
+            return Err(vec![StreamingFailure {
                 error: crate::errors::ParseError {
                     reason: crate::errors::ParseErrorReason::UnsupportedConflictedTable,
                     start: 0,
@@ -260,10 +292,24 @@ pub(crate) fn parse_dispatched_glr(
                     expected: vec![],
                 },
                 found: None,
-            });
+            }]);
         }
     }
-    .map_err(|error| project_failure(input, error, language, parse_table, failure))
+    .map(|(result, mistakes)| DispatchedParse {
+        result,
+        repaired: describe(mistakes),
+    })
+    .map_err(|error| {
+        let mut failures = describe(std::mem::take(&mut failure.mistakes));
+        failures.push(project_failure(
+            input,
+            error,
+            language,
+            parse_table,
+            failure,
+        ));
+        failures
+    })
 }
 
 fn parse_streaming_inner(
@@ -273,7 +319,8 @@ fn parse_streaming_inner(
     grammar: &Grammar,
     ambiguities: Ambiguities,
     failure: &mut FailureContext,
-) -> Result<StreamingGlrParseResult, GlrError> {
+    mistakes: Mistakes,
+) -> Result<(StreamingGlrParseResult, Vec<GlrUnexpectedToken>), GlrError> {
     if language.lex_fn.is_none() {
         return Err(GlrError::Lex(
             "generated language is missing lex_fn for streaming driver".to_string(),
@@ -284,14 +331,183 @@ fn parse_streaming_inner(
     let mut parse_table = parse_table;
     parse_table.grammar = grammar.clone();
     let parse_table = prepare_streaming_parse_table(language, parse_table);
-    let extras = ExtraReader::new(language);
-    let imported = language.is_imported();
     let mut driver = Driver::new(&parse_table);
     driver.lower_shared_link_limit(crate::ambiguity_budget::ambiguity_limit());
-    if imported {
+    if language.is_imported() {
         driver.read_tokens_per_stack();
         driver.start_at(language.text_start(input.as_bytes()));
     }
+    #[cfg(all(feature = "runtime-e2e", feature = "pure-rust"))]
+    crate::__private::engine_observation::record(
+        crate::__private::engine_observation::Event::StreamingInput,
+    );
+    let scans = language.external_scanner.scan.is_some();
+    // This parse decides whether the input is valid. Only then does the other
+    // one describe the mistakes, so repairs never change valid input.
+    let parsed = parse_unrepaired(
+        &mut driver,
+        input,
+        language,
+        &parse_table,
+        ambiguities,
+        failure,
+    );
+    if mistakes == Mistakes::Stop {
+        return parsed.map(|result| (result, Vec::new()));
+    }
+    let refused = match &parsed {
+        Ok(result) if !has_repairs(&result.root) => None,
+        Ok(_) => Some(input.len()),
+        Err(GlrError::UnexpectedToken(error)) => Some(error.byte_start),
+        Err(_) => None,
+    };
+    if refused.is_some() && !scans {
+        let mut context = FailureContext::default();
+        let repaired = parse_repairing(
+            &mut driver,
+            input,
+            language,
+            &parse_table,
+            ambiguities,
+            &mut context,
+            &ExtraReader::new(language),
+            None,
+        );
+        let describes_mistakes = match &repaired {
+            Ok((_, errors)) => !errors.is_empty(),
+            // Any other failure says less than the mistake that is known.
+            Err(error) => matches!(error, GlrError::UnexpectedToken(_)),
+        };
+        if describes_mistakes {
+            *failure = context;
+            return repaired;
+        }
+    } else if let Some(refused) = refused {
+        let extras = ExtraReader::new(language);
+        let mut scanner = make_generated_external_streaming_scanner(language).with_extras(&extras);
+        let mut context = FailureContext::default();
+        if scanner.snapshot().is_ok() {
+            let repaired = parse_repairing(
+                &mut driver,
+                input,
+                language,
+                &parse_table,
+                ambiguities,
+                &mut context,
+                &extras,
+                Some(&mut scanner),
+            );
+            let first = match &repaired {
+                Ok((_, errors)) => errors.first(),
+                Err(GlrError::UnexpectedToken(error)) => {
+                    Some(context.mistakes.first().unwrap_or(error))
+                }
+                Err(_) => None,
+            };
+            if scanner.state_failure().is_none()
+                && first.is_some_and(|first| first.byte_start <= refused)
+            {
+                *failure = context;
+                return repaired;
+            }
+        }
+    }
+    parsed.map(|result| (result, Vec::new()))
+}
+
+/// Whether the driver added or left out anything in this tree.
+fn has_repairs(root: &Subtree) -> bool {
+    let mut pending = vec![root];
+    while let Some(tree) = pending.pop() {
+        if tree.node.is_error {
+            return true;
+        }
+        pending.extend(tree.children.iter().map(|edge| &*edge.subtree));
+    }
+    false
+}
+
+/// Parse and report every mistake. A scanner sees each extra and shares
+/// `extras`.
+#[allow(clippy::too_many_arguments)]
+fn parse_repairing(
+    driver: &mut Driver<'_>,
+    input: &str,
+    language: &'static TSLanguage,
+    parse_table: &ParseTable,
+    ambiguities: Ambiguities,
+    failure: &mut FailureContext,
+    extras: &ExtraReader,
+    scanner: Option<&mut dyn BranchExternalScanner>,
+) -> Result<(StreamingGlrParseResult, Vec<GlrUnexpectedToken>), GlrError> {
+    let policy = if scanner.is_some() {
+        Extras::Return
+    } else {
+        Extras::Skip
+    };
+    let adjacency = Adjacency::new(language);
+    let lexer = |source: &str, pos, mode, follows: bool| {
+        // Trials read back and forth, so look at the text instead of keeping
+        // track of the extras: a token may itself end with white space.
+        let mut before = adjacency;
+        let text = source.get(..pos).unwrap_or_default();
+        before.restart(pos, !follows && text.ends_with(char::is_whitespace));
+        let trivia = Trivia::new(before, policy);
+        driver_candidate(language, source, pos, mode, trivia, |symbol, span| {
+            // Recovery also reads short samples that are not in the input.
+            if std::ptr::eq(source, input) {
+                extras.lexed(source, symbol, span)
+            } else {
+                Some(span.end)
+            }
+        })
+        .map_err(|error| match error {
+            CandidateError::Lex(StreamingInternalLexError::NoProgress { pos }) => {
+                LexRefusal::NoToken {
+                    at: pos,
+                    read_to: match crate::lex::lookahead::settled(pos, source.len()) {
+                        usize::MAX => pos + 1,
+                        read_to => read_to,
+                    },
+                }
+            }
+            error => LexRefusal::Broken {
+                at: error.checkpoint(pos),
+                message: error.to_string(),
+            },
+        })
+    };
+    let parsed = driver.parse_with_recovery(input, lexer, scanner);
+    failure.checkpoint = driver.input_checkpoint();
+    let parsed = parsed.map_err(|stopped| {
+        failure.stack_limit = driver.active_stack_limit_failure();
+        failure.mistakes = stopped.mistakes;
+        stopped.error
+    })?;
+    let extras = extras.take_skipped();
+    let mut result = materialize_roots_with_extras(
+        &parsed.forest,
+        parsed.forest.view().roots(),
+        language,
+        parse_table,
+        &parse_table.grammar,
+        &extras,
+        ambiguities,
+    )?;
+    result.root = extras.around(result.root, input.len());
+    Ok((result, parsed.errors))
+}
+
+/// Parse with the driver's own limited repairs, which it does not report.
+fn parse_unrepaired(
+    driver: &mut Driver<'_>,
+    input: &str,
+    language: &'static TSLanguage,
+    parse_table: &ParseTable,
+    ambiguities: Ambiguities,
+    failure: &mut FailureContext,
+) -> Result<StreamingGlrParseResult, GlrError> {
+    let extras = ExtraReader::new(language);
     let mut lex_failure_pos = None;
     let mut invalid_candidate = None;
     let external_scanner = language
@@ -348,7 +564,7 @@ fn parse_streaming_inner(
                 if driver_extra(language, &token).is_none() {
                     token_ends.push(token.end as usize);
                 }
-                if imported {
+                if language.is_imported() {
                     readings.note(token, mode);
                 }
                 Some(token)
@@ -364,12 +580,8 @@ fn parse_streaming_inner(
         }
     };
 
-    #[cfg(all(feature = "runtime-e2e", feature = "pure-rust"))]
-    crate::__private::engine_observation::record(
-        crate::__private::engine_observation::Event::StreamingInput,
-    );
     let result =
-        parse_with_optional_external_scanner(&mut driver, input, external_scanner, internal_lexer);
+        parse_with_optional_external_scanner(driver, input, external_scanner, internal_lexer);
     if let Some((checkpoint, error)) = invalid_candidate {
         failure.checkpoint = checkpoint;
         return Err(GlrError::Lex(error.to_string()));
@@ -399,13 +611,13 @@ fn parse_streaming_inner(
         }
     };
 
-    let mut extras = extras.into_skipped();
+    let mut extras = extras.take_skipped();
     extras.readings = readings;
     let mut parsed = materialize_roots_with_extras(
         &forest,
         forest.view().roots(),
         language,
-        &parse_table,
+        parse_table,
         &parse_table.grammar,
         &extras,
         ambiguities,
@@ -878,6 +1090,7 @@ mod tests {
                 FailureContext {
                     checkpoint: 1,
                     stack_limit: None,
+                    mistakes: Vec::new(),
                 },
             )
         };

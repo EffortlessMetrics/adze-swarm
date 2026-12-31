@@ -18,6 +18,7 @@ use crate::parse_forest::{ForestAlternative, ForestNode, ParseForest};
 use crate::{RuleId, StateId, SymbolId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::{SmallVec, smallvec};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
 #[cfg(test)]
@@ -214,6 +215,8 @@ impl Reductions {
 #[derive(Debug)]
 pub(super) struct StackGraph {
     vertices: Vec<Vertex>,
+    /// Links that the search for paths has looked at.
+    walked: Cell<usize>,
 }
 
 impl StackGraph {
@@ -225,6 +228,7 @@ impl StackGraph {
                 bottom: true,
                 skipped: false,
             }],
+            walked: Cell::new(0),
         };
         (graph, Head::new(0, snapshot))
     }
@@ -247,6 +251,20 @@ impl StackGraph {
 
     pub(super) fn state(&self, vertex: usize) -> Result<StateId, GlrError> {
         Ok(self.vertex(vertex)?.state)
+    }
+
+    /// The entry below this one on its first stack, and the forest node
+    /// between them.
+    pub(super) fn first_link(&self, vertex: usize) -> Option<(usize, usize)> {
+        let link = self.vertices.get(vertex)?.links.first()?;
+        Some((link.to, link.node))
+    }
+
+    /// Whether this vertex only records skipped input.
+    pub(super) fn is_skipped(&self, vertex: usize) -> bool {
+        self.vertices
+            .get(vertex)
+            .is_some_and(|vertex| vertex.skipped)
     }
 
     /// True while the head's stack holds no forest node.
@@ -293,11 +311,17 @@ impl StackGraph {
         }
     }
 
+    /// How many links reductions have looked at so far. Each is a small,
+    /// constant amount of work.
+    pub(super) fn walked(&self) -> usize {
+        self.walked.get()
+    }
+
     /// Every way to pop `rhs_len` symbols from `vertex`, at most `limit`.
     ///
     /// With `required`, keep only paths over that link of an existing vertex.
-    /// Skipped input is collected in source order without counting it. The
-    /// lowest symbol also takes any skipped input directly below it.
+    /// Skipped input is collected in source order without counting it. Skipped
+    /// input directly below the lowest symbol stays for whatever holds both.
     pub(super) fn paths(
         &self,
         closure: &Closure,
@@ -322,11 +346,13 @@ impl StackGraph {
         // How often the path so far takes the required link.
         let mut uses = 0usize;
         while let Some(frame) = frames.last_mut() {
+            // A search that finds too many paths has also followed links.
+            self.walked.set(self.walked.get().saturating_add(1));
             #[cfg(test)]
             PATH_STEPS.set(PATH_STEPS.get() + 1);
             let (at, cursor) = *frame;
             let here = self.vertex(at)?;
-            let complete = remaining == 0 && !here.skipped;
+            let complete = remaining == 0;
             if complete && (uses > 0 || required.is_none()) {
                 if found.len() == limit {
                     return Err(PathError::TooMany);
@@ -679,23 +705,50 @@ impl StackGraph {
     }
 
     /// Split the head's stacks into complete one-node trees and the size of
-    /// the first stack of any other shape.
+    /// the first stack of any other shape. A complete tree takes the input
+    /// that was skipped before it, and `after`.
     pub(super) fn complete_roots(
         &self,
         head: &Head,
+        after: &[usize],
+        forest: &mut ParseForest,
+        reductions: &mut Reductions,
     ) -> Result<(Vec<usize>, Option<usize>), GlrError> {
-        let vertex = self.vertex(head.vertex)?;
+        let mut vertex = self.vertex(head.vertex)?;
+        // Input can also be skipped after the tree.
+        let mut last = Vec::new();
+        while vertex.skipped
+            && let Some(link) = vertex.links.first()
+        {
+            last.push(link.node);
+            vertex = self.vertex(link.to)?;
+        }
+        last.reverse();
+        last.extend(after);
+        let after = last.as_slice();
         let mut roots = Vec::new();
         let mut other = vertex.bottom.then_some(0);
         for link in &vertex.links {
-            let below = self.vertex(link.to)?;
+            let mut chunks = Vec::new();
+            let mut below = self.vertex(link.to)?;
+            while below.skipped
+                && let Some(link) = below.links.first()
+            {
+                chunks.push(link.node);
+                below = self.vertex(link.to)?;
+            }
             if below.bottom {
-                roots.push(link.node);
+                chunks.reverse();
+                roots.push(if chunks.is_empty() && after.is_empty() {
+                    link.node
+                } else {
+                    widen(forest, reductions, link.node, &chunks, after)?
+                });
             }
             if other.is_none() && !below.links.is_empty() {
                 // The oldest link of a vertex leads to an older one unless
                 // empty symbols repeat, so follow it only while it does.
-                let mut size = 1;
+                let mut size = 1 + chunks.len();
                 let mut at = link.to;
                 while let Some(link) = self.vertex(at)?.links.first() {
                     size += 1;
@@ -709,6 +762,46 @@ impl StackGraph {
         }
         Ok((roots, other))
     }
+}
+
+/// Copy a node with skipped input added before and after its children. Other
+/// stacks may still use the original.
+fn widen(
+    forest: &mut ParseForest,
+    reductions: &mut Reductions,
+    id: usize,
+    before: &[usize],
+    after: &[usize],
+) -> Result<usize, GlrError> {
+    let find = |id: usize| {
+        let node = forest.nodes.get(&id);
+        node.ok_or_else(|| GlrError::Parse(format!("missing forest node {id}")))
+    };
+    let mut node = find(id)?.clone();
+    if let Some(&first) = before.first() {
+        node.span.0 = find(first)?.span.0;
+    }
+    if let Some(&last) = after.last() {
+        node.span.1 = find(last)?.span.1;
+    }
+    for alternative in &mut node.alternatives {
+        alternative.children.splice(0..0, before.iter().copied());
+        alternative.children.extend(after);
+    }
+    node.id = forest.next_node_id;
+    forest.next_node_id += 1;
+    if let Some(rule) = reductions.rule(id, 0) {
+        reductions.record(node.id, rule);
+    }
+    if let Some(later) = reductions.later.get(&id).cloned() {
+        reductions.later.insert(node.id, later);
+    }
+    if reductions.cyclic.contains(&id) {
+        reductions.cyclic.insert(node.id);
+    }
+    let id = node.id;
+    forest.nodes.insert(id, node);
+    Ok(id)
 }
 
 pub(super) fn push_node(

@@ -12,9 +12,13 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::OnceLock;
 
 mod graph;
+mod recovery;
 #[cfg(test)]
 mod tests;
 use graph::{Arrival, Head, Mark, PathError, Reduced, Reductions, StackGraph};
+#[doc(hidden)]
+pub use recovery::free_text_sample;
+pub use recovery::{LexRefusal, RecoveredParse, RecoveryFailure};
 
 #[cfg(feature = "perf_counters")]
 use crate::perf;
@@ -228,6 +232,9 @@ struct GlrState {
     /// Supplied tokens that some stack has shifted.
     shifted_tokens: usize,
     tried_insertions: bool,
+    /// Skipped input after the last symbol of every stack. It is laid down
+    /// with the next symbol, so what is complete before it reduces first.
+    skipped: Vec<usize>,
     // One branch can reach EOF with an incomplete stack while its sibling
     // reduces the entire input. Keep the first rejection until all branches
     // at that lookahead have had a chance to supply a complete root.
@@ -257,6 +264,7 @@ impl GlrState {
             repeats: 0,
             shifted_tokens: 0,
             tried_insertions: false,
+            skipped: Vec::new(),
             rejected_accept: None,
         }
     }
@@ -266,6 +274,25 @@ impl GlrState {
             .iter()
             .map(|head| self.graph.head_state(head))
             .collect()
+    }
+
+    /// Where a rule without symbols stands before a token at `start`: ahead
+    /// of the pending skipped input, which goes on top of it.
+    fn symbols_end(&self, start: usize) -> usize {
+        let first = self.skipped.first();
+        first
+            .and_then(|id| self.forest.nodes.get(id))
+            .map_or(start, |chunk| chunk.span.0)
+    }
+
+    /// Lay the pending skipped input over `heads`.
+    fn lay_skipped(&mut self, heads: &mut [Head]) -> Result<(), GlrError> {
+        for node in std::mem::take(&mut self.skipped) {
+            for head in &mut *heads {
+                self.graph.skip(head, node)?;
+            }
+        }
+        Ok(())
     }
 
     /// An accept action must consume a complete start tree. A top node
@@ -281,7 +308,12 @@ impl GlrState {
         if lookahead != tables.eof_symbol {
             return Err(GlrError::Parse("accept action before EOF".into()));
         }
-        let (roots, incomplete) = self.graph.complete_roots(head)?;
+        let (roots, incomplete) = self.graph.complete_roots(
+            head,
+            &self.skipped,
+            &mut self.forest,
+            &mut self.reductions,
+        )?;
         if let Some(size) = incomplete {
             self.rejected_accept.get_or_insert_with(|| {
                 format!("accepting stack has {size} nodes instead of one start tree")
@@ -499,6 +531,20 @@ impl<'t> Driver<'t> {
     /// tokens on purpose, such as the `<` of a template and of a comparison.
     pub fn read_tokens_per_stack(&mut self) {
         self.tokens_per_stack = true;
+    }
+
+    /// Whether a stack that reads `own` waits while others take `first` (#928).
+    fn waits(
+        &self,
+        input: &str,
+        first: crate::ts_lexer::NextToken,
+        own: crate::ts_lexer::NextToken,
+    ) -> bool {
+        if self.tokens_per_stack {
+            own != first
+        } else {
+            splits_operator(input, first, own)
+        }
     }
 
     /// Start streaming parses at this byte, past a prefix that is not text,
@@ -1060,13 +1106,7 @@ impl<'t> Driver<'t> {
                 // Stacks that read a shorter operator wait their turn. All
                 // others share the first token, whatever they read alone.
                 let shorter = |own: &Option<TokenCandidate>| {
-                    own.is_some_and(|own| {
-                        if self.tokens_per_stack {
-                            own.token != first
-                        } else {
-                            splits_operator(input, first, own.token)
-                        }
-                    })
+                    own.is_some_and(|own| self.waits(input, first, own.token))
                 };
                 if own_tokens.iter().any(shorter) {
                     let heads = std::mem::take(&mut state.heads);
@@ -1441,8 +1481,12 @@ impl<'t> Driver<'t> {
         span: (usize, usize),
     ) -> Result<(Vec<Head>, bool), GlrError> {
         let heads = std::mem::take(&mut state.heads);
-        let ready = self.reduce_heads(state, &heads, symbol, span.0)?;
+        let empty_at = state.symbols_end(span.0);
+        let mut ready = self.reduce_heads(state, &heads, symbol, empty_at)?;
         let used = !ready.is_empty();
+        if !state.skipped.is_empty() && self.any_symbol_shift(state, &ready, symbol)? {
+            state.lay_skipped(&mut ready)?;
+        }
         let mark = state.graph.mark(&state.forest);
         let mut terminal = None;
         let mut next = Vec::with_capacity(ready.len());
@@ -1487,6 +1531,25 @@ impl<'t> Driver<'t> {
             }
         }
         Ok((next, used))
+    }
+
+    /// Whether `symbol` becomes a grammar symbol on any of these stacks.
+    fn any_symbol_shift(
+        &self,
+        state: &GlrState,
+        heads: &[Head],
+        symbol: SymbolId,
+    ) -> Result<bool, GlrError> {
+        for head in heads {
+            let top = state.graph.head_state(head)?;
+            if leaf_actions(self.tables.actions(top, symbol)).any(|action| {
+                matches!(*action, Action::Shift(target)
+                    if !self.automatic_extra_shift(top, symbol, target))
+            }) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Parse from a token stream.

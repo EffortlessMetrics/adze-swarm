@@ -275,6 +275,19 @@ fn a_tie_after_recovery_does_not_hang() {
     assert_eq!(found.ok(), Some(ParseOutcome::Failed));
 }
 
+/// Leaving out the `?` gives input that no parser can finish. The document
+/// for the mistake itself is worth more than that failure.
+#[test]
+fn a_failed_repair_keeps_the_first_mistake() {
+    assert!(cyclic::parse_document("a").is_err());
+    let document = cyclic::parse_document("?a").unwrap();
+    assert_eq!(document.outcome(), ParseOutcome::Failed);
+    let [mistake] = document.diagnostics() else {
+        panic!("{:?}", document.diagnostics());
+    };
+    assert_eq!(mistake.byte_span(), 0..1);
+}
+
 #[test]
 fn compatibility_trees_repeat_the_selected_tree() {
     each_input(|case| {

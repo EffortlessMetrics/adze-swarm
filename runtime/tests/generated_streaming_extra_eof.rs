@@ -114,7 +114,7 @@ fn test_generated_csv_reports_the_invalid_token_after_long_extras() {
         adze::errors::ParseErrorReason::UnexpectedToken(_)
     ));
     let doc = grammar::parse_document(&source).unwrap();
-    assert_eq!(doc.outcome(), ParseOutcome::Failed);
+    assert_eq!(doc.outcome(), ParseOutcome::Recovered);
     assert_eq!(doc.diagnostics().len(), 1);
     assert_eq!(doc.diagnostics()[0].byte_span(), 262..264);
     assert_eq!(doc.diagnostics()[0].found.as_deref(), Some("λ"));
@@ -145,7 +145,7 @@ fn test_unknown_suffix_utf8_and_real_nul_are_not_eof() {
             vec![",".to_string(), "end of input".to_string()]
         );
         let doc = grammar::parse_document(source).unwrap();
-        assert_eq!(doc.outcome(), ParseOutcome::Failed);
+        assert_eq!(doc.outcome(), ParseOutcome::Recovered);
         assert_eq!(doc.diagnostics().len(), 1);
         assert_eq!(doc.diagnostics()[0].byte_span(), range);
         assert_eq!(

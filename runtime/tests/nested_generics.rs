@@ -54,3 +54,28 @@ fn split_tokens_do_not_rescue_invalid_input() {
         assert!(grammar::parse(text).is_err(), "{text}");
     }
 }
+
+/// Each stack reads its own token during recovery too, so an earlier `>>`
+/// is no second mistake.
+#[test]
+fn one_mistake_beside_split_tokens_is_one_error() {
+    for (text, span) in [
+        ("L<L<T>>> x;", 7..8),
+        ("L<L<T>;", 6..7),
+        ("a > > b;", 4..5),
+        (">> x;", 0..2),
+        ("L<L<T>> ! x;", 8..9),
+        ("L<L<T>> x y;", 10..11),
+        ("a >> b >> ;", 10..11),
+        ("L<L<T>> x", 9..9),
+    ] {
+        let document = grammar::parse_document(text).expect(text);
+        assert_eq!(document.outcome(), ParseOutcome::Recovered, "{text}");
+        let spans: Vec<_> = document
+            .diagnostics()
+            .iter()
+            .map(|error| error.byte_span())
+            .collect();
+        assert_eq!(spans, [span], "{text}");
+    }
+}

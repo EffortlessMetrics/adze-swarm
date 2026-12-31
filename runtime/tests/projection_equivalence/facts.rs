@@ -514,10 +514,16 @@ pub(super) const STREAMING_EOF: Fixture = Fixture(
 
 #[cfg(feature = "glr")]
 pub(super) const INVALID: Fixture = Fixture(
-    ResultFacts::Diagnostic(ParseOutcome::Failed, 4..5, "@"),
+    ResultFacts::Diagnostic(ParseOutcome::Recovered, 4..5, "@"),
     &[
         ("source_file", 0..5, 1, RECOVERING, None),
+        ("Expr", 0..5, 4, RECOVERING, None),
+        ("Expr", 0..1, 1, RULE, None),
+        (r"/\d+/", 0..1, 0, TOKEN, None),
+        ("_/[-+*/]/", 2..3, 0, &["terminal"], None),
         ("end", 4..5, 0, ERROR, None),
+        ("Expr", 5..5, 1, RECOVERING, None),
+        ("end", 5..5, 0, MISSING, None),
     ],
 );
 

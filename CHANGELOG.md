@@ -27,6 +27,10 @@ Changes for the release after 0.10.0.
 
 ### Fixed
 
+- With `glr`, a mistake in the middle of the input no longer discards the
+  whole tree of an ambiguous grammar. Each mistake is reported with every
+  token that was valid there, and the text around it stays in the document.
+  Direct users of `adze-glr-core` can call `Driver::parse_with_recovery` (#875).
 - A build script that calls `build_parsers` prints the cause of a grammar error
   once. The panic that stops the build no longer repeats it (#1130).
 - A comment that consists of several tokens, as in imported Rust, C# and PHP

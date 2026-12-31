@@ -36,15 +36,9 @@ pub(super) fn check(project: &Path, grammar: &Path, input: &Path, document: &Val
         return;
     }
     let status = document["metadata"]["outcome"].as_str().unwrap();
-    let expected_summary = match source.as_str() {
-        "1 + @" => {
-            assert_eq!(status, "recovered");
-            assert_eq!(diagnostics.len(), 1);
-            "Parse recovered, 1 error, 1 diagnostic"
-        }
-        "7 +" | "7 +\r\n  " => "Parse recovered, 1 error, 1 diagnostic",
-        _ => "Parse failed, 1 error, 1 diagnostic",
-    };
+    assert_eq!(status, "recovered", "{source:?}");
+    assert_eq!(diagnostics.len(), 1, "{source:?}");
+    let expected_summary = "Parse recovered, 1 error, 1 diagnostic";
     assert_eq!(report.len(), diagnostics.len() + 1, "{err}");
     assert_eq!(report[0], expected_summary);
     let location = |point: &Value| {

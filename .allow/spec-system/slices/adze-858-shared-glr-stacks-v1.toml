@@ -8,12 +8,12 @@ claim_boundary = "Share equal stacks and equivalent derivations in the core GLR 
 non_goals = ["No change to lexical commitment, recovery policy, conflict resolution, generated tables, the legacy GLR parser, incremental parsing or support tiers."]
 return_conditions = ["Repeat the tree count, bounded refusal, recovery, scanner snapshot and selection checks after changing reductions, head merging, forest packing or ranking."]
 owned_seams = [
-    "glr-core/src/driver/graph.rs",
-    "glr-core/src/driver/tests.rs",
     "glr-core/tests/support/trees.rs",
 ]
 shared_seams = [
     "runtime/src/glr_streaming_runtime/packed.rs",
+    "glr-core/src/driver/tests.rs",
+    "glr-core/src/driver/graph.rs",
     "glr-core/src/forest_view.rs",
     "runtime/src/glr_parser/ambiguity.rs",
     "runtime/tests/streaming_forest_document.rs",

@@ -42,9 +42,16 @@ fn test_only_declared_extras_can_disappear() {
                         "notwhitespace".len()
                     };
                 let doc = parse_document_with_identity(source, language, Some(&id), name).unwrap();
+                // The streaming parser leaves the text out and reports it. The
+                // fixed-token route has no repairs.
+                let outcome = if language.lex_fn.is_some() {
+                    adze::document::ParseOutcome::Recovered
+                } else {
+                    adze::document::ParseOutcome::Failed
+                };
                 assert_eq!(
                     doc.outcome(),
-                    adze::document::ParseOutcome::Failed,
+                    outcome,
                     "{name} {source:?} fixed={}",
                     language.lex_fn.is_none()
                 );

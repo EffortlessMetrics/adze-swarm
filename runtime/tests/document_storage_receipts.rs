@@ -147,12 +147,7 @@ fn documents() -> Vec<(&'static str, ParseOutcome, AdzeDocument, Language0)> {
             streaming(&unfinished),
             glr,
         ),
-        (
-            "glr failed",
-            ParseOutcome::Failed,
-            streaming(&format!("{} then", nested_if(DEPTH))),
-            glr,
-        ),
+        ("glr failed", ParseOutcome::Failed, streaming("@@@"), glr),
     ]
 }
 

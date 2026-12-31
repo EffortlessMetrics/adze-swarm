@@ -221,7 +221,14 @@ mod tests {
             // heading must show CR and LF visibly, on a single line.
             let rendered = diagnostic.display_with_source(case.source).to_string();
             let heading = rendered.lines().next().expect("diagnostic heading");
-            let visible = diagnostic.message.replace('\r', r"\r").replace('\n', r"\n");
+            // Input that cannot be repaired has its location in the message,
+            // which the heading replaces with the line and column.
+            let location = format!(
+                " at bytes {}..{}",
+                diagnostic.start_byte, diagnostic.end_byte
+            );
+            let message = diagnostic.message.trim_end_matches(&location);
+            let visible = message.replace('\r', r"\r").replace('\n', r"\n");
             assert!(
                 !visible.is_empty() && heading.starts_with(&visible),
                 "{} expected {visible:?} in the heading, got {rendered:?}",

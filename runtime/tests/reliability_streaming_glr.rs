@@ -271,8 +271,8 @@ fn test_streaming_partial_ok_is_not_acceptance() {
         // source, driver Ok span, document outcome, first diagnostic span, driver alternatives
         ("7+", (0, 2), ParseOutcome::Recovered, (2, 2), None),
         ("7 + 2 *", (0, 7), ParseOutcome::Recovered, (7, 7), Some(2)),
-        ("   ", (3, 3), ParseOutcome::Recovered, (3, 3), None),
-        ("", (0, 0), ParseOutcome::Recovered, (0, 0), None),
+        ("   ", (3, 3), ParseOutcome::Failed, (3, 3), None),
+        ("", (0, 0), ParseOutcome::Failed, (0, 0), None),
     ];
 
     for &(source, driver_span, want_outcome, want_diagnostic, want_alternatives) in cases {
@@ -323,10 +323,10 @@ fn test_streaming_nul_and_utf8_rejection_is_exact() {
     let cases: &[Case] = &[
         // source, driver rejection byte, document outcome, first diagnostic span, found text
         ("\x00", 0, ParseOutcome::Failed, (0, 1), "\0"),
-        ("7\x00+2", 1, ParseOutcome::Failed, (1, 2), "\0"),
-        ("7 + 2\x00", 5, ParseOutcome::Failed, (5, 6), "\0"),
-        ("7 + é", 4, ParseOutcome::Failed, (4, 6), "é"),
-        ("7 + 😀", 4, ParseOutcome::Failed, (4, 8), "😀"),
+        ("7\x00+2", 1, ParseOutcome::Recovered, (1, 2), "\0"),
+        ("7 + 2\x00", 5, ParseOutcome::Recovered, (5, 6), "\0"),
+        ("7 + é", 4, ParseOutcome::Recovered, (4, 6), "é"),
+        ("7 + 😀", 4, ParseOutcome::Recovered, (4, 8), "😀"),
         ("@", 0, ParseOutcome::Failed, (0, 1), "@"),
     ];
 
