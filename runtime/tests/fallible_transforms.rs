@@ -417,6 +417,14 @@ fn integer_overflow_names_the_type_and_its_limits() {
             .map_err(|e| e.to_string())),
         standard
     );
+    // This number fits neither type, so naming u32 is correct.
+    assert_eq!(
+        failure::<u32>("4294967296", &|s| s
+            .parse::<u8>()
+            .map(u32::from)
+            .map_err(|e| e.to_string())),
+        "number too large for `u32` (0 to 4294967295)"
+    );
     // The author's own words, other causes and other types stay as they are.
     assert_eq!(
         failure::<u8>("256", &|_| Err("pick a smaller number".into())),
