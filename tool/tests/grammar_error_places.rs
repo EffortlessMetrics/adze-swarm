@@ -102,6 +102,26 @@ fn every_refused_definition_has_a_place() {
             "17:16",
             "a token of the external scanner cannot have a rule of the same name",
         ),
+        (
+            "    pub struct Name {",
+            "    #[adze::word]\n    pub struct Pair {\n        a: Name,\n        b: Name,\n    }\n    pub struct Name {".to_owned(),
+            "11:5",
+            "`#[adze::word]` must be on a type or field with one `text` or `pattern`",
+        ),
+        (
+            last,
+            second("    #[adze::external]\n    #[adze::word]\n    pub struct Gap;"),
+            "16:5",
+            "`#[adze::word]` must be on a type or field with one `text` or `pattern`",
+        ),
+        (
+            last,
+            second(
+                "    #[adze::extra]\n    pub struct Space {\n        #[adze::leaf(text = \" \")]\n        space: (),\n    }\n    #[adze::extra]\n    pub struct Note {\n        text: Option<Name>,\n    }",
+            ),
+            "21:16",
+            "a type marked `#[adze::extra]` must read exactly one token",
+        ),
     ] {
         let error = error(old, &new);
         assert!(
@@ -110,4 +130,24 @@ fn every_refused_definition_has_a_place() {
         );
         assert!(error.contains(reason), "{error}");
     }
+}
+
+/// Without one certain place, the error names none.
+#[test]
+fn an_ambiguous_word_has_no_place() {
+    let error = error(
+        "    pub struct Name {",
+        "    #[adze::word]
+    pub struct Pair {
+        a: Name,
+        b: Name,
+    }
+    pub enum Other {
+        #[adze::word]
+        Both(Name, Name),
+    }
+    pub struct Name {",
+    );
+    assert!(error.contains("must bind one terminal"), "{error}");
+    assert!(!error.contains("grammar `demo`, "), "{error}");
 }
