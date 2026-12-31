@@ -113,6 +113,13 @@ Changes for the release after 0.10.0.
   needs an external scanner and none is there. Such a parser refused valid text,
   and nothing said why. If the import cannot read a `grammar.js`, the error now
   begins with the cause, such as a module that is missing (#876).
+- `build_parser_from_grammar_js` reads grammars that use `import` and `export`,
+  `?.`, `Object.assign`, `String.raw` or a copy of a rule as an object. The
+  published grammars of C++ and PHP now build from their JavaScript files, with the
+  same parser as from `grammar.json` (#876).
+- If a C scanner includes a file that is missing, the build error names both files
+  and says to keep the folders of the grammar's repository. The import guide shows
+  this for TypeScript, PHP, OCaml, C++ and Markdown (#876).
 - `adze check`, `adze parse` and the other commands that read a grammar say what to
   do when they get a `grammar.js` or `grammar.json`. They used to report a Rust
   syntax error in it (#876).

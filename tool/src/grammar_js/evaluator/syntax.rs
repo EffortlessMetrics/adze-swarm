@@ -39,6 +39,10 @@ pub(super) enum ExprKind {
     Member(Box<Expr>, Rc<str>),
     Index(Box<Expr>, Box<Expr>),
     Call(Box<Expr>, Vec<Item>),
+    /// `object?.rest`. The rest of the chain starts from `Held`, which stands
+    /// for the object. It is skipped if the object is null or undefined.
+    Optional(Box<Expr>, Box<Expr>),
+    Held,
 }
 
 /// One array element, call argument or object spread.
@@ -118,8 +122,22 @@ pub(super) enum Statement {
         body: Box<Statement>,
     },
     Throw(Expr),
+    Import(Import),
     ExportDefault(Expr),
+    /// The local name and the exported name of each variable.
+    Export(usize, Vec<(Rc<str>, Rc<str>)>),
     Block(Vec<Statement>),
+}
+
+/// `import default, * as namespace from 'module'`, or with a list of names in
+/// place of the namespace.
+#[derive(Debug)]
+pub(super) struct Import {
+    pub(super) line: usize,
+    pub(super) module: Rc<str>,
+    pub(super) namespace: Option<Rc<str>>,
+    /// The exported name and the local name of each variable.
+    pub(super) names: Vec<(Rc<str>, Rc<str>)>,
 }
 
 /// Parse a file, counting levels of nesting from `depth`.
@@ -178,6 +196,11 @@ const UNSUPPORTED_WORDS: &[&str] = &[
 const KEYWORDS: &[&str] = &[
     "const", "else", "for", "function", "if", "let", "new", "return", "throw", "var",
 ];
+
+/// Whether a variable can have this name.
+fn is_name(word: &str) -> bool {
+    !KEYWORDS.contains(&word) && !UNSUPPORTED_WORDS.contains(&word)
+}
 
 /// Lower rows bind more loosely.
 const BINARY: &[&[&str]] = &[
@@ -393,10 +416,12 @@ impl<'a> Parser<'a> {
             }
             "export" if self.depth == self.top => {
                 self.position += 1;
-                if !self.eat_word("default") {
-                    bail!("line {line}: only `export default` is supported");
-                }
-                out.push(Statement::ExportDefault(self.expression()?));
+                self.export(line, out)
+            }
+            "import" if self.depth == self.top => {
+                self.position += 1;
+                let import = self.import(line)?;
+                out.push(Statement::Import(import));
                 self.end_statement()
             }
             _ => {
@@ -406,10 +431,134 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Parse what follows `export`.
+    fn export(&mut self, line: usize, out: &mut Vec<Statement>) -> Result<()> {
+        if self.eat_word("default") {
+            if self.is_word("function")
+                && let Some(TokenKind::Ident(name)) =
+                    self.tokens.get(self.position + 1).map(|token| &token.kind)
+            {
+                self.statement(out)?;
+                out.push(Statement::Export(
+                    line,
+                    vec![(name.clone(), "default".into())],
+                ));
+                return Ok(());
+            }
+            out.push(Statement::ExportDefault(self.expression()?));
+            return self.end_statement();
+        }
+        if self.eat("{") {
+            let names = self.module_names()?;
+            if self.is_word("from") {
+                bail!("line {line}: `export ... from` is not supported");
+            }
+            out.push(Statement::Export(line, names));
+            return self.end_statement();
+        }
+        let declares = ["const", "let", "var", "function"];
+        if !declares.iter().any(|word| self.is_word(word)) {
+            bail!(
+                "line {line}: expected `default`, a declaration or a list of names after `export`, found {}",
+                self.describe()
+            );
+        }
+        self.statement(out)?;
+        let mut names = Vec::new();
+        match out.last() {
+            Some(Statement::Function(name, _)) => names.push((name.clone(), name.clone())),
+            Some(Statement::Declare { bindings, .. }) => {
+                for binding in bindings {
+                    let Pattern::Name(name) = &binding.pattern else {
+                        bail!("line {line}: only plain names can be exported");
+                    };
+                    names.push((name.clone(), name.clone()));
+                }
+            }
+            _ => {}
+        }
+        out.push(Statement::Export(line, names));
+        Ok(())
+    }
+
+    /// Parse what follows `import`.
+    fn import(&mut self, line: usize) -> Result<Import> {
+        let mut names = Vec::new();
+        let mut namespace = None;
+        if !matches!(self.kind(), TokenKind::Str(_)) {
+            let mut more = true;
+            if !self.is("*") && !self.is("{") {
+                names.push(("default".into(), self.name()?));
+                more = self.eat(",");
+            }
+            if more && self.eat("*") {
+                if !self.eat_word("as") {
+                    bail!("line {line}: expected `as`, found {}", self.describe());
+                }
+                namespace = Some(self.name()?);
+            } else if more {
+                self.require("{")?;
+                names.extend(self.module_names()?);
+                for (_, local) in &names {
+                    if !is_name(local) || &**local == "default" {
+                        bail!("line {line}: expected a name, found `{local}`");
+                    }
+                }
+            }
+            if !self.eat_word("from") {
+                bail!("line {line}: expected `from`, found {}", self.describe());
+            }
+        }
+        let TokenKind::Str(module) = self.kind() else {
+            bail!(
+                "line {line}: `import` needs a string, found {}",
+                self.describe()
+            );
+        };
+        self.position += 1;
+        Ok(Import {
+            line,
+            module: module.clone(),
+            namespace,
+            names,
+        })
+    }
+
+    /// Parse `a, b as c }`. A name without `as` stands for both sides.
+    fn module_names(&mut self) -> Result<Vec<(Rc<str>, Rc<str>)>> {
+        let mut names = Vec::new();
+        while !self.eat("}") {
+            let first = self.module_name()?;
+            let second = if self.eat_word("as") {
+                self.module_name()?
+            } else {
+                first.clone()
+            };
+            names.push((first, second));
+            if !self.eat(",") {
+                self.require("}")?;
+                break;
+            }
+        }
+        Ok(names)
+    }
+
+    /// Unlike a variable, an exported name can be a word such as `default`.
+    fn module_name(&mut self) -> Result<Rc<str>> {
+        let TokenKind::Ident(name) = self.kind() else {
+            bail!(
+                "line {}: expected a name, found {}",
+                self.line(),
+                self.describe()
+            );
+        };
+        self.position += 1;
+        Ok(name.clone())
+    }
+
     fn name(&mut self) -> Result<Rc<str>> {
         if let TokenKind::Ident(name) = self.kind()
-            && !KEYWORDS.contains(&&**name)
-            && !UNSUPPORTED_WORDS.contains(&&**name)
+            && is_name(name)
         {
             self.position += 1;
             return Ok(name.clone());
@@ -658,10 +807,36 @@ impl<'a> Parser<'a> {
             bail!("line {line}: only `new RegExp(...)` and `new Error(...)` are supported");
         }
         let mut value = self.primary()?;
-        let mut links = 0usize;
+        // The lexer reads the literal after these words without its escapes.
+        if matches!(&value.kind, ExprKind::Ident(name) if &**name == "String")
+            && self.is(".")
+            && let [_, tag, literal, ..] = self.tokens.get(self.position..).unwrap_or_default()
+            && matches!(&tag.kind, TokenKind::Ident(name) if &**name == "raw")
+            && matches!(literal.kind, TokenKind::Template { .. })
+        {
+            self.position += 2;
+            value = self.primary()?;
+        }
+        self.chain(value, 0)
+    }
+
+    /// Parse the members, indexes and calls that follow `value`, which is
+    /// itself the end of a chain with this many links.
+    fn chain(&mut self, mut value: Expr, mut links: usize) -> Result<Expr> {
         loop {
             let line = self.line();
-            let kind = if self.eat(".") {
+            let (tested, value_or_held) = if self.eat("?.") {
+                let kind = ExprKind::Held;
+                (Some(value), Expr { line, kind })
+            } else {
+                (None, value)
+            };
+            let named = match tested {
+                Some(_) => !self.is("[") && !self.is("("),
+                None => self.eat("."),
+            };
+            let object = Box::new(value_or_held);
+            let kind = if named {
                 let TokenKind::Ident(name) = self.kind() else {
                     bail!(
                         "line {line}: expected a property name, found {}",
@@ -669,21 +844,26 @@ impl<'a> Parser<'a> {
                     );
                 };
                 self.position += 1;
-                ExprKind::Member(Box::new(value), name.clone())
+                ExprKind::Member(object, name.clone())
             } else if self.eat("[") {
                 let index = self.expression()?;
                 self.require("]")?;
-                ExprKind::Index(Box::new(value), Box::new(index))
+                ExprKind::Index(object, Box::new(index))
             } else if self.eat("(") {
-                ExprKind::Call(Box::new(value), self.items(")")?)
+                ExprKind::Call(object, self.items(")")?)
             } else {
-                return Ok(value);
+                return Ok(*object);
             };
             links += 1;
             if self.depth + links >= MAX_SYNTAX_DEPTH {
                 bail!("line {line}: a member or call chain is too long");
             }
             value = Expr { line, kind };
+            if let Some(tested) = tested {
+                let rest = self.chain(value, links)?;
+                let kind = ExprKind::Optional(Box::new(tested), Box::new(rest));
+                return Ok(Expr { line, kind });
+            }
         }
     }
 

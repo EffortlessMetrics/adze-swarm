@@ -160,20 +160,84 @@ External scanners are [Experimental](external-scanners.md).
 ## Grammars that load other files
 
 Some grammars are made of several files. The one for C++ extends the grammar for
-C from another repository, and the one for TypeScript extends JavaScript's. The
-easiest way is to use the finished `src/grammar.json` instead, which nearly every
-grammar repository and every grammar crate on crates.io has. Copy it next to
-`Cargo.toml` and change two lines of `build.rs`:
+C from another repository, and the ones for TypeScript and TSX share a file that
+extends JavaScript's. The easiest way is to use the finished `src/grammar.json`
+instead, which nearly every grammar repository and every grammar crate on
+crates.io has. The parser is the same.
 
-```rust,ignore
-println!("cargo::rerun-if-changed=grammar.json");
-build_parser_from_grammar_json(Path::new("grammar.json"), BuildOptions::default())?;
+Copy the whole folder of the repository into your project, because a scanner can
+include a header from another folder. For TypeScript, these files matter:
+
+```text,ignore
+ts-app/
+├── Cargo.toml
+├── build.rs
+├── src/
+│   └── main.rs
+└── tree-sitter-typescript/
+    ├── common/
+    │   └── scanner.h
+    ├── tsx/
+    │   └── src/
+    │       ├── grammar.json
+    │       └── scanner.c
+    └── typescript/
+        └── src/
+            ├── grammar.json
+            └── scanner.c
 ```
 
-The parser is the same. To build from the JavaScript files, keep their folders as
-they are in the repository and put the packages that they require into
-`node_modules`. Let Cargo watch every file that
-`adze_tool::grammar_js::evaluate_grammar_js_file` lists.
+One `build.rs` can build several parsers. Leave out the paths that you don't
+need:
+
+```rust,ignore
+use adze_tool::pure_rust_builder::{BuildOptions, build_parser_from_grammar_json};
+use std::path::Path;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    for grammar in [
+        "tree-sitter-typescript/typescript/src/grammar.json",
+        "tree-sitter-typescript/tsx/src/grammar.json",
+    ] {
+        println!("cargo::rerun-if-changed={grammar}");
+        build_parser_from_grammar_json(Path::new(grammar), BuildOptions::default())?;
+    }
+    Ok(())
+}
+```
+
+Give each parser a module of its own in `src/main.rs`, with the `name` from its
+`grammar.json` in both places. Both need the `glr` feature.
+
+```rust,ignore
+#[allow(dead_code)]
+mod typescript {
+    include!(concat!(env!("OUT_DIR"), "/grammar_typescript/parser_typescript.rs"));
+}
+#[allow(dead_code)]
+mod tsx {
+    include!(concat!(env!("OUT_DIR"), "/grammar_tsx/parser_tsx.rs"));
+}
+```
+
+The same steps work for these repositories:
+
+| Language | Grammars, as folders with `src/grammar.json` |
+| --- | --- |
+| TypeScript | `typescript`, `tsx` |
+| C++ | the repository itself |
+| PHP | `php` for files with `<?php`, `php_only` for code without it |
+| OCaml | `grammars/ocaml`, `grammars/interface` for `.mli` files, `grammars/type` |
+| Markdown | `tree-sitter-markdown` for blocks, `tree-sitter-markdown-inline` for the text in them |
+
+Markdown needs both parsers. Parse the file with the first one, and then the text
+of each `inline` node with the second.
+
+To build from the JavaScript files, call `build_parser_from_grammar_js` with the
+path of `grammar.js`. The packages that it loads must be in `node_modules`, and
+their versions must fit. If you have npm, `npm install --ignore-scripts
+tree-sitter-typescript` puts the grammar and its base there. Let Cargo watch every
+file that `adze_tool::grammar_js::evaluate_grammar_js_file` lists.
 
 ## When something fails
 
@@ -183,7 +247,7 @@ they are in the repository and put the packages that they require into
 | ``cannot find module `...` `` | See [Grammars that load other files](#grammars-that-load-other-files). |
 | A warning that the grammar has conflicts, or valid input is rejected or gives an unexpected tree | Add `glr` to the features of `adze`. |
 | A warning that no scanner was found | Copy the scanner, as in [Grammars with a scanner](#grammars-with-a-scanner). Without it, the parser rejects valid text. |
-| `fatal error: ... file not found` from the C compiler | Also copy the header that `scanner.c` includes. |
+| `scanner.c includes "...", but that file is missing` | Copy the grammar's folders as they are in its repository, as in [Grammars that load other files](#grammars-that-load-other-files). |
 | The build takes minutes | Check that `opt-level = 2` is under `[profile.dev.build-override]`. |
 | `couldn't read` or `couldn't find file` with `.../parser_json.rs` | Use the `name` from `grammar.js` in the `include!` path. |
 | `adze check` or `adze parse` refuses `grammar.js` | The `adze` command reads grammars written in Rust. Build an imported grammar with `cargo build`. |

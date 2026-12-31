@@ -19,6 +19,8 @@ pub(super) struct CScanner {
     path: PathBuf,
     /// The scanner and the files beside it that it includes.
     sources: Vec<PathBuf>,
+    /// A sentence about an included file that is not there, or nothing.
+    missing: String,
     grammar: String,
     build: ScannerBuild,
 }
@@ -42,19 +44,25 @@ impl CScanner {
                     if !path.is_file() {
                         continue;
                     }
-                    let (sources, named) = sources(&path, &prefix)?;
+                    let Sources {
+                        files: sources,
+                        missing,
+                        named,
+                    } = Sources::read(&path, &prefix)?;
+                    let missing = missing.as_ref().map(missing_note).unwrap_or_default();
                     if named {
                         let grammar = grammar.to_owned();
                         return Ok(Some(Self {
                             path,
                             sources,
+                            missing,
                             grammar,
                             build,
                         }));
                     }
                     if in_build_script() {
                         println!(
-                            "cargo:warning={} does not define {prefix}scan, so grammar {grammar} does not use it",
+                            "cargo:warning={} does not define {prefix}scan, so grammar {grammar} does not use it{missing}",
                             path.display()
                         );
                     }
@@ -73,8 +81,13 @@ impl CScanner {
         for source in &self.sources {
             println!("cargo:rerun-if-changed={}", source.display());
         }
-        self.link(directory)
-            .with_context(|| format!("compiling the external scanner {}", self.path.display()))
+        self.link(directory).with_context(|| {
+            format!(
+                "compiling the external scanner {}{}",
+                self.path.display(),
+                self.missing
+            )
+        })
     }
 
     #[cfg(not(feature = "build_parsers"))]
@@ -129,30 +142,55 @@ impl CScanner {
     }
 }
 
-/// List `scanner` and the files that its quoted includes reach, and report
-/// whether any of them contains `name`.
-///
-/// Conditional includes count too: watching a file that the compiler skips
-/// costs one rebuild, and missing one leaves a stale scanner.
-fn sources(scanner: &Path, name: &str) -> Result<(Vec<PathBuf>, bool)> {
-    let mut files = vec![scanner.to_path_buf()];
-    let mut seen = HashSet::from([std::fs::canonicalize(scanner)?]);
-    let mut named = false;
-    let mut next = 0;
-    while let Some(file) = files.get(next).cloned() {
-        next += 1;
-        let source = std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
-        let source = String::from_utf8_lossy(&source);
-        named |= source.contains(name);
-        for included in source.lines().filter_map(quoted_include) {
-            let path = file.with_file_name(included);
-            // The support headers are not beside the scanner in every crate.
-            if path.is_file() && seen.insert(std::fs::canonicalize(&path)?) {
-                files.push(path);
+/// What the text of a scanner tells before a compiler reads it.
+struct Sources {
+    /// The scanner and the files that its quoted includes reach.
+    files: Vec<PathBuf>,
+    /// The first quoted include without a file, and the file it is in.
+    missing: Option<(String, PathBuf)>,
+    /// Whether any of the files contains the name that was asked for.
+    named: bool,
+}
+
+impl Sources {
+    /// Conditional includes count too: watching a file that the compiler skips
+    /// costs one rebuild, and missing one leaves a stale scanner.
+    fn read(scanner: &Path, name: &str) -> Result<Self> {
+        let mut found = Self {
+            files: vec![scanner.to_path_buf()],
+            missing: None,
+            named: false,
+        };
+        let mut seen = HashSet::from([std::fs::canonicalize(scanner)?]);
+        let mut next = 0;
+        while let Some(file) = found.files.get(next).cloned() {
+            next += 1;
+            let source =
+                std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
+            let source = String::from_utf8_lossy(&source);
+            found.named |= source.contains(name);
+            for included in source.lines().filter_map(quoted_include) {
+                let path = file.with_file_name(included);
+                if path.is_file() {
+                    if seen.insert(std::fs::canonicalize(&path)?) {
+                        found.files.push(path);
+                    }
+                } else if !included.starts_with("tree_sitter/") && found.missing.is_none() {
+                    // The support headers are not beside the scanner in every
+                    // crate, so the build supplies them.
+                    found.missing = Some((included.to_owned(), file.clone()));
+                }
             }
         }
+        Ok(found)
     }
-    Ok((files, named))
+}
+
+fn missing_note((included, file): &(String, PathBuf)) -> String {
+    format!(
+        ". {} includes \"{included}\", but that file is missing. Keep the grammar's files in the same folders as in its repository",
+        file.display()
+    )
 }
 
 fn quoted_include(line: &str) -> Option<&str> {
@@ -201,6 +239,26 @@ mod tests {
             ]
         );
         assert!(CScanner::find(&directories, "other", ScannerBuild::Scanner)?.is_none());
+        assert_eq!(found.missing, "");
+        Ok(())
+    }
+
+    #[test]
+    fn a_missing_include_is_named() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let scanner = directory.path().join("scanner.c");
+        std::fs::write(
+            &scanner,
+            "#include \"tree_sitter/parser.h\"\n#include \"../../common/scanner.h\"\nbool tree_sitter_demo_external_scanner_scan(void);\n",
+        )?;
+        let directories = [directory.path().to_path_buf()];
+        let found = CScanner::find(&directories, "demo", ScannerBuild::Scanner)?
+            .context("the scanner is there")?;
+        let expected = format!(
+            "{} includes \"../../common/scanner.h\", but that file is missing",
+            scanner.display()
+        );
+        assert!(found.missing.contains(&expected), "{}", found.missing);
         Ok(())
     }
 }

@@ -413,12 +413,14 @@ comparison for JSON and for grammars that combine the features below. Add
 
 - The evaluator covers the subset of JavaScript that grammars use: constants,
   functions, `if`, `for…of`, spread, destructuring, template strings, `RegExp`
-  and common array, string and `Object` methods. Anything else, including a
-  change to an object after its construction, is an error that names the line.
-- `require` loads other `.js` files, and `grammar(base, { ... })` extends the
-  grammar that one of them exports. A relative name starts at the requiring
-  file. Any other name is looked up in `node_modules` of each parent directory
-  and then beside the grammar's package. `import` is not supported.
+  optional chaining and common array, string and `Object` methods. Only
+  `Object.assign` changes an object after its construction. Anything else is an
+  error that names the line. The finished `grammar.json` avoids such errors.
+- `require` and `import` load other `.js` and `.mjs` files, and
+  `grammar(base, { ... })` extends the grammar that one of them exports. A relative
+  name starts at the file that loads it. Any other name is looked up in
+  `node_modules` of each parent directory and then beside the grammar's package.
+  `export ... from` and JSON files are not supported.
 - A build script should watch every file that the grammar reads. The function
   `adze_tool::grammar_js::evaluate_grammar_js_file` returns the list.
 - Precedence follows Tree-sitter, including named levels, `precedences` lists

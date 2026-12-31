@@ -257,6 +257,10 @@ fn assignments_callbacks_and_declarations_follow_javascript() {
         ),
         ("new RegExp('').source", "(?:)"),
         ("`a\r\nb`", "a\nb"),
+        (
+            r"String.raw`\u0080-\`${'\\' + 1}\n`.concat(`\\`)",
+            r"\u0080-\`\1\n\",
+        ),
     ] {
         assert_eq!(rule("", expression), string(expected), "{expression}");
     }
@@ -279,6 +283,259 @@ fn assignments_callbacks_and_declarations_follow_javascript() {
     );
 }
 
+#[test]
+fn optional_chains_follow_javascript() {
+    let declarations = "
+        const rule = { content: { name: 'x', list: ['a', 'b'] }, none: null };
+        const call = { f: x => ({ got: x }) };
+        let calls = 0;
+        const count = () => { calls += 1; return 'n'; };";
+    for (expression, expected) in [
+        ("rule?.content?.name", "x"),
+        ("rule.content?.list[1]", "b"),
+        ("rule.content?.['name']", "x"),
+        (
+            "rule.content?.list?.map(x => rule?.content.name + x).join('')",
+            "xaxb",
+        ),
+        ("call.f?.('y').got", "y"),
+        ("call?.f(rule?.none?.name ?? 'z').got", "z"),
+        // A missing object skips the whole chain, with its arguments.
+        (
+            "typeof rule.none?.a.b[count()].c(count()) + calls",
+            "undefined0",
+        ),
+        ("typeof rule.absent?.(count()) + calls", "undefined0"),
+        // Only null and undefined skip it.
+        ("'' + ''?.length", "0"),
+        ("'' + (true?.5:1)", "0.5"),
+    ] {
+        assert_eq!(
+            rule(declarations, expression),
+            string(expected),
+            "{expression}"
+        );
+    }
+    for (statement, expected) in [
+        ("(rule.none?.a).b;", "cannot read `b` of undefined"),
+        ("rule?.content = 1;", "unsupported assignment target"),
+        ("rule?.;", "expected a property name, found `;`"),
+        ("rule?..content;", "expected a property name, found `.`"),
+    ] {
+        let error = refusal(&format!("{declarations}\n{statement}"));
+        assert!(
+            error.contains(expected) && error.contains("line 6"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn modules_can_be_imported_and_exported_by_name() {
+    let files = [
+        (
+            "grammar.js",
+            "import make, { LEVEL, wrap as around } from './common/make.mjs';
+             import * as words from './words.js';
+             import legacy, { twice } from './legacy.js';
+             import './empty.js';
+             const base = make('base');
+             export default grammar(base, { name: 't', rules: {
+               a: $ => prec(LEVEL, around(words.first)),
+               b: $ => choice(words.default, legacy.twice('b'), twice('c'), late()),
+             } });
+             export { base };
+             function late() { return words.second; }",
+        ),
+        (
+            "common/make.mjs",
+            "export { LEVEL, wrap };
+             export default function make(name) {
+               return grammar({ name, rules: { a: $ => 'x', c: $ => 'y' } });
+             }
+             const LEVEL = 3;
+             const wrap = rule => seq('(', rule, ')');",
+        ),
+        (
+            "words.js",
+            "export const first = 'one', unused = 1;
+             export let second = 'two';
+             second = 'three';
+             export default ('zero')",
+        ),
+        ("legacy.js", "module.exports = { twice: x => seq(x, x) };"),
+        ("empty.js", "const nothing = 0;"),
+    ];
+    let rules = &evaluate_project("grammar.js", &files).unwrap()["rules"];
+    assert_eq!(rules["a"], rule("", "prec(3, seq('(', 'one', ')'))"));
+    assert_eq!(
+        rules["b"],
+        rule("", "choice('zero', seq('b', 'b'), seq('c', 'c'), 'three')")
+    );
+    assert_eq!(rules["c"], string("y"));
+
+    for (statement, expected) in [
+        (
+            "import { a } from './words.js';",
+            "line 1: module `./words.js` does not export `a`",
+        ),
+        (
+            "import a from './none.js';",
+            "line 1: cannot find module `./none.js`",
+        ),
+        ("import a, b from './words.js';", "line 1: expected `{`"),
+        ("import a './words.js';", "line 1: expected `from`"),
+        ("import { default } from './words.js';", "line 1: "),
+        ("import a from './words.js'; const a = 1;", "declared twice"),
+        (
+            "if (true) { import './words.js'; }",
+            "`import` is not supported",
+        ),
+        (
+            "import a from './legacy.js'; module.exports = a;",
+            "`module` is not defined",
+        ),
+    ] {
+        let entry = [("grammar.js", statement)];
+        let error = project_refusal("grammar.js", &[&entry, &files[1..]].concat());
+        assert!(error.contains(expected), "{statement}: {error}");
+    }
+}
+
+/// The published C++ grammar extends the levels of its base this way.
+#[test]
+fn object_assign_changes_its_first_argument() {
+    let declarations = "
+        const base = { b: 1, 10: 2 }, other = base;
+        const all = Object.assign(base, { a: 3, 9: base.b + 3 }, null, undefined, { b: 5 });
+        const list = o => Object.entries(o).map(e => e.join('')).join();
+        const self = {};";
+    assert_eq!(rule(declarations, "list(all)"), string("94,102,b5,a3"));
+    assert_eq!(rule(declarations, "list(other)"), string("94,102,b5,a3"));
+    for (statement, expected) in [
+        (
+            "Object.assign('a', { b: 1 });",
+            "the properties of a string",
+        ),
+        ("Object.assign({}, 1);", "the members of a number"),
+        (
+            "Object.assign(self, { self });",
+            "that another value contains",
+        ),
+    ] {
+        let error = refusal(&format!("{declarations}\n{statement}"));
+        assert!(
+            error.contains(expected) && error.contains("line 6"),
+            "{error}"
+        );
+    }
+
+    let base = "const PREC = { LOW: 1 };
+        module.exports = grammar({ name: 'base', rules: { old: $ => prec(PREC.LOW, 'b') } });
+        Object.assign(module.exports, { PREC });";
+    let entry = "const base = require('./base');
+        const PREC = Object.assign(base.PREC, { LOW: 2, HIGH: base.PREC.LOW + 2 });
+        module.exports = grammar(base, { name: 't', rules: {
+          new: $ => prec(base.PREC.HIGH, 'a'), low: $ => prec(PREC.LOW, 'c') } });";
+    let document = evaluate_project("grammar.js", &[("grammar.js", entry), ("base.js", base)]);
+    let rules = &document.unwrap()["rules"];
+    let level = |name: &str| rules[name]["value"].as_i64();
+    // The base was finished before the change.
+    assert_eq!(
+        [level("old"), level("new"), level("low")],
+        [Some(1), Some(3), Some(2)]
+    );
+
+    // A rule may change the options of the call that evaluates it.
+    let source = "const more = { b: $ => 'b' };
+        const options = { name: 't', rules: { a: $ => {
+          Object.assign(options.rules, more); return 'a'; } } };
+        module.exports = grammar(options);";
+    let document = evaluate_grammar_js(source).unwrap();
+    assert_eq!(document["rules"], json!({ "a": string("a") }));
+}
+
+/// The published C++ grammar takes the rules of its base apart like this.
+#[test]
+fn an_extension_can_filter_the_members_of_its_base() {
+    let base = "module.exports = grammar({ name: 'base', rules: {
+        start: $ => choice($.old, alias($.old, $.new), 'a'), old: $ => 'b' } });";
+    let entry = "module.exports = grammar(require('./base'), { name: 't', rules: {
+        start: ($, original) => choice(
+          ...original.members.filter((member) => member.content?.name != 'old')) } });";
+    let files = [("grammar.js", entry), ("base.js", base)];
+    let document = evaluate_project("grammar.js", &files).unwrap();
+    let kept = json!([{"type": "SYMBOL", "name": "old"}, string("a")]);
+    assert_eq!(document["rules"]["start"]["members"], kept);
+}
+
+/// The published C++ grammar changes one member of its base's functions and
+/// keeps the rest.
+#[test]
+fn a_rule_can_be_copied_as_an_object() {
+    let declarations = "const mark = (r, more) => ({ ...r, ...more });";
+    for kept in [
+        "seq('a', /b/i)",
+        "optional('a')",
+        "repeat1('a')",
+        "prec.left('low', 'a')",
+        "prec.dynamic(-2, 'a')",
+        "field('f', 'a')",
+        "alias('a', 'b')",
+        "alias('a', $.a)",
+        "token.immediate(/c/)",
+        "reserved('set', $.other)",
+        "$.other",
+    ] {
+        assert_eq!(
+            rule(declarations, &format!("mark({kept})")),
+            rule("", kept),
+            "{kept}"
+        );
+    }
+    assert_eq!(
+        rule(
+            declarations,
+            "mark(prec(1, 'a'), { value: 2, content: mark($.other) })"
+        ),
+        rule("", "prec(2, $.other)")
+    );
+    let source = "
+        const old = seq(field('type', 'a'), field('body', 'b'), 'c');
+        const copy = { ...old, members: old.members.map(
+          (e) => e.name !== 'body' ? e : field('body', choice(e.content, 'd'))) };";
+    assert_eq!(
+        rule(source, "optional(copy)"),
+        rule(
+            "",
+            "optional(seq(field('type', 'a'), field('body', choice('b', 'd')), 'c'))"
+        )
+    );
+    for (object, expected) in [
+        ("{ a: 1 }", "has no `type`"),
+        ("{ type: 'LOOP' }", "unknown rule type `LOOP`"),
+        ("{ type: 'SEQ' }", "a SEQ object needs a valid `members`"),
+        (
+            "{ type: 'SEQ', members: ['a'] }",
+            "contains a string, not a rule",
+        ),
+        (
+            "{ type: 'SYMBOL', name: 1 }",
+            "a SYMBOL object needs a valid `name`",
+        ),
+        ("{ type: 'BLANK', value: 1 }", "unknown member `value`"),
+        (
+            "mark(prec(1, 'a'), { value: 0.5 })",
+            "invalid `value` in a PREC object",
+        ),
+    ] {
+        let error = refusal(&format!(
+            "{declarations}\nmodule.exports = grammar({{ name: 't', rules: {{ a: $ => ({object}) }} }});"
+        ));
+        assert!(error.contains(expected), "{object}: {error}");
+    }
+}
+
 /// Hostile input must end in an error on an ordinary thread's stack.
 #[test]
 fn work_and_nesting_are_bounded() {
@@ -297,6 +554,7 @@ fn work_and_nesting_are_bounded() {
         ),
         format!("const a = {}1;\n{export}", "!".repeat(50_000)),
         format!("const a = 1{};\n{export}", " + 1".repeat(50_000)),
+        format!("const a = 1{};\n{export}", "?.a".repeat(50_000)),
         format!(
             "const a = {}'x'{};\n{export}",
             "`${".repeat(5_000),
@@ -323,6 +581,9 @@ fn work_and_nesting_are_bounded() {
         format!(
             "let s = 'xxxxxxxxxxxxxxxx';\n{}const many = 'xxxxxxxxxx'.split('').flatMap(_ => [s, s, s, s, s, s, s, s, s, s]).flatMap(_ => [s, s, s, s, s, s, s, s, s, s]);\n''.concat(...many, ...many, ...many);\n{export}",
             "s = s + s;\n".repeat(15)
+        ),
+        format!(
+            "const d = 'xxxxxxxxxx'.split('');\nconst k = d.flatMap(_ => d).flatMap(_ => d).flatMap(_ => d).flatMap(_ => d);\nconst big = Object.fromEntries(k.map((_, i) => [i, i]));\nk.map(_ => Object.assign(big, big, big));\n{export}"
         ),
         // A built-in callback that copies one large object for each element.
         format!(
@@ -437,6 +698,11 @@ fn an_import_reports_what_it_cannot_represent() {
         ("", "a: $ => prec.dynamic(70000, same('a'))", "out of range"),
         (
             "",
+            "a: $ => ({ type: 'SYMBOL', name: same('gone') })",
+            "gone",
+        ),
+        (
+            "",
             "a: $ => same(choice())",
             "start rule 'a' matches nothing",
         ),
@@ -497,7 +763,25 @@ fn default_exports_computed_members_and_typeof_follow_javascript() {
     );
     assert_eq!(document.unwrap()["rules"]["start"], string("a"));
     for (source, expected) in [
-        ("export const a = 1;", "line 1: only `export default`"),
+        (
+            "export class A {}",
+            "line 1: expected `default`, a declaration",
+        ),
+        (
+            "export * from './a';",
+            "line 1: expected `default`, a declaration",
+        ),
+        ("export { a } from './a';", "line 1: `export ... from`"),
+        ("export { a };", "line 1: `a` is not declared"),
+        (
+            "export const a = 1;\nexport { a };",
+            "line 2: `a` is exported twice",
+        ),
+        (
+            "export default 1;\nexport default 2;",
+            "line 2: `default` is exported twice",
+        ),
+        ("export const a = 1;", "module.exports must be"),
         ("if (true) { export default 1; }", "line 1: `export`"),
         (
             "module.exports = 1;\nexports.a = 2;",
@@ -505,11 +789,11 @@ fn default_exports_computed_members_and_typeof_follow_javascript() {
         ),
         (
             "export default 1;\nmodule.exports = 2;",
-            "module.exports is assigned twice",
+            "line 2: `module` is not defined",
         ),
         (
             "module.exports.a = 1;\nexport default 2;",
-            "line 2: module.exports is assigned twice",
+            "line 1: `module` is not defined",
         ),
     ] {
         let error = refusal(source);
@@ -874,7 +1158,7 @@ fn a_module_that_cannot_load_says_why() {
         ("'x/../../../etc/passwd'", "module specifier"),
         ("'x/./y'", "module specifier"),
         ("'...'", "cannot find module"),
-        ("'./data.json'", "only `.js` files"),
+        ("'./data.json'", "only `.js` and `.mjs` files"),
         ("'./folder.js'", "cannot find module"),
         ("1", "needs a string"),
         ("", "needs a string"),
