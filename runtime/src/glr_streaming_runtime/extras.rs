@@ -453,6 +453,7 @@ mod tests {
             text_end: 0,
             spans: spans.map(extra).into(),
             any_visible: true,
+            first_hidden: None,
             readings: Readings::default(),
             scans: Scans::default(),
         }

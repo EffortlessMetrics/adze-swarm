@@ -174,7 +174,9 @@ fn build_table(
     if let (Some(steps), Some(named)) = (steps, &named) {
         let inherits = |rule: &Rule, position| twins::inherits(named, rule, 0..position);
         indexed_rules.join_items(|left, right, position| {
-            inherits(left, position) == inherits(right, position)
+            // An element after others has one part less in Tree-sitter.
+            steps.continues(left) == steps.continues(right)
+                && inherits(left, position) == inherits(right, position)
                 && left.fields == right.fields
                 && grammar.alias_sequences.get(&left.production_id)
                     == grammar.alias_sequences.get(&right.production_id)

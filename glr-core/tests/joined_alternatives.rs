@@ -329,6 +329,42 @@ fn a_repetition_does_not_start_again_beside_itself() {
     assert_ne!(choices_between_repetitions(&["marks", "v"], true), 0);
 }
 
+/// Whether an element of two parts keeps its own reduction beside
+/// `items = items "a"`, which has the same left side and length.
+fn first_of_two_parts_is_kept(declared: bool) -> bool {
+    let builder = GrammarBuilder::new("elements")
+        .token("a", "a")
+        .token("x", "x")
+        .rule("s", vec!["items"])
+        .rule("items", vec!["a"])
+        .rule("items", vec!["items", "a"])
+        .rule("items", vec!["x", "a"])
+        .rule("items", vec!["items", "x", "a"])
+        .start("s");
+    let grammar = numbered(builder.build());
+    let mut names = grammar.rule_names.iter();
+    let items = *names.find(|(_, name)| *name == "items").unwrap().0;
+    let mut steps = StepPrecedences::default();
+    if declared {
+        steps.repetitions.insert(items);
+    }
+    let table = build(&grammar, &steps);
+    let mut rules = grammar.all_rules();
+    let own = |rhs: &[Symbol]| rhs.len() == 2 && matches!(rhs, [Symbol::Terminal(_), _]);
+    let own = rules.position(|rule| rule.lhs == items && own(&rule.rhs));
+    let own = Action::Reduce(RuleId(own.unwrap() as u16));
+    let mut cells = table.action_table.iter().flatten();
+    cells.any(|cell| cell.contains(&own))
+}
+
+/// Tree-sitter counts the parts of an element without those read before it.
+/// The choice between equal readings depends on that number.
+#[test]
+fn a_first_element_does_not_reduce_like_a_later_one() {
+    assert!(first_of_two_parts_is_kept(true));
+    assert!(!first_of_two_parts_is_kept(false));
+}
+
 /// Whether Tree-sitter has one state behind the `t` of `x a open` and of
 /// `y a double`, where the longer of the last two tokens could win.
 fn joined_beside(steps: impl Fn(SymbolId, SymbolId) -> StepPrecedences) -> bool {

@@ -243,7 +243,7 @@ impl<'a> Lowering<'a> {
         // itself, and Tree-sitter's `expand_repeats` then doesn't inline it.
         let inlined = |name: &&String| {
             let body = source.rules.get(*name);
-            !body.is_some_and(|body| own_repetition(name, body).is_some())
+            body.is_none_or(|body| own_repetition(name, body).is_none())
         };
         Self {
             source,
