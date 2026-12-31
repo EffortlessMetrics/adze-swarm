@@ -1,0 +1,34 @@
+schema_version = "2.0"
+id = "adze.slice.875.errors-in-a-row.v1"
+generation = 1
+source_issue = "issue:875"
+design_reference = "ADZE-SPEC-0005#structured-recovery"
+change_class = "behavior_change"
+claim_boundary = "Once the search for repairs has used up its limit, unusable tokens in a row give one error at the first of them, as before the limit, in both parsers. Text that fits again ends the run. One such error can cover several mistakes."
+non_goals = ["No change to trees, valid input, the limit itself, the order of repairs or the errors before the limit."]
+return_conditions = ["Compare error lists and trees on long damaged input again when the search limit or the rule for a run of left out tokens changes."]
+owned_seams = [
+    ".allow/spec-system/slices/adze-875-errors-in-a-row-v1.toml",
+]
+shared_seams = [
+    "CHANGELOG.md",
+    "docs/reference/diagnostics-and-recovery.md",
+    "glr-core/src/driver/recovery.rs",
+    "runtime/src/pure_parser/mod.rs",
+    "runtime/tests/glr_error_recovery.rs",
+    "runtime/tests/syntax_error_recovery.rs",
+]
+forbidden_seams = ["ir/src", "macro/src", "tablegen/src", "tool/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0005#structured-recovery"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
