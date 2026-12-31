@@ -108,7 +108,7 @@ Use this decision rule:
 | Byte and point ranges | document node ranges |
 | `ERROR`, missing, extra, aggregate error state | document flags and diagnostics where facts exist |
 | S-expression | selected document tree |
-| `node-types.json` | the file that a build writes lists alias names; `Language::node_types_json()` is an advisory projection with grammar names |
+| `node-types.json` | the file that a build writes lists alias names and collapses supertypes; `Language::node_types_json()` is an advisory projection with grammar names |
 | Queries | documented subset in [`query-compatibility.md`](query-compatibility.md) |
 
 Use the native APIs for typed Rust AST values, GLR ambiguity summaries,
@@ -612,9 +612,12 @@ alias has its own row, with the fields and children of every rule shown under
 it, and parents list it among their types. The grammar name stays beside it only
 where a node also appears without the alias. For a small grammar with aliases of
 tokens, rules and literals the file has the same rows, fields, children and
-cardinalities as tree-sitter 0.25.10. Some published grammars still differ in
-other ways. For example, Adze lists the members of a supertype where Tree-sitter
-names only the supertype, and it lists hidden tokens in fields.
+cardinalities as tree-sitter 0.25.10. The same holds for a grammar with nested
+supertypes: a supertype lists its direct subtypes, and a field or child list that
+names a supertype does not repeat them. Some published grammars still differ in
+other ways. Adze lists hidden tokens in fields, because its trees keep them, and
+tokens that a scanner declares but no rule uses. It does not list a supertype
+that is also in `inline`.
 
 `Language::node_types_json()` still reports the grammar's own names, because a
 decoded language does not say which children of a hidden rule have an alias.

@@ -1,0 +1,36 @@
+schema_version = "2.0"
+id = "adze.slice.876.node-type-supertypes.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0010#shared-language-schema"
+change_class = "behavior_change"
+claim_boundary = "In the node types file that a build writes, a supertype lists its direct subtypes, a field or child list that names a supertype does not repeat them, and a literal that a scanner offers too has one anonymous row."
+non_goals = ["No change to queries, typed values or parse trees. ts_compat::Language::node_types_json() keeps the full subtype closure. No change to hidden tokens in fields, scanner tokens that no rule uses, or supertypes that are also in inline."]
+return_conditions = ["Compare with Tree-sitter's file again when supertype import, scanner tokens or the subtype analysis changes."]
+owned_seams = [
+    ".allow/spec-system/slices/adze-876-node-type-supertypes-v1.toml",
+    "tablegen/src/node_types/supertypes.rs",
+]
+shared_seams = [
+    "CHANGELOG.md",
+    "docs/reference/tree-sitter-compatibility.md",
+    "tablegen/src/field_schema.rs",
+    "tablegen/src/node_types.rs",
+    "tool/tests/fixtures/node_types_supertypes/grammar.js",
+    "tool/tests/fixtures/node_types_supertypes/node-types.json",
+    "tool/tests/node_types_aliases.rs",
+]
+forbidden_seams = ["ir/src", "glr-core/src", "macro/src", "runtime/src", "tool/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#shared-language-schema"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
