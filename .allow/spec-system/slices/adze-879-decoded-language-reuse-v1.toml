@@ -4,8 +4,8 @@ generation = 1
 source_issue = "issue:879"
 design_reference = "ADZE-SPEC-0003#selected-tree-storage"
 change_class = "behavior_change"
-claim_boundary = "Decode and validate each immutable generated language once per program and share the decoded table and document language metadata between parses. Engine selection, trees, diagnostics, metadata and refusals are unchanged."
-non_goals = ["No parser engine, native ABI, per-parse GLR table preparation, public API, performance threshold or support tier change."]
+claim_boundary = "Decode and validate each immutable generated language once per program and share the decoded table, the table prepared for the GLR driver and document language metadata between parses. Engine selection, trees, diagnostics, metadata and refusals are unchanged."
+non_goals = ["No parser engine, native ABI, public API, performance threshold or support tier change."]
 return_conditions = ["Repeat the decoded language, identity and engine dispatch tests when table decoding, native identity, descriptor validation or generated entry points change."]
 owned_seams = [
     ".allow/spec-system/slices/adze-879-decoded-language-reuse-v1.toml",
@@ -18,6 +18,8 @@ shared_seams = [
     "runtime/src/document/runtime_metadata.rs",
     "runtime/src/document/tree_builder/tests/phases.rs",
     "runtime/src/generated_identity.rs",
+    "runtime/src/glr_streaming_runtime.rs",
+    "runtime/src/glr_streaming_runtime/fixed_tokens.rs",
 ]
 
 [[requirement_delta]]

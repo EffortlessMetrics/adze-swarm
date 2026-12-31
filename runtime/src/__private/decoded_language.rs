@@ -15,10 +15,13 @@ use std::sync::{OnceLock, PoisonError, RwLock};
 
 /// One language's decoded table and the engine chosen from it.
 pub(super) struct DecodedLanguage {
-    /// Without its action and GOTO cells when `dispatch` is deterministic:
-    /// that engine reads the generated tables directly, and these are by far
-    /// the largest part.
+    /// Describes the language in public symbol IDs. It has no action and GOTO
+    /// cells: these are by far the largest part, and no engine reads them here.
     pub(super) table: ParseTable,
+    /// The table that the GLR driver runs. Empty when `dispatch` is
+    /// deterministic, because that engine reads the generated tables directly.
+    #[cfg(feature = "glr")]
+    pub(super) execution: ParseTable,
     pub(super) dispatch: EngineDispatch,
     /// What documents record about the language.
     pub(super) metadata: SharedLanguageMetadata,
@@ -49,13 +52,29 @@ static VALID_DESCRIPTORS: OnceLock<RwLock<HashSet<usize>>> = OnceLock::new();
 impl DecodedLanguage {
     fn new(language: &'static TSLanguage, mut table: ParseTable) -> Self {
         let dispatch = super::choose_engine(language, &table);
-        if dispatch == EngineDispatch::DeterministicLr {
-            table.action_table = Vec::new();
-            table.goto_table = Vec::new();
-            table.external_scanner_states = Vec::new();
-        }
+        let cells = (
+            std::mem::take(&mut table.action_table),
+            std::mem::take(&mut table.goto_table),
+            std::mem::take(&mut table.external_scanner_states),
+        );
+        #[cfg(not(feature = "glr"))]
+        drop(cells);
+        #[cfg(feature = "glr")]
+        let execution = if dispatch == EngineDispatch::DeterministicLr {
+            ParseTable::default()
+        } else {
+            let mut execution = table.clone();
+            (
+                execution.action_table,
+                execution.goto_table,
+                execution.external_scanner_states,
+            ) = cells;
+            crate::glr_streaming_runtime::prepare_dispatched_table(language, execution, dispatch)
+        };
         Self {
             table,
+            #[cfg(feature = "glr")]
+            execution,
             dispatch,
             metadata: SharedLanguageMetadata::default(),
         }
@@ -195,6 +214,37 @@ mod tests {
         assert_eq!(kept.table.start_symbol, fresh.start_symbol);
         assert_eq!(kept.table.symbol_to_index, fresh.symbol_to_index);
         assert_eq!(kept.table.field_names, fresh.field_names);
+    }
+
+    #[cfg(feature = "glr")]
+    #[test]
+    fn test_conflicted_language_keeps_one_prepared_table() {
+        use adze_glr_core::Action;
+
+        let mut language = *eof_unwind_language();
+        let mode = crate::pure_parser::TSLexState {
+            lex_state: 0,
+            external_lex_state: 0,
+        };
+        let modes = vec![mode; language.state_count as usize];
+        language.lex_modes = modes.leak().as_ptr();
+        let language = copy_of(&language);
+        assert!(for_language(language).execution.action_table.is_empty());
+        let mut fresh = crate::decoder::decode_parse_table(language);
+        let cell = fresh
+            .action_table
+            .iter_mut()
+            .flatten()
+            .find(|cell| matches!(cell[..], [Action::Shift(_)]))
+            .unwrap();
+        cell.push(Action::Reduce(adze_ir::RuleId(0)));
+
+        let kept = DecodedLanguage::new(language, fresh.clone());
+        assert_eq!(kept.dispatch, EngineDispatch::StreamingGlr);
+        assert!(kept.table.action_table.is_empty());
+        assert!(kept.table.goto_table.is_empty());
+        let prepared = crate::glr_streaming_runtime::prepare_streaming_parse_table(language, fresh);
+        assert_eq!(format!("{:?}", kept.execution), format!("{prepared:?}"));
     }
 
     #[test]

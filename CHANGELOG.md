@@ -24,6 +24,9 @@ Changes for the release after 0.10.0.
 - `adze doctor` names the project's versions of `adze` and `adze-tool` when
   they differ from the CLI's version. It used to point at the lockfile, which
   could be correct. The check stays incomplete, with exit code 2 (#1131).
+- With `glr`, an ambiguous grammar's parse table is prepared once per program
+  instead of on every parse. A small Go file parses in well under a millisecond
+  instead of about 50 on the same machine (#879).
 
 ### Fixed
 
