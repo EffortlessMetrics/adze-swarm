@@ -24,7 +24,19 @@ pub(crate) fn ensure_tree_sitter_cli_if_required() {
 // of an enum can become the same childless node. Keep a named alias on
 // the selected token. The pure Rust builder already has token identity.
 pub(super) fn grammars(root_file: &std::path::Path) -> crate::ToolResult<Vec<Value>> {
-    let file = crate::load_grammar_file(root_file, |_, _| {})?;
+    let file = crate::load_grammar_file(root_file, |_, _| {}).inspect_err(|error| {
+        // The caller reports the cause. Show its place here.
+        if let crate::ToolError::SynError { syn_error } = error
+            && let Ok(source) = std::fs::read_to_string(root_file)
+        {
+            let (message, excerpt) =
+                crate::source_excerpt::explain_syntax_error(&source, syn_error);
+            eprintln!("{}:{message}", root_file.display());
+            if let Some(excerpt) = excerpt {
+                eprintln!("{excerpt}");
+            }
+        }
+    })?;
     crate::grammar_values(&file.output().items, Some(root_file))
         .map_err(|error| {
             // The caller reports the cause. Show its place here.

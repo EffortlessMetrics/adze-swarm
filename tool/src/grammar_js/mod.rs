@@ -287,7 +287,7 @@ impl GrammarJs {
         if let Some(word) = &self.word
             && !self.rules.contains_key(word)
         {
-            bail!("Word token '{}' not found in rules", word);
+            return Err(converter::WordError::Missing(word.clone()).into());
         }
 
         // Check inline rules exist

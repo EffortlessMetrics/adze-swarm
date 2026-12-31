@@ -84,6 +84,15 @@ pub struct FieldSpaceExhausted {
 #[error("external symbol '{0}' conflicts with an existing declaration")]
 pub(crate) struct ExternalConflict(pub(crate) String);
 
+/// The word rule cannot be used.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum WordError {
+    #[error("Word token '{0}' not found in rules")]
+    Missing(String),
+    #[error("word rule '{0}' must bind one terminal. Point word directly at the lexical rule")]
+    NotTerminal(String),
+}
+
 /// Converts a Grammar.js structure to Adze IR
 pub struct GrammarJsConverter {
     grammar_js: GrammarJs,
@@ -471,11 +480,10 @@ impl GrammarJsConverter {
 
         // The generated lexer needs a single actual word terminal. A
         // syntax alias or multi-arm declaration has no unique unit binding.
-        if let (Some(name), Some(id)) = (&self.grammar_js.word, grammar.word_token) {
-            anyhow::ensure!(
-                Self::unit_terminal(grammar, id).is_some(),
-                "word rule '{name}' must bind one terminal. Point word directly at the lexical rule"
-            );
+        if let (Some(name), Some(id)) = (&self.grammar_js.word, grammar.word_token)
+            && Self::unit_terminal(grammar, id).is_none()
+        {
+            return Err(WordError::NotTerminal(name.clone()).into());
         }
         for (wrapper_name, token_key) in &self.grammar_js.wrapper_token_relations {
             let wrapper_id = self
