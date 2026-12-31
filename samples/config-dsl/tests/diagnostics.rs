@@ -287,6 +287,32 @@ fn a_long_single_conversion_or_eof_error_keeps_its_cause_and_range() {
 }
 
 #[test]
+fn unfinished_input_shows_the_last_setting_above_the_empty_line() {
+    for newline in ["\n", "\r\n", "\r\n\r\n"] {
+        let source = format!("retries=3;{newline}targets=[api]{newline}");
+        let stderr = reject(&source);
+        let mut lines = stderr.lines();
+        let heading = lines.next().expect("heading");
+        assert!(
+            heading.starts_with("unexpected end of input, expected one of: ;")
+                && heading.ends_with(&format!("(bytes {0}..{0})", source.len())),
+            "{stderr}"
+        );
+        assert_eq!(lines.collect::<Vec<_>>(), ["targets=[api]", "", "^"]);
+    }
+    // The last setting is bounded and escaped like any other excerpt.
+    let long = format!("retries=3;targets=[{}]\n", "a".repeat(2048));
+    let stderr = reject(&long);
+    assert!(stderr.len() < 600, "{} bytes on stderr", stderr.len());
+    assert!(stderr.contains("aaa]\n\n^"), "{stderr}");
+    let stderr = reject("retries=3;targets=[api] # \u{202e}\n");
+    assert!(
+        stderr.contains("# \\u{202e}\n\n^") && !stderr.contains('\u{202e}'),
+        "{stderr:?}"
+    );
+}
+
+#[test]
 fn wide_and_combining_characters_align_with_the_following_setting() {
     for part in ["日", "🤔", "日\u{301}"] {
         for count in [8, 256] {

@@ -435,6 +435,23 @@ impl<'ast> syn::visit::Visit<'ast> for MissingModule<'ast> {
     }
 }
 
+// Loading fails only for the root file. An unreadable or invalid child module
+// is left for the Rust compiler. Name the file and position like other errors.
+#[cfg(feature = "pure_rust_parsers")]
+fn with_root_position(root_file: &Path, error: crate::ToolError) -> crate::ToolError {
+    let crate::ToolError::SynError { syn_error } = &error else {
+        return error;
+    };
+    let start = syn_error.span().start();
+    let message = format!(
+        "{}:{}:{}: {syn_error}",
+        root_file.display(),
+        start.line,
+        start.column + 1
+    );
+    syn::Error::new(syn_error.span(), message).into()
+}
+
 #[cfg(feature = "pure_rust_parsers")]
 pub(crate) fn build_parser_for_crate_with_inputs(
     root_file: &Path,
@@ -445,9 +462,12 @@ pub(crate) fn build_parser_for_crate_with_inputs(
 ) -> Result<Vec<BuildResult>> {
     let traced = crate::load_grammar_file_with_inputs(root_file);
     on_inputs(&traced.inputs)?;
+    let file = traced
+        .file
+        .map_err(|error| with_root_position(root_file, error))?;
     build_crate_grammars(
         root_file,
-        &traced.file?,
+        &file,
         Some(root_file),
         options,
         scanner,

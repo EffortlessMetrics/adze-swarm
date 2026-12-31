@@ -40,6 +40,10 @@ pub mod cli;
 #[doc(hidden)]
 pub mod scanner_build;
 
+/// Source lines for grammar errors, shared with the `adze` command.
+#[doc(hidden)]
+pub mod source_excerpt;
+
 /// Error types for the build tool.
 pub mod error;
 /// Re-exported error types.

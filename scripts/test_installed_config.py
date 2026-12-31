@@ -186,7 +186,7 @@ class ConfigExampleTests(unittest.TestCase):
 
     def test_typed_failure_is_one_exact_overflow_without_a_value(self):
         verify = proof["check_typed"]
-        error = (b"leaf conversion failed: number too large to fit in target type at 1:11 (bytes 10..15)\n"
+        error = (b"leaf conversion failed: number too large for `u16` (0 to 65535) at 1:11 (bytes 10..15)\n"
                  b"retries = 65536;\n          ^^^^^\n")
         valid = b"retries=3\ntargets=api,worker\ntimeout_seconds=30\n"
         for eol in [b"\n", b"\r\n"]:

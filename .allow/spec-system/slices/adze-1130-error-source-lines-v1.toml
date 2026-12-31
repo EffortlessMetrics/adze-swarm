@@ -1,0 +1,50 @@
+schema_version = "2.0"
+id = "adze.slice.1130.error-source-lines.v1"
+generation = 1
+source_issue = "issue:1130"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "A located grammar error from adze check, adze build or a build script that generates the Rust parser is followed by its source line and a marker. Unfinished input that ends in a line break shows the last text above the insertion line. An integer that overflows the type of its leaf names the type and its limits."
+non_goals = ["No change to error positions, byte ranges, error types or which input is accepted.", "No source line for an error without a position, and no frozen wording."]
+return_conditions = ["Recheck when the located grammar message or the runtime excerpt changes."]
+owned_seams = ["tool/src/source_excerpt.rs"]
+shared_seams = [
+    "tool/src/lib.rs",
+    "tool/src/build_parsers/pure_rust.rs",
+    "tool/tests/build_script_error_diagnostic.rs",
+    "tool/tests/fixtures/native_dense_actions/alternatives.rs",
+    "policy/release-api.toml",
+    "docs/status/api-snapshot/release-index.json",
+    "cli/src/grammar_source.rs",
+    "cli/tests/leaf_diagnostics.rs",
+    "runtime/src/diagnostic_format.rs",
+    "runtime/src/lib.rs",
+    "runtime/tests/engine_convergence_dispatch.rs",
+    "runtime/tests/error_display_tests.rs",
+    "runtime/tests/fallible_transforms.rs",
+    "samples/config-dsl/src/diagnostics.rs",
+    "samples/config-dsl/tests/diagnostics.rs",
+    "scripts/check-cookbook.py",
+    "scripts/fixtures/package-starter/config.py",
+    "scripts/test_installed_config.py",
+    "docs/reference/diagnostics-and-recovery.md",
+    "CHANGELOG.md",
+]
+forbidden_seams = ["tablegen/src", "glr-core/src", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0005#invalid-input-diagnostics"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

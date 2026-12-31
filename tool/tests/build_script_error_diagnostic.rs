@@ -98,6 +98,25 @@ adze-tool = {{ path = {:?} }}
         "expected the cause exactly once; stderr:\n{stderr}"
     );
 
+    // The line of the declaration follows the cause, with a marker.
+    assert!(
+        stderr.contains("4 |     pub struct Root {}\n    | "),
+        "missing source line; stderr:\n{stderr}"
+    );
+
+    // A file that is not valid Rust has a position and a source line too.
+    let valid = std::fs::read_to_string(&grammar)?;
+    std::fs::write(&grammar, valid.replace("struct Root {}", "struct Root {"))?;
+    let output = run(true)?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success()
+            && stderr.contains(&format!("{}:2:13: ", grammar.display()))
+            && stderr.contains("2 | mod grammar {\n    |             ^"),
+        "missing root syntax position; stderr:\n{stderr}"
+    );
+    std::fs::write(&grammar, valid)?;
+
     // The documented entry uses Cargo's Result termination. An Err from
     // generation must reach it without a panic or a successful fallback.
     std::fs::write(

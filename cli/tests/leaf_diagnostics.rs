@@ -626,5 +626,11 @@ fn test_check_refuses_declarations_that_the_grammar_macro_refuses() {
             );
         }
         assert_eq!(stderr.matches(reason).count(), 1, "{stderr}");
+        // The declaration's line follows, with a marker below its column.
+        let marker = format!("\n  | {}^", " ".repeat(column - 1));
+        assert!(
+            stderr.contains("\n4 | ") && stderr.contains(&marker),
+            "missing source line for {marked}: {stderr}"
+        );
     }
 }

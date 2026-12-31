@@ -754,7 +754,10 @@ impl<L> Extract<L> for WithTryLeaf<L> {
     ) -> Result<L, crate::errors::ParseError> {
         let (text, start, end) = checked_leaf(node, source, last_idx)?;
         match leaf_fn {
-            Some(f) => f(text).map_err(|message| conversion_error(message, start, end)),
+            Some(f) => f(text).map_err(|message| {
+                let message = integer_range_message::<L>(text, &message).unwrap_or(message);
+                conversion_error(message, start, end)
+            }),
             None => Err(conversion_error(
                 "no try_transform function provided for type that requires one".to_string(),
                 start,
@@ -762,6 +765,41 @@ impl<L> Extract<L> for WithTryLeaf<L> {
             )),
         }
     }
+}
+
+/// Name the integer type and its limits when a number is outside them.
+///
+/// The standard message says only that the number doesn't fit "in target type".
+/// The leaf's text must itself overflow the output type, so the new message is
+/// true for any converter. One that reads a narrower type first keeps its
+/// message for a number that would fit the leaf's own type. A converter that
+/// adds its own text always keeps it.
+fn integer_range_message<L>(text: &str, message: &str) -> Option<String> {
+    fn describe<T>(text: &str, message: &str, min: T, max: T) -> Option<String>
+    where
+        T: std::str::FromStr<Err = std::num::ParseIntError> + std::fmt::Display,
+    {
+        use std::num::IntErrorKind::{NegOverflow, PosOverflow};
+        let error = text.parse::<T>().err()?;
+        let size = match error.kind() {
+            PosOverflow => "large",
+            NegOverflow => "small",
+            _ => return None,
+        };
+        (error.to_string() == message).then(|| {
+            let name = std::any::type_name::<T>();
+            format!("number too {size} for `{name}` ({min} to {max})")
+        })
+    }
+    macro_rules! integers {
+        ($($name:ident)*) => {
+            match std::any::type_name::<L>() {
+                $(stringify!($name) => describe(text, message, $name::MIN, $name::MAX),)*
+                _ => None,
+            }
+        };
+    }
+    integers!(u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize)
 }
 
 /// Read the same token bytes for all checked leaf adapters. Absence has
