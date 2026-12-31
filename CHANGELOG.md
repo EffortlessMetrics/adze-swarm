@@ -89,6 +89,12 @@ Changes for the release after 0.10.0.
   longer tries equal stacks twice, and naming the unusable text for its
   message is done once. A 47 KB file in an imported SQL grammar that refuses most
   of it took 38 seconds and now takes about 2 on the same machine (#875).
+- Damaged text parses in about half the time in large grammars, and generated
+  lexers do less work for valid text too. A lexer only tries the tokens that can
+  begin with the next byte, and the list of expected tokens takes less time. The
+  slowest rejected files of an imported SQL and an imported Fortran grammar, of
+  20 to 165 KB, took up to 1 second in an optimized build and now take up to
+  half a second. Trees and errors are unchanged (#875).
 - `adze doctor` names the project's versions of `adze` and `adze-tool` when
   they differ from the CLI's version. It used to point at the lockfile, which
   could be correct. The check stays incomplete, with exit code 2 (#1131).

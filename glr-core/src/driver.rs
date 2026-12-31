@@ -708,26 +708,26 @@ impl<'t> Driver<'t> {
     /// Require a real action on at least one stack top. Automatic extras
     /// alone would mislead diagnostics. A required shift is still expected.
     fn expected_terminals_for_tops(&self, tops: &[StateId]) -> Vec<SymbolId> {
-        let mut expected = Vec::new();
-        // Symbol ids can be sparse in hand-built tables, so visit the
-        // mapped symbols rather than assuming dense `0..symbol_count`.
-        let mut symbols: Vec<SymbolId> = self.tables.symbol_to_index.keys().copied().collect();
-        symbols.sort_unstable();
-        for sym in symbols {
-            if sym == ERROR_SYMBOL || self.tables.nonterminal_to_index.contains_key(&sym) {
-                continue;
-            }
-            let actionable = tops.iter().any(|top| {
-                self.tables
-                    .actions(*top, sym)
-                    .iter()
-                    .any(|action| self.expects_lookahead(*top, sym, action))
-            });
-            if actionable {
-                expected.push(sym);
-            }
-        }
-        expected
+        // Symbol ids can be sparse in hand-built tables, so visit the mapped
+        // symbols, which are in order. Most of them have no action, so look
+        // there first: this runs at every mistake, for each column.
+        let rows: Vec<_> = tops
+            .iter()
+            .filter_map(|top| Some((*top, self.tables.action_table.get(usize::from(top.0))?)))
+            .collect();
+        let columns = self.tables.symbol_to_index.iter();
+        columns
+            .filter(|&(&sym, &column)| {
+                rows.iter().any(|(top, row)| {
+                    row.get(column)
+                        .into_iter()
+                        .flatten()
+                        .any(|action| self.expects_lookahead(*top, sym, action))
+                }) && sym != ERROR_SYMBOL
+                    && !self.tables.nonterminal_to_index.contains_key(&sym)
+            })
+            .map(|(sym, _)| *sym)
+            .collect()
     }
 
     /// The terminals that some live stack can shift or accept at `pos`.
