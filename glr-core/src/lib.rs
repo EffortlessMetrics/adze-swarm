@@ -74,8 +74,8 @@ pub use automaton::build_lr1_automaton;
 // Adze's own build steps use these to import a grammar.js file.
 #[doc(hidden)]
 pub use automaton::{
-    Level, LexicalInterference, ProductionPrecedence, RankedEntry, StepPrecedences,
-    build_imported_automaton, build_lr1_automaton_with_steps,
+    ImportedAutomaton, Level, LexicalInterference, ProductionPrecedence, RankedEntry,
+    StepPrecedences, build_imported_automaton, build_lr1_automaton_with_steps,
 };
 
 // Re-export key types from adze-ir for API consumers
@@ -355,7 +355,7 @@ pub fn build_lex_modes_from_usable_lookahead(
     action_table: &[Vec<Vec<Action>>],
     external_scanner_states: &[Vec<bool>],
 ) -> Vec<LexMode> {
-    crate::automaton::lex_modes::build_lex_modes(action_table, external_scanner_states)
+    crate::automaton::lex_modes::build_lex_modes(action_table, external_scanner_states, &[])
 }
 
 /// Error types for GLR processing

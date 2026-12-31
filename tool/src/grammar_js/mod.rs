@@ -460,11 +460,16 @@ fn check_roles(document: &Value) -> Result<()> {
 /// they fit the integer level of [`Rule::Prec`].
 pub(crate) const NAMED_LEVELS: i32 = 1 << 20;
 
+/// The same for the `reserved` sets, which are no levels. A `prec` from here on
+/// names the set for the words inside it.
+pub(crate) const RESERVED_SETS: i32 = 1 << 21;
+
 /// The `precedences` lists of a grammar, from tightest to loosest.
 #[derive(Debug, Default)]
 pub(crate) struct NamedPrecedences {
     names: IndexSet<String>,
     lists: Vec<Vec<NamedEntry>>,
+    reserved: IndexMap<String, Vec<Rule>>,
 }
 
 #[derive(Debug)]
@@ -494,7 +499,26 @@ impl NamedPrecedences {
             }
             result.lists.push(entries);
         }
+        let sets = document.get("reserved").and_then(Value::as_object);
+        for (name, words) in sets.into_iter().flatten() {
+            let words = words
+                .as_array()
+                .context("a `reserved` set must be an array")?;
+            let words = words.iter().map(|word| {
+                let mut word = word.clone();
+                simplify(&mut word, &result)?;
+                json_converter::parse_rule(&word)
+            });
+            let words = words.collect::<Result<_>>();
+            let words = words.with_context(|| format!("in the `reserved` set '{name}'"))?;
+            result.reserved.insert(name.clone(), words);
+        }
         Ok(result)
+    }
+
+    /// The words of each `reserved` set.
+    pub(crate) fn reserved(&self) -> impl Iterator<Item = &[Rule]> {
+        self.reserved.values().map(Vec::as_slice)
     }
 
     pub(crate) fn lists(&self) -> &[Vec<NamedEntry>] {
@@ -568,10 +592,17 @@ fn visit_levels(value: &mut Value, in_token: bool, inside: bool, visit: &mut imp
 }
 
 fn simplify(rule: &mut Value, ranks: &NamedPrecedences) -> Result<()> {
-    // A reserved word set only limits which keywords become identifiers.
-    while rule.get("type").and_then(Value::as_str) == Some("RESERVED") {
+    if rule.get("type").and_then(Value::as_str) == Some("RESERVED") {
+        let name = rule.get("context_name").and_then(Value::as_str);
+        let name = name.context("a reserved rule without the name of a set")?;
+        let set = ranks.reserved.get_index_of(name);
+        let set = set.with_context(|| format!("no such `reserved` set: '{name}'"))?;
+        let value = RESERVED_SETS + i32::try_from(set)?;
         let content = rule.get_mut("content").context("empty reserved rule")?;
-        *rule = content.take();
+        simplify(content, ranks)?;
+        let content = content.take();
+        *rule = serde_json::json!({ "type": "PREC", "value": value, "content": content });
+        return Ok(());
     }
     let kind = rule.get("type").and_then(Value::as_str).unwrap_or_default();
     if kind == "PATTERN" {

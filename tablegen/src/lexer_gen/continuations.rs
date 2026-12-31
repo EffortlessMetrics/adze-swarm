@@ -45,7 +45,8 @@ pub fn invalid_continuations(
     pairs.iter().filter(harmless).copied().collect()
 }
 
-/// The first bytes of what can come right after each token.
+/// The first bytes of what can come right after each token. White space belongs
+/// to the token behind it, unless that one is immediate.
 fn next_bytes(
     grammar: &Grammar,
     automata: &HashMap<SymbolId, DfaPattern>,
@@ -62,11 +63,13 @@ fn next_bytes(
         }
     }
     let separates =
-        |id: &SymbolId| grammar.lexical_metadata_for(*id).lexical_priority == SEPARATOR_PRIORITY;
-    let extras: Vec<_> = grammar.extras.iter().filter(|id| !separates(id)).collect();
+        |id: &&SymbolId| grammar.lexical_metadata_for(**id).lexical_priority == SEPARATOR_PRIORITY;
+    let (separators, extras): (Vec<_>, Vec<_>) = grammar.extras.iter().partition(separates);
     let begins = |id: &SymbolId, bytes: &mut Bytes| {
-        if let Some(dfa) = automata.get(id) {
-            for (byte, known) in (0..=u8::MAX).zip(bytes) {
+        let immediate = grammar.lexical_metadata_for(*id).immediate;
+        let before = separators.iter().copied().filter(|_| !immediate);
+        for dfa in before.chain([id]).filter_map(|id| automata.get(id)) {
+            for (byte, known) in (0..=u8::MAX).zip(bytes.iter_mut()) {
                 *known |= !DfaPattern::is_dead(dfa.next(dfa.start(), byte));
             }
         }

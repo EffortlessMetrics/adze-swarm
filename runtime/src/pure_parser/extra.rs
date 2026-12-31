@@ -126,7 +126,12 @@ impl Parser {
                 && target == Some(state)
                 && self.extra_start(language, token.symbol).is_some()
                 && self.shifts_token(language, state);
-            let ends = !given && !nested && target.is_none_or(|target| target == state);
+            // White space behind a call in an interpolation ends nothing.
+            let ends = !given
+                && !nested
+                && target.is_none_or(|target| target == state)
+                && matches!(action, Action::Accept | Action::Reduce(_))
+                && self.completes_extra(language, *begins.last()?);
             if ends && matches!(action, Action::Accept) {
                 self.invalid_lexer_result = None;
                 let top = self.stack.pop()?;
@@ -210,6 +215,35 @@ impl Parser {
                 });
             }
         }
+    }
+
+    /// Whether the extra that begins at the stack entry `begin` is complete if
+    /// no more of it follows.
+    fn completes_extra(&self, language: &TSLanguage, begin: usize) -> bool {
+        let entries = self.stack.get(begin..).unwrap_or_default();
+        let mut states: Vec<_> = entries.iter().map(|entry| entry.state).collect();
+        // Rules without parts could go on forever.
+        let mut progress = ProgressBudget::new(states.len());
+        while progress.admit_iteration(0, states.len()).is_ok() {
+            let Some(&state) = states.last() else {
+                return false;
+            };
+            let rule = match self.get_action(language, state, language.eof_symbol) {
+                Action::Accept => return true,
+                Action::Reduce(rule) => rule,
+                _ => return false,
+            };
+            let Some((symbol, length)) = self.rule_shape(language, rule) else {
+                return false;
+            };
+            states.truncate(states.len().saturating_sub(length));
+            let below = states.last();
+            let Some(next) = below.and_then(|&below| self.get_goto(language, below, symbol)) else {
+                return false;
+            };
+            states.push(next);
+        }
+        false
     }
 
     /// Whether `state` has another token to read before its rule ends.

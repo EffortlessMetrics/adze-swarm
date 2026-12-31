@@ -8,7 +8,7 @@
 //! instead add decisions, and so conflicts, that the author never declared.
 
 use super::converter::{FieldSpaceExhausted, imported_token};
-use super::{GrammarJs, NAMED_LEVELS, NamedEntry, NamedPrecedences, Rule as JsRule};
+use super::{GrammarJs, NAMED_LEVELS, NamedEntry, NamedPrecedences, RESERVED_SETS, Rule as JsRule};
 use adze_glr_core::{Level, ProductionPrecedence, RankedEntry, StepPrecedences};
 use adze_ir::{
     AliasSequence, Associativity, ConflictDeclaration, ConflictResolution, ExternalToken, FieldId,
@@ -48,6 +48,8 @@ struct Step {
     alias: Option<Alias>,
     precedence: Option<i32>,
     associativity: Option<Associativity>,
+    /// The `reserved` set for a word in this place.
+    reserved: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -70,6 +72,7 @@ struct Annotations {
     alias: Option<Alias>,
     fields: Vec<FieldId>,
     dynamic: i32,
+    reserved: usize,
 }
 
 /// Flat productions with the precedence of each step.
@@ -127,6 +130,7 @@ impl std::hash::Hash for Step {
         self.fields.hash(state);
         self.alias.hash(state);
         self.precedence.hash(state);
+        self.reserved.hash(state);
     }
 }
 
@@ -185,6 +189,11 @@ pub(crate) fn lower(source: &GrammarJs, ranks: &NamedPrecedences) -> Result<Flat
                 .collect()
         })
         .collect();
+    for words in ranks.reserved() {
+        let set = words.iter().map(|word| lowering.reserved_word(word));
+        let set = set.collect::<Result<_>>()?;
+        lowering.steps.reserved.push(set);
+    }
     Ok(FlatGrammar {
         interrupted: lowering.interrupted(),
         openings: lowering.openings,
@@ -586,6 +595,7 @@ impl Lowering<'_> {
                 alias: None,
                 precedence: None,
                 associativity: None,
+                reserved: 0,
             };
             longer.steps.insert(0, first);
             productions.push(element);
@@ -643,6 +653,12 @@ impl Lowering<'_> {
                 })?;
             self.rule_count += 1;
             self.steps.productions.insert(production_id, declared);
+            for (position, step) in steps.iter().enumerate() {
+                if step.reserved != 0 {
+                    let place = (production_id, position);
+                    self.steps.reserved_steps.insert(place, step.reserved);
+                }
+            }
             if steps.iter().any(|step| step.alias.is_some()) {
                 let aliases: Vec<_> = steps
                     .iter()
@@ -706,6 +722,11 @@ impl Lowering<'_> {
         inlined: usize,
     ) -> Result<Vec<Production>> {
         self.charge(1, owner)?;
+        if let Some((set, content)) = reserved_set(rule) {
+            let mut inner = context.clone();
+            inner.reserved = set;
+            return self.flatten(content, &inner, at_end, owner, inlined);
+        }
         match rule {
             JsRule::Blank => Ok(vec![Production::default()]),
             JsRule::Choice { members } => {
@@ -922,6 +943,7 @@ impl Lowering<'_> {
                 _ => None,
             };
             rule = match rule {
+                _ if reserved_set(rule).is_some() => break,
                 JsRule::Prec { value, content }
                 | JsRule::PrecLeft { value, content }
                 | JsRule::PrecRight { value, content } => {
@@ -955,6 +977,18 @@ impl Lowering<'_> {
         }
         found.dynamic = dynamic.unwrap_or(0);
         Ok((found, rule))
+    }
+
+    /// The token of a word in a `reserved` set.
+    fn reserved_word(&self, word: &JsRule) -> Result<SymbolId> {
+        let known = match word {
+            JsRule::Symbol { name } => {
+                (self.lexical.get(name)).or_else(|| self.externals.get(name))
+            }
+            word => self.tokens.get(&token_key(word)?),
+        };
+        let name = || format!("reserved word {word:?} must be a token of the grammar");
+        known.copied().with_context(name)
     }
 
     fn free_name(&self, base: &str) -> Result<String> {
@@ -1107,6 +1141,7 @@ impl Lowering<'_> {
                 alias: None,
                 precedence: None,
                 associativity: None,
+                reserved: 0,
             };
             let production = Production {
                 steps: vec![step],
@@ -1389,6 +1424,15 @@ fn is_never(rule: &JsRule) -> bool {
     matches!(rule, JsRule::Choice { members } if members.is_empty())
 }
 
+/// The number of the set that `reserved(name, rule)` names, and the rule.
+fn reserved_set(rule: &JsRule) -> Option<(usize, &JsRule)> {
+    let JsRule::Prec { value, content } = rule else {
+        return None;
+    };
+    let set = value.checked_sub(RESERVED_SETS)?;
+    Some((usize::try_from(set).ok()?, content))
+}
+
 fn check_productions(count: usize, owner: &str) -> Result<()> {
     ensure!(
         count <= MAX_PRODUCTIONS,
@@ -1405,6 +1449,7 @@ fn single(symbol: Symbol, context: &Annotations) -> Production {
             alias: context.alias.clone(),
             precedence: context.precedence,
             associativity: context.associativity,
+            reserved: context.reserved,
         }],
         dynamic_precedence: 0,
     }
@@ -1508,6 +1553,33 @@ mod tests {
         let externals = flat.grammar.externals.iter();
         let found: Vec<_> = externals.map(|token| internal(&token.symbol_id)).collect();
         assert_eq!(found, [true, true, false]);
+    }
+
+    #[test]
+    fn test_a_reserved_set_needs_a_name_and_tokens() {
+        let import = |sets: &str, name: &str| {
+            let source = format!(
+                "module.exports = grammar({{ name: 't', word: $ => $.w, reserved: {{ {sets} }},
+                    rules: {{ a: $ => seq('if', reserved('{name}', $.w)), w: _ => /[a-z]+/ }} }});"
+            );
+            let flat = import_grammar_json(evaluate_grammar_js(&source)?)?;
+            anyhow::Ok(flat.steps)
+        };
+        let steps = import("all: _ => ['if'], none: _ => []", "none").unwrap();
+        let sizes: Vec<_> = steps.reserved.iter().map(|set| set.len()).collect();
+        assert_eq!(sizes, [1, 0]);
+        assert_eq!(steps.reserved_steps.into_values().collect::<Vec<_>>(), [1]);
+        let error = |sets, name| format!("{:#}", import(sets, name).unwrap_err());
+        let unknown = error("all: _ => ['if']", "other");
+        assert!(
+            unknown.contains("no such `reserved` set: 'other'"),
+            "{unknown}"
+        );
+        let unused = error("all: _ => ['else']", "all");
+        assert!(
+            unused.contains("must be a token of the grammar"),
+            "{unused}"
+        );
     }
 
     #[test]

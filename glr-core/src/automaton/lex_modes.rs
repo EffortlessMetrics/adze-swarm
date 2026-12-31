@@ -1,14 +1,17 @@
 use crate::{Action, LexMode};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Assign one internal mode per usable-lookahead signature, matching lexing.
+/// `reserved` has the columns that a state reads without a use for them.
 pub(crate) fn build_lex_modes(
     action_table: &[Vec<Vec<Action>>],
     external_scanner_states: &[Vec<bool>],
+    reserved: &[BTreeSet<usize>],
 ) -> Vec<LexMode> {
     build_lex_modes_matching(
         action_table,
         external_scanner_states,
+        reserved,
         Action::uses_lookahead,
     )
 }
@@ -18,7 +21,7 @@ pub(crate) fn build_shift_lex_modes(
     action_table: &[Vec<Vec<Action>>],
     external_scanner_states: &[Vec<bool>],
 ) -> Vec<LexMode> {
-    build_lex_modes_matching(action_table, external_scanner_states, |action| {
+    build_lex_modes_matching(action_table, external_scanner_states, &[], |action| {
         matches!(action, Action::Shift(_))
     })
 }
@@ -26,6 +29,7 @@ pub(crate) fn build_shift_lex_modes(
 fn build_lex_modes_matching(
     action_table: &[Vec<Vec<Action>>],
     external_scanner_states: &[Vec<bool>],
+    reserved: &[BTreeSet<usize>],
     eligible: impl Fn(&Action) -> bool,
 ) -> Vec<LexMode> {
     // A mask has one bit per scanner slot. A grammar with more slots gets a
@@ -42,13 +46,17 @@ fn build_lex_modes_matching(
     action_table
         .iter()
         .zip(external_scanner_states.iter())
-        .map(|(row, ext_states)| {
+        .enumerate()
+        .map(|(state, (row, ext_states))| {
             let mut lookahead = row
                 .iter()
                 .enumerate()
                 .filter_map(|(idx, cell)| cell.iter().any(&eligible).then_some(idx as u16))
                 .collect::<Vec<_>>();
+            let reserved = reserved.get(state).into_iter().flatten();
+            lookahead.extend(reserved.map(|column| *column as u16));
             lookahead.sort_unstable();
+            lookahead.dedup();
 
             let lex_state = *signature_to_lex_state.entry(lookahead).or_insert_with(|| {
                 let id = next_lex_state;
@@ -97,7 +105,7 @@ mod tests {
         ];
         let external_scanner_states = vec![vec![false; 0]; 3];
 
-        let modes = build_lex_modes(&action_table, &external_scanner_states);
+        let modes = build_lex_modes(&action_table, &external_scanner_states, &[]);
         assert_eq!(modes.len(), 3);
         assert_eq!(modes[0].lex_state, 0);
         assert_eq!(modes[1].lex_state, 1);
@@ -109,7 +117,7 @@ mod tests {
         let action_table = vec![vec![vec![]]];
         let external_scanner_states = vec![vec![true, false, true]];
 
-        let modes = build_lex_modes(&action_table, &external_scanner_states);
+        let modes = build_lex_modes(&action_table, &external_scanner_states, &[]);
         assert_eq!(modes[0].external_lex_state, 0b101);
     }
 
@@ -152,7 +160,7 @@ mod tests {
                 shift,
             ],
         ];
-        let modes = build_lex_modes(&rows, &vec![vec![]; rows.len()]);
+        let modes = build_lex_modes(&rows, &vec![vec![]; rows.len()], &[]);
         assert_ne!(modes[0].lex_state, modes[1].lex_state);
         for state in [2, 3, 7] {
             assert_eq!(modes[state].lex_state, modes[1].lex_state);

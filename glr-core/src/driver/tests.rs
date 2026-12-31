@@ -636,3 +636,53 @@ fn expected_terminals_fit_the_whole_stack() {
         assert_eq!(names, expected, "{input:?}");
     }
 }
+
+// Tree-sitter joins states, so a state can read a keyword that only other
+// places allow. Once the rule before it ends, the text is a word again.
+#[test]
+fn a_keyword_without_use_after_a_reduction_is_read_again() {
+    let mut grammar = GrammarBuilder::new("words")
+        .token("a", "a")
+        .token("word", "w")
+        .token("key", "k")
+        .rule("S", vec!["X", "word"])
+        .rule("S", vec!["key"])
+        .rule("X", vec!["a"])
+        .start("S")
+        .build();
+    let sets = FirstFollowSets::compute_normalized(&mut grammar).unwrap();
+    let mut table = build_lr1_automaton(&grammar, &sets).unwrap();
+    let id = |name: &str| grammar.find_symbol_by_name(name).unwrap();
+    let (word, key) = (
+        table.symbol_to_index[&id("word")],
+        table.symbol_to_index[&id("key")],
+    );
+    for state in 0..table.state_count {
+        let ends = table.action_table[state][word].clone();
+        if ends
+            .iter()
+            .any(|action| matches!(action, Action::Reduce(_)))
+        {
+            table.action_table[state][key] = ends;
+        } else if !ends.is_empty() {
+            table.lex_modes[state].lex_state = 99;
+        }
+    }
+    let lexer = |source: &str, at: usize, mode: crate::LexMode| {
+        let kind = match source.as_bytes().get(at)? {
+            b'a' => id("a"),
+            _ if mode.lex_state == 99 => id("word"),
+            _ => id("key"),
+        };
+        Some(crate::ts_lexer::NextToken {
+            kind: u32::from(kind.0),
+            start: at as u32,
+            end: at as u32 + 1,
+        })
+    };
+    type NoScanner = fn(&str, usize, &[bool], crate::LexMode) -> Option<crate::ts_lexer::NextToken>;
+    let mut driver = Driver::new(&table);
+    driver.read_tokens_per_stack();
+    let parsed = driver.parse_streaming("ak", lexer, None::<NoScanner>);
+    assert!(parsed.is_ok(), "{:?}", parsed.err());
+}

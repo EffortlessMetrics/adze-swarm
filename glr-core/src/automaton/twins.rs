@@ -35,6 +35,7 @@ struct Shape<'a> {
     /// runtime, because the automaton has joined such items.
     inherits: bool,
     rest: &'a [Symbol],
+    reserved: Vec<(usize, usize)>,
 }
 
 /// Hidden rules whose fields end up on the node around them.
@@ -119,6 +120,7 @@ impl ItemShapes {
                     read,
                     inherits: inherits(&named, rule, skip..position),
                     rest: rule.rhs.get(position..).unwrap_or_default(),
+                    reserved: precedences.sets_from(rule.production_id, position),
                 };
                 counted.push(if shape.inherits {
                     (position - skip) as u16

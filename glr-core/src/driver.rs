@@ -1306,7 +1306,7 @@ impl<'t> Driver<'t> {
                     }
                 }
             }
-            if branch_capable && self.tokens_per_stack && state.skipped.is_empty() {
+            if self.tokens_per_stack && state.skipped.is_empty() {
                 self.rereading = Some(Rereading {
                     before: before.iter().map(|head| head.snapshot.clone()).collect(),
                     heads: Vec::new(),
@@ -1951,7 +1951,9 @@ impl<'t> Driver<'t> {
                             }
                             let mode = self.tables.lex_mode(target);
                             let same = last && at == 0 || mode.external_lex_state == 0;
-                            if read.is_some_and(|read| !same && read != mode) {
+                            // A keyword that means nothing here is a word.
+                            let useless = self.tables.actions(target, lookahead).is_empty();
+                            if read.is_some_and(|read| (!same || useless) && read != mode) {
                                 again.push((vertex, snapshot));
                             } else {
                                 modes.extend(read.map(|read| ((vertex, snapshot), read)));

@@ -56,6 +56,7 @@ pub struct AbiLanguageBuilder<'a> {
     pair_stream: bool,
     scanner: ScannerSource,
     primary_states: Option<&'a [u16]>,
+    reserved: Option<&'a crate::lexer_gen::ReservedWords>,
     /// The hidden rules behind `repeat`, for an imported grammar.
     repetitions: Option<&'a std::collections::BTreeSet<adze_ir::SymbolId>>,
 }
@@ -90,6 +91,7 @@ impl<'a> AbiLanguageBuilder<'a> {
             pair_stream: false,
             scanner: ScannerSource::default(),
             primary_states: None,
+            reserved: None,
             repetitions: None,
         }
     }
@@ -109,6 +111,17 @@ impl<'a> AbiLanguageBuilder<'a> {
     pub fn with_primary_states(mut self, states: &'a [u16]) -> Self {
         let whole = states.len() == 2 * self.parse_table.state_count;
         self.primary_states = Some(states).filter(|_| whole);
+        self
+    }
+
+    /// By lexer mode, the tokens that it reads although no state of the mode
+    /// has an action for them.
+    #[doc(hidden)]
+    pub fn with_reserved(
+        mut self,
+        words: &'a std::collections::BTreeMap<u16, std::collections::BTreeSet<adze_ir::SymbolId>>,
+    ) -> Self {
+        self.reserved = Some(words);
         self
     }
 
@@ -247,6 +260,7 @@ impl<'a> AbiLanguageBuilder<'a> {
             self.grammar,
             &self.parse_table.symbol_to_index,
             Some(self.parse_table),
+            self.reserved,
         )?;
 
         #[cfg(debug_assertions)]

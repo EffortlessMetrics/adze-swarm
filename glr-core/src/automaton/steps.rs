@@ -11,7 +11,7 @@ use super::rows::Step;
 use crate::FirstFollowSets;
 use crate::canonical::Core;
 use crate::lr_items::RuleIndex;
-use adze_ir::{Associativity, ProductionId, Rule, Symbol, SymbolId};
+use adze_ir::{Associativity, ProductionId, Rule, RuleId, Symbol, SymbolId};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -58,6 +58,12 @@ pub struct StepPrecedences {
     /// Extras with parts: the token that opens one, and the rule to parse
     /// from there. The rule covers the opening token again.
     pub structured_extras: Vec<(SymbolId, SymbolId)>,
+    /// The `reserved` sets: tokens that are never read as the word token, not
+    /// even where the grammar has no use for them.
+    pub reserved: Vec<BTreeSet<SymbolId>>,
+    /// The set for a child, by production and position. The first one holds
+    /// for any other child.
+    pub reserved_steps: BTreeMap<(ProductionId, usize), usize>,
     /// Children whose alias Tree-sitter takes as the symbol's own name, because
     /// the symbol never appears without one. Its states do not keep such an
     /// alias apart.
@@ -89,6 +95,13 @@ impl StepPrecedences {
             && self.repetitions.contains(&rule.lhs)
     }
 
+    /// The `reserved` sets of the children from `position` on, each with its
+    /// place behind that. Children with the first set are left out.
+    pub(super) fn sets_from(&self, id: ProductionId, position: usize) -> Vec<(usize, usize)> {
+        let sets = self.reserved_steps.range((id, position)..=(id, usize::MAX));
+        sets.map(|((_, at), set)| (at - position, *set)).collect()
+    }
+
     /// Whether two productions rank alike once the dot is at `position`. The
     /// step before the dot still counts.
     pub(super) fn agree_from(
@@ -103,6 +116,7 @@ impl StepPrecedences {
             (
                 production.map_or(0, |known| known.dynamic),
                 steps.unwrap_or_default(),
+                self.sets_from(id, position),
             )
         };
         rank(left) == rank(right)
@@ -148,10 +162,69 @@ impl StepPrecedences {
     }
 }
 
+/// Whether `rule` adds `element`, one repeated part, to the repetition that
+/// `element` can also begin.
+fn goes_on(rule: &Rule, element: &Rule) -> bool {
+    match rule.rhs.split_first() {
+        Some((Symbol::NonTerminal(first), rest)) => {
+            rule.lhs == element.lhs && *first == element.lhs && rest == element.rhs
+        }
+        _ => false,
+    }
+}
+
 pub(super) struct StepResolver<'a> {
     pub(super) rules: &'a RuleIndex<'a>,
     pub(super) first_follow: &'a FirstFollowSets,
     pub(super) steps: &'a StepPrecedences,
+    /// See [`second_places`].
+    pub(super) second: BTreeMap<SymbolId, Vec<(RuleId, usize)>>,
+}
+
+/// For each repetition, where it can stand directly behind itself: the rules
+/// and positions that begin with it there. In `repeat1(def) optional(expr)`,
+/// `expr` can begin with definitions of its own.
+pub(super) fn second_places(
+    rules: &RuleIndex<'_>,
+    steps: &StepPrecedences,
+) -> BTreeMap<SymbolId, Vec<(RuleId, usize)>> {
+    let mut first: BTreeMap<SymbolId, Vec<(RuleId, SymbolId)>> = BTreeMap::new();
+    for (id, rule) in (0..).map(RuleId).zip(rules.rules()) {
+        if let Some(Symbol::NonTerminal(child)) = rule.rhs.first() {
+            first.entry(rule.lhs).or_default().push((id, *child));
+        }
+    }
+    let mut second: BTreeMap<SymbolId, BTreeSet<(RuleId, usize)>> = BTreeMap::new();
+    for (id, rule) in (0..).map(RuleId).zip(rules.rules()) {
+        for (place, pair) in rule.rhs.windows(2).enumerate() {
+            let [Symbol::NonTerminal(list), Symbol::NonTerminal(next)] = pair else {
+                continue;
+            };
+            if !steps.repetitions.contains(list) || rule.lhs == *list {
+                continue;
+            }
+            let found = second.entry(*list).or_default();
+            if next == list {
+                found.insert((id, place + 1));
+                continue;
+            }
+            let mut seen = BTreeSet::from([*next]);
+            let mut pending = vec![*next];
+            while let Some(symbol) = pending.pop() {
+                for (id, child) in first.get(&symbol).into_iter().flatten() {
+                    if child == list {
+                        found.insert((*id, 0));
+                    } else if seen.insert(*child) {
+                        pending.push(*child);
+                    }
+                }
+            }
+        }
+    }
+    let places = second.into_iter();
+    places
+        .map(|(list, places)| (list, places.into_iter().collect()))
+        .collect()
 }
 
 impl StepResolver<'_> {
@@ -186,32 +259,55 @@ impl StepResolver<'_> {
     /// element, and `=` cannot become part of what follows the second one.
     fn starts_again(&self, element: &Rule, reductions: &[&Rule], lookahead: SymbolId) -> bool {
         let list = element.lhs;
-        let longer = |rule: &&Rule| match rule.rhs.split_first() {
-            Some((Symbol::NonTerminal(first), rest)) => {
-                rule.lhs == list && *first == list && rest == element.rhs
-            }
-            _ => false,
-        };
         self.steps.repetitions.contains(&list)
-            && self.can_shift(element, 0, lookahead)
-            && reductions.iter().any(longer)
-            && !self.goes_on_after(list, lookahead)
+            && reductions.iter().any(|rule| goes_on(rule, element))
+            && (self.second_rank(list, lookahead) == Some(Ordering::Less)
+                || self.can_shift(element, 0, lookahead) && !self.goes_on_after(list, lookahead))
     }
 
-    /// Whether any rule can read `lookahead` right after the repetition `list`,
+    /// Whether another way to split two repetitions outranks this one.
+    fn yields(&self, rule: &Rule, reductions: &[&Rule], lookahead: SymbolId) -> bool {
+        self.starts_again(rule, reductions, lookahead)
+            || self.steps.repetitions.contains(&rule.lhs)
+                && reductions.iter().any(|element| goes_on(rule, element))
+                && self.second_rank(rule.lhs, lookahead) == Some(Ordering::Greater)
+    }
+
+    /// How what follows a second repetition ranks against going on with the
+    /// first one, if the next token can only follow a second one in one way.
+    ///
+    /// For `def f; def g; f`, Tree-sitter compares the end of the repetition
+    /// `def f; def g;` with an expression that begins at the second `def`. The
+    /// level of that expression decides.
+    fn second_rank(&self, list: SymbolId, lookahead: SymbolId) -> Option<Ordering> {
+        let mut found = None;
+        for (id, place) in self.second.get(&list)? {
+            let rule = self.rules.get(*id)?;
+            if place + 1 == rule.rhs.len() {
+                let follow = self.first_follow.follow(rule.lhs);
+                if follow.is_some_and(|follow| follow.contains(usize::from(lookahead.0))) {
+                    return None;
+                }
+            } else if self.can_shift(rule, place + 1, lookahead) {
+                let level = (self.level(rule, place + 1).0, rule.lhs);
+                let order = (self.steps).compare(level, Level::Unranked, &BTreeSet::from([list]));
+                if found.is_some_and(|found| found != order) {
+                    return None;
+                }
+                found = Some(order);
+            }
+        }
+        found
+    }
+
+    /// Whether something can read `lookahead` right behind a second repetition,
     /// other than as its next element. The author's precedence decides there.
     fn goes_on_after(&self, list: SymbolId, lookahead: SymbolId) -> bool {
-        let mut rules = self.rules.rules().filter(|rule| rule.lhs != list);
-        rules.any(|rule| {
-            let places = rule.rhs.iter().enumerate();
-            let mut places = places.filter(|(_, child)| **child == Symbol::NonTerminal(list));
-            places.any(|(place, _)| {
-                let is_list = |child| rule.rhs.get(child) == Some(&Symbol::NonTerminal(list));
+        let mut places = self.second.get(&list).into_iter().flatten();
+        places.any(|(id, place)| {
+            self.rules.get(*id).is_some_and(|rule| {
                 if place + 1 < rule.rhs.len() {
-                    // The first of two repetitions is the choice in question.
-                    // After a second one, a third could need the element.
-                    let first = !place.checked_sub(1).is_some_and(is_list);
-                    !(first && is_list(place + 1)) && self.can_shift(rule, place + 1, lookahead)
+                    self.can_shift(rule, place + 1, lookahead)
                 } else {
                     let follow = self.first_follow.follow(rule.lhs);
                     follow.is_some_and(|follow| follow.contains(usize::from(lookahead.0)))
@@ -245,8 +341,9 @@ impl StepResolver<'_> {
             })
             .collect();
         cell.retain(|step| match step {
-            Step::Reduce(id) => (self.rules.get(*id))
-                .is_none_or(|rule| !self.starts_again(rule, &completed, lookahead)),
+            Step::Reduce(id) => {
+                (self.rules.get(*id)).is_none_or(|rule| !self.yields(rule, &completed, lookahead))
+            }
             _ => true,
         });
         let mut reductions = BTreeMap::new();

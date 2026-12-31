@@ -131,20 +131,27 @@ pub fn generate_lexer_with_table(
     symbol_to_index: &BTreeMap<SymbolId, usize>,
     parse_table: Option<&ParseTable>,
 ) -> TokenStream {
-    try_generate_lexer_with_table(grammar, symbol_to_index, parse_table).unwrap_or_else(|error| {
+    let lexer = try_generate_lexer_with_table(grammar, symbol_to_index, parse_table, None);
+    lexer.unwrap_or_else(|error| {
         // Preserve the TokenStream API without emitting a partial lexer.
         let message = error.to_string();
         quote! { compile_error!(#message); }
     })
 }
 
+/// By lexer mode, the tokens that it reads although no state of the mode has an
+/// action for them.
+pub(crate) type ReservedWords = BTreeMap<u16, BTreeSet<SymbolId>>;
+
 pub(crate) fn try_generate_lexer_with_table(
     grammar: &Grammar,
     symbol_to_index: &BTreeMap<SymbolId, usize>,
     parse_table: Option<&ParseTable>,
+    reserved: Option<&ReservedWords>,
 ) -> crate::Result<TokenStream> {
     let word_token = word_terminal(grammar);
-    let mode_candidates = build_mode_candidates(grammar, symbol_to_index, parse_table, word_token)?;
+    let mode_candidates =
+        build_mode_candidates(grammar, symbol_to_index, parse_table, word_token, reserved)?;
     let helper_needs = helper_needs_for(&mode_candidates);
 
     let shared = shared_tokens(&mode_candidates);
@@ -750,6 +757,7 @@ fn build_mode_candidates(
     symbol_to_index: &BTreeMap<SymbolId, usize>,
     parse_table: Option<&ParseTable>,
     word_token: Option<SymbolId>,
+    reserved: Option<&ReservedWords>,
 ) -> crate::Result<BTreeMap<u16, ModeCandidates>> {
     let mut all_candidates = collect_candidates(grammar, symbol_to_index, word_token)?;
     let prefer = |left: &LexCandidate, right: &LexCandidate| {
@@ -783,6 +791,11 @@ fn build_mode_candidates(
     let mut eligibility = eligibility;
     for columns in eligibility.values_mut() {
         columns.extend(&extras);
+    }
+    for (mode, tokens) in reserved.into_iter().flatten() {
+        if let Some(columns) = eligibility.get_mut(mode) {
+            columns.extend(tokens.iter().filter_map(|id| symbol_to_index.get(id)));
+        }
     }
     mark_keywords(grammar, symbol_to_index, &eligibility, &mut all_candidates);
     all_candidates.sort_by(prefer);

@@ -252,7 +252,7 @@ pub fn from_tree_sitter_json(value: &Value) -> Result<GrammarJs> {
 }
 
 /// Parse a rule from JSON
-fn parse_rule(value: &Value) -> Result<Rule> {
+pub(super) fn parse_rule(value: &Value) -> Result<Rule> {
     let obj = value.as_object().context("Expected object for rule")?;
 
     let rule_type = obj

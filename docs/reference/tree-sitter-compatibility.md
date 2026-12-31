@@ -414,9 +414,12 @@ comparison for JSON and for grammars that combine the features below. Add
   In a grammar with a `word` token, Tree-sitter ignores it for keywords and for a
   pattern that matches exactly what `word` matches. Adze does not. Where
   whitespace stands before such a token, it reports an error, or reads a keyword
-  as a `word` if the grammar allows one there. `reserved` word
-  sets are ignored, so Adze also accepts some text that Tree-sitter refuses,
-  such as `def f(False): pass` in Python.
+  as a `word` if the grammar allows one there.
+- A word in a `reserved` set is never read as the `word` token where that set
+  holds, as in Tree-sitter: `def f(False): pass` is an error in Python. Every
+  reserved word must be a token of the grammar. If several readings are open,
+  Tree-sitter can use a token for one of them that it read for another, and so
+  accept a reserved word. Adze reads the token again.
 - Of two tokens that match the same text, the one with the higher precedence
   wins, then a string, then an immediate token, then the token that the grammar
   uses first. Whitespace yields to tokens, except those below precedence zero.
@@ -441,6 +444,8 @@ comparison for JSON and for grammars that combine the features below. Add
   to fit in 16 bits.
 - A named token that can match nothing has a node also when it is empty. If
   white space follows, that node stands behind it, and in Tree-sitter before it.
+  No whitespace is skipped in front of its text, so BibTeX refuses
+  `@article{ key}`.
 - The external scanner is not called again after text that a pattern in `extras`
   matched, such as whitespace. It is called again after a named comment, and
   after a pattern that a rule also requires, such as Elixir's line break.
