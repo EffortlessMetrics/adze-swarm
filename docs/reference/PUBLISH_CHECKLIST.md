@@ -109,6 +109,13 @@ For a local candidate, [check the install receipt](verification.md#check-an-inst
 before using it as evidence. A successful harness exit can accompany an
 unqualified receipt. Follow the current repository and publication authority.
 
+Once per release candidate, also start
+[Local Release Receipt](../../.github/workflows/local-release-receipt.yml) with
+`platform` set to `macos` and the candidate's full SHA. The job installs the
+command line, takes a new project from init to parse and runs C and C++
+scanners on a Mac. It writes no receipt. Don't start it for ordinary changes:
+a macOS minute counts as ten Linux minutes.
+
 Publishing happens from public `EffortlessMetrics/adze`, not from
 `EffortlessMetrics/adze-swarm`. Before any tag or publish command, first
 confirm that public `adze/main` has received the selected `adze-swarm` release

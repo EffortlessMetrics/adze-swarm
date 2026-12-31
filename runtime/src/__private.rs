@@ -1002,7 +1002,7 @@ impl LaterAmbiguities {
     /// the driver can keep has no summary.
     pub(crate) fn find(&self, source: &str) -> Vec<crate::document::AmbiguitySummary> {
         // A lower limit around this call is not for a parse that has ended.
-        let parsed = crate::ambiguity_budget::with_ambiguity_limit(usize::MAX, || {
+        let parsed = crate::ambiguity_budget::without_ambiguity_limit(|| {
             crate::glr_streaming_runtime::parse_dispatched_glr(
                 source,
                 self.language,

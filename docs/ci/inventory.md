@@ -36,6 +36,7 @@ See `adze-rollout-status.md` for status of each item.
 | `product-proof.yml` | Required `Product Proof Result` aggregate gate plus selected Stable canaries and broad advisory product proof lanes | Active required aggregate; broad lane advisory |
 | `core-tests.yml` | Scheduled/manual core all-features canary | Active scheduled/manual |
 | `windows.yml` | Scheduled/manual full workspace tests, installed-package checks and new user commands on Windows | Active scheduled/manual |
+| `local-release-receipt.yml` | Manual release checks for one commit: the package receipt on Linux and Windows, and a short install, first project and scanner check on macOS | Active dispatch |
 | `test-policy.yml` | Static policy checks plus manual runtime caps | Dispatch only (#1027); no PR trigger |
 | `badge-endpoints.yml` | Manual badge endpoint refresh automation | Active dispatch |
 

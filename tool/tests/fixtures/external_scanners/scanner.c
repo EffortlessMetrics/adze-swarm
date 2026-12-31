@@ -1,4 +1,5 @@
-// Indentation scanner shared by the C and Rust backends.
+// Indentation scanner shared by the C and Rust backends. One test compiles it
+// as C++, where `new` needs the C++ runtime library.
 #include "tree_sitter/parser.h"
 #include <stdlib.h>
 #include <string.h>
@@ -11,12 +12,28 @@ typedef struct {
   uint8_t columns[64];
 } Scanner;
 
-void *tree_sitter_indents_external_scanner_create(void) { return malloc(sizeof(Scanner)); }
+#ifdef __cplusplus
+extern "C" {
+#endif
 
-void tree_sitter_indents_external_scanner_destroy(void *payload) { free(payload); }
+void *tree_sitter_indents_external_scanner_create(void) {
+#ifdef __cplusplus
+  return new Scanner;
+#else
+  return malloc(sizeof(Scanner));
+#endif
+}
+
+void tree_sitter_indents_external_scanner_destroy(void *payload) {
+#ifdef __cplusplus
+  delete (Scanner *)payload;
+#else
+  free(payload);
+#endif
+}
 
 unsigned tree_sitter_indents_external_scanner_serialize(void *payload, char *buffer) {
-  Scanner *scanner = payload;
+  Scanner *scanner = (Scanner *)payload;
   unsigned length = 2u + scanner->depth;
   memcpy(buffer, scanner, length);
   return length;
@@ -25,14 +42,14 @@ unsigned tree_sitter_indents_external_scanner_serialize(void *payload, char *buf
 // The only place that initializes a new scanner.
 void tree_sitter_indents_external_scanner_deserialize(void *payload, const char *buffer,
                                                       unsigned length) {
-  Scanner *scanner = payload;
+  Scanner *scanner = (Scanner *)payload;
   memset(scanner, 0, sizeof(Scanner));
   if (length > 0) memcpy(scanner, buffer, length);
 }
 
 bool tree_sitter_indents_external_scanner_scan(void *payload, TSLexer *lexer,
                                                const bool *valid) {
-  Scanner *scanner = payload;
+  Scanner *scanner = (Scanner *)payload;
   lexer->log(lexer, "scan at %u", lexer->get_column(lexer));
   // Tokens are zero bytes wide unless the end is marked again below.
   lexer->mark_end(lexer);
@@ -74,3 +91,7 @@ bool tree_sitter_indents_external_scanner_scan(void *payload, TSLexer *lexer,
   }
   return false;
 }
+
+#ifdef __cplusplus
+}
+#endif

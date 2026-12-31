@@ -15,7 +15,7 @@ use crate::subtree::{ChildEdge, EdgeAlias, FIELD_NONE, Subtree, SubtreeNode};
 use adze_glr_core::ts_lexer::NextToken;
 use adze_ir::SymbolId;
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -201,6 +201,9 @@ impl SkippedExtras {
 
 /// Whether the last token of `tree` has no text, or `tree` has no token.
 fn ends_empty(language: &TSLanguage, tree: &Subtree) -> bool {
+    if !tree.node.byte_range.is_empty() && tree.children.is_empty() {
+        return false;
+    }
     let mut pending = vec![tree];
     while let Some(tree) = pending.pop() {
         if !tree.node.byte_range.is_empty() && tree.children.is_empty() {
@@ -243,11 +246,16 @@ struct LexedExtra {
 pub(crate) struct ExtraReader {
     language: &'static TSLanguage,
     parser: RefCell<ExtraParser>,
+    /// What [`Self::opens`] found for each symbol. Finding out takes a look at
+    /// every rule, and each token of an extra asks.
+    openers: RefCell<HashMap<u16, bool>>,
     /// State from which the scanner last began a scan.
     scanner: RefCell<Option<Vec<u8>>>,
     /// The last extra with parts that the lexer found.
     latest: RefCell<Option<LexedExtra>>,
     skipped: RefCell<SkippedExtras>,
+    /// Whether a choice between finished trees can ask what the scanner found.
+    notes_scans: bool,
 }
 
 impl ExtraReader {
@@ -255,15 +263,24 @@ impl ExtraReader {
         Self {
             language,
             parser: RefCell::new(ExtraParser::new(language)),
+            openers: RefCell::default(),
             scanner: RefCell::default(),
             latest: RefCell::default(),
             skipped: RefCell::default(),
+            notes_scans: true,
         }
+    }
+
+    /// For a parse that ends with one tree.
+    pub(super) fn without_scans(mut self) -> Self {
+        self.notes_scans = false;
+        self
     }
 
     /// Whether `symbol` opens an extra with parts.
     pub(super) fn opens(&self, symbol: u16) -> bool {
-        self.parser.borrow().opens(symbol)
+        let find = || self.parser.borrow().opens(symbol);
+        *self.openers.borrow_mut().entry(symbol).or_insert_with(find)
     }
 
     pub(super) fn take_skipped(&self) -> SkippedExtras {
@@ -272,7 +289,7 @@ impl ExtraReader {
 
     /// The state last [`Self::restored`], if scans from it matter later.
     pub(crate) fn state(&self) -> Option<Vec<u8>> {
-        if !self.language.is_imported() {
+        if !self.notes_scans || !self.language.is_imported() {
             return None;
         }
         self.scanner.borrow().clone()
