@@ -73,6 +73,7 @@ mod c_scanner;
 pub(crate) use c_scanner::ScannerBuild;
 mod conflicts;
 mod declared_inline;
+mod empty_parts;
 mod format;
 mod grouping;
 mod kernels;
@@ -139,7 +140,8 @@ pub struct BuildStats {
     pub conflict_cells: usize,
     /// Rules and tokens behind those cells, one entry for each set of rules
     pub conflicts: Vec<GrammarConflict>,
-    /// Literals that can never match because a pattern reads the same text
+    /// Literals that can never match because a pattern reads the same text, and
+    /// leaves that an optional part before them keeps out of reach
     pub shadowed_literals: Vec<ShadowedLiteral>,
 }
 

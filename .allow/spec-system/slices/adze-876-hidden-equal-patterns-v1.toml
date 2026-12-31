@@ -1,0 +1,37 @@
+schema_version = "2.0"
+id = "adze.slice.876.hidden-equal-patterns.v1"
+generation = 1
+source_issue = "issue:876"
+design_reference = "ADZE-SPEC-0012#generated-lexer-selection"
+change_class = "behavior_change"
+claim_boundary = "Build scripts and adze check also warn about a pattern that an optional part or list directly before it keeps out of reach, where writing out the empty form gives both patterns one token without a new conflict. The selection rule and the generated parsers do not change."
+non_goals = ["No change to generated parsers. No report where several optional parts, a following list or a second valid reading are involved."]
+return_conditions = ["Repeat the check on the repository's grammars and on random grammars when the sharing check, optional lowering or token numbering change."]
+owned_seams = [
+    ".allow/spec-system/slices/adze-876-hidden-equal-patterns-v1.toml",
+    "tool/src/pure_rust_builder/empty_parts.rs",
+]
+shared_seams = [
+    "CHANGELOG.md",
+    "docs/reference/diagnostics-and-recovery.md",
+    "docs/reference/known-limitations.md",
+    "tool/src/pure_rust_builder.rs",
+    "tool/src/pure_rust_builder/build_pipeline.rs",
+    "tool/src/pure_rust_builder/conflicts.rs",
+    "tool/src/pure_rust_builder/shadowed.rs",
+    "tool/src/pure_rust_builder/shared_patterns.rs",
+]
+forbidden_seams = ["ir/src", "glr-core/src", "runtime/src", "macro/src", ".github/workflows", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#generated-lexer-selection"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
