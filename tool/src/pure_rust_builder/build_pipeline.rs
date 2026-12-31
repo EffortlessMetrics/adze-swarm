@@ -339,7 +339,9 @@ impl BuildPipeline {
     /// break, instead of the empty one.
     fn drop_unread_tokens(&self, table: &mut ParseTable, grammar: &Grammar) -> Result<()> {
         let level = |id: &SymbolId| {
-            grammar.lexical_metadata_for(*id).lexical_priority / LEXICAL_PRECEDENCE_STEP
+            let priority = grammar.lexical_metadata_for(*id).lexical_priority;
+            // A literal ranks just above its level, also above a negative one.
+            priority.div_euclid(LEXICAL_PRECEDENCE_STEP)
         };
         let begins_like_space = |id: SymbolId| {
             grammar.extras.iter().any(|extra| {
@@ -358,10 +360,10 @@ impl BuildPipeline {
             let (mut apart, mut instead) = (BTreeSet::new(), BTreeSet::new());
             let mut scanned = BTreeSet::new();
             for (column, other) in table.index_to_symbol.iter().enumerate() {
+                if grammar.externals.iter().any(|e| e.symbol_id == *other) {
+                    scanned.insert(column);
+                }
                 if !grammar.tokens.contains_key(other) {
-                    if grammar.externals.iter().any(|e| e.symbol_id == *other) {
-                        scanned.insert(column);
-                    }
                     continue;
                 }
                 if other == empty || grammar.extras.contains(other) || level(other) > level(empty) {
@@ -406,6 +408,18 @@ impl BuildPipeline {
                         row.get(**column)
                             .is_some_and(|cell| !cell.is_empty() && !own(cell))
                     });
+                    // Without the shift, the scanner could not return the token
+                    // either, and Tree-sitter asks the scanner first.
+                    let both = unshifted.iter().skip(first).find_map(|(_, column)| {
+                        let id = table.index_to_symbol.get(*column)?;
+                        scanned.contains(column).then(|| grammar.tokens.get(id))?
+                    });
+                    ensure!(
+                        both.is_none(),
+                        "token {:?} can match nothing where the scanner can find token {:?}. Adze would also look for the text of that token there",
+                        grammar.tokens.get(empty).map_or("", |token| &token.name),
+                        both.map_or("", |token| &token.name)
+                    );
                     ensure!(
                         unshifted.len() == first || skipped.is_none(),
                         "token {:?} can match nothing where the scanner can find a token behind it. Adze would ask the scanner too early",

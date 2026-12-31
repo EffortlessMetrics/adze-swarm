@@ -417,6 +417,17 @@ fn an_import_reports_what_it_cannot_represent() {
             "a: $ => seq('x', choice(/[0-9]*/, seq(same('y'), 'z')), $.end)",
             "can match nothing",
         ),
+        // The same where the lexer reads the scanner's token too.
+        (
+            "externals: $ => [$.end],",
+            "a: $ => seq('x', choice(/[0-9]*/, seq(same('y'), 'z')), $.end), end: $ => '!'",
+            "Adze would ask the scanner too early",
+        ),
+        (
+            "externals: $ => [$.end],",
+            "a: $ => seq('x', choice(/[0-9]*/, seq(same($.end), 'z'))), end: $ => '!'",
+            "where the scanner can find token \"end\"",
+        ),
         ("", r"a: $ => same(/a\b/)", "word boundaries"),
         (
             "inline: $ => [$.b, $.c, $.d],",
