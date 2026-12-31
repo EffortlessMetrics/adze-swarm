@@ -1583,6 +1583,20 @@ mod tests {
     }
 
     #[test]
+    fn test_a_reserved_word_keeps_the_level_of_its_token() {
+        for level in [1, 100, 200, 40_000] {
+            let source = format!(
+                "module.exports = grammar({{ name: 't', word: $ => $.w,
+                    reserved: {{ all: _ => [token(prec({level}, 'if'))] }},
+                    rules: {{ a: $ => seq(token(prec({level}, 'if')), $.w), w: _ => /[a-z]+/ }} }});"
+            );
+            let flat = import_grammar_json(evaluate_grammar_js(&source).unwrap());
+            let flat = flat.unwrap_or_else(|error| panic!("level {level}: {error:#}"));
+            assert_eq!(flat.steps.reserved[0].len(), 1);
+        }
+    }
+
+    #[test]
     fn test_the_outer_of_two_equal_dynamic_levels_counts() {
         let dynamic = |body: &str| {
             let source = format!(

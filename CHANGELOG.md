@@ -11,8 +11,9 @@ Changes for the release after 0.10.0.
 - `adze::ambiguity_budget::with_ambiguity_limit` sets a lower limit on the
   ambiguity that a parse with the `glr` feature may keep, for text that you do
   not trust. Input over the limit returns `GlrStackLimit`. The default is
-  unchanged. `Driver::lower_shared_link_limit` in `adze-glr-core` does the same
-  for direct users of the driver (#879).
+  unchanged, and a limit set inside another one can only lower it.
+  `Driver::lower_shared_link_limit` in `adze-glr-core` does the same for direct
+  users of the driver (#879).
 - `build.rs` and `adze check` warn when an optional part or a `Vec` in front of
   a leaf with the same pattern makes the parser refuse valid input. The warning
   names both leaves and the optional part, and shows how to write the two forms
