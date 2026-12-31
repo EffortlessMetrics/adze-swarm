@@ -359,8 +359,10 @@ left out. Then the first error is the one to act on. The later ones can name
 text that is correct.
 
 A repair is a guess about the tree, not a suggested fix. Use the `expected`
-list for suggestions. The search has a fixed limit for each parse, so a long
-file full of mistakes can produce more errors per mistake near its end. For an
+list for suggestions. The search has a fixed limit for each parse. After it, in
+a long file full of mistakes, the parser only leaves out tokens until one fits.
+Each such run still gives one error, at its first token, and can cover several
+mistakes. The error nodes in the tree show all the text that was left out. For an
 imported grammar, the lists there can also name a token that another part of
 the grammar would allow, such as a `)` without a `(`.
 

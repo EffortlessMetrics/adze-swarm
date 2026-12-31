@@ -49,6 +49,7 @@ mod field_rules;
 mod lexical;
 pub(crate) use lexical::imported_token;
 mod rule_body;
+pub(crate) use rule_body::LevelOutOfRange;
 
 /// RHS symbols plus `(field, position)` pairs produced from a SEQ body.
 type RhsAndFields = (Vec<Symbol>, Vec<(FieldId, usize)>);
@@ -77,6 +78,11 @@ pub struct FieldSpaceExhausted {
     /// Total number of representable IDs, including zero.
     pub maximum: usize,
 }
+
+/// A scanner token has the name of another declaration.
+#[derive(Debug, thiserror::Error)]
+#[error("external symbol '{0}' conflicts with an existing declaration")]
+pub(crate) struct ExternalConflict(pub(crate) String);
 
 /// Converts a Grammar.js structure to Adze IR
 pub struct GrammarJsConverter {
@@ -555,10 +561,9 @@ impl GrammarJsConverter {
             .map(|e| e.name.clone())
             .collect();
         for external_name in &external_names {
-            anyhow::ensure!(
-                !self.symbol_names.contains_key(external_name),
-                "external symbol '{external_name}' conflicts with an existing declaration"
-            );
+            if self.symbol_names.contains_key(external_name) {
+                return Err(ExternalConflict(external_name.clone()).into());
+            }
             let symbol_id = self.alloc_symbol_id()?;
             self.symbol_names.insert(external_name.clone(), symbol_id);
             grammar.externals.push(ExternalToken {

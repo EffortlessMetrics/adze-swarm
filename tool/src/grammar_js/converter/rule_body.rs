@@ -3,18 +3,17 @@ use super::JsRule;
 use adze_ir::{Associativity, Grammar, PrecedenceKind, Symbol, SymbolId};
 use anyhow::{Context, Result};
 
+/// A static precedence that the tables cannot hold.
+#[derive(Debug, thiserror::Error)]
+#[error("precedence level {0} is out of range: use a level from {min} to {max}", min = i16::MIN, max = i16::MAX)]
+pub(crate) struct LevelOutOfRange(pub(crate) i64);
+
 /// A level outside the table's range must fail instead of wrapping, because a
 /// wrapped level is negative and reverses the grouping.
 pub(super) fn static_level(value: i32) -> Result<PrecedenceKind> {
     i16::try_from(value)
         .map(PrecedenceKind::Static)
-        .with_context(|| {
-            format!(
-                "precedence level {value} is out of range: use a level from {} to {}",
-                i16::MIN,
-                i16::MAX
-            )
-        })
+        .map_err(|_| LevelOutOfRange(value.into()).into())
 }
 
 pub(super) fn dynamic_score(value: i32) -> Result<PrecedenceKind> {

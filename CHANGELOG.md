@@ -27,6 +27,11 @@ Changes for the release after 0.10.0.
   rule or token that only appears under an alias is no longer listed under its
   grammar name. Grammars without aliases keep the same file.
   `ts_compat::Language::node_types_json()` still uses grammar names (#1827).
+- Long, badly damaged input lists far fewer errors. Once the search for repairs
+  has used up its limit, unusable tokens in a row give one error at the first
+  of them, as they do before the limit. Each of them used to be its own error,
+  so 100 KB could list tens of thousands. This applies with and without `glr`.
+  Trees and valid input are unchanged.
 - The import accepts the published grammars of Swift, Kotlin, Haskell, Scala,
   OCaml, SQL, PowerShell, Fortran, D, Make, Objective-C, Julia, F#, INI and
   assembly, which it refused. On more than 1,500 real files that Tree-sitter
@@ -65,6 +70,12 @@ Changes for the release after 0.10.0.
   `adze check`, `adze build` and a build script that generates the Rust
   parser. Such a build script also names the file and position when the
   grammar file is not valid Rust (#1130).
+- More grammar errors have a position and a source line: a field with a type
+  that a grammar cannot read, such as `&Name`, `[Name; 2]` or `path::Name`,
+  `Option<Option<_>>`, a precedence above 32767, a second `#[adze::word]`, two
+  declarations that need one rule name, and an external token with a rule of
+  the same name. A build script that generates the C parser shows the source
+  line too (#1130).
 - When a `try_transform` returns the standard integer overflow error, the
   parse error names the type and its limits, as in ``number too large for `u16`
   (0 to 65535)`` (#864).

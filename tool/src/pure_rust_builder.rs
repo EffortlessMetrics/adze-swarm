@@ -3,7 +3,10 @@
 
 // This module replaces the old Tree-sitter C generation with pure Rust code
 
-use crate::grammar_js::GrammarJsConverter;
+use crate::grammar_js::{
+    GrammarJsConverter,
+    converter::{ExternalConflict, LevelOutOfRange},
+};
 use adze_glr_core::Action;
 use adze_ir::{Grammar, ProductionId, Rule, Symbol};
 use anyhow::{Context, Result};
@@ -562,6 +565,18 @@ fn with_leaf_location(
     source_root: Option<&Path>,
     value: &Value,
 ) -> anyhow::Error {
+    if let Some(grammar) = value.get("name").and_then(Value::as_str) {
+        let location = if let Some(ExternalConflict(name)) = error.downcast_ref() {
+            crate::expansion::external_location(module, source_root, grammar, name)
+        } else if let Some(LevelOutOfRange(level)) = error.downcast_ref() {
+            crate::expansion::level_location(module, source_root, grammar, *level)
+        } else {
+            None
+        };
+        if let Some(location) = location {
+            return error.context(location);
+        }
+    }
     let (grammar, source) = match error.downcast_ref() {
         Some(adze_tablegen::TableGenError::UnsupportedLexerPattern { grammar, source }) => {
             (grammar.as_str(), source)
