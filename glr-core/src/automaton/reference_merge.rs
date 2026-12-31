@@ -169,8 +169,10 @@ fn split(
             let steps = rows.get(row).into_iter().flat_map(|row| &row.steps);
             let steps = steps.map(|(column, step)| {
                 let step = match step {
-                    Step::Shift(_) => Step::Shift(targets.next().unwrap_or_default()),
-                    Step::Repeat(_) => Step::Repeat(targets.next().unwrap_or_default()),
+                    // Tree-sitter does not mind if one leads back to its state.
+                    Step::Shift(_) | Step::Repeat(_) => {
+                        Step::Shift(targets.next().unwrap_or_default())
+                    }
                     other => *other,
                 };
                 (*column, step)

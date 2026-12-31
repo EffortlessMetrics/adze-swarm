@@ -18,10 +18,9 @@ Changes for the release after 0.10.0.
 
 - The import accepts the published grammars of Swift, Kotlin, Haskell, Scala,
   OCaml, SQL, PowerShell, Fortran, D, Make, Objective-C, Julia, F#, INI and
-  assembly, which it refused. On more than 1,100 real files that Tree-sitter
-  accepts, two are refused and all other trees are equal. Perl and Markdown
-  remain refused, and Verilog now is too, because of a token that can match
-  nothing. The [compatibility
+  assembly, which it refused. On more than 1,500 real files that Tree-sitter
+  accepts, two are refused and all other trees have equal nodes. Perl, Verilog
+  and Markdown remain refused, with the reason. The [compatibility
   reference](docs/reference/tree-sitter-compatibility.md#importing-grammarjs)
   has the numbers (#876).
 - With the `glr` feature, ambiguous input takes less time and memory. The time
@@ -47,6 +46,8 @@ Changes for the release after 0.10.0.
 
 ### Fixed
 
+- Imported grammars choose between equal readings as Tree-sitter does where
+  repetitions meet, as in `static const a;` of a D-like grammar (#876).
 - Errors in imported grammars list only the tokens that fit the parts that are
   still open. For `a[1)` in Go, the list no longer names `)` or `}` (#875).
 - `adze-glr-core` keeps an alternative that is only `Symbol::Epsilon` apart from

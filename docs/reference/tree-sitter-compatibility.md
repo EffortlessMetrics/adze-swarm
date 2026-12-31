@@ -303,6 +303,11 @@ sorts first by those names, and one without a name before one with it. Random
 grammars with comments, fields and aliases matched on 4,726 of 4,741 ambiguous
 inputs.
 
+Repetitions that meet or nest are the hardest case, because Tree-sitter joins
+their parts in an order that Adze has to repeat. Random grammars full of them
+matched on 2,907 of 3,093 ambiguous inputs. In the others, each parser returned
+a valid tree or, in a few cases, only one of them accepted the input.
+
 A document keeps at most 1,024 alternatives, so a longer input can have more
 derivations than it lists.
 
@@ -335,14 +340,14 @@ range and anonymous token agrees.
 | C# | yes | 316 of 316 valid files | Nothing in this sample. |
 | Bash | yes | 514 of 516 valid files | One is refused. In the other, Tree-sitter ends a pipeline early. |
 | C++ | yes | 466 of 469 valid files | A template inside template arguments, `f<T, A<T, B>>(x)`, keeps the reading with the higher score. |
-| Kotlin | yes | 192 of 192 valid files | Nothing in this sample. |
+| Kotlin | yes | 194 of 194 valid files | Nothing in this sample. |
 | Swift | yes | 85 of 85 valid files | Nothing in this sample. |
-| Haskell | yes | 96 of 96 valid files | Nothing in this sample. |
-| Scala | yes | 97 of 97 valid files | Nothing in this sample. |
-| OCaml | yes | 100 of 100 valid files | Nothing in this sample. |
+| Haskell | yes | 185 of 192 valid files | The start of the root, as for JSON. |
+| Scala | yes | 196 of 196 valid files | Nothing in this sample. |
+| OCaml | yes | 197 of 197 valid files | Nothing in this sample. |
 | SQL | yes | 49 of 50 valid files | One is refused. This grammar is so large that a name is read as a keyword more often than in Tree-sitter. |
-| PowerShell | yes | 86 of 86 valid files | Nothing in this sample. |
-| Fortran | yes | 56 of 56 valid files | Nothing in this sample. |
+| PowerShell | yes | 172 of 172 valid files | Nothing in this sample. |
+| Fortran | yes | 104 of 104 valid files | Nothing in this sample. |
 | D | yes | 50 of 50 valid files | Nothing in this sample. |
 | Objective-C | yes | 196 of 196 valid files | Nothing in this sample. |
 | Make | yes | 123 of 124 valid files | A `define` inside a conditional is refused. |

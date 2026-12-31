@@ -22,12 +22,14 @@ imported!(tokens, "/grammar_tokens/parser_tokens.rs");
 imported!(helpers, "/grammar_helpers/parser_helpers.rs");
 imported!(json, "/grammar_json/parser_json.rs");
 imported!(behind, "/grammar_behind/parser_behind.rs");
+imported!(breaks, "/grammar_breaks/parser_breaks.rs");
 imported!(brackets, "/grammar_brackets/parser_brackets.rs");
 imported!(joined, "/grammar_joined/parser_joined.rs");
 imported!(keywords, "/grammar_keywords/parser_keywords.rs");
 imported!(lines, "/grammar_lines/parser_lines.rs");
 imported!(marks, "/grammar_marks/parser_marks.rs");
 imported!(notes, "/grammar_notes/parser_notes.rs");
+imported!(orders, "/grammar_orders/parser_orders.rs");
 imported!(overlap, "/grammar_overlap/parser_overlap.rs");
 imported!(parts, "/grammar_parts/parser_parts.rs");
 imported!(readings, "/grammar_readings/parser_readings.rs");
@@ -47,6 +49,7 @@ imported!(go, "/grammar_go/parser_go.rs");
 
 unsafe extern "C" {
     fn tree_sitter_behind() -> *const ();
+    fn tree_sitter_breaks() -> *const ();
     fn tree_sitter_comments() -> *const ();
     fn tree_sitter_features() -> *const ();
     fn tree_sitter_keywords() -> *const ();
@@ -54,6 +57,7 @@ unsafe extern "C" {
     fn tree_sitter_lines() -> *const ();
     fn tree_sitter_marks() -> *const ();
     fn tree_sitter_notes() -> *const ();
+    fn tree_sitter_orders() -> *const ();
     fn tree_sitter_overlap() -> *const ();
     fn tree_sitter_parts() -> *const ();
     fn tree_sitter_readings() -> *const ();
@@ -1383,6 +1387,48 @@ fn equal_readings_are_chosen_as_in_tree_sitter() {
         "a<b, c>(d)(e);",
         "a<b * c> * d;",
     );
+}
+
+/// Parts of repetitions that meet in different ways.
+#[test]
+fn repetitions_are_joined_as_in_tree_sitter() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_orders) };
+    same!(
+        orders,
+        language,
+        "(1, 2, 3);",
+        "# one\n((1, 2), 3, # two\n 4);",
+        "const a[] b;",
+        "const a[b] c;",
+        "static const a[] b;",
+        "static auto a = 1;",
+        "static const a;",
+        "auto static auto b;",
+        "auto auto # one\n const (1);",
+        "static static a c[][];",
+        "auto auto a c[][][b];",
+        "const static { a; b c; }",
+        "const static { auto auto a = b; static static c; } static const const 1;",
+        "a[b][c] d; a[] b; const const a b;",
+    );
+}
+
+/// An extra that a rule needs, and a token that the scanner did not offer.
+#[test]
+fn a_state_that_expects_a_comment_does_not_skip_it() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_breaks) };
+    same!(
+        breaks,
+        language,
+        "let a #x#",
+        "let a #x# let b = c;",
+        "let a = b #x# #y# c",
+        "#x# let #y# a;",
+        "a @ b",
+        "(@ 12 @ #x# 3) @",
+    );
+    let document = breaks::parse_document("let a #x#;").unwrap();
+    assert!(!document.diagnostics().is_empty());
 }
 
 #[cfg(feature = "go")]
