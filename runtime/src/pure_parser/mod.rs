@@ -1078,6 +1078,7 @@ impl Parser {
                         });
 
                         // Simple recovery: skip token and continue
+                        kept = None;
                         position += token.length;
                         recovered(position);
                         point = advance_point(point, &source[position - token.length..position]);

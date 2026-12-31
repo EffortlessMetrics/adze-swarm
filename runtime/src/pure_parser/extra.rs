@@ -130,6 +130,7 @@ impl Parser {
             let ends = !given
                 && !nested
                 && target.is_none_or(|target| target == state)
+                && matches!(action, Action::Accept | Action::Reduce(_))
                 && self.completes_extra(language, *begins.last()?);
             if ends && matches!(action, Action::Accept) {
                 self.invalid_lexer_result = None;
@@ -222,7 +223,8 @@ impl Parser {
         let entries = self.stack.get(begin..).unwrap_or_default();
         let mut states: Vec<_> = entries.iter().map(|entry| entry.state).collect();
         // Rules without parts could go on forever.
-        for _ in 0..=states.len() + usize::from(u8::MAX) {
+        let mut progress = ProgressBudget::new(states.len());
+        while progress.admit_iteration(0, states.len()).is_ok() {
             let Some(&state) = states.last() else {
                 return false;
             };
