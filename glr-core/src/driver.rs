@@ -229,6 +229,8 @@ pub struct Driver<'t> {
     shared_link_cap: usize,
     /// Set by [`Self::read_tokens_per_stack`].
     tokens_per_stack: bool,
+    /// Set by [`Self::join_across`].
+    joining_extras: Vec<SymbolId>,
     /// Set by [`Self::start_at`].
     first_byte: usize,
     /// Telemetry instance for performance monitoring
@@ -531,6 +533,7 @@ impl<'t> Driver<'t> {
             shared_links_per_token: Self::MAX_ACTIVE_STACKS,
             shared_link_cap: usize::MAX,
             tokens_per_stack: false,
+            joining_extras: Vec::new(),
             first_byte: 0,
             #[cfg(feature = "glr_telemetry")]
             telemetry: None,
@@ -551,6 +554,18 @@ impl<'t> Driver<'t> {
     /// tokens on purpose, such as the `<` of a template and of a comparison.
     pub fn read_tokens_per_stack(&mut self) {
         self.tokens_per_stack = true;
+    }
+
+    /// Let a token that allows no white space in front of it follow one of
+    /// these extras, even if the text of the extra ends with white space.
+    #[doc(hidden)]
+    pub fn join_across(&mut self, extras: impl IntoIterator<Item = SymbolId>) {
+        self.joining_extras = extras.into_iter().collect();
+    }
+
+    /// Whether the next token stands apart from the one before `symbol`.
+    fn separates(&self, symbol: SymbolId) -> bool {
+        self.declared_extra(symbol) && !self.joining_extras.contains(&symbol)
     }
 
     /// Whether a stack that reads `own` waits while others take `first` (#928).
@@ -1291,6 +1306,11 @@ impl<'t> Driver<'t> {
                             }
                         }
                     }
+                    if !self.separates(token_sym) {
+                        for head in &mut state.heads {
+                            head.token_end = Some(token_end);
+                        }
+                    }
                     pos = token_end;
                     zero_width_shifts = 0;
                     continue;
@@ -1325,7 +1345,7 @@ impl<'t> Driver<'t> {
             let ended = if token_start == token_end {
                 before.iter().filter_map(|head| head.token_end).max()
             } else {
-                (!self.declared_extra(token_sym)).then_some(token_end)
+                (!self.separates(token_sym)).then_some(token_end)
             };
             for head in &mut next {
                 head.token_end = ended;

@@ -289,11 +289,11 @@ impl<L> Search<'_, '_, L> {
 
 /// Record where the last token of `next` ended, as the plain parse does. An
 /// empty token leaves the white space before it in place.
-fn mark_token_end(next: &mut [Head], before: Option<usize>, span: (usize, usize), extra: bool) {
+fn mark_token_end(next: &mut [Head], before: Option<usize>, span: (usize, usize), separates: bool) {
     let ended = if span.0 == span.1 {
         before
     } else {
-        (!extra).then_some(span.1)
+        (!separates).then_some(span.1)
     };
     for head in next {
         head.token_end = ended;
@@ -614,7 +614,7 @@ impl Driver<'_> {
                     let before = last_token_end(&state.heads);
                     search.keep_scanned_states(state);
                     let (mut next, used) = self.process_token(state, symbol, span)?;
-                    mark_token_end(&mut next, before, span, self.declared_extra(symbol));
+                    mark_token_end(&mut next, before, span, self.separates(symbol));
                     state.check_accepts()?;
                     if used {
                         state.heads = next;
@@ -714,10 +714,10 @@ impl Driver<'_> {
             let undo = Undo::new(state);
             state.heads = pick(&heads, &members);
             let before = last_token_end(&state.heads);
-            let extra = self.declared_extra(symbol);
+            let separates = self.separates(symbol);
             let (mut next, used) = self.process_token(state, symbol, span)?;
             if used {
-                mark_token_end(&mut next, before, span, extra);
+                mark_token_end(&mut next, before, span, separates);
                 // Waiting stacks keep the input skipped so far. An extra
                 // leaves it pending.
                 state.lay_skipped(&mut next)?;

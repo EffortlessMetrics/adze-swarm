@@ -15,7 +15,7 @@ use std::sync::LazyLock;
 /// Return the single token for `rule`, or `None` if `rule` is not a token
 /// expression or no automaton can represent it.
 pub(super) fn token_expression(rule: &JsRule) -> Option<(LexicalLeaf, LexicalMetadata)> {
-    let (rule, metadata) = unwrap_token(rule, TOKEN_WRAPPER_PRIORITY)?;
+    let (rule, metadata) = unwrap_token(rule, TOKEN_WRAPPER_PRIORITY, Names::Keep)?;
     if metadata == LexicalMetadata::default() {
         return None;
     }
@@ -36,9 +36,22 @@ pub(super) fn token_expression(rule: &JsRule) -> Option<(LexicalLeaf, LexicalMet
         .then_some((LexicalLeaf::Single(pattern), metadata))
 }
 
+/// What to do with an alias, a field or a dynamic precedence inside a token.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Names {
+    /// Stop there, and let the caller decide.
+    Keep,
+    /// Step over it, as Tree-sitter does. A precedence behind it still counts.
+    Skip,
+}
+
 /// Read the wrappers around a token expression. A plain `token(...)` adds
 /// `wrapper_priority`, which only breaks ties between equal lengths.
-fn unwrap_token(mut rule: &JsRule, wrapper_priority: i16) -> Option<(&JsRule, LexicalMetadata)> {
+fn unwrap_token(
+    mut rule: &JsRule,
+    wrapper_priority: i16,
+    names: Names,
+) -> Option<(&JsRule, LexicalMetadata)> {
     let mut metadata = LexicalMetadata::default();
     let mut precedence = 0i32;
     // Of adjacent precedences, the outer one counts. A token wrapper separates
@@ -71,6 +84,13 @@ fn unwrap_token(mut rule: &JsRule, wrapper_priority: i16) -> Option<(&JsRule, Le
                 }
                 rule = content;
             }
+            JsRule::Alias { content, .. }
+            | JsRule::Field { content, .. }
+            | JsRule::PrecDynamic { content, .. }
+                if wrapped && names == Names::Skip =>
+            {
+                rule = content;
+            }
             _ => break,
         }
     }
@@ -92,7 +112,7 @@ fn unwrap_token(mut rule: &JsRule, wrapper_priority: i16) -> Option<(&JsRule, Le
 pub(crate) fn imported_token(
     rule: &JsRule,
 ) -> Option<(TokenPattern, LexicalMetadata, Option<i16>)> {
-    let (rule, metadata) = unwrap_token(rule, 0)?;
+    let (rule, metadata) = unwrap_token(rule, 0, Names::Skip)?;
     let mut parts = Parts::default();
     let pattern = match rule {
         JsRule::String { value } => TokenPattern::String(value.clone()),
@@ -266,6 +286,14 @@ mod tests {
         }
     }
 
+    fn alias(content: JsRule) -> JsRule {
+        JsRule::Alias {
+            content: Box::new(content),
+            value: "name".into(),
+            named: false,
+        }
+    }
+
     fn pattern(value: &str) -> JsRule {
         JsRule::Pattern {
             value: value.into(),
@@ -279,6 +307,8 @@ mod tests {
             (token(prec(2, prec(0, pattern("a")))), 2),
             (token(prec(0, prec(2, pattern("a")))), 0),
             (token(prec(2, token(prec(1, pattern("a"))))), 1),
+            (token(alias(prec(1, pattern("a")))), 1),
+            (token(prec(2, alias(prec(1, pattern("a"))))), 2),
         ] {
             assert_eq!(level(&rule), expected * LEXICAL_PRECEDENCE_STEP);
         }

@@ -15,7 +15,7 @@ use crate::glr_streaming_lex_contract::{
     fixed_mode_bridge_uses_only_state_zero_lex_mode,
     grammar_requires_stack_aware_streaming_lex_contract,
 };
-use crate::lex::native_callback::Adjacency;
+use crate::lex::native_callback::{Adjacency, is_separator};
 use crate::pure_parser::TSLanguage;
 use crate::subtree::{ChildEdge, EdgeAlias, FIELD_NONE, Subtree, SubtreeNode};
 use adze_glr_core::driver::BranchExternalScanner;
@@ -338,6 +338,8 @@ fn parse_streaming_inner(
     driver.lower_shared_link_limit(crate::ambiguity_budget::ambiguity_limit());
     if language.is_imported() {
         driver.read_tokens_per_stack();
+        let extras = parse_table.extras.iter().copied();
+        driver.join_across(extras.filter(|extra| !is_separator(language, extra.0)));
         driver.start_at(language.text_start(input.as_bytes()));
     }
     #[cfg(all(feature = "runtime-e2e", feature = "pure-rust"))]
@@ -559,7 +561,11 @@ fn parse_unrepaired(
             let start = span.start;
             let end = extras.lexed(source, symbol, span)?;
             later = adjacency;
-            later.skip(source.as_bytes(), start..end);
+            later.skip(
+                source.as_bytes(),
+                start..end,
+                is_separator(language, symbol),
+            );
             Some(end)
         }) {
             Ok(token) => {

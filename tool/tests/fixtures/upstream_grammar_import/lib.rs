@@ -604,6 +604,8 @@ fn a_space_belongs_to_the_token_behind_it() {
  $b""#,
         r#""" " " "$a " "$a  b""#,
         "\"$a\n $b\" \"\n\" \"\\\n$a\" \"$a \\\n \"",
+        "'x ~\n  y' '~\n ' ' ~\nz~\n' a ~\n b",
+        "class a Class b classes class classy",
     );
 }
 
@@ -1433,6 +1435,8 @@ fn a_state_that_expects_a_comment_does_not_skip_it() {
         "#x# let #y# a;",
         "a @ b",
         "(@ 12 @ #x# 3) @",
+        "\"x ~\n  y\" a ~\n b",
+        "\" ~\n ~\n\" \"~\n~\n#x\"",
     );
     let document = breaks::parse_document("let a #x#;").unwrap();
     assert!(!document.diagnostics().is_empty());

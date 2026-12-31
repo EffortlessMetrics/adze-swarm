@@ -79,6 +79,9 @@ Changes for the release after 0.10.0.
   because hidden rules with one part and repetitions count as they do there (#876).
 - A node that gets the name of a hidden rule from `alias` in an imported grammar
   is visible (#876).
+- In an imported grammar, a string goes on behind a named line continuation, as
+  in container files, and a precedence behind an alias inside `token(...)`
+  counts, as for the `class` of PowerShell (#876).
 
 ## [0.10.0] - In development
 

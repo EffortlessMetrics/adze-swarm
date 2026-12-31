@@ -801,7 +801,8 @@ impl Parser {
                     && let Some(lexer) = &mut self.lexer
                 {
                     let range = extra.start_byte..extra.end_byte;
-                    lexer.adjacency.skip(source, range);
+                    let separator = is_separator(language, extra.symbol);
+                    lexer.adjacency.skip(source, range, separator);
                 }
                 in_skipped_run = false;
                 position = found.position;
@@ -1434,10 +1435,11 @@ impl Parser {
         let Some(lexer) = &mut self.lexer else {
             return;
         };
+        let separator = is_separator(language, symbol);
         if let Some(external) = &mut lexer.external {
-            external.declined = is_separator(language, symbol).then_some(range.end);
+            external.declined = separator.then_some(range.end);
         }
-        lexer.adjacency.skip(&lexer.input, range);
+        lexer.adjacency.skip(&lexer.input, range, separator);
     }
 
     /// Check if a symbol is marked as extra (e.g., whitespace)
