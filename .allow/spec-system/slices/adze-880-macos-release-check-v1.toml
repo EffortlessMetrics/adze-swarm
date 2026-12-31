@@ -1,0 +1,25 @@
+schema_version = "2.0"
+id = "adze.slice.880.macos-release-check.v1"
+generation = 1
+source_issue = "issue:880"
+design_reference = "ADZE-SPEC-0012#installed-first-use"
+change_class = "behavior_change"
+claim_boundary = "A manual release check installs the command line on hosted macOS, takes a new project from init to parse and runs the C and C++ scanner tests at a chosen commit."
+non_goals = ["No macOS run on pull requests, merge groups or a schedule, no package receipt from macOS and no change to required checks, support tiers or release qualification."]
+return_conditions = ["Recheck a macOS run after changing the job, its runner image or the scanner fixture."]
+owned_seams = [".allow/spec-system/slices/adze-880-macos-release-check-v1.toml"]
+shared_seams = [".github/workflows/local-release-receipt.yml", ".github/CI_LANES.md", "docs/ci/inventory.md", "docs/status/KNOWN_RED.md", "policy/ci-lane-whitelist.toml", "tool/tests/external_scanners.rs", "tool/tests/fixtures/external_scanners/scanner.c"]
+forbidden_seams = ["runtime/src", "glr-core/src", "tablegen/src", ".github/workflows/product-proof.yml", "docs/status/SUPPORT_TIERS.md"]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0012#installed-first-use"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"
