@@ -180,6 +180,7 @@ serde_json = "1"
             "shared_patterns::tokens_stay_apart_where_the_next_one_does_not_decide",
             "shared_patterns::one_token_never_changes_which_token_wins",
             "shared_patterns::one_type_after_a_list_needs_glr",
+            "shared_patterns::a_written_out_empty_list_needs_no_feature",
             "alternatives::selected_operators_and_conversions",
             "alternatives::literal_and_pattern_slots_are_jointly_discriminating",
             "alternatives::indistinguishable_constructors_do_not_run_converters",

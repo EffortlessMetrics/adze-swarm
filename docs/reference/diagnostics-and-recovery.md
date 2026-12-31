@@ -150,10 +150,24 @@ pub struct Item(#[adze::leaf(pattern = "[ef]")] ());
 ```
 
 In `ef`, `e` is an item and `f` is `last`, but both leaves match both letters
-and the lexer always returns the same one. Use one leaf type for both, with
-`pub last: Item`, and enable the `glr` feature. The parser then has one token
-and tries both readings. Without `glr`, one shared type does not help here,
-because the parser would have to know that no other item follows.
+and the lexer always returns the same one. The parser would have to decide that
+`items` is empty before it reads the first letter. Write the empty case as a
+form of its own, and it decides by what comes next:
+
+```rust,ignore
+pub enum List {
+    Many(
+        #[adze::repeat(non_empty = true)] Vec<Item>,
+        #[adze::leaf(pattern = "[ef]")] (),
+    ),
+    One(#[adze::leaf(pattern = "[ef]")] ()),
+}
+```
+
+This accepts `e`, `ef` and longer input, with and without `glr`. For an
+`Option<Item>`, use `Item` in the first form. To keep the struct as it is, use
+`pub last: Item` instead, and enable the `glr` feature. The parser then has one
+token and tries both readings.
 
 Sharing a type can change the value of input that has two valid readings. With
 `Option<Item>` followed by `Option<Item>`, `glr` reads a single `e` as the
