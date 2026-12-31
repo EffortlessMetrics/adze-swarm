@@ -40,7 +40,7 @@ pub(crate) use forest_symbols::forest_rule_id;
 pub(crate) use forest_symbols::match_rule_id;
 use forest_symbols::root_uses_table_symbols;
 use packed::{Built, RootTrees, closer_reason};
-use tree_sitter_order::Readings;
+use tree_sitter_order::{Readings, Scans};
 
 use crate::glr_streaming_external_scanner::{
     GeneratedExternalStreamingScanner, StreamingExternalScanError,

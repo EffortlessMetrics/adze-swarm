@@ -305,7 +305,7 @@ inputs.
 
 Repetitions that meet or nest are the hardest case, because Tree-sitter joins
 their parts in an order that Adze has to repeat. Random grammars full of them
-matched on 2,907 of 3,093 ambiguous inputs. In the others, each parser returned
+matched on 2,491 of 2,683 valid inputs. In most others, each parser returned
 a valid tree or, in a few cases, only one of them accepted the input.
 
 A document keeps at most 1,024 alternatives, so a longer input can have more
@@ -322,27 +322,27 @@ range and anonymous token agrees.
 
 | Grammar | Generates | Equal trees | What differs |
 | --- | --- | --- | --- |
-| JSON | yes | 293 of 294 valid files | The root covers the whole file, also a line break in front of the first token. |
+| JSON | yes | 242 of 242 valid files | Nothing in this sample. |
 | Go | yes | 116 of 119 valid files | A list of ten or more parameters keeps the reading with the higher score, which [Tree-sitter drops](#ties-in-an-imported-grammar). |
 | JavaScript | yes | 399 of 399 valid files | Nothing in this sample. |
 | Python | yes | 120 of 120 files | Nothing in this sample. |
 | PHP | yes | 109 of 109 files | Nothing in this sample. |
-| YAML | yes | 108 of 108 files | Nothing in this sample. |
+| YAML | yes | 119 of 119 valid files | Nothing in this sample. |
 | Lua | yes | 119 of 120 files | A comment line that starts with `----=`. |
 | Java | yes | 120 of 120 files | Nothing in this sample. |
 | Rust | yes | 117 of 117 files | Nothing in this sample. |
-| C | yes | 286 of 287 valid files | Equal readings: `*((T *)(f(x)) + 5)` became a cast. |
+| C | yes | 383 of 383 valid files | Nothing in this sample. |
 | TOML | yes | 119 of 119 valid files | Nothing in this sample. |
-| CSS | yes | 104 of 107 files | The start of the root, as for JSON. |
-| HTML | yes | 102 of 109 valid files | The start of the root, as for JSON. |
+| CSS | yes | 229 of 229 valid files | Nothing in this sample. |
+| HTML | yes | 208 of 208 valid files | Nothing in this sample. |
 | TypeScript | yes | 117 of 117 valid files | Nothing in this sample. |
 | Ruby | yes | 39 of 39 files | Nothing in this sample. |
 | C# | yes | 316 of 316 valid files | Nothing in this sample. |
-| Bash | yes | 514 of 516 valid files | One is refused. In the other, Tree-sitter ends a pipeline early. |
-| C++ | yes | 466 of 469 valid files | A template inside template arguments, `f<T, A<T, B>>(x)`, keeps the reading with the higher score. |
+| Bash | yes | 860 of 860 valid files | Tree-sitter refuses a file that ends with a line continuation. Adze accepts it. |
+| C++ | yes | 584 of 586 valid files | Where seven or more readings stay open, one with a higher score, which [Tree-sitter drops](#ties-in-an-imported-grammar). |
 | Kotlin | yes | 194 of 194 valid files | Nothing in this sample. |
 | Swift | yes | 85 of 85 valid files | Nothing in this sample. |
-| Haskell | yes | 185 of 192 valid files | The start of the root, as for JSON. |
+| Haskell | yes | 239 of 239 valid files | Nothing in this sample. |
 | Scala | yes | 196 of 196 valid files | Nothing in this sample. |
 | OCaml | yes | 197 of 197 valid files | Nothing in this sample. |
 | SQL | yes | 49 of 50 valid files | One is refused. This grammar is so large that a name is read as a keyword more often than in Tree-sitter. |
@@ -402,7 +402,9 @@ comparison for JSON and for grammars that combine the features below. Add
   In a grammar with a `word` token, Tree-sitter ignores it for keywords and for a
   pattern that matches exactly what `word` matches. Adze does not. Where
   whitespace stands before such a token, it reports an error, or reads a keyword
-  as a `word` if the grammar allows one there. `reserved` word sets are ignored.
+  as a `word` if the grammar allows one there. `reserved` word
+  sets are ignored, so Adze also accepts some text that Tree-sitter refuses,
+  such as `def f(False): pass` in Python.
 - Of two tokens that match the same text, the one with the higher precedence
   wins, then a string, then an immediate token, then the token that the grammar
   uses first. Whitespace yields to tokens, except those below precedence zero.

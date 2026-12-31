@@ -8,6 +8,7 @@
 
 mod blanks;
 mod byte_pattern;
+mod continuations;
 mod dfa;
 mod interference;
 mod keywords;
@@ -28,6 +29,8 @@ use shared::{generate_shared_tokens, generate_word_matchers, shared_tokens, word
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[doc(hidden)]
+pub use continuations::invalid_continuations;
 use interference::spaced_tokens;
 pub use interference::{begins_apart, keywords, lexical_interference, share_a_match};
 #[doc(hidden)]

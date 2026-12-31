@@ -384,6 +384,8 @@ impl BuildPipeline {
             Some(steps) => {
                 let interference = adze_tablegen::lexer_gen::lexical_interference(grammar);
                 let mut steps = steps.clone();
+                steps.harmless =
+                    adze_tablegen::lexer_gen::invalid_continuations(grammar, &interference);
                 if let Some(word) = grammar.word_token {
                     let keywords = adze_tablegen::lexer_gen::keywords(grammar, word);
                     steps.keywords = keywords.into_iter().map(|id| (id, word)).collect();

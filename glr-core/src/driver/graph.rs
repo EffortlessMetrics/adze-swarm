@@ -199,11 +199,17 @@ impl Mark {
     }
 }
 
+/// The scanner state of a stack, and the one before the token at hand.
+type Snapshots = (
+    Option<ExternalScannerSnapshot>,
+    Option<ExternalScannerSnapshot>,
+);
+
 /// Vertices and forest nodes created on one lookahead.
 pub(super) struct Closure {
     first_vertex: usize,
     first_node: NodeId,
-    snapshots: SmallVec<[Option<ExternalScannerSnapshot>; 1]>,
+    snapshots: SmallVec<[Snapshots; 1]>,
     vertices: FxHashMap<(StateId, usize), usize>,
     /// (upper vertex, lower vertex, symbol, span) to forest node.
     nodes: FxHashMap<(u32, u32, SymbolId, (u32, u32)), NodeId>,
@@ -220,16 +226,27 @@ pub(super) struct Closure {
 }
 
 impl Closure {
-    pub(super) fn snapshot_index(&mut self, snapshot: &Option<ExternalScannerSnapshot>) -> usize {
-        if let Some(index) = self.snapshots.iter().position(|known| known == snapshot) {
+    /// The number of a scanner state, and of the state before the token at hand
+    /// if a stack may go back there.
+    pub(super) fn snapshot_index(
+        &mut self,
+        snapshot: &Option<ExternalScannerSnapshot>,
+        before: Option<&ExternalScannerSnapshot>,
+    ) -> usize {
+        let same = |known: &Snapshots| known.0 == *snapshot && known.1.as_ref() == before;
+        if let Some(index) = self.snapshots.iter().position(same) {
             return index;
         }
-        self.snapshots.push(snapshot.clone());
+        self.snapshots.push((snapshot.clone(), before.cloned()));
         self.snapshots.len() - 1
     }
 
     pub(super) fn snapshot(&self, index: usize) -> Option<ExternalScannerSnapshot> {
-        self.snapshots.get(index).cloned().flatten()
+        self.snapshots.get(index)?.0.clone()
+    }
+
+    pub(super) fn before(&self, index: usize) -> Option<ExternalScannerSnapshot> {
+        self.snapshots.get(index)?.1.clone()
     }
 
     pub(super) fn is_nested(&self) -> bool {

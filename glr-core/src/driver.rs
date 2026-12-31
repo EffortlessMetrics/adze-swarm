@@ -210,6 +210,13 @@ fn reduce_actions_for(actions: &[Action]) -> impl Iterator<Item = RuleId> + '_ {
     })
 }
 
+/// Stacks that a reduction made and that read their own token.
+struct Rereading {
+    /// The scanner state of each stack before the token at hand.
+    before: Vec<Option<ExternalScannerSnapshot>>,
+    heads: Vec<Head>,
+}
+
 /// GLR parser driver that executes the parsing algorithm
 pub struct Driver<'t> {
     /// LR tables used by the driver
@@ -233,6 +240,9 @@ pub struct Driver<'t> {
     tokens_per_stack: bool,
     /// Set by [`Self::join_across`].
     joining_extras: Vec<SymbolId>,
+    /// Stacks that read again after a reduction, while [`Self::reduce_heads`]
+    /// may set some aside.
+    rereading: Option<Rereading>,
     /// Set by [`Self::start_at`].
     first_byte: usize,
     /// Telemetry instance for performance monitoring
@@ -492,6 +502,7 @@ impl<'t> Driver<'t> {
             shared_link_cap: usize::MAX,
             tokens_per_stack: false,
             joining_extras: Vec::new(),
+            rereading: None,
             first_byte: 0,
             #[cfg(feature = "glr_telemetry")]
             telemetry: None,
@@ -911,6 +922,7 @@ impl<'t> Driver<'t> {
         let mut pos = self.first_byte;
         let mut inserts_at_pos: u32 = 0;
         let mut zero_width_shifts = 0;
+        let mut rereads = 0;
         let mut eof_expected = None;
         let mut checkpoint: Option<InsertionCheckpoint> = None;
         // Stacks at other positions. An empty token after padding moves only
@@ -936,6 +948,9 @@ impl<'t> Driver<'t> {
                 if let Some(parked) = ahead.remove(&pos) {
                     state.heads = parked.heads;
                 }
+            }
+            if self.last_token_end != pos {
+                rereads = 0;
             }
             self.last_token_end = pos;
             let mut branch_posts: std::collections::HashMap<
@@ -1291,9 +1306,34 @@ impl<'t> Driver<'t> {
                     }
                 }
             }
+            if branch_capable && self.tokens_per_stack && state.skipped.is_empty() {
+                self.rereading = Some(Rereading {
+                    before: before.iter().map(|head| head.snapshot.clone()).collect(),
+                    heads: Vec::new(),
+                });
+            }
             // Process all stacks with this token
-            let (mut next, has_any_real_action) =
-                self.process_token(&mut state, token_sym, (token_start, token_end))?;
+            let processed = self.process_token(&mut state, token_sym, (token_start, token_end));
+            // A failed parse must not leave this for the next one.
+            let mut again = (self.rereading.take()).map_or_else(Vec::new, |known| known.heads);
+            let (mut next, has_any_real_action) = processed?;
+            if !again.is_empty() {
+                rereads += 1;
+                if rereads > Self::MAX_ZERO_WIDTH_SHIFTS_PER_POS {
+                    return Err(GlrError::Lex(format!(
+                        "too many reductions without a token at byte {pos}"
+                    )));
+                }
+                for head in &mut again {
+                    head.token_end = before.iter().filter_map(|head| head.token_end).max();
+                }
+                waiting.append(&mut again);
+                if token_sym == self.tables.eof_symbol {
+                    state.check_accepts()?;
+                    state.heads = waiting;
+                    continue;
+                }
+            }
             // An empty token leaves white space before it in place.
             let ended = if token_start == token_end {
                 before.iter().filter_map(|head| head.token_end).max()
@@ -1776,8 +1816,20 @@ impl<'t> Driver<'t> {
         // Vertices added here that are waiting in the queue or ready. One that
         // only reduced is finished, so a long unit chain is one live stack.
         let mut live = 0;
-        for head in heads {
-            let snapshot = closure.snapshot_index(&head.snapshot);
+        // Of several actions, Tree-sitter follows the last one with the token at
+        // hand. The other reductions make new stacks, which read on their own.
+        // In a state that takes other tokens, a scanner can give them another.
+        let mut modes: FxHashMap<(usize, usize), crate::LexMode> = FxHashMap::default();
+        let mut again: Vec<(usize, usize)> = Vec::new();
+        for (at, head) in heads.iter().enumerate() {
+            // A stack that reads again goes back to the state before the scan.
+            let before = self.rereading.as_ref();
+            let before = before.and_then(|known| known.before.get(at)?.as_ref());
+            let snapshot = closure.snapshot_index(&head.snapshot, before);
+            if self.rereading.is_some() {
+                let mode = self.tables.lex_mode(state.graph.head_state(head)?);
+                modes.insert((head.vertex(), snapshot), mode);
+            }
             work.push_back(Work::Vertex(head.vertex(), snapshot));
         }
 
@@ -1812,12 +1864,15 @@ impl<'t> Driver<'t> {
             for (source, snapshot) in sources {
                 let top = state.graph.state(source)?;
                 let mut rules: SmallVec<[RuleId; 2]> = SmallVec::new();
-                for rule in reduce_actions_for(self.tables.actions(top, lookahead)) {
+                let actions = self.tables.actions(top, lookahead);
+                let shifts = leaf_actions(actions).any(|action| matches!(action, Action::Shift(_)));
+                for rule in reduce_actions_for(actions) {
                     // Repeating a rule in one cell cannot add a parse.
                     if !rules.contains(&rule) {
                         rules.push(rule);
                     }
                 }
+                let last = rules.last().copied().filter(|_| !shifts);
                 for rule in rules {
                     let Some((lhs, rhs_len)) = self.tables.try_rule(rule) else {
                         return Err(GlrError::Parse(format!(
@@ -1841,15 +1896,16 @@ impl<'t> Driver<'t> {
                             }
                         })?;
                     results += paths.len();
-                    reductions.push((rule, lhs, snapshot, paths));
+                    let read = modes.get(&(source, snapshot)).copied();
+                    reductions.push((rule, lhs, (snapshot, read), paths, last == Some(rule)));
                 }
             }
             // With nothing else live, one result replaces the only parse. It
             // shortens that stack or follows a unit rule, so neither a long
             // unwind nor a long unit chain counts as ambiguity.
             let alone = work.is_empty() && ready.is_empty() && results == 1;
-            for (rule, lhs, snapshot, paths) in reductions {
-                for path in paths {
+            for (rule, lhs, (snapshot, read), paths, last) in reductions {
+                for (at, path) in paths.into_iter().enumerate() {
                     #[cfg(feature = "perf_counters")]
                     perf::inc_reductions(1);
                     #[cfg(feature = "glr_telemetry")]
@@ -1893,7 +1949,14 @@ impl<'t> Driver<'t> {
                                     CONTEXT,
                                 ));
                             }
-                            work.push_back(Work::Vertex(vertex, snapshot));
+                            let mode = self.tables.lex_mode(target);
+                            let same = last && at == 0 || mode.external_lex_state == 0;
+                            if read.is_some_and(|read| !same && read != mode) {
+                                again.push((vertex, snapshot));
+                            } else {
+                                modes.extend(read.map(|read| ((vertex, snapshot), read)));
+                                work.push_back(Work::Vertex(vertex, snapshot));
+                            }
                         }
                         Reduced::NewLink(vertex, link) => {
                             if !alone {
@@ -1901,6 +1964,9 @@ impl<'t> Driver<'t> {
                             }
                             // A vertex still in the queue will follow
                             // this link with its others.
+                            if again.contains(&(vertex, snapshot)) {
+                                continue;
+                            }
                             if closure.is_nested() || followed.contains(&(vertex, snapshot)) {
                                 work.push_back(Work::Link(vertex, link, snapshot));
                             }
@@ -1921,6 +1987,11 @@ impl<'t> Driver<'t> {
                     }
                 }
             }
+        }
+        if let Some(rereading) = &mut self.rereading {
+            let heads = again.into_iter();
+            let heads = heads.map(|(at, snapshot)| Head::new(at, closure.before(snapshot)));
+            rereading.heads.extend(heads);
         }
         Ok(ready)
     }

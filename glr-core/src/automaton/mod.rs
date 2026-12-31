@@ -174,7 +174,9 @@ fn build_table(
     if let (Some(steps), Some(named)) = (steps, &named) {
         let inherits = |rule: &Rule, position| twins::inherits(named, rule, 0..position);
         indexed_rules.join_items(|left, right, position| {
-            inherits(left, position) == inherits(right, position)
+            // An element after others has one part less in Tree-sitter.
+            steps.continues(left) == steps.continues(right)
+                && inherits(left, position) == inherits(right, position)
                 && left.fields == right.fields
                 && grammar.alias_sequences.get(&left.production_id)
                     == grammar.alias_sequences.get(&right.production_id)
@@ -258,8 +260,14 @@ fn build_table(
     };
     let reference_states = imported.map(|(steps, interference)| {
         // Tree-sitter joins states where only a keyword and the word that it
-        // is spelled like get in each other's way.
-        let interference = interference.difference(&steps.keywords).copied().collect();
+        // is spelled like get in each other's way, or tokens in invalid text.
+        let known = |&&(added, present): &&(SymbolId, SymbolId)| {
+            steps.keywords.contains(&(added, present))
+                || steps.keywords.contains(&(present, added))
+                || steps.harmless.contains(&(added, present))
+        };
+        let interference = interference.iter().filter(|pair| !known(pair));
+        let interference = interference.copied().collect();
         reference_merge::reference_states(grammar, steps, &interference, &merger)
     });
     let reference_states = reference_states.unwrap_or_default();

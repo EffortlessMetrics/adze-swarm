@@ -5,12 +5,14 @@
 //! the same nodes: an extra belongs to the innermost node that has children
 //! on both sides of it, and an extra at either end of the input to the root.
 
-use super::Readings;
+use super::{Readings, Scans};
 use crate::external_scanner::generated::LanguageScanner;
 use crate::glr_streaming_internal_lexer::is_extra_symbol;
+use crate::lex::native_callback::is_separator;
 use crate::pure_parser::extra::{ExtraParser, Opening};
 use crate::pure_parser::{self, TSLanguage};
 use crate::subtree::{ChildEdge, EdgeAlias, FIELD_NONE, Subtree, SubtreeNode};
+use adze_glr_core::ts_lexer::NextToken;
 use adze_ir::SymbolId;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -27,8 +29,13 @@ pub(crate) struct SkippedExtras {
     /// continuation in Fortran. Another extra can start in the same place.
     empty: BTreeMap<usize, Arc<Subtree>>,
     any_visible: bool,
+    /// Where the first hidden extra that Tree-sitter keeps as a node starts.
+    /// Its lexer steps over white space instead, which leaves no node.
+    first_hidden: Option<usize>,
     /// What the lexer read where its modes disagree about a text.
     pub(super) readings: Readings,
+    /// What the external scanner gave, in an imported grammar.
+    pub(super) scans: Scans,
     /// Length of the text, if known.
     pub(super) text_end: usize,
 }
@@ -51,6 +58,9 @@ impl SkippedExtras {
             Arc::new(Subtree::new(node, Vec::new()))
         });
         self.any_visible |= visible;
+        if !visible && language.is_imported() && !is_separator(language, symbol) {
+            self.first_hidden = Some(self.first_hidden.map_or(start, |first| first.min(start)));
+        }
         if start < end {
             self.spans.insert(start, (end, node));
         } else if let Some(node) = node {
@@ -171,14 +181,15 @@ impl SkippedExtras {
             let after_empty = self.any_visible && ends_empty(language, &root);
             self.within(span.end..input, after_empty).collect()
         };
-        if before.is_empty() && after.is_empty() && span.end >= input {
+        let hidden = self.first_hidden.filter(|&first| first < span.start);
+        if before.is_empty() && after.is_empty() && hidden.is_none() && span.end >= input {
             return root;
         }
         let mut root = Arc::unwrap_or_clone(root);
-        let start = before
-            .first()
-            .map(|edge| edge.subtree.node.byte_range.start);
-        root.node.byte_range = start.unwrap_or(span.start)..span.end.max(input);
+        let first = before.first();
+        let first = first.map(|edge| edge.subtree.node.byte_range.start);
+        let start = first.into_iter().chain(hidden).fold(span.start, usize::min);
+        root.node.byte_range = start..span.end.max(input);
         root.children = before
             .into_iter()
             .chain(std::mem::take(&mut root.children))
@@ -257,6 +268,26 @@ impl ExtraReader {
 
     pub(super) fn take_skipped(&self) -> SkippedExtras {
         self.skipped.take()
+    }
+
+    /// The state last [`Self::restored`], if scans from it matter later.
+    pub(crate) fn state(&self) -> Option<Vec<u8>> {
+        if !self.language.is_imported() {
+            return None;
+        }
+        self.scanner.borrow().clone()
+    }
+
+    /// Note what a scan from the state `before` found.
+    pub(crate) fn noted(
+        &self,
+        at: usize,
+        before: &[u8],
+        asked: &[bool],
+        found: Option<(NextToken, &[u8])>,
+    ) {
+        let scans = &mut self.skipped.borrow_mut().scans;
+        scans.note(at, before, asked, found);
     }
 
     /// Note the state that the next scan starts from.
@@ -422,7 +453,9 @@ mod tests {
             text_end: 0,
             spans: spans.map(extra).into(),
             any_visible: true,
+            first_hidden: None,
             readings: Readings::default(),
+            scans: Scans::default(),
         }
     }
 

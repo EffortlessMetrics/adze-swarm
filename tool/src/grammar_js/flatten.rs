@@ -229,8 +229,22 @@ fn without_unused_rules(source: &GrammarJs) -> GrammarJs {
     result
 }
 
+/// What a hidden rule repeats, if it is one repetition. It is its own helper.
+fn own_repetition<'r>(name: &str, body: &'r JsRule) -> Option<&'r JsRule> {
+    match body {
+        JsRule::Repeat1 { content } if name.starts_with('_') => Some(content),
+        _ => None,
+    }
+}
+
 impl<'a> Lowering<'a> {
     fn new(source: &'a GrammarJs) -> Self {
+        // A hidden rule that is one repetition becomes a rule that refers to
+        // itself, and Tree-sitter's `expand_repeats` then doesn't inline it.
+        let inlined = |name: &&String| {
+            let body = source.rules.get(*name);
+            body.is_none_or(|body| own_repetition(name, body).is_none())
+        };
         Self {
             source,
             grammar: Grammar::new(source.name.clone()),
@@ -249,7 +263,7 @@ impl<'a> Lowering<'a> {
             repeats: HashMap::new(),
             pending: Vec::new(),
             aliases: IndexMap::new(),
-            inline: source.inline.iter().cloned().collect(),
+            inline: source.inline.iter().filter(inlined).cloned().collect(),
             next_symbol: 1,
             rule_count: 0,
             expansions: 0,
@@ -544,11 +558,9 @@ impl Lowering<'_> {
     }
 
     fn define(&mut self, id: SymbolId, name: &str, body: &JsRule) -> Result<()> {
-        // A hidden repetition is its own helper. A visible one needs a hidden
-        // helper, or each element would nest another node of this kind.
-        if let JsRule::Repeat1 { content } = body
-            && name.starts_with('_')
-        {
+        // A visible repetition needs a hidden helper, or each element would
+        // nest another node of this kind.
+        if let Some(content) = own_repetition(name, body) {
             return self.repeat_productions(id, name, content);
         }
         let productions = self.expand(body, name)?;
@@ -1001,13 +1013,7 @@ impl Lowering<'_> {
         }
         let mut found = IndexSet::new();
         for (name, body) in &self.source.rules {
-            match body {
-                // A hidden repetition is its own helper.
-                JsRule::Repeat1 { content } if name.starts_with('_') => {
-                    visit(content, &mut found)?;
-                }
-                body => visit(body, &mut found)?,
-            }
+            visit(own_repetition(name, body).unwrap_or(body), &mut found)?;
         }
         let places = found.iter().enumerate();
         let places: HashMap<SymbolId, usize> = places

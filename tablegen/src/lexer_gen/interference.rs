@@ -12,7 +12,7 @@ use std::collections::{BTreeSet, HashSet};
 
 /// Pairs of automaton states to visit for one pair of tokens, and for all of
 /// them. Beyond that, the tokens are assumed to interfere.
-const MAX_PAIR_STATES: usize = 1 << 14;
+pub(super) const MAX_PAIR_STATES: usize = 1 << 14;
 const MAX_TOTAL_STATES: usize = 1 << 21;
 
 /// List every pair `(added, present)` where the lexer might return `added`
@@ -72,7 +72,7 @@ pub fn lexical_interference(grammar: &Grammar) -> BTreeSet<(SymbolId, SymbolId)>
     pairs
 }
 
-fn automaton_of(grammar: &Grammar, id: SymbolId) -> Option<DfaPattern> {
+pub(super) fn automaton_of(grammar: &Grammar, id: SymbolId) -> Option<DfaPattern> {
     let token = grammar.tokens.get(&id)?;
     token_automaton(&matched_pattern(grammar, id, token))
 }

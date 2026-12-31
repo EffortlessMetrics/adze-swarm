@@ -387,8 +387,14 @@ impl Run {
         language: &'static TSLanguage,
         kept: &mut [Option<ParsedNode>],
     ) -> ParseResult {
+        let (mut before, after) = (self.before_root, self.after_root);
+        // Tree-sitter's lexer steps over white space, so its root starts behind.
+        if language.is_imported() {
+            let blank = |node: &&Subtree| node.is_extra && is_separator(language, node.symbol);
+            let blanks = before.iter().take_while(blank).count();
+            before.drain(..blanks);
+        }
         let language = Some(language as *const _);
-        let (before, after) = (self.before_root, self.after_root);
         let root = self.root.map(|root| {
             let mut root = subtree_to_node_with(root, language, kept);
             if before.is_empty() && after.is_empty() {

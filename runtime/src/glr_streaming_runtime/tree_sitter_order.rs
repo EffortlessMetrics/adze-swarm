@@ -188,11 +188,77 @@ impl Readings {
     }
 }
 
+/// What the external scanner gave from each of its states. Two stacks can ask it
+/// for different tokens in one place, or remember other brackets.
+#[derive(Default)]
+pub(crate) struct Scans {
+    states: HashMap<Vec<u8>, u32>,
+    asked: HashMap<Vec<bool>, u32>,
+    /// By place, state before and tokens asked for: the token, if there is one,
+    /// and the state after it.
+    found: HashMap<(u32, u32, u32), Option<(NextToken, u32)>>,
+    /// The tokens that the scanner gave to any stack, with the state after.
+    given: HashMap<NodeKey, u32>,
+}
+
+impl Scans {
+    fn state(&mut self, bytes: &[u8]) -> u32 {
+        if let Some(known) = self.states.get(bytes) {
+            return *known;
+        }
+        let next = self.states.len() as u32;
+        self.states.insert(bytes.to_vec(), next);
+        next
+    }
+
+    pub(super) fn note(
+        &mut self,
+        at: usize,
+        before: &[u8],
+        asked: &[bool],
+        found: Option<(NextToken, &[u8])>,
+    ) {
+        let Ok(at) = u32::try_from(at) else {
+            return;
+        };
+        let before = self.state(before);
+        let asked = match self.asked.get(asked) {
+            Some(known) => *known,
+            None => {
+                let next = self.asked.len() as u32;
+                self.asked.insert(asked.to_vec(), next);
+                next
+            }
+        };
+        let found = found.map(|(token, after)| (token, self.state(after)));
+        if let Some((token, after)) = found {
+            let key = (token.kind, token.start, token.end);
+            self.given.entry(key).or_insert(after);
+        }
+        self.found.insert((at, before, asked), found);
+    }
+
+    /// The first scan begins in state 0, before any token of the scanner.
+    fn at(&self, at: u32, before: Option<u32>, asked: &[bool]) -> Option<Option<(NextToken, u32)>> {
+        if !asked.contains(&true) {
+            return Some(None);
+        }
+        let asked = *self.asked.get(asked)?;
+        self.found.get(&(at, before.unwrap_or(0), asked)).copied()
+    }
+
+    fn given(&self, start: u32, token: Token) -> Option<u32> {
+        let key = (token.symbol, start, token.end);
+        self.given.get(&key).copied()
+    }
+}
+
 /// Every token of the surviving readings, with the visible extras between
 /// them. A hidden extra is taken as white space, which Tree-sitter keeps
 /// inside the next token.
 struct Tokens<'a> {
     readings: &'a Readings,
+    scans: &'a Scans,
     /// Tokens with text, by start.
     at: HashMap<u32, SmallVec<[Token; 1]>>,
     /// Tokens without text, by place, in the order in which they were read.
@@ -220,6 +286,7 @@ impl<'a> Tokens<'a> {
         let whole = view.span(root);
         let mut tokens = Self {
             readings: &extras.readings,
+            scans: &extras.scans,
             at: HashMap::new(),
             empty: HashMap::new(),
             after: HashMap::new(),
@@ -328,8 +395,31 @@ impl<'a> Tokens<'a> {
         states: &States<'_>,
         state: StateId,
         end: u32,
-        read: Empties,
-    ) -> Option<(u32, Token, Empties)> {
+        (read, scanner): (Empties, Option<u32>),
+    ) -> Option<(u32, Token, (Empties, Option<u32>))> {
+        let scan = |asked: &[bool]| {
+            let (token, after) = self.scans.at(end, scanner, asked)??;
+            let start = token.start;
+            let known = self.at.get(&start).into_iter().flatten();
+            let extra = known
+                .filter(|known| (known.symbol, known.end) == (token.kind, token.end))
+                .any(|known| known.extra);
+            let token = Token {
+                symbol: token.kind,
+                end: token.end,
+                extra,
+            };
+            Some((start, token, (Empties::default(), Some(after))))
+        };
+        let asked = states.asked(state);
+        if let Some(found) = scan(&asked) {
+            return Some(found);
+        }
+        // The scanner is known to give nothing to a stack like this one.
+        let declined = self.scans.at(end, scanner, &asked) == Some(None);
+        // So a token that it gave to another stack does not change its state.
+        let given = |start, token| self.scans.given(start, token).filter(|_| !declined);
+        let after = |start, token| given(start, token).or(scanner);
         let usable = |token: &Token| {
             token.extra
                 || u16::try_from(token.symbol)
@@ -339,16 +429,19 @@ impl<'a> Tokens<'a> {
         let found = starts.find_map(|&start| {
             let known = if read.at == start { read.count } else { 0 };
             let empty = self.empty.get(&start).into_iter().flatten().enumerate();
-            let mut empty = empty.skip(known).filter(|(_, token)| usable(token));
+            let mut empty = (empty.skip(known)).filter(|(_, token)| !declined && usable(token));
             if let Some((index, token)) = empty.next() {
                 let count = index + 1;
-                return Some((start, *token, Empties { at: start, count }));
+                let read = Empties { at: start, count };
+                return Some((start, *token, (read, after(start, *token))));
             }
             let tokens = self.at.get(&start)?.iter().filter(|token| usable(token));
             let mode = states.table.lex_mode(state);
             let read = |token| self.readings.has(start, mode, token);
-            let token = tokens.max_by_key(|token| (token.end, !token.extra, read(**token)))?;
-            Some((start, *token, Empties::default()))
+            let own = |token| !declined || read(token) || self.scans.given(start, token).is_none();
+            let token = tokens
+                .max_by_key(|token| (own(**token), token.end, !token.extra, read(**token)))?;
+            Some((start, *token, (Empties::default(), after(start, *token))))
         });
         let at_end = || {
             let eof = Token {
@@ -356,7 +449,7 @@ impl<'a> Tokens<'a> {
                 end: self.end,
                 extra: false,
             };
-            (self.end, eof, read)
+            (self.end, eof, (read, scanner))
         };
         found.or_else(|| (end >= self.end).then(at_end))
     }
@@ -455,6 +548,21 @@ impl<'a> States<'a> {
         known.copied().unwrap_or(state.0)
     }
 
+    /// The tokens that the scanner is asked for in `state`.
+    fn asked(&self, state: StateId) -> Vec<bool> {
+        let count = self.table.external_token_count;
+        let row = (self.table.external_scanner_states).get(usize::from(state.0));
+        if self.table.lex_mode(state).external_lex_state == 0 {
+            return Vec::new();
+        }
+        if let Some(row) = row.filter(|row| row.len() == count) {
+            return row.clone();
+        }
+        let slots = self.table.token_count..self.table.token_count + count;
+        let used = |slot| !self.table.actions(state, SymbolId(slot as u16)).is_empty();
+        slots.map(used).collect()
+    }
+
     /// The actions of a state, or those of a twin that has some. Twins never
     /// disagree, and Tree-sitter has one state with the actions of all.
     fn actions(&self, state: StateId, symbol: SymbolId) -> &'a [Action] {
@@ -479,6 +587,8 @@ struct Tree {
     score: i32,
     /// The one child, if Tree-sitter has that in place of this node.
     inner: Option<usize>,
+    /// The scanner state after a token that the scanner gave.
+    scanner: Option<u32>,
 }
 
 /// `StackNode`. Stacks share nodes, and a join adds links in place.
@@ -501,6 +611,8 @@ struct Stack {
     node: usize,
     ended: bool,
     read: Empties,
+    /// State of the scanner after its last token, if there was one.
+    scanner: Option<u32>,
 }
 
 /// The trees of one path down a stack, from the bottom up.
@@ -584,6 +696,7 @@ impl<'a> Replay<'a> {
                 node: 0,
                 ended: false,
                 read: Empties::default(),
+                scanner: None,
             }],
             finished: None,
             steps: Cell::new(steps),
@@ -641,8 +754,8 @@ impl<'a> Replay<'a> {
             }
             None => node.state,
         };
-        let next = (self.tokens).next(&self.states, reads, node.end, stack.read);
-        let Some((start, token, read)) = next else {
+        let next = (self.tokens).next(&self.states, reads, node.end, (stack.read, stack.scanner));
+        let Some((start, token, (read, scanner))) = next else {
             self.stacks.get_mut(index)?.ended = true;
             return Some(());
         };
@@ -653,11 +766,13 @@ impl<'a> Replay<'a> {
             children: SmallVec::new(),
             score: 0,
             inner: None,
+            scanner: scanner.filter(|_| self.tokens.scans.given(start, token) == scanner),
         };
         if token.extra {
             // Every state takes an extra before any reduction, and stays.
             let state = node.state;
             let tree = self.add(leaf);
+            self.stacks.get_mut(index)?.scanner = scanner;
             return self.push(index, tree, state);
         }
         let symbol = SymbolId(u16::try_from(token.symbol).ok()?);
@@ -689,7 +804,8 @@ impl<'a> Replay<'a> {
             }
             if let Some(target) = shift {
                 let tree = self.add(leaf);
-                self.stacks.get_mut(index)?.read = read;
+                let stack = self.stacks.get_mut(index)?;
+                (stack.read, stack.scanner) = (read, scanner);
                 let node = self.stacks.get(index)?.node;
                 let (tree, target) = self.settle(node, tree, target)?;
                 return self.push(index, tree, target);
@@ -786,6 +902,7 @@ impl<'a> Replay<'a> {
             children,
             score,
             inner: None,
+            scanner: None,
         })
     }
 
@@ -813,6 +930,7 @@ impl<'a> Replay<'a> {
                 children: smallvec![tree],
                 score: part.score,
                 inner: Some(tree),
+                scanner: None,
             });
             state = next;
         }
@@ -895,7 +1013,8 @@ impl<'a> Replay<'a> {
         if !self.repetitions.contains_key(&lhs) || below() != Some(u32::from(lhs.0)) {
             return Some(Some(inner));
         }
-        if self.nested(node.state).is_some() {
+        // A third repetition beside two others has another state behind it.
+        if self.nested(node.state).is_some() && inner == outer {
             return Some(Some(node.state));
         }
         let same = |known: &Nested| {
@@ -943,7 +1062,7 @@ impl<'a> Replay<'a> {
         let from = self.nodes.get(self.stacks.get(index)?.node)?.state;
         let score = rule.and_then(|rule| scores.get(usize::from(rule.0)));
         let score = score.copied().unwrap_or(0);
-        let read = self.stacks.get(index)?.read;
+        let Stack { read, scanner, .. } = *self.stacks.get(index)?;
         let first = self.stacks.len();
         let ended = self.stacks.iter().filter(|stack| stack.ended).count();
         for (base, paths) in self.pop(self.stacks.get(index)?.node, Some(length))? {
@@ -989,6 +1108,7 @@ impl<'a> Replay<'a> {
                 node: base,
                 ended: false,
                 read,
+                scanner,
             });
             let (tree, trailing) = best?;
             let (tree, state) = self.settle(base, tree, state)?;
@@ -1158,7 +1278,11 @@ impl<'a> Replay<'a> {
     /// `ts_stack_merge`: join the later stack into the earlier one.
     fn join(&mut self, into: usize, from: usize) -> Option<bool> {
         let (left, right) = (*self.stacks.get(into)?, *self.stacks.get(from)?);
-        if left.ended || right.ended || !self.same_place(left.node, right.node)? {
+        if left.ended
+            || right.ended
+            || left.scanner != right.scanner
+            || !self.same_place(left.node, right.node)?
+        {
             return Some(false);
         }
         self.add_links(left.node, right.node)?;
@@ -1216,7 +1340,7 @@ impl<'a> Replay<'a> {
     /// `stack__subtree_is_equivalent`.
     fn alike(&self, left: usize, right: usize) -> Option<bool> {
         let (a, b) = (self.inner(left)?, self.inner(right)?);
-        let same = a.key == b.key && a.extra == b.extra;
+        let same = a.key == b.key && a.extra == b.extra && a.scanner == b.scanner;
         Some(left == right || (same && a.children.len() == b.children.len()))
     }
 
@@ -1298,10 +1422,13 @@ impl<'a> Replay<'a> {
 mod tests {
     use super::*;
 
+    static SCANS: std::sync::OnceLock<Scans> = std::sync::OnceLock::new();
+
     /// Two stack nodes at one place, each on top of the other.
     fn circular<'a>(table: &'a ParseTable, readings: &'a Readings) -> Replay<'a> {
         let tokens = Tokens {
             readings,
+            scans: SCANS.get_or_init(Scans::default),
             at: HashMap::new(),
             empty: HashMap::new(),
             after: HashMap::new(),
@@ -1322,6 +1449,7 @@ mod tests {
             children: SmallVec::new(),
             score: 0,
             inner: None,
+            scanner: None,
         };
         let trees = [replay.add(leaf()), replay.add(leaf())];
         let node = |below, tree| Node {

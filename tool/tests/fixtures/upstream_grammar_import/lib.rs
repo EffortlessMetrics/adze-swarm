@@ -21,6 +21,7 @@ imported!(features, "/grammar_features/parser_features.rs");
 imported!(tokens, "/grammar_tokens/parser_tokens.rs");
 imported!(helpers, "/grammar_helpers/parser_helpers.rs");
 imported!(json, "/grammar_json/parser_json.rs");
+imported!(again, "/grammar_again/parser_again.rs");
 imported!(behind, "/grammar_behind/parser_behind.rs");
 imported!(bounds, "/grammar_bounds/parser_bounds.rs");
 imported!(breaks, "/grammar_breaks/parser_breaks.rs");
@@ -40,6 +41,7 @@ imported!(parts, "/grammar_parts/parser_parts.rs");
 imported!(readings, "/grammar_readings/parser_readings.rs");
 imported!(renamed, "/grammar_renamed/parser_renamed.rs");
 imported!(scanned, "/grammar_scanned/parser_scanned.rs");
+imported!(shell, "/grammar_shell/parser_shell.rs");
 imported!(stacks, "/grammar_stacks/parser_stacks.rs");
 imported!(spaces, "/grammar_spaces/parser_spaces.rs");
 imported!(ties, "/grammar_ties/parser_ties.rs");
@@ -53,6 +55,7 @@ imported!(
 imported!(go, "/grammar_go/parser_go.rs");
 
 unsafe extern "C" {
+    fn tree_sitter_again() -> *const ();
     fn tree_sitter_behind() -> *const ();
     fn tree_sitter_bounds() -> *const ();
     fn tree_sitter_breaks() -> *const ();
@@ -71,6 +74,7 @@ unsafe extern "C" {
     fn tree_sitter_renamed() -> *const ();
     fn tree_sitter_forked_comments() -> *const ();
     fn tree_sitter_scanned() -> *const ();
+    fn tree_sitter_shell() -> *const ();
     fn tree_sitter_spaces() -> *const ();
     fn tree_sitter_stacks() -> *const ();
     fn tree_sitter_ties() -> *const ();
@@ -1427,6 +1431,56 @@ fn repetitions_are_joined_as_in_tree_sitter() {
         "const static { auto auto a = b; static static c; } static const const 1;",
         "a[b][c] d; a[] b; const const a b;",
     );
+}
+
+/// The place of a hidden repetition in the grammar decides, or a difference
+/// far below two equal nodes.
+#[test]
+fn statements_are_nested_as_in_tree_sitter() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_shell) };
+    same!(
+        shell,
+        language,
+        "a @ b | b @ | c > d",
+        "(a | b > c)",
+        "(a | b | c > d)",
+        "(a | b | c | d || e)",
+        "{ a | b | c > d\n }",
+        "{ a\nb | c | d\nf < e\n}> f",
+        "{ a;b | c | d; }",
+        "{\nb\na | s | t\n< c\n}> d\n",
+        "{a ; e | b | b \n< f;}",
+        "{a \n< f | b | (h | i > j) \n< f;}",
+        "a || b | c > d; { (a > b || c) | d; }",
+        "# =",
+        "# ===",
+        "#=====; # ====",
+    );
+}
+
+/// The scanner has a token for one reading only after its first reduction.
+#[test]
+fn a_reading_asks_the_scanner_again_after_a_reduction() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_again) };
+    same!(
+        again,
+        language,
+        "a - b;",
+        "a - b!;",
+        "a - b?;",
+        "a - b; c - d!; e - f?;",
+    );
+}
+
+/// White space and hidden extras at the start are not part of the root.
+#[test]
+fn the_root_starts_where_it_does_in_tree_sitter() {
+    let shell = unsafe { LanguageFn::from_raw(tree_sitter_shell) };
+    let notes = unsafe { LanguageFn::from_raw(tree_sitter_notes) };
+    let ties = unsafe { LanguageFn::from_raw(tree_sitter_ties) };
+    same!(shell, shell, "  a | b", " ", "");
+    same!(notes, notes, " a 1\n", "~x~ a 1\n", " ~x~a\n");
+    same!(ties, ties, "\n a * b;", "\n", "");
 }
 
 /// An extra that a rule needs, and a token that the scanner did not offer.

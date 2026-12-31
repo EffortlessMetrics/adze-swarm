@@ -35,12 +35,20 @@ Changes for the release after 0.10.0.
 - The import accepts the published grammars of Swift, Kotlin, Haskell, Scala,
   OCaml, SQL, PowerShell, Fortran, D, Make, Objective-C, Julia, F#, INI and
   assembly, which it refused. On more than 1,500 real files that Tree-sitter
-  accepts, two are refused. All other trees have equal nodes, except that the
-  root starts elsewhere in a few Haskell files. The block grammar of Markdown is
+  accepts, two are refused and all other trees are equal. The block grammar of Markdown is
   accepted too, with equal trees for 400 of 400 files. Perl, Verilog and
   Markdown's inline grammar remain refused, with the reason. The [compatibility
   reference](docs/reference/tree-sitter-compatibility.md#importing-grammarjs)
   has the numbers (#876).
+- The parser of an imported grammar agrees with Tree-sitter in more places. The
+  root starts at the first token or comment and no longer covers white space in
+  front of it, so its byte range changes for such text. With `glr`, a reading
+  asks the external scanner again after it reduces, which Bash needs for
+  `f=$o\s=`. Ties between equal readings follow Tree-sitter below nodes that
+  look alike, behind three equal repetitions in a row and for a hidden rule that
+  is one repetition. In C, `a = (f(x)) + 5;` is an addition and no longer a
+  cast. The two known Bash files with another tree now match, and
+  the one that was refused is accepted (#876).
 - With the `glr` feature, ambiguous input takes less time and memory. The time
   for nested optional parts, such as `if` with an optional `else` and no
   precedence, grew with the cube of the nesting depth and now grows with its
