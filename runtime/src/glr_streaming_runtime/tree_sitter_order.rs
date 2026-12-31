@@ -764,6 +764,8 @@ struct Replay<'a, S> {
     /// other names. Where a part has one alias everywhere, Tree-sitter keeps
     /// the alias out of its rules, so one of its states can stand for both.
     rivals: Vec<bool>,
+    /// What [`Replay::reduction_like`] found.
+    own_rules: RefCell<HashMap<(StateId, RuleId), Option<RuleId>>>,
     /// A rule of each repetition that adds an element.
     repetitions: HashMap<SymbolId, RuleId>,
     /// Their state numbers follow those from [`Self::joined`].
@@ -798,6 +800,7 @@ impl<'a, S: Source> Replay<'a, S> {
             places,
             continues,
             rivals: rivals(table),
+            own_rules: RefCell::default(),
             repetitions,
             nested: Vec::new(),
             tokens,
@@ -1142,12 +1145,14 @@ impl<'a, S: Source> Replay<'a, S> {
                 state = state.and_then(|state| self.step(state, symbol));
             }
             let Some(state) = state else { continue };
-            let known = self.reductions_like(state, rule)?;
-            if known.contains(&rule) {
-                return Some(rule);
-            }
-            if let Some(own) = known.first() {
-                return Some(*own);
+            let known = self.own_rules.borrow().get(&(state, rule)).copied();
+            let own = known.unwrap_or_else(|| {
+                let own = self.reduction_like(state, rule);
+                self.own_rules.borrow_mut().insert((state, rule), own);
+                own
+            });
+            if own.is_some() {
+                return own;
             }
         }
         Some(rule)
@@ -1170,14 +1175,15 @@ impl<'a, S: Source> Replay<'a, S> {
         None
     }
 
-    /// The reductions of a state to the name of `rule` over as many parts.
-    fn reductions_like(&self, state: StateId, rule: RuleId) -> Option<SmallVec<[RuleId; 2]>> {
+    /// The reduction of a state by `rule`, or else the first one to the same
+    /// name over as many parts.
+    fn reduction_like(&self, state: StateId, rule: RuleId) -> Option<RuleId> {
         let shape = |rule: RuleId| {
             let syntax = self.table.rules.get(usize::from(rule.0))?;
             Some((syntax.lhs, syntax.rhs_len))
         };
         let wanted = shape(rule)?;
-        let mut found: SmallVec<[RuleId; 2]> = SmallVec::new();
+        let mut found = None;
         let mut pending: SmallVec<[&Action; 4]> = SmallVec::new();
         for cell in self.table.action_table.get(usize::from(state.0))? {
             pending.extend(cell);
@@ -1186,8 +1192,11 @@ impl<'a, S: Source> Replay<'a, S> {
                     Action::Reduce(own) => {
                         let element = u16::from(self.continues(*own));
                         let own = RuleId(own.0.checked_sub(element)?);
-                        if shape(own) == Some(wanted) && !found.contains(&own) {
-                            found.push(own);
+                        if own == rule {
+                            return Some(rule);
+                        }
+                        if found.is_none() && shape(own) == Some(wanted) {
+                            found = Some(own);
                         }
                     }
                     Action::Fork(branches) => pending.extend(branches),
@@ -1195,7 +1204,7 @@ impl<'a, S: Source> Replay<'a, S> {
                 }
             }
         }
-        Some(found)
+        found
     }
 
     /// The state after two parts of a repetition, which the table does not

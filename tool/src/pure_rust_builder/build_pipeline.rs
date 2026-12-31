@@ -4,7 +4,8 @@ use super::open_builder_debug_file;
 use super::vector_fields::{PreparedFields, VectorOrigins};
 use super::{BuildOptions, BuildResult, compute_build_stats, desugar_pattern_wrappers};
 use adze_glr_core::{
-    Action, ActionCell, FirstFollowSets, ParseTable, StepPrecedences, build_imported_automaton,
+    Action, ActionCell, FirstFollowSets, GLRError, ImportedAutomaton, LexicalInterference,
+    ParseTable, StepPrecedences, build_contested_automaton, build_imported_automaton,
     build_lr1_automaton,
 };
 use adze_ir::{Grammar, StateId, Symbol, SymbolId, TokenPattern};
@@ -46,6 +47,14 @@ pub(super) struct BuildTable(pub(super) ParseTable, Option<ImportedStates>, bool
 /// What the parser of an imported grammar needs beside its table: the states
 /// that Tree-sitter would not tell apart, and the reserved words by lexer mode.
 type ImportedStates = (Vec<u16>, BTreeMap<u16, BTreeSet<SymbolId>>);
+
+/// How the automaton of an imported grammar is built.
+type ImportedBuilder = fn(
+    &Grammar,
+    &FirstFollowSets,
+    &StepPrecedences,
+    &LexicalInterference,
+) -> Result<ImportedAutomaton, GLRError>;
 
 impl Drop for BuildTable {
     fn drop(&mut self) {
@@ -453,6 +462,22 @@ impl BuildPipeline {
         grammar: &Grammar,
         first_follow: &FirstFollowSets,
     ) -> Result<BuildTable> {
+        let built = self.build_table_with(build_imported_automaton, grammar, first_follow)?;
+        if built.2 {
+            let mut again =
+                self.build_table_with(build_contested_automaton, grammar, first_follow)?;
+            again.2 = true;
+            return Ok(again);
+        }
+        Ok(built)
+    }
+
+    fn build_table_with(
+        &self,
+        build_imported: ImportedBuilder,
+        grammar: &Grammar,
+        first_follow: &FirstFollowSets,
+    ) -> Result<BuildTable> {
         let table = match &self.steps {
             Some(steps) => {
                 let interference = adze_tablegen::lexer_gen::lexical_interference(grammar);
@@ -465,7 +490,7 @@ impl BuildPipeline {
                     steps.rivals =
                         adze_tablegen::lexer_gen::keyword_rivals(grammar, &self.nullable);
                 }
-                build_imported_automaton(grammar, first_follow, &steps, &interference)
+                build_imported(grammar, first_follow, &steps, &interference)
                     .map(|built| (built.table, Some((built.primary_states, built.reserved))))
             }
             None => build_lr1_automaton(grammar, first_follow).map(|table| (table, None)),
