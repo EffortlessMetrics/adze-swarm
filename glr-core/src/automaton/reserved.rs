@@ -114,8 +114,8 @@ fn sets_by_state(
         .map(|row| {
             let mut cells = row.cells();
             let cell = cells.find(|(column, _)| merger.symbols.get(*column) == Some(&word));
-            let steps = cell.map_or(&[][..], |(_, steps)| steps);
-            let rules = steps.iter().filter_map(|(_, step)| match step {
+            let steps = cell.into_iter().flat_map(|(_, steps)| steps);
+            let rules = steps.filter_map(|(_, step)| match step {
                 Step::Reduce(rule) => Some(*rule),
                 _ => None,
             });
@@ -125,7 +125,8 @@ fn sets_by_state(
     let reduces = |state: usize| {
         let row = merger.rows.row_of.get(state);
         row.and_then(|row| reduces.get(*row))
-            .map_or(&[][..], Vec::as_slice)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
     };
     let mut sets: Vec<Option<usize>> = (0..collection.len())
         .map(|state| {
