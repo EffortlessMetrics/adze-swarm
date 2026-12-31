@@ -43,6 +43,7 @@ imported!(renamed, "/grammar_renamed/parser_renamed.rs");
 imported!(scanned, "/grammar_scanned/parser_scanned.rs");
 imported!(shell, "/grammar_shell/parser_shell.rs");
 imported!(stacks, "/grammar_stacks/parser_stacks.rs");
+imported!(openings, "/grammar_openings/parser_openings.rs");
 imported!(spaces, "/grammar_spaces/parser_spaces.rs");
 imported!(ties, "/grammar_ties/parser_ties.rs");
 imported!(trivia, "/grammar_trivia/parser_trivia.rs");
@@ -75,6 +76,7 @@ unsafe extern "C" {
     fn tree_sitter_forked_comments() -> *const ();
     fn tree_sitter_scanned() -> *const ();
     fn tree_sitter_shell() -> *const ();
+    fn tree_sitter_openings() -> *const ();
     fn tree_sitter_spaces() -> *const ();
     fn tree_sitter_stacks() -> *const ();
     fn tree_sitter_ties() -> *const ();
@@ -617,6 +619,24 @@ fn a_space_belongs_to_the_token_behind_it() {
         "\"$a\n $b\" \"\n\" \"\\\n$a\" \"$a \\\n \"",
         "'x ~\n  y' '~\n ' ' ~\nz~\n' a ~\n b",
         "class a Class b classes class classy",
+    );
+}
+
+/// Verilog's macros and escaped names begin like this.
+#[test]
+fn an_empty_token_comes_before_the_tokens_beside_it() {
+    let language = unsafe { LanguageFn::from_raw(tree_sitter_openings) };
+    same!(
+        openings,
+        language,
+        "define x\n",
+        "define x some text\ndefine y\n",
+        "mark:; mark:x;mark:;",
+        "a = b; a << b;",
+        "\\a < b; \\a << \\b;",
+        "call \\<a>; call \\=b; call \\==;",
+        "call \\; \\ = a;",
+        "\\<a < \\=b;",
     );
 }
 

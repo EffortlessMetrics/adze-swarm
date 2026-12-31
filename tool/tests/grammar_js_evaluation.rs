@@ -413,8 +413,8 @@ fn an_import_reports_what_it_cannot_represent() {
             "which can end inside it",
         ),
         (
-            "",
-            "a: $ => seq('x', choice(/[0-9]*/, seq(same('y'), 'z')))",
+            "externals: $ => [$.end],",
+            "a: $ => seq('x', choice(/[0-9]*/, seq(same('y'), 'z')), $.end)",
             "can match nothing",
         ),
         ("", r"a: $ => same(/a\b/)", "word boundaries"),

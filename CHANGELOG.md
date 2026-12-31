@@ -42,10 +42,15 @@ Changes for the release after 0.10.0.
   OCaml, SQL, PowerShell, Fortran, D, Make, Objective-C, Julia, F#, INI and
   assembly, which it refused. On more than 1,500 real files that Tree-sitter
   accepts, two are refused and all other trees are equal. The block grammar of Markdown is
-  accepted too, with equal trees for 400 of 400 files. Perl, Verilog and
+  accepted too, with equal trees for 400 of 400 files. Perl and
   Markdown's inline grammar remain refused, with the reason. The [compatibility
   reference](docs/reference/tree-sitter-compatibility.md#importing-grammarjs)
   has the numbers (#876).
+- The import accepts the published grammar of Verilog. Where a token can match
+  nothing, the generated parser reads the empty token before the tokens beside
+  it, as Tree-sitter's lexer does. Of 469 real files that Tree-sitter accepts,
+  468 have an equal tree. A grammar is refused only if an external scanner could
+  find a token behind the empty one, as in Perl (#876).
 - The parser of an imported grammar agrees with Tree-sitter in more places. The
   root starts at the first token or comment and no longer covers white space in
   front of it, so its byte range changes for such text. With `glr`, a reading

@@ -81,6 +81,7 @@ fn main() {
     assert_eq!(from_json.parser_code, tokens.parser_code);
 
     import(Path::new("wrapped.js"), &out);
+    import(Path::new("openings.js"), &out);
     import(Path::new("spaces.js"), &out);
     import(Path::new("trivia.js"), &out);
     import(Path::new("keywords.js"), &out);
@@ -107,6 +108,7 @@ fn main() {
         ("bounds", "bounds.js"),
         ("keywords", "keywords.js"),
         ("overlap", "overlap.js"),
+        ("openings", "openings.js"),
         ("spaces", "spaces.js"),
         ("trivia", "trivia.js"),
         ("helpers", "helpers.js"),
