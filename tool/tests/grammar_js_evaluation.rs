@@ -384,10 +384,16 @@ fn an_import_reports_what_it_cannot_represent() {
         )
     };
     import(&grammar("", "a: $ => repeat(same('a'))")).unwrap();
-    // Only the order of such levels matters. The second number stands for a
-    // named level inside the importer.
+    // Only the order of such levels matters. The importer keeps the second
+    // number for its own use, so it also has to work beside a named level.
     for level in ["70000", "1048576"] {
-        import(&grammar("", &format!("a: $ => prec({level}, same('a'))"))).unwrap();
+        import(&grammar(
+            "precedences: $ => [['high', 'low']],",
+            &format!(
+                "a: $ => choice(prec({level}, same('a')), prec('high', 'b'), prec('low', 'c'))"
+            ),
+        ))
+        .unwrap();
     }
     for (members, rules, expected) in [
         ("", "a: $ => repeat(optional(same('x')))", "can be empty"),

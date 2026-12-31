@@ -2,7 +2,7 @@
 // sitter goes on over the white space if what follows wins against it.
 module.exports = grammar({
   name: 'behind',
-  extras: _ => [/[ \t]/, /\\\n/],
+  extras: _ => [/[ \t]/, /\\\n/, /#[^\n]*/],
   rules: {
     source: $ => repeat(seq(choice($.text, $.line, $.block), '\n')),
     // A word of higher precedence, or a longer one, ends the text.

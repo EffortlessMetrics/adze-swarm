@@ -1346,7 +1346,14 @@ fn tokens_behind_white_space_can_win() {
         "l:a bc  d;\n",
         "b:{ab c {d }\n",
         "b: x{y  {z}\n",
+        "t:a # b\nt:end\n# d",
+        "l:a # b;\n",
     );
+    // The input can end inside what separates tokens.
+    for source in ["t:# a", "l: #", "b:# a"] {
+        let document = behind::parse_document(source).unwrap();
+        assert!(!document.diagnostics().is_empty(), "{source:?}");
+    }
 }
 
 /// No precedence decides here, only the order in which Tree-sitter works.

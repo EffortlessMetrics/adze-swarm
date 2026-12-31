@@ -497,7 +497,7 @@ fn parse_repairing(
         &extras,
         ambiguities,
     )?;
-    result.root = extras.around(result.root, input.len());
+    result.root = extras.around(language, result.root, input.len());
     Ok((result, parsed.errors))
 }
 
@@ -626,7 +626,7 @@ fn parse_unrepaired(
         &extras,
         ambiguities,
     )?;
-    parsed.root = extras.around(parsed.root, input.len());
+    parsed.root = extras.around(language, parsed.root, input.len());
     Ok(parsed)
 }
 

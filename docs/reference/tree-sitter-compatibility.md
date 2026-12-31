@@ -417,8 +417,10 @@ comparison for JSON and for grammars that combine the features below. Add
 - A rule can also require an extra that the external scanner returns, such as
   the comments of KDL.
 - A node that gets the name of a hidden rule from `alias` is visible.
-- Precedence levels can be any numbers. Only their order matters, so a grammar
-  whose levels exceed 16 bits gets new numbers in the same order.
+- Static precedence levels, from `prec`, `prec.left` and `prec.right`, can be any
+  numbers. Only their order matters, so a grammar whose levels exceed 16 bits
+  gets new numbers in the same order. `prec.dynamic` adds up, so its scores have
+  to fit in 16 bits.
 - A named token that can match nothing has a node also when it is empty.
 - The external scanner is not called again after text that a pattern in `extras`
   matched, such as whitespace. It is called again after a named comment, and

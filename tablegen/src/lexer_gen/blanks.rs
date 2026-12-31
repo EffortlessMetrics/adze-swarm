@@ -196,8 +196,9 @@ impl Blanks {
             }
 
             /// Follow the separators at the cursor up to the token that ends the
-            /// search there, or up to the first byte that is none. `start` is
-            /// where a token that includes separators can begin. `behind` is the end of the last complete separator.
+            /// search there, or up to the first byte that is none, or the end of
+            /// the input. `start` is where a token that includes separators can
+            /// begin. `behind` is the end of the last complete separator.
             ///
             /// SAFETY: as for `lexer_byte_at_rel`.
             unsafe fn read_blanks(
@@ -212,10 +213,18 @@ impl Blanks {
                 };
                 let mut state = 0;
                 let mut read = BlanksRead::default();
+                // SAFETY: as for this function.
+                let remaining = unsafe {
+                    (*lexer_view(lexer)).input_len.saturating_sub(lexer_pos(lexer))
+                };
                 loop {
                     let complete = blanks.complete[state];
                     if blanks.begins[state] {
                         read.behind = read.end;
+                    }
+                    if read.end >= remaining {
+                        read.symbol = complete;
+                        return read;
                     }
                     let byte = unsafe { lexer_byte_at_rel(lexer, read.end) } as u8;
                     let class = usize::from(blanks.classes[usize::from(byte)]);

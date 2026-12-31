@@ -534,6 +534,8 @@ struct Replay<'a> {
     /// element by `r: x`, and then joins two parts by `r: r r`. The replay does
     /// the same, because stacks can meet in between.
     continues: Vec<bool>,
+    /// A rule of each repetition that adds an element.
+    repetitions: HashMap<SymbolId, RuleId>,
     /// Their state numbers follow those from [`Self::joined`].
     nested: Vec<Nested>,
     tokens: Tokens<'a>,
@@ -557,12 +559,18 @@ impl<'a> Replay<'a> {
             let next = places.len();
             places.entry(rule.lhs).or_insert(next);
         }
+        let rules = (0u16..).zip(&table.rules).zip(&continues);
+        let repetitions = rules
+            .filter(|(_, continues)| **continues)
+            .map(|((rule, syntax), _)| (syntax.lhs, RuleId(rule)))
+            .collect();
         let steps = MAX_STEPS_PER_TOKEN.saturating_mul(tokens.count.saturating_add(1));
         Self {
             table,
             states,
             places,
             continues,
+            repetitions,
             nested: Vec::new(),
             tokens,
             trees: Vec::new(),
@@ -714,11 +722,7 @@ impl<'a> Replay<'a> {
                 pending.extend(self.states.actions(nested.inner, symbol));
             }
             if joins {
-                let mut rules = (0u16..).zip(&self.table.rules);
-                let joining = rules.find(|(rule, syntax)| {
-                    syntax.lhs == nested.repetition && self.continues(RuleId(*rule))
-                });
-                reductions.extend(joining.map(|(rule, _)| RuleId(rule)));
+                reductions.extend(self.repetitions.get(&nested.repetition).copied());
             }
         } else {
             pending.extend(self.states.actions(state, symbol));
@@ -886,12 +890,9 @@ impl<'a> Replay<'a> {
         let Some(inner) = self.table.goto(outer, lhs).filter(|next| next.0 != 0) else {
             return Some(None);
         };
-        let repeats = (0u16..)
-            .zip(&self.table.rules)
-            .any(|(rule, syntax)| syntax.lhs == lhs && self.continues(RuleId(rule)));
         // Below the first tree there are at most extras.
-        let below = self.counted(base).map(|(symbol, _)| symbol);
-        if !repeats || below != Some(u32::from(lhs.0)) {
+        let below = || self.counted(base).map(|(symbol, _)| symbol);
+        if !self.repetitions.contains_key(&lhs) || below() != Some(u32::from(lhs.0)) {
             return Some(Some(inner));
         }
         if self.nested(node.state).is_some() {

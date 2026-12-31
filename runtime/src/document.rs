@@ -2202,8 +2202,9 @@ impl<'doc> AdzeNode<'doc> {
         let visible_kind = alias_kind.or(grammar_kind);
         let visible_id = record.visible_id();
         let visible_name = visible_kind.map(NodeKind::name);
+        // An alias names a node even under the name of a hidden rule.
         let visible_is_named = visible_kind
-            .map(NodeKind::is_named)
+            .map(|kind| kind.is_named() || self.is_named())
             .unwrap_or(grammar_is_named);
 
         NodeIdentity {
