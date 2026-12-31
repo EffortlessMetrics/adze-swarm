@@ -1291,7 +1291,12 @@ impl<'a, S: Source> Replay<'a, S> {
         let scores = &self.table.dynamic_prec_by_rule;
         let joins = rule.is_none();
         let from = self.nodes.get(self.stacks.get(index)?.node)?.state;
-        let score = rule.and_then(|rule| scores.get(usize::from(rule.0)));
+        // Tree-sitter has no reduction here, and so does not count its score.
+        // Only the second part of a repetition gets here, see `settle`.
+        let is_skipped =
+            usize::from(from.0) < self.table.state_count && self.states.skipped(from).is_some();
+        let score = rule.filter(|_| !is_skipped);
+        let score = score.and_then(|rule| scores.get(usize::from(rule.0)));
         let score = score.copied().unwrap_or(0);
         let Stack { read, scanner, .. } = *self.stacks.get(index)?;
         let first = self.stacks.len();

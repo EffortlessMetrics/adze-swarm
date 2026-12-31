@@ -658,6 +658,8 @@ fn a_rule_that_tree_sitter_never_reduces_has_no_score() {
         "a b; int c; d e; f g;",
         "(a)",
         "(a) (a, b) c d;",
+        "[a] [a b]",
+        "[a b c] a b; [a b c d]",
     );
 }
 
