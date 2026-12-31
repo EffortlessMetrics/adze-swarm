@@ -325,3 +325,30 @@ fn one_type_after_a_list_needs_glr() {
     }
     assert!(type_after_list::parse("").is_err());
 }
+
+#[adze::grammar("shared_written_out")]
+mod written_out {
+    #[adze::language]
+    #[derive(Debug, PartialEq)]
+    pub enum List {
+        Many(
+            #[adze::repeat(non_empty = true)] Vec<Item>,
+            #[adze::leaf(pattern = "[ef]")] (),
+        ),
+        One(#[adze::leaf(pattern = "[ef]")] ()),
+    }
+
+    #[derive(Debug, PartialEq)]
+    pub struct Item(#[adze::leaf(pattern = "[ef]")] pub ());
+}
+
+#[test]
+fn a_written_out_empty_list_needs_no_feature() {
+    use written_out::{Item, List};
+    check!(written_out, List, [
+        "e" => List::One(()),
+        "ef" => List::Many(vec![Item(())], ()),
+        "efe" => List::Many(vec![Item(()), Item(())], ()),
+    ]);
+    assert!(written_out::parse("").is_err());
+}
