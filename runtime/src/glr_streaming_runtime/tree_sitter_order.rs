@@ -23,6 +23,8 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
+pub(super) mod live;
+
 /// `MAX_VERSION_COUNT`: stacks that survive a token.
 const MAX_STACKS: usize = 6;
 /// `MAX_VERSION_COUNT_OVERFLOW`: more stacks allowed within one token.
@@ -87,6 +89,22 @@ impl<'a> TreeSitterOrder<'a> {
         extras: &'a SkippedExtras,
     ) -> Option<Self> {
         let tokens = Tokens::new(forest, root, table, extras)?;
+        let mut replay = Self::replay(language, table, primary_states, tokens);
+        let tree = replay.run()?;
+        let nodes = replay.nodes_below(tree)?;
+        Some(Self {
+            language,
+            table,
+            nodes,
+        })
+    }
+
+    fn replay<S: Source>(
+        language: &'static TSLanguage,
+        table: &'a ParseTable,
+        primary_states: PrimaryStates,
+        tokens: S,
+    ) -> Replay<'a, S> {
         let rules = 0..table.rules.len();
         let continues = rules.clone().map(|rule| language.continues(rule));
         // Tree-sitter has the rule for the first element of a repetition in
@@ -102,14 +120,7 @@ impl<'a> TreeSitterOrder<'a> {
         let parts = (table.extras.iter()).any(|extra| reader.opens(extra.0));
         let units = if parts { Vec::new() } else { units.collect() };
         let states = States::new(table, primary_states, units);
-        let mut replay = Replay::new(table, states, continues.collect(), tokens);
-        let tree = replay.run()?;
-        let nodes = replay.nodes_below(tree)?;
-        Some(Self {
-            language,
-            table,
-            nodes,
-        })
+        Replay::new(table, states, continues.collect(), tokens)
     }
 
     /// Compare Tree-sitter's version of `node` with a derivation.
@@ -284,6 +295,42 @@ struct Tokens<'a> {
     text_end: u32,
 }
 
+/// Start and token that a stack reads next, and what it has read then.
+type Next = (u32, Token, (Empties, Option<u32>));
+
+/// Where the stacks get their tokens from.
+trait Source {
+    /// Start and token that a stack in `state` reads after byte `end`.
+    fn next(
+        &self,
+        states: &States<'_>,
+        state: StateId,
+        end: u32,
+        read: (Empties, Option<u32>),
+    ) -> Option<Next>;
+
+    /// What `token` is in a state that has no use for it as a keyword.
+    fn word(
+        &self,
+        states: &States<'_>,
+        state: StateId,
+        start: u32,
+        token: Token,
+    ) -> Option<SymbolId>;
+
+    /// The scanner state after a token that the scanner gave.
+    fn given(&self, start: u32, token: Token) -> Option<u32>;
+
+    /// Whether two stacks have equal states of the scanner.
+    fn same(&self, left: Option<u32>, right: Option<u32>) -> bool;
+
+    /// Most tokens that there can be.
+    fn count(&self) -> usize;
+
+    /// End of the text, behind white space after the last token.
+    fn text_end(&self) -> u32;
+}
+
 impl<'a> Tokens<'a> {
     /// `None` after error recovery, which Tree-sitter does in its own way. The
     /// tokens that recovery inserts have no text and could be read for ever.
@@ -397,7 +444,9 @@ impl<'a> Tokens<'a> {
             starts.push(start);
         }
     }
+}
 
+impl Source for Tokens<'_> {
     /// Start and token that a stack in `state` reads after byte `end`. A
     /// scanner goes before the lexer, so a token without text comes first. The
     /// stack goes on after those that it has `read`.
@@ -407,7 +456,7 @@ impl<'a> Tokens<'a> {
         state: StateId,
         end: u32,
         (read, scanner): (Empties, Option<u32>),
-    ) -> Option<(u32, Token, (Empties, Option<u32>))> {
+    ) -> Option<Next> {
         let scan = |asked: &[bool]| {
             let (token, after) = self.scans.at(end, scanner, asked)??;
             let start = token.start;
@@ -469,6 +518,26 @@ impl<'a> Tokens<'a> {
             (self.end, eof, (read, scanner))
         };
         found.or_else(|| (end >= self.end).then(at_end))
+    }
+
+    fn word(&self, _: &States<'_>, _: StateId, _: u32, _: Token) -> Option<SymbolId> {
+        None
+    }
+
+    fn given(&self, start: u32, token: Token) -> Option<u32> {
+        self.scans.given(start, token)
+    }
+
+    fn same(&self, left: Option<u32>, right: Option<u32>) -> bool {
+        self.scans.same(left, right)
+    }
+
+    fn count(&self) -> usize {
+        self.count
+    }
+
+    fn text_end(&self) -> u32 {
+        self.text_end
     }
 }
 
@@ -565,6 +634,12 @@ impl<'a> States<'a> {
         known.copied().unwrap_or(state.0)
     }
 
+    /// All the states that Tree-sitter has as one with `state`, if any.
+    fn twins(&self, state: StateId) -> &[StateId] {
+        let twins = self.twins.get(&self.primary(state));
+        twins.map_or(&[], SmallVec::as_slice)
+    }
+
     /// The tokens that the scanner is asked for in `state`.
     fn asked(&self, state: StateId) -> Vec<bool> {
         let count = self.table.external_token_count;
@@ -587,7 +662,7 @@ impl<'a> States<'a> {
         if !own.is_empty() {
             return own;
         }
-        let twins = self.twins.get(&self.primary(state)).into_iter().flatten();
+        let twins = self.twins(state).iter();
         let mut cells = twins.map(|twin| self.table.actions(*twin, symbol));
         cells.find(|cell| !cell.is_empty()).unwrap_or_default()
     }
@@ -627,6 +702,8 @@ struct Link {
 struct Stack {
     node: usize,
     ended: bool,
+    /// It ended because it had no use for a token. Such a stack still counts.
+    paused: bool,
     read: Empties,
     /// State of the scanner after its last token, if there was one.
     scanner: Option<u32>,
@@ -653,7 +730,7 @@ struct Nested {
     element: Option<StateId>,
 }
 
-struct Replay<'a> {
+struct Replay<'a, S> {
     table: &'a ParseTable,
     states: States<'a>,
     /// Place of each rule's left side in the grammar.
@@ -667,22 +744,19 @@ struct Replay<'a> {
     repetitions: HashMap<SymbolId, RuleId>,
     /// Their state numbers follow those from [`Self::joined`].
     nested: Vec<Nested>,
-    tokens: Tokens<'a>,
+    tokens: S,
     trees: Vec<Tree>,
     nodes: Vec<Node>,
     stacks: Vec<Stack>,
     finished: Option<usize>,
+    /// Where the stack that came furthest ended, and its state there.
+    refused: Option<(Option<Token>, u32, StateId)>,
     /// Steps left before the replay gives up.
     steps: Cell<usize>,
 }
 
-impl<'a> Replay<'a> {
-    fn new(
-        table: &'a ParseTable,
-        states: States<'a>,
-        continues: Vec<bool>,
-        tokens: Tokens<'a>,
-    ) -> Self {
+impl<'a, S: Source> Replay<'a, S> {
+    fn new(table: &'a ParseTable, states: States<'a>, continues: Vec<bool>, tokens: S) -> Self {
         let mut places = HashMap::new();
         for rule in &table.rules {
             let next = places.len();
@@ -693,7 +767,7 @@ impl<'a> Replay<'a> {
             .filter(|(_, continues)| **continues)
             .map(|((rule, syntax), _)| (syntax.lhs, RuleId(rule)))
             .collect();
-        let steps = MAX_STEPS_PER_TOKEN.saturating_mul(tokens.count.saturating_add(1));
+        let steps = MAX_STEPS_PER_TOKEN.saturating_mul(tokens.count().saturating_add(1));
         Self {
             table,
             states,
@@ -712,10 +786,12 @@ impl<'a> Replay<'a> {
             stacks: vec![Stack {
                 node: 0,
                 ended: false,
+                paused: false,
                 read: Empties::default(),
                 scanner: None,
             }],
             finished: None,
+            refused: None,
             steps: Cell::new(steps),
         }
     }
@@ -728,7 +804,7 @@ impl<'a> Replay<'a> {
 
     /// `ts_parser_parse`.
     fn run(&mut self) -> Option<usize> {
-        let count = self.tokens.count.saturating_add(1);
+        let count = self.tokens.count().saturating_add(1);
         let limit = (MAX_TREES_PER_TOKEN.saturating_mul(count)).min(
             MAX_AVERAGE_TREES
                 .saturating_mul(count)
@@ -773,17 +849,17 @@ impl<'a> Replay<'a> {
         };
         let next = (self.tokens).next(&self.states, reads, node.end, (stack.read, stack.scanner));
         let Some((start, token, (read, scanner))) = next else {
-            self.stacks.get_mut(index)?.ended = true;
+            self.refuse(index, None, node.end)?;
             return Some(());
         };
-        let leaf = Tree {
+        let mut leaf = Tree {
             key: (token.symbol, start, token.end),
             rule: None,
             extra: token.extra,
             children: SmallVec::new(),
             score: 0,
             inner: None,
-            scanner: scanner.filter(|_| self.tokens.scans.given(start, token) == scanner),
+            scanner: scanner.filter(|_| self.tokens.given(start, token) == scanner),
         };
         if token.extra {
             // Every state takes an extra before any reduction, and stays.
@@ -792,7 +868,7 @@ impl<'a> Replay<'a> {
             self.stacks.get_mut(index)?.scanner = scanner;
             return self.push(index, tree, state);
         }
-        let symbol = SymbolId(u16::try_from(token.symbol).ok()?);
+        let mut symbol = SymbolId(u16::try_from(token.symbol).ok()?);
         loop {
             let state = self.nodes.get(self.stacks.get(index)?.node)?.state;
             if let Some(repetition) = self.joining(state) {
@@ -804,12 +880,24 @@ impl<'a> Replay<'a> {
                 *self.stacks.get_mut(index)? = stack;
                 continue;
             }
-            let (reductions, shift, accepts) = self.actions(state, symbol);
+            let (mut reductions, mut shift, accepts) = self.actions(state, symbol);
+            if reductions.is_empty()
+                && shift.is_none()
+                && !accepts
+                && let Some(word) =
+                    self.tokens
+                        .word(&self.states, self.table_state(state), start, token)
+            {
+                // A keyword that means nothing here is a word.
+                symbol = word;
+                leaf.key.0 = word.0.into();
+                (reductions, shift, _) = self.actions(state, symbol);
+            }
             if accepts {
                 return self.accept(index);
             }
             let mut last = None;
-            for rule in reductions {
+            for &rule in &reductions {
                 let syntax = self.table.rules.get(usize::from(rule.0))?;
                 let reduced = if self.continues(rule) {
                     self.reduce(index, (syntax.lhs, 2), None, start)
@@ -829,12 +917,28 @@ impl<'a> Replay<'a> {
             }
             // The stack of the last reduction takes this one's place.
             let Some(last) = last else {
+                if reductions.is_empty() {
+                    self.refuse(index, Some(token), start)?;
+                }
+                // Otherwise other stacks have taken in all that came of it.
                 self.stacks.get_mut(index)?.ended = true;
                 return Some(());
             };
             let stack = self.stacks.remove(last);
             *self.stacks.get_mut(index)? = stack;
         }
+    }
+
+    /// End a stack that cannot use what comes next.
+    fn refuse(&mut self, index: usize, token: Option<Token>, start: u32) -> Option<()> {
+        let node = self.stacks.get(index)?.node;
+        let state = self.table_state(self.nodes.get(node)?.state);
+        if self.refused.is_none_or(|(_, known, _)| start > known) {
+            self.refused = Some((token, start, state));
+        }
+        let stack = self.stacks.get_mut(index)?;
+        (stack.ended, stack.paused) = (true, true);
+        Some(())
     }
 
     /// The actions of one cell in the order of Tree-sitter's tables: shorter
@@ -1081,7 +1185,8 @@ impl<'a> Replay<'a> {
         let score = score.copied().unwrap_or(0);
         let Stack { read, scanner, .. } = *self.stacks.get(index)?;
         let first = self.stacks.len();
-        let ended = self.stacks.iter().filter(|stack| stack.ended).count();
+        let ended = (self.stacks.iter()).filter(|stack| stack.ended && !stack.paused);
+        let ended = ended.count();
         for (base, paths) in self.pop(self.stacks.get(index)?.node, Some(length))? {
             let added = self.stacks.len();
             if added > MAX_STACKS + MAX_EXTRA_STACKS + ended {
@@ -1124,6 +1229,7 @@ impl<'a> Replay<'a> {
             self.stacks.push(Stack {
                 node: base,
                 ended: false,
+                paused: false,
                 read,
                 scanner,
             });
@@ -1231,7 +1337,7 @@ impl<'a> Replay<'a> {
         let top = self.nodes.get(node)?;
         let past = Node {
             state: top.state,
-            end: top.end.max(self.tokens.text_end),
+            end: top.end.max(self.tokens.text_end()),
             score: top.score,
             links: SmallVec::new(),
         };
@@ -1297,7 +1403,7 @@ impl<'a> Replay<'a> {
         let (left, right) = (*self.stacks.get(into)?, *self.stacks.get(from)?);
         if left.ended
             || right.ended
-            || !self.tokens.scans.same(left.scanner, right.scanner)
+            || !self.tokens.same(left.scanner, right.scanner)
             || !self.same_place(left.node, right.node)?
         {
             return Some(false);
@@ -1357,8 +1463,7 @@ impl<'a> Replay<'a> {
     /// `stack__subtree_is_equivalent`.
     fn alike(&self, left: usize, right: usize) -> Option<bool> {
         let (a, b) = (self.inner(left)?, self.inner(right)?);
-        let same =
-            a.key == b.key && a.extra == b.extra && self.tokens.scans.same(a.scanner, b.scanner);
+        let same = a.key == b.key && a.extra == b.extra && self.tokens.same(a.scanner, b.scanner);
         Some(left == right || (same && a.children.len() == b.children.len()))
     }
 
@@ -1443,7 +1548,7 @@ mod tests {
     static SCANS: std::sync::OnceLock<Scans> = std::sync::OnceLock::new();
 
     /// Two stack nodes at one place, each on top of the other.
-    fn circular<'a>(table: &'a ParseTable, readings: &'a Readings) -> Replay<'a> {
+    fn circular<'a>(table: &'a ParseTable, readings: &'a Readings) -> Replay<'a, Tokens<'a>> {
         let tokens = Tokens {
             readings,
             scans: SCANS.get_or_init(Scans::default),

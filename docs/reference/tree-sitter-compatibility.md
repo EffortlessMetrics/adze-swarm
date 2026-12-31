@@ -287,6 +287,16 @@ example, `(a)(b)` is a call and not a cast. The selection reason is
 Tree-sitter's parser handles its stacks, with the same limits. After error
 recovery, or if that takes too many steps, Adze's own order decides.
 
+Some grammars leave most decisions open and ask their scanner for a different
+token in each reading, as the inline grammar of Markdown does. There, no choice
+among finished trees repeats what Tree-sitter's limits drop on the way. The
+parser of such a grammar takes Tree-sitter's steps from the first token on, so
+it finds one tree and reports no ambiguities. The import chooses this for a
+grammar with more conflicts than states if more than one state of 200 has
+several ways to go on with two or more scanner tokens, and for one with twice as
+many conflicts if any is over a scanner token. If a text takes too many steps,
+the parse ends with an error, because Adze's own order would give another tree.
+
 A score from `prec.dynamic` counts only where Tree-sitter counts it. If a
 hidden rule has one part and the parser has no other choice behind that part,
 Tree-sitter leaves out the rule and its score.
@@ -356,29 +366,21 @@ range and anonymous token agrees.
 | Objective-C | yes | 196 of 196 valid files | Nothing in this sample. |
 | Make | yes | 123 of 124 valid files | A `define` inside a conditional is refused. |
 | Verilog | yes | 468 of 469 valid files | After a `define` without a body, Tree-sitter can read an indented next line as the body. |
-| SystemVerilog | yes | 1,915 of 1,970 valid files | Most of the others differ at `x = new;`, because the import ignores [`reserved` words](#importing-grammarjs). |
-| Markdown, blocks | yes | 400 of 400 files | Nothing in this sample. The grammar for inline text is refused, see below. |
+| SystemVerilog | yes | 1,964 of 1,970 valid files | The other six have another tree. None is refused. |
+| Markdown, blocks | yes | 400 of 400 files | Nothing in this sample. |
+| Markdown, inline text | yes | 297 of 297 valid files | Nothing in this sample. Its parser takes [Tree-sitter's own steps](#ties-in-an-imported-grammar). |
 
 The JavaScript, C, C++, C# and Bash rows, and those from Kotlin on, were counted
 with `glr` on source packages of a Linux distribution. Few or no files were at
 hand for Ada, Cap'n Proto, F#, GDScript, INI, Julia, KDL, MATLAB, Odin, Squirrel
 and Thrift. Their grammars generate, and short samples gave equal trees.
 
-The import refuses two grammars, with an error that names the reason:
-
-- Perl has tokens that can match nothing where its scanner could find a token
-  behind the empty one. Tree-sitter's lexer returns the empty token first and
-  asks the scanner afterwards. Adze's lexer returns no empty tokens, so it would
-  ask too early. Where no scanner token follows, as in Verilog, such a token is
-  accepted, and the tokens that Tree-sitter would not read beside it are not
-  read here either.
-- The inline grammar of Markdown, for emphasis, links and code spans, leaves
-  most decisions open and asks its scanner for a different token in each
-  reading. Adze would choose another reading than Tree-sitter in about one file
-  of twenty. The import refuses a grammar with more conflicts than states if more
-  than one state of 200 has several ways to go on with two or more scanner
-  tokens, and one with twice as many conflicts if any is over a scanner token.
-  The block grammar of Markdown is accepted.
+The import refuses Perl, with an error that names the reason. Perl has tokens
+that can match nothing where its scanner could find a token behind the empty
+one. Tree-sitter's lexer returns the empty token first and asks the scanner
+afterwards. Adze's lexer returns no empty tokens, so it would ask too early.
+Where no scanner token follows, as in Verilog, such a token is accepted, and the
+tokens that Tree-sitter would not read beside it are not read here either.
 
 A byte order mark at the start of the text is not part of it. The root node
 starts after the mark, as in Tree-sitter, and byte positions still count it. A

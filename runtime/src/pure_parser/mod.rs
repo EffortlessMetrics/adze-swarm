@@ -236,6 +236,10 @@ const UNIT: u8 = 4;
 /// followed by the numbers of trees that count for each state.
 #[cfg(feature = "glr")]
 const COUNTED: u8 = 8;
+/// Bit of [`TSRule::_pad`] in an imported grammar that leaves so many decisions
+/// open that only Tree-sitter's own steps lead to its tree.
+#[cfg(feature = "glr")]
+const FOLLOWED: u8 = 16;
 
 impl TSLanguage {
     /// Whether the parser was generated from a Tree-sitter grammar. Where Adze
@@ -276,6 +280,12 @@ impl TSLanguage {
     #[cfg(feature = "glr")]
     pub(crate) fn has_counted_trees(&self) -> bool {
         self.has_rule_bit(0, COUNTED)
+    }
+
+    /// Whether to parse with Tree-sitter's own steps.
+    #[cfg(feature = "glr")]
+    pub(crate) fn is_followed(&self) -> bool {
+        self.has_rule_bit(0, FOLLOWED)
     }
 
     #[cfg(feature = "glr")]

@@ -39,8 +39,9 @@ pub(super) struct BuildPipeline {
 }
 
 // The table owns its own copy of all retained source expressions. An imported
-// grammar also has the states that Tree-sitter would not tell apart.
-pub(super) struct BuildTable(pub(super) ParseTable, Option<ImportedStates>);
+// grammar also has the states that Tree-sitter would not tell apart, and may
+// be one whose parser has to take Tree-sitter's own steps.
+pub(super) struct BuildTable(pub(super) ParseTable, Option<ImportedStates>, bool);
 
 /// What the parser of an imported grammar needs beside its table: the states
 /// that Tree-sitter would not tell apart, and the reserved words by lexer mode.
@@ -497,9 +498,7 @@ impl BuildPipeline {
 
                 self.drop_unread_tokens(&mut normalized, grammar)?;
                 self.check_choices(&normalized, grammar)?;
-                if self.steps.is_some() {
-                    check_contested_scanner(&normalized, grammar)?;
-                }
+                let contested = self.steps.is_some() && contested_scanner(&normalized, grammar);
                 if let (Some(steps), Some((states, _))) = (&self.steps, &imported) {
                     adze_tablegen::abi_builder::drop_skipped_scores(
                         &mut normalized,
@@ -508,7 +507,7 @@ impl BuildPipeline {
                         states,
                     );
                 }
-                Ok(BuildTable(normalized, imported))
+                Ok(BuildTable(normalized, imported, contested))
             }
             Err(e) => {
                 eprintln!(
@@ -765,7 +764,9 @@ impl BuildPipeline {
             (None, Some(_)) => ScannerSource::C,
             (None, None) => ScannerSource::Registered,
         };
-        let builder = AbiLanguageBuilder::new(&self.grammar, parse_table).with_scanner(scanner);
+        let builder = AbiLanguageBuilder::new(&self.grammar, parse_table)
+            .with_scanner(scanner)
+            .with_followed_steps(table.2);
         let builder = match &table.1 {
             Some((states, reserved)) => {
                 (builder.with_primary_states(states)).with_reserved(reserved)
@@ -1239,12 +1240,12 @@ fn without_shifts(cell: &mut ActionCell) {
     });
 }
 
-/// Refuse an imported grammar that leaves most of its decisions open, scanner
+/// Whether an imported grammar leaves most of its decisions open, scanner
 /// tokens included, as the inline grammar of Markdown does. Its readings ask
 /// the scanner for different tokens at one place and get different answers.
-/// Which reading wins then depends on when Tree-sitter drops each of them, and
-/// Adze does not always drop the same ones.
-fn check_contested_scanner(table: &ParseTable, grammar: &Grammar) -> Result<()> {
+/// Which reading wins then depends on when Tree-sitter drops each of them, so
+/// the parser has to take the same steps.
+fn contested_scanner(table: &ParseTable, grammar: &Grammar) -> bool {
     fn leaves(cell: &ActionCell) -> (usize, usize) {
         cell.iter()
             .fold((0, 0), |(all, shifts), action| match action {
@@ -1259,42 +1260,32 @@ fn check_contested_scanner(table: &ParseTable, grammar: &Grammar) -> Result<()> 
     let cells = table.action_table.iter().flatten();
     let conflicts = cells.filter(|cell| leaves(cell).0 > 1).count();
     if conflicts <= table.state_count {
-        return Ok(());
+        return false;
     }
     let externals = grammar.externals.iter();
-    let columns: BTreeMap<_, _> = externals
-        .filter_map(|external| {
-            let column = table.symbol_to_index.get(&external.symbol_id)?;
-            Some((*column, &external.name))
-        })
+    let columns: BTreeSet<_> = externals
+        .filter_map(|external| table.symbol_to_index.get(&external.symbol_id))
         .collect();
-    let open = |row: &Vec<ActionCell>, column: usize| {
-        let (all, shifts) = row.get(column).map_or((0, 0), leaves);
-        shifts > 0 && all > shifts
+    let open = |row: &Vec<ActionCell>| {
+        let cells = columns.iter().filter_map(|&&column| row.get(column));
+        let open = cells
+            .map(leaves)
+            .filter(|&(all, shifts)| shifts > 0 && all > shifts);
+        open.count()
     };
-    // The published grammars that agree with Tree-sitter stay below this.
-    if conflicts > 2 * table.state_count {
-        for (&column, name) in &columns {
-            ensure!(
-                !table.action_table.iter().any(|row| open(row, column)),
-                "the grammar has {conflicts} conflicts in {} states, and some are over the external token '{name}'. With so many readings open at once, Adze could choose another one than Tree-sitter",
-                table.state_count
-            );
-        }
+    let states = |least| {
+        table
+            .action_table
+            .iter()
+            .filter(move |row| open(row) >= least)
+    };
+    // The other published grammars that agree with Tree-sitter stay below this.
+    if conflicts > 2 * table.state_count && states(1).next().is_some() {
+        return true;
     }
-    let contested = |row: &&Vec<ActionCell>| {
-        let open = columns.keys().filter(|&&column| open(row, column));
-        open.count() > 1
-    };
-    let states = table.action_table.iter().filter(contested).count();
-    // One state of 85 in Markdown's inline grammar. Among the published grammars
-    // that agree with Tree-sitter, Kotlin comes closest with one of 350.
-    ensure!(
-        states.saturating_mul(200) <= table.state_count,
-        "the grammar has {conflicts} conflicts in {} states, and {states} of the states have several ways to go on with more than one external token. With so many readings open at once, Adze could choose another one than Tree-sitter",
-        table.state_count
-    );
-    Ok(())
+    // One state of 85 in Markdown's inline grammar. Among the other published
+    // grammars, Kotlin comes closest with one of 350.
+    states(2).count().saturating_mul(200) > table.state_count
 }
 
 #[cfg(test)]
@@ -1305,7 +1296,7 @@ mod tests {
     /// Eight hundred states with two scanner tokens. The parser can go on with
     /// both in several ways in some of them, and has several ways to go on with
     /// `others` more tokens in each.
-    fn check(contested: usize, others: usize) -> Result<()> {
+    fn contested(states: usize, others: usize) -> bool {
         const STATES: usize = 800;
         let mut grammar = Grammar::new("scanned".to_owned());
         let mut table = ParseTable {
@@ -1323,31 +1314,25 @@ mod tests {
         let open = || vec![Action::Shift(StateId(1)), Action::Reduce(RuleId(0))];
         table.action_table = (0..STATES)
             .map(|state| {
-                let scanned = if state < contested {
-                    open()
-                } else {
-                    Vec::new()
-                };
+                let scanned = if state < states { open() } else { Vec::new() };
                 let mut row = vec![scanned; 2];
                 row.extend(std::iter::repeat_with(open).take(others));
                 row
             })
             .collect();
-        check_contested_scanner(&table, &grammar)
+        contested_scanner(&table, &grammar)
     }
 
     #[test]
-    fn many_open_scanner_tokens_among_many_conflicts_are_refused() {
+    fn many_open_scanner_tokens_among_many_conflicts_need_tree_sitter_steps() {
         // As often as in Markdown's inline grammar.
-        let error = check(10, 1).unwrap_err().to_string();
-        assert!(error.contains("10 of the states"), "{error}");
+        assert!(contested(10, 1));
         // As often as in Kotlin's.
-        check(2, 1).unwrap();
+        assert!(!contested(2, 1));
         // Few conflicts apart from those.
-        check(10, 0).unwrap();
+        assert!(!contested(10, 0));
         // One state is enough where most decisions are open.
-        let error = check(1, 2).unwrap_err().to_string();
-        assert!(error.contains("'scanned_0'"), "{error}");
-        check(0, 3).unwrap();
+        assert!(contested(1, 2));
+        assert!(!contested(0, 3));
     }
 }

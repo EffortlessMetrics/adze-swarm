@@ -454,10 +454,10 @@ impl<'a> AbiLanguageBuilder<'a> {
         // Syntax facts cannot be stored in shareable metadata slots: two
         // rules sharing fields/aliases may have different LHS or RHS length.
         let mut ts_rules = Vec::with_capacity(self.grammar.all_rules().count());
-        // The runtime reads these as `TREE_SITTER_ORDER`, `CONTINUES`, `UNIT`
-        // and `COUNTED`.
+        // The runtime reads these as `TREE_SITTER_ORDER`, `CONTINUES`,
+        // `UNIT`, `COUNTED` and `FOLLOWED`.
         let order = if self.primary_states.is_some() {
-            0b1001
+            0b1001 | u8::from(self.follows_steps) << 4
         } else {
             0
         };
