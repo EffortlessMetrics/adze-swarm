@@ -34,6 +34,8 @@ pub use continuations::invalid_continuations;
 use interference::spaced_tokens;
 pub use interference::{begins_apart, keywords, lexical_interference, share_a_match};
 #[doc(hidden)]
+pub use keywords::keyword_rivals;
+#[doc(hidden)]
 pub use shadowed::shadowed_literals;
 #[doc(hidden)]
 pub use shorthand::ascii_shorthand_classes;

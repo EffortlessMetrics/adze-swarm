@@ -176,6 +176,35 @@ impl Keywords {
     }
 }
 
+/// Pairs of a keyword and another token that the word does not relate to in the
+/// same way. If a parser state offers both without the word, Tree-sitter does
+/// not take the first one as a keyword. Dart's `as` is none beside `async*`.
+pub fn keyword_rivals(grammar: &Grammar) -> BTreeSet<(SymbolId, SymbolId)> {
+    let Some(keywords) = Keywords::new(grammar) else {
+        return BTreeSet::new();
+    };
+    let Some(word) = keywords.lexemes.get(&keywords.word) else {
+        return BTreeSet::new();
+    };
+    let own: Vec<_> = keywords.preferred().collect();
+    let mut rivals = BTreeSet::new();
+    for &other in grammar.tokens.keys() {
+        if other == keywords.word || keywords.is_candidate(other) {
+            continue;
+        }
+        let rival = keywords.lexemes.get(&other);
+        let related = |token| rival.and_then(|rival| relation(token, (other, rival)));
+        let of_word = related((keywords.word, word));
+        for &(id, lexeme) in &own {
+            let relation = related((id, lexeme));
+            if relation.is_none() || relation != of_word {
+                rivals.insert((id, other));
+            }
+        }
+    }
+    rivals
+}
+
 /// The word token, if the grammar is an imported one. Only the importer puts
 /// a pattern in a group.
 pub(super) fn imported_word(grammar: &Grammar) -> Option<SymbolId> {
@@ -365,5 +394,29 @@ mod tests {
         // `word1` is a rival of the pattern only after `no`, but it can cut
         // any word short.
         assert_eq!(keywords("[a-zA-Z]+", &["no+", "[a-z]+[0-9]+"]), []);
+    }
+
+    #[test]
+    fn a_longer_token_that_begins_like_a_keyword_is_its_rival() {
+        let mut grammar = Grammar::new("rivals".into());
+        for (id, pattern) in [
+            (1, "as"),
+            (2, "if"),
+            (3, "async\\*"),
+            (4, "="),
+            (5, "[a-z]+"),
+        ] {
+            let token = Token {
+                name: format!("t{id}"),
+                pattern: TokenPattern::Regex(format!("{LONGEST_MATCH_PREFIX}({pattern})")),
+                fragile: false,
+            };
+            grammar.tokens.insert(SymbolId(id), token);
+        }
+        grammar.word_token = Some(SymbolId(5));
+        // Only `as` meets `async*` in another way than the word does, and
+        // nothing meets `=`. Tree-sitter leaves out the same words for Dart.
+        let expected = BTreeSet::from([(SymbolId(1), SymbolId(3))]);
+        assert_eq!(keyword_rivals(&grammar), expected);
     }
 }

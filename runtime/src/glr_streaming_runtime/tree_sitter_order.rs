@@ -12,7 +12,7 @@
 //! the preference. The comments name the functions of Tree-sitter's
 //! `parser.c` and `stack.c` that each step follows.
 
-use super::{ERROR_SYMBOL, SkippedExtras, fields_for_production};
+use super::{ERROR_SYMBOL, ExtraReader, SkippedExtras, fields_for_production};
 use crate::pure_parser::TSLanguage;
 use adze_glr_core::ts_lexer::NextToken;
 use adze_glr_core::{Action, Forest, LexMode, ParseTable};
@@ -96,7 +96,11 @@ impl<'a> TreeSitterOrder<'a> {
             let own = own.try_into().map(RuleId).ok()?;
             language.is_unit(own.0.into()).then_some(own)
         });
-        let units = units.collect();
+        // Where an extra has parts, each state can also shift the token that
+        // opens one, so Tree-sitter leaves out no state.
+        let reader = ExtraReader::new(language);
+        let parts = (table.extras.iter()).any(|extra| reader.opens(extra.0));
+        let units = if parts { Vec::new() } else { units.collect() };
         let states = States::new(table, primary_states, units);
         let mut replay = Replay::new(table, states, continues.collect(), tokens);
         let tree = replay.run()?;
@@ -245,6 +249,13 @@ impl Scans {
         }
         let asked = *self.asked.get(asked)?;
         self.found.get(&(at, before.unwrap_or(0), asked)).copied()
+    }
+
+    /// Whether two stacks have equal states of the scanner. One that has no
+    /// token of the scanner is like one whose scanner remembers nothing.
+    fn same(&self, left: Option<u32>, right: Option<u32>) -> bool {
+        let none = self.states.get(&[] as &[u8]).copied();
+        left.or(none) == right.or(none)
     }
 
     fn given(&self, start: u32, token: Token) -> Option<u32> {
@@ -401,14 +412,20 @@ impl<'a> Tokens<'a> {
             let (token, after) = self.scans.at(end, scanner, asked)??;
             let start = token.start;
             let known = self.at.get(&start).into_iter().flatten();
-            let extra = known
-                .filter(|known| (known.symbol, known.end) == (token.kind, token.end))
-                .any(|known| known.extra);
-            let token = Token {
+            let own = |known: &&Token| (known.symbol, known.end) == (token.kind, token.end);
+            // The token can be the first of an extra with parts, or all of it.
+            let opens = || {
+                let symbol = SymbolId(u16::try_from(token.kind).ok()?);
+                let stays = states.table.actions(state, symbol) == [Action::Shift(state)];
+                known.clone().find(|known| known.extra && stays)
+            };
+            let extra = known.clone().filter(own).any(|known| known.extra);
+            let whole = known.clone().find(own).is_none().then(opens).flatten();
+            let token = whole.copied().unwrap_or(Token {
                 symbol: token.kind,
                 end: token.end,
                 extra,
-            };
+            });
             Some((start, token, (Empties::default(), Some(after))))
         };
         let asked = states.asked(state);
@@ -1280,7 +1297,7 @@ impl<'a> Replay<'a> {
         let (left, right) = (*self.stacks.get(into)?, *self.stacks.get(from)?);
         if left.ended
             || right.ended
-            || left.scanner != right.scanner
+            || !self.tokens.scans.same(left.scanner, right.scanner)
             || !self.same_place(left.node, right.node)?
         {
             return Some(false);
@@ -1340,7 +1357,8 @@ impl<'a> Replay<'a> {
     /// `stack__subtree_is_equivalent`.
     fn alike(&self, left: usize, right: usize) -> Option<bool> {
         let (a, b) = (self.inner(left)?, self.inner(right)?);
-        let same = a.key == b.key && a.extra == b.extra && a.scanner == b.scanner;
+        let same =
+            a.key == b.key && a.extra == b.extra && self.tokens.scans.same(a.scanner, b.scanner);
         Some(left == right || (same && a.children.len() == b.children.len()))
     }
 
