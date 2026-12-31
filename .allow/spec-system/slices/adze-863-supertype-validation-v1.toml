@@ -1,0 +1,35 @@
+schema_version = "2.0"
+id = "adze.slice.863.supertype-validation.v1"
+generation = 1
+source_issue = "issue:863"
+design_reference = "ADZE-SPEC-0010#shared-language-schema"
+change_class = "behavior_change"
+claim_boundary = "validate_fields and validate_children accept valid documents of imported grammars with supertypes, including a supertype that is an anonymous token or holds a field, and hidden rules that an alias shows. They still reject a child that the schema does not grant below a supertype."
+non_goals = ["No change to trees, typed values, field projection, queries, the schema or its descriptor, and no support-tier change."]
+return_conditions = ["Rerun the schema checks when hidden rules, their visibility flags or the child and field facts change."]
+owned_seams = []
+shared_seams = [
+    "docs/reference/generated-field-schema-transport.md",
+    "runtime/src/document.rs",
+    "tool/tests/fixtures/upstream_grammar_import/lib.rs",
+    "CHANGELOG.md",
+]
+forbidden_seams = [
+    "docs/status/SUPPORT_TIERS.md",
+    "glr-core",
+    "runtime/src/query",
+    "tablegen/src",
+]
+
+[[requirement_delta]]
+requirement_id = "ADZE-SPEC-0010#shared-language-schema"
+requirement_generation = 1
+
+[implementation_claim]
+status = "outstanding"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

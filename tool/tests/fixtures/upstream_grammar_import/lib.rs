@@ -230,6 +230,10 @@ macro_rules! same {
             let expected = reference($language, source);
             let document = $module::parse_document(source).unwrap();
             assert_eq!(imported(&document), expected, "{source:?}");
+            if document.outcome() == ParseOutcome::Complete {
+                assert_eq!(document.validate_fields(), Ok(()), "{source:?}");
+                assert_eq!(document.validate_children(), Ok(()), "{source:?}");
+            }
             // A limit makes the parser follow every reading at once.
             let every = with_ambiguity_limit(usize::MAX - 1, || $module::parse_document(source));
             let every = every.unwrap();
