@@ -367,7 +367,8 @@ The import refuses three grammars, with an error that names the reason:
   reading. Adze would choose another reading than Tree-sitter in about one file
   of twenty. The import refuses a grammar with more conflicts than states if more
   than one state of 200 has several ways to go on with two or more scanner
-  tokens. The block grammar of Markdown is accepted.
+  tokens, and one with twice as many conflicts if any is over a scanner token.
+  The block grammar of Markdown is accepted.
 
 A byte order mark at the start of the text is not part of it. The root node
 starts after the mark, as in Tree-sitter, and byte positions still count it. A

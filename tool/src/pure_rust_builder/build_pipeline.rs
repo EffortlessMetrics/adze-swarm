@@ -12,7 +12,7 @@ use adze_tablegen::lexer_gen::{LEXICAL_PRECEDENCE_STEP, begins_apart, share_a_ma
 use adze_tablegen::{AbiLanguageBuilder, NodeTypesGenerator, ScannerSource, TypedCstGenerator};
 use anyhow::{Context, Result, ensure};
 use proc_macro2::TokenStream;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -1138,14 +1138,28 @@ fn check_contested_scanner(table: &ParseTable, grammar: &Grammar) -> Result<()> 
         return Ok(());
     }
     let externals = grammar.externals.iter();
-    let columns: BTreeSet<_> = externals
-        .filter_map(|external| table.symbol_to_index.get(&external.symbol_id).copied())
+    let columns: BTreeMap<_, _> = externals
+        .filter_map(|external| {
+            let column = table.symbol_to_index.get(&external.symbol_id)?;
+            Some((*column, &external.name))
+        })
         .collect();
+    let open = |row: &Vec<ActionCell>, column: usize| {
+        let (all, shifts) = row.get(column).map_or((0, 0), leaves);
+        shifts > 0 && all > shifts
+    };
+    // The published grammars that agree with Tree-sitter stay below this.
+    if conflicts > 2 * table.state_count {
+        for (&column, name) in &columns {
+            ensure!(
+                !table.action_table.iter().any(|row| open(row, column)),
+                "the grammar has {conflicts} conflicts in {} states, and some are over the external token '{name}'. With so many readings open at once, Adze could choose another one than Tree-sitter",
+                table.state_count
+            );
+        }
+    }
     let contested = |row: &&Vec<ActionCell>| {
-        let open = columns.iter().filter(|&&column| {
-            let (all, shifts) = row.get(column).map_or((0, 0), leaves);
-            shifts > 0 && all > shifts
-        });
+        let open = columns.keys().filter(|&&column| open(row, column));
         open.count() > 1
     };
     let states = table.action_table.iter().filter(contested).count();
@@ -1207,5 +1221,9 @@ mod tests {
         check(2, 1).unwrap();
         // Few conflicts apart from those.
         check(10, 0).unwrap();
+        // One state is enough where most decisions are open.
+        let error = check(1, 2).unwrap_err().to_string();
+        assert!(error.contains("'scanned_0'"), "{error}");
+        check(0, 3).unwrap();
     }
 }

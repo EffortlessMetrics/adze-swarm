@@ -414,11 +414,9 @@ mod tests {
             grammar.tokens.insert(SymbolId(id), token);
         }
         grammar.word_token = Some(SymbolId(5));
-        let rivals = keyword_rivals(&grammar);
-        // The word meets `async*`, and neither keyword does so in its way.
-        // Nothing meets `=`.
-        let rival = SymbolId(3);
-        let expected = [(SymbolId(1), rival), (SymbolId(2), rival)];
-        assert_eq!(rivals, BTreeSet::from(expected));
+        // Only `as` meets `async*` in another way than the word does, and
+        // nothing meets `=`. Tree-sitter leaves out the same words for Dart.
+        let expected = BTreeSet::from([(SymbolId(1), SymbolId(3))]);
+        assert_eq!(keyword_rivals(&grammar), expected);
     }
 }
