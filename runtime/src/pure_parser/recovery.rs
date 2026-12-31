@@ -326,6 +326,22 @@ impl Parser {
         )
     }
 
+    /// Drop the symbols that the stack cannot shift or accept after all. A
+    /// state shared by several rules can reduce on a symbol that only one of
+    /// them allows next.
+    pub(super) fn keep_usable(&self, language: &TSLanguage, expected: &mut Vec<TSSymbol>) {
+        let mut steps = STEPS_PER_ERROR;
+        expected.retain(|&symbol| {
+            let mut trial = Trial {
+                kept: self.stack.len(),
+                added: Vec::new(),
+            };
+            let step = self.trial_step(language, &mut trial, symbol, &mut steps);
+            // Without steps left, the table's answer stands.
+            steps == 0 || !matches!(step, Step::Refused)
+        });
+    }
+
     /// Choose the repair for `token`, which ends at `end`.
     pub(super) fn choose_repair(
         &mut self,

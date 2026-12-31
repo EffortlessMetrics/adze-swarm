@@ -1029,6 +1029,9 @@ impl Parser {
                     }
                     let token = self.whole_unusable_token(language, &mut recovery, position, token);
                     let mut expected = self.get_expected_symbols(language, current_state);
+                    if !recovery.exhausted() {
+                        self.keep_usable(language, &mut expected);
+                    }
                     let end_byte = position.saturating_add(token.length).min(source.len());
                     let end_point = advance_point(point, &source[position..end_byte]);
                     let repair = self.choose_repair(

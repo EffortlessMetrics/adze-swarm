@@ -21,6 +21,7 @@ imported!(features, "/grammar_features/parser_features.rs");
 imported!(tokens, "/grammar_tokens/parser_tokens.rs");
 imported!(helpers, "/grammar_helpers/parser_helpers.rs");
 imported!(json, "/grammar_json/parser_json.rs");
+imported!(brackets, "/grammar_brackets/parser_brackets.rs");
 imported!(joined, "/grammar_joined/parser_joined.rs");
 imported!(keywords, "/grammar_keywords/parser_keywords.rs");
 imported!(lines, "/grammar_lines/parser_lines.rs");
@@ -508,6 +509,22 @@ fn json_documents() {
     for bad in ["[1,]", "{\"a\" 1}", "[01]", "\"open", "nul"] {
         let document = json::parse_document(bad).unwrap();
         assert!(!document.diagnostics().is_empty(), "{bad:?} must fail");
+    }
+}
+
+/// Values share their states wherever they stand, so the state alone does not
+/// know which bracket is open.
+#[test]
+fn errors_list_only_the_bracket_that_is_open() {
+    for (source, expected) in [
+        ("a(", &["+", ";"][..]),
+        ("(a [", &[")", "+", ","]),
+        ("[(a) (", &["+", ",", "]"]),
+        ("[a, (b (", &[")", "+", ","]),
+    ] {
+        let document = brackets::parse_document(source).unwrap();
+        let mistake = &document.diagnostics()[0];
+        assert_eq!(mistake.expected, expected, "{source}");
     }
 }
 
