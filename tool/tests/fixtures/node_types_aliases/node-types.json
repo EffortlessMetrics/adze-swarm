@@ -65,6 +65,32 @@
     }
   },
   {
+    "type": "half",
+    "named": false,
+    "fields": {
+      "key": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "number",
+            "named": true
+          }
+        ]
+      },
+      "value": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "number",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "long",
     "named": true,
     "fields": {
@@ -131,11 +157,20 @@
           "named": true
         },
         {
+          "type": "quoted",
+          "named": true
+        },
+        {
           "type": "type",
           "named": true
         }
       ]
     }
+  },
+  {
+    "type": "quoted",
+    "named": true,
+    "fields": {}
   },
   {
     "type": "type",
@@ -147,6 +182,32 @@
         "types": [
           {
             "type": "type_name",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "whole",
+    "named": false,
+    "fields": {
+      "key": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "number",
+            "named": true
+          }
+        ]
+      },
+      "value": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "number",
             "named": true
           }
         ]
@@ -183,6 +244,10 @@
   },
   {
     "type": "pair",
+    "named": false
+  },
+  {
+    "type": "quoted",
     "named": false
   },
   {

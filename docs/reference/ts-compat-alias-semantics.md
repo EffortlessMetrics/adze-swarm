@@ -18,7 +18,8 @@ Current Adze runtime state:
   `kind_id()`, `is_named()`, and `to_sexp()` while keeping
   `grammar_name()`/`grammar_id()` on the raw parsed symbol,
 - `ts_compat::Language::node_types_json()` projects advisory node-types metadata
-  from grammar metadata, but does not yet project alias-visible node-types,
+  from grammar metadata. For a generated or decoded language it does not yet
+  project alias-visible node-types,
 - the `NODE_TYPES.json` file that a build writes lists alias names, as
   Tree-sitter's file does.
 

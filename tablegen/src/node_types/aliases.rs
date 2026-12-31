@@ -10,14 +10,14 @@ use std::collections::{HashMap, HashSet};
 /// Where the names of a grammar's nodes differ from its symbols.
 #[derive(Default)]
 pub(super) struct Aliases {
-    /// The named kinds that a symbol appears as, in grammar order.
-    shown: HashMap<SymbolId, Vec<String>>,
+    /// The kinds that a symbol appears as, as `(name, named)` in grammar order.
+    shown: HashMap<SymbolId, Vec<(String, bool)>>,
     /// Symbols that never appear under their own name.
     renamed: HashSet<SymbolId>,
 }
 
 impl Aliases {
-    pub(super) fn shown(&self, id: SymbolId) -> &[String] {
+    pub(super) fn shown(&self, id: SymbolId) -> &[(String, bool)] {
         self.shown.get(&id).map_or(&[], Vec::as_slice)
     }
 
@@ -34,6 +34,23 @@ fn leaf(symbol: &Symbol) -> Option<SymbolId> {
     match symbol {
         Symbol::Terminal(id) | Symbol::NonTerminal(id) | Symbol::External(id) => Some(*id),
         _ => None,
+    }
+}
+
+/// Every symbol that a child names, also inside an optional or repeated part.
+fn leaves_of(symbol: &Symbol, found: &mut HashSet<SymbolId>) {
+    let mut pending = vec![symbol];
+    while let Some(symbol) = pending.pop() {
+        match symbol {
+            Symbol::Terminal(id) | Symbol::NonTerminal(id) | Symbol::External(id) => {
+                found.insert(*id);
+            }
+            Symbol::Optional(inner) | Symbol::Repeat(inner) | Symbol::RepeatOne(inner) => {
+                pending.push(inner);
+            }
+            Symbol::Choice(parts) | Symbol::Sequence(parts) => pending.extend(parts),
+            Symbol::Epsilon => {}
+        }
     }
 }
 
@@ -85,25 +102,23 @@ pub(super) fn visible(grammar: &Grammar) -> (Cow<'_, Grammar>, Aliases) {
         return (Cow::Borrowed(grammar), Aliases::default());
     }
 
-    let mut used: HashSet<u16> = grammar.rules.keys().map(|id| id.0).collect();
+    let mut referenced = HashSet::new();
+    for child in grammar.all_rules().flat_map(|rule| &rule.rhs) {
+        leaves_of(child, &mut referenced);
+    }
+    let mut used: HashSet<u16> = referenced.iter().map(|id| id.0).collect();
+    used.extend(grammar.rules.keys().map(|id| id.0));
     used.extend(grammar.tokens.keys().map(|id| id.0));
     used.extend(grammar.externals.iter().map(|token| token.symbol_id.0));
     used.extend(grammar.rule_names.keys().map(|id| id.0));
-    for rule in grammar.all_rules() {
-        used.extend(rule.rhs.iter().filter_map(leaf).map(|id| id.0));
-    }
     let mut free = (0..=u16::MAX).filter(|id| !used.contains(id)).map(SymbolId);
+
+    referenced.extend(grammar.start_symbol());
+    referenced.extend(grammar.extras.iter().chain(&grammar.supertypes));
 
     // An importer gives an alias that no rule defines a rule of its own, so
     // that the parse table has a symbol for it. Nothing refers to that rule.
     // Its body only repeats one use of the alias.
-    let referenced: HashSet<SymbolId> = grammar
-        .all_rules()
-        .flat_map(|rule| rule.rhs.iter().filter_map(leaf))
-        .chain(grammar.start_symbol())
-        .chain(grammar.extras.iter().copied())
-        .chain(grammar.supertypes.iter().copied())
-        .collect();
     let stand_in = |rule: &Rule| {
         !referenced.contains(&rule.lhs)
             && grammar
@@ -126,7 +141,10 @@ pub(super) fn visible(grammar: &Grammar) -> (Cow<'_, Grammar>, Aliases) {
         for rule in rules {
             let row = grammar.alias_sequences.get(&rule.production_id);
             for (position, child) in rule.rhs.iter_mut().enumerate() {
-                let Some(id) = leaf(child) else { continue };
+                let Some(id) = leaf(child) else {
+                    leaves_of(child, &mut plain);
+                    continue;
+                };
                 let alias = row.and_then(|row| row.aliases.get(position)?.as_deref());
                 let Some(&(name, named)) = alias.and_then(|alias| kinds.get(alias)) else {
                     plain.insert(id);
@@ -152,11 +170,12 @@ pub(super) fn visible(grammar: &Grammar) -> (Cow<'_, Grammar>, Aliases) {
                 });
                 *child = shown.clone();
                 aliases.renamed.insert(id);
-                if named {
-                    let names = aliases.shown.entry(id).or_default();
-                    if !names.iter().any(|known| known == name) {
-                        names.push(name.to_owned());
-                    }
+                let kinds = aliases.shown.entry(id).or_default();
+                if !kinds
+                    .iter()
+                    .any(|known| known.0 == name && known.1 == named)
+                {
+                    kinds.push((name.to_owned(), named));
                 }
             }
         }

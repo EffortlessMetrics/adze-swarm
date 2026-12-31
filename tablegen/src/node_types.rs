@@ -170,9 +170,11 @@ impl<'a> NodeTypesGenerator<'a> {
             return nodes;
         }
         let mut merged: Vec<NodeType> = Vec::with_capacity(nodes.len());
-        let mut rows: HashMap<String, usize> = HashMap::new();
+        let mut rows: HashMap<(String, bool), usize> = HashMap::new();
         for node in nodes {
-            let row = *rows.entry(node.type_name.clone()).or_insert(merged.len());
+            let row = *rows
+                .entry((node.type_name.clone(), node.named))
+                .or_insert(merged.len());
             match merged.get_mut(row) {
                 Some(known) => known.merge(node),
                 None => merged.push(node),
@@ -200,8 +202,13 @@ impl<'a> NodeTypesGenerator<'a> {
             .chain(externals)
             .flat_map(|(id, name)| {
                 let own = name.filter(|n| !n.starts_with('_') && self.aliases.keeps_name(id));
-                own.into_iter()
-                    .chain(self.aliases.shown(id).iter().map(String::as_str))
+                own.into_iter().chain(
+                    self.aliases
+                        .shown(id)
+                        .iter()
+                        .filter(|(_, named)| *named)
+                        .map(|(name, _)| name.as_str()),
+                )
             })
             .map(|name| NodeType::token(name, true))
     }
@@ -322,7 +329,7 @@ impl<'a> NodeTypesGenerator<'a> {
                 // ordinary internal rules are omitted.
                 let own = (!is_internal && self.aliases.keeps_name(*symbol_id)
                     || is_declared_supertype)
-                    .then_some(&name);
+                    .then_some((name.as_str(), true));
                 let shown = self.aliases.shown(*symbol_id);
                 if own.is_some() || !shown.is_empty() {
                     let subtypes = subtype_schema.get(symbol_id).map(|targets| {
@@ -376,9 +383,11 @@ impl<'a> NodeTypesGenerator<'a> {
                         children,
                         subtypes,
                     };
-                    for type_name in own.into_iter().chain(shown) {
+                    let shown = shown.iter().map(|(kind, named)| (kind.as_str(), *named));
+                    for (type_name, named) in own.into_iter().chain(shown) {
                         node_types.push(NodeType {
-                            type_name: type_name.clone(),
+                            type_name: type_name.to_owned(),
+                            named,
                             ..row.clone()
                         });
                     }
@@ -1749,6 +1758,16 @@ mod tests {
     fn an_alias_to_a_hidden_name_is_a_kind() {
         let (_, rows) = aliased("_low");
         assert_eq!(names(&rows), ["_low", "list", "number"]);
+    }
+
+    #[test]
+    fn a_symbol_inside_an_optional_part_keeps_its_row() {
+        let (mut grammar, _) = aliased("count");
+        let rule = &mut grammar.rules.get_mut(&SymbolId(2)).unwrap()[0];
+        rule.rhs[0] = Symbol::Optional(Box::new(rule.rhs[0].clone()));
+        let json = NodeTypesGenerator::new(&grammar).generate().unwrap();
+        let rows: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
+        assert_eq!(names(&rows), ["count", "list", "number"]);
     }
 
     #[test]
