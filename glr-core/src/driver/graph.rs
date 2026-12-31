@@ -13,13 +13,12 @@
 //! created it. The driver can therefore keep the heads from before a failed
 //! token and resume recovery from them.
 
+use super::nodes::{Derivation, NodeId, Nodes, Sizes};
 use super::{ExternalScannerSnapshot, GlrError};
-use crate::parse_forest::{ForestAlternative, ForestNode, ParseForest};
 use crate::{RuleId, StateId, SymbolId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::{SmallVec, smallvec};
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
 
 #[cfg(test)]
 thread_local! {
@@ -28,19 +27,26 @@ thread_local! {
 }
 
 /// Forest node IDs in source order.
-pub(super) type Children = SmallVec<[usize; 4]>;
+pub(super) type Children = SmallVec<[NodeId; 4]>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Link {
-    to: usize,
+    /// Vertex below. An ambiguous input can hold very many links.
+    to: u32,
     /// Forest node for the symbol, or skipped input, above `to`.
-    node: usize,
+    node: NodeId,
+}
+
+impl Link {
+    fn to(self) -> usize {
+        self.to as usize
+    }
 }
 
 #[derive(Debug, Clone)]
 struct Vertex {
     state: StateId,
-    links: SmallVec<[Link; 1]>,
+    links: SmallVec<[Link; 2]>,
     /// A stack ends here. Hand-built tables can also return to this state.
     bottom: bool,
     /// The only link holds skipped input, which fills no grammar slot.
@@ -78,24 +84,129 @@ pub(super) enum Arrival {
     /// An automatic extra leaves the stack as it was.
     Unchanged,
     /// Push this state above the head, labelled by a forest node.
-    Push(StateId, usize),
+    Push(StateId, NodeId),
 }
 
 /// Sizes to return to when a speculative repair fails.
 #[derive(Clone, Copy)]
 pub(super) struct Mark {
     vertices: usize,
-    nodes: usize,
+    nodes: Sizes,
+}
+
+/// Names equal stacks among those that trials built above one mark.
+///
+/// Two trials never share a vertex. But whatever they read next depends only
+/// on the states, the symbols between them and the older stacks below, so a
+/// second trial with equal stacks can show nothing new.
+pub(super) struct Shapes {
+    /// Vertices before this one are shared by all trials.
+    first_new: usize,
+    of: FxHashMap<usize, usize>,
+    /// State, `bottom` and `skipped` of a vertex, and what each link leads to.
+    known: FxHashMap<(StateId, bool, bool, Below), usize>,
+}
+
+/// Symbol of each link and the name of the vertex below it.
+type Below = SmallVec<[(Option<SymbolId>, usize); 2]>;
+
+/// The name of one head: its vertex, scanner state and last token end.
+type HeadShape = (usize, Option<ExternalScannerSnapshot>, Option<usize>);
+pub(super) type HeadShapes = SmallVec<[HeadShape; 1]>;
+
+impl Shapes {
+    pub(super) fn new(graph: &StackGraph) -> Self {
+        Self {
+            first_new: graph.vertices.len(),
+            of: FxHashMap::default(),
+            known: FxHashMap::default(),
+        }
+    }
+
+    /// Forget which vertices are named, but not the names, so that equal
+    /// stacks built again later get the same ones. This needs the vertices
+    /// before the trials to be the same as well.
+    pub(super) fn forget_vertices(&mut self) {
+        self.of.clear();
+    }
+
+    pub(super) fn first_new(&self) -> usize {
+        self.first_new
+    }
+
+    /// `None` if repeated empty symbols put a vertex below itself.
+    pub(super) fn heads(
+        &mut self,
+        graph: &StackGraph,
+        nodes: &Nodes,
+        heads: &[Head],
+    ) -> Option<HeadShapes> {
+        heads
+            .iter()
+            .map(|head| {
+                let name = self.vertex(graph, nodes, head.vertex)?;
+                Some((name, head.snapshot.clone(), head.token_end))
+            })
+            .collect()
+    }
+
+    fn name(&self, vertex: usize) -> Option<usize> {
+        if vertex < self.first_new {
+            Some(vertex)
+        } else {
+            self.of.get(&vertex).copied()
+        }
+    }
+
+    fn vertex(&mut self, graph: &StackGraph, nodes: &Nodes, vertex: usize) -> Option<usize> {
+        let mut open = FxHashSet::default();
+        let mut pending = vec![vertex];
+        while let Some(&at) = pending.last() {
+            if self.name(at).is_some() {
+                pending.pop();
+                continue;
+            }
+            let here = graph.vertices.get(at)?;
+            let below: Option<Below> = here
+                .links
+                .iter()
+                .map(|link| {
+                    let symbol = nodes.symbol(link.node);
+                    Some((symbol, self.name(link.to())?))
+                })
+                .collect();
+            if let Some(below) = below {
+                let next = self.first_new + self.known.len();
+                let key = (here.state, here.bottom, here.skipped, below);
+                let name = *self.known.entry(key).or_insert(next);
+                self.of.insert(at, name);
+                pending.pop();
+            } else if open.insert(at) {
+                let unnamed = here.links.iter().map(|link| link.to());
+                pending.extend(unnamed.filter(|&to| self.name(to).is_none()));
+            } else {
+                return None;
+            }
+        }
+        self.name(vertex)
+    }
+}
+
+impl Mark {
+    /// Vertices from this ID on are forgotten.
+    pub(super) fn vertices(self) -> usize {
+        self.vertices
+    }
 }
 
 /// Vertices and forest nodes created on one lookahead.
 pub(super) struct Closure {
     first_vertex: usize,
-    first_node: usize,
+    first_node: NodeId,
     snapshots: SmallVec<[Option<ExternalScannerSnapshot>; 1]>,
     vertices: FxHashMap<(StateId, usize), usize>,
     /// (upper vertex, lower vertex, symbol, span) to forest node.
-    nodes: FxHashMap<(usize, usize, SymbolId, (usize, usize)), usize>,
+    nodes: FxHashMap<(u32, u32, SymbolId, (u32, u32)), NodeId>,
     /// An empty reduction stacked one vertex of this closure on another.
     /// Only then can a new link extend the paths of some other vertex.
     nested: bool,
@@ -103,9 +214,9 @@ pub(super) struct Closure {
     /// the order the vertex holds them. Only these lead to a later link.
     inner: FxHashMap<usize, SmallVec<[usize; 2]>>,
     /// Derivations of a node, once `nested` makes a repeat possible.
-    known: FxHashMap<usize, FxHashSet<(Option<RuleId>, Children)>>,
+    known: FxHashMap<NodeId, FxHashSet<(Option<RuleId>, Children)>>,
     /// Children of a node, built in this closure, that cover its whole span.
-    nested_in: FxHashMap<usize, FxHashSet<usize>>,
+    nested_in: FxHashMap<NodeId, FxHashSet<NodeId>>,
 }
 
 impl Closure {
@@ -183,35 +294,6 @@ pub(super) enum Reduced {
     Repeat,
 }
 
-/// The rule that built each forest node, by forest node ID.
-#[derive(Debug, Default)]
-pub(super) struct Reductions {
-    /// Rule of a node's first alternative. Terminals have none.
-    pub(super) first: Vec<Option<RuleId>>,
-    /// Rules of the later alternatives, in order.
-    pub(super) later: HashMap<usize, Vec<RuleId>>,
-    /// Nodes with a derivation that contains the node itself. The forest
-    /// leaves that derivation out, so it stays acyclic. A complete parse that
-    /// uses such a node is one of infinitely many.
-    pub(super) cyclic: HashSet<usize>,
-}
-
-impl Reductions {
-    fn record(&mut self, id: usize, rule: RuleId) {
-        // Index by the allocated ID, independent of how many tokens,
-        // speculative insertions or discarded bytes precede this node.
-        self.first.resize(id, None);
-        self.first.push(Some(rule));
-    }
-
-    fn rule(&self, id: usize, alternative: usize) -> Option<RuleId> {
-        match alternative {
-            0 => self.first.get(id).copied().flatten(),
-            later => self.later.get(&id)?.get(later - 1).copied(),
-        }
-    }
-}
-
 #[derive(Debug)]
 pub(super) struct StackGraph {
     vertices: Vec<Vertex>,
@@ -255,9 +337,9 @@ impl StackGraph {
 
     /// The entry below this one on its first stack, and the forest node
     /// between them.
-    pub(super) fn first_link(&self, vertex: usize) -> Option<(usize, usize)> {
+    pub(super) fn first_link(&self, vertex: usize) -> Option<(usize, NodeId)> {
         let link = self.vertices.get(vertex)?.links.first()?;
-        Some((link.to, link.node))
+        Some((link.to(), link.node))
     }
 
     /// Whether this vertex only records skipped input.
@@ -272,35 +354,24 @@ impl StackGraph {
         Ok(self.vertex(head.vertex)?.links.is_empty())
     }
 
-    pub(super) fn mark(&self, forest: &ParseForest) -> Mark {
+    pub(super) fn mark(&self, nodes: &Nodes) -> Mark {
         Mark {
             vertices: self.vertices.len(),
-            nodes: forest.next_node_id,
+            nodes: nodes.sizes(),
         }
     }
 
     /// Forget everything allocated since `mark`. Older vertices and forest
     /// nodes never refer to newer ones.
-    pub(super) fn rewind(
-        &mut self,
-        mark: Mark,
-        forest: &mut ParseForest,
-        reductions: &mut Reductions,
-    ) {
+    pub(super) fn rewind(&mut self, mark: Mark, nodes: &mut Nodes) {
         self.vertices.truncate(mark.vertices);
-        for id in mark.nodes..forest.next_node_id {
-            forest.nodes.remove(&id);
-            reductions.later.remove(&id);
-        }
-        reductions.first.truncate(mark.nodes);
-        reductions.cyclic.retain(|&id| id < mark.nodes);
-        forest.next_node_id = mark.nodes;
+        nodes.truncate(mark.nodes);
     }
 
-    pub(super) fn begin_closure(&self, forest: &ParseForest) -> Closure {
+    pub(super) fn begin_closure(&self, nodes: &Nodes) -> Closure {
         Closure {
             first_vertex: self.vertices.len(),
-            first_node: forest.next_node_id,
+            first_node: nodes.next_id(),
             snapshots: SmallVec::new(),
             vertices: FxHashMap::default(),
             nodes: FxHashMap::default(),
@@ -377,7 +448,7 @@ impl StackGraph {
                 frame.1 = index + 1;
                 labels.push(link.node);
                 remaining -= usize::from(!here.skipped);
-                frames.push(start(link.to));
+                frames.push(start(link.to()));
             } else {
                 frames.pop();
                 if let Some(&(above, next)) = frames.last() {
@@ -398,8 +469,7 @@ impl StackGraph {
     pub(super) fn reduce(
         &mut self,
         closure: &mut Closure,
-        forest: &mut ParseForest,
-        reductions: &mut Reductions,
+        nodes: &mut Nodes,
         (below, state, snapshot): (usize, StateId, usize),
         (rule, lhs): (RuleId, SymbolId),
         span: (usize, usize),
@@ -419,55 +489,51 @@ impl StackGraph {
                 (vertex, true)
             }
         };
-        let key = (vertex, below, lhs, span);
+        let key = (
+            narrow(vertex)?,
+            narrow(below)?,
+            lhs,
+            super::u32_span(span.0, span.1),
+        );
         if let Some(&id) = closure.nodes.get(&key) {
-            if !Self::nests(closure, forest, id, span, &children) {
-                reductions.cyclic.insert(id);
+            if !Self::nests(closure, nodes, id, span, &children) {
+                nodes.set_cyclic(id);
                 return Ok(Reduced::Repeat);
             }
-            if let Some(node) = forest.nodes.get_mut(&id) {
-                // Two new links on one path each report that path. A path can
-                // only hold two when one vertex of the closure is on another.
-                let known = closure.nested
-                    && !closure
-                        .known
-                        .entry(id)
-                        .or_insert_with(|| {
-                            let alternatives = node.alternatives.iter().enumerate();
-                            alternatives
-                                .map(|(index, known)| {
-                                    let children = Children::from_slice(&known.children);
-                                    (reductions.rule(id, index), children)
-                                })
-                                .collect()
-                        })
-                        .insert((Some(rule), children.clone()));
-                if known {
-                    return Ok(Reduced::Repeat);
-                }
-                node.alternatives.push(ForestAlternative {
-                    children: children.into_vec(),
-                });
-                reductions.later.entry(id).or_default().push(rule);
+            // Two new links on one path each report that path. A path can
+            // only hold two when one vertex of the closure is on another.
+            let known = closure.nested
+                && !closure
+                    .known
+                    .entry(id)
+                    .or_insert_with(|| {
+                        let known = nodes.derivations(id);
+                        known
+                            .map(|(rule, children)| (rule, Children::from_slice(children)))
+                            .collect()
+                    })
+                    .insert((Some(rule), children.clone()));
+            if known {
+                return Ok(Reduced::Repeat);
             }
+            nodes.add_derivation(id, Some(rule), children);
             return Ok(Reduced::SameStacks);
         }
         closure.nested |= below >= closure.first_vertex;
 
-        let id = push_node(forest, lhs, span, children.to_vec());
+        let id = nodes.push(lhs, span, Some(rule), children.iter().copied());
         // Nothing contains a new node yet, so its children need no walk.
-        let nested = Self::new_nested(closure, forest, id, span, &children);
+        let nested = Self::new_nested(closure, nodes, id, span, &children);
         if !nested.is_empty() {
             closure.nested_in.insert(id, nested.into_iter().collect());
         }
-        reductions.record(id, rule);
         closure.nodes.insert(key, id);
         let links = &mut self.vertex_mut(vertex)?.links;
         if below >= closure.first_vertex {
             closure.inner.entry(vertex).or_default().push(links.len());
         }
         links.push(Link {
-            to: below,
+            to: narrow(below)?,
             node: id,
         });
         Ok(if created {
@@ -481,19 +547,15 @@ impl StackGraph {
     /// under it yet.
     fn new_nested(
         closure: &Closure,
-        forest: &ParseForest,
-        target: usize,
+        nodes: &Nodes,
+        target: NodeId,
         span: (usize, usize),
-        children: &[usize],
-    ) -> SmallVec<[usize; 4]> {
+        children: &[NodeId],
+    ) -> Children {
         let known = closure.nested_in.get(&target);
         let mut added = SmallVec::new();
         for &child in children {
-            let same_span = child >= closure.first_node
-                && forest
-                    .nodes
-                    .get(&child)
-                    .is_some_and(|node| node.span == span);
+            let same_span = child >= closure.first_node && nodes.span(child) == Some(span);
             if same_span
                 && !added.contains(&child)
                 && !known.is_some_and(|known| known.contains(&child))
@@ -512,16 +574,16 @@ impl StackGraph {
     /// needs a walk.
     fn nests(
         closure: &mut Closure,
-        forest: &ParseForest,
-        target: usize,
+        nodes: &Nodes,
+        target: NodeId,
         span: (usize, usize),
-        children: &[usize],
+        children: &[NodeId],
     ) -> bool {
-        let added = Self::new_nested(closure, forest, target, span, children);
+        let added = Self::new_nested(closure, nodes, target, span, children);
         if added.is_empty() {
             return true;
         }
-        let mut seen: FxHashSet<usize> = added.iter().copied().collect();
+        let mut seen: FxHashSet<NodeId> = added.iter().copied().collect();
         let mut pending = added.clone();
         while let Some(id) = pending.pop() {
             if id == target {
@@ -543,8 +605,7 @@ impl StackGraph {
         &mut self,
         next: &mut Vec<Head>,
         mark: Mark,
-        forest: &mut ParseForest,
-        reductions: &mut Reductions,
+        nodes: &mut Nodes,
         head: &Head,
         arrival: Arrival,
     ) -> Result<usize, GlrError> {
@@ -570,7 +631,7 @@ impl StackGraph {
         let Some(existing) = existing else {
             let vertex = match arrival {
                 Arrival::Unchanged => head.vertex,
-                Arrival::Push(state, node) => self.push_above(head, state, node, false),
+                Arrival::Push(state, node) => self.push_above(head, state, node, false)?,
             };
             next.push(Head {
                 vertex,
@@ -598,7 +659,7 @@ impl StackGraph {
             }
             Arrival::Push(_, node) => (
                 smallvec![Link {
-                    to: head.vertex,
+                    to: narrow(head.vertex)?,
                     node
                 }],
                 false,
@@ -607,25 +668,19 @@ impl StackGraph {
         self.vertex_mut(vertex)?.bottom |= bottom;
         let mut joined = 0;
         for link in links {
-            joined += usize::from(self.join(vertex, link, forest, reductions)?);
+            joined += usize::from(self.join(vertex, link, nodes)?);
         }
         Ok(joined)
     }
 
     /// Add one link to a vertex, packing it with an equivalent one. Labels
     /// are copied before packing because other stacks may still use them.
-    fn join(
-        &mut self,
-        vertex: usize,
-        link: Link,
-        forest: &mut ParseForest,
-        reductions: &mut Reductions,
-    ) -> Result<bool, GlrError> {
+    fn join(&mut self, vertex: usize, link: Link, nodes: &mut Nodes) -> Result<bool, GlrError> {
         let links = &self.vertex(vertex)?.links;
         if links.contains(&link) {
             return Ok(false);
         }
-        let shape = |id: usize| forest.nodes.get(&id).map(|node| (node.symbol, node.span));
+        let shape = |id: NodeId| nodes.symbol(id).zip(nodes.span(id));
         let twin = links
             .iter()
             .enumerate()
@@ -635,72 +690,65 @@ impl StackGraph {
             self.vertex_mut(vertex)?.links.push(link);
             return Ok(true);
         };
-        let missing = |id: usize| GlrError::Parse(format!("missing forest node {id}"));
-        let recorded = &*reductions;
-        let derivations =
-            |id: usize| {
-                let node = forest.nodes.get(&id).ok_or_else(|| missing(id))?;
-                let alternatives = node.alternatives.iter().enumerate();
-                Ok::<_, GlrError>(alternatives.map(move |(index, alternative)| {
-                    (recorded.rule(id, index), alternative.clone())
-                }))
-            };
-        let mut all: Vec<_> = derivations(known)?.collect();
+        let owned = |(rule, children): Derivation<'_>| (rule, children.to_vec());
+        let mut all: Vec<_> = nodes.derivations(known).map(owned).collect();
         let before = all.len();
-        let key = |(rule, alternative): &(Option<RuleId>, ForestAlternative)| {
-            (*rule, Children::from_slice(&alternative.children))
-        };
-        let mut seen: FxHashSet<_> = all.iter().map(key).collect();
-        for derivation in derivations(link.node)? {
-            if seen.insert(key(&derivation)) {
+        let mut seen: FxHashSet<_> = all.iter().cloned().collect();
+        for derivation in nodes.derivations(link.node).map(owned) {
+            if seen.insert(derivation.clone()) {
                 all.push(derivation);
             }
         }
         if all.len() == before {
             return Ok(false);
         }
-        let mut node = forest
-            .nodes
-            .get(&known)
-            .ok_or_else(|| missing(known))?
-            .clone();
-        node.id = forest.next_node_id;
-        forest.next_node_id += 1;
-        let mut rules = all.iter().map(|(rule, _)| *rule);
-        if let Some(rule) = rules.next().flatten() {
-            reductions.record(node.id, rule);
+        let missing = || GlrError::Parse(format!("missing forest node {known}"));
+        let span = nodes.span(known).ok_or_else(missing)?;
+        let joined = nodes.copy_with(known, span, all).ok_or_else(missing)?;
+        if nodes.is_cyclic(link.node) {
+            nodes.set_cyclic(joined);
         }
-        reductions.later.insert(node.id, rules.flatten().collect());
-        if reductions.cyclic.contains(&known) || reductions.cyclic.contains(&link.node) {
-            reductions.cyclic.insert(node.id);
-        }
-        node.alternatives = all
-            .into_iter()
-            .map(|(_, alternative)| alternative)
-            .collect();
         if let Some(link) = self.vertex_mut(vertex)?.links.get_mut(twin) {
-            link.node = node.id;
+            link.node = joined;
         }
-        forest.nodes.insert(node.id, node);
         Ok(true)
     }
 
-    fn push_above(&mut self, head: &Head, state: StateId, node: usize, skipped: bool) -> usize {
+    /// A head in `state` without its stack, enough to read the next token.
+    pub(super) fn stand_in(&mut self, state: StateId, token_end: Option<usize>) -> Head {
         self.vertices.push(Vertex {
             state,
-            links: smallvec![Link {
-                to: head.vertex,
-                node
-            }],
+            links: SmallVec::new(),
+            bottom: true,
+            skipped: false,
+        });
+        Head {
+            vertex: self.vertices.len() - 1,
+            snapshot: None,
+            token_end,
+        }
+    }
+
+    fn push_above(
+        &mut self,
+        head: &Head,
+        state: StateId,
+        node: NodeId,
+        skipped: bool,
+    ) -> Result<usize, GlrError> {
+        let to = narrow(head.vertex)?;
+        self.vertices.push(Vertex {
+            state,
+            links: smallvec![Link { to, node }],
             bottom: false,
             skipped,
         });
-        self.vertices.len() - 1
+        Ok(self.vertices.len() - 1)
     }
 
     /// Lay skipped input over a head without changing its parser state.
-    pub(super) fn skip(&mut self, head: &mut Head, node: usize) -> Result<(), GlrError> {
-        head.vertex = self.push_above(head, self.head_state(head)?, node, true);
+    pub(super) fn skip(&mut self, head: &mut Head, node: NodeId) -> Result<(), GlrError> {
+        head.vertex = self.push_above(head, self.head_state(head)?, node, true)?;
         Ok(())
     }
 
@@ -710,10 +758,9 @@ impl StackGraph {
     pub(super) fn complete_roots(
         &self,
         head: &Head,
-        after: &[usize],
-        forest: &mut ParseForest,
-        reductions: &mut Reductions,
-    ) -> Result<(Vec<usize>, Option<usize>), GlrError> {
+        after: &[NodeId],
+        nodes: &mut Nodes,
+    ) -> Result<(Vec<NodeId>, Option<usize>), GlrError> {
         let mut vertex = self.vertex(head.vertex)?;
         // Input can also be skipped after the tree.
         let mut last = Vec::new();
@@ -721,7 +768,7 @@ impl StackGraph {
             && let Some(link) = vertex.links.first()
         {
             last.push(link.node);
-            vertex = self.vertex(link.to)?;
+            vertex = self.vertex(link.to())?;
         }
         last.reverse();
         last.extend(after);
@@ -730,32 +777,32 @@ impl StackGraph {
         let mut other = vertex.bottom.then_some(0);
         for link in &vertex.links {
             let mut chunks = Vec::new();
-            let mut below = self.vertex(link.to)?;
+            let mut below = self.vertex(link.to())?;
             while below.skipped
                 && let Some(link) = below.links.first()
             {
                 chunks.push(link.node);
-                below = self.vertex(link.to)?;
+                below = self.vertex(link.to())?;
             }
             if below.bottom {
                 chunks.reverse();
                 roots.push(if chunks.is_empty() && after.is_empty() {
                     link.node
                 } else {
-                    widen(forest, reductions, link.node, &chunks, after)?
+                    widen(nodes, link.node, &chunks, after)?
                 });
             }
             if other.is_none() && !below.links.is_empty() {
                 // The oldest link of a vertex leads to an older one unless
                 // empty symbols repeat, so follow it only while it does.
                 let mut size = 1 + chunks.len();
-                let mut at = link.to;
+                let mut at = link.to();
                 while let Some(link) = self.vertex(at)?.links.first() {
                     size += 1;
-                    if link.to >= at {
+                    if link.to() >= at {
                         break;
                     }
-                    at = link.to;
+                    at = link.to();
                 }
                 other = Some(size);
             }
@@ -767,62 +814,30 @@ impl StackGraph {
 /// Copy a node with skipped input added before and after its children. Other
 /// stacks may still use the original.
 fn widen(
-    forest: &mut ParseForest,
-    reductions: &mut Reductions,
-    id: usize,
-    before: &[usize],
-    after: &[usize],
-) -> Result<usize, GlrError> {
-    let find = |id: usize| {
-        let node = forest.nodes.get(&id);
-        node.ok_or_else(|| GlrError::Parse(format!("missing forest node {id}")))
-    };
-    let mut node = find(id)?.clone();
+    nodes: &mut Nodes,
+    id: NodeId,
+    before: &[NodeId],
+    after: &[NodeId],
+) -> Result<NodeId, GlrError> {
+    let missing = || GlrError::Parse(format!("missing forest node {id}"));
+    let span = |id| nodes.span(id).ok_or_else(missing);
+    let (mut start, mut end) = span(id)?;
     if let Some(&first) = before.first() {
-        node.span.0 = find(first)?.span.0;
+        start = span(first)?.0;
     }
     if let Some(&last) = after.last() {
-        node.span.1 = find(last)?.span.1;
+        end = span(last)?.1;
     }
-    for alternative in &mut node.alternatives {
-        alternative.children.splice(0..0, before.iter().copied());
-        alternative.children.extend(after);
-    }
-    node.id = forest.next_node_id;
-    forest.next_node_id += 1;
-    if let Some(rule) = reductions.rule(id, 0) {
-        reductions.record(node.id, rule);
-    }
-    if let Some(later) = reductions.later.get(&id).cloned() {
-        reductions.later.insert(node.id, later);
-    }
-    if reductions.cyclic.contains(&id) {
-        reductions.cyclic.insert(node.id);
-    }
-    let id = node.id;
-    forest.nodes.insert(id, node);
-    Ok(id)
+    let wider: Vec<_> = nodes
+        .derivations(id)
+        .map(|(rule, children)| (rule, [before, children, after].concat()))
+        .collect();
+    nodes.copy_with(id, (start, end), wider).ok_or_else(missing)
 }
 
-pub(super) fn push_node(
-    forest: &mut ParseForest,
-    symbol: SymbolId,
-    span: (usize, usize),
-    children: Vec<usize>,
-) -> usize {
-    let id = forest.next_node_id;
-    forest.next_node_id += 1;
-    forest.nodes.insert(
-        id,
-        ForestNode {
-            id,
-            symbol,
-            span,
-            alternatives: vec![ForestAlternative { children }],
-            error_meta: Default::default(),
-        },
-    );
-    id
+/// Vertex numbers are stored in 32 bits.
+fn narrow(vertex: usize) -> Result<u32, GlrError> {
+    u32::try_from(vertex).map_err(|_| GlrError::Parse("the parse needs too many stacks".into()))
 }
 
 pub(super) fn underflow(rule: RuleId, required: usize, available: usize) -> GlrError {

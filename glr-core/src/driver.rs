@@ -12,10 +12,12 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::OnceLock;
 
 mod graph;
+mod nodes;
 mod recovery;
 #[cfg(test)]
 mod tests;
-use graph::{Arrival, Head, Mark, PathError, Reduced, Reductions, StackGraph};
+use graph::{Arrival, Head, Mark, PathError, Reduced, StackGraph};
+use nodes::{NodeId, Nodes};
 #[doc(hidden)]
 pub use recovery::free_text_sample;
 pub use recovery::{LexRefusal, RecoveredParse, RecoveryFailure};
@@ -223,8 +225,11 @@ struct GlrState {
     /// Tops of the live stacks, all at the same input boundary.
     heads: Vec<Head>,
     graph: StackGraph,
-    forest: ParseForest,
-    reductions: Reductions,
+    nodes: Nodes,
+    /// Complete start trees.
+    roots: Vec<NodeId>,
+    /// Bytes of source text, or zero for a stream of tokens.
+    source_len: usize,
     /// Links and packed derivations retained beyond the first of each kind.
     shared_links: usize,
     /// Paths followed again without adding a derivation.
@@ -234,7 +239,7 @@ struct GlrState {
     tried_insertions: bool,
     /// Skipped input after the last symbol of every stack. It is laid down
     /// with the next symbol, so what is complete before it reduces first.
-    skipped: Vec<usize>,
+    skipped: Vec<NodeId>,
     // One branch can reach EOF with an incomplete stack while its sibling
     // reduces the entire input. Keep the first rejection until all branches
     // at that lookahead have had a chance to supply a complete root.
@@ -244,7 +249,7 @@ struct GlrState {
 impl GlrState {
     fn new(
         tables: &ParseTable,
-        source: String,
+        source_len: usize,
         estimated_nodes: usize,
         snapshot: Option<ExternalScannerSnapshot>,
     ) -> Self {
@@ -252,14 +257,9 @@ impl GlrState {
         Self {
             heads: vec![head],
             graph,
-            forest: ParseForest {
-                roots: vec![],
-                nodes: HashMap::with_capacity(estimated_nodes),
-                grammar: tables.grammar().clone(),
-                source,
-                next_node_id: 0,
-            },
-            reductions: Reductions::default(),
+            nodes: Nodes::with_capacity(estimated_nodes),
+            roots: Vec::new(),
+            source_len,
             shared_links: 0,
             repeats: 0,
             shifted_tokens: 0,
@@ -281,8 +281,8 @@ impl GlrState {
     fn symbols_end(&self, start: usize) -> usize {
         let first = self.skipped.first();
         first
-            .and_then(|id| self.forest.nodes.get(id))
-            .map_or(start, |chunk| chunk.span.0)
+            .and_then(|&id| self.nodes.span(id))
+            .map_or(start, |span| span.0)
     }
 
     /// Lay the pending skipped input over `heads`.
@@ -308,39 +308,36 @@ impl GlrState {
         if lookahead != tables.eof_symbol {
             return Err(GlrError::Parse("accept action before EOF".into()));
         }
-        let (roots, incomplete) = self.graph.complete_roots(
-            head,
-            &self.skipped,
-            &mut self.forest,
-            &mut self.reductions,
-        )?;
+        let (roots, incomplete) =
+            self.graph
+                .complete_roots(head, &self.skipped, &mut self.nodes)?;
         if let Some(size) = incomplete {
             self.rejected_accept.get_or_insert_with(|| {
                 format!("accepting stack has {size} nodes instead of one start tree")
             });
         }
         for id in roots {
-            let root = self.forest.nodes.get(&id).ok_or_else(|| {
+            let symbol = self.nodes.symbol(id).ok_or_else(|| {
                 GlrError::Parse("accepting stack references an absent root".into())
             })?;
-            if root.symbol != tables.start_symbol() {
+            if symbol != tables.start_symbol() {
                 self.rejected_accept.get_or_insert_with(|| {
                     format!(
                         "accepted symbol {:?} does not match start {:?}",
-                        root.symbol,
+                        symbol,
                         tables.start_symbol()
                     )
                 });
                 continue;
             }
-            self.forest.roots.push(root.clone());
+            self.roots.push(id);
         }
         Ok(())
     }
 
     /// An invalid Accept alone cannot trigger recovery or produce a prefix.
     fn check_accepts(&mut self) -> Result<(), GlrError> {
-        if self.forest.roots.is_empty()
+        if self.roots.is_empty()
             && let Some(reason) = self.rejected_accept.take()
         {
             return Err(GlrError::Parse(reason));
@@ -351,57 +348,20 @@ impl GlrState {
     /// Remove unreachable repairs and reductions from rejected branches.
     /// Refuse a parse that is one of infinitely many.
     fn into_accepted_forest(mut self, tables: &ParseTable) -> Result<Forest, GlrError> {
-        if self.tried_insertions
-            || self.rejected_accept.is_some()
-            || !self.reductions.cyclic.is_empty()
-        {
-            // The driver allocates dense IDs. Walk every alternative of every
-            // root iteratively, visiting shared prefixes only once.
-            let mut reachable = vec![false; self.forest.next_node_id];
-            let mut pending: Vec<_> = self.forest.roots.iter().map(|node| node.id).collect();
-            while let Some(id) = pending.pop() {
-                if reachable[id] {
-                    continue;
-                }
-                reachable[id] = true;
-                let node = self.forest.nodes.get(&id);
-                if let Some(node) = node
-                    && self.reductions.cyclic.contains(&id)
-                {
-                    return Err(GlrError::Parse(format!(
-                        "parse aborted: reduction cycle at bytes {}..{}: symbol {} can derive itself, so the input has infinitely many parses",
-                        node.span.0, node.span.1, node.symbol.0
-                    )));
-                }
-                for alternative in node.iter().flat_map(|node| &node.alternatives) {
-                    pending.extend(&alternative.children);
-                }
-            }
-            self.forest.nodes.retain(|&id, _| reachable[id]);
-            self.reductions.later.retain(|&id, _| reachable[id]);
-            for (rule, keep) in self.reductions.first.iter_mut().zip(reachable) {
-                if !keep {
-                    *rule = None;
-                }
-            }
+        if self.tried_insertions || self.rejected_accept.is_some() || self.nodes.any_cyclic() {
+            self.nodes.keep_below(&self.roots).map_err(|id| {
+                let (start, end) = self.nodes.span(id).unwrap_or_default();
+                let symbol = self.nodes.symbol(id).unwrap_or(ERROR_SYMBOL);
+                GlrError::Parse(format!(
+                    "parse aborted: reduction cycle at bytes {start}..{end}: symbol {} can derive itself, so the input has infinitely many parses",
+                    symbol.0
+                ))
+            })?;
         }
-        let packed = self
-            .reductions
-            .later
-            .iter()
-            .filter(|(_, rules)| !rules.is_empty())
-            .filter_map(|(&id, rules)| {
-                let later = self.forest.nodes.get(&id)?.alternatives.get(1..)?;
-                let derivations = later.iter().zip(rules).map(|(alternative, &rule)| {
-                    let children = alternative.children.iter().map(|&id| id as u32);
-                    (children.collect(), rule)
-                });
-                Some((id as u32, derivations.collect()))
-            })
-            .collect();
-        let mut forest = Driver::wrap_forest(self.forest);
-        forest.reductions = self.reductions.first;
-        forest.packed = packed;
+        if self.nodes.is_full() {
+            return Err(GlrError::Parse("the parse forest is too large".into()));
+        }
+        let mut forest = self.nodes.into_forest(self.roots);
         forest.columns = Some(
             tables
                 .symbol_to_index
@@ -456,9 +416,7 @@ impl InsertionCheckpoint {
         state.heads = self.heads;
         // Forget failed repairs, including their costs, without scanning
         // the entire prefix.
-        state
-            .graph
-            .rewind(self.mark, &mut state.forest, &mut state.reductions);
+        state.graph.rewind(self.mark, &mut state.nodes);
         state.shared_links = self.shared_links;
         state.repeats = self.repeats;
         *pos = self.token_start;
@@ -730,21 +688,21 @@ impl<'t> Driver<'t> {
         let started = state.graph.walked();
         let (shared_links, repeats) = (state.shared_links, state.repeats);
         let stack_limit = self.stack_limit;
+        state.nodes.trial = true;
         expected.retain(|&symbol| {
             // A stack that is too costly to follow keeps the table's answer.
             if state.graph.walked() - started > Self::MAX_EXPECTED_LINKS {
                 return true;
             }
-            let mark = state.graph.mark(&state.forest);
+            let mark = state.graph.mark(&state.nodes);
             let usable = self
                 .reduce_heads(state, &heads, symbol, empty_at)
                 .and_then(|ready| self.any_use(state, &ready, symbol));
-            state
-                .graph
-                .rewind(mark, &mut state.forest, &mut state.reductions);
+            state.graph.rewind(mark, &mut state.nodes);
             (state.shared_links, state.repeats) = (shared_links, repeats);
             usable.unwrap_or(true)
         });
+        state.nodes.trial = false;
         // Limits reached here say nothing about the parse itself.
         self.stack_limit = stack_limit;
         Ok(expected)
@@ -906,12 +864,7 @@ impl<'t> Driver<'t> {
             None
         };
         let estimated_nodes = (input.len() / 10).max(64);
-        let mut state = GlrState::new(
-            self.tables,
-            input.to_string(),
-            estimated_nodes,
-            initial_snapshot,
-        );
+        let mut state = GlrState::new(self.tables, input.len(), estimated_nodes, initial_snapshot);
 
         let mut pos = self.first_byte;
         let mut inserts_at_pos: u32 = 0;
@@ -1330,7 +1283,7 @@ impl<'t> Driver<'t> {
                 if token_start < input.len() && checkpoint.is_none() {
                     checkpoint = Some(InsertionCheckpoint {
                         heads: state.heads.clone(),
-                        mark: state.graph.mark(&state.forest),
+                        mark: state.graph.mark(&state.nodes),
                         shared_links: state.shared_links,
                         repeats: state.repeats,
                         token_start,
@@ -1486,14 +1439,9 @@ impl<'t> Driver<'t> {
         checkpoint: usize,
         context: &str,
     ) -> Result<(), GlrError> {
-        let joined = state.graph.arrive(
-            next,
-            mark,
-            &mut state.forest,
-            &mut state.reductions,
-            head,
-            arrival,
-        )?;
+        let joined = state
+            .graph
+            .arrive(next, mark, &mut state.nodes, head, arrival)?;
         if next.len() > Self::MAX_ACTIVE_STACKS {
             return Err(self.refuse_stacks(checkpoint, Self::MAX_ACTIVE_STACKS, context));
         }
@@ -1515,7 +1463,7 @@ impl<'t> Driver<'t> {
         }
         let parked = ahead.entry(at).or_insert_with(|| Parked {
             heads: Vec::new(),
-            mark: state.graph.mark(&state.forest),
+            mark: state.graph.mark(&state.nodes),
         });
         for head in heads {
             let known = parked.heads.len();
@@ -1528,7 +1476,7 @@ impl<'t> Driver<'t> {
                 "joining stacks that read different tokens",
             )?;
             if parked.heads.len() > known {
-                parked.mark = state.graph.mark(&state.forest);
+                parked.mark = state.graph.mark(&state.nodes);
             }
         }
         Ok(())
@@ -1549,7 +1497,7 @@ impl<'t> Driver<'t> {
         if !state.skipped.is_empty() && self.any_symbol_shift(state, &ready, symbol)? {
             state.lay_skipped(&mut ready)?;
         }
-        let mark = state.graph.mark(&state.forest);
+        let mark = state.graph.mark(&state.nodes);
         let mut terminal = None;
         let mut next = Vec::with_capacity(ready.len());
         for head in ready {
@@ -1570,9 +1518,8 @@ impl<'t> Driver<'t> {
                         let arrival = if self.automatic_extra_shift(top, symbol, target) {
                             Arrival::Unchanged
                         } else {
-                            let node = *terminal.get_or_insert_with(|| {
-                                graph::push_node(&mut state.forest, symbol, span, vec![])
-                            });
+                            let node = *terminal
+                                .get_or_insert_with(|| state.nodes.push(symbol, span, None, []));
                             Arrival::Push(target, node)
                         };
                         self.advance(
@@ -1633,7 +1580,7 @@ impl<'t> Driver<'t> {
         self.last_token_end = 0;
         // Initialize state with grammar from parse table
         // Use initial_state from ParseTable (default 0, Tree-sitter uses 1)
-        let mut state = GlrState::new(self.tables, String::new(), 0, None);
+        let mut state = GlrState::new(self.tables, 0, 0, None);
 
         // Keep the token until it shifts. A zero-width repair changes
         // the stack but consumes none of the supplied input.
@@ -1662,7 +1609,7 @@ impl<'t> Driver<'t> {
             // Collect every accepting branch, including nested forks, before
             // returning a forest for an explicitly supplied EOF.
             state.check_accepts()?;
-            if !state.forest.roots.is_empty() {
+            if !state.roots.is_empty() {
                 return state.into_accepted_forest(self.tables);
             }
             if next.is_empty() {
@@ -1712,11 +1659,11 @@ impl<'t> Driver<'t> {
     /// rules as an explicit token. A start reduction is not an Accept.
     fn complete_eof_phase(&mut self, mut state: GlrState) -> Result<Forest, GlrError> {
         let eof = self.tables.eof();
-        let eof_byte = if state.forest.source.is_empty() {
+        let eof_byte = if state.source_len == 0 {
             // Token-stream parses carry no source text in the forest.
             self.last_token_end
         } else {
-            state.forest.source.len()
+            state.source_len
         };
         let heads = state.heads.clone();
         for head in self.reduce_heads(&mut state, &heads, eof, eof_byte)? {
@@ -1726,7 +1673,7 @@ impl<'t> Driver<'t> {
             }
         }
         state.check_accepts()?;
-        if !state.forest.roots.is_empty() {
+        if !state.roots.is_empty() {
             return state.into_accepted_forest(self.tables);
         }
         let expected = self.expected_terminals(&mut state, eof_byte)?;
@@ -1761,7 +1708,7 @@ impl<'t> Driver<'t> {
 
         let link_limit = self.link_limit(state);
         let mut ready = Vec::new();
-        let mut closure = state.graph.begin_closure(&state.forest);
+        let mut closure = state.graph.begin_closure(&state.nodes);
         let mut work = VecDeque::new();
         // Vertices whose links at the time have all been followed.
         let mut followed: Vec<(usize, usize)> = Vec::new();
@@ -1857,13 +1804,11 @@ impl<'t> Driver<'t> {
                     };
                     // An empty production sits at the lookahead. Any
                     // other span comes from the first and last child.
-                    let edge = |id: Option<&usize>| match id {
+                    let edge = |id: Option<&NodeId>| match id {
                         None => Ok((lookahead_start, lookahead_start)),
                         Some(id) => state
-                            .forest
                             .nodes
-                            .get(id)
-                            .map(|node| node.span)
+                            .span(*id)
                             .ok_or_else(|| GlrError::Parse(format!("missing forest node {id}"))),
                     };
                     let span = (
@@ -1872,8 +1817,7 @@ impl<'t> Driver<'t> {
                     );
                     match state.graph.reduce(
                         &mut closure,
-                        &mut state.forest,
-                        &mut state.reductions,
+                        &mut state.nodes,
                         (path.to, target, snapshot),
                         (rule, lhs),
                         span,
@@ -1942,7 +1886,7 @@ impl<'t> Driver<'t> {
                 }
             }
         }
-        let mark = state.graph.mark(&state.forest);
+        let mark = state.graph.mark(&state.nodes);
         let mut next = Vec::new();
         for (symbol, viable) in candidates {
             let mut missing = None;
@@ -1953,14 +1897,8 @@ impl<'t> Driver<'t> {
                     let Action::Shift(target) = action else {
                         continue;
                     };
-                    let node = *missing.get_or_insert_with(|| {
-                        let id = graph::push_node(&mut state.forest, symbol, (pos, pos), vec![]);
-                        if let Some(node) = state.forest.nodes.get_mut(&id) {
-                            node.error_meta.missing = true;
-                            node.error_meta.cost = 1;
-                        }
-                        id
-                    });
+                    let node =
+                        *missing.get_or_insert_with(|| state.nodes.push_missing(symbol, pos));
                     self.advance(
                         state,
                         &mut next,
@@ -1993,7 +1931,7 @@ impl<'t> Driver<'t> {
             *pos += ch.len_utf8();
 
             // Share the forest's ID sequence with shifts and reductions.
-            let node_id = state.forest.push_error_chunk((start, *pos));
+            let node_id = state.nodes.push_skipped((start, *pos));
 
             for head in &mut state.heads {
                 state.graph.skip(head, node_id)?;
@@ -2022,8 +1960,6 @@ impl<'t> Driver<'t> {
         let view = Box::new(ParseForestView::new(forest));
         Forest {
             view,
-            reductions: Vec::new(),
-            packed: HashMap::new(),
             columns: None,
             #[cfg(any(test, feature = "test-api", feature = "test_helpers"))]
             test_hooks: Some(crate::forest_view::ForestTestHooks { error_stats }),

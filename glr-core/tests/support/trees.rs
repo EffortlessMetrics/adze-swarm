@@ -14,7 +14,7 @@ pub struct Tree<'f> {
 impl Tree<'_> {
     pub fn children(&self, id: u32) -> &[u32] {
         match self.chosen.get(&id) {
-            Some(&index) if index > 0 => &self.forest.later_derivations(id)[index - 1].0,
+            Some(&index) if index > 0 => self.forest.later_derivations(id)[index - 1].0,
             _ => self.forest.view().best_children(id),
         }
     }

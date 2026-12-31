@@ -116,7 +116,7 @@ fn trees(forest: &Forest, view: &dyn ForestView, id: u32, name: Name) -> Vec<Str
     };
     let later = forest.later_derivations(id);
     iter::once((view.best_children(id), rule))
-        .chain(later.iter().map(|(children, rule)| (&children[..], *rule)))
+        .chain(later)
         .flat_map(|(children, rule)| {
             let start = vec![format!("({}", name(kind, usize::from(rule.0)))];
             let texts = children.iter().fold(start, |prefixes, child| {

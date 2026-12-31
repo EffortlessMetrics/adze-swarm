@@ -6,7 +6,8 @@
 //! finish. The deterministic runtime parser follows the same order and costs,
 //! so both engines report the same mistake in the same place.
 
-use super::graph::{self, Arrival, Head, Mark};
+use super::graph::{Arrival, Head, HeadShapes, Mark, Shapes};
+use super::nodes::NodeId;
 use super::{
     BranchExternalScanner, Driver, ExternalScannerSnapshot, GlrError, GlrState, GlrUnexpectedToken,
     Parked, leaf_actions,
@@ -15,8 +16,9 @@ use crate::forest_view::Forest;
 use crate::lexical_commitment::{CandidateOrigin, TokenCandidate, select_global_lexical_candidate};
 use crate::parse_forest::ERROR_SYMBOL;
 use crate::ts_lexer::NextToken;
-use crate::{Action, LexMode, SymbolId};
-use rustc_hash::FxHashMap;
+use crate::{Action, LexMode, StateId, SymbolId};
+use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::SmallVec;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 
@@ -29,12 +31,16 @@ const SEARCH_STEPS: usize = 1 << 17;
 const BYTES_PER_STEP: usize = 64;
 /// Stack links that a trial follows for the price of one step. An ambiguous
 /// grammar can follow a great many of them for each token.
-const LINKS_PER_STEP: usize = 32;
+const LINKS_PER_STEP: usize = 16;
 /// Bytes that naming whole tokens may read. Afterwards an unusable token is
 /// all the text up to the next whitespace.
 const SCANNED_BYTES: usize = 1 << 25;
 /// Steps one error may take from that allowance.
 const STEPS_PER_ERROR: usize = 1 << 12;
+/// Steps one parse may spend on runs of missing symbols that explain nothing.
+/// In very ambiguous grammars almost any symbol fits, so such a search visits
+/// a great many runs and rarely finds one.
+const FRUITLESS_RUN_STEPS: usize = 1 << 14;
 /// Steps for closing the open parts of an unfinished input, spent at most
 /// once because only the end of the input asks for it.
 const CLOSING_STEPS: usize = 1 << 15;
@@ -106,7 +112,7 @@ struct Rejected {
     found: Option<(SymbolId, usize)>,
     start: usize,
     heads: Vec<Head>,
-    skipped: Vec<usize>,
+    skipped: Vec<NodeId>,
 }
 
 /// Stacks beside those in [`GlrState::heads`]. A stack can read a shorter
@@ -181,7 +187,7 @@ enum Repair {
     /// forest nodes in between are given up, topmost first.
     Discard {
         keep: usize,
-        lost: Vec<usize>,
+        lost: Vec<NodeId>,
         resume: usize,
     },
     /// Nothing helps.
@@ -193,7 +199,7 @@ struct Entry {
     vertex: usize,
     /// Forest nodes that are lost by going down to this entry from the one
     /// above, topmost first.
-    above: Vec<usize>,
+    above: Vec<NodeId>,
 }
 
 /// The state to return to after a trial.
@@ -204,32 +210,35 @@ struct Undo {
     repeats: usize,
     roots: usize,
     rejected_accept: Option<String>,
-    skipped: Vec<usize>,
+    skipped: Vec<NodeId>,
 }
 
 impl Undo {
     fn new(state: &GlrState) -> Self {
         Self {
             heads: state.heads.clone(),
-            mark: state.graph.mark(&state.forest),
+            mark: state.graph.mark(&state.nodes),
             shared_links: state.shared_links,
             repeats: state.repeats,
-            roots: state.forest.roots.len(),
+            roots: state.roots.len(),
             rejected_accept: state.rejected_accept.clone(),
             skipped: state.skipped.clone(),
         }
     }
 
     fn restore(self, state: &mut GlrState) {
-        state
-            .graph
-            .rewind(self.mark, &mut state.forest, &mut state.reductions);
-        state.heads = self.heads;
+        state.graph.rewind(self.mark, &mut state.nodes);
+        self.reset(state);
+    }
+
+    /// Return to the state, but keep what the trial built for later ones.
+    fn reset(&self, state: &mut GlrState) {
+        state.heads.clone_from(&self.heads);
         state.shared_links = self.shared_links;
         state.repeats = self.repeats;
-        state.forest.roots.truncate(self.roots);
-        state.rejected_accept = self.rejected_accept;
-        state.skipped = self.skipped;
+        state.roots.truncate(self.roots);
+        state.rejected_accept.clone_from(&self.rejected_accept);
+        state.skipped.clone_from(&self.skipped);
     }
 }
 
@@ -248,6 +257,22 @@ struct Search<'i, 's, L> {
     /// Every distinct way this grammar reads text, found at the first error.
     modes: Option<Vec<LexMode>>,
     spent: usize,
+    /// Steps spent on runs of missing symbols that explained nothing.
+    fruitless: usize,
+    /// Names for the stacks that trials build, as long as nothing is read.
+    shapes: Option<Shapes>,
+    /// What trials showed about stacks of the parse itself. Those never
+    /// change, so it holds until the end.
+    lasting_facts: Facts,
+    /// The same for stacks that trials built. It holds for equal stacks until
+    /// something is read.
+    trial_facts: Facts,
+    /// The token that all stacks took in the last step.
+    read_alike: Option<SymbolId>,
+    /// Vertices before this one outlast every trial of the current error.
+    lasting: usize,
+    /// The last place where a whole token was named, and the answer.
+    named: Option<(usize, Named)>,
     /// Bytes read while naming whole tokens.
     scanned: usize,
     /// Stack links followed when trials last paid for them.
@@ -266,6 +291,32 @@ struct Search<'i, 's, L> {
     stopped: usize,
 }
 
+/// What some lexer mode reads at a place. `Err` means that the lexer is broken
+/// there.
+type Named = Result<Readable, ()>;
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+struct Readable {
+    /// The longest token that starts here, and where it ends.
+    token: Option<(SymbolId, usize)>,
+    /// An extra starts here, such as a comment.
+    extra: bool,
+}
+
+/// Tokens that a trial read, in order.
+type Tokens = SmallVec<[SymbolId; 4]>;
+
+/// What trials found out about stacks.
+#[derive(Default)]
+struct Facts {
+    /// The states on top of stacks after some tokens, or `None` if they can't
+    /// use the last one. A search reads the same tokens at many places.
+    after: FxHashMap<(HeadShapes, Tokens), Option<Vec<StateId>>>,
+    /// How far stacks read from a position, up to [`PROOF`]. After a token
+    /// is left out, the next search tries most of the same places.
+    tried: FxHashMap<(HeadShapes, usize), usize>,
+}
+
 /// Heads that read the same text. `None` means that they read nothing.
 type Group = (Option<NextToken>, Vec<usize>);
 
@@ -275,6 +326,55 @@ impl<L> Search<'_, '_, L> {
         let walked = state.graph.walked() - self.walked;
         *steps = steps.saturating_sub(walked / LINKS_PER_STEP);
         self.walked += walked - walked % LINKS_PER_STEP;
+    }
+
+    /// Names of the live stacks, if all of them outlast this trial.
+    fn lasting_stacks(&mut self, state: &GlrState) -> Option<HeadShapes> {
+        let mut heads = state.heads.iter();
+        if heads.any(|head| head.vertex() >= self.lasting) {
+            return None;
+        }
+        self.name_stacks(state)
+    }
+
+    fn name_stacks(&mut self, state: &GlrState) -> Option<HeadShapes> {
+        let shapes = self.shapes.as_mut()?;
+        shapes.heads(&state.graph, &state.nodes, &state.heads)
+    }
+
+    /// Where facts about these stacks belong.
+    fn facts(&mut self, stacks: &HeadShapes) -> &mut Facts {
+        let first_new = self.shapes.as_ref().map_or(0, Shapes::first_new);
+        if stacks.iter().all(|(name, ..)| *name < first_new) {
+            &mut self.lasting_facts
+        } else {
+            &mut self.trial_facts
+        }
+    }
+
+    /// Start a search. What trials showed still holds for equal stacks if
+    /// nothing was read since the last one.
+    fn begin_trials(&mut self, state: &GlrState) {
+        self.walked = state.graph.walked();
+        self.keep_stacks(state);
+        let known = self.shapes.as_ref().map(Shapes::first_new);
+        if known != Some(self.lasting) {
+            self.shapes = Some(Shapes::new(&state.graph));
+            self.trial_facts = Facts::default();
+        }
+    }
+
+    /// End a search, after its trials were rewound.
+    fn end_trials(&mut self) {
+        self.lasting = 0;
+        if let Some(shapes) = &mut self.shapes {
+            shapes.forget_vertices();
+        }
+    }
+
+    /// Let stacks built so far outlast the trials that follow.
+    fn keep_stacks(&mut self, state: &GlrState) {
+        self.lasting = state.graph.mark(&state.nodes).vertices();
     }
 
     /// Give each head the scanner state that the last token left behind.
@@ -348,11 +448,13 @@ where
     /// that the lexer is broken there. This runs even after the step
     /// allowance is spent, because an error must name whole tokens. Only
     /// [`SCANNED_BYTES`] stops it.
-    fn longest_token(
-        &mut self,
-        driver: &Driver<'_>,
-        at: usize,
-    ) -> Result<Option<(SymbolId, usize)>, ()> {
+    fn longest_token(&mut self, driver: &Driver<'_>, at: usize) -> Named {
+        // The end of one mistake is often the start of the next.
+        if let Some((place, known)) = self.named
+            && place == at
+        {
+            return known;
+        }
         let modes = self.modes.take().unwrap_or_else(|| {
             let mut modes: Vec<LexMode> = Vec::new();
             for mode in &driver.tables.lex_modes {
@@ -362,7 +464,8 @@ where
             }
             modes
         });
-        let mut best: Result<Option<(SymbolId, usize)>, ()> = Ok(None);
+        let mut best = Readable::default();
+        let mut broken = false;
         for &mode in &modes {
             if !self.may_scan() {
                 break;
@@ -375,35 +478,43 @@ where
                     let read = end.saturating_sub(at);
                     self.spent += read / BYTES_PER_STEP;
                     self.scanned += read;
-                    let longest = best.ok().flatten().map_or(at, |(_, end)| end);
+                    best.extra |= start > at;
+                    let longest = best.token.map_or(at, |(_, end)| end);
                     if start == at
                         && end > longest
                         && let Some(text) = self.input.get(start..end)
                         && let Ok(kind) = u16::try_from(token.kind)
                         && !self.hides_lines(driver, SymbolId(kind), text, mode)
                     {
-                        best = Ok(Some((SymbolId(kind), end)));
+                        best.token = Some((SymbolId(kind), end));
                     }
                 }
-                Err(LexRefusal::NoToken { read_to, .. }) => {
+                Err(LexRefusal::NoToken { at: start, read_to }) => {
+                    best.extra |= start > at;
                     let read = read_to.saturating_sub(at);
                     self.spent += read / BYTES_PER_STEP;
                     self.scanned += read;
                 }
                 Err(LexRefusal::Broken { .. }) => {
-                    best = Err(());
+                    broken = true;
                     break;
                 }
             }
         }
         self.modes = Some(modes);
+        let best = if broken { Err(()) } else { Ok(best) };
+        self.named = Some((at, best));
         best
     }
 
     /// The token at `at` as the reader sees it. Text that no mode reads is
-    /// taken as one run up to the next whitespace.
+    /// taken as one run up to the next whitespace, token or extra.
     fn whole_token(&mut self, driver: &Driver<'_>, at: usize) -> (Option<SymbolId>, usize) {
-        if let Ok(Some((symbol, end))) = self.longest_token(driver, at) {
+        if let Ok(Readable {
+            token: Some((symbol, end)),
+            ..
+        }) = self.longest_token(driver, at)
+        {
             return (Some(symbol), end);
         }
         let mut end = at;
@@ -414,7 +525,11 @@ where
                 // Without any allowance left, the whole word is one mistake.
                 || (end > at && !self.exhausted()
                     && self.may_scan()
-                    && self.longest_token(driver, end) != Ok(None))
+                    && !matches!(
+                        self.longest_token(driver, end),
+                        // White space is taken as one run.
+                        Ok(Readable { token: None, extra }) if space || !extra
+                    ))
             {
                 break;
             }
@@ -472,6 +587,13 @@ impl Driver<'_> {
             lexer,
             modes: None,
             spent: 0,
+            fruitless: 0,
+            read_alike: None,
+            shapes: None,
+            lasting_facts: Facts::default(),
+            trial_facts: Facts::default(),
+            lasting: 0,
+            named: None,
             scanned: 0,
             walked: 0,
             long_reads: 0,
@@ -482,12 +604,14 @@ impl Driver<'_> {
             stopped: 0,
         };
         let nodes = (input.len() / 10).max(64);
-        let mut state = GlrState::new(self.tables, input.to_string(), nodes, start_state);
+        let mut state = GlrState::new(self.tables, input.len(), nodes, start_state);
         let mut pos = self.first_byte;
         let mut zero_width = 0;
         let mut frontier = Frontier::default();
         // The last repair left out a token, and nothing was read since.
         let mut in_skipped_run = false;
+        // What fits the live stacks, until something changes them.
+        let mut fitting = None;
         loop {
             let step = self.step(&mut state, &mut search, &mut frontier, pos);
             self.last_token_end = search.broken.take().unwrap_or(frontier.checkpoint);
@@ -505,6 +629,7 @@ impl Driver<'_> {
                         )));
                     }
                     pos = next;
+                    fitting = None;
                     continue;
                 }
                 Step::Refused { found, start } => (found, start),
@@ -518,7 +643,10 @@ impl Driver<'_> {
             let expected = if search.exhausted() {
                 self.expected_terminals_for_tops(&state.head_states()?)
             } else {
-                self.expected_terminals(&mut state, start)?
+                match fitting.take() {
+                    Some(expected) => expected,
+                    None => self.expected_terminals(&mut state, start)?,
+                }
             };
             let mut error = GlrUnexpectedToken {
                 byte_start: start,
@@ -530,15 +658,21 @@ impl Driver<'_> {
             // This then belongs to the same mistake. Input without any usable
             // text still reports its end.
             let repeated = in_skipped_run && (end > start || self.descent(&state, 2)?.len() > 1);
+            state.nodes.trial = true;
             let repair = if error.found_is_eof {
-                self.repair_end(&mut state, &mut search, &mut error)?
+                self.repair_end(&mut state, &mut search, &mut error)
             } else if end > start {
-                self.repair_token(&mut state, &mut search, &error)?
+                self.repair_token(&mut state, &mut search, &error)
             } else {
-                Repair::Stop
+                Ok(Repair::Stop)
             };
+            state.nodes.trial = false;
+            let repair = repair?;
             if matches!(repair, Repair::Stop) {
                 return Err(GlrError::UnexpectedToken(Box::new(error)));
+            }
+            if matches!(repair, Repair::Skip) && !search.exhausted() {
+                fitting = Some(error.expected.clone());
             }
             if !repeated {
                 errors.push(error);
@@ -549,7 +683,7 @@ impl Driver<'_> {
             state.tried_insertions = true;
             pos = match repair {
                 Repair::Skip | Repair::Stop => {
-                    let chunk = state.forest.push_error_chunk((start, end));
+                    let chunk = state.nodes.push_skipped((start, end));
                     state.skipped.push(chunk);
                     end
                 }
@@ -558,7 +692,7 @@ impl Driver<'_> {
                     start
                 }
                 Repair::Replace(symbol) => {
-                    let chunk = state.forest.push_error_chunk((start, end));
+                    let chunk = state.nodes.push_skipped((start, end));
                     state.skipped.push(chunk);
                     self.insert(&mut state, symbol, end)?;
                     end
@@ -593,6 +727,7 @@ impl Driver<'_> {
         L: FnMut(&str, usize, LexMode, bool) -> Result<NextToken, LexRefusal>,
     {
         frontier.checkpoint = pos;
+        search.read_alike = None;
         let mut read = None;
         match self.read(state, search, pos)? {
             Read::Refused(start) => frontier.reject(Rejected {
@@ -610,6 +745,7 @@ impl Driver<'_> {
                 let split = std::mem::take(&mut search.split);
                 let at_end = symbol == eof && pos >= search.input.len();
                 if split.is_empty() && (frontier.ahead.is_empty() || at_end) {
+                    search.read_alike = Some(symbol);
                     let undo = Undo::new(state);
                     let before = last_token_end(&state.heads);
                     search.keep_scanned_states(state);
@@ -965,10 +1101,13 @@ impl Driver<'_> {
     {
         let (start, end) = (error.byte_start, error.byte_end);
         let allowance = STEPS_PER_ERROR.min(SEARCH_STEPS.saturating_sub(search.spent));
-        search.walked = state.graph.walked();
+        search.begin_trials(state);
         let mut steps = allowance;
+        let undo = Undo::new(state);
         let repair = self.search_token(state, search, &error.expected, (start, end), &mut steps);
+        undo.restore(state);
         search.spent += allowance - steps;
+        search.end_trials();
         repair
     }
 
@@ -990,13 +1129,17 @@ impl Driver<'_> {
 
         let mut insert = (0, None);
         let mut replace = None;
+        // The stacks after each symbol that fits here, for later trials.
+        let mut guesses = Vec::new();
+        let before = Undo::new(state);
         for &symbol in expected {
             if symbol == self.tables.eof_symbol || *steps == 0 {
                 continue;
             }
             *steps -= 1;
-            let undo = Undo::new(state);
             if self.insert(state, symbol, start).unwrap_or(false) {
+                search.keep_stacks(state);
+                guesses.push((state.heads.clone(), state.skipped.clone()));
                 let read = self.progress(state, search, start, steps);
                 if read > insert.0 {
                     insert = (read, Some(symbol));
@@ -1008,12 +1151,11 @@ impl Driver<'_> {
                     replace = Some(symbol);
                 }
             }
-            undo.restore(state);
+            before.reset(state);
             if insert.0 == PROOF {
                 break;
             }
         }
-        // Limits reached on a trial say nothing about the parse itself.
         self.stack_limit = None;
         let below = self.descent(state, MAX_DISCARDED_ENTRIES + 2)?;
         let started = below.len() > 1;
@@ -1068,13 +1210,11 @@ impl Driver<'_> {
                 && insert.0 < 2
                 && resume < search.input.len()
                 && least.is_none_or(|(cost, ..)| filled < cost)
-                && expected.iter().any(|&symbol| {
-                    *steps = steps.saturating_sub(1);
-                    let undo = Undo::new(state);
-                    let fits = symbol != self.tables.eof_symbol
-                        && self.insert(state, symbol, start).unwrap_or(false)
-                        && self.progress(state, search, resume, steps) == PROOF;
-                    undo.restore(state);
+                && guesses.iter().any(|(heads, skipped)| {
+                    state.heads.clone_from(heads);
+                    state.skipped.clone_from(skipped);
+                    let fits = self.progress(state, search, resume, steps) == PROOF;
+                    before.reset(state);
                     fits
                 })
             {
@@ -1112,9 +1252,19 @@ impl Driver<'_> {
         let affordable = cheapest.map_or(MAX_INSERTED, |cost| {
             (cost.saturating_sub(1) / INSERTION_COST).min(MAX_INSERTED)
         });
-        if affordable > 1
-            && let Some(symbols) = self.missing_run(state, search, start, affordable, steps)
-        {
+        let mut run = None;
+        if affordable > 1 {
+            let allowance = FRUITLESS_RUN_STEPS
+                .saturating_sub(search.fruitless)
+                .min(*steps);
+            let mut left = allowance;
+            run = self.missing_run(state, search, start, affordable, &mut left);
+            *steps -= allowance - left;
+            if run.is_none() {
+                search.fruitless += allowance - left;
+            }
+        }
+        if let Some(symbols) = run {
             return Ok(Repair::Complete(symbols));
         }
         if later_insert.is_some() {
@@ -1154,6 +1304,9 @@ impl Driver<'_> {
     {
         // Trials share the graph, so all of them are rewound together.
         let undo = Undo::new(state);
+        // Stacks that were tried or are about to be. A run that leads to the
+        // same ones reads the same text. The first length is not tried here.
+        let mut seen = FxHashSet::default();
         let mut runs = vec![(state.heads.clone(), state.skipped.clone(), Vec::new())];
         let mut found = None;
         'search: for length in 1..=longest {
@@ -1176,8 +1329,14 @@ impl Driver<'_> {
                     {
                         continue;
                     }
+                    if let Some(stacks) = search.name_stacks(state)
+                        && !seen.insert((length > 1, stacks))
+                    {
+                        continue;
+                    }
                     let mut symbols: Vec<SymbolId> = symbols.clone();
                     symbols.push(symbol);
+                    search.keep_stacks(state);
                     // One missing symbol was already tried.
                     if length > 1 {
                         let read = self.read_ahead(state, search, position, GUESS_TOKENS, steps);
@@ -1222,14 +1381,11 @@ impl Driver<'_> {
         let separator = under
             .above
             .first()
-            .and_then(|id| state.forest.nodes.get(id))
-            .filter(|node| {
-                state.skipped.is_empty()
-                    && !node.error_meta.is_error
-                    && node.alternatives.iter().all(|alt| alt.children.is_empty())
-                    && matches!(search.input.get(node.span.0..node.span.1), Some("," | ";"))
+            .filter(|&&id| {
+                state.skipped.is_empty() && !state.nodes.is_skipped(id) && state.nodes.is_leaf(id)
             })
-            .map(|node| (node.symbol, node.span));
+            .and_then(|&id| state.nodes.symbol(id).zip(state.nodes.span(id)))
+            .filter(|(_, span)| matches!(search.input.get(span.0..span.1), Some("," | ";")));
         if let Some((symbol, span)) = separator {
             let undo = Undo::new(state);
             state.heads = vec![Head::new(under.vertex, state.scanner_state())];
@@ -1283,6 +1439,10 @@ impl Driver<'_> {
             .enumerate()
             .map(|(depth, entry)| (entry.vertex, depth))
             .collect();
+        let mut shapes = Shapes::new(&state.graph);
+        // The fewest symbols that led to each stack. More of them for the same
+        // stack can only give a longer completion.
+        let mut shortest = FxHashMap::default();
         // Trials share the graph, so all of them are rewound together.
         let mut trials = vec![(state.heads.clone(), Vec::<SymbolId>::new())];
         let mut pending = BinaryHeap::from([Reverse((0, 0, 0))]);
@@ -1306,9 +1466,9 @@ impl Driver<'_> {
                 search.pay_for_links(state, steps);
                 state.heads.clone_from(&heads);
                 if symbol == self.tables.eof_symbol {
-                    let roots = state.forest.roots.len();
+                    let roots = state.roots.len();
                     let accepted = self.process_token(state, symbol, (end, end)).is_ok()
-                        && state.forest.roots.len() > roots;
+                        && state.roots.len() > roots;
                     if accepted {
                         found = Some(symbols);
                         break 'search;
@@ -1317,6 +1477,14 @@ impl Driver<'_> {
                 }
                 if !self.insert(state, symbol, end).unwrap_or(false) {
                     continue;
+                }
+                let length = symbols.len() + 1;
+                if let Some(stacks) = shapes.heads(&state.graph, &state.nodes, &state.heads) {
+                    let known = shortest.entry(stacks).or_insert(usize::MAX);
+                    if *known <= length {
+                        continue;
+                    }
+                    *known = length;
                 }
                 let open = state
                     .heads
@@ -1440,8 +1608,23 @@ impl Driver<'_> {
     where
         L: FnMut(&str, usize, LexMode, bool) -> Result<NextToken, LexRefusal>,
     {
+        let trial = search
+            .lasting_stacks(state)
+            .map(|stacks| (stacks, position));
+        if let Some(trial) = &trial
+            && let Some(&known) = search.facts(&trial.0).tried.get(trial)
+        {
+            return known;
+        }
         let read = self.read_ahead(state, search, position, PROOF, steps);
-        if read.finished { PROOF } else { read.tokens }
+        let read = if read.finished { PROOF } else { read.tokens };
+        // Without any steps left, the trial may have stopped early.
+        if *steps > 0
+            && let Some(trial) = trial
+        {
+            search.facts(&trial.0).tried.insert(trial, read);
+        }
+        read
     }
 
     /// Read up to `limit` tokens and restore the state.
@@ -1456,7 +1639,20 @@ impl Driver<'_> {
     where
         L: FnMut(&str, usize, LexMode, bool) -> Result<NextToken, LexRefusal>,
     {
+        let stacks = search.lasting_stacks(state);
         let undo = Undo::new(state);
+        if let Some(stacks) = &stacks
+            && search.scanner.is_none()
+        {
+            let known = self.follow_known(state, search, stacks, position, limit, steps);
+            undo.reset(state);
+            if let Some(known) = known {
+                undo.restore(state);
+                return known;
+            }
+        }
+        // The stacks and what they read so far, while they stay together.
+        let mut path = stacks.map(|stacks| (stacks, Tokens::new()));
         let mut read = Advance {
             tokens: 0,
             position,
@@ -1467,11 +1663,21 @@ impl Driver<'_> {
         let mut counted = position;
         while read.tokens < limit && *steps > 0 {
             *steps -= 1;
-            let roots = state.forest.roots.len();
+            let roots = state.roots.len();
             let from = read.position;
             let step = self.step(state, search, &mut frontier, from);
             *steps = steps.saturating_sub(search.long_reads);
             search.pay_for_links(state, steps);
+            path = path.zip(search.read_alike).and_then(|(mut path, symbol)| {
+                path.1.push(symbol);
+                let tops = match &step {
+                    Ok(Step::Moved { .. }) => Some(state.head_states().ok()?),
+                    Ok(Step::Refused { .. }) => None,
+                    _ => return None,
+                };
+                search.facts(&path.0).after.insert(path.clone(), tops);
+                Some(path)
+            });
             match step {
                 Ok(Step::Moved { pos, read: shifted }) => {
                     if let Some((end, shifted)) = shifted
@@ -1483,7 +1689,7 @@ impl Driver<'_> {
                     read.position = pos;
                 }
                 Ok(Step::Finished) => {
-                    read.finished = state.forest.roots.len() > roots;
+                    read.finished = state.roots.len() > roots;
                     break;
                 }
                 Ok(Step::Refused { start, .. }) => {
@@ -1495,6 +1701,60 @@ impl Driver<'_> {
         }
         undo.restore(state);
         read
+    }
+
+    /// As [`Self::read_ahead`], if earlier trials of these stacks have shown
+    /// all of it. This only has to read the tokens. The live stacks change.
+    fn follow_known<L>(
+        &self,
+        state: &mut GlrState,
+        search: &mut Search<'_, '_, L>,
+        stacks: &HeadShapes,
+        position: usize,
+        limit: usize,
+        steps: &mut usize,
+    ) -> Option<Advance>
+    where
+        L: FnMut(&str, usize, LexMode, bool) -> Result<NextToken, LexRefusal>,
+    {
+        let mut read = Advance {
+            tokens: 0,
+            position,
+            finished: false,
+        };
+        let mut path = (stacks.clone(), Tokens::new());
+        while read.tokens < limit && *steps > 0 {
+            *steps -= 1;
+            let next = self.read(state, search, read.position);
+            *steps = steps.saturating_sub(search.long_reads);
+            let (symbol, span) = match next {
+                Ok(Read::Token(symbol, span)) if search.split.is_empty() => (symbol, span),
+                Ok(Read::Refused(at)) => {
+                    read.position = at;
+                    break;
+                }
+                _ => return None,
+            };
+            path.1.push(symbol);
+            let Some(tops) = search.facts(stacks).after.get(&path)? else {
+                read.position = span.0;
+                break;
+            };
+            let shifted = self.shifted(symbol, span);
+            read.tokens += usize::from(shifted == Shifted::Text);
+            read.position = span.1;
+            let ended = match shifted {
+                Shifted::Text => Some(span.1),
+                Shifted::Empty => last_token_end(&state.heads),
+                Shifted::Extra if span.0 == span.1 => last_token_end(&state.heads),
+                Shifted::Extra => None,
+            };
+            state.heads = tops
+                .iter()
+                .map(|&top| state.graph.stand_in(top, ended))
+                .collect();
+        }
+        Some(read)
     }
 
     /// Where to continue without a guessed symbol, if the parser stops with it
@@ -1537,7 +1797,7 @@ impl Driver<'_> {
     ) -> Result<bool, GlrError> {
         const CONTEXT: &str = "inserting a missing token";
         let heads = std::mem::take(&mut state.heads);
-        let mark = state.graph.mark(&state.forest);
+        let mark = state.graph.mark(&state.nodes);
         let mut missing = None;
         let mut next = Vec::new();
         let empty_at = state.symbols_end(pos);
@@ -1551,14 +1811,7 @@ impl Driver<'_> {
                 let Action::Shift(target) = action else {
                     continue;
                 };
-                let node = *missing.get_or_insert_with(|| {
-                    let id = graph::push_node(&mut state.forest, symbol, (pos, pos), vec![]);
-                    if let Some(node) = state.forest.nodes.get_mut(&id) {
-                        node.error_meta.missing = true;
-                        node.error_meta.cost = 1;
-                    }
-                    id
-                });
+                let node = *missing.get_or_insert_with(|| state.nodes.push_missing(symbol, pos));
                 let arrival = (&head, Arrival::Push(*target, node));
                 self.advance(state, &mut next, mark, arrival, pos, CONTEXT)?;
             }
@@ -1575,35 +1828,29 @@ impl Driver<'_> {
         &self,
         state: &mut GlrState,
         keep: usize,
-        lost: &[usize],
+        lost: &[NodeId],
         skipped: Option<(usize, usize)>,
     ) -> Result<(), GlrError> {
-        let chunk = skipped.map(|span| state.forest.push_error_chunk(span));
+        let chunk = skipped.map(|span| state.nodes.push_skipped(span));
         if lost.is_empty() {
             state.skipped.extend(chunk);
             return Ok(());
         }
-        let mut children: Vec<usize> = lost.iter().rev().copied().collect();
+        let mut children: Vec<NodeId> = lost.iter().rev().copied().collect();
         children.append(&mut state.skipped);
         children.extend(chunk);
         state.heads = vec![Head::new(keep, state.scanner_state())];
         let node = match children.as_slice() {
             [] => return Ok(()),
-            &[only] if state.forest.nodes.get(&only).is_some_and(is_chunk) => only,
+            &[only] if state.nodes.symbol(only) == Some(ERROR_SYMBOL) => only,
             &[first, ..] => {
-                let edge = |id: Option<&usize>| {
-                    id.and_then(|id| state.forest.nodes.get(id))
-                        .map(|node| node.span)
-                        .ok_or_else(|| GlrError::Parse("missing discarded forest node".into()))
+                let span = |id| {
+                    let span = state.nodes.span(id);
+                    span.ok_or_else(|| GlrError::Parse("missing discarded forest node".into()))
                 };
-                let span = (edge(Some(&first))?.0, edge(children.last())?.1);
-                let id = state.forest.push_error_chunk(span);
-                if let Some(node) = state.forest.nodes.get_mut(&id)
-                    && let Some(alternative) = node.alternatives.first_mut()
-                {
-                    alternative.children = children;
-                }
-                id
+                let last = children.last().copied().unwrap_or(first);
+                let span = (span(first)?.0, span(last)?.1);
+                state.nodes.push_given_up(span, children)
             }
         };
         state.skipped.push(node);
@@ -1630,10 +1877,6 @@ pub fn free_text_sample(token: &[u8]) -> Vec<u8> {
     };
     sample.extend([b'x', space, b'x']);
     sample
-}
-
-fn is_chunk(node: &crate::parse_forest::ForestNode) -> bool {
-    node.symbol == ERROR_SYMBOL
 }
 
 fn discard_at(below: &[Entry], lost: usize, resume: usize) -> Repair {
