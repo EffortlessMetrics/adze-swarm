@@ -140,6 +140,12 @@ Changes for the release after 0.10.0.
 
 ### Fixed
 
+- With `glr`, a mistake can no longer make a parse with an external scanner run
+  forever. After a repair at the end of the input, the scanner could find another
+  empty token there, which called for the same repair again. 12 bytes of damaged
+  text took over 3 GB of memory within seconds. If a scanner finds an empty token
+  whenever it is asked, a missing part now gives a normal error instead of "too
+  many zero-width tokens" (#931).
 - With `glr`, `validate_fields` and `validate_children` accept a valid document
   whose tree keeps the helper node of an optional part. They reported
   `FieldNotGranted` or `ChildNotGranted` for it. Typed values, spans and trees
