@@ -401,7 +401,9 @@ fn decode_small_states(
     }
 
     for state in lang.large_state_count as usize..lang.state_count as usize {
-        let mut state_actions = vec![vec![]; lang.symbol_count as usize];
+        // Repeating one empty list would clone it for every column.
+        let mut state_actions = Vec::new();
+        state_actions.resize_with(lang.symbol_count as usize, Vec::new);
         let map_index = state - lang.large_state_count as usize;
         // SAFETY: map indexes cover all small states and include a sentinel offset.
         let start_offset = unsafe { *lang.small_parse_table_map.add(map_index) } as usize;

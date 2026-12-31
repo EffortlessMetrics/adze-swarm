@@ -2066,7 +2066,8 @@ mod unicode_candidate_tests {
         );
         // Both lex states offer the identifier, so it is their shared token.
         assert!(
-            tokens.contains("[(2u16 , 0i16 , false , match_token_2)]"),
+            tokens.contains("1usize] = [(2u16 , 0i16 , false , [")
+                && tokens.contains("] , match_token_2)]"),
             "{tokens}"
         );
         let matcher = tokens
@@ -2426,7 +2427,7 @@ mod unicode_candidate_tests {
         let items = generate_shared_tokens(&shared).to_string();
         assert_eq!(items.matches("fn match_token_2").count(), 1, "{items}");
         assert!(
-            items.contains("[(2u16 , 0i16 , true , match_token_2)]"),
+            items.contains("[(2u16 , 0i16 , true , [576460752303423488u64 , 0u64 , 0u64 , 0u64] , match_token_2)]"),
             "{items}"
         );
         for (state, mode) in &modes {
