@@ -1,7 +1,7 @@
 #![cfg_attr(feature = "strict_docs", allow(missing_docs))]
 //! NODE_TYPES JSON metadata generation for Tree-sitter grammars.
 
-use adze_ir::{Grammar, Symbol, TokenPattern};
+use adze_ir::{Grammar, Symbol, SymbolId, TokenPattern};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -130,7 +130,9 @@ impl<'a> NodeTypesGenerator<'a> {
     /// have one row, because a tree cannot tell their kinds apart.
     #[must_use = "generation result must be checked"]
     pub fn generate(&self) -> Result<String, String> {
-        let mut node_types = self.named_nodes();
+        let direct = crate::field_schema::direct_subtypes_for_grammar(&self.grammar);
+        let mut node_types = self.named_nodes(&direct);
+        supertypes::collapse(&mut node_types);
         for (id, token) in &self.grammar.tokens {
             if !self.aliases.keeps_name(*id) {
                 continue;
@@ -149,22 +151,24 @@ impl<'a> NodeTypesGenerator<'a> {
     }
 
     /// The static API lists the same rules and named tokens in declaration
-    /// order, without the literals. [`generate`](Self::generate) is the
-    /// canonical inventory.
+    /// order. Of the literals it has only those that a scanner offers too.
+    /// It names every subtype, also those of nested supertypes. [`generate`](Self::generate) is the canonical
+    /// inventory.
     pub(crate) fn generate_static(&self) -> Result<String, serde_json::Error> {
-        serde_json::to_string_pretty(&self.named_nodes())
+        let all = crate::field_schema::subtype_semantics_for_grammar(&self.grammar);
+        serde_json::to_string_pretty(&self.named_nodes(&all))
     }
 
     /// Rules and named tokens in declaration order. Several symbols can be
     /// shown under one alias, and then share a row.
-    fn named_nodes(&self) -> Vec<NodeType> {
-        let mut nodes = self.rule_nodes();
+    fn named_nodes(&self, subtypes: &BTreeMap<SymbolId, Vec<Symbol>>) -> Vec<NodeType> {
+        let mut nodes = self.rule_nodes(subtypes);
         nodes.extend(self.named_token_nodes());
-        if !self.aliases.is_empty() {
-            nodes = Self::merge_rows(nodes);
+        if self.aliases.is_empty() {
+            nodes
+        } else {
+            Self::merge_rows(nodes)
         }
-        supertypes::collapse(&mut nodes);
-        nodes
     }
 
     fn merge_rows(nodes: Vec<NodeType>) -> Vec<NodeType> {
@@ -225,7 +229,7 @@ impl<'a> NodeTypesGenerator<'a> {
             .chain(literals)
     }
 
-    fn rule_nodes(&self) -> Vec<NodeType> {
+    fn rule_nodes(&self, subtype_schema: &BTreeMap<SymbolId, Vec<Symbol>>) -> Vec<NodeType> {
         let mut node_types = Vec::new();
         let mut symbol_names: HashMap<_, _> = HashMap::new();
 
@@ -265,7 +269,6 @@ impl<'a> NodeTypesGenerator<'a> {
         // through normalization helpers) so every consumer agrees.
         let schema = crate::field_schema::field_semantics_for_grammar(&self.grammar);
         let child_schema = crate::field_schema::child_semantics_for_grammar(&self.grammar);
-        let subtype_schema = crate::field_schema::direct_subtypes_for_grammar(&self.grammar);
 
         debug_trace!(
             "Debug: Processing {} rules for node types",
@@ -1759,6 +1762,68 @@ mod tests {
     fn an_alias_to_a_hidden_name_is_a_kind() {
         let (_, rows) = aliased("_low");
         assert_eq!(names(&rows), ["_low", "list", "number"]);
+    }
+
+    #[test]
+    fn only_the_file_of_a_build_collapses_supertypes() {
+        // `outer` is `inner` or a word, `inner` is a number, `list` holds `outer`.
+        let mut grammar = Grammar::new("nested".into());
+        let [number, word, outer, inner, list, brace] = [1, 2, 3, 4, 5, 6].map(SymbolId);
+        for (id, name, pattern) in [
+            (number, "number", TokenPattern::Regex(r"\d+".into())),
+            (word, "word", TokenPattern::Regex("[a-z]+".into())),
+            (brace, "brace", TokenPattern::String("}".into())),
+        ] {
+            let token = Token {
+                name: name.into(),
+                pattern,
+                fragile: false,
+            };
+            grammar.tokens.insert(id, token);
+        }
+        grammar.externals.push(adze_ir::ExternalToken {
+            name: "brace".into(),
+            symbol_id: brace,
+        });
+        grammar.supertypes = vec![outer, inner];
+        for (id, name) in [(outer, "outer"), (inner, "inner"), (list, "list")] {
+            grammar.rule_names.insert(id, name.into());
+        }
+        for (index, (lhs, rhs)) in [
+            (
+                list,
+                vec![Symbol::NonTerminal(outer), Symbol::Terminal(brace)],
+            ),
+            (outer, vec![Symbol::NonTerminal(inner)]),
+            (outer, vec![Symbol::Terminal(word)]),
+            (inner, vec![Symbol::Terminal(number)]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            grammar.add_rule(Rule {
+                lhs,
+                rhs,
+                precedence: None,
+                associativity: None,
+                fields: vec![],
+                production_id: ProductionId(index as u16),
+            });
+        }
+        let generator = NodeTypesGenerator::new(&grammar);
+        let subtypes = |json: &str| {
+            let rows: Vec<NodeType> = serde_json::from_str(json).unwrap();
+            let outer = rows.iter().find(|row| row.type_name == "outer").unwrap();
+            let kinds = outer.subtypes.as_ref().unwrap().iter();
+            let kinds: Vec<String> = kinds.map(|kind| kind.type_name.clone()).collect();
+            let braces = rows.iter().filter(|row| row.type_name == "}").count();
+            assert!(rows.iter().all(|row| row.type_name != "brace"));
+            (kinds, braces)
+        };
+        let direct = vec!["inner".to_owned(), "word".to_owned()];
+        assert_eq!(subtypes(&generator.generate().unwrap()), (direct, 1));
+        let all = ["inner", "number", "word"].map(str::to_owned).to_vec();
+        assert_eq!(subtypes(&generator.generate_static().unwrap()), (all, 1));
     }
 
     #[test]

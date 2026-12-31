@@ -31,8 +31,8 @@ Changes for the release after 0.10.0.
   lists its direct subtypes, not those of the supertypes inside it, and a field
   or child list that names a supertype no longer repeats its subtypes. A literal
   that a scanner offers too, such as `}`, is listed once as an anonymous node; it
-  used to have a second, named row. Queries, typed values and
-  `ts_compat::Language::node_types_json()` are unchanged (#876).
+  used to have a second, named row. Queries and typed values are unchanged, and
+  `ts_compat::Language::node_types_json()` still lists every subtype (#876).
 - Long, badly damaged input lists far fewer errors. Once the search for repairs
   has used up its limit, unusable tokens in a row give one error at the first
   of them, as they do before the limit. Each of them used to be its own error,

@@ -5,7 +5,7 @@ source_issue = "issue:876"
 design_reference = "ADZE-SPEC-0010#shared-language-schema"
 change_class = "behavior_change"
 claim_boundary = "In the node types file that a build writes, a supertype lists its direct subtypes, a field or child list that names a supertype does not repeat them, and a literal that a scanner offers too has one anonymous row."
-non_goals = ["No change to queries, typed values, parse trees or ts_compat::Language::node_types_json(), which keep the full subtype closure. No change to hidden tokens in fields, scanner tokens that no rule uses, or supertypes that are also in inline."]
+non_goals = ["No change to queries, typed values or parse trees. ts_compat::Language::node_types_json() keeps the full subtype closure. No change to hidden tokens in fields, scanner tokens that no rule uses, or supertypes that are also in inline."]
 return_conditions = ["Compare with Tree-sitter's file again when supertype import, scanner tokens or the subtype analysis changes."]
 owned_seams = [
     ".allow/spec-system/slices/adze-876-node-type-supertypes-v1.toml",
