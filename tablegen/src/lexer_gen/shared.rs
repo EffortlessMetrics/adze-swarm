@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 
+use super::dfa::DfaPattern;
 use super::{CandidatePattern, LexCandidate, ModeCandidates, generate_match_expr};
 
 fn shared_matcher_name(symbol_index: u16) -> Ident {
@@ -44,8 +45,9 @@ pub(super) fn generate_shared_tokens(shared: &BTreeMap<u16, (u16, &LexCandidate)
         let sym = candidate.symbol_index;
         let pri = candidate.metadata.lexical_priority;
         let is_text = candidate.text_len.is_some();
+        let first = first_bytes(&candidate.pattern);
         let name = shared_matcher_name(sym);
-        quote! { (#sym, #pri, #is_text, #name) }
+        quote! { (#sym, #pri, #is_text, [#(#first),*], #name) }
     });
     let count = shared.len();
     quote! {
@@ -53,8 +55,9 @@ pub(super) fn generate_shared_tokens(shared: &BTreeMap<u16, (u16, &LexCandidate)
 
         type TokenMatcher = unsafe fn(*mut adze::lex::TsLexer) -> Option<usize>;
 
-        /// Symbol, priority, whether it is declared as text, and matcher.
-        static SHARED_TOKENS: [(u16, i16, bool, TokenMatcher); #count] = [#(#rows),*];
+        /// Symbol, priority, whether it is declared as text, a bit for each
+        /// byte that it can begin with, and matcher.
+        static SHARED_TOKENS: [(u16, i16, bool, [u64; 4], TokenMatcher); #count] = [#(#rows),*];
 
         /// Find the best match among the rows `tokens` of `SHARED_TOKENS`, as
         /// `(symbol, length, priority)`. Text that a longer `word` begins with
@@ -72,8 +75,14 @@ pub(super) fn generate_shared_tokens(shared: &BTreeMap<u16, (u16, &LexCandidate)
             let word_len = ::std::cell::LazyCell::new(|| {
                 word.and_then(|matcher| unsafe { matcher(lexer) })
             });
+            // Most tokens cannot begin with the next byte. Don't call their
+            // matchers. The end of the input reads as zero.
+            let first = unsafe { lexer_byte_at_rel(lexer, 0) } as usize;
             for &token in tokens {
-                let (sym, pri, is_text, matcher) = SHARED_TOKENS[token as usize];
+                let &(sym, pri, is_text, ref begins, matcher) = &SHARED_TOKENS[token as usize];
+                if (begins[first / 64] >> (first % 64)) & 1 == 0 {
+                    continue;
+                }
                 let Some(len) = (unsafe { matcher(lexer) }) else {
                     continue;
                 };
@@ -89,6 +98,28 @@ pub(super) fn generate_shared_tokens(shared: &BTreeMap<u16, (u16, &LexCandidate)
             (best_sym, best_len, best_pri)
         }
     }
+}
+
+/// A bit for each byte that the pattern can begin with. A pattern whose first
+/// byte is not worked out here has every bit.
+fn first_bytes(pattern: &CandidatePattern) -> [u64; 4] {
+    let begins = |byte: u8| match pattern {
+        CandidatePattern::Literal(text) => text.first() == Some(&byte),
+        CandidatePattern::Dfa(dfa) => !DfaPattern::is_dead(dfa.next(dfa.start(), byte)),
+        CandidatePattern::QuotedString(quote) => byte == *quote,
+        _ => true,
+    };
+    let word = |bytes: std::ops::RangeInclusive<u8>| {
+        bytes
+            .rev()
+            .fold(0, |bits, byte| (bits << 1) | u64::from(begins(byte)))
+    };
+    [
+        word(0..=63),
+        word(64..=127),
+        word(128..=191),
+        word(192..=255),
+    ]
 }
 
 pub(super) fn word_matcher_name(longest: usize) -> Ident {
@@ -131,5 +162,30 @@ fn generate_matcher_fn(name: &Ident, match_expr: &TokenStream) -> TokenStream {
         unsafe fn #name(lexer: *mut adze::lex::TsLexer) -> Option<usize> {
             unsafe { #match_expr }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_first_bytes_keep_every_byte_that_a_match_begins_with() {
+        let begins = |pattern: &CandidatePattern| -> Vec<u8> {
+            let words = first_bytes(pattern);
+            (0..=u8::MAX)
+                .filter(|byte| (words[usize::from(byte / 64)] >> (byte % 64)) & 1 == 1)
+                .collect()
+        };
+        let dfa = |text: &str| {
+            CandidatePattern::Dfa(std::sync::Arc::new(DfaPattern::lower(text).expect(text)))
+        };
+        assert_eq!(begins(&CandidatePattern::Literal(b"end".to_vec())), b"e");
+        assert_eq!(begins(&CandidatePattern::QuotedString(b'"')), b"\"");
+        assert_eq!(begins(&dfa("[eE][nN][dD]|\\?")), b"?Ee");
+        // The two bytes of U+00FF and the end of the byte range.
+        assert_eq!(begins(&dfa("\u{ff}|\0")), [0, 0xC3]);
+        // Not worked out, so nothing is skipped.
+        assert_eq!(begins(&CandidatePattern::Identifier).len(), 256);
     }
 }
