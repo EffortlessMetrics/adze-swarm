@@ -6,7 +6,7 @@
 //! choice among finished trees repeats that. So here the stacks of
 //! [`Replay`] read the text themselves.
 
-use super::{Empties, Next, PrimaryStates, Replay, Source, States, Token, TreeSitterOrder};
+use super::{Empties, Next, Replay, Source, States, Token, TreeSitterOrder};
 use crate::glr_streaming_external_scanner::GeneratedExternalStreamingScanner;
 use crate::glr_streaming_internal_lexer::{Extras, Trivia, driver_candidate};
 use crate::glr_streaming_runtime::ExtraReader;
@@ -14,7 +14,7 @@ use crate::glr_streaming_runtime::packed::primary_states;
 use crate::lex::native_callback::Adjacency;
 use crate::pure_parser::TSLanguage;
 use adze_glr_core::driver::{
-    BranchExternalScanner, ExternalScannerSnapshot, GlrError, GlrUnexpectedToken,
+    BranchExternalScanner, ExternalScannerSnapshot, FinishedNode, GlrError, GlrUnexpectedToken,
 };
 use adze_glr_core::ts_lexer::NextToken;
 use adze_glr_core::{Action, Driver, Forest, LexMode, ParseTable};
@@ -26,6 +26,9 @@ use std::collections::HashMap;
 /// Position, scanner state and parser state of a read.
 type Place = (u32, u32, u16);
 
+/// Start, token and the scanner state behind it.
+type Read = (u32, Token, Option<u32>);
+
 /// Tokens as the stacks ask for them.
 struct Live<'a> {
     language: &'static TSLanguage,
@@ -36,7 +39,7 @@ struct Live<'a> {
     /// Scanner states by number. The first is the one before any token.
     states: RefCell<Vec<ExternalScannerSnapshot>>,
     numbers: RefCell<HashMap<ExternalScannerSnapshot, u32>>,
-    known: RefCell<HashMap<Place, Option<(u32, Token, Option<u32>)>>>,
+    known: RefCell<HashMap<Place, Option<Read>>>,
     given: RefCell<HashMap<super::NodeKey, u32>>,
 }
 
@@ -109,7 +112,7 @@ impl Live<'_> {
         state: StateId,
         at: u32,
         before: Option<u32>,
-    ) -> Option<(u32, Token, Option<u32>)> {
+    ) -> Option<Read> {
         let first = before.unwrap_or(0);
         let mut asked = states.asked(state);
         for twin in states.twins(state) {
@@ -209,7 +212,7 @@ impl Source for Live<'_> {
         // remembers nothing.
         let bytes = |state: Option<u32>| {
             let state = state.and_then(|state| states.get(state as usize));
-            state.map_or(&[][..], ExternalScannerSnapshot::as_bytes)
+            (state.map(ExternalScannerSnapshot::as_bytes)).unwrap_or_default()
         };
         left == right || bytes(left) == bytes(right)
     }
@@ -280,9 +283,6 @@ pub(in super::super) fn follow(
     })))
 }
 
-/// Symbol, span, rule and children of each node, with the root at the end.
-type Nodes = Vec<(SymbolId, (usize, usize), Option<RuleId>, Vec<u32>)>;
-
 enum Work {
     Visit(usize),
     /// Make a node over the last nodes that have no parent yet.
@@ -290,8 +290,8 @@ enum Work {
 }
 
 impl<S: Source> Replay<'_, S> {
-    fn forest(&self, root: usize) -> Option<Nodes> {
-        let mut nodes = Nodes::new();
+    fn forest(&self, root: usize) -> Option<Vec<FinishedNode>> {
+        let mut nodes: Vec<FinishedNode> = Vec::new();
         let mut open: Vec<u32> = Vec::new();
         let mut pending = vec![Work::Visit(root)];
         while let Some(work) = pending.pop() {

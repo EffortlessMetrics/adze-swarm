@@ -368,7 +368,7 @@ range and anonymous token agrees.
 | Verilog | yes | 468 of 469 valid files | After a `define` without a body, Tree-sitter can read an indented next line as the body. |
 | SystemVerilog | yes | 1,964 of 1,970 valid files | The other six have another tree. None is refused. |
 | Markdown, blocks | yes | 400 of 400 files | Nothing in this sample. |
-| Markdown, inline text | yes | 297 of 297 valid files | Nothing in this sample. Its parser takes [Tree-sitter's own steps](#ties-in-an-imported-grammar). |
+| Markdown, inline text | yes | 894 of 894 valid files | Nothing in this sample. Its parser takes [Tree-sitter's own steps](#ties-in-an-imported-grammar). |
 
 The JavaScript, C, C++, C# and Bash rows, and those from Kotlin on, were counted
 with `glr` on source packages of a Linux distribution. Few or no files were at

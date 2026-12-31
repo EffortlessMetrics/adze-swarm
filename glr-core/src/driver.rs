@@ -392,6 +392,11 @@ impl GlrState {
     }
 }
 
+/// Symbol, span, rule and children of a node for [`Driver::forest_of`]. The
+/// children are numbers of earlier nodes.
+#[doc(hidden)]
+pub type FinishedNode = (SymbolId, (usize, usize), Option<RuleId>, Vec<u32>);
+
 fn finish_forest(
     nodes: Nodes,
     roots: Vec<NodeId>,
@@ -2084,13 +2089,10 @@ impl<'t> Driver<'t> {
         }
     }
 
-    /// The forest of one finished tree: symbol, span, rule and children of each
-    /// node. Children come before their node, and the root comes last.
+    /// The forest of one finished tree. Children come before their node, and the
+    /// root comes last.
     #[doc(hidden)]
-    pub fn forest_of(
-        &self,
-        tree: Vec<(SymbolId, (usize, usize), Option<RuleId>, Vec<u32>)>,
-    ) -> Option<Forest> {
+    pub fn forest_of(&self, tree: Vec<FinishedNode>) -> Option<Forest> {
         let mut nodes = Nodes::with_capacity(tree.len());
         for (symbol, span, rule, children) in tree {
             if children.iter().any(|&child| child >= nodes.next_id()) {

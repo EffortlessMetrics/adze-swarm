@@ -58,7 +58,7 @@ Changes for the release after 0.10.0.
 - The import accepts the published inline grammar of Markdown, for emphasis,
   links and code spans. It leaves most decisions open, and Tree-sitter's tree
   depends on which readings it drops on the way, so the generated parser takes
-  Tree-sitter's own steps. All 297 real files that Tree-sitter accepts have an
+  Tree-sitter's own steps. All 894 real files that Tree-sitter accepts have an
   equal tree. Such a parser needs the `glr` feature and reports no ambiguities
   (#876).
 - `prec.dynamic` in an imported grammar has no effect where it has none in
