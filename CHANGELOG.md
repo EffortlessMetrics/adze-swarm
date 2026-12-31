@@ -59,6 +59,10 @@ Changes for the release after 0.10.0.
   with the reason. The [compatibility
   reference](docs/reference/tree-sitter-compatibility.md#importing-grammarjs)
   has the numbers (#876).
+- The parser of an imported grammar no longer mixes up a named token of the
+  external scanner with a keyword or literal of the same text. In the maintained
+  Perl grammar (crate `ts-parser-perl`), the token `prototype` has the name of a Perl
+  function, so the parser refused every expression in parentheses (#876).
 - The import accepts the published grammar of Verilog. Where a token can match
   nothing, the generated parser reads the empty token before the tokens beside
   it, as Tree-sitter's lexer does. Of 469 real files that Tree-sitter accepts,
